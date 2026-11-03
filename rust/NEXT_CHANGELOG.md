@@ -30,6 +30,12 @@
 - The SDK no longer depends on `tokio-retry`, and `tonic-types` is now a required
   dependency instead of one pulled in by the `arrow-flight` feature. Stream and unary
   retries share one retry loop that reads the server's `RetryInfo` delay.
+- Added integration tests for the unary client against the mock server, which
+  now scripts `InsertRecords` replies and records each call. They cover the
+  request body and headers, client-side validation, retries and their backoff,
+  authentication and headers provider failures, timeouts, connection sharing,
+  reconnects, HTTP/2 keepalive through a black-holing proxy, and concurrent
+  calls from many tasks and OS threads.
 
 ### Breaking Changes
 
