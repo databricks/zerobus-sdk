@@ -1,0 +1,9 @@
+{
+  "argv": [
+    "java",
+    "-jar",
+    "{harness_dir}/target/zerobus-testing-harness-java.jar"
+  ],
+  "artifact": "{harness_dir}/target/zerobus-testing-harness-java.jar",
+  "build_hint": "(cd rust && cargo build --release -p zerobus-jni --features testing,avro) && mkdir -p java/src/main/resources/native/linux-x86_64 && cp rust/target/release/libzerobus_jni.so java/src/main/resources/native/linux-x86_64/ &&mvn -f java install -DskipTests -Dgpg.skip=true -Dzerobus.skipNativeLibCheck=true && mvn -f conformance/harness/java package -Dzerobus.sdk.version=$(sed -n 's:^  <version>\\(.*\\)</version>$:\\1:p' java/pom.xml | head -n1)"
+}

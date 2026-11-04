@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 /// Native ABI version; bump in lockstep with Java's `NativeLoader.EXPECTED_NATIVE_ABI` whenever
 /// native method signatures change, so a stale library is rejected at load.
-const NATIVE_ABI_VERSION: jint = 4;
+const NATIVE_ABI_VERSION: jint = 5;
 
 /// # JNI Signature
 /// ```java
@@ -415,6 +415,60 @@ fn native_create_with_options<'local>(
         connection_per_stream != JNI_FALSE,
         tls,
     )
+}
+
+/// TESTING ONLY: create an SDK that connects over plaintext gRPC (no TLS) to an `http://`
+/// endpoint. Needs the `testing` cargo feature; without it this throws.
+///
+/// # JNI Signature
+/// ```java
+/// private static native long nativeCreateNoTls(String serverEndpoint);
+/// ```
+#[no_mangle]
+pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateNoTls<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    server_endpoint: JString<'local>,
+) -> jlong {
+    guard_or(env, 0, |env| native_create_no_tls(env, server_endpoint))
+}
+
+fn native_create_no_tls<'local>(
+    mut env: JNIEnv<'local>,
+    server_endpoint: JString<'local>,
+) -> jlong {
+    let server_endpoint: String = match env.get_string(&server_endpoint) {
+        Ok(s) => s.into(),
+        Err(e) => {
+            throw_zerobus_exception(&mut env, &format!("Invalid server endpoint: {}", e));
+            return 0;
+        }
+    };
+    #[cfg(feature = "testing")]
+    {
+        let sdk_identifier = format!("zerobus-sdk-java/{}", env!("CARGO_PKG_VERSION"));
+        match ZerobusSdk::builder()
+            .endpoint(server_endpoint)
+            .no_tls()
+            .sdk_identifier(sdk_identifier)
+            .build()
+        {
+            Ok(sdk) => NativeSdkHandle::new(sdk).into_raw(),
+            Err(e) => {
+                throw_from_zerobus_error(&mut env, &e);
+                0
+            }
+        }
+    }
+    #[cfg(not(feature = "testing"))]
+    {
+        let _ = server_endpoint;
+        throw_zerobus_exception(
+            &mut env,
+            "zerobus-jni was built without the `testing` feature; no-TLS is unavailable",
+        );
+        0
+    }
 }
 
 /// Destroy a ZerobusSdk instance.
