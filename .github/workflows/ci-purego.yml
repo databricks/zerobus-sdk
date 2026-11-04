@@ -37,6 +37,16 @@ jobs:
             exit 1
           fi
 
+      - name: Check harness formatting
+        working-directory: .
+        run: |
+          unformatted="$(gofmt -l conformance/harness/purego)"
+          if [ -n "$unformatted" ]; then
+            echo "The following files are not gofmt-clean:"
+            echo "$unformatted"
+            exit 1
+          fi
+
   # Verify the committed protobuf bindings (internal/zerobuspb) are in sync with
   # the canonical schema (rust/sdk/zerobus_service.proto). These files are
   # committed, not generated at build time, so this gate catches a proto change
@@ -97,6 +107,12 @@ jobs:
             exit 1
           fi
 
+      - name: Check conformance harness bindings
+        working-directory: conformance/harness/purego
+        run: |
+          go generate ./internal/pb
+          git -C "$GITHUB_WORKSPACE" diff --exit-code -- conformance/harness/purego/internal/pb
+
   vet:
     name: vet (${{ matrix.tags || 'default' }})
     strategy:
@@ -138,6 +154,13 @@ jobs:
 
       - name: Vet
         run: go vet -tags "$GO_TAGS" ./...
+
+      - name: Build and vet conformance harness
+        if: matrix.tags == ''
+        working-directory: conformance/harness/purego
+        run: |
+          go vet -tags testing ./...
+          go build -tags testing -o /dev/null .
 
   test:
     name: test (${{ matrix.tags || 'default' }})
