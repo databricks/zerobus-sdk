@@ -1,0 +1,126 @@
+// Runtime checks for the record conversion, with no server and no SDK stream. Run with `npm test`
+// (builds first, then runs the compiled file under node:test).
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+// Keep "./records" first: it must load before anything else loads protobufjs/ext/descriptor, or the
+// `protobuf.descriptor` regression (records.ts) is not reproduced.
+import {
+  arrowBatchIpcFromJsonRows,
+  arrowSchemaFromIpc,
+  messageTypeFromDescriptor,
+  protoMessageFromJson,
+} from "./records";
+import * as descriptor from "protobufjs/ext/descriptor";
+import * as arrow from "apache-arrow";
+
+// google.protobuf.FieldDescriptorProto enum values.
+const TYPE_INT64 = 3;
+const TYPE_STRING = 9;
+const LABEL_OPTIONAL = 1;
+
+/** Serialized DescriptorProto for zerobus.conformance.fixtures.SimpleRecord (id int64 = 1, message string = 2). */
+function simpleRecordDescriptor(): Buffer {
+  const desc: any = descriptor;
+  const proto = desc.DescriptorProto.create({
+    name: "SimpleRecord",
+    field: [
+      { name: "id", number: 1, type: TYPE_INT64, label: LABEL_OPTIONAL, jsonName: "id" },
+      { name: "message", number: 2, type: TYPE_STRING, label: LABEL_OPTIONAL, jsonName: "message" },
+    ],
+  });
+  return Buffer.from(desc.DescriptorProto.encode(proto).finish());
+}
+
+test("PROTO: SimpleRecord descriptor builds a type and encodes a record", () => {
+  const type = messageTypeFromDescriptor(simpleRecordDescriptor());
+  assert.equal(type.name, "SimpleRecord");
+
+  // A decimal-string int64 beyond 2^53 must survive the round trip exactly.
+  const msg = protoMessageFromJson(type, '{"id":"9007199254740993","message":"hello"}');
+  const bytes = type.encode(msg).finish();
+  const decoded = type.toObject(type.decode(bytes), { longs: String });
+  assert.equal(decoded.id, "9007199254740993");
+  assert.equal(decoded.message, "hello");
+});
+
+test("PROTO: a bare-number int64 beyond 2^53 survives (the orchestrator sends numbers)", () => {
+  const type = messageTypeFromDescriptor(simpleRecordDescriptor());
+  // The orchestrator writes int64 as a bare JSON number; lossless parsing must not round it.
+  const msg = protoMessageFromJson(type, '{"id":9007199254740993,"message":"hi"}');
+  const decoded = type.toObject(type.decode(type.encode(msg).finish()), { longs: String });
+  assert.equal(decoded.id, "9007199254740993");
+});
+
+test("PROTO: an unknown field is rejected (a fixture typo must not be silently dropped)", () => {
+  const type = messageTypeFromDescriptor(simpleRecordDescriptor());
+  assert.throws(
+    () => protoMessageFromJson(type, '{"id":1,"mesage":"x"}'),
+    /unknown field 'mesage'/,
+  );
+});
+
+test("PROTO: an out-of-range int64 is rejected, not wrapped", () => {
+  const type = messageTypeFromDescriptor(simpleRecordDescriptor());
+  assert.throws(
+    () => protoMessageFromJson(type, '{"id":9223372036854775808,"message":"x"}'),
+    /out of range for int64/,
+  );
+});
+
+test("PROTO: a bare number in a string field is rejected, at any magnitude", () => {
+  const type = messageTypeFromDescriptor(simpleRecordDescriptor());
+  // A number — a safe one or a bigint past 2^53 — must not masquerade as a string value.
+  assert.throws(() => protoMessageFromJson(type, '{"id":1,"message":5}'), /string/);
+  assert.throws(() => protoMessageFromJson(type, '{"id":1,"message":9007199254740994}'), /string/);
+});
+
+test("ARROW: one JSON row converts to a one-row Arrow IPC batch", () => {
+  const schema = new arrow.Schema([
+    new arrow.Field("id", new arrow.Int64(), false),
+    new arrow.Field("message", new arrow.Utf8(), true),
+  ]);
+  const schemaIpc = Buffer.from(arrow.tableToIPC(new arrow.Table(schema), "stream"));
+  const decodedSchema = arrowSchemaFromIpc(schemaIpc);
+  assert.deepEqual(
+    decodedSchema.fields.map((f) => f.name),
+    ["id", "message"],
+  );
+
+  const batchIpc = arrowBatchIpcFromJsonRows(decodedSchema, ['{"id":"42","message":"hi"}']);
+  const table = arrow.tableFromIPC(batchIpc);
+  assert.equal(table.numRows, 1);
+  assert.equal(table.getChild("id")?.get(0), 42n);
+  assert.equal(table.getChild("message")?.get(0), "hi");
+});
+
+test("ARROW: a bare-number int64 beyond 2^53 survives", () => {
+  const schema = new arrow.Schema([new arrow.Field("id", new arrow.Int64(), false)]);
+  const schemaIpc = Buffer.from(arrow.tableToIPC(new arrow.Table(schema), "stream"));
+  const batchIpc = arrowBatchIpcFromJsonRows(arrowSchemaFromIpc(schemaIpc), ['{"id":9007199254740993}']);
+  const table = arrow.tableFromIPC(batchIpc);
+  assert.equal(table.getChild("id")?.get(0), 9007199254740993n);
+});
+
+test("ARROW: a bare-number int64 at 2^53+2 survives (double-exact but not a safe integer)", () => {
+  const schema = new arrow.Schema([new arrow.Field("id", new arrow.Int64(), false)]);
+  const schemaIpc = Buffer.from(arrow.tableToIPC(new arrow.Table(schema), "stream"));
+  const batchIpc = arrowBatchIpcFromJsonRows(arrowSchemaFromIpc(schemaIpc), ['{"id":9007199254740994}']);
+  const table = arrow.tableFromIPC(batchIpc);
+  assert.equal(table.getChild("id")?.get(0), 9007199254740994n);
+});
+
+test("ARROW: a bare number in a Utf8 field is rejected, at any magnitude", () => {
+  const schema = new arrow.Schema([
+    new arrow.Field("id", new arrow.Int64(), false),
+    new arrow.Field("message", new arrow.Utf8(), true),
+  ]);
+  const decodedSchema = arrowSchemaFromIpc(
+    Buffer.from(arrow.tableToIPC(new arrow.Table(schema), "stream")),
+  );
+  assert.throws(() => arrowBatchIpcFromJsonRows(decodedSchema, ['{"id":1,"message":5}']), /expected string/);
+  assert.throws(
+    () => arrowBatchIpcFromJsonRows(decodedSchema, ['{"id":1,"message":9007199254740994}']),
+    /expected string/,
+  );
+});

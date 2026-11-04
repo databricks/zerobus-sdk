@@ -67,6 +67,8 @@ jobs:
               - '.github/workflows/ci-java.yml'
             typescript:
               - 'typescript/**'
+              - 'conformance/harness/typescript/**'
+              - 'conformance/harness/proto/**'
               - '.github/workflows/ci-typescript.yml'
             python:
               - 'python/**'
