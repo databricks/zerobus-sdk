@@ -68,6 +68,8 @@ jobs:
               - '.github/workflows/ci-typescript.yml'
             python:
               - 'python/**'
+              - 'conformance/harness/python/**'
+              - 'conformance/harness/proto/**'
               - '.github/workflows/ci-python.yml'
             go:
               - 'go/**'
