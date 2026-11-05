@@ -19,6 +19,10 @@
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `recovery_retries`.
+- `get_token()` returns the table-scoped OAuth token the SDK uses for its streams,
+  with its expiry, to authenticate Zerobus' other [API
+  protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
+  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
 
 ### Bug Fixes
 
@@ -31,3 +35,8 @@
 ### Deprecations
 
 ### API Changes
+
+- Add `get_token(workspace_url, table_name, client_id, client_secret, workspace_id)`
+  to `zerobus` and `zerobus.sdk.sync`, its async counterpart `zerobus.sdk.aio.get_token`,
+  and the `OAuthToken` dataclass (`access_token`, `expires_at`), whose `repr` omits
+  the access token.

@@ -36,6 +36,10 @@
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `recoveryRetries`.
+- `ZerobusSdk.getToken()` returns the table-scoped OAuth token the SDK uses for its
+  streams, with its expiry, to authenticate Zerobus' other [API
+  protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
+  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
 
 ### Bug Fixes
 
@@ -51,3 +55,7 @@
 ### Deprecations
 
 ### API Changes
+
+- Add static `ZerobusSdk.getToken(String workspaceUrl, String tableName, String clientId,
+  String clientSecret, String workspaceId)` and the `OAuthToken` class
+  (`getAccessToken()`, `getExpiresAt()`), whose `toString()` redacts the access token.

@@ -20,6 +20,10 @@
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `recovery_retries`.
+- `DefaultTokenFactory::get_token_with_expiry` returns the table-scoped OAuth token
+  the SDK uses for its streams, with its expiry, to authenticate Zerobus' other [API
+  protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
+  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
 
 ### Bug Fixes
 
@@ -33,6 +37,9 @@
   (`pat-auth`, Private Preview) with `ZerobusError::InvalidArgument` before
   connecting. PAT authentication is not available for Arrow Flight streams yet;
   in 3.3.0 the failure only came back from the server after connecting.
+- `DefaultTokenFactory::get_token` now fails with a retryable `TokenFetchError` if the
+  token endpoint doesn't respond within 30 seconds; it could previously wait forever.
+  Stream creation is unaffected, since its recovery timeout already bounds the mint.
 
 ### Documentation
 
@@ -47,3 +54,6 @@
 ### Deprecations
 
 ### API Changes
+
+- Add `DefaultTokenFactory::get_token_with_expiry` and the `OAuthToken` struct
+  (`access_token`, `expires_at`), whose `Debug` output redacts the access token.
