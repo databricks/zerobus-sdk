@@ -233,6 +233,7 @@ mod tests {
             terminal_token: CancellationToken::new(),
             server_error_rx: error_rx,
             terminal_error: Arc::new(std::sync::OnceLock::new()),
+            stream_stats: Arc::new(Default::default()),
             cancellation_token: CancellationToken::new(),
             callback_handler_task: callback,
             callback_cancellation_token: CancellationToken::new(),

@@ -31,6 +31,7 @@ use tracing::instrument;
 
 use crate::grpc_channel::GrpcChannelSource;
 use crate::landing_zone::LandingZone;
+use crate::stream_stats::{ServerErrorSender, StreamStats, StreamStatsState};
 use crate::{
     DynamicRecord, HeadersProvider, MessageDescriptor, OffsetId, OffsetIdGenerator,
     StreamConfigurationOptions, StreamType, TableProperties, ZerobusError, ZerobusResult,
@@ -147,6 +148,8 @@ pub struct ZerobusStream {
     server_error_rx: tokio::sync::watch::Receiver<Option<ZerobusError>>,
     /// Final supervisor error, protected from later transient watch updates.
     terminal_error: Arc<OnceLock<ZerobusError>>,
+    /// Counters returned by `stats()`, updated by the ingest, ack and recovery paths.
+    stream_stats: Arc<StreamStatsState>,
     /// Cancellation token to signal receiver and sender tasks to abort. It is sent either when stream is closed or dropped.
     cancellation_token: CancellationToken,
     /// Callback handler task that executes callbacks in a separate thread.
@@ -283,6 +286,8 @@ impl ZerobusStream {
 
         let (server_error_tx, server_error_rx) = tokio::sync::watch::channel(None);
         let terminal_error = Arc::new(OnceLock::new());
+        let stream_stats = Arc::new(StreamStatsState::default());
+        let server_error_tx = ServerErrorSender::new(server_error_tx, Arc::clone(&stream_stats));
         let cancellation_token = CancellationToken::new();
         let terminal_token = CancellationToken::new();
         let callback_cancellation_token = CancellationToken::new();
@@ -317,6 +322,7 @@ impl ZerobusStream {
             server_error_tx,
             cancellation_token.clone(),
             callback_tx.clone(),
+            Arc::clone(&stream_stats),
         ));
         let initialization_guard = StreamInitializationGuard::new(
             cancellation_token.clone(),
@@ -377,6 +383,7 @@ impl ZerobusStream {
             terminal_token,
             server_error_rx,
             terminal_error,
+            stream_stats,
             cancellation_token,
             callback_handler_task,
             callback_cancellation_token,
@@ -384,6 +391,14 @@ impl ZerobusStream {
         };
 
         Ok(stream)
+    }
+
+    /// Returns a snapshot of this stream's counters.
+    ///
+    /// Reads atomics and does not wait on the stream's tasks, so it is safe to call
+    /// from the ingest loop. Multiplexed streams do not expose these counters.
+    pub fn stats(&self) -> StreamStats {
+        self.stream_stats.snapshot()
     }
 
     /// The [`MessageDescriptor`] for this stream's schema, for building records
