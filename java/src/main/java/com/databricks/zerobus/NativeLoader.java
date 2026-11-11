@@ -65,7 +65,7 @@ public final class NativeLoader {
       logger.error("Failed to load native library", t);
     }
     if (loaded) {
-      NativeLogBridge.install();
+      NativeLogBridge.refreshLevel();
     }
   }
 

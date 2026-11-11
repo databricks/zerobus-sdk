@@ -38,6 +38,9 @@
   dependency instead of one pulled in by the `arrow-flight` feature. Stream and unary
   retries share one retry loop that reads the server's `RetryInfo` delay.
 
+- Per-record, per-batch and per-acknowledgment debug events and the ingest spans are now TRACE
+  instead of DEBUG, so DEBUG output stays readable when core logs are forwarded to SLF4J.
+
 ### Breaking Changes
 
 ### Deprecations
