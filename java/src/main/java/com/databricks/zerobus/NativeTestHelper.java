@@ -108,4 +108,11 @@ public class NativeTestHelper {
 
   /** Returns the native methods this library instance successfully registered. */
   public static native String[] nativeTestRegisteredMethods();
+  /**
+   * Emits one core-style event from the native side at the given level.
+   *
+   * @param level 1 (error) through 5 (trace)
+   * @param message the message text
+   */
+  public static native void nativeTestEmitLog(int level, String message);
 }
