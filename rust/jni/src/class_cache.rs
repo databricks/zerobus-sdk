@@ -33,6 +33,8 @@ pub struct CachedClasses {
     pub encoded_batch_class: GlobalRef,
     /// `com.databricks.zerobus.CallbackExceptionLogger`
     pub callback_exception_logger_class: GlobalRef,
+    /// `com.databricks.zerobus.NativeLogBridge`
+    pub native_log_bridge_class: GlobalRef,
 }
 
 static CLASS_CACHE: OnceLock<CachedClasses> = OnceLock::new();
@@ -56,6 +58,7 @@ pub fn init_class_cache(env: &mut JNIEnv) -> Result<(), String> {
             env,
             "com/databricks/zerobus/CallbackExceptionLogger",
         )?,
+        native_log_bridge_class: find_and_cache(env, "com/databricks/zerobus/NativeLogBridge")?,
     };
 
     CLASS_CACHE

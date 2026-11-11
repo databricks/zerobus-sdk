@@ -64,6 +64,9 @@ public final class NativeLoader {
       loadError = t;
       logger.error("Failed to load native library", t);
     }
+    if (loaded) {
+      NativeLogBridge.install();
+    }
   }
 
   private static void verifyAbiVersion() {

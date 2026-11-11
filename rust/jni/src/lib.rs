@@ -10,6 +10,7 @@ mod class_cache;
 mod errors;
 mod federated_auth;
 mod headers_provider;
+mod logging;
 mod options;
 mod persistent_stream;
 mod runtime;
@@ -79,6 +80,8 @@ fn on_load(vm: JavaVM) -> jint {
         return jni::sys::JNI_ERR;
     }
 
+    logging::install();
+
     tracing::info!("Zerobus JNI library loaded successfully");
     JNI_VERSION
 }
@@ -87,5 +90,6 @@ fn on_load(vm: JavaVM) -> jint {
 #[no_mangle]
 pub extern "system" fn JNI_OnUnload(_vm: JavaVM, _reserved: *mut c_void) {
     tracing::info!("Zerobus JNI library unloading");
+    logging::set_max_level(0);
     // The runtime will be dropped when the process exits
 }
