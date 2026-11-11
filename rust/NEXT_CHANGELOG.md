@@ -143,6 +143,9 @@
   a binding can find its own callback type in a stream's options. It is not
   part of the public API.
 
+- Per-record, per-batch and per-acknowledgment debug events and the ingest spans are now TRACE
+  instead of DEBUG, so DEBUG output stays readable when core logs are forwarded to SLF4J.
+
 ### Breaking Changes
 
 ### Deprecations
