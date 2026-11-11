@@ -36,6 +36,8 @@ pub struct CachedClasses {
     pub encoded_batch_class: GlobalRef,
     /// The SDK's `CallbackExceptionLogger` class.
     pub callback_exception_logger_class: GlobalRef,
+    /// `com.databricks.zerobus.StreamStats`
+    pub stream_stats_class: GlobalRef,
 }
 
 static CLASS_CACHE: OnceLock<CachedClasses> = OnceLock::new();
@@ -107,6 +109,7 @@ pub(crate) fn create_class_cache(
         array_list_class: load("java/util/ArrayList")?,
         encoded_batch_class: load(&sdk_class("EncodedBatch"))?,
         callback_exception_logger_class: load(&sdk_class("CallbackExceptionLogger"))?,
+        stream_stats_class: load(&sdk_class("StreamStats"))?,
     })
 }
 
