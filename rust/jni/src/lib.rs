@@ -16,6 +16,7 @@ mod registration;
 mod runtime;
 mod sdk;
 mod stream;
+mod stream_stats;
 #[cfg(feature = "test-helpers")]
 pub(crate) mod test_helper;
 mod tls_options;

@@ -12,6 +12,7 @@
   JVM. Native loading prefers the library beside `NativeLoader`, then searches classloader resources
   when it is absent, allowing classes and native resources to live in separate JARs. See the README's
   Shading section.
+- Added `getStats()` to the stream classes (`ZerobusProtoStream`, `ZerobusJsonStream`, `ZerobusAvroStream`, `ZerobusArrowStream` and the deprecated `ZerobusStream`). It returns an immutable `StreamStats` snapshot with the records in flight, the last acknowledged offset, the number of successful reconnects, and the most recent error. It reads in-memory counters and does not wait for ingest or acknowledgment work. See the Stream Statistics section of the README.
 
 ### Bug Fixes
 
