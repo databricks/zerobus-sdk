@@ -68,6 +68,12 @@
   drops or times out while the token response is being read, or drops before any response
   arrives. They previously failed with a non-retryable `InvalidUCTokenError`. This applies
   to stream creation, `DefaultTokenFactory::get_token`, and `schema::fetch_uc_read_token`.
+- A `TlsSettings::with_domain_name` value that isn't a DNS name or an IP
+  address, such as one with a scheme or a port, now makes stream creation fail
+  at once with a non-retryable `ZerobusError::InvalidArgument` that names the
+  value. It used to give a retryable `FailedToEstablishTlsConnectionError` with
+  no reason, or a retryable `ChannelCreationError` when the settings also loaded
+  files, so stream creation retried it until the recovery retries ran out.
 
 - Fix gRPC streams built with `recovery_retries(u32::MAX)` (or the new
   `create_retries(u32::MAX)`) in debug builds. Logging the attempt limit overflowed
