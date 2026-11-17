@@ -275,13 +275,7 @@ def get_token(
     client_secret: str,
     workspace_id: str,
 ) -> Tuple[str, Optional[int]]:
-    """
-    Fetch a Zerobus-scoped OAuth token. Use ``zerobus.get_token`` instead.
-
-    Returns:
-        ``(access_token, expires_at_unix_ms)``; the expiry is ``None`` if the
-        server reported no lifetime.
-    """
+    """Backs ``zerobus.get_token``; returns ``(access_token, expires_at_unix_ms)``."""
     ...
 
 # =============================================================================
@@ -859,13 +853,7 @@ class aio:
         client_secret: str,
         workspace_id: str,
     ) -> Tuple[str, Optional[int]]:
-        """
-        Fetch a Zerobus-scoped OAuth token. Use ``zerobus.sdk.aio.get_token`` instead.
-
-        Returns:
-            ``(access_token, expires_at_unix_ms)``; the expiry is ``None`` if the
-            server reported no lifetime.
-        """
+        """Backs ``zerobus.sdk.aio.get_token``; returns ``(access_token, expires_at_unix_ms)``."""
         ...
 
 # Arrow Flight

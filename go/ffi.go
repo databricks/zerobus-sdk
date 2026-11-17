@@ -932,8 +932,7 @@ func streamClose(streamPtr unsafe.Pointer) error {
 	return nil
 }
 
-// getToken fetches a Zerobus OAuth token. expiresAtMs is 0 if the server
-// reported no lifetime.
+// expiresAtMs is 0 if the server reported no lifetime.
 func getToken(workspaceURL, tableName, clientID, clientSecret, workspaceID string) (accessToken string, expiresAtMs uint64, err error) {
 	cWorkspaceURL := C.CString(workspaceURL)
 	defer C.free(unsafe.Pointer(cWorkspaceURL))

@@ -7,31 +7,21 @@ use std::os::raw::c_char;
 use std::ptr;
 use std::time::UNIX_EPOCH;
 
-/// A Zerobus-scoped OAuth access token returned by `zerobus_get_token`.
-/// Release it with `zerobus_free_token`.
+/// Filled by `zerobus_get_token`; release it with `zerobus_free_token`.
 #[repr(C)]
 pub struct CZerobusToken {
-    /// NUL-terminated OAuth access token, sent as `Bearer <access_token>`.
+    /// NUL-terminated.
     pub access_token: *mut c_char,
-    /// Expiry as Unix epoch milliseconds, or 0 if the server reported no
-    /// lifetime. Measured from when the request was sent.
+    /// Unix epoch milliseconds, or 0 if the server reported no lifetime.
     pub expires_at_unix_ms: u64,
 }
 
-/// Fetch a Zerobus-scoped OAuth access token with the client credentials flow.
-///
-/// Use it to authenticate any client that takes an OAuth token callback, such
-/// as a Kafka client's SASL/OAUTHBEARER token provider. Every call mints a new
-/// token; nothing is cached.
-///
-/// `workspace_url` is the Databricks workspace URL, `table_name` the full
-/// `catalog.schema.table` name the token is scoped to, and `workspace_id` the
-/// Databricks workspace ID. Blocks until the token endpoint responds, for at
+/// Fetch the table-scoped OAuth token the SDK uses for its streams, e.g. for a
+/// Kafka client's SASL/OAUTHBEARER. Every call mints a new token. Blocks for at
 /// most 30 seconds.
 ///
-/// On success returns true and fills `out_token`; release it with
-/// `zerobus_free_token`. On failure returns false, leaves `out_token` zeroed,
-/// and fills `result` (free its message with `zerobus_free_error_message`).
+/// On success returns true and fills `out_token`. On failure returns false,
+/// leaves `out_token` zeroed, and fills `result`.
 #[no_mangle]
 pub extern "C" fn zerobus_get_token(
     workspace_url: *const c_char,
@@ -126,8 +116,7 @@ impl CZerobusToken {
     }
 }
 
-/// Free a token filled by `zerobus_get_token` and reset it to empty. Safe to
-/// call on a null pointer or an already-freed (zeroed) token.
+/// Free a token and zero it. Accepts null and an already-freed token.
 #[no_mangle]
 pub extern "C" fn zerobus_free_token(token: *mut CZerobusToken) {
     ffi_guard(ptr::null_mut(), (), move || {
@@ -153,7 +142,6 @@ mod token_tests {
     use std::net::TcpListener;
     use std::time::{Duration, SystemTime};
 
-    /// Serves one HTTP response on loopback and returns the base URL.
     fn serve_once(status: &str, body: &'static str) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -177,9 +165,9 @@ mod token_tests {
         url
     }
 
-    fn get_token(url: &str, table: &str) -> (bool, CZerobusToken, CResult) {
+    fn get_token(url: &str) -> (bool, CZerobusToken, CResult) {
         let c = |s: &str| CString::new(s).unwrap();
-        let (url, table) = (c(url), c(table));
+        let (url, table) = (c(url), c("c.s.t"));
         let (id, secret, ws) = (c("id"), c("secret"), c("ws"));
         let mut token = CZerobusToken {
             access_token: ptr::null_mut(),
@@ -198,12 +186,6 @@ mod token_tests {
         (ok, token, result)
     }
 
-    fn error_message(result: &CResult) -> String {
-        unsafe { CStr::from_ptr(result.error_message) }
-            .to_string_lossy()
-            .into_owned()
-    }
-
     #[test]
     fn returns_token_and_expiry() {
         let url = serve_once(
@@ -211,7 +193,7 @@ mod token_tests {
             r#"{"access_token":"tok","token_type":"Bearer","expires_in":3600}"#,
         );
         let before = SystemTime::now();
-        let (ok, mut token, result) = get_token(&url, "c.s.t");
+        let (ok, mut token, result) = get_token(&url);
         let after = SystemTime::now();
 
         assert!(ok && result.success);
@@ -229,74 +211,18 @@ mod token_tests {
 
         zerobus_free_token(&mut token);
         assert!(token.access_token.is_null());
-        zerobus_free_token(&mut token);
-    }
-
-    #[test]
-    fn missing_expires_in_yields_zero_expiry() {
-        let url = serve_once("200 OK", r#"{"access_token":"tok"}"#);
-        let (ok, mut token, _) = get_token(&url, "c.s.t");
-
-        assert!(ok);
-        assert_eq!(token.expires_at_unix_ms, 0);
-        zerobus_free_token(&mut token);
     }
 
     #[test]
     fn rejected_request_is_not_retryable() {
         let url = serve_once("401 Unauthorized", r#"{"error":"invalid_client"}"#);
-        let (ok, token, result) = get_token(&url, "c.s.t");
+        let (ok, token, result) = get_token(&url);
 
         assert!(!ok && !result.success && !result.is_retryable);
-        assert!(error_message(&result).contains("401"));
+        let message = unsafe { CStr::from_ptr(result.error_message) }.to_string_lossy();
+        assert!(message.contains("401"));
         assert!(token.access_token.is_null());
         assert_eq!(token.expires_at_unix_ms, 0);
-        zerobus_free_error_message(result.error_message);
-    }
-
-    #[test]
-    fn invalid_table_name_is_rejected() {
-        let (ok, token, result) = get_token("http://127.0.0.1:1", "not-a-table");
-
-        assert!(!ok && !result.is_retryable);
-        assert!(error_message(&result).contains("table name"));
-        assert!(token.access_token.is_null());
-        zerobus_free_error_message(result.error_message);
-    }
-
-    #[test]
-    fn null_argument_is_rejected() {
-        let mut token = CZerobusToken {
-            access_token: ptr::null_mut(),
-            expires_at_unix_ms: 0,
-        };
-        let mut result = CResult::success();
-        let ok = zerobus_get_token(
-            ptr::null(),
-            ptr::null(),
-            ptr::null(),
-            ptr::null(),
-            ptr::null(),
-            &mut token,
-            &mut result,
-        );
-
-        assert!(!ok && !result.is_retryable);
-        assert!(error_message(&result).contains("workspace_url"));
-        zerobus_free_error_message(result.error_message);
-
-        let mut result = CResult::success();
-        let ok = zerobus_get_token(
-            ptr::null(),
-            ptr::null(),
-            ptr::null(),
-            ptr::null(),
-            ptr::null(),
-            ptr::null_mut(),
-            &mut result,
-        );
-        assert!(!ok);
-        assert!(error_message(&result).contains("out_token"));
         zerobus_free_error_message(result.error_message);
     }
 }

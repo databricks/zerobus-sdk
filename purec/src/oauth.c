@@ -10,8 +10,7 @@
 #include "sdk.h"
 #include "zerobus/oauth.h"
 
-/* The limit a stream's token request has under the default recovery
- * timeout. */
+/* Matches a stream's token request under the default recovery timeout. */
 #define TOKEN_TIMEOUT_MS 15000u
 
 static uint64_t unix_time_ms(void)

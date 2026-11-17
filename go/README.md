@@ -429,22 +429,12 @@ For example, a [confluent-kafka-go](https://github.com/confluentinc/confluent-ka
 for event := range producer.Events() {
     switch event.(type) {
     case kafka.OAuthBearerTokenRefresh:
-        tok, err := zerobus.GetToken(
-            os.Getenv("DATABRICKS_WORKSPACE_URL"),
-            os.Getenv("ZEROBUS_TABLE_NAME"),
-            os.Getenv("DATABRICKS_CLIENT_ID"),
-            os.Getenv("DATABRICKS_CLIENT_SECRET"),
-            workspaceID,
-        )
-        if err != nil {
-            producer.SetOAuthBearerTokenFailure(err.Error())
-            continue
+        tok, err := zerobus.GetToken(workspaceURL, tableName, clientID, clientSecret, workspaceID)
+        if err == nil {
+            err = producer.SetOAuthBearerToken(kafka.OAuthBearerToken{
+                TokenValue: tok.AccessToken, Expiration: tok.ExpiresAt, Principal: clientID,
+            })
         }
-        err = producer.SetOAuthBearerToken(kafka.OAuthBearerToken{
-            TokenValue: tok.AccessToken,
-            Expiration: tok.ExpiresAt,
-            Principal:  os.Getenv("DATABRICKS_CLIENT_ID"),
-        })
         if err != nil {
             producer.SetOAuthBearerTokenFailure(err.Error())
         }

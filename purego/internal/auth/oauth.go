@@ -46,7 +46,6 @@ type OAuthTokenProvider struct {
 	cacheOpts []CacheOption
 }
 
-// clientCredentials is everything a single client-credentials mint needs.
 type clientCredentials struct {
 	clientID     string
 	clientSecret string
@@ -55,7 +54,6 @@ type clientCredentials struct {
 	client       *http.Client
 }
 
-// defaultHTTPTimeout bounds a token request made with the default HTTP client.
 const defaultHTTPTimeout = 30 * time.Second
 
 // OAuthOption configures an [OAuthTokenProvider].
@@ -234,13 +232,9 @@ func (p *OAuthTokenProvider) FetchToken(ctx context.Context, tableName string) (
 	return fetched.token, nil
 }
 
-// MintToken mints one token for tableName without a provider or cache, so
-// every call issues a fresh request. expiresAt is anchored to just before the
-// request is sent, so it never overstates the token's lifetime; it is zero
-// when the server reports no usable expires_in.
-//
-// Invalid input fails before any request with a plain error; a failed request
-// returns a [*TokenError] carrying its retryability.
+// MintToken mints one uncached token. expiresAt is measured from when the
+// request was sent, or zero if the server reported no lifetime. Invalid input
+// returns a plain error; a failed request returns a [*TokenError].
 func MintToken(
 	ctx context.Context,
 	ucEndpoint, tableName, clientID, clientSecret, workspaceID string,
@@ -628,8 +622,8 @@ func isUsableAsHeader(token string) bool {
 	return token != ""
 }
 
-// validateClientCredentials checks the inputs every client-credentials mint
-// needs and returns ucEndpoint normalized (trimmed, no trailing slash).
+// validateClientCredentials returns ucEndpoint trimmed of whitespace and
+// trailing slashes.
 func validateClientCredentials(ucEndpoint, clientID, clientSecret string) (string, error) {
 	ucEndpoint = strings.TrimRight(strings.TrimSpace(ucEndpoint), "/")
 	if ucEndpoint == "" {

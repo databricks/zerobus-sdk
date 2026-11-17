@@ -1,4 +1,4 @@
-//! JNI binding for the standalone OAuth token utility.
+//! JNI binding for `ZerobusSdk.getToken`.
 
 use crate::errors::{throw_from_zerobus_error, throw_non_retriable_exception};
 use crate::runtime::block_on;
@@ -9,8 +9,8 @@ use jni::JNIEnv;
 use std::ptr;
 use std::time::UNIX_EPOCH;
 
-/// Fetch a Zerobus-scoped OAuth token. Returns the access token and writes its
-/// expiry (Unix epoch milliseconds, or 0 if unknown) into `expiresAtOut[0]`.
+/// Returns the access token and writes its expiry (Unix epoch ms, or 0 if
+/// unknown) into `expiresAtOut[0]`.
 ///
 /// # JNI Signature
 /// ```java

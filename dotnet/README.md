@@ -414,34 +414,16 @@ writing to Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/
 can authenticate with SASL/OAUTHBEARER:
 
 ```csharp
-using Confluent.Kafka;
-using Databricks.Zerobus;
-
-var workspaceUrl = Environment.GetEnvironmentVariable("DATABRICKS_WORKSPACE_URL")!;
-var workspaceId = "<workspace-id>";
-var tableName = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")!;
-var clientId = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_ID")!;
-var clientSecret = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_SECRET")!;
-
-var config = new ProducerConfig
-{
-    BootstrapServers = bootstrapServers,
-    SecurityProtocol = SecurityProtocol.SaslSsl,
-    SaslMechanism = SaslMechanism.OAuthBearer,
-    Acks = Acks.All,
-};
-
+// config sets SecurityProtocol.SaslSsl and SaslMechanism.OAuthBearer.
 using var producer = new ProducerBuilder<Null, string>(config)
     .SetOAuthBearerTokenRefreshHandler((client, _) =>
     {
         try
         {
             var token = ZerobusSdk.GetToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
-            // The client needs an expiry; refresh again soon if the server reported none.
-            var expiresAt = token.ExpiresAt ?? DateTimeOffset.UtcNow.AddMinutes(5);
-            client.OAuthBearerSetToken(token.AccessToken, expiresAt.ToUnixTimeMilliseconds(), clientId);
+            client.OAuthBearerSetToken(token.AccessToken, token.ExpiresAt!.Value.ToUnixTimeMilliseconds(), clientId);
         }
-        catch (ZerobusException ex)
+        catch (Exception ex)
         {
             client.OAuthBearerSetTokenFailure(ex.Message);
         }

@@ -1,4 +1,3 @@
-// Implementation of get_token (declared in zerobus/token.hpp).
 #include "zerobus/token.hpp"
 
 #include "detail/ffi_util.hpp"
@@ -8,7 +7,7 @@ namespace zerobus {
 
 namespace {
 
-// Frees the FFI token on every exit, including when copying it out throws.
+// Frees the token even if copying it out throws.
 struct TokenGuard {
   CZerobusToken token{};
   ~TokenGuard() { zerobus_free_token(&token); }

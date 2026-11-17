@@ -1,8 +1,4 @@
-"""
-Zerobus OAuth tokens for clients outside the SDK's own streams.
-
-This module defines :class:`OAuthToken`, the result of ``get_token``.
-"""
+"""The token returned by ``get_token``."""
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -11,13 +7,12 @@ from typing import Optional, Tuple
 
 @dataclass(frozen=True)
 class OAuthToken:
-    """A Zerobus-scoped Databricks OAuth access token, returned by ``get_token``.
+    """A Zerobus-scoped OAuth token. ``repr`` omits ``access_token``.
 
     Attributes:
-        access_token: The bearer token. Excluded from ``repr`` so it isn't logged.
-        expires_at: When the token expires, as a timezone-aware UTC datetime
-            measured from when the request was sent; ``None`` if the server
-            reported no lifetime.
+        access_token: The bearer token.
+        expires_at: UTC expiry, measured from when the request was sent;
+            ``None`` if the server reported no lifetime.
     """
 
     access_token: str = field(repr=False)

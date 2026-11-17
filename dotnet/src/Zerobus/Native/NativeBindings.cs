@@ -117,13 +117,10 @@ internal struct CRecordArray
     public nuint Len;
 }
 
-/// <summary>
-/// A Zerobus-scoped OAuth access token filled by zerobus_get_token.
-/// </summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct CZerobusToken
 {
-    public IntPtr AccessToken;    // char* — must be freed with zerobus_free_token
+    public IntPtr AccessToken;    // freed by zerobus_free_token
     public ulong ExpiresAtUnixMs; // 0 if the server reported no lifetime
 }
 

@@ -676,16 +676,9 @@ const kafka = new Kafka({
   ssl: true,
   sasl: {
     mechanism: 'oauthbearer',
-    oauthBearerProvider: async () => {
-      const token = await getToken(
-        process.env.DATABRICKS_WORKSPACE_URL!,
-        process.env.ZEROBUS_TABLE_NAME!,
-        process.env.DATABRICKS_CLIENT_ID!,
-        process.env.DATABRICKS_CLIENT_SECRET!,
-        workspaceId
-      );
-      return { value: token.accessToken };
-    },
+    oauthBearerProvider: async () => ({
+      value: (await getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId)).accessToken,
+    }),
   },
 });
 ```

@@ -235,17 +235,15 @@ typedef struct CZerobusProtoSchema {
 } CZerobusProtoSchema;
 
 /**
- * A Zerobus-scoped OAuth access token returned by `zerobus_get_token`.
- * Release it with `zerobus_free_token`.
+ * Filled by `zerobus_get_token`; release it with `zerobus_free_token`.
  */
 typedef struct CZerobusToken {
   /**
-   * NUL-terminated OAuth access token, sent as `Bearer <access_token>`.
+   * NUL-terminated.
    */
   char *access_token;
   /**
-   * Expiry as Unix epoch milliseconds, or 0 if the server reported no
-   * lifetime. Measured from when the request was sent.
+   * Unix epoch milliseconds, or 0 if the server reported no lifetime.
    */
   uint64_t expires_at_unix_ms;
 } CZerobusToken;
@@ -1010,20 +1008,12 @@ void zerobus_free_proto_bytes(uint8_t *data, uintptr_t len);
 void zerobus_proto_schema_free(struct CZerobusProtoSchema *schema);
 
 /**
- * Fetch a Zerobus-scoped OAuth access token with the client credentials flow.
- *
- * Use it to authenticate any client that takes an OAuth token callback, such
- * as a Kafka client's SASL/OAUTHBEARER token provider. Every call mints a new
- * token; nothing is cached.
- *
- * `workspace_url` is the Databricks workspace URL, `table_name` the full
- * `catalog.schema.table` name the token is scoped to, and `workspace_id` the
- * Databricks workspace ID. Blocks until the token endpoint responds, for at
+ * Fetch the table-scoped OAuth token the SDK uses for its streams, e.g. for a
+ * Kafka client's SASL/OAUTHBEARER. Every call mints a new token. Blocks for at
  * most 30 seconds.
  *
- * On success returns true and fills `out_token`; release it with
- * `zerobus_free_token`. On failure returns false, leaves `out_token` zeroed,
- * and fills `result` (free its message with `zerobus_free_error_message`).
+ * On success returns true and fills `out_token`. On failure returns false,
+ * leaves `out_token` zeroed, and fills `result`.
  */
 bool zerobus_get_token(const char *workspace_url,
                        const char *table_name,
@@ -1034,8 +1024,7 @@ bool zerobus_get_token(const char *workspace_url,
                        struct CResult *result);
 
 /**
- * Free a token filled by `zerobus_get_token` and reset it to empty. Safe to
- * call on a null pointer or an already-freed (zeroed) token.
+ * Free a token and zero it. Accepts null and an already-freed token.
  */
 void zerobus_free_token(struct CZerobusToken *token);
 

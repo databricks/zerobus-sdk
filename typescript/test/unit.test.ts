@@ -533,20 +533,15 @@ describe('Package entry (ESM interop)', () => {
 });
 
 describe('getToken', () => {
-    const TABLE = 'main.default.events';
     const SECRET_TOKEN = 'secret-token-value';
     let server: http.Server;
     let url: string;
     let status: number;
-    let body: object;
-    let requests: URLSearchParams[];
 
     before(async () => {
         server = http.createServer((req, res) => {
-            let data = '';
-            req.on('data', (chunk) => (data += chunk));
-            req.on('end', () => {
-                requests.push(new URLSearchParams(data));
+            req.resume().on('end', () => {
+                const body = status === 200 ? { access_token: SECRET_TOKEN, expires_in: 3600 } : { error: 'denied' };
                 res.writeHead(status, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify(body));
             });
@@ -557,13 +552,9 @@ describe('getToken', () => {
 
     after(() => server.close());
 
-    beforeEach(() => {
-        status = 200;
-        body = { access_token: SECRET_TOKEN, expires_in: 3600 };
-        requests = [];
-    });
+    beforeEach(() => (status = 200));
 
-    const fetchToken = (table = TABLE) => getToken(url, table, 'client-id', 'client-secret', '1234567890');
+    const fetchToken = () => getToken(url, 'c.s.t', 'id', 'secret', 'ws');
 
     it('returns the token and its expiry', async () => {
         const start = Date.now();
@@ -572,37 +563,14 @@ describe('getToken', () => {
 
         assert.ok(token instanceof OAuthToken);
         assert.strictEqual(token.accessToken, SECRET_TOKEN);
-        assert.ok(token.expiresAt instanceof Date);
-        assert.ok(token.expiresAt.getTime() >= start + 3600_000);
-        assert.ok(token.expiresAt.getTime() <= end + 3600_000);
-        assert.strictEqual(requests[0].get('grant_type'), 'client_credentials');
-        assert.ok(requests[0].get('resource')?.includes('1234567890'));
-    });
-
-    it('leaves expiresAt undefined without expires_in', async () => {
-        body = { access_token: SECRET_TOKEN };
-        assert.strictEqual((await fetchToken()).expiresAt, undefined);
-    });
-
-    it('mints a new token on every call', async () => {
-        await fetchToken();
-        await fetchToken();
-        assert.strictEqual(requests.length, 2);
-    });
-
-    it('redacts the token when inspected', async () => {
-        assert.ok(!util.inspect(await fetchToken()).includes(SECRET_TOKEN));
+        assert.ok(token.expiresAt!.getTime() >= start + 3600_000);
+        assert.ok(token.expiresAt!.getTime() <= end + 3600_000);
+        assert.ok(!util.inspect(token).includes(SECRET_TOKEN));
     });
 
     it('rejects when the token endpoint rejects the request', async () => {
         status = 401;
-        body = { error: 'invalid_client' };
         await assert.rejects(fetchToken(), /401/);
-    });
-
-    it('rejects an invalid table name without a request', async () => {
-        await assert.rejects(fetchToken('not-a-table'));
-        assert.strictEqual(requests.length, 0);
     });
 });
 

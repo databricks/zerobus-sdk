@@ -436,8 +436,6 @@ writing to Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/
 can authenticate with SASL/OAUTHBEARER:
 
 ```python
-import os
-
 from kafka import KafkaProducer
 from kafka.sasl.oauth import AbstractTokenProvider
 from zerobus import get_token
@@ -445,13 +443,7 @@ from zerobus import get_token
 
 class ZerobusTokenProvider(AbstractTokenProvider):
     def token(self):
-        return get_token(
-            os.environ["DATABRICKS_WORKSPACE_URL"],
-            os.environ["ZEROBUS_TABLE_NAME"],
-            os.environ["DATABRICKS_CLIENT_ID"],
-            os.environ["DATABRICKS_CLIENT_SECRET"],
-            workspace_id,
-        ).access_token
+        return get_token(workspace_url, table_name, client_id, client_secret, workspace_id).access_token
 
 
 producer = KafkaProducer(
@@ -459,7 +451,6 @@ producer = KafkaProducer(
     security_protocol="SASL_SSL",
     sasl_mechanism="OAUTHBEARER",
     sasl_oauth_token_provider=ZerobusTokenProvider(),
-    acks="all",
 )
 ```
 

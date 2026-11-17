@@ -1036,22 +1036,20 @@ For example, a `kafka-clients` producer writing to Zerobus'
 authenticate with SASL/OAUTHBEARER through a login callback handler:
 
 ```java
+// Producer config: sasl.mechanism=OAUTHBEARER, sasl.login.callback.handler.class=ZerobusLoginCallbackHandler.
+// configure() reads the getToken arguments; close() is a no-op.
 public class ZerobusLoginCallbackHandler implements AuthenticateCallbackHandler {
     @Override
     public void handle(Callback[] callbacks) throws IOException, UnsupportedCallbackException {
         for (Callback callback : callbacks) {
-            if (!(callback instanceof OAuthBearerTokenCallback)) {
-                throw new UnsupportedCallbackException(callback);
-            }
+            if (!(callback instanceof OAuthBearerTokenCallback)) throw new UnsupportedCallbackException(callback);
             OAuthToken token;
             try {
                 token = ZerobusSdk.getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
             } catch (ZerobusException e) {
                 throw new IOException(e);
             }
-            long lifetimeMs = token.getExpiresAt()
-                    .orElseThrow(() -> new IOException("Zerobus token has no expiry"))
-                    .toEpochMilli();
+            long lifetimeMs = token.getExpiresAt().orElseThrow(() -> new IOException("no expiry")).toEpochMilli();
             ((OAuthBearerTokenCallback) callback).token(new OAuthBearerToken() {
                 public String value() { return token.getAccessToken(); }
                 public long lifetimeMs() { return lifetimeMs; }
@@ -1061,11 +1059,7 @@ public class ZerobusLoginCallbackHandler implements AuthenticateCallbackHandler 
             });
         }
     }
-
-    // configure() reads the workspace URL, table name, credentials, and workspace ID; close() is a no-op.
 }
-// Producer config: security.protocol=SASL_SSL, sasl.mechanism=OAUTHBEARER,
-// sasl.login.callback.handler.class=ZerobusLoginCallbackHandler
 ```
 
 See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)

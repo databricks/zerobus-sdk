@@ -33,33 +33,15 @@ export declare class ZerobusSdk extends NativeZerobusSdk {
   recreateStream(stream: ZerobusStream): Promise<ZerobusStream>
 }
 
-/**
- * A Zerobus-scoped Databricks OAuth access token, returned by {@link getToken}.
- * `util.inspect` (and so `console.log`) redacts `accessToken`.
- */
+/** Returned by {@link getToken}. `util.inspect` redacts `accessToken`. */
 export declare class OAuthToken {
-  /** The bearer token. */
   readonly accessToken: string
-  /**
-   * When the token expires, measured from when the request was sent; `undefined` if the
-   * server reported no lifetime.
-   */
+  /** Measured from when the request was sent; `undefined` if the server reported no lifetime. */
   readonly expiresAt: Date | undefined
 }
 
 /**
- * Fetches a Zerobus-scoped OAuth token for use outside the SDK's own streams.
- *
- * Mints the same token the SDK uses for its streams (OAuth client credentials, scoped to
- * writing `tableName`), for clients that take an OAuth token callback, e.g. a Kafka producer
- * using SASL/OAUTHBEARER. Each call fetches a new token; there is no caching, so call it from
- * the client's refresh hook.
- *
- * @param workspaceUrl - The Databricks workspace URL.
- * @param tableName - The target table, as `catalog.schema.table`.
- * @param clientId - The service principal's OAuth client ID.
- * @param clientSecret - The service principal's OAuth client secret.
- * @param workspaceId - The numeric workspace ID.
- * @throws If the input is invalid, the token endpoint rejects the request, or it is unreachable.
+ * Fetches the table-scoped OAuth token the SDK uses for its streams, e.g. for a Kafka
+ * client's SASL/OAUTHBEARER. Every call mints a new token.
  */
 export declare function getToken(workspaceUrl: string, tableName: string, clientId: string, clientSecret: string, workspaceId: string): Promise<OAuthToken>

@@ -284,29 +284,26 @@ For example, a librdkafka producer writing to Zerobus'
 can refresh its token like this:
 
 ```cpp
+// Members hold the get_token arguments. Register with
+// conf->set("oauthbearer_token_refresh_cb", &refresh_cb, errstr).
 class ZerobusTokenRefresh : public RdKafka::OAuthBearerTokenRefreshCb {
  public:
-  void oauthbearer_token_refresh_cb(RdKafka::Handle* handle,
-                                    const std::string&) override {
+  void oauthbearer_token_refresh_cb(RdKafka::Handle* handle, const std::string&) override {
+    std::string errstr;
     try {
-      zerobus::OAuthToken token = zerobus::get_token(
-          workspace_url, table_name, client_id, client_secret, workspace_id);
-      auto lifetime_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                             token.expires_at.value().time_since_epoch())
-                             .count();
-      std::string errstr;
-      if (handle->oauthbearer_set_token(token.access_token, lifetime_ms,
-                                        client_id, {}, errstr) !=
+      auto token = zerobus::get_token(workspace_url, table_name, client_id, client_secret, workspace_id);
+      auto lifetime = token.expires_at.value().time_since_epoch();
+      auto lifetime_ms = std::chrono::duration_cast<std::chrono::milliseconds>(lifetime).count();
+      if (handle->oauthbearer_set_token(token.access_token, lifetime_ms, client_id, {}, errstr) ==
           RdKafka::ERR_NO_ERROR) {
-        handle->oauthbearer_set_token_failure(errstr);
+        return;
       }
     } catch (const std::exception& e) {
-      handle->oauthbearer_set_token_failure(e.what());
+      errstr = e.what();
     }
+    handle->oauthbearer_set_token_failure(errstr);
   }
-  // workspace_url, table_name, client_id, client_secret, workspace_id members
 };
-// conf->set("oauthbearer_token_refresh_cb", &refresh_cb, errstr);
 ```
 
 See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)

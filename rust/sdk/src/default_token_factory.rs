@@ -47,18 +47,14 @@ impl MintReason {
 /// Bounds a standalone mint; stream creation is bounded by its recovery timeout.
 const DIRECT_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A Zerobus-scoped OAuth 2.0 access token and its expiry, returned by
-/// [`DefaultTokenFactory::get_token_with_expiry`].
-///
-/// `Debug` redacts the token so it can't leak into logs.
+/// Returned by [`DefaultTokenFactory::get_token_with_expiry`]. `Debug` redacts
+/// the token.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OAuthToken {
-    /// The OAuth 2.0 access token, sent as `Bearer <access_token>`.
     pub access_token: String,
-    /// When the token expires, or `None` if the server reported no lifetime.
-    /// Measured from when the request was sent, so it never overstates the
-    /// token's validity.
+    /// `None` if the server reported no lifetime. Measured from when the
+    /// request was sent.
     pub expires_at: Option<SystemTime>,
 }
 
@@ -113,13 +109,9 @@ impl DefaultTokenFactory {
         .map(|token| token.access_token)
     }
 
-    /// Like [`get_token`](Self::get_token), but also returns when the token
-    /// expires.
-    ///
-    /// Use it to plug Zerobus authentication into any client that takes an
-    /// OAuth token callback, such as a Kafka client's SASL/OAUTHBEARER token
-    /// provider. Every call mints a fresh token, so let the client decide when
-    /// to call it (for example, on reconnect or shortly before `expires_at`).
+    /// Like [`get_token`](Self::get_token), but also returns the token's
+    /// expiry. Use it to authenticate clients of Zerobus' other API protocols,
+    /// e.g. Kafka's SASL/OAUTHBEARER. Every call mints a new token.
     ///
     /// # Arguments
     ///

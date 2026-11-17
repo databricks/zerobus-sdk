@@ -10,7 +10,7 @@
 namespace zerobus {
 namespace detail {
 
-/// Copies a token out of the FFI struct, which the caller still owns.
+/// Copies; the caller still owns `token`.
 inline OAuthToken to_oauth_token(const CZerobusToken& token) {
   OAuthToken out{token.access_token, std::nullopt};
   if (token.expires_at_unix_ms != 0) {

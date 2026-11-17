@@ -517,42 +517,26 @@ For example, an [rdkafka](https://crates.io/crates/rdkafka) producer writing to 
 
 ```rust
 use databricks_zerobus_ingest_sdk::DefaultTokenFactory;
-use rdkafka::client::{ClientContext, OAuthToken as KafkaToken};
+use rdkafka::client::{ClientContext, OAuthToken};
 use std::time::UNIX_EPOCH;
 
-struct ZerobusAuth {
-    runtime: tokio::runtime::Handle,
-    workspace_url: String, // see the connection URL table linked below
-    table_name: String,
-    client_id: String,
-    client_secret: String,
-    workspace_id: String,
-}
-
+// ZerobusAuth holds a tokio runtime handle and the get_token arguments. Create the
+// producer with it as its context and sasl.mechanism=OAUTHBEARER.
 impl ClientContext for ZerobusAuth {
     const ENABLE_REFRESH_OAUTH_TOKEN: bool = true;
 
-    fn generate_oauth_token(
-        &self,
-        _config: Option<&str>,
-    ) -> Result<KafkaToken, Box<dyn std::error::Error>> {
+    fn generate_oauth_token(&self, _: Option<&str>) -> Result<OAuthToken, Box<dyn std::error::Error>> {
         let token = self.runtime.block_on(DefaultTokenFactory::get_token_with_expiry(
-            &self.workspace_url,
-            &self.table_name,
-            &self.client_id,
-            &self.client_secret,
-            &self.workspace_id,
+            &self.workspace_url, &self.table_name, &self.client_id, &self.client_secret, &self.workspace_id,
         ))?;
         let expires_at = token.expires_at.ok_or("token has no expiry")?;
-        Ok(KafkaToken {
+        Ok(OAuthToken {
             token: token.access_token,
             principal_name: self.client_id.clone(),
             lifetime_ms: expires_at.duration_since(UNIX_EPOCH)?.as_millis() as i64,
         })
     }
 }
-// Set security.protocol=SASL_SSL and sasl.mechanism=OAUTHBEARER, and create the
-// producer with ZerobusAuth as its context.
 ```
 
 See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id) for the workspace URL and workspace ID, and the Zerobus Kafka documentation linked above for the rest of the producer setup.

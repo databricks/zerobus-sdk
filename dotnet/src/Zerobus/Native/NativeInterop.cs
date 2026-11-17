@@ -1060,9 +1060,6 @@ internal static class NativeInterop
         return ptr;
     }
 
-    /// <summary>
-    /// Fetches a Zerobus-scoped OAuth token. Blocks until the token endpoint responds.
-    /// </summary>
     public static OAuthToken GetToken(
         string workspaceUrl,
         string tableName,

@@ -169,7 +169,7 @@ public sealed class MockServerFixture : IAsyncDisposable
 }
 
 /// <summary>
-/// Serves a fixed response on <c>POST /oidc/v1/token</c>, the workspace OAuth token endpoint.
+/// Answers every <c>POST /oidc/v1/token</c> with a fixed response.
 /// </summary>
 public sealed class TokenEndpointFixture : IAsyncDisposable
 {
@@ -183,10 +183,6 @@ public sealed class TokenEndpointFixture : IAsyncDisposable
         _app = app;
     }
 
-    /// <summary>
-    /// Starts a token endpoint on a random available port that answers every request
-    /// with <paramref name="statusCode"/> and <paramref name="body"/>.
-    /// </summary>
     public static async Task<TokenEndpointFixture> StartAsync(int statusCode, string body)
     {
         var builder = WebApplication.CreateBuilder();
