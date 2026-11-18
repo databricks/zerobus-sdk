@@ -80,4 +80,5 @@ examples: build
 	dotnet build examples/JsonSingle
 	dotnet build examples/JsonBatch
 	dotnet build examples/ProtoSingle
+	dotnet build examples/JsonPat
 	@echo "✓ Examples built successfully"

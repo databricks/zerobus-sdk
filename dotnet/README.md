@@ -171,6 +171,70 @@ using var stream = sdk.CreateStreamWithHeadersProvider(
     options);  // optional
 ```
 
+#### Personal access token (Private Preview)
+
+> **Private Preview.** PAT authentication for Zerobus requires server-side enablement.
+
+The `*WithPersonalAccessToken` factories authenticate with a Databricks personal access
+token (PAT). Create the PAT with the `zerobus` API scope in the workspace that the Zerobus
+endpoint belongs to. The SDK sends it as a bearer token when it creates or recovers a
+stream. It does not exchange, cache, or refresh the token, and it never logs the token or
+includes it in error messages. Once the token expires or is revoked, creating or recovering
+a stream fails with a non-retryable `ZerobusException` (`IsRetryable` is `false`); create a
+new stream with a new token. A `null` token throws `ArgumentNullException`, and an empty
+token throws a non-retryable `ZerobusException`.
+
+PAT authentication does not use the workspace URL, so `UnityCatalogUrl` can be omitted.
+See [`examples/JsonPat`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonPat) for a runnable version.
+
+```csharp
+using var sdk = ZerobusSdk.CreateBuilder()
+    .Endpoint(serverEndpoint)
+    .Build();
+
+using var stream = sdk.CreateJsonStreamWithPersonalAccessToken(
+    "catalog.schema.table",
+    token,
+    options);  // optional
+
+for (int id = 1; id <= 100; id++)
+{
+    stream.IngestRecord($$"""{"id": {{id}}, "message": "Hello"}""");
+}
+stream.Flush();
+```
+
+Each factory also has an `Async` variant.
+
+#### `CreateJsonStreamWithPersonalAccessToken`
+
+Creates a JSON-only stream with personal access token authentication (Private Preview),
+as shown in the example above.
+
+#### `CreateProtoStreamWithPersonalAccessToken`
+
+Creates a protobuf-only stream with personal access token authentication (Private Preview).
+
+```csharp
+using var stream = sdk.CreateProtoStreamWithPersonalAccessToken(
+    "catalog.schema.table",
+    descriptorProto,
+    token,
+    options);  // optional
+```
+
+#### `CreateStreamWithPersonalAccessToken`
+
+Creates the untyped stream with personal access token authentication (Private Preview).
+
+```csharp
+var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
+using var stream = sdk.CreateStreamWithPersonalAccessToken(
+    new TableProperties("catalog.schema.table"),
+    token,
+    options);  // the default RecordType is Proto, which needs a descriptor
+```
+
 #### `RecreateStream`
 
 Recreates a stream for recovery after the original stream has failed or closed.
@@ -371,7 +435,8 @@ var options = StreamConfigurationOptions.Default with
 | `StreamPausedMaxWaitTimeMs` | `null`    | Graceful close wait time     |
 
 Typed factories set `RecordType` automatically. You only need to set it manually when using
-the untyped `CreateStream` or `CreateStreamWithHeadersProvider` APIs.
+the untyped `CreateStream`, `CreateStreamWithHeadersProvider`, or
+`CreateStreamWithPersonalAccessToken` APIs.
 
 ### Error Handling
 
@@ -521,6 +586,7 @@ dotnet/
     ├── JsonSingle/                            # Single JSON record ingestion
     ├── JsonBatch/                             # Batch JSON record ingestion
     ├── ProtoSingle/                           # Single protobuf record ingestion
+    └── JsonPat/                               # JSON ingestion with a personal access token
 ```
 
 ## Architecture

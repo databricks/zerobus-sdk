@@ -49,8 +49,8 @@ public sealed class ZerobusSdk : IDisposable
 
     /// <summary>
     /// Returns a new builder for constructing a <see cref="ZerobusSdk"/> with
-    /// optional settings such as application name, TLS override, or a Unity
-    /// Catalog URL that can be omitted when using a custom headers provider.
+    /// optional settings such as application name, TLS override, or the workspace
+    /// URL (not needed with a custom headers provider or a personal access token).
     /// </summary>
     /// <returns>A <see cref="ZerobusSdkBuilder"/> ready to configure and build.</returns>
     /// <example>
@@ -490,6 +490,305 @@ public sealed class ZerobusSdk : IDisposable
             .ConfigureAwait(false);
 
         // The FFI owns the provider handle now; the stream keeps no reference.
+        return new ZerobusStream(streamPtr);
+    }
+
+    /// <summary>
+    /// Creates a new JSON or Protocol Buffer stream authenticated with a Databricks
+    /// personal access token (PAT).
+    /// </summary>
+    /// <param name="tableProperties">Table properties including name and optional protobuf descriptor.</param>
+    /// <param name="token">Personal access token created with the <c>zerobus</c> API scope.</param>
+    /// <param name="options">
+    /// Stream configuration options. Pass <c>null</c> or omit to use defaults.
+    /// </param>
+    /// <returns>A new <see cref="ZerobusStream"/> ready for record ingestion.</returns>
+    /// <remarks>
+    /// <para>
+    /// Private Preview: PAT authentication for Zerobus requires server-side enablement.
+    /// </para>
+    /// <para>
+    /// Create the PAT with the <c>zerobus</c> API scope in the workspace that the Zerobus
+    /// endpoint belongs to. The SDK sends it as a bearer token when it creates or recovers
+    /// the stream, and never logs it or includes it in error messages. The SDK cannot
+    /// refresh a PAT: once it expires or is revoked, creating or recovering the stream fails
+    /// with a non-retryable <see cref="ZerobusException"/>
+    /// (<see cref="ZerobusException.IsRetryable"/> is <c>false</c>).
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown if <paramref name="tableProperties"/> or <paramref name="token"/> is <c>null</c>.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// Thrown if <paramref name="tableProperties"/> does not match the stream's
+    /// <see cref="StreamConfigurationOptions.RecordType"/>: a JSON stream with a
+    /// <see cref="TableProperties.DescriptorProto"/>, a protobuf stream without one, or an
+    /// empty <see cref="TableProperties.DescriptorProto"/>.
+    /// </exception>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    /// <example>
+    /// <code>
+    /// var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
+    /// using var stream = sdk.CreateStreamWithPersonalAccessToken(
+    ///     new TableProperties("catalog.schema.table"),
+    ///     token,
+    ///     options);
+    /// </code>
+    /// </example>
+    public ZerobusStream CreateStreamWithPersonalAccessToken(
+        TableProperties tableProperties,
+        string token,
+        StreamConfigurationOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(token);
+
+        return CreateStreamWithPersonalAccessTokenCore(tableProperties, token, options);
+    }
+
+    /// <summary>
+    /// Creates a new JSON or Protocol Buffer stream authenticated with a Databricks
+    /// personal access token (PAT) asynchronously.
+    /// </summary>
+    /// <param name="tableProperties">Table properties including name and optional protobuf descriptor.</param>
+    /// <param name="token">Personal access token created with the <c>zerobus</c> API scope.</param>
+    /// <param name="options">
+    /// Stream configuration options. Pass <c>null</c> or omit to use defaults.
+    /// </param>
+    /// <returns>A task that completes with a new <see cref="ZerobusStream"/> ready for record ingestion.</returns>
+    /// <inheritdoc cref="CreateStreamWithPersonalAccessToken(TableProperties, string, StreamConfigurationOptions?)" path="/remarks"/>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown if <paramref name="tableProperties"/> or <paramref name="token"/> is <c>null</c>.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// Thrown if <paramref name="tableProperties"/> does not match the stream's
+    /// <see cref="StreamConfigurationOptions.RecordType"/>: a JSON stream with a
+    /// <see cref="TableProperties.DescriptorProto"/>, a protobuf stream without one, or an
+    /// empty <see cref="TableProperties.DescriptorProto"/>.
+    /// </exception>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    public Task<ZerobusStream> CreateStreamWithPersonalAccessTokenAsync(
+        TableProperties tableProperties,
+        string token,
+        StreamConfigurationOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(token);
+
+        return CreateStreamWithPersonalAccessTokenCoreAsync(tableProperties, token, options);
+    }
+
+    /// <summary>
+    /// Creates a JSON-only stream authenticated with a Databricks personal access token (PAT).
+    /// This factory sets <see cref="StreamConfigurationOptions.RecordType"/> to
+    /// <see cref="RecordType.Json"/> automatically and returns a stream wrapper that
+    /// exposes JSON ingest overloads only.
+    /// </summary>
+    /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
+    /// <param name="token">Personal access token created with the <c>zerobus</c> API scope.</param>
+    /// <param name="options">Optional stream configuration overrides.</param>
+    /// <returns>A new <see cref="JsonZerobusStream"/> ready for JSON ingestion.</returns>
+    /// <inheritdoc cref="CreateStreamWithPersonalAccessToken(TableProperties, string, StreamConfigurationOptions?)" path="/remarks"/>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown if <paramref name="tableName"/> or <paramref name="token"/> is <c>null</c>.
+    /// </exception>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    /// <example>
+    /// <code>
+    /// using var stream = sdk.CreateJsonStreamWithPersonalAccessToken(
+    ///     "catalog.schema.table",
+    ///     token);
+    /// </code>
+    /// </example>
+    public JsonZerobusStream CreateJsonStreamWithPersonalAccessToken(
+        string tableName,
+        string token,
+        StreamConfigurationOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(tableName);
+        ArgumentNullException.ThrowIfNull(token);
+
+        var stream = CreateStreamWithPersonalAccessTokenCore(
+            new TableProperties(tableName),
+            token,
+            NormalizeStreamOptions(options, RecordType.Json));
+
+        return new JsonZerobusStream(stream);
+    }
+
+    /// <summary>
+    /// Creates a JSON-only stream authenticated with a Databricks personal access token (PAT)
+    /// asynchronously.
+    /// </summary>
+    /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
+    /// <param name="token">Personal access token created with the <c>zerobus</c> API scope.</param>
+    /// <param name="options">Optional stream configuration overrides.</param>
+    /// <returns>A task that completes with a new <see cref="JsonZerobusStream"/> ready for JSON ingestion.</returns>
+    /// <inheritdoc cref="CreateStreamWithPersonalAccessToken(TableProperties, string, StreamConfigurationOptions?)" path="/remarks"/>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown if <paramref name="tableName"/> or <paramref name="token"/> is <c>null</c>.
+    /// </exception>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    public async Task<JsonZerobusStream> CreateJsonStreamWithPersonalAccessTokenAsync(
+        string tableName,
+        string token,
+        StreamConfigurationOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(tableName);
+        ArgumentNullException.ThrowIfNull(token);
+
+        var stream = await CreateStreamWithPersonalAccessTokenCoreAsync(
+                new TableProperties(tableName),
+                token,
+                NormalizeStreamOptions(options, RecordType.Json))
+            .ConfigureAwait(false);
+
+        return new JsonZerobusStream(stream);
+    }
+
+    /// <summary>
+    /// Creates a protobuf-only stream authenticated with a Databricks personal access token (PAT).
+    /// This factory sets <see cref="StreamConfigurationOptions.RecordType"/> to
+    /// <see cref="RecordType.Proto"/> automatically and returns a stream wrapper that
+    /// exposes protobuf ingest overloads only.
+    /// </summary>
+    /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
+    /// <param name="descriptorProto">Serialized protobuf descriptor for the target table schema.</param>
+    /// <param name="token">Personal access token created with the <c>zerobus</c> API scope.</param>
+    /// <param name="options">Optional stream configuration overrides.</param>
+    /// <returns>A new <see cref="ProtoZerobusStream"/> ready for protobuf ingestion.</returns>
+    /// <inheritdoc cref="CreateStreamWithPersonalAccessToken(TableProperties, string, StreamConfigurationOptions?)" path="/remarks"/>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown if <paramref name="tableName"/>, <paramref name="descriptorProto"/>, or
+    /// <paramref name="token"/> is <c>null</c>.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// Thrown if <paramref name="descriptorProto"/> is empty.
+    /// </exception>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    /// <example>
+    /// <code>
+    /// using var stream = sdk.CreateProtoStreamWithPersonalAccessToken(
+    ///     "catalog.schema.table",
+    ///     descriptorProto,
+    ///     token);
+    /// </code>
+    /// </example>
+    public ProtoZerobusStream CreateProtoStreamWithPersonalAccessToken(
+        string tableName,
+        byte[] descriptorProto,
+        string token,
+        StreamConfigurationOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(tableName);
+        ArgumentNullException.ThrowIfNull(descriptorProto);
+        ArgumentNullException.ThrowIfNull(token);
+
+        var stream = CreateStreamWithPersonalAccessTokenCore(
+            new TableProperties(tableName, descriptorProto),
+            token,
+            NormalizeStreamOptions(options, RecordType.Proto));
+
+        return new ProtoZerobusStream(stream);
+    }
+
+    /// <summary>
+    /// Creates a protobuf-only stream authenticated with a Databricks personal access token (PAT)
+    /// asynchronously.
+    /// </summary>
+    /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
+    /// <param name="descriptorProto">Serialized protobuf descriptor for the target table schema.</param>
+    /// <param name="token">Personal access token created with the <c>zerobus</c> API scope.</param>
+    /// <param name="options">Optional stream configuration overrides.</param>
+    /// <returns>A task that completes with a new <see cref="ProtoZerobusStream"/> ready for protobuf ingestion.</returns>
+    /// <inheritdoc cref="CreateStreamWithPersonalAccessToken(TableProperties, string, StreamConfigurationOptions?)" path="/remarks"/>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown if <paramref name="tableName"/>, <paramref name="descriptorProto"/>, or
+    /// <paramref name="token"/> is <c>null</c>.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// Thrown if <paramref name="descriptorProto"/> is empty.
+    /// </exception>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    public async Task<ProtoZerobusStream> CreateProtoStreamWithPersonalAccessTokenAsync(
+        string tableName,
+        byte[] descriptorProto,
+        string token,
+        StreamConfigurationOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(tableName);
+        ArgumentNullException.ThrowIfNull(descriptorProto);
+        ArgumentNullException.ThrowIfNull(token);
+
+        var stream = await CreateStreamWithPersonalAccessTokenCoreAsync(
+                new TableProperties(tableName, descriptorProto),
+                token,
+                NormalizeStreamOptions(options, RecordType.Proto))
+            .ConfigureAwait(false);
+
+        return new ProtoZerobusStream(stream);
+    }
+
+    private ZerobusStream CreateStreamWithPersonalAccessTokenCore(
+        TableProperties tableProperties,
+        string token,
+        StreamConfigurationOptions? options)
+    {
+        ValidateStreamConfiguration(tableProperties, options);
+
+        var nativeOpts = NativeInterop.ConvertConfig(options);
+
+        var streamPtr = NativeInterop.SdkCreateStreamWithPersonalAccessToken(
+            _ptr,
+            tableProperties.TableName,
+            tableProperties.DescriptorProto ?? [],
+            token,
+            ref nativeOpts);
+
+        return new ZerobusStream(streamPtr);
+    }
+
+    private async Task<ZerobusStream> CreateStreamWithPersonalAccessTokenCoreAsync(
+        TableProperties tableProperties,
+        string token,
+        StreamConfigurationOptions? options)
+    {
+        ValidateStreamConfiguration(tableProperties, options);
+
+        var nativeOpts = NativeInterop.ConvertConfig(options);
+
+        var streamPtr = await NativeInterop.SdkCreateStreamWithPersonalAccessTokenAsync(
+                _ptr,
+                tableProperties.TableName,
+                tableProperties.DescriptorProto ?? [],
+                token,
+                ref nativeOpts)
+            .ConfigureAwait(false);
+
         return new ZerobusStream(streamPtr);
     }
 

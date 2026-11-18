@@ -166,25 +166,36 @@ internal static class NativeInterop
 
         var handle = GCHandle.Alloc(callbackDelegate);
 
-        fixed (byte* descPtr = descriptorProto)
+        try
         {
-            var result = new CResult();
-            if (!NativeMethods.SdkCreateStreamAsync(
-                    sdkPtr,
-                    tableName,
-                    descPtr,
-                    (nuint)descriptorProto.Length,
-                    clientId,
-                    clientSecret,
-                    ref options,
-                    callbackDelegate,
-                    IntPtr.Zero,
-                    ref result))
+            fixed (byte* descPtr = descriptorProto)
             {
-                var ex = ToException(ref result)
-                         ?? new ZerobusException("Failed to schedule async stream creation", isRetryable: false);
-                tcs.TrySetException(ex);
+                var result = new CResult();
+                if (!NativeMethods.SdkCreateStreamAsync(
+                        sdkPtr,
+                        tableName,
+                        descPtr,
+                        (nuint)descriptorProto.Length,
+                        clientId,
+                        clientSecret,
+                        ref options,
+                        callbackDelegate,
+                        IntPtr.Zero,
+                        ref result))
+                {
+                    var ex = ToException(ref result)
+                             ?? new ZerobusException("Failed to schedule async stream creation", isRetryable: false);
+                    tcs.TrySetException(ex);
+                }
             }
+        }
+        catch
+        {
+            // The continuation that frees the handle is registered only after the call
+            // returns, so a managed exception here (for example EntryPointNotFoundException
+            // from a stale native library) would otherwise leak it.
+            handle.Free();
+            throw;
         }
 
         _ = tcs.Task.ContinueWith(
@@ -198,6 +209,106 @@ internal static class NativeInterop
         return tcs.Task;
     }
 
+    /// <summary>
+    /// Creates a stream with a personal access token.
+    /// </summary>
+    public static unsafe IntPtr SdkCreateStreamWithPersonalAccessToken(
+        IntPtr sdkPtr,
+        string tableName,
+        ReadOnlySpan<byte> descriptorProto,
+        string token,
+        ref CStreamConfigurationOptions options)
+    {
+        var result = new CResult();
+        IntPtr ptr;
+
+        fixed (byte* descPtr = descriptorProto)
+        {
+            ptr = NativeMethods.SdkCreateStreamWithPersonalAccessToken(
+                sdkPtr,
+                tableName,
+                descPtr,
+                (nuint)descriptorProto.Length,
+                token,
+                ref options,
+                ref result);
+        }
+
+        if (ptr == IntPtr.Zero)
+        {
+            var ex = ToException(ref result);
+            throw ex ?? new ZerobusException("Failed to create stream with personal access token", isRetryable: false);
+        }
+
+        return ptr;
+    }
+
+    /// <summary>
+    /// Creates a stream with a personal access token asynchronously.
+    /// Returns immediately; the returned <see cref="Task{IntPtr}"/> completes on the Tokio
+    /// thread when stream creation succeeds or fails.
+    /// </summary>
+    /// <remarks>
+    /// <paramref name="descriptorProto"/> and <paramref name="token"/> are copied by Rust
+    /// before this method returns, so neither needs to remain valid after the call.
+    /// </remarks>
+    public static unsafe Task<IntPtr> SdkCreateStreamWithPersonalAccessTokenAsync(
+        IntPtr sdkPtr,
+        string tableName,
+        ReadOnlySpan<byte> descriptorProto,
+        string token,
+        ref CStreamConfigurationOptions options)
+    {
+        var tcs = new TaskCompletionSource<IntPtr>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        CreateStreamAsyncCallback callbackDelegate = (stream, result, _) =>
+        {
+            ApplyResult(tcs, (CResult*)result, stream);
+        };
+
+        var handle = GCHandle.Alloc(callbackDelegate);
+
+        try
+        {
+            fixed (byte* descPtr = descriptorProto)
+            {
+                var result = new CResult();
+                if (!NativeMethods.SdkCreateStreamWithPersonalAccessTokenAsync(
+                        sdkPtr,
+                        tableName,
+                        descPtr,
+                        (nuint)descriptorProto.Length,
+                        token,
+                        ref options,
+                        callbackDelegate,
+                        IntPtr.Zero,
+                        ref result))
+                {
+                    var ex = ToException(ref result)
+                             ?? new ZerobusException("Failed to schedule async stream creation with personal access token", isRetryable: false);
+                    tcs.TrySetException(ex);
+                }
+            }
+        }
+        catch
+        {
+            // The continuation that frees the handle is registered only after the call
+            // returns, so a managed exception here (for example EntryPointNotFoundException
+            // from a stale native library) would otherwise leak it.
+            handle.Free();
+            throw;
+        }
+
+        _ = tcs.Task.ContinueWith(
+            _ =>
+            {
+                if (handle.IsAllocated)
+                    handle.Free();
+            },
+            TaskContinuationOptions.ExecuteSynchronously);
+
+        return tcs.Task;
+    }
 
     /// <summary>
     /// Creates a stream with a custom headers provider callback.
@@ -258,26 +369,39 @@ internal static class NativeInterop
 
         var callbackHandle = GCHandle.Alloc(completionCallback);
 
-        fixed (byte* descPtr = descriptorProto)
+        try
         {
-            var result = new CResult();
-            if (!NativeMethods.SdkCreateStreamWithHeadersProviderAsync(
-                    sdkPtr,
-                    tableName,
-                    descPtr,
-                    (nuint)descriptorProto.Length,
-                    headersCallback,
-                    userData,
-                    freeUserData,
-                    ref options,
-                    completionCallback,
-                    IntPtr.Zero,
-                    ref result))
+            fixed (byte* descPtr = descriptorProto)
             {
-                var ex = ToException(ref result)
-                         ?? new ZerobusException("Failed to schedule async stream creation with headers provider", isRetryable: false);
-                tcs.TrySetException(ex);
+                var result = new CResult();
+                if (!NativeMethods.SdkCreateStreamWithHeadersProviderAsync(
+                        sdkPtr,
+                        tableName,
+                        descPtr,
+                        (nuint)descriptorProto.Length,
+                        headersCallback,
+                        userData,
+                        freeUserData,
+                        ref options,
+                        completionCallback,
+                        IntPtr.Zero,
+                        ref result))
+                {
+                    var ex = ToException(ref result)
+                             ?? new ZerobusException("Failed to schedule async stream creation with headers provider", isRetryable: false);
+                    tcs.TrySetException(ex);
+                }
             }
+        }
+        catch
+        {
+            // The continuation that frees the completion-callback handle is registered
+            // only after the call returns, so a managed exception here (for example
+            // EntryPointNotFoundException from a stale native library) would otherwise
+            // leak it. The bridge handle is owned by the caller until the native call
+            // is entered and is not touched here.
+            callbackHandle.Free();
+            throw;
         }
 
         _ = tcs.Task.ContinueWith(
