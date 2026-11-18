@@ -435,8 +435,9 @@ struct CZerobusSdkBuilder *zerobus_sdk_builder_new(void);
 void zerobus_sdk_builder_endpoint(struct CZerobusSdkBuilder *builder, const char *value);
 
 /**
- * Sets the Unity Catalog URL. Optional with a custom headers provider.
- * No-op on null.
+ * Sets the workspace URL (used for Unity Catalog and OAuth). Optional with a
+ * custom headers provider or a personal access token
+ * (`zerobus_sdk_create_stream_with_pat[_async]`). No-op on null.
  */
 void zerobus_sdk_builder_unity_catalog_url(struct CZerobusSdkBuilder *builder, const char *value);
 
@@ -536,6 +537,88 @@ bool zerobus_sdk_create_stream_async(struct CZerobusSdk *sdk,
                                      CreateStreamAsyncCallback callback,
                                      void *user_data,
                                      struct CResult *result);
+
+/**
+ * Create a stream with personal access token (PAT) authentication
+ * descriptor_proto_bytes: protobuf-encoded DescriptorProto (can be NULL for JSON streams)
+ *
+ * Private Preview: PAT authentication for Zerobus requires server-side
+ * enablement. The PAT must be created with the `zerobus` API scope in the
+ * workspace the Zerobus endpoint belongs to. It is sent as a bearer token and
+ * cannot be refreshed, so once it expires or is revoked, creating or recovering
+ * the stream fails with a non-retryable authentication error
+ * (`is_retryable == false`). That failure is immediate: the one-shot
+ * credential-refresh retry that OAuth streams get at creation is skipped,
+ * because a PAT cannot be refreshed. The workspace URL is not used for PAT
+ * streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
+ * passed as `zerobus_sdk_new`'s `unity_catalog_url`). Not available for Arrow
+ * Flight streams; use `zerobus_sdk_create_arrow_stream` or
+ * `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+ *
+ * `token` is copied before this function returns; the caller keeps ownership
+ * of it. An empty token fails with a non-retryable error.
+ *
+ * # Safety
+ * `sdk` must be a valid, unfreed SDK handle. `table_name` and `token` must be
+ * NUL-terminated UTF-8 strings (null is rejected with an error). When non-null,
+ * `descriptor_proto_bytes` must point to `descriptor_proto_len` readable bytes,
+ * `options` to a valid `CStreamConfigurationOptions`, and `result` to a
+ * writable `CResult` whose `error_message` is NULL (for example
+ * `CResult r = {0};`).
+ */
+struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sdk,
+                                                          const char *table_name,
+                                                          const uint8_t *descriptor_proto_bytes,
+                                                          uintptr_t descriptor_proto_len,
+                                                          const char *token,
+                                                          const struct CStreamConfigurationOptions *options,
+                                                          struct CResult *result);
+
+/**
+ * Create a stream with personal access token (PAT) authentication on a
+ * background task.
+ *
+ * Returns `true` once the request has been validated and scheduled. The
+ * callback is invoked exactly once with either a non-null stream pointer and a
+ * success result, or a null stream pointer and a failure result. The SDK
+ * handle must remain valid until the callback runs.
+ *
+ * Private Preview: PAT authentication for Zerobus requires server-side
+ * enablement. The PAT must be created with the `zerobus` API scope in the
+ * workspace the Zerobus endpoint belongs to. It is sent as a bearer token and
+ * cannot be refreshed, so once it expires or is revoked, creating or recovering
+ * the stream fails with a non-retryable authentication error
+ * (`is_retryable == false`). That failure is immediate: the one-shot
+ * credential-refresh retry that OAuth streams get at creation is skipped,
+ * because a PAT cannot be refreshed. The workspace URL is not used for PAT
+ * streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
+ * passed as `zerobus_sdk_new`'s `unity_catalog_url`). Not available for Arrow
+ * Flight streams; use `zerobus_sdk_create_arrow_stream` or
+ * `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+ *
+ * `token` is copied before this function returns; the caller keeps ownership
+ * of it. An empty token is reported through the callback as a non-retryable
+ * error.
+ *
+ * # Safety
+ * `sdk` must be a valid, unfreed SDK handle until the callback runs.
+ * `table_name` and `token` must be NUL-terminated UTF-8 strings (null is
+ * rejected with an error). When non-null, `descriptor_proto_bytes` must point
+ * to `descriptor_proto_len` readable bytes, `options` to a valid
+ * `CStreamConfigurationOptions`, and `result` to a writable `CResult` whose
+ * `error_message` is NULL (for example `CResult r = {0};`). `user_data` is
+ * passed to `callback` unchanged; keeping it valid is the caller's
+ * responsibility.
+ */
+bool zerobus_sdk_create_stream_with_pat_async(struct CZerobusSdk *sdk,
+                                              const char *table_name,
+                                              const uint8_t *descriptor_proto_bytes,
+                                              uintptr_t descriptor_proto_len,
+                                              const char *token,
+                                              const struct CStreamConfigurationOptions *options,
+                                              CreateStreamAsyncCallback callback,
+                                              void *user_data,
+                                              struct CResult *result);
 
 /**
  * Create a stream with a custom headers provider callback

@@ -12,7 +12,9 @@ publish = false
 crate-type = ["rlib", "staticlib", "cdylib"]
 
 [dependencies]
-databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.0.0", features = ["arrow-flight", "internal-arrow-c-data", "testing"] }
+# `pat-auth` is always on, as in the Python binding: it adds no dependencies or
+# toolchain floor, and server-side enablement gates the Private Preview.
+databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.0.0", features = ["arrow-flight", "internal-arrow-c-data", "pat-auth", "testing"] }
 
 # Arrow IPC fallback plus schema and unacknowledged-batch serialization.
 arrow-ipc.workspace = true

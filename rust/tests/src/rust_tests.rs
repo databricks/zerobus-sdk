@@ -230,6 +230,349 @@ mod stream_initialization_and_basic_lifecycle_tests {
         Ok(())
     }
 
+    // Frees the FFI-owned message and nulls the field so `result` can be reused.
+    fn take_ffi_result_error(result: &mut zerobus_ffi::CResult) -> Option<String> {
+        if result.error_message.is_null() {
+            return None;
+        }
+        let message = unsafe { std::ffi::CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned();
+        zerobus_ffi::zerobus_free_error_message(result.error_message);
+        result.error_message = std::ptr::null_mut();
+        Some(message)
+    }
+
+    fn build_ffi_sdk(
+        server_url: &str,
+        result: &mut zerobus_ffi::CResult,
+    ) -> Result<*mut zerobus_ffi::CZerobusSdk, String> {
+        let endpoint = std::ffi::CString::new(server_url).unwrap();
+        let builder = zerobus_ffi::zerobus_sdk_builder_new();
+        zerobus_ffi::zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+        zerobus_ffi::zerobus_sdk_builder_disable_tls(builder);
+        let sdk = zerobus_ffi::zerobus_sdk_builder_build(builder, result);
+        if sdk.is_null() {
+            return Err(format!("build: {:?}", take_ffi_result_error(result)));
+        }
+        Ok(sdk)
+    }
+
+    fn ffi_ingest_flush_close(
+        stream: *mut zerobus_ffi::CZerobusStream,
+        record: &std::ffi::CStr,
+        result: &mut zerobus_ffi::CResult,
+    ) -> Result<(), String> {
+        let offset =
+            zerobus_ffi::zerobus_stream_ingest_json_record(stream, record.as_ptr(), result);
+        if offset != 0 {
+            return Err(format!(
+                "ingest returned {offset}: {:?}",
+                take_ffi_result_error(result)
+            ));
+        }
+        if !zerobus_ffi::zerobus_stream_flush(stream, result) {
+            return Err(format!("flush: {:?}", take_ffi_result_error(result)));
+        }
+        if !zerobus_ffi::zerobus_stream_close(stream, result) {
+            return Err(format!("close: {:?}", take_ffi_result_error(result)));
+        }
+        Ok(())
+    }
+
+    // Drives the C ABI against the mock server: the token handed to the FFI entry
+    // point is the bearer token the server sees, and the handle ingests and flushes.
+    #[tokio::test]
+    async fn test_ffi_personal_access_token_stream_ingests_and_flushes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ffi::CString;
+        use std::ptr;
+        use zerobus_ffi::{
+            zerobus_get_default_config, zerobus_sdk_create_stream_with_pat, zerobus_sdk_free,
+            zerobus_stream_free, CResult,
+        };
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_pat".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        // The FFI blocks on its own runtime, so it runs off this test's runtime.
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let table = CString::new(TABLE_NAME).unwrap();
+            let token = CString::new("dapi-test-token").unwrap();
+            let record = CString::new(r#"{"id":1}"#).unwrap();
+            let mut result = CResult {
+                success: false,
+                error_message: ptr::null_mut(),
+                is_retryable: false,
+            };
+
+            let sdk = build_ffi_sdk(&server_url, &mut result)?;
+            let mut options = zerobus_get_default_config();
+            options.record_type = 2; // JSON
+            options.recovery = false;
+            let stream = zerobus_sdk_create_stream_with_pat(
+                sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                token.as_ptr(),
+                &options,
+                &mut result,
+            );
+            if stream.is_null() {
+                let error = take_ffi_result_error(&mut result);
+                zerobus_sdk_free(sdk);
+                return Err(format!("create: {error:?}"));
+            }
+            let outcome = ffi_ingest_flush_close(stream, &record, &mut result);
+
+            zerobus_stream_free(stream);
+            zerobus_sdk_free(sdk);
+            outcome
+        })
+        .await??;
+
+        assert_eq!(mock_server.get_create_requests().await.len(), 1);
+        let auth = mock_server.get_auth_headers().await;
+        assert_eq!(auth.len(), 1);
+        assert_eq!(
+            auth[0].authorization.as_deref(),
+            Some("Bearer dapi-test-token")
+        );
+        assert_eq!(auth[0].table_name.as_deref(), Some(TABLE_NAME));
+        Ok(())
+    }
+
+    // Same as the sync test, but through the async entry point: the stream arrives
+    // in the callback and is then driven from the test thread.
+    #[tokio::test]
+    async fn test_ffi_personal_access_token_async_stream_ingests_and_flushes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ffi::{c_void, CStr, CString};
+        use std::ptr;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use zerobus_ffi::{
+            zerobus_get_default_config, zerobus_sdk_create_stream_with_pat_async, zerobus_sdk_free,
+            zerobus_stream_free, CResult, CZerobusStream,
+        };
+
+        // (stream address, success, is_retryable, error message) as the callback saw them.
+        type CreateOutcome = (usize, bool, bool, Option<String>);
+
+        // Owns the boxed sender, so it never touches memory the test thread dropped
+        // after giving up on the receive. The message is copied because the FFI
+        // frees it once this returns; the stream is handed over, not freed.
+        extern "C" fn send_create_outcome(
+            stream: *mut CZerobusStream,
+            result: *const CResult,
+            user_data: *mut c_void,
+        ) {
+            let sender = unsafe { Box::from_raw(user_data as *mut mpsc::Sender<CreateOutcome>) };
+            let result = unsafe { &*result };
+            let message = (!result.error_message.is_null()).then(|| {
+                unsafe { CStr::from_ptr(result.error_message) }
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            let _ = sender.send((
+                stream as usize,
+                result.success,
+                result.is_retryable,
+                message,
+            ));
+        }
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_pat_async".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        // The FFI blocks on its own runtime, so it runs off this test's runtime.
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let table = CString::new(TABLE_NAME).unwrap();
+            let token = CString::new("dapi-test-token").unwrap();
+            let record = CString::new(r#"{"id":1}"#).unwrap();
+            let mut result = CResult {
+                success: false,
+                error_message: ptr::null_mut(),
+                is_retryable: false,
+            };
+
+            let sdk = build_ffi_sdk(&server_url, &mut result)?;
+            let mut options = zerobus_get_default_config();
+            options.record_type = 2; // JSON
+            options.recovery = false;
+            let (sender, receiver) = mpsc::channel::<CreateOutcome>();
+            let user_data = Box::into_raw(Box::new(sender)) as *mut c_void;
+            let started = zerobus_sdk_create_stream_with_pat_async(
+                sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                token.as_ptr(),
+                &options,
+                send_create_outcome,
+                user_data,
+                &mut result,
+            );
+            if !started {
+                // A false return comes before the spawn, so the callback never
+                // runs and the sender is still ours to reclaim.
+                drop(unsafe { Box::from_raw(user_data as *mut mpsc::Sender<CreateOutcome>) });
+                let error = take_ffi_result_error(&mut result);
+                zerobus_sdk_free(sdk);
+                return Err(format!("create was not scheduled: {error:?}"));
+            }
+
+            // A pending create still uses the SDK, so a failed receive leaks it
+            // rather than freeing it under the task.
+            let (stream_address, success, is_retryable, message) = receiver
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|err| format!("create callback was not invoked: {err}"))?;
+            let stream = stream_address as *mut CZerobusStream;
+            if stream.is_null() || !success {
+                if !stream.is_null() {
+                    zerobus_stream_free(stream);
+                }
+                zerobus_sdk_free(sdk);
+                return Err(format!(
+                    "create: stream_is_null={} retryable={is_retryable} {message:?}",
+                    stream.is_null()
+                ));
+            }
+            let outcome = ffi_ingest_flush_close(stream, &record, &mut result);
+
+            zerobus_stream_free(stream);
+            zerobus_sdk_free(sdk);
+            outcome
+        })
+        .await??;
+
+        assert_eq!(mock_server.get_create_requests().await.len(), 1);
+        let auth = mock_server.get_auth_headers().await;
+        assert_eq!(auth.len(), 1);
+        assert_eq!(
+            auth[0].authorization.as_deref(),
+            Some("Bearer dapi-test-token")
+        );
+        assert_eq!(auth[0].table_name.as_deref(), Some(TABLE_NAME));
+        Ok(())
+    }
+
+    // The FFI entry point surfaces the server's rejection as non-retryable after a
+    // single create request, even with recovery on, and keeps the token out of it.
+    #[tokio::test]
+    async fn test_ffi_personal_access_token_auth_rejection_is_not_retried(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ffi::CString;
+        use std::ptr;
+        use zerobus_ffi::{
+            zerobus_get_default_config, zerobus_sdk_create_stream_with_pat, zerobus_sdk_free,
+            zerobus_stream_free, CResult,
+        };
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::Error {
+                        status: tonic::Status::unauthenticated("revoked token"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::Error {
+                        status: tonic::Status::unauthenticated("revoked token"),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        // (stream_is_null, is_retryable, error_message) as the create reported them.
+        let (stream_is_null, is_retryable, error_message) =
+            tokio::task::spawn_blocking(move || -> Result<(bool, bool, String), String> {
+                let table = CString::new(TABLE_NAME).unwrap();
+                let token = CString::new("dapi-test-token").unwrap();
+                let mut result = CResult {
+                    success: false,
+                    error_message: ptr::null_mut(),
+                    is_retryable: false,
+                };
+
+                let sdk = build_ffi_sdk(&server_url, &mut result)?;
+                let mut options = zerobus_get_default_config();
+                options.record_type = 2; // JSON
+                options.recovery = true;
+                options.recovery_retries = 3;
+                options.recovery_backoff_ms = 0;
+                let stream = zerobus_sdk_create_stream_with_pat(
+                    sdk,
+                    table.as_ptr(),
+                    ptr::null(),
+                    0,
+                    token.as_ptr(),
+                    &options,
+                    &mut result,
+                );
+                let outcome = (
+                    stream.is_null(),
+                    result.is_retryable,
+                    take_ffi_result_error(&mut result).unwrap_or_default(),
+                );
+
+                if !stream.is_null() {
+                    zerobus_stream_free(stream);
+                }
+                zerobus_sdk_free(sdk);
+                Ok(outcome)
+            })
+            .await??;
+
+        assert!(stream_is_null, "a rejected PAT must fail stream creation");
+        assert!(!is_retryable, "{error_message}");
+        assert!(
+            error_message.contains("revoked token"),
+            "expected the server's rejection, got: {error_message}"
+        );
+        assert!(
+            !error_message.contains("dapi-test-token"),
+            "the token must not reach the error message: {error_message}"
+        );
+        assert_eq!(
+            mock_server.get_create_requests().await.len(),
+            1,
+            "the one-shot auth retry must be skipped for a PAT"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn test_streams_can_share_one_connection() -> Result<(), Box<dyn std::error::Error>> {
         let (mock_server, server_url) = start_mock_server().await?;

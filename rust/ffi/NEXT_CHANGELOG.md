@@ -6,6 +6,13 @@
 
 ### New Features and Improvements
 
+- Added `zerobus_sdk_create_stream_with_pat` and
+  `zerobus_sdk_create_stream_with_pat_async` (Private Preview) to create JSON and
+  protobuf streams authenticated with a personal access token. PAT
+  authentication requires server-side enablement and a PAT created with the
+  `zerobus` API scope. Not available for Arrow Flight streams. The library is
+  now built with the core SDK's `pat-auth` feature.
+
 ### Bug Fixes
 
 - The library is now built with `rustls-webpki` 0.103.16 and `webpki-roots`
@@ -41,3 +48,7 @@
 ### Deprecations
 
 ### API Changes
+
+- Added the additive `zerobus_sdk_create_stream_with_pat` and
+  `zerobus_sdk_create_stream_with_pat_async` (Private Preview); `zerobus.h` gains
+  two prototypes and no existing signature changes.
