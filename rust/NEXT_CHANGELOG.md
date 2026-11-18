@@ -8,7 +8,9 @@
 
 - Added personal access token (PAT) authentication (Private Preview) behind the new
   opt-in `pat-auth` feature. PAT authentication for Zerobus requires server-side
-  enablement and is not available for Arrow Flight streams yet. Call
+  enablement and is not available for Arrow Flight streams yet: `build_arrow()` rejects a
+  token set with `.personal_access_token(...)` with `ZerobusError::InvalidArgument`
+  before connecting. Call
   `.personal_access_token(token)` on `StreamBuilder` or `PersistentStreamBuilder` to
   authenticate with a Databricks PAT created with the `zerobus` API scope. The SDK
   sends the token as given and never refreshes it, and never includes it in `Debug`
