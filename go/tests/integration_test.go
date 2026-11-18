@@ -1,9 +1,11 @@
 package tests
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -21,6 +23,10 @@ func TestMain(m *testing.M) {
 }
 
 const testTableName = "test_catalog.test_schema.test_table"
+
+// testPersonalAccessToken is a placeholder, not a real credential; it is
+// distinctive so a leak into an error message is easy to detect.
+const testPersonalAccessToken = "dapi-go-integration-test-pat"
 
 // TestSuccessfulStreamCreation tests that a stream can be created successfully
 func TestSuccessfulStreamCreation(t *testing.T) {
@@ -63,6 +69,73 @@ func TestSuccessfulStreamCreation(t *testing.T) {
 	defer stream.Close()
 
 	t.Log("✓ Stream created successfully")
+}
+
+// TestSuccessfulStreamCreationWithPersonalAccessToken verifies that a PAT stream
+// sends the token as a bearer token with the table-name header, and that records
+// ingested on it are acknowledged.
+func TestSuccessfulStreamCreationWithPersonalAccessToken(t *testing.T) {
+	mockServer, serverURL, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatalf("Failed to start mock server: %v", err)
+	}
+	defer grpcServer.Stop()
+
+	const numRecords = 3
+	responses := []MockResponse{CreateStreamResponse("pat_stream", 0)}
+	for i := 0; i < numRecords; i++ {
+		responses = append(responses, RecordAckResponse(int64(i), 0))
+	}
+	mockServer.InjectResponses(testTableName, responses)
+
+	sdk, err := zerobus.NewZerobusSdk(serverURL, "https://mock-uc.com")
+	if err != nil {
+		t.Fatalf("Failed to create SDK: %v", err)
+	}
+	defer sdk.Free()
+
+	tableProps := zerobus.TableProperties{
+		TableName:       testTableName,
+		DescriptorProto: CreateTestDescriptorProto(),
+	}
+
+	options := &zerobus.StreamConfigurationOptions{
+		MaxInflightRequests: 100,
+		// Bounded so a missing ack fails the test instead of hitting the go test timeout.
+		FlushTimeoutMs: 10000,
+	}
+
+	stream, err := sdk.CreateStreamWithPersonalAccessToken(tableProps, testPersonalAccessToken, options)
+	if err != nil {
+		t.Fatalf("Failed to create stream: %v", err)
+	}
+	defer stream.Close()
+
+	if got, want := mockServer.GetLastAuthorization(), "Bearer "+testPersonalAccessToken; got != want {
+		t.Errorf("authorization metadata = %q, want %q", got, want)
+	}
+	if got := mockServer.GetLastTableNameHeader(); got != testTableName {
+		t.Errorf("x-databricks-zerobus-table-name metadata = %q, want %q", got, testTableName)
+	}
+
+	for i := 0; i < numRecords; i++ {
+		if _, err := stream.IngestRecordOffset([]byte(fmt.Sprintf("pat record %d", i))); err != nil {
+			t.Fatalf("Failed to ingest record %d: %v", i, err)
+		}
+	}
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("Flush failed: %v", err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	if got := mockServer.GetWriteCount(); got != numRecords {
+		t.Errorf("write count = %d, want %d", got, numRecords)
+	}
+	if got := mockServer.GetMaxOffsetSent(); got != numRecords-1 {
+		t.Errorf("max offset = %d, want %d", got, numRecords-1)
+	}
 }
 
 // TestTimeoutedStreamCreation tests that stream creation times out when the server is slow
@@ -228,6 +301,63 @@ func TestRepeatedInitialAuthRejectionIsTerminal(t *testing.T) {
 	_, err = sdk.CreateStreamWithHeadersProvider(tableProps, headersProvider, options)
 	if err == nil {
 		t.Fatal("Expected the second auth rejection to terminate stream creation")
+	}
+}
+
+// TestPersonalAccessTokenAuthRejectionIsTerminal verifies that a PAT rejected
+// during initial setup fails at once with a non-retryable error: a PAT cannot be
+// refreshed, so the one-shot auth retry other credentials get is skipped.
+func TestPersonalAccessTokenAuthRejectionIsTerminal(t *testing.T) {
+	mockServer, serverURL, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatalf("Failed to start mock server: %v", err)
+	}
+	defer grpcServer.Stop()
+
+	mockServer.InjectResponses(testTableName, []MockResponse{
+		ErrorResponse(codes.Unauthenticated, "token rejected", 0),
+		// Consumed only if the SDK wrongly retries the rejected PAT.
+		CreateStreamResponse("unexpected_retry", 0),
+	})
+
+	sdk, err := zerobus.NewZerobusSdk(serverURL, "https://mock-uc.com")
+	if err != nil {
+		t.Fatalf("Failed to create SDK: %v", err)
+	}
+	defer sdk.Free()
+
+	tableProps := zerobus.TableProperties{
+		TableName:       testTableName,
+		DescriptorProto: CreateTestDescriptorProto(),
+	}
+
+	options := &zerobus.StreamConfigurationOptions{
+		MaxInflightRequests: 100,
+		Recovery:            true,
+		RecoveryRetries:     5,
+	}
+
+	stream, err := sdk.CreateStreamWithPersonalAccessToken(tableProps, testPersonalAccessToken, options)
+	if err == nil {
+		stream.Close()
+		t.Fatal("Expected the PAT auth rejection to terminate stream creation")
+	}
+
+	var zbErr *zerobus.ZerobusError
+	if !errors.As(err, &zbErr) {
+		t.Fatalf("expected *zerobus.ZerobusError, got %T: %v", err, err)
+	}
+	if zbErr.IsRetryable {
+		t.Errorf("expected a non-retryable error, got: %v", err)
+	}
+	if !strings.Contains(zbErr.Message, "token rejected") {
+		t.Errorf("error message %q does not carry the server's status message", zbErr.Message)
+	}
+	if strings.Contains(err.Error(), testPersonalAccessToken) {
+		t.Errorf("error message must not contain the token: %v", err)
+	}
+	if got, want := mockServer.GetLastAuthorization(), "Bearer "+testPersonalAccessToken; got != want {
+		t.Errorf("authorization metadata = %q, want %q", got, want)
 	}
 }
 

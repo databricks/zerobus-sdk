@@ -93,6 +93,13 @@ extern CZerobusStream* zerobus_sdk_create_stream(CZerobusSdk* sdk,
                                                    const char* client_secret,
                                                    const CStreamConfigurationOptions* options,
                                                    CResult* result);
+extern CZerobusStream* zerobus_sdk_create_stream_with_pat(CZerobusSdk* sdk,
+                                                            const char* table_name,
+                                                            const uint8_t* descriptor_proto_bytes,
+                                                            uintptr_t descriptor_proto_len,
+                                                            const char* token,
+                                                            const CStreamConfigurationOptions* options,
+                                                            CResult* result);
 // Releases the headers provider user_data. The FFI owns user_data and invokes
 // this once, after any in-flight get_headers callback has returned.
 typedef void (*HeadersProviderFreeCallback)(void* user_data);
@@ -401,6 +408,53 @@ func sdkCreateStream(
 		descriptorLen,
 		cClientID,
 		cClientSecret,
+		&cOpts,
+		&cres,
+	)
+
+	if ptr == nil {
+		return nil, ffiResult(cres)
+	}
+
+	return unsafe.Pointer(ptr), nil
+}
+
+// sdkCreateStreamWithPersonalAccessToken creates a stream authenticated with a
+// personal access token via FFI. The FFI copies the token before returning, so
+// the C copy is freed here.
+func sdkCreateStreamWithPersonalAccessToken(
+	sdkPtr unsafe.Pointer,
+	tableName string,
+	descriptorProto []byte,
+	token string,
+	options *StreamConfigurationOptions,
+) (unsafe.Pointer, error) {
+	cTableName := C.CString(tableName)
+	defer C.free(unsafe.Pointer(cTableName))
+
+	cToken := C.CString(token)
+	defer C.free(unsafe.Pointer(cToken))
+
+	var cDescriptor *C.uint8_t
+	var descriptorLen C.size_t
+	var pinner runtime.Pinner
+
+	if len(descriptorProto) > 0 {
+		defer pinner.Unpin()
+		cDescriptor = (*C.uint8_t)(unsafe.SliceData(descriptorProto))
+		pinner.Pin(cDescriptor)
+		descriptorLen = C.size_t(len(descriptorProto))
+	}
+
+	cOpts := convertConfigToC(options)
+
+	var cres C.CResult
+	ptr := C.zerobus_sdk_create_stream_with_pat(
+		(*C.CZerobusSdk)(sdkPtr),
+		cTableName,
+		cDescriptor,
+		descriptorLen,
+		cToken,
 		&cOpts,
 		&cres,
 	)
