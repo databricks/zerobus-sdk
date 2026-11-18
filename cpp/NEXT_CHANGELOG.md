@@ -8,6 +8,13 @@
   `ArrowStreamOptions::ipc_compression` defaults to `IpcCompression::Zstd` instead of
   `IpcCompression::NoCompression`. To keep sending uncompressed payloads, set it to
   `IpcCompression::NoCompression`.
+- Added personal access token (PAT) authentication for JSON and protobuf streams
+  (Private Preview). PAT authentication for Zerobus requires server-side
+  enablement. Pass a `zerobus::PersonalAccessToken` to `Sdk::create_stream()` to
+  authenticate with a Databricks PAT created with the `zerobus` API scope; the
+  builder's `unity_catalog_url()` is then optional. The SDK cannot refresh a PAT,
+  so an expired or revoked token fails stream creation or recovery with a
+  non-retryable `ZerobusException`. Not yet available for Arrow Flight streams.
 
 ### Bug Fixes
 
@@ -26,3 +33,7 @@
 ### Deprecations
 
 ### API Changes
+
+- Added `zerobus::PersonalAccessToken` and the
+  `Sdk::create_stream(const TableProperties&, const PersonalAccessToken&, const StreamOptions& = {})`
+  overload (Private Preview).

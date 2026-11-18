@@ -10,7 +10,7 @@ management is RAII and errors are reported by throwing `zerobus::ZerobusExceptio
 cpp/
 ├── include/zerobus/      # Public headers (the API surface)
 │   ├── zerobus.hpp       # Umbrella header — include this
-│   ├── sdk.hpp           # Sdk + SdkBuilder + TableProperties
+│   ├── sdk.hpp           # Sdk + SdkBuilder + TableProperties + PersonalAccessToken
 │   ├── stream.hpp        # Stream (proto/JSON ingestion)
 │   ├── arrow_stream.hpp  # ArrowStream (Arrow Flight)
 │   ├── proto_schema.hpp  # ProtoSchema (UC JSON → descriptor + encoder)
@@ -130,6 +130,15 @@ When a `StreamOptions::ack_callback` is set:
   anything unwind across the boundary; an escaping exception calls
   `std::terminate` at the throw site.
 
+### Personal access token
+
+`Sdk::create_stream(table, PersonalAccessToken, options)` (Private Preview)
+calls `zerobus_sdk_create_stream_with_pat`. It has no build gate: the FFI always
+enables the core's `pat-auth` feature, which adds no dependencies, and the
+server gates the preview. The wrapper leaves the empty-token check to the core
+(non-retryable; `sdk_test` pins the message). There is no Arrow overload
+because the server does not yet accept a PAT for Arrow Flight.
+
 ## Configuration mapping
 
 `detail::to_c` (overloaded for `StreamOptions` and `ArrowStreamOptions`) seeds
@@ -228,7 +237,7 @@ archive from a release and builds only the C++ (no Rust needed).
 - Tests are **dependency-free**: each is a plain executable that returns
   non-zero on failure and is registered with CTest (see `tests/CMakeLists.txt`),
   so the build is hermetic — no vendored framework, no package manager, no
-  network. Tests reach into the private `src/detail` headers, so each links the
-  library target and adds `src/` to its include path. If real third-party C++
-  test dependencies are ever needed, that's the point to revisit the tooling —
-  not before.
+  network access beyond a refused loopback connection. Tests reach into the
+  private `src/detail` headers, so each links the library target and adds
+  `src/` to its include path. If real third-party C++ test dependencies are
+  ever needed, that's the point to revisit the tooling — not before.
