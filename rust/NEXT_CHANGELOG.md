@@ -115,6 +115,8 @@
   client_id, client_secret, workspace_id, options: &SchemaFetchOptions)` and the
   `OAuthToken` struct (`access_token`, `expires_at`), whose `Debug` output redacts
   the access token.
+- Added `UnaryClientBuilder::personal_access_token` (behind `pat-auth`). A rejected token
+  fails the call without a retry (Private Preview).
 - Added `ZerobusSdkBuilder::unary_keepalive()` behind the `testing` feature, for
   tests that need a dead unary connection detected quickly. Production unary
   clients always use a 30 s keepalive interval and a 10 s timeout.
