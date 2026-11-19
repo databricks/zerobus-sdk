@@ -20,6 +20,10 @@
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `recovery_retries`.
+- Added `UnaryClientBuilder::personal_access_token(token)` (Private Preview,
+  `pat-auth` feature), the unary counterpart of
+  `StreamBuilder::personal_access_token`. It is a shortcut for passing a
+  `PatHeadersProvider` to `.headers_provider()`.
 
 - Add `create_retries`, a retry count for the first open of a stream (`build()`,
   `build_arrow()`, `recreate_stream`, `recreate_arrow_stream`, or a persistent
