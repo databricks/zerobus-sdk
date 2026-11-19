@@ -46,6 +46,8 @@
 
 ### API Changes
 
+- Added `UnaryClientBuilder::personal_access_token` (behind `pat-auth`). A rejected token
+  fails the call without a retry (Private Preview).
 - Added `ZerobusSdkBuilder::unary_keepalive()` behind the `testing` feature, for
   tests that need a dead unary connection detected quickly. Production unary
   clients always use a 30 s keepalive interval and a 10 s timeout.
