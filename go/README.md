@@ -750,7 +750,8 @@ To track acknowledgments without waiting, set `AckCallback` in the options. The
 SDK calls `OnAck` once per ingest call, in offset order, and `OnError` for a
 record or batch that failed. Callbacks run on an SDK background thread, one at a
 time: keep them short, make them safe for concurrent use with your code, and do
-not call the stream's methods from them. A panic in a callback is recovered and
+not call the stream's methods from them. A slow or blocking callback holds that
+thread and can delay `Flush()` and `Close()`, so hand longer work to a goroutine. A panic in a callback is recovered and
 logged. Still call `Flush()` before you close.
 
 ```go
@@ -782,7 +783,10 @@ log.Printf("acknowledged through offset %d", counter.acked.Load()-1)
 
 `Close` waits for pending callbacks for up to `CallbackMaxWaitTimeMs` (nil: 5000
 ms; `zerobus.CallbackWaitForever`: no limit). Once `Close` returns, no new
-callback starts. See [`examples/json/ack_callback/`](examples/json/ack_callback/).
+callback starts. After the stream fails, some `OnError` calls may not arrive,
+because a `Close` that runs before they are delivered drops them. Use the error
+from `Flush()` and `GetUnackedRecords()` as the source of truth for which
+records failed. See [`examples/json/ack_callback/`](examples/json/ack_callback/).
 
 ### 6. Error Handling
 

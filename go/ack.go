@@ -60,14 +60,20 @@ func (a *RecordAck) Offset() (int64, error) {
 //
 // Callbacks run one at a time on an SDK background thread, not on the
 // goroutine that created the stream, so the implementation must be safe for
-// concurrent use with your own code. Keep them short: a slow callback delays
-// the callbacks after it, and Close waits for pending callbacks for up to
+// concurrent use with your own code. Keep them short and hand longer work to a
+// goroutine: a slow or blocking callback holds an SDK background thread, so it
+// delays the callbacks after it and can delay Flush and Close too. Close also
+// waits for pending callbacks for up to
 // StreamConfigurationOptions.CallbackMaxWaitTimeMs. Do not call methods of the
-// same stream from a callback; hand that work to another goroutine.
+// same stream from a callback.
 //
 // A panic in a callback is recovered and logged; later callbacks still run.
 // Once Close returns, no new callback starts; one already running may still
 // finish.
+//
+// After the stream fails, some OnError calls may not arrive: a Close that runs
+// before they are delivered drops them. Use the error from Flush and
+// GetUnackedRecords as the source of truth for which records failed.
 type AckCallback interface {
 	// OnAck is called when the server acknowledges the records up to offset.
 	OnAck(offset int64)
