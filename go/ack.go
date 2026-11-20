@@ -61,10 +61,10 @@ func (a *RecordAck) Offset() (int64, error) {
 // still pending, all with the same error, a *ZerobusError with the SDK's
 // message. Its IsRetryable is always false, because the callback carries no
 // classification; the error from Flush has the real one. The stream is then
-// closed; create a new stream and send the records
-// from GetUnackedRecords again. After a failure, some OnError calls may not
-// arrive if Close runs before they are delivered, so use the error from Flush
-// and GetUnackedRecords as the source of truth for which records failed.
+// closed; create a new stream and send the records from GetUnackedRecords
+// again. After a failure, some OnError calls may not arrive if Close runs
+// before they are delivered, so use the error from Flush and
+// GetUnackedRecords as the source of truth for which records failed.
 //
 // Flush can return before the last OnAck has run. Close waits for pending
 // callbacks, for up to StreamConfigurationOptions.CallbackMaxWaitTimeMs, so read
