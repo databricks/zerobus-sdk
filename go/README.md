@@ -750,8 +750,8 @@ To track acknowledgments without waiting, set `AckCallback` in the options. The
 SDK calls `OnAck` once per ingest call that queued records, in offset order.
 It calls `OnError` only when the stream fails: once for each pending record or
 batch, with a `*ZerobusError` whose `IsRetryable` is always false (the error
-from `Flush()` has the real classification). The stream is then closed, so create a new one
-and send the records from `GetUnackedRecords()` again.
+from `Flush()` has the real classification). The stream is then closed, so
+create a new one and send the records from `GetUnackedRecords()` again.
 
 Callbacks run on the SDK's shared background threads. One stream's callbacks
 run one at a time; a callback shared by several streams can run concurrently.
