@@ -1,6 +1,7 @@
 package zerobus
 
 import (
+	"log"
 	"sync"
 	"sync/atomic"
 )
@@ -43,6 +44,45 @@ func (r *ackCallbackRegistry) lookup(key uint64) (AckCallback, bool) {
 func (r *ackCallbackRegistry) remove(key uint64) {
 	if key != 0 {
 		r.callbacks.Delete(key)
+	}
+}
+
+// size returns the number of registered callbacks.
+func (r *ackCallbackRegistry) size() int {
+	n := 0
+	r.callbacks.Range(func(_, _ any) bool {
+		n++
+		return true
+	})
+	return n
+}
+
+// dispatchAck delivers an ack to the callback registered under key. The cgo
+// trampoline goAckOnAck only converts its arguments and calls this.
+func dispatchAck(key uint64, offset int64) {
+	cb, ok := ackCallbacks.lookup(key)
+	if !ok {
+		return // The stream was closed; drop the late callback.
+	}
+	defer recoverAckCallbackPanic("OnAck")
+	cb.OnAck(offset)
+}
+
+// dispatchError delivers an error to the callback registered under key.
+func dispatchError(key uint64, offset int64, message string) {
+	cb, ok := ackCallbacks.lookup(key)
+	if !ok {
+		return // The stream was closed; drop the late callback.
+	}
+	defer recoverAckCallbackPanic("OnError")
+	cb.OnError(offset, message)
+}
+
+// recoverAckCallbackPanic stops a panic in user callback code from unwinding
+// into the Rust caller, which would abort the process.
+func recoverAckCallbackPanic(method string) {
+	if r := recover(); r != nil {
+		log.Printf("zerobus: AckCallback.%s panicked: %v", method, r)
 	}
 }
 
