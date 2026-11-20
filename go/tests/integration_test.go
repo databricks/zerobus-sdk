@@ -1122,9 +1122,16 @@ func TestAckCallbackPanicDoesNotBreakStream(t *testing.T) {
 
 // TestAckCallbackBlockedPastWaitBudget: with a callback blocked past
 // CallbackMaxWaitTimeMs, Close returns, and no queued callback starts after.
+//
+// Nothing waits on Flush while the callback blocks: a blocked callback can
+// stall Flush (a known core limit). One server ack covers all 3 records, so
+// all 3 callbacks are queued before the first one blocks.
 func TestAckCallbackBlockedPastWaitBudget(t *testing.T) {
 	const records = 3
-	sdk := startAckCallbackSdk(t, map[string][]MockResponse{testTableName: ackResponses(records)})
+	sdk := startAckCallbackSdk(t, map[string][]MockResponse{testTableName: {
+		CreateStreamResponse("test_stream_1", 0),
+		RecordAckResponse(records-1, 0),
+	}})
 	cb := newAckChannelCallback()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var closeReturned atomic.Bool
@@ -1156,10 +1163,6 @@ func TestAckCallbackBlockedPastWaitBudget(t *testing.T) {
 	case <-entered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the first OnAck did not start")
-	}
-	// All 3 acked, so 2 callbacks are queued behind the blocked one.
-	if err := stream.Flush(); err != nil {
-		t.Fatalf("Flush failed: %v", err)
 	}
 	closeWithin(t, stream, 2*time.Second)
 	closeReturned.Store(true)
