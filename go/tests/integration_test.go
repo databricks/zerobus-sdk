@@ -1,12 +1,14 @@
 package tests
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -877,7 +879,7 @@ func (c *ackChannelCallback) OnAck(offset int64) {
 }
 
 func (c *ackChannelCallback) OnError(offset int64, err error) {
-	c.errors <- ErrorRecord{OffsetID: offset, ErrorMessage: err.Error()}
+	c.errors <- ErrorRecord{OffsetID: offset, ErrorMessage: err.Error(), Err: err}
 }
 
 // receiveN waits for n values from ch, failing after 5 seconds.
@@ -1054,11 +1056,13 @@ func TestAckCallbackBatchGetsOneAck(t *testing.T) {
 }
 
 // TestAckCallbackOnErrorReportsEachPendingRecord: a stream failure without
-// recovery reports every pending record through OnError, with its offset.
+// recovery reports every pending record through OnError, with its offset and
+// a non-retryable *ZerobusError.
 func TestAckCallbackOnErrorReportsEachPendingRecord(t *testing.T) {
 	sdk := startAckCallbackSdk(t, map[string][]MockResponse{testTableName: {
 		CreateStreamResponse("test_stream_1", 0),
-		// The delay keeps the stream open while all 3 records are ingested.
+		// The server fails on the first record. The delay lets the later
+		// ingests usually land first; the checks below hold either way.
 		ErrorResponse(codes.InvalidArgument, "bad record", 200),
 	}})
 	cb := newAckChannelCallback()
@@ -1066,14 +1070,25 @@ func TestAckCallbackOnErrorReportsEachPendingRecord(t *testing.T) {
 		o.Recovery = false
 	})
 
-	ingestRecords(t, stream, 0, 3)
+	// Every accepted record is pending: the server acks none of them.
+	var accepted []int64
+	for i := 0; i < 3; i++ {
+		offset, err := stream.IngestRecordOffset([]byte(fmt.Sprintf("record %d", i)))
+		if err != nil {
+			if i == 0 {
+				t.Fatalf("Failed to ingest the first record: %v", err)
+			}
+			break // The stream already failed; later records are rejected.
+		}
+		accepted = append(accepted, offset)
+	}
 	if err := stream.Flush(); err == nil {
 		t.Fatal("Flush must fail after the stream error")
 	}
 	// Wait before Close: the failure already marked the stream closed, so
 	// Close doesn't drain the callbacks, and freeing the stream drops the
 	// queued ones.
-	errs := receiveN(t, cb.errors, 3, "OnError calls")
+	errs := receiveN(t, cb.errors, len(accepted), "OnError calls")
 	stream.Close()
 	errs = append(errs, drain(cb.errors)...)
 	offsets := make([]int64, 0, len(errs))
@@ -1082,10 +1097,14 @@ func TestAckCallbackOnErrorReportsEachPendingRecord(t *testing.T) {
 		if !strings.Contains(e.ErrorMessage, "mock response indicated stop") {
 			t.Errorf("OnError(%d) message = %q", e.OffsetID, e.ErrorMessage)
 		}
+		var zerr *zerobus.ZerobusError
+		if !errors.As(e.Err, &zerr) || zerr.IsRetryable {
+			t.Errorf("OnError(%d) error = %#v, want a non-retryable *ZerobusError", e.OffsetID, e.Err)
+		}
 	}
 	sort.Slice(offsets, func(i, j int) bool { return offsets[i] < offsets[j] })
-	if want := offsetRange(0, 3); !reflect.DeepEqual(offsets, want) {
-		t.Fatalf("OnError offsets = %v, want each of %v once", offsets, want)
+	if !reflect.DeepEqual(offsets, accepted) {
+		t.Fatalf("OnError offsets = %v, want each accepted offset %v once", offsets, accepted)
 	}
 	if acks := drain(cb.acks); len(acks) != 0 {
 		t.Fatalf("unexpected OnAck calls: %v", acks)
@@ -1125,52 +1144,67 @@ func TestAckCallbackPanicDoesNotBreakStream(t *testing.T) {
 //
 // Nothing waits on Flush while the callback blocks: a blocked callback can
 // stall Flush (a known core limit). One server ack covers all 3 records, so
-// all 3 callbacks are queued before the first one blocks.
+// all 3 callbacks are queued before the first one blocks. The control run
+// releases the callback before Close and must see all 3, which proves the
+// other 2 were queued behind the blocked one.
 func TestAckCallbackBlockedPastWaitBudget(t *testing.T) {
-	const records = 3
-	sdk := startAckCallbackSdk(t, map[string][]MockResponse{testTableName: {
-		CreateStreamResponse("test_stream_1", 0),
-		RecordAckResponse(records-1, 0),
-	}})
-	cb := newAckChannelCallback()
-	entered, release := make(chan struct{}), make(chan struct{})
-	var closeReturned atomic.Bool
-	var lateCalls atomic.Int32
-	var first atomic.Bool
-	cb.onAck = func(int64) {
-		if closeReturned.Load() {
-			lateCalls.Add(1)
+	for _, releaseBeforeClose := range []bool{true, false} {
+		name := "close while blocked"
+		if releaseBeforeClose {
+			name = "control: release before close"
 		}
-		if first.CompareAndSwap(false, true) {
-			close(entered)
-			<-release
-		}
-	}
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}()
-	stream := createAckStream(t, sdk, testTableName, cb, func(o *zerobus.StreamConfigurationOptions) {
-		wait := uint64(200)
-		o.CallbackMaxWaitTimeMs = &wait
-	})
+		t.Run(name, func(t *testing.T) {
+			const records = 3
+			sdk := startAckCallbackSdk(t, map[string][]MockResponse{testTableName: {
+				CreateStreamResponse("test_stream_1", 0),
+				RecordAckResponse(records-1, 0),
+			}})
+			cb := newAckChannelCallback()
+			entered, release := make(chan struct{}), make(chan struct{})
+			var closeReturned atomic.Bool
+			var lateCalls atomic.Int32
+			var first atomic.Bool
+			cb.onAck = func(int64) {
+				if closeReturned.Load() {
+					lateCalls.Add(1)
+				}
+				if first.CompareAndSwap(false, true) {
+					close(entered)
+					<-release
+				}
+			}
+			var releaseOnce sync.Once
+			releaseCallback := func() { releaseOnce.Do(func() { close(release) }) }
+			defer releaseCallback()
+			stream := createAckStream(t, sdk, testTableName, cb, func(o *zerobus.StreamConfigurationOptions) {
+				wait := uint64(200)
+				o.CallbackMaxWaitTimeMs = &wait
+			})
 
-	ingestRecords(t, stream, 0, records)
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the first OnAck did not start")
-	}
-	closeWithin(t, stream, 2*time.Second)
-	closeReturned.Store(true)
-	close(release)
-	// Let a queued callback start, if one would.
-	time.Sleep(300 * time.Millisecond)
-	if n := lateCalls.Load(); n != 0 {
-		t.Fatalf("%d OnAck calls started after Close returned", n)
+			ingestRecords(t, stream, 0, records)
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the first OnAck did not start")
+			}
+			if releaseBeforeClose {
+				releaseCallback()
+				acks := receiveN(t, cb.acks, records, "OnAck calls after the release")
+				if want := offsetRange(0, records); !reflect.DeepEqual(acks, want) {
+					t.Fatalf("OnAck offsets = %v, want %v", acks, want)
+				}
+			}
+			if err := closeWithin(t, stream, 2*time.Second); err != nil {
+				t.Fatalf("Close failed: %v", err)
+			}
+			closeReturned.Store(true)
+			releaseCallback()
+			// Let a queued callback start, if one would.
+			time.Sleep(300 * time.Millisecond)
+			if n := lateCalls.Load(); n != 0 {
+				t.Fatalf("%d OnAck calls started after Close returned", n)
+			}
+		})
 	}
 }
 
@@ -1178,7 +1212,12 @@ func TestAckCallbackBlockedPastWaitBudget(t *testing.T) {
 // returns only after every pending callback has run.
 func TestAckCallbackCloseDrainsPendingCallbacks(t *testing.T) {
 	const records = 5
-	sdk := startAckCallbackSdk(t, map[string][]MockResponse{testTableName: ackResponses(records)})
+	// One server ack covers all records, so Close's flush never waits behind
+	// a blocked callback.
+	sdk := startAckCallbackSdk(t, map[string][]MockResponse{testTableName: {
+		CreateStreamResponse("test_stream_1", 0),
+		RecordAckResponse(records-1, 0),
+	}})
 	cb := newAckChannelCallback()
 	gate := make(chan struct{})
 	cb.onAck = func(int64) { <-gate }
@@ -1218,19 +1257,114 @@ func TestAckCallbackCloseDrainsPendingCallbacks(t *testing.T) {
 }
 
 // TestAckCallbackCloseStopsWaitingAtDefaultBudget: a callback that never
-// returns holds Close only for the default wait.
+// returns holds Close for the default wait (5 s), then Close returns.
 func TestAckCallbackCloseStopsWaitingAtDefaultBudget(t *testing.T) {
 	const records = 5
-	sdk := startAckCallbackSdk(t, map[string][]MockResponse{testTableName: ackResponses(records)})
+	// One server ack covers all records, so Close's flush never waits behind
+	// the blocked callback.
+	sdk := startAckCallbackSdk(t, map[string][]MockResponse{testTableName: {
+		CreateStreamResponse("test_stream_1", 0),
+		RecordAckResponse(records-1, 0),
+	}})
 	cb := newAckChannelCallback()
-	stop := make(chan struct{})
+	entered, stop := make(chan struct{}), make(chan struct{})
 	defer close(stop)
-	cb.onAck = func(int64) { <-stop }
+	var first atomic.Bool
+	cb.onAck = func(int64) {
+		if first.CompareAndSwap(false, true) {
+			close(entered)
+		}
+		<-stop
+	}
 	stream := createAckStream(t, sdk, testTableName, cb, nil)
 
 	ingestRecords(t, stream, 0, records)
-	// The FFI default callback wait is 5 s.
-	closeWithin(t, stream, 7*time.Second)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first OnAck did not start")
+	}
+	started := time.Now()
+	// The upper bound leaves room for -race; the lower bound shows Close
+	// used the 5 s default, not a shorter wait.
+	if err := closeWithin(t, stream, 15*time.Second); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed < 4*time.Second {
+		t.Fatalf("Close returned after %v, before the 5 s default callback wait", elapsed)
+	}
+}
+
+// TestAckCallbackConcurrentCloseWaitsForFirst: a second Close made while the
+// first one waits for callbacks waits too, so no callback starts after either
+// Close returned.
+func TestAckCallbackConcurrentCloseWaitsForFirst(t *testing.T) {
+	const records = 3
+	// One server ack covers all records, so both callbacks after the first
+	// are queued behind it, and Close's flush never waits behind it.
+	sdk := startAckCallbackSdk(t, map[string][]MockResponse{testTableName: {
+		CreateStreamResponse("test_stream_1", 0),
+		RecordAckResponse(records-1, 0),
+	}})
+	cb := newAckChannelCallback()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var closeReturned atomic.Bool
+	var lateCalls atomic.Int32
+	var first atomic.Bool
+	cb.onAck = func(int64) {
+		if closeReturned.Load() {
+			lateCalls.Add(1)
+		}
+		if first.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+	}
+	var releaseOnce sync.Once
+	releaseCallback := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseCallback()
+	stream := createAckStream(t, sdk, testTableName, cb, nil)
+
+	ingestRecords(t, stream, 0, records)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first OnAck did not start")
+	}
+	closeDone := make(chan error, 2)
+	closeOnce := func() {
+		err := stream.Close()
+		closeReturned.Store(true)
+		closeDone <- err
+	}
+	go closeOnce()
+	// No hook shows when the first Close is inside its callback wait; give
+	// it time to get there before the second Close starts.
+	time.Sleep(100 * time.Millisecond)
+	go closeOnce()
+	select {
+	case err := <-closeDone:
+		t.Fatalf("a Close returned (%v) while a callback was still pending", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	releaseCallback()
+	for i := 0; i < 2; i++ {
+		select {
+		case err := <-closeDone:
+			if err != nil {
+				t.Fatalf("Close failed: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Close did not return after the callback was released")
+		}
+	}
+	if n := lateCalls.Load(); n != 0 {
+		t.Fatalf("%d OnAck calls started after a Close returned", n)
+	}
+	if acks, want := drain(cb.acks), offsetRange(0, records); !reflect.DeepEqual(acks, want) {
+		t.Fatalf("OnAck offsets = %v, want %v", acks, want)
+	}
 }
 
 // TestAckCallbacksAreIsolatedPerStream: each stream's callback gets only its

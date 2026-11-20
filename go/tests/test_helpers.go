@@ -27,6 +27,7 @@ type TestCallback struct {
 type ErrorRecord struct {
 	OffsetID     int64
 	ErrorMessage string
+	Err          error
 }
 
 func NewTestCallback() *TestCallback {
