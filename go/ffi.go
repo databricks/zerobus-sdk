@@ -274,7 +274,6 @@ static CZerobusStream* createStreamWithFederatedToken(
 import "C"
 import (
 	"fmt"
-	"log"
 	"runtime"
 	"runtime/cgo"
 	"strings"
@@ -617,35 +616,17 @@ func newHeadersProviderHandle(provider HeadersProvider) C.uintptr_t {
 
 //export goAckOnAck
 func goAckOnAck(key C.uintptr_t, offset C.int64_t) {
-	cb, ok := ackCallbacks.lookup(uint64(key))
-	if !ok {
-		return // The stream was closed; drop the late callback.
-	}
-	defer recoverAckCallbackPanic("OnAck")
-	cb.OnAck(int64(offset))
+	dispatchAck(uint64(key), int64(offset))
 }
 
 //export goAckOnError
 func goAckOnError(key C.uintptr_t, offset C.int64_t, message *C.char) {
-	cb, ok := ackCallbacks.lookup(uint64(key))
-	if !ok {
-		return // The stream was closed; drop the late callback.
-	}
 	// message is valid only during this call, so copy it first.
 	text := ""
 	if message != nil {
 		text = C.GoString(message)
 	}
-	defer recoverAckCallbackPanic("OnError")
-	cb.OnError(int64(offset), text)
-}
-
-// recoverAckCallbackPanic stops a panic in user callback code from unwinding
-// into the Rust caller, which would abort the process.
-func recoverAckCallbackPanic(method string) {
-	if r := recover(); r != nil {
-		log.Printf("zerobus: AckCallback.%s panicked: %v", method, r)
-	}
+	dispatchError(uint64(key), int64(offset), text)
 }
 
 // sdkCreateStreamWithHeadersProvider creates a stream with custom headers provider via FFI

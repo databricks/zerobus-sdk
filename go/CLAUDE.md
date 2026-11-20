@@ -113,8 +113,9 @@ For an `AckCallback` (`ack_registry.go`):
 - The key is registered before the native create, removed on a failed create, and
   removed in `Close()` after `streamFree`. The C trampolines convert it to and from
   `void*`, so no Go pointer reaches C.
-- `goAckOnAck`/`goAckOnError` recover panics: one unwinding into Rust aborts the
-  process.
+- The `//export` shims `goAckOnAck`/`goAckOnError` only convert arguments; the
+  pure-Go `dispatchAck`/`dispatchError` (`ack_registry.go`, testable without cgo)
+  do the lookup and recover panics: one unwinding into Rust aborts the process.
 
 ### Arrow batch cleanup
 
