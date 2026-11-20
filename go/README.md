@@ -749,7 +749,8 @@ if err := stream.Flush(); err != nil {
 To track acknowledgments without waiting, set `AckCallback` in the options. The
 SDK calls `OnAck` once per ingest call that queued records, in offset order.
 It calls `OnError` only when the stream fails: once for each pending record or
-batch, with a `*ZerobusError`. The stream is then closed, so create a new one
+batch, with a `*ZerobusError` whose `IsRetryable` is always false (the error
+from `Flush()` has the real classification). The stream is then closed, so create a new one
 and send the records from `GetUnackedRecords()` again.
 
 Callbacks run on the SDK's shared background threads. One stream's callbacks

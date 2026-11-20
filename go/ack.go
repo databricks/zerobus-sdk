@@ -59,7 +59,9 @@ func (a *RecordAck) Offset() (int64, error) {
 //
 // OnError is called only when the stream fails: once for each record or batch
 // still pending, all with the same error, a *ZerobusError with the SDK's
-// message. The stream is then closed; create a new stream and send the records
+// message. Its IsRetryable is always false, because the callback carries no
+// classification; the error from Flush has the real one. The stream is then
+// closed; create a new stream and send the records
 // from GetUnackedRecords again. After a failure, some OnError calls may not
 // arrive if Close runs before they are delivered, so use the error from Flush
 // and GetUnackedRecords as the source of truth for which records failed.
