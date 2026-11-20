@@ -1032,6 +1032,46 @@ if err := stream.Flush(); err != nil {
 }
 ```
 
+#### Ack callback (Beta)
+
+To track acknowledgments without waiting, set `AckCallback` in the options. The
+SDK calls `OnAck` once per ingest call, in offset order, and `OnError` for a
+record or batch that failed. Callbacks run on an SDK background thread, one at a
+time: keep them short, make them safe for concurrent use with your code, and do
+not call the stream's methods from them. A panic in a callback is recovered and
+logged. Still call `Flush()` before you close.
+
+```go
+type ackCounter struct{ acked atomic.Int64 }
+
+func (c *ackCounter) OnAck(offset int64) { c.acked.Store(offset + 1) }
+
+func (c *ackCounter) OnError(offset int64, message string) {
+    log.Printf("record at offset %d failed: %s", offset, message)
+}
+
+counter := &ackCounter{}
+options := zerobus.DefaultStreamConfigurationOptions()
+options.AckCallback = counter
+stream, err := sdk.CreateStream(tableProps, clientID, clientSecret, options)
+if err != nil {
+    log.Fatal(err)
+}
+for _, record := range records {
+    if _, err := stream.IngestRecordOffset(record); err != nil {
+        log.Printf("ingest failed: %v", err)
+    }
+}
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
+log.Printf("acknowledged through offset %d", counter.acked.Load()-1)
+```
+
+`Close` waits for pending callbacks for up to `CallbackMaxWaitTimeMs` (nil: 5000
+ms; `zerobus.CallbackWaitForever`: no limit). Once `Close` returns, no new
+callback starts. See [`examples/json/ack_callback/`](examples/json/ack_callback/).
+
 ### 6. Error Handling
 
 Handle ingestion errors appropriately:
@@ -1100,6 +1140,8 @@ if err := stream.Close(); err != nil {
 | `ServerLackOfAckTimeoutMs` | `uint64` | 60,000 | Timeout waiting for server acks (ms) |
 | `RecordType` | `int` | Proto | Record type: `RecordTypeProto` or `RecordTypeJson` |
 | `StreamPausedMaxWaitTimeMs` | `*uint64` | nil | Max time to wait during graceful close when server sends pause signal (`nil` = wait full server duration, `0` = immediate, `x` = min(x, server_duration)) |
+| `AckCallback` | `AckCallback` | nil | Receives `OnAck`/`OnError` calls in the background (Beta). See [Ack callback](#ack-callback-beta) |
+| `CallbackMaxWaitTimeMs` | `*uint64` | nil | Max time `Close` waits for pending ack callbacks (`nil` = 5000 ms, `x` = x ms, `CallbackWaitForever` = no limit) (Beta) |
 | `OffsetIDSeed` | `*int64` | nil | Offset of the first record of a new persistent stream, from 0 to 2^62. Only `CreatePersistentStream` and `CreatePersistentStreamWithHeadersProvider` accept it; other calls return an error. See [Persistent Streams](#persistent-streams-beta). |
 
 To retry the first open without reconnects, start from
@@ -1164,6 +1206,7 @@ The `examples/` directory contains complete, runnable examples organized by form
 - **`examples/json/single/`** - Single record ingestion with JSON
 - **`examples/json/batch/`** - Batch ingestion with JSON
 - **`examples/json/federated/`** - JSON ingestion authenticated with external-IdP federation (Microsoft Entra ID)
+- **`examples/json/ack_callback/`** - Ack callback (Beta) with JSON
 - **`examples/json/pat/`** - JSON ingestion authenticated with a personal access token (Private Preview; build with `-tags zerobus_pat` and set `DATABRICKS_TOKEN` instead of the OAuth client credentials)
 
 **Protocol Buffer Examples:**

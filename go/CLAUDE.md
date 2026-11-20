@@ -17,8 +17,8 @@ the SDK sends it and tracks its acknowledgment in the background.
   continuing; prefer `Flush()` for bulk durability. Avoid calling
   `WaitForOffset()` after every record in a tight loop, since that limits
   throughput to one record per round-trip.
-- There is no ack-callback API in the Go SDK; use `Flush()` / `WaitForOffset()`
-  (or the fire-and-forget `IngestRecordNowait`/`IngestRecordsNowait`).
+- `StreamConfigurationOptions.AckCallback` (Beta) receives acks in the
+  background; it does not replace the final `Flush()`.
 
 ## Structure
 
@@ -29,7 +29,8 @@ go/
 ├── arrow_ffi.go     # Arrow Flight cgo bindings
 ├── arrow_stream.go  # Arrow stream public API
 ├── pat.go           # PAT auth API and cgo binding (zerobus_pat build tag only)
-├── ack.go           # Acknowledgment types
+├── ack.go           # Acknowledgment types and the AckCallback interface
+├── ack_registry.go  # AckCallback registry keyed by ack_user_data
 ├── errors.go        # ZerobusError
 ├── types.go         # Configuration types
 ├── build.go         # Build tags and cgo link directives
@@ -119,6 +120,17 @@ When using custom `HeadersProvider` (instead of default OAuth):
   `ffiErrorCString`.
 - Both callbacks recover panics (`callHeadersProvider`, `callIdpTokenSupplier`), so
   none unwinds into Rust.
+
+For an `AckCallback` (`ack_registry.go`):
+- `ack_user_data` is an integer key into `ackCallbacks`, not a `cgo.Handle`. The
+  ordinary-stream ack ABI has no free hook, so a callback can still arrive while
+  or after the stream is freed; a lookup miss just returns, where a deleted
+  `cgo.Handle` would panic across C.
+- The key is registered before the native create, removed on a failed create, and
+  removed in `Close()` after `streamFree`. The C trampolines convert it to and from
+  `void*`, so no Go pointer reaches C.
+- `goAckOnAck`/`goAckOnError` recover panics: one unwinding into Rust aborts the
+  process.
 
 ### Arrow batch cleanup
 

@@ -48,3 +48,29 @@ func (a *RecordAck) Await() (int64, error) {
 func (a *RecordAck) Offset() (int64, error) {
 	return a.offset, a.err
 }
+
+// AckCallback receives acknowledgments for records ingested on a stream
+// (Beta). Set it on StreamConfigurationOptions.AckCallback.
+//
+// OnAck is called once per ingest call, with the offset that call returned (one
+// call for a whole batch). Acks are delivered in offset order, so an ack for
+// offset N confirms every earlier offset too. OnError is called with the
+// offset of a record or batch that failed and the error text; the same error
+// also surfaces from Flush, WaitForOffset or a later ingest.
+//
+// Callbacks run one at a time on an SDK background thread, not on the
+// goroutine that created the stream, so the implementation must be safe for
+// concurrent use with your own code. Keep them short: a slow callback delays
+// the callbacks after it, and Close waits for pending callbacks for up to
+// StreamConfigurationOptions.CallbackMaxWaitTimeMs. Do not call methods of the
+// same stream from a callback; hand that work to another goroutine.
+//
+// A panic in a callback is recovered and logged; later callbacks still run.
+// Once Close returns, no new callback starts; one already running may still
+// finish.
+type AckCallback interface {
+	// OnAck is called when the server acknowledges the records up to offset.
+	OnAck(offset int64)
+	// OnError is called when the record or batch at offset fails.
+	OnError(offset int64, message string)
+}
