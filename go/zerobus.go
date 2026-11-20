@@ -136,6 +136,7 @@ package zerobus
 import (
 	"runtime"
 	"strings"
+	"sync"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -152,6 +153,9 @@ type ZerobusStream struct {
 	ptr unsafe.Pointer
 	// ackKey is the stream's ackCallbackRegistry key, or 0 without a callback.
 	ackKey uint64
+	// closeMu serializes Close, so a second Close waits for the first one to
+	// finish draining callbacks and removing ackKey.
+	closeMu sync.Mutex
 }
 
 type sdkOptions struct {
@@ -929,6 +933,13 @@ func (st *ZerobusStream) Flush() error {
 // Note: This is automatically called by the garbage collector, but should be called explicitly
 // when done with the stream to ensure timely resource cleanup and proper error handling.
 //
+// With an AckCallback, Close also waits for pending callbacks, for up to
+// CallbackMaxWaitTimeMs, and no new callback starts after it returns. Call Close
+// explicitly then: the SDK keeps the callback reachable until Close, so a
+// callback that refers to its stream keeps the stream from being collected,
+// and a finalizer-run Close would hold Go's finalizer goroutine during the
+// wait. A concurrent second Close waits for the first and returns nil.
+//
 // Returns an error if:
 //   - Flush fails
 //   - Unable to close the gRPC connection
@@ -937,6 +948,8 @@ func (st *ZerobusStream) Flush() error {
 //
 //	defer stream.Close()
 func (st *ZerobusStream) Close() error {
+	st.closeMu.Lock()
+	defer st.closeMu.Unlock()
 	if st.ptr == nil {
 		return nil // Already closed
 	}

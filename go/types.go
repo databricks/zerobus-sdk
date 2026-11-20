@@ -74,9 +74,12 @@ type StreamConfigurationOptions struct {
 
 	// Maximum time in milliseconds that Close waits for pending AckCallback
 	// calls before it drops them (Beta).
-	// - nil: the SDK default, 5000 (5 seconds)
+	// - nil: the SDK default, 5000 (5 seconds). Unlike StreamPausedMaxWaitTimeMs,
+	//   nil is not "no limit".
 	// - x: wait up to x milliseconds (0 drops them at once)
-	// - CallbackWaitForever: wait until every pending callback has run
+	// - CallbackWaitForever: wait until every pending callback has run. Take the
+	//   address of a variable: forever := zerobus.CallbackWaitForever;
+	//   opts.CallbackMaxWaitTimeMs = &forever
 	// Has no effect without an AckCallback.
 	// Default: nil
 	CallbackMaxWaitTimeMs *uint64

@@ -876,8 +876,8 @@ func (c *ackChannelCallback) OnAck(offset int64) {
 	c.acks <- offset
 }
 
-func (c *ackChannelCallback) OnError(offset int64, message string) {
-	c.errors <- ErrorRecord{OffsetID: offset, ErrorMessage: message}
+func (c *ackChannelCallback) OnError(offset int64, err error) {
+	c.errors <- ErrorRecord{OffsetID: offset, ErrorMessage: err.Error()}
 }
 
 // receiveN waits for n values from ch, failing after 5 seconds.

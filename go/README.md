@@ -747,20 +747,28 @@ if err := stream.Flush(); err != nil {
 #### Ack callback (Beta)
 
 To track acknowledgments without waiting, set `AckCallback` in the options. The
-SDK calls `OnAck` once per ingest call, in offset order, and `OnError` for a
-record or batch that failed. Callbacks run on an SDK background thread, one at a
-time: keep them short, make them safe for concurrent use with your code, and do
-not call the stream's methods from them. A slow or blocking callback holds that
-thread and can delay `Flush()` and `Close()`, so hand longer work to a goroutine. A panic in a callback is recovered and
-logged. Still call `Flush()` before you close.
+SDK calls `OnAck` once per ingest call that queued records, in offset order.
+It calls `OnError` only when the stream fails: once for each pending record or
+batch, with a `*ZerobusError`. The stream is then closed, so create a new one
+and send the records from `GetUnackedRecords()` again.
+
+Callbacks run on the SDK's shared background threads. One stream's callbacks
+run one at a time; a callback shared by several streams can run concurrently.
+Keep them short and safe for concurrent use with your code, and hand longer
+work to a goroutine: a slow or blocking callback can delay `Flush()`, `Close()`
+and other streams. Do not call a blocking method of any stream from a callback.
+A panic in a callback is recovered and logged with its offset.
+
+`Flush()` can return before the last `OnAck` has run. `Close()` waits for
+pending callbacks, so read the state they update after `Close()`:
 
 ```go
 type ackCounter struct{ acked atomic.Int64 }
 
 func (c *ackCounter) OnAck(offset int64) { c.acked.Store(offset + 1) }
 
-func (c *ackCounter) OnError(offset int64, message string) {
-    log.Printf("record at offset %d failed: %s", offset, message)
+func (c *ackCounter) OnError(offset int64, err error) {
+    log.Printf("record at offset %d failed: %v", offset, err)
 }
 
 counter := &ackCounter{}
@@ -776,17 +784,23 @@ for _, record := range records {
     }
 }
 if err := stream.Flush(); err != nil {
-    log.Fatal(err)
+    log.Printf("flush failed: %v", err)
 }
-log.Printf("acknowledged through offset %d", counter.acked.Load()-1)
+if err := stream.Close(); err != nil {
+    log.Printf("close failed: %v", err)
+}
+log.Printf("acknowledged %d records", counter.acked.Load())
 ```
 
-`Close` waits for pending callbacks for up to `CallbackMaxWaitTimeMs` (nil: 5000
-ms; `zerobus.CallbackWaitForever`: no limit). Once `Close` returns, no new
-callback starts. After the stream fails, some `OnError` calls may not arrive,
-because a `Close` that runs before they are delivered drops them. Use the error
-from `Flush()` and `GetUnackedRecords()` as the source of truth for which
-records failed. See [`examples/json/ack_callback/`](examples/json/ack_callback/).
+`Close` waits for pending callbacks for up to `CallbackMaxWaitTimeMs`. Its
+default (nil) is 5000 ms. To wait without a limit, take the address of a
+variable: `forever := zerobus.CallbackWaitForever; options.CallbackMaxWaitTimeMs = &forever`.
+Once `Close` returns, no new callback starts. Call `Close` explicitly when you
+use a callback; do not rely on the finalizer. After the stream fails, some
+`OnError` calls may not arrive, because a `Close` that runs before they are
+delivered drops them. Use the error from `Flush()` and `GetUnackedRecords()` as
+the source of truth for which records failed. See
+[`examples/json/ack_callback/`](examples/json/ack_callback/).
 
 ### 6. Error Handling
 
@@ -1517,6 +1531,21 @@ func (p *CustomProvider) GetHeaders() (map[string]string, error) {
         "authorization": "Bearer token",
         "x-databricks-zerobus-table-name": "catalog.schema.table",
     }, nil
+}
+```
+
+### `AckCallback`
+
+Receives acknowledgments in the background (Beta). Set it on
+`StreamConfigurationOptions.AckCallback`. See [Ack callback](#ack-callback-beta)
+for when and where it is called.
+
+```go
+type AckCallback interface {
+    // OnAck is called when the server acknowledges the records up to offset.
+    OnAck(offset int64)
+    // OnError is called for each pending record or batch when the stream fails.
+    OnError(offset int64, err error)
 }
 ```
 

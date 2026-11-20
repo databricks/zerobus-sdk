@@ -31,8 +31,9 @@
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `RecoveryRetries`.
 - Added an ack callback for streams (Beta). Set `StreamConfigurationOptions.AckCallback` to an
-  `AckCallback` to receive `OnAck` and `OnError` calls in the background, in offset order. A
-  panic in a callback is recovered and logged. `StreamConfigurationOptions.CallbackMaxWaitTimeMs`
+  `AckCallback` to receive `OnAck` calls in the background, in offset order, and an `OnError`
+  call with a `*ZerobusError` for each pending record if the stream fails. A panic in a callback
+  is recovered and logged. `Close` waits for pending callbacks, so read callback state after it. `StreamConfigurationOptions.CallbackMaxWaitTimeMs`
   sets how long `Close` waits for pending callbacks: nil uses the SDK default of 5000 ms, and
   `CallbackWaitForever` waits without a limit. Without an `AckCallback`, the new default changes
   nothing: before, non-nil options waited without a limit, but there were no callbacks to wait for.

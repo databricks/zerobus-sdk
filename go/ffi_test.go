@@ -220,7 +220,8 @@ func (c *recordingAckCallback) OnAck(offset int64) {
 	}
 }
 
-func (c *recordingAckCallback) OnError(offset int64, message string) {
+func (c *recordingAckCallback) OnError(offset int64, err error) {
+	message := err.(*ZerobusError).Message
 	c.mu.Lock()
 	panicNow := c.panicOnError
 	c.panicOnError = false
@@ -400,4 +401,14 @@ func TestFailedCreateRemovesAckCallback(t *testing.T) {
 	if after := ackCallbacks.size(); after != before {
 		t.Fatalf("CreateStreamWithHeadersProvider: registry size %d after a failed create, want %d", after, before)
 	}
+}
+
+// size returns the number of registered callbacks (test-only).
+func (r *ackCallbackRegistry) size() int {
+	n := 0
+	r.callbacks.Range(func(_, _ any) bool {
+		n++
+		return true
+	})
+	return n
 }

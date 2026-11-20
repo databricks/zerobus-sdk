@@ -42,12 +42,12 @@ func (c *TestCallback) OnAck(offsetID int64) {
 	c.acks = append(c.acks, offsetID)
 }
 
-func (c *TestCallback) OnError(offsetID int64, errorMessage string) {
+func (c *TestCallback) OnError(offsetID int64, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.errors = append(c.errors, ErrorRecord{
 		OffsetID:     offsetID,
-		ErrorMessage: errorMessage,
+		ErrorMessage: err.Error(),
 	})
 }
 

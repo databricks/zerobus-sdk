@@ -52,31 +52,36 @@ func (a *RecordAck) Offset() (int64, error) {
 // AckCallback receives acknowledgments for records ingested on a stream
 // (Beta). Set it on StreamConfigurationOptions.AckCallback.
 //
-// OnAck is called once per ingest call, with the offset that call returned (one
-// call for a whole batch). Acks are delivered in offset order, so an ack for
-// offset N confirms every earlier offset too. OnError is called with the
-// offset of a record or batch that failed and the error text; the same error
-// also surfaces from Flush, WaitForOffset or a later ingest.
+// OnAck is called once for each ingest call that queued records, including the
+// Nowait variants, with that call's offset (one call for a whole batch). Empty
+// batches and failed ingest calls get none. Acks are delivered in offset order,
+// so an ack for offset N confirms every earlier offset too.
 //
-// Callbacks run one at a time on an SDK background thread, not on the
-// goroutine that created the stream, so the implementation must be safe for
-// concurrent use with your own code. Keep them short and hand longer work to a
-// goroutine: a slow or blocking callback holds an SDK background thread, so it
-// delays the callbacks after it and can delay Flush and Close too. Close also
-// waits for pending callbacks for up to
-// StreamConfigurationOptions.CallbackMaxWaitTimeMs. Do not call methods of the
-// same stream from a callback.
+// OnError is called only when the stream fails: once for each record or batch
+// still pending, all with the same error, a *ZerobusError with the SDK's
+// message. The stream is then closed; create a new stream and send the records
+// from GetUnackedRecords again. After a failure, some OnError calls may not
+// arrive if Close runs before they are delivered, so use the error from Flush
+// and GetUnackedRecords as the source of truth for which records failed.
 //
-// A panic in a callback is recovered and logged; later callbacks still run.
-// Once Close returns, no new callback starts; one already running may still
-// finish.
+// Flush can return before the last OnAck has run. Close waits for pending
+// callbacks, for up to StreamConfigurationOptions.CallbackMaxWaitTimeMs, so read
+// state that your callbacks update after Close returns. Once Close returns, no
+// new callback starts; one already running may still finish.
 //
-// After the stream fails, some OnError calls may not arrive: a Close that runs
-// before they are delivered drops them. Use the error from Flush and
-// GetUnackedRecords as the source of truth for which records failed.
+// Callbacks run on the SDK's shared background threads, not on the goroutine
+// that created the stream, so the implementation must be safe for concurrent
+// use with your own code. One stream's callbacks run one at a time; a callback
+// shared by several streams can run concurrently. Keep them short and hand
+// longer work to a goroutine: a slow or blocking callback holds a shared thread
+// and can delay Flush, Close and other streams' work. Do not call a blocking
+// method of any stream from a callback: it fails or deadlocks.
+//
+// A panic in a callback is recovered and logged with its offset; later
+// callbacks still run.
 type AckCallback interface {
 	// OnAck is called when the server acknowledges the records up to offset.
 	OnAck(offset int64)
-	// OnError is called when the record or batch at offset fails.
-	OnError(offset int64, message string)
+	// OnError is called for each pending record or batch when the stream fails.
+	OnError(offset int64, err error)
 }
