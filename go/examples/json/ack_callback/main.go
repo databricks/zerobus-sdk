@@ -12,16 +12,16 @@ import (
 // thread, so it only touches atomic state and returns quickly.
 type ackTracker struct {
 	acked  atomic.Int64 // highest acknowledged offset + 1
-	failed atomic.Int64
+	failed atomic.Int64 // records reported by OnError (only if the stream fails)
 }
 
 func (t *ackTracker) OnAck(offset int64) {
 	t.acked.Store(offset + 1)
 }
 
-func (t *ackTracker) OnError(offset int64, message string) {
+func (t *ackTracker) OnError(offset int64, err error) {
 	t.failed.Add(1)
-	log.Printf("Record at offset %d failed: %s", offset, message)
+	log.Printf("Record at offset %d failed: %v", offset, err)
 }
 
 func main() {
@@ -66,11 +66,11 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to create stream: %v", err)
 	}
-	defer stream.Close()
 
 	// Ingest records in a loop. IngestRecordOffset returns as soon as the record
 	// is queued; the callback reports each acknowledgment as it arrives.
 	log.Println("Ingesting records...")
+	rejected := 0
 	for i := 0; i < 100; i++ {
 		// Change this string to match the schema of your table.
 		jsonRecord := `{
@@ -80,14 +80,22 @@ func main() {
         }`
 
 		if _, err := stream.IngestRecordOffset(jsonRecord); err != nil {
+			rejected++
 			log.Printf("Failed to ingest record %d: %v", i, err)
 		}
 	}
 
 	// Flush once: it returns after every queued record is acknowledged.
 	if err := stream.Flush(); err != nil {
-		log.Fatalf("Failed to flush stream: %v", err)
+		log.Printf("Failed to flush stream: %v", err)
 	}
 
-	log.Printf("Acknowledged %d records, %d failed", tracker.acked.Load(), tracker.failed.Load())
+	// Close waits for pending callbacks, so read the tracker after it. Flush can
+	// return before the last OnAck has run.
+	if err := stream.Close(); err != nil {
+		log.Printf("Failed to close stream: %v", err)
+	}
+
+	log.Printf("Acknowledged %d records, %d failed, %d rejected at ingest",
+		tracker.acked.Load(), tracker.failed.Load(), rejected)
 }
