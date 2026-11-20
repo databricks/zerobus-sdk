@@ -25,6 +25,14 @@
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `RecoveryRetries`.
+- Added an ack callback for streams (Beta). Set `StreamConfigurationOptions.AckCallback` to an
+  `IAckCallback` to receive `OnAck` calls in the background, in offset order, and an `OnError`
+  call for each pending record if the stream fails. An exception thrown by a callback is caught
+  and ignored. `StreamConfigurationOptions.CallbackMaxWaitTimeMs` sets how long `Close()` and
+  `Dispose()` wait for pending callbacks: `null` keeps the SDK default of 5,000 ms, and
+  `StreamConfigurationOptions.CallbackWaitForever` waits without a limit. `RecreateStream` keeps
+  the callback. With a callback set, `Close()` and `Dispose()` call the native close even on a
+  stream that already failed, so its queued `OnError` calls are delivered.
 
 ### Deprecations
 
@@ -98,3 +106,6 @@
 - Added static `ZerobusSdk.GetToken(string workspaceUrl, string tableName, string clientId, string clientSecret, string workspaceId)`
   and the `OAuthToken` class (`AccessToken`, `ExpiresAt`). Tracks the new FFI
   functions `zerobus_get_token` and `zerobus_free_token`.
+- Added the `IAckCallback` interface, the `StreamConfigurationOptions.AckCallback` and
+  `StreamConfigurationOptions.CallbackMaxWaitTimeMs` properties, and the
+  `StreamConfigurationOptions.CallbackWaitForever` constant (Beta).
