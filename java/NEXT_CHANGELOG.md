@@ -57,10 +57,10 @@
   package-private `ZerobusSdk.forTestingNoTls`. The native ABI version is now 5;
   release a `jni/v*` build from this source before the next Java release.
 - JNI native methods are registered at library load time for the package containing the Java SDK.
-  The ABI version is now 6; release a matching `jni/v*` build from this source before the next
-  Java release. The bundled library already matches. If you provide `libzerobus_jni` through
-  `java.library.path`, replace it with the matching JNI build, or remove it so the SDK loads the
-  bundled one.
+  The ABI version is now 7 (load-time registration and the multiplexed stream methods); release a
+  matching `jni/v*` build from this source before the next Java release. The bundled library already
+  matches. If you provide `libzerobus_jni` through `java.library.path`, replace it with the matching
+  JNI build, or remove it so the SDK loads the bundled one.
 
 ### Breaking Changes
 

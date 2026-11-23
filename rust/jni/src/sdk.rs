@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 /// Native ABI version; bump in lockstep with Java's `NativeLoader.EXPECTED_NATIVE_ABI` whenever
 /// native signatures or registration behavior changes, so a stale library is rejected at load.
-const NATIVE_ABI_VERSION: jint = 6;
+const NATIVE_ABI_VERSION: jint = 7;
 
 /// # JNI Signature
 /// ```java
@@ -155,7 +155,7 @@ pub(crate) fn extract_oauth_or_headers_provider_auth(
 }
 
 /// Reads the federation parameters passed by the Java `FederatedToken`.
-fn extract_federated_auth(
+pub(crate) fn extract_federated_auth(
     env: &mut JNIEnv<'_>,
     idp_token_supplier: &JObject<'_>,
     federated_client_id: &JString<'_>,
@@ -192,7 +192,7 @@ fn extract_federated_auth(
 /// Reads the personal access token passed by the Java builder. The errors
 /// never include the token or the underlying JNI error. An empty token is
 /// left to the SDK, which rejects it when the stream is built.
-fn extract_personal_access_token(
+pub(crate) fn extract_personal_access_token(
     env: &mut JNIEnv<'_>,
     token: &JString<'_>,
 ) -> Result<JniStreamAuth, String> {
