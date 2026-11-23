@@ -64,7 +64,9 @@ Run from `java/`:
     toolchain** (enforced by `maven-enforcer`); the artifact still targets Java 8.
   - The JNI crate's `avro` cargo feature forwards to the SDK's; `make build-jni` passes it. Never
     enable it in a plain `--workspace` build, or unification turns Avro on for the FFI crate too.
-- **Multiplexed streams (Beta)** — `multiplexed(int)` on JSON and Protocol Buffer sub-builders;
+  - A multiplexed Avro stream shares one `AvroEncoder.threadSafe(...)` across threads, so the
+    encoder and its `CheckedDatumWriter` must keep no unsynchronized per-call state.
+- **Multiplexed streams (Beta)** — `multiplexed(int)` on JSON, Protocol Buffer, and Avro sub-builders;
   each stream spreads records across thread-safe sub-streams and returns message IDs.
 - **Persistent streams (in development)** — `ZerobusPersistentJsonStream` /
   `ZerobusPersistentProtoStream`, via `persistentStreamBuilder()`, then `build()` or
