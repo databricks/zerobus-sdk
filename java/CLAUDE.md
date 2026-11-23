@@ -32,6 +32,7 @@ java/
 │   ├── ZerobusProtoStream.java  # Proto ingestion stream
 │   ├── ZerobusJsonStream.java   # JSON ingestion stream
 │   ├── ZerobusArrowStream.java  # Arrow Flight stream
+│   ├── ZerobusMultiplexed*Stream.java  # Multiplexed streams (Beta), thread-safe
 │   ├── NativeLoader.java        # Platform-specific JNI library loading
 │   └── ...                      # Config, exceptions, callbacks
 ├── src/test/                    # JUnit 5 + Mockito tests
@@ -63,6 +64,8 @@ Run from `java/`:
     toolchain** (enforced by `maven-enforcer`); the artifact still targets Java 8.
   - The JNI crate's `avro` cargo feature forwards to the SDK's; `make build-jni` passes it. Never
     enable it in a plain `--workspace` build, or unification turns Avro on for the FFI crate too.
+- **Multiplexed streams (Beta)** — `multiplexed(int)` on JSON and Protocol Buffer sub-builders;
+  each stream spreads records across thread-safe sub-streams and returns message IDs.
 - **Persistent streams (in development)** — `ZerobusPersistentJsonStream` /
   `ZerobusPersistentProtoStream`, via `persistentStreamBuilder()`, then `build()` or
   `resume(streamId)`. The JNI crate always enables the SDK's `eos` feature
@@ -78,8 +81,9 @@ Run from `java/`:
   `StreamBuilder.personalAccessToken(token)`. Compiled in: `rust/jni/Cargo.toml` enables the SDK's
   `pat-auth` feature on its dependency, so there is no JNI feature to pass. The token is carried as
   the internal `PatAuthHeadersProvider` (like `FederatedAuthHeadersProvider`) so `recreateStream`
-  reuses it, and `ZerobusSdk` routes it to `nativeCreateStreamWithPat`. `ArrowStreamBuilder.build()`
-  rejects it before any native call.
+  reuses it, and `ZerobusSdk` routes ordinary streams to `nativeCreateStreamWithPat` and
+  multiplexed streams to `nativeCreateMultiplexedStreamWithPat`. `ArrowStreamBuilder.build()` rejects
+  it before any native call.
 
 ## FFI boundary: JNI
 
@@ -89,7 +93,7 @@ JNI is the most manual of all the bindings. Key considerations:
 - **No finalizers**: Unlike Go/Python/TypeScript, Java streams do **not** have GC-triggered cleanup. Users **must** call `close()` explicitly or use try-with-resources. Forgetting this leaks native memory.
 - **AutoCloseable**: SDK and stream classes implement `AutoCloseable`. Always prefer try-with-resources.
 - **Async bridge**: `CompletableFuture` bridges Rust futures to Java. Stream creation and acknowledgment waiting return futures.
-- **Thread safety**: The Java SDK is **not thread-safe**. Do not share SDK or stream instances across threads without external synchronization.
+- **Thread safety**: The Java SDK is **not thread-safe**. Do not share SDK or stream instances across threads without external synchronization. Multiplexed streams (`BaseZerobusMultiplexedStream`) are thread-safe: every native call holds a Java read lock on the handle, and freeing it in `close()` takes the write lock. Keep that rule for any new native call on them.
 - **Native library loading** (`NativeLoader.java`): Detects OS + arch and loads the platform library from `java.library.path` or the SDK's JAR. Relocated copies use their own JAR resource and a unique extracted path.
 - **Native registration**: Add every Java `native` declaration to `rust/jni/src/registration.rs`; `NativeRegistrationTest` checks descriptors and staticness against the table.
 - **Pending Java exceptions**: When Rust calls into Java (`call_method`, `new_object`, `new_string`, ...) and the call fails with `jni::errors::Error::JavaException`, clear it with `errors::take_java_exception` before making any other JNI call on that thread. SDK threads attached with `attach_current_thread_as_daemon` never return to Java, so nothing else clears the exception; left pending, it makes every later JNI call on that reused thread fail. Logging the `Err` is not enough. Report user-facing failures through Java (an exception, or `CallbackExceptionLogger` for user callbacks): nothing installs a subscriber for Rust's `tracing` output, so Java users never see it.

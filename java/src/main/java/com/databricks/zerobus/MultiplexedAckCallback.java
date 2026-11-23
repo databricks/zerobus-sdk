@@ -17,7 +17,7 @@ package com.databricks.zerobus;
  * getUnackedBatches}. Called from a callback, these throw {@link IllegalStateException}; hand such
  * work to another thread instead.
  */
-interface MultiplexedAckCallback {
+public interface MultiplexedAckCallback {
 
   /**
    * Called when a record or batch has been durably acknowledged by the server.
