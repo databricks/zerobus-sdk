@@ -493,7 +493,7 @@ impl<'a> StreamBuilder<'a> {
     ///
     /// The first connection of a stream sends the columns as they are, and keeps a sample of
     /// its first batches: copies of their string and binary columns, from at most 100 batches,
-    /// 10,000 rows, and 8 MiB. From the next connection on (server rotation or recovery), the
+    /// 10,000 rows, and about 8 MiB. From the next connection on (server rotation or recovery), the
     /// stream sends the top-level `Utf8`, `LargeUtf8`, `Binary`, and `LargeBinary` columns that
     /// repeat in that sample as dictionaries, if that makes the sample at least 5 % smaller on
     /// the wire. When no plan is worth it, the stream keeps plain columns for good. It needs

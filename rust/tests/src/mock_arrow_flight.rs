@@ -28,6 +28,7 @@ use tracing::{debug, error, info, warn};
 /// Observations extracted from an Arrow IPC message header on the wire.
 struct IpcWireObservation {
     dictionary_messages: u64,
+    delta_dictionary_messages: u64,
     record_batch_messages: u64,
     zstd_record_batches: u64,
     rows: u64,
@@ -37,6 +38,7 @@ struct IpcWireObservation {
 fn observe_ipc_data_header(data_header: &[u8]) -> IpcWireObservation {
     let mut observation = IpcWireObservation {
         dictionary_messages: 0,
+        delta_dictionary_messages: 0,
         record_batch_messages: 0,
         zstd_record_batches: 0,
         rows: 0,
@@ -59,8 +61,9 @@ fn observe_ipc_data_header(data_header: &[u8]) -> IpcWireObservation {
         }
     }
 
-    if msg.header_as_dictionary_batch().is_some() {
+    if let Some(dictionary) = msg.header_as_dictionary_batch() {
         observation.dictionary_messages = 1;
+        observation.delta_dictionary_messages = u64::from(dictionary.isDelta());
     }
 
     if let Some(record_batch) = msg.header_as_record_batch() {
@@ -221,6 +224,8 @@ pub struct MockFlightServer {
     zstd_compressed_record_batch_count: Arc<Mutex<u64>>,
     /// IPC messages carrying a DictionaryBatch header (distinct from record batches).
     dictionary_message_count: Arc<Mutex<u64>>,
+    /// Dictionary messages that were deltas.
+    delta_dictionary_message_count: Arc<Mutex<u64>>,
     /// IPC messages carrying a RecordBatch header.
     record_batch_message_count: Arc<Mutex<u64>>,
     /// True when any observed IPC schema message declares dictionary encoding.
@@ -249,6 +254,7 @@ impl MockFlightServer {
             delayed_setup_armed: Arc::new(Notify::new()),
             zstd_compressed_record_batch_count: Arc::new(Mutex::new(0)),
             dictionary_message_count: Arc::new(Mutex::new(0)),
+            delta_dictionary_message_count: Arc::new(Mutex::new(0)),
             record_batch_message_count: Arc::new(Mutex::new(0)),
             wire_ipc_schema_has_dictionary_encoding: Arc::new(Mutex::new(false)),
             decoded_utf8_columns: Arc::new(Mutex::new(Vec::new())),
@@ -322,6 +328,10 @@ impl MockFlightServer {
         *self.dictionary_message_count.lock().await
     }
 
+    pub async fn get_delta_dictionary_message_count(&self) -> u64 {
+        *self.delta_dictionary_message_count.lock().await
+    }
+
     /// IPC messages carrying a RecordBatch header.
     pub async fn get_record_batch_message_count(&self) -> u64 {
         *self.record_batch_message_count.lock().await
@@ -362,6 +372,7 @@ impl MockFlightServer {
         self.request_resets.store(0, Ordering::Relaxed);
         *self.zstd_compressed_record_batch_count.lock().await = 0;
         *self.dictionary_message_count.lock().await = 0;
+        *self.delta_dictionary_message_count.lock().await = 0;
         *self.record_batch_message_count.lock().await = 0;
         self.grpc_encodings.lock().await.clear();
         self.test_bin_headers.lock().await.clear();
@@ -467,6 +478,7 @@ impl FlightService for MockFlightServer {
         let zstd_compressed_record_batch_count =
             Arc::clone(&self.zstd_compressed_record_batch_count);
         let dictionary_message_count = Arc::clone(&self.dictionary_message_count);
+        let delta_dictionary_message_count = Arc::clone(&self.delta_dictionary_message_count);
         let record_batch_message_count = Arc::clone(&self.record_batch_message_count);
         let wire_ipc_schema_has_dictionary_encoding =
             Arc::clone(&self.wire_ipc_schema_has_dictionary_encoding);
@@ -520,6 +532,7 @@ impl FlightService for MockFlightServer {
                 } else {
                     IpcWireObservation {
                         dictionary_messages: 0,
+                        delta_dictionary_messages: 0,
                         record_batch_messages: 0,
                         zstd_record_batches: 0,
                         rows: 0,
@@ -532,6 +545,8 @@ impl FlightService for MockFlightServer {
                 if observation.dictionary_messages > 0 {
                     let mut count = dictionary_message_count.lock().await;
                     *count += observation.dictionary_messages;
+                    *delta_dictionary_message_count.lock().await +=
+                        observation.delta_dictionary_messages;
                     if let Some(schema) = &wire_schema {
                         if let Err(error) =
                             read_dictionary_frame(&flight_data, schema, &mut dictionaries_by_id)
@@ -966,6 +981,7 @@ async fn start_mock_flight_server_inner(
             &mock_server.zstd_compressed_record_batch_count,
         ),
         dictionary_message_count: Arc::clone(&mock_server.dictionary_message_count),
+        delta_dictionary_message_count: Arc::clone(&mock_server.delta_dictionary_message_count),
         record_batch_message_count: Arc::clone(&mock_server.record_batch_message_count),
         wire_ipc_schema_has_dictionary_encoding: Arc::clone(
             &mock_server.wire_ipc_schema_has_dictionary_encoding,

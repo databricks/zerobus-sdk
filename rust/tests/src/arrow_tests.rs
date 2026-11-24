@@ -6753,6 +6753,7 @@ mod arrow_flight_tests {
             // The full dictionary with the replayed batch, then a delta with the new value; the
             // first connection sent none.
             assert_eq!(mock_server.get_dictionary_message_count().await, 2);
+            assert_eq!(mock_server.get_delta_dictionary_message_count().await, 1);
             let decoded = mock_server.get_decoded_utf8_columns().await;
             let expected: Vec<Vec<Option<String>>> = batches.iter().map(messages).collect();
             assert_eq!(
@@ -6825,14 +6826,15 @@ mod arrow_flight_tests {
                     )
                     .build_arrow()
                     .await;
-                assert!(
-                    matches!(
-                        result,
-                        Err(databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(_))
-                    ),
-                    "max_dictionary_bytes {bytes}: {:?}",
-                    result.err()
-                );
+                match result {
+                    Err(databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(message)) => {
+                        assert_eq!(
+                            message,
+                            format!("max_dictionary_bytes must be from 1 to 1048576, got {bytes}")
+                        );
+                    }
+                    other => panic!("max_dictionary_bytes {bytes}: {:?}", other.err()),
+                }
             }
             Ok(())
         }

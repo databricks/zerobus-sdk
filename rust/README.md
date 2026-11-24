@@ -1372,8 +1372,8 @@ With the `auto-dictionary` feature (Beta),
 `.auto_dictionary_encoding(AutoDictionaryOptions::default())` lets the SDK
 choose dictionaries itself. The first connection of a stream sends the columns
 as they are and keeps a sample of its first batches: copies of their string and
-binary columns, from at most 100 batches, 10,000 rows, and 8 MiB. From the next
-connection on (server rotation or recovery), the stream sends the top-level
+binary columns, from at most 100 batches, 10,000 rows, and about 8 MiB. From the
+next connection on (server rotation or recovery), the stream sends the top-level
 `Utf8`, `LargeUtf8`, `Binary`, and `LargeBinary` columns that repeat in the
 sample as dictionaries, if that makes the sample at least 5 % smaller on the
 wire. When no plan is worth it, the stream keeps plain columns for good. New

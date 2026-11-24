@@ -10,7 +10,8 @@
 //! bytes of the held-out half of the sample, plus the full dictionaries that a new connection
 //! sends once. A plan does not change during a connection. When even the steady-state bytes do
 //! not save enough, the stream turns automatic encoding off and frees the sample; when only the
-//! full dictionaries make the plan too costly, the next connection tries again.
+//! full dictionaries make the plan too costly, later connections try again, up to
+//! [`MAX_PLANS`] of them.
 //!
 //! Each selected column keeps one dictionary for the whole stream. New values go at the end, so
 //! with `Delta` a batch sends only its new values, and each new connection first sends the full
@@ -54,8 +55,8 @@ const SAMPLE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DISTINCT_PERCENT: usize = 10;
 /// A plan is used only when it makes the held-out sample at least this much smaller.
 const MIN_SAVING_PERCENT: usize = 5;
-/// Connections that try a plan which only a longer connection would pay for; then the stream
-/// frees the sample and stays plain.
+/// Connections that open after a plan which only a longer connection would pay for; after this
+/// many, the stream frees the sample and stays plain. Failed connection attempts do not count.
 const MAX_PLANS: usize = 3;
 /// The most values one generated dictionary holds.
 const MAX_ENTRIES_PER_FIELD: usize = 65_536;
@@ -65,8 +66,8 @@ const MAX_ENTRIES_PER_FIELD: usize = 65_536;
 const MAX_PLAIN_BYTES_PER_WIRE_BATCH: usize = 2 * 1024 * 1024;
 /// The message size that the Flight encoder aims for.
 const FLIGHT_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
-/// The most rows of one admitted batch that the sample takes, by their size in memory: the
-/// stream encodes them once to measure their wire bytes, on the ingest path.
+/// IPC bytes of the rows of one admitted batch that the sample measures, and so takes: the
+/// stream encodes them once on the ingest path. With IPC compression, these bytes are compressed.
 const MAX_SAMPLED_BYTES_PER_BATCH: usize = 32 * 1024 * 1024;
 /// The gRPC prefix of each message: a compressed flag and a 4-byte length.
 const GRPC_MESSAGE_PREFIX_BYTES: usize = 5;
@@ -125,8 +126,10 @@ struct Sample {
     rows: usize,
     /// Bytes of the copied columns.
     bytes: usize,
-    /// Connections that tried a plan from this sample.
+    /// Connections that opened after a plan from this sample.
     plans: usize,
+    /// A plan was tried for the connection that is opening.
+    tried: bool,
 }
 
 /// The first rows of an admitted batch.
@@ -134,8 +137,25 @@ struct SampledBatch {
     /// Copies of the columns that may get dictionaries, in the order of
     /// [`AutoDictionary::eligible`].
     columns: Vec<ArrayRef>,
-    /// Wire bytes of the rows with all their columns, sent plain.
-    plain_wire_bytes: usize,
+    /// The rows and the plain wire bytes, with all columns, of each measured part.
+    parts: Vec<(usize, usize)>,
+}
+
+impl SampledBatch {
+    /// Plain wire bytes of the rows from `start` on: exact at the ends of the measured parts,
+    /// and in proportion to the rows inside a part.
+    fn plain_wire_bytes_from(&self, start: usize) -> f64 {
+        let (mut part_start, mut bytes) = (0, 0.0);
+        for &(rows, wire_bytes) in &self.parts {
+            let part_end = part_start + rows;
+            if part_end > start {
+                let rows_from = part_end - start.max(part_start);
+                bytes += wire_bytes as f64 * rows_from as f64 / rows as f64;
+            }
+            part_start = part_end;
+        }
+        bytes
+    }
 }
 
 impl Sample {
@@ -218,34 +238,26 @@ impl AutoDictionary {
     }
 
     /// The first rows of `batch`, at most `max_rows` and at least one, whose eligible columns
-    /// take at most `max_bytes`. Only those columns are copied, so the sample does not keep the
-    /// caller's buffers alive and wide other columns do not shrink it; the other columns count
-    /// only in the wire bytes of the rows.
+    /// take at most `max_bytes`, and of those at most the rows that fill about
+    /// [`MAX_SAMPLED_BYTES_PER_BATCH`] IPC bytes. Only the eligible columns are copied, so the
+    /// sample does not keep the caller's buffers alive; the other columns count only in the wire
+    /// bytes of the rows.
     fn sample_rows(
         &self,
         batch: &RecordBatch,
         max_rows: usize,
         max_bytes: usize,
     ) -> Result<SampledBatch, ArrowError> {
-        let all_bytes: usize = batch.columns().iter().map(plain_bytes).sum();
-        let max_rows = batch.num_rows().min(max_rows).min(rows_within(
-            MAX_SAMPLED_BYTES_PER_BATCH,
-            all_bytes,
-            batch.num_rows(),
-        ));
-        let rows = self.leading_rows_within(batch, max_rows, max_bytes);
-        let window = batch.slice(0, rows);
-        let plain_wire_bytes = self.plain_wire_bytes(&window)?;
+        let rows = self.leading_rows_within(batch, batch.num_rows().min(max_rows), max_bytes);
+        let parts = self.measure_plain_parts(&batch.slice(0, rows))?;
+        let rows: usize = parts.iter().map(|&(rows, _)| rows).sum();
         let indices = UInt32Array::from_iter_values(0..rows as u32);
         let columns = self
             .eligible
             .iter()
-            .map(|&column| take(window.column(column).as_ref(), &indices, None))
+            .map(|&column| take(batch.column(column).as_ref(), &indices, None))
             .collect::<Result<_, _>>()?;
-        Ok(SampledBatch {
-            columns,
-            plain_wire_bytes,
-        })
+        Ok(SampledBatch { columns, parts })
     }
 
     /// The most leading rows of `batch`, from 1 to `max_rows`, whose eligible columns take at
@@ -273,24 +285,25 @@ impl AutoDictionary {
         fits
     }
 
-    /// Wire bytes of `rows` sent plain. They are measured in parts of about the size of the
-    /// messages that the Flight encoder sends, so that wide rows never need one large message
-    /// here.
-    fn plain_wire_bytes(&self, rows: &RecordBatch) -> Result<usize, ArrowError> {
+    /// The leading rows of `rows` sent plain, in parts of about the size of the messages that the
+    /// Flight encoder sends: the rows and wire bytes of each part, until about
+    /// [`MAX_SAMPLED_BYTES_PER_BATCH`] IPC bytes. At least one part.
+    fn measure_plain_parts(&self, rows: &RecordBatch) -> Result<Vec<(usize, usize)>, ArrowError> {
         let mut meter = WireMeter::new(&self.schema, &self.ipc_options, self.whole_message_zstd);
         // The first part comes from the size in memory, which a slice of a larger batch can
         // overstate; each later part comes from the IPC bytes of the part before.
         let estimated_bytes: usize = rows.columns().iter().map(plain_bytes).sum();
         let mut part_rows = rows_within(FLIGHT_MESSAGE_BYTES, estimated_bytes, rows.num_rows());
-        let (mut start, mut wire_bytes) = (0, 0);
-        while start < rows.num_rows() {
+        let (mut start, mut ipc_bytes, mut parts) = (0, 0, Vec::new());
+        while start < rows.num_rows() && ipc_bytes < MAX_SAMPLED_BYTES_PER_BATCH {
             let part = rows.slice(start, part_rows.min(rows.num_rows() - start));
             let sizes = meter.encode(&part)?;
-            wire_bytes += sizes.dictionaries + sizes.record;
+            parts.push((part.num_rows(), sizes.dictionaries + sizes.record));
+            ipc_bytes += sizes.ipc;
             start += part.num_rows();
             part_rows = rows_within(FLIGHT_MESSAGE_BYTES, sizes.ipc, part.num_rows());
         }
-        Ok(wire_bytes)
+        Ok(parts)
     }
 
     /// The encoding of a new connection, or `None` to send the caller's schema. Tries a plan
@@ -326,23 +339,29 @@ impl AutoDictionary {
                 );
                 State::Planned(Arc::new(encoding))
             }
-            Some(Plan::RetryLater) if sample.plans + 1 < MAX_PLANS => State::Sampling(Sample {
-                plans: sample.plans + 1,
+            Some(Plan::RetryLater) => State::Sampling(Sample {
+                tried: true,
                 ..sample
             }),
-            Some(Plan::RetryLater) | None => {
-                info!(target: super::LOG_TARGET,
-                    "Automatic dictionary encoding found no plan worth it; the stream keeps plain columns"
-                );
-                State::Off
-            }
+            None => stay_plain(),
         };
         progress.encoding()
     }
 
-    /// Starts counting the rows of a connection that has opened.
+    /// Starts counting the rows of a connection that has opened, and counts the plan that was
+    /// tried for it.
     pub(super) fn connected(&self) {
-        self.lock_progress().rows_since_connection = 0;
+        let mut progress = self.lock_progress();
+        progress.rows_since_connection = 0;
+        let State::Sampling(sample) = &mut progress.state else {
+            return;
+        };
+        if std::mem::take(&mut sample.tried) {
+            sample.plans += 1;
+            if sample.plans >= MAX_PLANS {
+                progress.state = stay_plain();
+            }
+        }
     }
 
     fn lock_progress(&self) -> std::sync::MutexGuard<'_, Progress> {
@@ -356,6 +375,14 @@ impl AutoDictionary {
     pub(super) fn turn_off(&self) {
         self.lock_progress().state = State::Off;
     }
+}
+
+/// Plain columns for the rest of the stream, because no plan is worth it.
+fn stay_plain() -> State {
+    info!(target: super::LOG_TARGET,
+        "Automatic dictionary encoding found no plan worth it; the stream keeps plain columns"
+    );
+    State::Off
 }
 
 /// The wire schema of one plan and the stream-wide dictionaries of its columns.
@@ -419,39 +446,63 @@ impl ConnectionEncoding {
             .dictionaries
             .lock()
             .expect("auto dictionary lock poisoned");
-        let mut used: usize = dictionaries
-            .iter()
-            .map(|dictionary| dictionary.bytes())
-            .sum();
+        if dictionaries.len() != self.columns.len() {
+            // A later connection took the dictionaries for its plan. This connection was
+            // abandoned, and must not send plain columns under its dictionary schema.
+            return Err(ArrowError::InvalidArgumentError(
+                "the dictionary plan of this connection was replaced".to_string(),
+            ));
+        }
         split_by_plain_size(batch, &self.columns, MAX_PLAIN_BYTES_PER_WIRE_BATCH)
             .into_iter()
             .map(|part| {
+                // Dictionaries per batch hold nothing between parts, but share the budget
+                // within one.
+                let mut used: usize = dictionaries
+                    .iter()
+                    .map(|dictionary| dictionary.bytes())
+                    .sum();
                 let mut columns = part.columns().to_vec();
                 for (&column, dictionary) in self.columns.iter().zip(dictionaries.iter_mut()) {
                     let own = dictionary.bytes();
                     let available = self.max_dictionary_bytes.saturating_sub(used - own);
-                    columns[column] = dictionary.encode(part.column(column).as_ref(), available)?;
-                    used = used - own + dictionary.bytes();
+                    let (encoded, bytes) =
+                        dictionary.encode(part.column(column).as_ref(), available)?;
+                    columns[column] = encoded;
+                    used = used - own + bytes;
                 }
-                // The fields take the columns' own types: the stream accepts batches whose
-                // nested field names, metadata, or nullability differ from its schema, and sends
-                // them plain unchanged.
-                let fields: Vec<Field> = part
-                    .schema()
-                    .fields()
-                    .iter()
-                    .zip(&columns)
-                    .map(|(field, column)| {
-                        field
-                            .as_ref()
-                            .clone()
-                            .with_data_type(column.data_type().clone())
-                    })
-                    .collect();
-                let schema = Schema::new_with_metadata(fields, part.schema().metadata().clone());
-                RecordBatch::try_new(Arc::new(schema), columns)
+                RecordBatch::try_new(self.part_schema(&part, &columns), columns)
             })
             .collect()
+    }
+
+    /// The wire schema, or, for a batch whose nested field names, metadata, or nullability
+    /// differ from the stream schema, which the stream accepts and sends plain unchanged, a
+    /// schema with the columns' own types.
+    fn part_schema(&self, part: &RecordBatch, columns: &[ArrayRef]) -> SchemaRef {
+        if columns
+            .iter()
+            .zip(self.schema.fields())
+            .all(|(column, field)| column.data_type() == field.data_type())
+        {
+            return Arc::clone(&self.schema);
+        }
+        let fields: Vec<Field> = part
+            .schema()
+            .fields()
+            .iter()
+            .zip(columns)
+            .map(|(field, column)| {
+                field
+                    .as_ref()
+                    .clone()
+                    .with_data_type(column.data_type().clone())
+            })
+            .collect();
+        Arc::new(Schema::new_with_metadata(
+            fields,
+            part.schema().metadata().clone(),
+        ))
     }
 
     /// This plan without the columns that should go back to plain, keeping the other columns'
@@ -488,10 +539,13 @@ impl ConnectionEncoding {
 /// One generated dictionary that grows across the batches and connections of a stream.
 trait ColumnDictionary: Send {
     /// The column as keys into this dictionary, which may hold at most `max_bytes` of values and
-    /// offsets.
-    /// The dictionary starts with the values that the previous batch's dictionary had, unless it
-    /// restarted.
-    fn encode(&mut self, column: &dyn Array, max_bytes: usize) -> Result<ArrayRef, ArrowError>;
+    /// offsets, and the bytes of the dictionary that the keys use. The dictionary starts with the
+    /// values that the previous batch's dictionary had, unless it restarted.
+    fn encode(
+        &mut self,
+        column: &dyn Array,
+        max_bytes: usize,
+    ) -> Result<(ArrayRef, usize), ArrowError>;
 
     /// Bytes of the values and offsets that the dictionary holds.
     fn bytes(&self) -> usize;
@@ -590,7 +644,11 @@ impl<T: ByteArrayType> ColumnDictionary for ByteDictionary<T>
 where
     T::Native: AsRef<[u8]>,
 {
-    fn encode(&mut self, column: &dyn Array, max_bytes: usize) -> Result<ArrayRef, ArrowError> {
+    fn encode(
+        &mut self,
+        column: &dyn Array,
+        max_bytes: usize,
+    ) -> Result<(ArrayRef, usize), ArrowError> {
         let column = column.as_bytes_opt::<T>().ok_or_else(|| {
             ArrowError::InvalidArgumentError(format!(
                 "a {} dictionary cannot encode a {} column",
@@ -625,12 +683,13 @@ where
             }
         };
         let encoded = DictionaryArray::<Int32Type>::try_new(keys, values)?;
+        let bytes = self.bytes;
         // A dictionary per batch keeps nothing for the next batch, so the other columns of the
         // stream keep their budget.
         if self.per_batch || self.always_per_batch {
             self.clear();
         }
-        Ok(Arc::new(encoded))
+        Ok((Arc::new(encoded), bytes))
     }
 
     fn bytes(&self) -> usize {
@@ -913,8 +972,8 @@ impl AutoDictionary {
 
 /// `batches`, the copied columns of `sample`, cut at their middle row into a profile half and a
 /// held-out half, with the plain wire bytes of the held-out half. A batch across the middle splits
-/// by rows, and so do its wire bytes, so that one large or one small batch cannot leave a half
-/// with few rows. `None` for fewer than two rows.
+/// by rows, and so do its measured wire bytes, so that one large or one small batch cannot leave
+/// a half with few rows. `None` for fewer than two rows.
 fn split_in_halves(
     sample: &[SampledBatch],
     batches: &[RecordBatch],
@@ -933,8 +992,7 @@ fn split_in_halves(
         }
         if in_profile < rows {
             held_out.push(batch.slice(in_profile, rows - in_profile));
-            held_out_wire_bytes +=
-                sampled.plain_wire_bytes as f64 * (rows - in_profile) as f64 / rows as f64;
+            held_out_wire_bytes += sampled.plain_wire_bytes_from(in_profile);
         }
         start += rows;
     }
@@ -1260,7 +1318,12 @@ mod tests {
         let whole = WireMeter::new(&schema, &auto.ipc_options, false)
             .message_bytes(&batch)
             .expect("encodes");
-        let in_parts = auto.plain_wire_bytes(&batch).expect("encodes");
+        let in_parts: usize = auto
+            .measure_plain_parts(&batch)
+            .expect("encodes")
+            .iter()
+            .map(|&(_, bytes)| bytes)
+            .sum();
         // About 16 MiB in parts of about 2 MiB: the same values with a few more headers.
         assert!(
             in_parts > whole && in_parts < whole + whole / 100,
@@ -1280,7 +1343,7 @@ mod tests {
             (
                 super::SampledBatch {
                     columns: vec![Arc::clone(&column)],
-                    plain_wire_bytes,
+                    parts: vec![(rows, plain_wire_bytes)],
                 },
                 RecordBatch::try_new(Arc::clone(&schema), vec![column]).expect("valid batch"),
             )
@@ -1432,14 +1495,21 @@ mod tests {
     #[test]
     fn plans_that_never_pay_for_their_dictionaries_are_given_up() {
         let auto = sampled_long_then_short();
-        // Three connections try a plan, as `MAX_PLANS` says.
-        for _ in 0..3 {
+        let state = |auto: &AutoDictionary| match auto.progress.lock().expect("lock").state {
+            State::Sampling(_) => "sampling",
+            State::Off => "off",
+            State::Planning | State::Planned(_) => "other",
+        };
+        // Failed connection attempts do not count.
+        for _ in 0..5 {
             assert!(auto.connection_encoding().is_none());
         }
-        assert!(matches!(
-            auto.progress.lock().expect("lock").state,
-            State::Off
-        ));
+        // Three connections that open try a plan, as `MAX_PLANS` says.
+        for expected in ["sampling", "sampling", "off"] {
+            assert!(auto.connection_encoding().is_none());
+            auto.connected();
+            assert_eq!(state(&auto), expected);
+        }
     }
 
     #[test]
@@ -1528,6 +1598,94 @@ mod tests {
     }
 
     #[test]
+    fn resend_plans_get_dictionaries_per_batch() {
+        let schema = schema();
+        let auto = AutoDictionary::new(
+            &schema,
+            &AutoDictionaryOptions::default(),
+            &stream_options(ArrowCompression::IpcZstd, ArrowDictionaryHandling::Resend),
+        )
+        .expect("the schema has string columns");
+        for index in 0..SAMPLE_BATCHES as i64 {
+            auto.observe(&batch(&schema, index * 1000, 1000));
+        }
+        let encoding = auto
+            .connection_encoding()
+            .expect("the service column repeats");
+        encoding
+            .encode(&batch(&schema, 50_000, 100))
+            .expect("encodes");
+        let mut later = batch(&schema, 60_000, 3);
+        later = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::clone(later.column(0)),
+                Arc::new(StringArray::from(vec!["service-new"; 3])),
+                Arc::clone(later.column(2)),
+            ],
+        )
+        .expect("valid batch");
+        let second = &encoding.encode(&later).expect("encodes")[0];
+        assert_eq!(
+            strings(second.column(1).as_dictionary::<Int32Type>().values()),
+            vec![Some("service-new".to_string())]
+        );
+    }
+
+    #[test]
+    fn resend_dictionaries_share_the_budget_within_a_batch() {
+        let schema: SchemaRef = Arc::new(Schema::new(vec![
+            Field::new("first", DataType::Utf8, false),
+            Field::new("second", DataType::Utf8, false),
+        ]));
+        // 16 bytes for the first column leave 4 of 20 for the second, which needs 8.
+        let encoding = ConnectionEncoding::new(&schema, vec![0, 1], 20, true);
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(StringArray::from(vec!["aaaa", "bbbb"])),
+                Arc::new(StringArray::from(vec!["cccc", "cccc"])),
+            ],
+        )
+        .expect("valid batch");
+        encoding.encode(&batch).expect("encodes");
+        let dictionaries = encoding.dictionaries.lock().expect("lock");
+        assert!(!dictionaries[0].should_demote());
+        assert!(dictionaries[1].should_demote());
+    }
+
+    #[test]
+    fn replaced_plans_stop_their_connection() {
+        let schema: SchemaRef = Arc::new(Schema::new(vec![
+            Field::new("first", DataType::Utf8, false),
+            Field::new("second", DataType::Utf8, false),
+        ]));
+        let encoding = Arc::new(ConnectionEncoding::new(&schema, vec![0, 1], 20, false));
+        let batch = |second: Vec<&str>| {
+            RecordBatch::try_new(
+                Arc::clone(&schema),
+                vec![
+                    Arc::new(StringArray::from(vec!["a"; second.len()])),
+                    Arc::new(StringArray::from(second)),
+                ],
+            )
+            .expect("valid batch")
+        };
+        // The second column outgrows the budget twice and goes back to plain.
+        for values in [vec!["bbbbbbbb"], vec!["cccccccc"], vec!["dddddddd"]] {
+            encoding.encode(&batch(values)).expect("encodes");
+        }
+        let next = encoding
+            .without_demoted_columns(&schema)
+            .expect("the first column keeps its dictionary");
+        assert_eq!(next.columns, vec![0]);
+        // The old connection's body must not send plain columns under its dictionary schema.
+        assert!(encoding.encode(&batch(vec!["e"])).is_err());
+        next.encode(&batch(vec!["e"]))
+            .expect("the new plan encodes");
+    }
+
+    #[test]
     fn encodes_batches_whose_nested_fields_differ_from_the_schema() {
         let item = Arc::new(Field::new("item", DataType::Int32, true));
         let schema: SchemaRef = Arc::new(Schema::new(vec![
@@ -1594,7 +1752,11 @@ mod tests {
         let auto = AutoDictionary::new(
             &schema,
             &AutoDictionaryOptions::default(),
-            &stream_options(ArrowCompression::IpcZstd, ArrowDictionaryHandling::Hydrate),
+            // Uncompressed, so that the IPC bytes are about the bytes in memory.
+            &stream_options(
+                ArrowCompression::Uncompressed,
+                ArrowDictionaryHandling::Hydrate,
+            ),
         )
         .expect("the schema has a string column");
         auto.observe(&batch);
@@ -1721,15 +1883,17 @@ mod tests {
     #[test]
     fn dictionaries_grow_at_the_end() {
         let mut dictionary = ByteDictionary::<Utf8Type>::new(false);
-        let first = dictionary
+        let (first, first_bytes) = dictionary
             .encode(
                 &StringArray::from(vec![Some("a"), None, Some("b"), Some("a")]),
                 1024,
             )
             .expect("encodes");
-        let second = dictionary
+        let (second, second_bytes) = dictionary
             .encode(&StringArray::from(vec!["c", "a"]), 1024)
             .expect("encodes");
+        // Each value and its 4-byte offset.
+        assert_eq!((first_bytes, second_bytes), (10, 15));
         let first = first.as_dictionary::<Int32Type>();
         let second = second.as_dictionary::<Int32Type>();
         assert_eq!(
@@ -1753,7 +1917,7 @@ mod tests {
         // Two 2-byte values with their 4-byte offsets fill the budget.
         let mut dictionary = ByteDictionary::<Utf8Type>::new(false);
         let encode = |dictionary: &mut ByteDictionary<Utf8Type>, values: Vec<&str>| {
-            let encoded = dictionary
+            let (encoded, _) = dictionary
                 .encode(&StringArray::from(values), 12)
                 .expect("encodes");
             encoded
