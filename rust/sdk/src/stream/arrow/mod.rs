@@ -298,6 +298,16 @@ impl ZerobusArrowStream {
                 "max_inflight_batches must be greater than 0".to_string(),
             ));
         }
+        #[cfg(feature = "auto-dictionary")]
+        if let Some(auto) = &options.auto_dictionary_encoding {
+            let max = self::options::MAX_AUTO_DICTIONARY_BYTES;
+            if !(1..=max).contains(&auto.max_dictionary_bytes) {
+                return Err(ZerobusError::InvalidArgument(format!(
+                    "max_dictionary_bytes must be from 1 to {max}, got {}",
+                    auto.max_dictionary_bytes
+                )));
+            }
+        }
 
         let validation_started_at = Instant::now();
         configured_deadline(
@@ -339,7 +349,7 @@ impl ZerobusArrowStream {
 
         #[cfg(feature = "auto-dictionary")]
         let auto_dictionary = options
-            .auto_dictionary
+            .auto_dictionary_encoding
             .as_ref()
             .and_then(|auto| {
                 auto_dictionary::AutoDictionary::new(&table_properties.schema, auto, &options)

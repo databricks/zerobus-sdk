@@ -25,7 +25,7 @@ use tracing::{error, info, warn};
 use std::sync::Mutex as StdMutex;
 
 #[cfg(feature = "auto-dictionary")]
-use super::auto_dictionary::ConnectionEncoding;
+use super::auto_dictionary::{AutoDictionary, ConnectionEncoding};
 use super::batch::stream_ipc_write_options;
 use super::compressed_sizes::{CompressedSizeChannel, CompressedSizes, SentFrame};
 use super::metadata::{FlightAckMetadata, FlightBatchMetadata};
@@ -846,17 +846,11 @@ impl ZerobusArrowStream {
     ) -> ZerobusResult<FlightConnection> {
         #[cfg(feature = "auto-dictionary")]
         if let Some(auto_dictionary) = parameters.auto_dictionary {
-            if let Some(encoding) = auto_dictionary.connection_encoding() {
-                match Self::open_replacement_transport(parameters, Some(encoding)).await {
-                    Err(ZerobusError::InvalidSchema { .. }) => {
-                        warn!(target: super::LOG_TARGET,
-                            "Server rejected the dictionary-encoded schema; the stream keeps plain columns"
-                        );
-                        auto_dictionary.turn_off();
-                    }
-                    result => return result,
-                }
+            let result = Self::open_auto_dictionary_transport(parameters, auto_dictionary).await;
+            if result.is_ok() {
+                auto_dictionary.connected();
             }
+            return result;
         }
         Self::open_replacement_transport(
             parameters,
@@ -864,6 +858,27 @@ impl ZerobusArrowStream {
             None,
         )
         .await
+    }
+
+    /// A replacement transport with the stream's dictionary plan, or with plain columns from
+    /// now on when the server rejects the dictionary schema.
+    #[cfg(feature = "auto-dictionary")]
+    async fn open_auto_dictionary_transport(
+        parameters: &FlightConnectionParameters<'_>,
+        auto_dictionary: &AutoDictionary,
+    ) -> ZerobusResult<FlightConnection> {
+        if let Some(encoding) = auto_dictionary.connection_encoding() {
+            match Self::open_replacement_transport(parameters, Some(encoding)).await {
+                Err(error @ ZerobusError::InvalidSchema { .. }) => {
+                    warn!(target: super::LOG_TARGET, %error,
+                        "Server rejected the dictionary-encoded schema; the stream keeps plain columns"
+                    );
+                    auto_dictionary.turn_off();
+                }
+                result => return result,
+            }
+        }
+        Self::open_replacement_transport(parameters, None).await
     }
 
     async fn open_replacement_transport(
@@ -885,6 +900,8 @@ impl ZerobusArrowStream {
 
         let (batch_tx, batch_rx) =
             mpsc::channel::<BatchItem>(parameters.options.max_inflight_batches);
+        #[cfg(feature = "auto-dictionary")]
+        let sends_generated_dictionaries = encoding.is_some();
         let (flight_data_stream, request_body) = Self::make_encoded_request_stream(
             batch_rx,
             parameters.table_properties,
@@ -935,6 +952,16 @@ impl ZerobusArrowStream {
                 }
             }
             Ok(Some(Err(flight_error))) => {
+                #[cfg(feature = "auto-dictionary")]
+                if sends_generated_dictionaries {
+                    let error = ZerobusError::from_setup_status(flight_error.into());
+                    // Expected while the server does not accept dictionaries; the caller falls
+                    // back to plain columns and logs that.
+                    if !matches!(error, ZerobusError::InvalidSchema { .. }) {
+                        error!(target: super::LOG_TARGET, "Reconnection setup failed: {}", error);
+                    }
+                    return Err(error);
+                }
                 error!(target: super::LOG_TARGET, "Reconnection setup failed: {:?}", flight_error);
                 return Err(ZerobusError::from_setup_status(flight_error.into()));
             }

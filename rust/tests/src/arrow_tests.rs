@@ -6598,8 +6598,8 @@ mod arrow_flight_tests {
         use arrow_array::{Int64Array, StringArray};
         use databricks_zerobus_ingest_sdk::{ArrowCompression, AutoDictionaryOptions};
 
-        const ROWS: i64 = 100;
-        /// Batches the first connection sends; they complete the SDK's sample.
+        const ROWS: i64 = 1000;
+        /// Batches the first connection sends; their 10,000 rows complete the SDK's sample.
         const SAMPLE_BATCHES: i64 = 10;
 
         /// Rows `start..start + count`, whose `message` column repeats five values.
@@ -6621,6 +6621,20 @@ mod arrow_flight_tests {
 
         fn batch(schema: &Arc<arrow_schema::Schema>, index: i64) -> RecordBatch {
             rows(schema, index * ROWS, ROWS)
+        }
+
+        /// `batch` with a new value as the message of its first row.
+        fn with_new_first_message(batch: &RecordBatch) -> RecordBatch {
+            let mut values = messages(batch);
+            values[0] = Some("checkout-service-new-request-finished".to_string());
+            RecordBatch::try_new(
+                batch.schema(),
+                vec![
+                    Arc::clone(batch.column(0)),
+                    Arc::new(StringArray::from(values)),
+                ],
+            )
+            .expect("valid batch")
         }
 
         fn messages(batch: &RecordBatch) -> Vec<Option<String>> {
@@ -6728,11 +6742,17 @@ mod arrow_flight_tests {
             mock_server
                 .inject_responses(TABLE_NAME, responses(Vec::new(), &[ROWS as u64; 2]))
                 .await;
+            let later = vec![
+                batch(&schema, SAMPLE_BATCHES),
+                with_new_first_message(&batch(&schema, SAMPLE_BATCHES + 1)),
+            ];
 
-            let batches = ingest(&server_url, &schema).await?;
+            let batches = ingest_after_sample(&server_url, &schema, later).await?;
 
             assert!(mock_server.wire_ipc_schema_has_dictionary_encoding().await);
-            assert!(mock_server.get_dictionary_message_count().await >= 1);
+            // The full dictionary with the replayed batch, then a delta with the new value; the
+            // first connection sent none.
+            assert_eq!(mock_server.get_dictionary_message_count().await, 2);
             let decoded = mock_server.get_decoded_utf8_columns().await;
             let expected: Vec<Vec<Option<String>>> = batches.iter().map(messages).collect();
             assert_eq!(
@@ -6781,6 +6801,39 @@ mod arrow_flight_tests {
             let decoded = mock_server.get_decoded_utf8_columns().await;
             let expected: Vec<Vec<Option<String>>> = batches.iter().map(messages).collect();
             assert_eq!(decoded[decoded.len() - 2..], expected[expected.len() - 2..]);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_auto_dictionary_budget_out_of_range_is_rejected(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+            let sdk = ZerobusSdk::builder()
+                .endpoint("http://127.0.0.1:1")
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+            for bytes in [0, 1024 * 1024 + 1] {
+                // Rejected before any connection attempt.
+                let result = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .arrow(create_test_arrow_schema())
+                    .auto_dictionary_encoding(
+                        AutoDictionaryOptions::default().with_max_dictionary_bytes(bytes),
+                    )
+                    .build_arrow()
+                    .await;
+                assert!(
+                    matches!(
+                        result,
+                        Err(databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(_))
+                    ),
+                    "max_dictionary_bytes {bytes}: {:?}",
+                    result.err()
+                );
+            }
             Ok(())
         }
 

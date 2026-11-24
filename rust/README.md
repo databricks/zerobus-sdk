@@ -52,7 +52,7 @@ The Zerobus Rust SDK provides a robust, async-first interface for ingesting larg
 - **Acknowledgment Callbacks** - Receive notifications when records are acknowledged or encounter errors
 - **Multiplexed Streams** *(Beta)* - Raise aggregate ingestion throughput when one stream is the bottleneck while the SDK manages sub-stream routing and lifecycles
 - **Arrow Flight Ingestion** (opt-in) — Stream Apache Arrow `RecordBatch` data directly to Zerobus using Arrow Flight's gRPC transport. Enable with `features = ["arrow-flight"]`; see [`examples/arrow/`](https://github.com/databricks/zerobus-sdk/tree/main/rust/examples/arrow). Note: the `arrow-flight` feature requires Rust 1.88 (via Arrow 60); default builds are unaffected.
-- **Automatic Arrow Dictionaries** *(Beta, opt-in)* — Let Arrow Flight streams dictionary-encode repeating string and binary columns from their second connection on, to send fewer bytes. Enable with `features = ["auto-dictionary"]` and `.auto_dictionary_encoding(AutoDictionaryOptions::default())`; see [ArrowStreamConfigurationOptions](#arrowstreamconfigurationoptions). Zerobus does not accept dictionaries yet, so streams keep plain columns for now; default builds are unaffected.
+- **Automatic Arrow Dictionaries** *(Beta, opt-in)* — Let Arrow Flight streams dictionary-encode repeating string and binary columns from their second connection on, to send fewer bytes. Enable with `features = ["auto-dictionary"]` and `.auto_dictionary_encoding(AutoDictionaryOptions::default())`; see [ArrowStreamConfigurationOptions](#arrowstreamconfigurationoptions). Zerobus does not accept dictionaries yet, so streams keep plain columns for now. Like `arrow-flight`, the feature requires Rust 1.88; default builds are unaffected.
 - **Avro Ingestion** *(Beta, opt-in)* — Ingest Avro records on ephemeral streams. Enable with `features = ["avro"]`, select via `.avro(schema_json)`. Build records as `AvroValue` and let the stream encode them against the writer schema (`AvroRecord`), or ingest pre-encoded datums via `AvroBytes`. See [`examples/avro/`](https://github.com/databricks/zerobus-sdk/tree/main/rust/examples/avro). Note: the `avro` feature requires Rust 1.88 (via `apache-avro`); default builds are unaffected. Feature in development.
 - **Personal Access Token Authentication** *(Private Preview, opt-in)* — Authenticate with a Databricks personal access token via `.personal_access_token(token)`. Enable with `features = ["pat-auth"]`; see [Personal access token](#personal-access-token-private-preview-opt-in). Requires server-side enablement; not available for Arrow Flight streams yet; default builds are unaffected.
 - **Persistent Streams** *(opt-in, in development)* — Create a durable stream, save its `stream_id()`, and resume it later from the server's committed offset, even from a new process. Enable with `features = ["eos"]`; see [Persistent Stream](#persistent-stream-in-development-opt-in) and [`examples/json/persistent.rs`](https://github.com/databricks/zerobus-sdk/blob/main/rust/examples/json/persistent.rs). JSON and compiled Protocol Buffers only. Default builds are unaffected.
@@ -1343,7 +1343,7 @@ shared multiplexing is recommended there to reduce connection overhead.
 | `compression` | `ArrowCompression` | `FallbackToLegacy` (uses `ipc_compression`) | Payload compression, set with `StreamBuilder::compression`: `IpcZstd`, `IpcLz4`, `GrpcZstd`, or `Uncompressed`. `GrpcZstd` compresses each whole gRPC request message, which is often smaller than IPC compression for wide or sparse schemas but can use more client CPU, especially on narrow, dense schemas. See the [Arrow example](examples/arrow/README.md#compression) |
 | `ipc_compression` | `Option<CompressionType>` | `Some(ZSTD)` | Deprecated: use `compression`. Arrow IPC compression, used only when `compression` is `FallbackToLegacy` |
 | `dictionary_handling` | `ArrowDictionaryHandling` | `Hydrate` | How dictionary-encoded columns are sent: `Hydrate` decodes them on the client, `Resend` and `Delta` send Arrow IPC dictionaries. Zerobus does not support Arrow dictionaries yet, so keep `Hydrate` |
-| `auto_dictionary` | `Option<AutoDictionaryOptions>` | `None` | Automatic dictionary encoding of repeating string and binary columns (Beta, `auto-dictionary` feature), set with `StreamBuilder::auto_dictionary_encoding`. See below |
+| `auto_dictionary_encoding` | `Option<AutoDictionaryOptions>` | `None` | Automatic dictionary encoding of repeating string and binary columns (Beta, `auto-dictionary` feature), set with `StreamBuilder::auto_dictionary_encoding`. See below |
 | `stream_paused_max_wait_time_ms` | `Option<u64>` | `None` | ACK-wait cap during server rotation; `None` uses the available server grace, while `Some(0)` skips ACK waiting but not bounded transport cleanup |
 
 ```rust
@@ -1371,20 +1371,24 @@ with `ZerobusError::InvalidSchema`.
 With the `auto-dictionary` feature (Beta),
 `.auto_dictionary_encoding(AutoDictionaryOptions::default())` lets the SDK
 choose dictionaries itself. The first connection of a stream sends the columns
-as they are and keeps a sample of the first rows: copies of their string and
-binary columns, up to 10,000 rows and at most about 8 MiB. From the next
+as they are and keeps a sample of its first batches: copies of their string and
+binary columns, from at most 100 batches, 10,000 rows, and 8 MiB. From the next
 connection on (server rotation or recovery), the stream sends the top-level
 `Utf8`, `LargeUtf8`, `Binary`, and `LargeBinary` columns that repeat in the
 sample as dictionaries, if that makes the sample at least 5 % smaller on the
-wire. New values go out as delta updates, or as full dictionaries with
-`Resend`. All generated dictionaries of a stream share one byte budget,
-`max_dictionary_bytes` (default 1 MiB), and need a few times that much memory;
-a column whose dictionary keeps outgrowing the budget goes back to plain values
-at the next connection. With `Hydrate`, a schema that has dictionary-encoded
-columns turns automatic encoding off. A stream from `recreate_arrow_stream`
-starts again with plain columns. Zerobus does not accept dictionaries yet: when
-the server rejects the dictionary schema, the stream opens that connection
-again with plain columns and keeps them.
+wire. When no plan is worth it, the stream keeps plain columns for good. New
+values go out as delta updates; with `Resend`, each batch gets its own
+dictionaries instead. All generated dictionaries of a stream share one budget
+for their values and offsets, `max_dictionary_bytes`, from 1 byte to 1 MiB (the
+default). The stream needs a few times that much memory, plus about 64 bytes per
+distinct value, and a column whose dictionary keeps outgrowing the budget goes
+back to plain values at the next connection. The feature needs `recovery`,
+because a plan starts at a reconnect, and each lane of a multiplexed stream
+samples and chooses for itself. With `Hydrate`, a schema that has
+dictionary-encoded columns turns automatic encoding off. A stream from
+`recreate_arrow_stream` starts again with plain columns. Zerobus does not accept
+dictionaries yet: when the server rejects the dictionary schema, the stream
+opens that connection again with plain columns and keeps them.
 
 For Arrow Flight streams, `server_lack_of_ack_timeout_ms` is an
 absolute limit on how long the oldest batch may remain pending during normal

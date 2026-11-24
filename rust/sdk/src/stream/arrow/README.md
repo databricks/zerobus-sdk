@@ -23,7 +23,8 @@ ZerobusArrowStream::ingest_batch
 FlightDataEncoder
     |
     +-- schema message
-    +-- dictionary messages (`ArrowDictionaryHandling::Resend` and `Delta` only)
+    +-- dictionary messages (`ArrowDictionaryHandling::Resend` and `Delta`, or a
+    |   connection with automatic dictionaries)
     +-- one or more physical RecordBatch messages
     |
     v
@@ -59,6 +60,9 @@ rotation, recovery, and terminal finalization.
   rebuilding, and IPC materialization.
 - [`metadata.rs`](metadata.rs) defines request and acknowledgment metadata.
 - [`options.rs`](options.rs) defines Arrow-specific configuration and contracts.
+- [`auto_dictionary.rs`](auto_dictionary.rs) (feature `auto-dictionary`, Beta) samples
+  the first batches of a stream and chooses, at each reconnect, which string and
+  binary columns the connection sends as generated dictionaries.
 - [`stats_size.rs`](stats_size.rs) reads row counts and uncompressed buffer sizes
   from encoded IPC frames for the optional telemetry exporter.
 - `c_data.rs`, when enabled internally, imports canonical Arrow C Data into a
@@ -112,7 +116,9 @@ connection-local wire offset in `FlightBatchMetadata`.
 
 The first Flight message is the schema and carries no batch offset. With the
 default `ArrowDictionaryHandling::Hydrate`, dictionary arrays are expanded to
-their value type, so no dictionary messages are sent. With
+their value type, so no dictionary messages are sent, unless the connection
+sends automatic dictionaries, which use `Delta` (or `Resend` when the caller
+chose it). With
 `ArrowDictionaryHandling::Resend`, the encoder sends a dictionary message before
 the first record batch that uses a dictionary on each connection and again
 whenever its values change. `ArrowDictionaryHandling::Delta` uses the same
@@ -227,7 +233,9 @@ On a retryable active failure:
 
 1. Pause ingestion sends and detach the failed sender under `ingest_mutex`.
 2. Wait the configured backoff unless explicit close interrupts it.
-3. Establish a replacement DoPut exchange and wait for READY.
+3. Establish a replacement DoPut exchange and wait for READY. With automatic
+   dictionaries, the attempt can open a second exchange with plain columns when
+   the server rejects the dictionary schema; both share the attempt's deadline.
 4. Rebuild pending ranges from the durable record watermark.
 5. Replay every unacknowledged suffix and any batches buffered during replay.
 6. Under `ingest_mutex`, refresh ACK deadlines, publish the replacement sender,

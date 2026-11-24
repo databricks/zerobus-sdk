@@ -86,7 +86,8 @@ avro = ["dep:apache-avro"]
 # Arrow Flight support
 arrow-flight = ["dep:arrow-flight", "dep:arrow-array", "dep:arrow-schema", "dep:arrow-ipc", "dep:tonic-types", "dep:http-body", "tonic/zstd"]
 # Automatic dictionary encoding of repeating string and binary columns (Beta), opt-in.
-# The Zerobus server does not accept dictionaries yet; streams then keep plain columns.
+# Requires Rust 1.88, like arrow-flight. The Zerobus server does not accept dictionaries
+# yet; streams then keep plain columns.
 auto-dictionary = ["arrow-flight", "dep:arrow-select", "dep:zstd"]
 # Wrapper-only Arrow C Data importer. Not a supported public Rust SDK feature.
 internal-arrow-c-data = [

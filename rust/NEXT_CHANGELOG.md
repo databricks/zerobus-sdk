@@ -36,7 +36,8 @@
   recovery), the stream sends the top-level `Utf8`, `LargeUtf8`, `Binary`, and
   `LargeBinary` columns that repeat in a sample of its first batches as Arrow
   dictionaries, if that makes the sample at least 5 % smaller on the wire. All
-  generated dictionaries of a stream share one byte budget (default 1 MiB).
+  generated dictionaries of a stream share one byte budget, from 1 byte to 1 MiB
+  (the default). The feature requires Rust 1.88, like `arrow-flight`.
   Zerobus does not accept dictionaries yet: when the server rejects the
   dictionary schema, the stream opens that connection again with plain columns
   and keeps them.
@@ -89,5 +90,6 @@
   status of a non-success response. The enum is `#[non_exhaustive]`, so this is
   an additive change.
 - Added `StreamBuilder::auto_dictionary_encoding`, `AutoDictionaryOptions`, and
-  the `ArrowStreamConfigurationOptions::auto_dictionary` field (behind
-  `auto-dictionary`, Beta).
+  the `ArrowStreamConfigurationOptions::auto_dictionary_encoding` field (behind
+  `auto-dictionary`, Beta). Stream creation rejects a `max_dictionary_bytes` of 0
+  or above 1 MiB with `ZerobusError::InvalidArgument`.

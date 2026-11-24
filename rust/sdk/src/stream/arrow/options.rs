@@ -33,16 +33,24 @@ pub enum ArrowDictionaryHandling {
     Delta,
 }
 
+/// The default and the largest [`AutoDictionaryOptions::max_dictionary_bytes`]. A new connection
+/// sends the dictionaries first, and the Flight encoder counts them in the size of each message,
+/// so they stay small next to the 2 MiB message target.
+#[cfg(feature = "auto-dictionary")]
+pub(crate) const MAX_AUTO_DICTIONARY_BYTES: usize = 1024 * 1024;
+
 /// Options for automatic dictionary encoding (Beta). See
 /// [`StreamBuilder::auto_dictionary_encoding`](crate::StreamBuilder::auto_dictionary_encoding).
 #[cfg(feature = "auto-dictionary")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct AutoDictionaryOptions {
-    /// The most bytes that the generated dictionaries of one stream hold together. The stream
-    /// needs a few times this much memory, for a lookup table and the arrays that it sends.
+    /// The most bytes that the generated dictionaries of one stream hold together, counting
+    /// each value and its offset; from 1 to 1 MiB. The stream needs a few times this much
+    /// memory, plus about 64 bytes for each distinct value (at most 65,536 per column). Each
+    /// lane of a multiplexed stream has its own dictionaries and sample.
     ///
-    /// Default: 1 MiB
+    /// Default: 1 MiB, the largest value allowed
     pub max_dictionary_bytes: usize,
 }
 
@@ -50,14 +58,15 @@ pub struct AutoDictionaryOptions {
 impl Default for AutoDictionaryOptions {
     fn default() -> Self {
         Self {
-            max_dictionary_bytes: 1024 * 1024,
+            max_dictionary_bytes: MAX_AUTO_DICTIONARY_BYTES,
         }
     }
 }
 
 #[cfg(feature = "auto-dictionary")]
 impl AutoDictionaryOptions {
-    /// Sets the most bytes that the generated dictionaries of one stream hold together.
+    /// Sets [`max_dictionary_bytes`](Self::max_dictionary_bytes). Stream creation rejects 0
+    /// and values above 1 MiB with [`ZerobusError::InvalidArgument`](crate::ZerobusError).
     pub fn with_max_dictionary_bytes(mut self, bytes: usize) -> Self {
         self.max_dictionary_bytes = bytes;
         self
@@ -198,7 +207,7 @@ pub struct ArrowStreamConfigurationOptions {
     ///
     /// Default: `None`
     #[cfg(feature = "auto-dictionary")]
-    pub auto_dictionary: Option<AutoDictionaryOptions>,
+    pub auto_dictionary_encoding: Option<AutoDictionaryOptions>,
 
     /// Maximum time in milliseconds to wait for acknowledgments during server-initiated
     /// graceful stream rotation.
@@ -254,7 +263,7 @@ impl Default for ArrowStreamConfigurationOptions {
             compression: ArrowCompression::FallbackToLegacy,
             dictionary_handling: ArrowDictionaryHandling::Hydrate,
             #[cfg(feature = "auto-dictionary")]
-            auto_dictionary: None,
+            auto_dictionary_encoding: None,
             stream_paused_max_wait_time_ms: None,
         }
     }
