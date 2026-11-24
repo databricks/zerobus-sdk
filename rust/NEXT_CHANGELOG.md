@@ -77,6 +77,10 @@
   failed reconnect attempt the stream was neither recovered nor failed, so `flush()`
   waited out `flush_timeout_ms`. Release builds logged `max_attempts=0`. The logged
   limit now saturates at `u32::MAX`.
+- Batch ingest (`ingest_records_offset()`, and `ingest_records()` on multiplexed
+  streams) now checks `max_ingest_payload_bytes` while it builds the batch and
+  stops at the first record that exceeds the limit, instead of encoding the whole
+  batch first. The error now names the first record over the limit.
 
 ### Documentation
 
