@@ -6,13 +6,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use arrow_array::{Array, StringArray};
+use arrow_array::cast::AsArray;
+use arrow_array::types::Int32Type;
+use arrow_array::{Array, ArrayRef, StringArray};
 use arrow_flight::flight_service_server::{FlightService, FlightServiceServer};
 use arrow_flight::{
     Action, ActionType, Criteria, Empty, FlightData, FlightDescriptor, FlightInfo,
     HandshakeRequest, HandshakeResponse, PutResult, SchemaResult, Ticket,
 };
-use arrow_schema::Schema;
+use arrow_schema::{ArrowError, Schema};
 use futures::Stream;
 use rcgen::{generate_simple_self_signed, CertifiedKey};
 use serde::{Deserialize, Serialize};
@@ -74,6 +76,48 @@ fn observe_ipc_data_header(data_header: &[u8]) -> IpcWireObservation {
     }
 
     observation
+}
+
+/// Adds the dictionary in `flight_data` to `dictionaries_by_id`. A delta dictionary
+/// appends its values to the dictionary already stored under the same ID.
+fn read_dictionary_frame(
+    flight_data: &FlightData,
+    schema: &Schema,
+    dictionaries_by_id: &mut HashMap<i64, ArrayRef>,
+) -> Result<(), ArrowError> {
+    let message = arrow_ipc::root_as_message(&flight_data.data_header)
+        .map_err(|error| ArrowError::ParseError(format!("invalid IPC message: {error}")))?;
+    let dictionary_batch = message
+        .header_as_dictionary_batch()
+        .ok_or_else(|| ArrowError::ParseError("IPC message is not a dictionary".to_string()))?;
+    arrow_ipc::reader::read_dictionary(
+        &flight_data.data_body.clone().into(),
+        dictionary_batch,
+        schema,
+        dictionaries_by_id,
+        &message.version(),
+    )
+}
+
+/// The values of a `Utf8` column, or of a dictionary column with `Utf8` values.
+fn utf8_values(column: &ArrayRef) -> Option<Vec<Option<String>>> {
+    if let Some(strings) = column.as_any().downcast_ref::<StringArray>() {
+        return Some(
+            strings
+                .iter()
+                .map(|value| value.map(str::to_string))
+                .collect(),
+        );
+    }
+    let strings = column
+        .as_dictionary_opt::<Int32Type>()?
+        .downcast_dict::<StringArray>()?;
+    Some(
+        strings
+            .into_iter()
+            .map(|value| value.map(str::to_string))
+            .collect(),
+    )
 }
 
 /// Metadata sent with each FlightData batch from the client.
@@ -439,6 +483,9 @@ impl FlightService for MockFlightServer {
             let mut expected_offset: i64 = 0;
             let mut connection_record_count: u64 = 0;
             let mut wire_schema: Option<Arc<Schema>> = None;
+            // Dictionaries this connection has received, by dictionary ID, as the server
+            // keeps them to decode later record batches.
+            let mut dictionaries_by_id: HashMap<i64, ArrayRef> = HashMap::new();
 
             // Load configured responses
             {
@@ -485,6 +532,13 @@ impl FlightService for MockFlightServer {
                 if observation.dictionary_messages > 0 {
                     let mut count = dictionary_message_count.lock().await;
                     *count += observation.dictionary_messages;
+                    if let Some(schema) = &wire_schema {
+                        if let Err(error) =
+                            read_dictionary_frame(&flight_data, schema, &mut dictionaries_by_id)
+                        {
+                            warn!("Failed to decode received dictionary batch: {error}");
+                        }
+                    }
                 }
                 if observation.record_batch_messages > 0 {
                     let mut count = record_batch_message_count.lock().await;
@@ -598,20 +652,13 @@ impl FlightService for MockFlightServer {
                             match arrow_flight::utils::flight_data_to_arrow_batch(
                                 &flight_data,
                                 Arc::clone(schema),
-                                &HashMap::new(),
+                                &dictionaries_by_id,
                             ) {
                                 Ok(batch) => {
                                     let mut decoded = decoded_utf8_columns.lock().await;
                                     for column in batch.columns() {
-                                        if let Some(strings) =
-                                            column.as_any().downcast_ref::<StringArray>()
-                                        {
-                                            decoded.push(
-                                                strings
-                                                    .iter()
-                                                    .map(|value| value.map(str::to_string))
-                                                    .collect(),
-                                            );
+                                        if let Some(strings) = utf8_values(column) {
+                                            decoded.push(strings);
                                         }
                                     }
                                 }

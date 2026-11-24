@@ -6513,6 +6513,84 @@ mod arrow_flight_tests {
 
             Ok(())
         }
+
+        /// The second batch's dictionary extends the first one, so `Delta` sends only
+        /// `"c"`. Decoding it as a replacement would turn key 0 into `"c"`.
+        #[tokio::test]
+        async fn test_delta_dictionary_values_reach_the_server(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            use arrow_array::types::Int32Type;
+            use arrow_array::{DictionaryArray, Int32Array, Int64Array, StringArray};
+            use databricks_zerobus_ingest_sdk::ArrowDictionaryHandling;
+
+            setup_tracing();
+            info!("Starting test_delta_dictionary_values_reach_the_server");
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_dict_schema();
+
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::BatchAck {
+                        ack_up_to_offset: 1,
+                        delay_ms: 0,
+                        ack_up_to_records: 6,
+                    }],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url.clone())
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema.clone())
+                .dictionary_handling(ArrowDictionaryHandling::Delta)
+                .build_arrow()
+                .await?;
+
+            let batch = |ids: Vec<i64>, keys: Vec<i32>, values: Vec<&str>| {
+                let categories = DictionaryArray::<Int32Type>::try_new(
+                    Int32Array::from(keys),
+                    Arc::new(StringArray::from(values)),
+                )
+                .expect("valid dictionary");
+                RecordBatch::try_new(
+                    Arc::clone(&schema),
+                    vec![Arc::new(Int64Array::from(ids)), Arc::new(categories)],
+                )
+                .expect("valid batch")
+            };
+            stream
+                .ingest_batch(batch(vec![1, 2, 3], vec![0, 1, 0], vec!["a", "b"]))
+                .await?;
+            stream
+                .ingest_batch(batch(vec![4, 5, 6], vec![2, 0, 1], vec!["a", "b", "c"]))
+                .await?;
+            stream.flush().await?;
+
+            assert!(mock_server.wire_ipc_schema_has_dictionary_encoding().await);
+            assert_eq!(
+                mock_server.get_dictionary_message_count().await,
+                2,
+                "expected the full dictionary, then one delta",
+            );
+            let expected = |values: [&str; 3]| -> Vec<Option<String>> {
+                values.iter().map(|value| Some(value.to_string())).collect()
+            };
+            assert_eq!(
+                mock_server.get_decoded_utf8_columns().await,
+                vec![expected(["a", "b", "a"]), expected(["c", "a", "b"])],
+            );
+
+            Ok(())
+        }
     }
 
     mod graceful_close_tests {

@@ -45,6 +45,9 @@
   (such as `cargo test --workspace` and `--all-features` builds), and the test
   mock server's build script regenerates its code on any change to that proto.
   Both used to keep the stale generated code until the next clean build.
+- The Arrow Flight test mock server now decodes dictionary messages, including
+  delta dictionaries, so tests can check the values of dictionary-encoded
+  columns.
 
 ### Breaking Changes
 
