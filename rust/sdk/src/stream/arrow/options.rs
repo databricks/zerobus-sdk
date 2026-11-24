@@ -33,6 +33,37 @@ pub enum ArrowDictionaryHandling {
     Delta,
 }
 
+/// Options for automatic dictionary encoding (Beta). See
+/// [`StreamBuilder::auto_dictionary_encoding`](crate::StreamBuilder::auto_dictionary_encoding).
+#[cfg(feature = "auto-dictionary")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AutoDictionaryOptions {
+    /// The most bytes that the generated dictionaries of one stream hold together. The stream
+    /// needs a few times this much memory, for a lookup table and the arrays that it sends.
+    ///
+    /// Default: 1 MiB
+    pub max_dictionary_bytes: usize,
+}
+
+#[cfg(feature = "auto-dictionary")]
+impl Default for AutoDictionaryOptions {
+    fn default() -> Self {
+        Self {
+            max_dictionary_bytes: 1024 * 1024,
+        }
+    }
+}
+
+#[cfg(feature = "auto-dictionary")]
+impl AutoDictionaryOptions {
+    /// Sets the most bytes that the generated dictionaries of one stream hold together.
+    pub fn with_max_dictionary_bytes(mut self, bytes: usize) -> Self {
+        self.max_dictionary_bytes = bytes;
+        self
+    }
+}
+
 /// Configuration options for Arrow Flight stream creation and operation.
 ///
 /// These options control the behavior of Arrow Flight ingestion streams, including
@@ -161,6 +192,14 @@ pub struct ArrowStreamConfigurationOptions {
     /// Default: [`ArrowDictionaryHandling::Hydrate`]
     pub dictionary_handling: ArrowDictionaryHandling,
 
+    /// Automatic dictionary encoding of repeating string and binary columns (Beta); `None`
+    /// turns it off. See
+    /// [`StreamBuilder::auto_dictionary_encoding`](crate::StreamBuilder::auto_dictionary_encoding).
+    ///
+    /// Default: `None`
+    #[cfg(feature = "auto-dictionary")]
+    pub auto_dictionary: Option<AutoDictionaryOptions>,
+
     /// Maximum time in milliseconds to wait for acknowledgments during server-initiated
     /// graceful stream rotation.
     ///
@@ -214,6 +253,8 @@ impl Default for ArrowStreamConfigurationOptions {
             ipc_compression: Some(CompressionType::ZSTD),
             compression: ArrowCompression::FallbackToLegacy,
             dictionary_handling: ArrowDictionaryHandling::Hydrate,
+            #[cfg(feature = "auto-dictionary")]
+            auto_dictionary: None,
             stream_paused_max_wait_time_ms: None,
         }
     }

@@ -6593,6 +6593,230 @@ mod arrow_flight_tests {
         }
     }
 
+    mod auto_dictionary_tests {
+        use super::*;
+        use arrow_array::{Int64Array, StringArray};
+        use databricks_zerobus_ingest_sdk::{ArrowCompression, AutoDictionaryOptions};
+
+        const ROWS: i64 = 100;
+        /// Batches the first connection sends; they complete the SDK's sample.
+        const SAMPLE_BATCHES: i64 = 10;
+
+        /// Rows `start..start + count`, whose `message` column repeats five values.
+        fn rows(schema: &Arc<arrow_schema::Schema>, start: i64, count: i64) -> RecordBatch {
+            let ids: Vec<i64> = (start..start + count).collect();
+            let messages: Vec<String> = ids
+                .iter()
+                .map(|id| format!("checkout-service-{}-request-finished", id % 5))
+                .collect();
+            RecordBatch::try_new(
+                Arc::clone(schema),
+                vec![
+                    Arc::new(Int64Array::from(ids)),
+                    Arc::new(StringArray::from(messages)),
+                ],
+            )
+            .expect("valid batch")
+        }
+
+        fn batch(schema: &Arc<arrow_schema::Schema>, index: i64) -> RecordBatch {
+            rows(schema, index * ROWS, ROWS)
+        }
+
+        fn messages(batch: &RecordBatch) -> Vec<Option<String>> {
+            batch
+                .column(1)
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .expect("Utf8 column")
+                .iter()
+                .map(|value| value.map(str::to_string))
+                .collect()
+        }
+
+        /// Acks for the sample batches, a rotation that the next batch triggers, then
+        /// `after_rotation`, then one ack for each frame of the new connection, which carry
+        /// `frame_rows` rows.
+        fn responses(
+            after_rotation: Vec<MockFlightResponse>,
+            frame_rows: &[u64],
+        ) -> Vec<MockFlightResponse> {
+            let mut responses: Vec<MockFlightResponse> = (0..SAMPLE_BATCHES)
+                .map(|index| MockFlightResponse::BatchAck {
+                    ack_up_to_offset: index,
+                    delay_ms: 0,
+                    ack_up_to_records: ((index + 1) * ROWS) as u64,
+                })
+                .collect();
+            responses.push(MockFlightResponse::GracefulClose {
+                duration_ms: 1_000,
+                delay_ms: 0,
+                ack_up_to_offset: None,
+                ack_up_to_records: None,
+            });
+            responses.extend(after_rotation);
+            let mut records = 0;
+            for (index, rows) in frame_rows.iter().enumerate() {
+                records += rows;
+                responses.push(MockFlightResponse::BatchAck {
+                    ack_up_to_offset: index as i64,
+                    delay_ms: 0,
+                    ack_up_to_records: records,
+                });
+            }
+            responses
+        }
+
+        /// Sends the sample, a batch that triggers the rotation, and one batch after it.
+        async fn ingest(
+            server_url: &str,
+            schema: &Arc<arrow_schema::Schema>,
+        ) -> Result<Vec<RecordBatch>, Box<dyn std::error::Error>> {
+            let later = vec![
+                batch(schema, SAMPLE_BATCHES),
+                batch(schema, SAMPLE_BATCHES + 1),
+            ];
+            ingest_after_sample(server_url, schema, later).await
+        }
+
+        /// Sends the sample, then `later`; its first batch triggers the rotation.
+        async fn ingest_after_sample(
+            server_url: &str,
+            schema: &Arc<arrow_schema::Schema>,
+            later: Vec<RecordBatch>,
+        ) -> Result<Vec<RecordBatch>, Box<dyn std::error::Error>> {
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url.to_string())
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+            // Uncompressed, so the dictionary saving does not depend on zstd.
+            let mut stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema.clone())
+                .compression(ArrowCompression::Uncompressed)
+                .auto_dictionary_encoding(AutoDictionaryOptions::default())
+                .recovery(true)
+                .recovery_backoff_ms(50)
+                .recovery_retries(3)
+                .build_arrow()
+                .await?;
+            let batches: Vec<RecordBatch> = (0..SAMPLE_BATCHES)
+                .map(|index| batch(schema, index))
+                .chain(later)
+                .collect();
+            for sample in &batches[..SAMPLE_BATCHES as usize] {
+                let offset = stream.ingest_batch(sample.clone()).await?;
+                stream.wait_for_offset(offset).await?;
+            }
+            for later in &batches[SAMPLE_BATCHES as usize..] {
+                let offset = stream.ingest_batch(later.clone()).await?;
+                stream.wait_for_offset(offset).await?;
+            }
+            stream.close().await?;
+            Ok(batches)
+        }
+
+        #[tokio::test]
+        async fn test_auto_dictionary_starts_at_the_next_connection(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            mock_server
+                .inject_responses(TABLE_NAME, responses(Vec::new(), &[ROWS as u64; 2]))
+                .await;
+
+            let batches = ingest(&server_url, &schema).await?;
+
+            assert!(mock_server.wire_ipc_schema_has_dictionary_encoding().await);
+            assert!(mock_server.get_dictionary_message_count().await >= 1);
+            let decoded = mock_server.get_decoded_utf8_columns().await;
+            let expected: Vec<Vec<Option<String>>> = batches.iter().map(messages).collect();
+            assert_eq!(
+                decoded[..SAMPLE_BATCHES as usize],
+                expected[..SAMPLE_BATCHES as usize]
+            );
+            // The rotation replays the batch that triggered it on the new connection.
+            assert_eq!(decoded[decoded.len() - 2..], expected[expected.len() - 2..]);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_auto_dictionary_falls_back_when_the_server_rejects_it(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            use std::collections::HashMap;
+
+            use tonic::Status;
+            use tonic_types::{ErrorDetails, StatusExt};
+
+            setup_tracing();
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            let rejection = Status::with_error_details(
+                tonic::Code::InvalidArgument,
+                "Arrow Flight schema validation failed: dictionary-encoded field",
+                ErrorDetails::with_error_info(
+                    "SCHEMA_VALIDATION_FAILED",
+                    "zerobus.databricks.com",
+                    HashMap::new(),
+                ),
+            );
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    responses(
+                        vec![MockFlightResponse::FailSetup { status: rejection }],
+                        &[ROWS as u64; 2],
+                    ),
+                )
+                .await;
+
+            let batches = ingest(&server_url, &schema).await?;
+
+            // The rejected connection sent only its schema; the replacement sent plain values.
+            assert_eq!(mock_server.get_dictionary_message_count().await, 0);
+            let decoded = mock_server.get_decoded_utf8_columns().await;
+            let expected: Vec<Vec<Option<String>>> = batches.iter().map(messages).collect();
+            assert_eq!(decoded[decoded.len() - 2..], expected[expected.len() - 2..]);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_auto_dictionary_splits_large_batches_by_plain_size(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            // About 3.9 MB of plain messages: two wire batches of 50,000 rows.
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    responses(Vec::new(), &[ROWS as u64, 50_000, 50_000]),
+                )
+                .await;
+            let large = rows(&schema, (SAMPLE_BATCHES + 1) * ROWS, 100_000);
+            ingest_after_sample(
+                &server_url,
+                &schema,
+                vec![batch(&schema, SAMPLE_BATCHES), large.clone()],
+            )
+            .await?;
+
+            assert!(mock_server.wire_ipc_schema_has_dictionary_encoding().await);
+            let decoded = mock_server.get_decoded_utf8_columns().await;
+            let parts = &decoded[decoded.len() - 2..];
+            assert_eq!(
+                parts.iter().map(Vec::len).collect::<Vec<_>>(),
+                vec![50_000, 50_000]
+            );
+            assert_eq!(parts.concat(), messages(&large));
+            Ok(())
+        }
+    }
+
     mod graceful_close_tests {
         use super::*;
         use arrow_array::RecordBatch;

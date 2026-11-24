@@ -28,6 +28,8 @@ pub use arrow_schema::{DataType, Field, Schema as ArrowSchema, TimeUnit};
 use self::batch::{materialize_ipc, PendingBatch};
 use self::close::{CloseCoordinator, CloseFinalizer, CloseRequest, CloseState};
 use self::connection::RequestBodyRegistry;
+#[cfg(feature = "auto-dictionary")]
+pub use self::options::AutoDictionaryOptions;
 pub use self::options::{
     ArrowCompression, ArrowDictionaryHandling, ArrowStreamConfigurationOptions,
 };
@@ -45,6 +47,8 @@ use crate::ZerobusResult;
 pub(crate) mod c_data;
 
 mod acks;
+#[cfg(feature = "auto-dictionary")]
+mod auto_dictionary;
 mod batch;
 mod close;
 mod compressed_sizes;
@@ -76,6 +80,10 @@ struct FlightConnectionParameters<'a> {
     sdk_identifier: &'a str,
     request_bodies: &'a RequestBodyRegistry,
     stats_exporter: Option<Arc<dyn StatsExporter>>,
+    /// Automatic dictionary encoding state. Only reconnects use it: the first connection of a
+    /// stream always sends the caller's schema.
+    #[cfg(feature = "auto-dictionary")]
+    auto_dictionary: Option<&'a auto_dictionary::AutoDictionary>,
     #[cfg(feature = "test-hooks")]
     test_hooks: &'a Arc<TestHooks>,
 }
@@ -193,6 +201,9 @@ pub struct ZerobusArrowStream {
     pub(crate) table_properties: ArrowTableProperties,
     /// Configuration options for this stream.
     pub(crate) options: ArrowStreamConfigurationOptions,
+    /// Automatic dictionary encoding state, shared with the supervisor's reconnects.
+    #[cfg(feature = "auto-dictionary")]
+    auto_dictionary: Option<Arc<auto_dictionary::AutoDictionary>>,
     /// Sender to the Flight encoder; replaced or detached during recovery and close.
     batch_tx: BatchSender,
     /// Generates logical batch offsets returned to callers, distinct from wire offsets.
@@ -326,9 +337,19 @@ impl ZerobusArrowStream {
         let (server_error_tx, server_error_rx) = watch::channel(None);
         let close = CloseCoordinator::new();
 
+        #[cfg(feature = "auto-dictionary")]
+        let auto_dictionary = options
+            .auto_dictionary
+            .as_ref()
+            .and_then(|auto| {
+                auto_dictionary::AutoDictionary::new(&table_properties.schema, auto, &options)
+            })
+            .map(Arc::new);
         let stream = Self {
             table_properties,
             options,
+            #[cfg(feature = "auto-dictionary")]
+            auto_dictionary,
             batch_tx,
             offset_generator: OffsetIdGenerator::default(),
             last_ack_tx,
@@ -398,6 +419,8 @@ impl ZerobusArrowStream {
                     sdk_identifier: &sdk_identifier,
                     request_bodies: &request_bodies,
                     stats_exporter,
+                    #[cfg(feature = "auto-dictionary")]
+                    auto_dictionary: None,
                     #[cfg(feature = "test-hooks")]
                     test_hooks: &test_hooks,
                 };
@@ -575,6 +598,10 @@ impl ZerobusArrowStream {
         }
 
         let offset_id = self.offset_generator.next();
+        #[cfg(feature = "auto-dictionary")]
+        if let Some(auto_dictionary) = &self.auto_dictionary {
+            auto_dictionary.observe(&batch);
+        }
         let record_count = batch.num_rows() as u64;
         let start_record = self
             .cumulative_records_assigned

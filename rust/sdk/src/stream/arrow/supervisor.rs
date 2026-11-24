@@ -35,6 +35,8 @@ pub(super) struct Supervisor {
     connector_factory: Option<ConnectorFactory>,
     table_properties: ArrowTableProperties,
     options: ArrowStreamConfigurationOptions,
+    #[cfg(feature = "auto-dictionary")]
+    auto_dictionary: Option<Arc<super::auto_dictionary::AutoDictionary>>,
     headers_provider: Arc<dyn HeadersProvider>,
     ack_processor: AckProcessor,
     batch_tx: BatchSender,
@@ -85,6 +87,8 @@ impl Supervisor {
             connector_factory: stream.connector_factory.clone(),
             table_properties: stream.table_properties.clone(),
             options: stream.options.clone(),
+            #[cfg(feature = "auto-dictionary")]
+            auto_dictionary: stream.auto_dictionary.clone(),
             headers_provider: Arc::clone(&stream.headers_provider),
             ack_processor: AckProcessor::new(stream),
             batch_tx: Arc::clone(&stream.batch_tx),
@@ -446,6 +450,8 @@ impl Supervisor {
             sdk_identifier: &self.sdk_identifier,
             request_bodies: &self.request_bodies,
             stats_exporter: self.stats_exporter.clone(),
+            #[cfg(feature = "auto-dictionary")]
+            auto_dictionary: self.auto_dictionary.as_deref(),
             #[cfg(feature = "test-hooks")]
             test_hooks: &self.test_hooks,
         };

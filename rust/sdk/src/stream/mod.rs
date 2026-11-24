@@ -15,6 +15,8 @@ pub(crate) use arrow::c_data as arrow_c_data;
 
 #[cfg(feature = "arrow-flight")]
 pub(crate) use arrow::ArrowTableProperties;
+#[cfg(feature = "auto-dictionary")]
+pub use arrow::AutoDictionaryOptions;
 #[cfg(feature = "arrow-flight")]
 pub use arrow::{
     ArrowCompression, ArrowDictionaryHandling, ArrowSchema, ArrowStreamConfigurationOptions,

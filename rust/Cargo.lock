@@ -913,6 +913,7 @@ dependencies = [
  "arrow-flight",
  "arrow-ipc",
  "arrow-schema",
+ "arrow-select",
  "async-trait",
  "base64 0.22.1",
  "bytes",
@@ -952,6 +953,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "webpki-roots",
+ "zstd 0.13.3",
 ]
 
 [[package]]

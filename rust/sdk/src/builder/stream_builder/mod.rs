@@ -127,6 +127,8 @@ struct StreamSettings {
     compression: crate::ArrowCompression,
     #[cfg(feature = "arrow-flight")]
     dictionary_handling: ArrowDictionaryHandling,
+    #[cfg(feature = "auto-dictionary")]
+    auto_dictionary: Option<crate::AutoDictionaryOptions>,
 }
 
 impl Default for StreamSettings {
@@ -154,6 +156,8 @@ impl Default for StreamSettings {
             compression: arrow.compression,
             #[cfg(feature = "arrow-flight")]
             dictionary_handling: arrow.dictionary_handling,
+            #[cfg(feature = "auto-dictionary")]
+            auto_dictionary: arrow.auto_dictionary,
         }
     }
 }
@@ -484,6 +488,28 @@ impl<'a> StreamBuilder<'a> {
         self
     }
 
+    /// Dictionary-encode repeating plain string and binary columns automatically (Beta;
+    /// Arrow streams only).
+    ///
+    /// The first connection of a stream sends the columns as they are, and keeps a sample of
+    /// the first rows: copies of their string and binary columns, up to 10,000 rows and at most
+    /// about 8 MiB. From the next connection on (server rotation or recovery), the stream sends
+    /// the top-level `Utf8`, `LargeUtf8`, `Binary`, and `LargeBinary` columns that repeat in
+    /// that sample as dictionaries, if that makes the sample at least 5 % smaller on the wire.
+    /// A stream from [`recreate_arrow_stream`](crate::ZerobusSdk::recreate_arrow_stream)
+    /// starts again with plain columns. Zerobus does not accept dictionaries yet: when the
+    /// server rejects the dictionary schema, the stream opens that connection again with plain
+    /// columns and keeps them.
+    ///
+    /// Caller-built dictionary columns follow
+    /// [`dictionary_handling`](Self::dictionary_handling). With `Hydrate`, a schema that has
+    /// dictionary columns turns automatic encoding off.
+    #[cfg(feature = "auto-dictionary")]
+    pub fn auto_dictionary_encoding(mut self, options: crate::AutoDictionaryOptions) -> Self {
+        self.settings.auto_dictionary = Some(options);
+        self
+    }
+
     /// The gRPC stream options, built from the core and the stream settings. The
     /// literal names every field, so a new options field does not compile until
     /// it is given a source.
@@ -524,6 +550,8 @@ impl<'a> StreamBuilder<'a> {
             ipc_compression: s.ipc_compression,
             compression: s.compression,
             dictionary_handling: s.dictionary_handling,
+            #[cfg(feature = "auto-dictionary")]
+            auto_dictionary: s.auto_dictionary.clone(),
         }
     }
 

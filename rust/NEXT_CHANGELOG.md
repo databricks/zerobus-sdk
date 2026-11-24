@@ -29,6 +29,17 @@
   (dynamic protobuf) or `arrow_schema_from_uc_schema` (Arrow Flight) to resolve a
   table's schema at runtime without pre-generating a `.proto` file. See the new
   `proto_dynamic_uc_schema` example.
+- Added automatic dictionary encoding for Arrow Flight streams (Beta) behind the
+  new opt-in `auto-dictionary` feature. Call
+  `.auto_dictionary_encoding(AutoDictionaryOptions::default())` on
+  `StreamBuilder`. From the second connection of a stream on (server rotation or
+  recovery), the stream sends the top-level `Utf8`, `LargeUtf8`, `Binary`, and
+  `LargeBinary` columns that repeat in a sample of its first batches as Arrow
+  dictionaries, if that makes the sample at least 5 % smaller on the wire. All
+  generated dictionaries of a stream share one byte budget (default 1 MiB).
+  Zerobus does not accept dictionaries yet: when the server rejects the
+  dictionary schema, the stream opens that connection again with plain columns
+  and keeps them.
 
 ### Bug Fixes
 
@@ -77,3 +88,6 @@
   variant, returned by `schema::fetch_uc_table_schema`. `status` is the HTTP
   status of a non-success response. The enum is `#[non_exhaustive]`, so this is
   an additive change.
+- Added `StreamBuilder::auto_dictionary_encoding`, `AutoDictionaryOptions`, and
+  the `ArrowStreamConfigurationOptions::auto_dictionary` field (behind
+  `auto-dictionary`, Beta).

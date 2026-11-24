@@ -122,6 +122,8 @@ pub use sdk::{ZerobusSdk, DEFAULT_SDK_IDENTIFIER};
 pub use stats::{
     channel_exporter, BatchStats, ChannelExporter, ReconnectReason, StatsExporter, StreamStat,
 };
+#[cfg(feature = "auto-dictionary")]
+pub use stream::AutoDictionaryOptions;
 #[cfg(feature = "testing")]
 pub use stream::CallbackHandlerHarness;
 pub use stream::ZerobusStream;

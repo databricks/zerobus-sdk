@@ -24,6 +24,8 @@ use tracing::{error, info, warn};
 
 use std::sync::Mutex as StdMutex;
 
+#[cfg(feature = "auto-dictionary")]
+use super::auto_dictionary::ConnectionEncoding;
 use super::batch::stream_ipc_write_options;
 use super::compressed_sizes::{CompressedSizeChannel, CompressedSizes, SentFrame};
 use super::metadata::{FlightAckMetadata, FlightBatchMetadata};
@@ -174,9 +176,41 @@ fn is_dictionary_frame(frame: &FlightData) -> bool {
         .is_ok_and(|message| message.header_as_dictionary_batch().is_some())
 }
 
+/// The handling of a connection that sends generated dictionaries: `Resend` when the caller
+/// chose it, otherwise `Delta`, because `Hydrate` would expand the generated dictionaries.
+#[cfg(feature = "auto-dictionary")]
+pub(super) fn generated_dictionary_handling(
+    configured: ArrowDictionaryHandling,
+) -> ArrowDictionaryHandling {
+    match configured {
+        ArrowDictionaryHandling::Resend => ArrowDictionaryHandling::Resend,
+        _ => ArrowDictionaryHandling::Delta,
+    }
+}
+
+/// `batches` converted to the connection's automatic dictionary plan; unchanged without one.
+#[cfg(feature = "auto-dictionary")]
+fn encoded_batches(
+    batches: impl Stream<Item = Result<arrow_array::RecordBatch, FlightError>> + Send + 'static,
+    encoding: Option<Arc<ConnectionEncoding>>,
+) -> Pin<Box<dyn Stream<Item = Result<arrow_array::RecordBatch, FlightError>> + Send>> {
+    let Some(encoding) = encoding else {
+        return Box::pin(batches);
+    };
+    Box::pin(batches.flat_map(move |batch| {
+        let parts: Vec<Result<arrow_array::RecordBatch, FlightError>> =
+            match batch.map(|batch| encoding.encode(&batch)) {
+                Ok(Ok(parts)) => parts.into_iter().map(Ok).collect(),
+                Ok(Err(error)) => vec![Err(FlightError::Arrow(error))],
+                Err(error) => vec![Err(error)],
+            };
+        futures::stream::iter(parts)
+    }))
+}
+
 /// Maps `handling` to the Flight encoder's dictionary handling and the IPC write options
 /// that it needs.
-fn flight_dictionary_handling(
+pub(super) fn flight_dictionary_handling(
     handling: ArrowDictionaryHandling,
     ipc_write_options: IpcWriteOptions,
 ) -> (DictionaryHandling, IpcWriteOptions) {
@@ -557,12 +591,47 @@ impl ZerobusArrowStream {
         compressed_sizes: Option<Arc<CompressedSizes>>,
         #[cfg(feature = "test-hooks")] test_hooks: Arc<super::TestHooks>,
     ) -> ZerobusResult<(FlightRequestStream, RequestBodyControl)> {
-        let (dictionary_handling, ipc_write_options) = flight_dictionary_handling(
-            options.dictionary_handling,
-            stream_ipc_write_options(options)?,
-        );
+        Self::make_encoded_request_stream(
+            batch_rx,
+            table_properties,
+            options,
+            stats_exporter,
+            compressed_sizes,
+            #[cfg(feature = "auto-dictionary")]
+            None,
+            #[cfg(feature = "test-hooks")]
+            test_hooks,
+        )
+    }
+
+    /// [`Self::make_request_stream`] with the connection's automatic dictionary plan, if any:
+    /// the plan's schema, and each batch converted to it right before Flight encoding.
+    fn make_encoded_request_stream(
+        batch_rx: mpsc::Receiver<BatchItem>,
+        table_properties: &ArrowTableProperties,
+        options: &ArrowStreamConfigurationOptions,
+        stats_exporter: Option<Arc<dyn StatsExporter>>,
+        compressed_sizes: Option<Arc<CompressedSizes>>,
+        #[cfg(feature = "auto-dictionary")] encoding: Option<Arc<ConnectionEncoding>>,
+        #[cfg(feature = "test-hooks")] test_hooks: Arc<super::TestHooks>,
+    ) -> ZerobusResult<(FlightRequestStream, RequestBodyControl)> {
+        #[cfg(feature = "auto-dictionary")]
+        let handling = match &encoding {
+            Some(_) => generated_dictionary_handling(options.dictionary_handling),
+            None => options.dictionary_handling,
+        };
+        #[cfg(not(feature = "auto-dictionary"))]
+        let handling = options.dictionary_handling;
+        let (dictionary_handling, ipc_write_options) =
+            flight_dictionary_handling(handling, stream_ipc_write_options(options)?);
         // Hydrated streams never emit dictionary frames, so skip parsing their headers.
         let sends_dictionaries = dictionary_handling == DictionaryHandling::Resend;
+        #[cfg(feature = "auto-dictionary")]
+        let schema = encoding.as_ref().map_or_else(
+            || Arc::clone(&table_properties.schema),
+            |encoding| encoding.schema(),
+        );
+        #[cfg(not(feature = "auto-dictionary"))]
         let schema = Arc::clone(&table_properties.schema);
         let pending: Arc<StdMutex<Option<EncodeInProgress>>> = Arc::new(StdMutex::new(None));
 
@@ -580,6 +649,8 @@ impl ZerobusArrowStream {
                 }
                 Ok(outbound.batch)
             });
+        #[cfg(feature = "auto-dictionary")]
+        let batch_stream = encoded_batches(batch_stream, encoding);
         let offset_counter = Arc::new(AtomicI64::new(0));
         let offset_counter_clone = Arc::clone(&offset_counter);
         let stats_out = stats_exporter;
@@ -767,9 +838,37 @@ impl ZerobusArrowStream {
         })
     }
 
-    /// Establishes a replacement DoPut transport and validates its ready signal.
+    /// Establishes a replacement DoPut transport and validates its ready signal. With automatic
+    /// dictionary encoding, the connection sends the current plan; when the server rejects
+    /// that schema, the stream keeps plain columns and opens the connection again.
     pub(super) async fn reconnect_transport(
         parameters: &FlightConnectionParameters<'_>,
+    ) -> ZerobusResult<FlightConnection> {
+        #[cfg(feature = "auto-dictionary")]
+        if let Some(auto_dictionary) = parameters.auto_dictionary {
+            if let Some(encoding) = auto_dictionary.connection_encoding() {
+                match Self::open_replacement_transport(parameters, Some(encoding)).await {
+                    Err(ZerobusError::InvalidSchema { .. }) => {
+                        warn!(target: super::LOG_TARGET,
+                            "Server rejected the dictionary-encoded schema; the stream keeps plain columns"
+                        );
+                        auto_dictionary.turn_off();
+                    }
+                    result => return result,
+                }
+            }
+        }
+        Self::open_replacement_transport(
+            parameters,
+            #[cfg(feature = "auto-dictionary")]
+            None,
+        )
+        .await
+    }
+
+    async fn open_replacement_transport(
+        parameters: &FlightConnectionParameters<'_>,
+        #[cfg(feature = "auto-dictionary")] encoding: Option<Arc<ConnectionEncoding>>,
     ) -> ZerobusResult<FlightConnection> {
         let compressed_sizes = compressed_sizes(parameters);
         let client = Self::create_flight_client(
@@ -786,12 +885,14 @@ impl ZerobusArrowStream {
 
         let (batch_tx, batch_rx) =
             mpsc::channel::<BatchItem>(parameters.options.max_inflight_batches);
-        let (flight_data_stream, request_body) = Self::make_request_stream(
+        let (flight_data_stream, request_body) = Self::make_encoded_request_stream(
             batch_rx,
             parameters.table_properties,
             parameters.options,
             parameters.stats_exporter.clone(),
             compressed_sizes,
+            #[cfg(feature = "auto-dictionary")]
+            encoding,
             #[cfg(feature = "test-hooks")]
             Arc::clone(parameters.test_hooks),
         )?;

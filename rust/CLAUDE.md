@@ -39,6 +39,7 @@ A public-surface change reaches: `pub` items → Rust consumers; FFI signatures/
 Off by default unless noted; these constraints aren't visible in `Cargo.toml`:
 
 - `arrow-flight` — Arrow Flight ingestion.
+- `auto-dictionary` — automatic dictionaries for repeating Arrow string/binary columns (Beta). Implies `arrow-flight`; Rust only (no FFI or wrapper option). Zerobus rejects dictionary schemas for now, so streams fall back to plain.
 - `avro` — Avro (Beta). Ephemeral streams only; raises MSRV (apache-avro).
 - `eos` — persistent streams (in dev). JSON + compiled protobuf only; no Arrow, Avro, dynamic protobuf, or multiplexing.
 - `pat-auth` — personal access token auth (Private Preview; needs server-side enablement, not available for Arrow Flight streams yet). No new deps or MSRV change. Gates `StreamBuilder::personal_access_token`, `PatHeadersProvider`, and, with `eos`, `PersistentStreamBuilder::personal_access_token`.
