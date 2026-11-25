@@ -10,6 +10,7 @@ use crate::offset_generator::OffsetId;
 use crate::stream_stats::ServerErrorSender;
 use crate::ZerobusResult;
 
+use super::acks::AckProcessor;
 use super::batch::PendingBatch;
 use super::{BatchSender, RecordBatch, ZerobusArrowStream};
 
@@ -213,6 +214,15 @@ impl CloseFinalizer {
         }
     }
 
+    fn publish_outcome(&self, outcome: &ZerobusResult<()>) {
+        let error = outcome.as_ref().err().cloned();
+        if error.as_ref().is_some_and(AckProcessor::is_rotation_error) {
+            self.server_error_tx.send_replace_unrecorded(error);
+        } else {
+            self.server_error_tx.send_replace(error);
+        }
+    }
+
     pub(super) async fn finish(&self, outcome: ZerobusResult<()>) -> ZerobusResult<()> {
         {
             let _guard = self.ingest_mutex.lock().await;
@@ -227,8 +237,7 @@ impl CloseFinalizer {
         }
 
         let outcome = self.close.publish_outcome(outcome);
-        self.server_error_tx
-            .send_replace(outcome.as_ref().err().cloned());
+        self.publish_outcome(&outcome);
 
         #[cfg(feature = "test-hooks")]
         {
@@ -248,8 +257,7 @@ impl CloseFinalizer {
         )
         .await;
         self.close.publish_finalized(outcome.clone());
-        self.server_error_tx
-            .send_replace(outcome.as_ref().err().cloned());
+        self.publish_outcome(&outcome);
         outcome
     }
 
