@@ -235,9 +235,7 @@ mod tests {
             terminal_error: Arc::new(std::sync::OnceLock::new()),
             stream_stats: Arc::new(Default::default()),
             #[cfg(feature = "test-hooks")]
-            pre_enqueue_barrier: Arc::default(),
-            #[cfg(feature = "test-hooks")]
-            sender_exit_hook: Arc::default(),
+            teardown_hooks: Arc::default(),
             cancellation_token: CancellationToken::new(),
             callback_handler_task: callback,
             callback_cancellation_token: CancellationToken::new(),
