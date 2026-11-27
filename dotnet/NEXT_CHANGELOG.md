@@ -11,7 +11,7 @@
   name of the application or component that writes the data. The SDK sends it
   as a `producer/<id>` token in the `User-Agent` header, after the SDK prefix
   and before the application name. `Build()` throws a non-retryable
-  `ZerobusException` if the id is longer than 128 bytes or holds a character
+  `ZerobusException` if the id is longer than 128 bytes or holds a byte
   outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. A blank value means
   no producer id, and the last call wins. A NUL character throws
   `ArgumentException`.

@@ -98,6 +98,14 @@ aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, call `ConnectionPerStream(false)`; shared
 multiplexing is recommended there to reduce connection overhead.
 
+`ProducerId(id)` sets a producer id, the name of the application or component
+that writes the data. The SDK sends it as a `producer/<id>` token in the
+`User-Agent` header, right after the SDK prefix and before the application
+name. `Build()` throws a non-retryable `ZerobusException` if the id is longer
+than 128 bytes or holds a byte other than an ASCII letter, digit or one of
+``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last call
+wins. A NUL character throws `ArgumentException`.
+
 #### `CreateJsonStream`
 
 Creates a JSON-only stream with OAuth 2.0 client credentials authentication.

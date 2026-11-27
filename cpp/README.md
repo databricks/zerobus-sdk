@@ -339,6 +339,14 @@ Key `Stream` methods: `ingest_proto_record`, `ingest_json_record`,
 
 ## Configuration
 
+`SdkBuilder::producer_id(id)` sets a producer id, the name of the application
+or component that writes the data. The SDK sends it as a `producer/<id>` token
+in the `user-agent` header, right after the SDK prefix and before the
+application name. `build()` throws `ZerobusException` if the id is longer than
+128 bytes or holds a byte other than an ASCII letter, digit or one of
+``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last call
+wins.
+
 `SdkBuilder::connection_per_stream(bool)` controls connection ownership for
 JSON/protobuf streams. It defaults to `true`, giving every stream a dedicated
 gRPC connection; pass `false` to multiplex streams over one shared HTTP/2
@@ -350,14 +358,6 @@ cause head-of-line blocking across every stream on that connection, reducing
 aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, shared multiplexing is recommended to reduce
 connection overhead.
-
-`SdkBuilder::producer_id(id)` sets a producer id, the name of the application
-or component that writes the data. The SDK sends it as a `producer/<id>` token
-in the `user-agent` header, right after the SDK prefix and before the
-application name. `build()` throws `ZerobusException` if the id is longer than
-128 bytes or holds a byte other than an ASCII letter, digit or one of
-``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last call
-wins.
 
 Both option structs are plain aggregates — default-construct one and override
 only the fields you care about:
