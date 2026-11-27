@@ -68,6 +68,59 @@ int main() {
     }
   }
 
+  // A valid producer id builds.
+  {
+    try {
+      Sdk sdk = Sdk::builder()
+                    .endpoint("http://localhost:50051")
+                    .unity_catalog_url("http://localhost:8080")
+                    .producer_id("team/app-1")
+                    .disable_tls()
+                    .build();
+      (void)sdk;
+    } catch (const ZerobusException& e) {
+      fail("building an SDK with a valid producer id threw");
+      std::fprintf(stderr, "  what(): %s\n", e.what());
+    }
+  }
+
+  // build() surfaces the core error for an invalid producer id.
+  {
+    bool threw = false;
+    try {
+      (void)Sdk::builder()
+          .endpoint("http://localhost:50051")
+          .unity_catalog_url("http://localhost:8080")
+          .producer_id("team a")
+          .disable_tls()
+          .build();
+    } catch (const ZerobusException& e) {
+      threw = true;
+      if (e.is_retryable()) {
+        fail("invalid producer id error is retryable");
+      }
+      if (std::string(e.what()).find("producer_id") == std::string::npos) {
+        fail("invalid producer id error does not name producer_id");
+      }
+    }
+    if (!threw) {
+      fail("build() did not reject an invalid producer id");
+    }
+  }
+
+  // producer_id() rejects an embedded NUL before the FFI call.
+  {
+    bool threw = false;
+    try {
+      (void)Sdk::builder().producer_id(std::string("team\0x", 6));
+    } catch (const ZerobusException&) {
+      threw = true;
+    }
+    if (!threw) {
+      fail("producer_id() did not reject an embedded NUL");
+    }
+  }
+
   // Move nulls the source handle, so both destruct safely (no double-free).
   {
     try {
