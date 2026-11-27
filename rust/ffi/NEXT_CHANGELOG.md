@@ -6,7 +6,7 @@
 
 ### New Features and Improvements
 
-- Add multiplexed gRPC streams (Beta). `zerobus_sdk_create_multiplexed_stream` opens `stream_count` sub-streams and returns a `CZerobusMultiplexedStream*`. It takes a `CStreamAuth`, which selects the authentication (a headers provider) and has a leading `struct_size` so fields can be added later. Ack callbacks receive message IDs and are passed as create parameters, with `free_ack_user_data` releasing `ack_user_data` after the last callback. `zerobus_multiplexed_stream_close`, `zerobus_multiplexed_stream_is_closed` and `zerobus_multiplexed_stream_free` close, inspect and release the handle.
+- Add multiplexed gRPC streams (Beta). `zerobus_sdk_create_multiplexed_stream` opens `stream_count` sub-streams and returns a `CZerobusMultiplexedStream*`. It takes a `CStreamAuth`, which selects the authentication (OAuth or a headers provider) and has a leading `struct_size` so fields can be added later. Ack callbacks receive message IDs and are passed as create parameters, with `free_ack_user_data` releasing `ack_user_data` after the last callback. `zerobus_multiplexed_stream_close`, `zerobus_multiplexed_stream_is_closed` and `zerobus_multiplexed_stream_free` close, inspect and release the handle.
 
 ### Bug Fixes
 
@@ -44,4 +44,4 @@
 
 ### API Changes
 
-- Add the `CZerobusMultiplexedStream` opaque type, the `CStreamAuth` struct, the `CStreamAuthKind` type with `CStreamAuthKind_HEADERS_PROVIDER`, `zerobus_sdk_create_multiplexed_stream` and the `zerobus_multiplexed_stream_*` functions to `zerobus.h`. Purely additive.
+- Add the `CZerobusMultiplexedStream` opaque type, the `CStreamAuth` struct, the `CStreamAuthKind` type with `CStreamAuthKind_HEADERS_PROVIDER` and `CStreamAuthKind_OAUTH`, `zerobus_sdk_create_multiplexed_stream` and the `zerobus_multiplexed_stream_*` functions to `zerobus.h`. Purely additive.

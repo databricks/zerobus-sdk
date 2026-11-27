@@ -115,10 +115,9 @@ CStreamConfigurationOptions opts = zerobus_get_default_config();
 CStreamAuth auth;
 memset(&auth, 0, sizeof auth);
 auth.struct_size = sizeof(CStreamAuth);
-auth.kind = CStreamAuthKind_HEADERS_PROVIDER;
-auth.headers_callback = headers_callback;
-auth.user_data = headers_user_data;
-auth.free_user_data = free_headers_user_data;
+auth.kind = CStreamAuthKind_OAUTH;
+auth.client_id = client_id;
+auth.client_secret = client_secret;
 CZerobusMultiplexedStream *mux = zerobus_sdk_create_multiplexed_stream(
     sdk, "catalog.schema.table", descriptor, descriptor_len, &auth,
     /* stream_count */ 4, &opts,
@@ -160,9 +159,12 @@ zerobus_multiplexed_stream_free(mux);
   not take `user_data`; it still owns `ack_user_data`. Such an auth error is
   reported before any other error, so the error tells whether the FFI took
   `user_data`.
-- One headers callback serves every sub-stream. The FFI serializes calls into it,
-  so a slow callback delays every sub-stream's open; keep it fast. Like ack
-  callbacks, it must not call `zerobus_multiplexed_stream_*` functions.
+- For a custom headers provider, set `kind` to
+  `CStreamAuthKind_HEADERS_PROVIDER` and `headers_callback`, `user_data` and
+  `free_user_data`. One headers callback serves every sub-stream. The FFI
+  serializes calls into it, so a slow callback delays every sub-stream's open;
+  keep it fast. Like ack callbacks, it must not call
+  `zerobus_multiplexed_stream_*` functions.
 - Arrow Flight multiplexing is not yet exposed through the C FFI.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
