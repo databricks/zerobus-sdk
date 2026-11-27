@@ -6,10 +6,10 @@
 
 ### New Features and Improvements
 
-- Added `zerobus_sdk_builder_producer_id`, which sets the producer id that the
-  server records for each stream. The SDK sends it as a `producer/<id>` token
-  in the `user-agent` header, after the SDK prefix and before the application
-  name. `zerobus_sdk_builder_build` fails if the id is longer than 128 bytes,
+- Added `zerobus_sdk_builder_producer_id`, which sets a producer id: the name of
+  the application or component that writes the data. The SDK sends it as a
+  `producer/<id>` token in the `user-agent` header, after the SDK prefix and
+  before the application name. `zerobus_sdk_builder_build` fails if the id is longer than 128 bytes,
   holds a character outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``, or
   is not valid UTF-8. A blank id is ignored.
 

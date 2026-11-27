@@ -89,7 +89,8 @@ connection overhead.
 
 ### Producer id
 
-To have the server record a producer id for each stream, set it on the builder:
+To send a producer id, the name of the application or component that writes the
+data, set it on the builder:
 
 ```c
 CZerobusSdkBuilder *builder = zerobus_sdk_builder_new();

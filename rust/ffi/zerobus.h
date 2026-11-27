@@ -455,9 +455,10 @@ void zerobus_sdk_builder_sdk_identifier(struct CZerobusSdkBuilder *builder, cons
 void zerobus_sdk_builder_application_name(struct CZerobusSdkBuilder *builder, const char *value);
 
 /**
- * Sets a producer id that the server records as each stream's producer. It
- * is sent as a `producer/<id>` token in the `user-agent` header, right after
- * the SDK prefix: `<sdk_identifier> producer/<id>[ <application_name>]`.
+ * Sets a producer id: the name of the application or component that writes
+ * the data. It is sent as a `producer/<id>` token in the `user-agent` header,
+ * right after the SDK prefix:
+ * `<sdk_identifier> producer/<id>[ <application_name>]`.
  * `zerobus_sdk_builder_build` trims it, treats a blank value as unset, and
  * fails if it is longer than 128 bytes or holds a byte other than an ASCII
  * letter, digit or one of ``!#$%&'*+-.^_`|~/``; invalid UTF-8 fails there
