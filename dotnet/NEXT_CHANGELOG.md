@@ -16,6 +16,9 @@
   `RecreateStream` keeps the callback; offsets restart on the new stream. After a stream
   failure, callbacks can still run after `Close()` returns, until `Dispose()`, and some
   `OnError` calls may not arrive.
+- Added `StreamAuth` (Beta), the authentication value for the stream create functions that take one:
+  `StreamAuth.OAuth(clientId, clientSecret)` or `StreamAuth.Headers(provider)`. A value is
+  immutable and reusable, and its `ToString()` hides the client secret.
 
 ### Deprecations
 
@@ -59,3 +62,4 @@
 - Added the `IAckCallback` interface, the `StreamConfigurationOptions.AckCallback` and
   `StreamConfigurationOptions.CallbackMaxWaitTimeMs` properties, and the
   `StreamConfigurationOptions.CallbackWaitForever` constant (Beta).
+- Added the `StreamAuth` class with `StreamAuth.OAuth` and `StreamAuth.Headers` (Beta).
