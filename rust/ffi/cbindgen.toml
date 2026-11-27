@@ -8,7 +8,7 @@ namespace = "zerobus"
 cpp_compat = true
 
 [export]
-include = ["CZerobusSdk", "CZerobusStream", "CResult", "CStreamConfigurationOptions", "CRecord", "CRecordArray", "CHeader", "CHeaders", "CArrowStream", "CArrowStreamConfigurationOptions", "CArrowBatchArray", "CArrowArray", "CArrowSchema", "CZerobusProtoSchema"]
+include = ["CZerobusSdk", "CZerobusStream", "CZerobusMultiplexedStream", "CResult", "CStreamConfigurationOptions", "CStreamAuth", "CStreamAuthKind", "CRecord", "CRecordArray", "CHeader", "CHeaders", "CArrowStream", "CArrowStreamConfigurationOptions", "CArrowBatchArray", "CArrowArray", "CArrowSchema", "CZerobusProtoSchema"]
 
 [export.rename]
 
