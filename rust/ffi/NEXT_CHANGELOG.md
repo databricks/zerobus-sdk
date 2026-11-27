@@ -58,7 +58,7 @@
   stores the returned message in `CHeaders.error_message` to report a
   temporary failure that the SDK retries when recovery is enabled; a message
   from `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
-- Add multiplexed gRPC streams (Beta). `zerobus_sdk_create_multiplexed_stream` opens `stream_count` sub-streams and returns a `CZerobusMultiplexedStream*`. It takes a `CStreamAuth`, which selects the authentication (a headers provider) and has a leading `struct_size` so fields can be added later. Ack callbacks receive message IDs and are passed as create parameters, with `free_ack_user_data` releasing `ack_user_data` after the last callback. `zerobus_multiplexed_stream_close`, `zerobus_multiplexed_stream_is_closed` and `zerobus_multiplexed_stream_free` close, inspect and release the handle.
+- Add multiplexed gRPC streams (Beta). `zerobus_sdk_create_multiplexed_stream` opens `stream_count` sub-streams and returns a `CZerobusMultiplexedStream*`. It takes a `CStreamAuth`, which selects the authentication (OAuth or a headers provider) and has a leading `struct_size` so fields can be added later. Ack callbacks receive message IDs and are passed as create parameters, with `free_ack_user_data` releasing `ack_user_data` after the last callback. `zerobus_multiplexed_stream_close`, `zerobus_multiplexed_stream_is_closed` and `zerobus_multiplexed_stream_free` close, inspect and release the handle.
 
 ### Bug Fixes
 
@@ -144,4 +144,4 @@
   under `#if defined(ZEROBUS_EOS)`, and no existing declaration changes.
 - Added `zerobus_alloc_retryable_error_message`. The `zerobus.h` change is
   additive; `CHeaders` keeps its layout.
-- Add the `CZerobusMultiplexedStream` opaque type, the `CStreamAuth` struct, the `CStreamAuthKind` type with `CStreamAuthKind_HEADERS_PROVIDER`, `zerobus_sdk_create_multiplexed_stream` and the `zerobus_multiplexed_stream_*` functions to `zerobus.h`. Purely additive.
+- Add the `CZerobusMultiplexedStream` opaque type, the `CStreamAuth` struct, the `CStreamAuthKind` type with `CStreamAuthKind_HEADERS_PROVIDER` and `CStreamAuthKind_OAUTH`, `zerobus_sdk_create_multiplexed_stream` and the `zerobus_multiplexed_stream_*` functions to `zerobus.h`. Purely additive.

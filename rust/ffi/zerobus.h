@@ -310,6 +310,11 @@ typedef uint32_t CStreamAuthKind;
  * Authenticate with `headers_callback`, `user_data` and `free_user_data`.
  */
 #define CStreamAuthKind_HEADERS_PROVIDER 1
+/**
+ * Authenticate with the OAuth client credentials `client_id` and
+ * `client_secret`.
+ */
+#define CStreamAuthKind_OAUTH 2
 
 /**
  * How a stream authenticates (Beta). Passed by pointer; the FFI copies it
@@ -321,8 +326,10 @@ typedef uint32_t CStreamAuthKind;
  * and only pointer-sized fields, so a newer struct has no tail padding: the
  * FFI reads only the first `struct_size` bytes, so a field past them counts
  * as zero, and a program built against an older header keeps working. A
- * library older than the header rejects a kind it does not know, and a newer
- * field that is not zero. A `struct_size` above 4096 is rejected.
+ * `struct_size` below `sizeof(CStreamAuth)` must be the `sizeof(CStreamAuth)`
+ * of an earlier header, so it never ends inside a field. A library older than
+ * the header rejects a kind it does not know, and a newer field that is not
+ * zero. A `struct_size` above 4096 is rejected.
  *
  * `user_data` and `free_user_data` follow the ownership rules of the
  * function that takes the `CStreamAuth`.
@@ -337,6 +344,14 @@ typedef struct CStreamAuth {
   struct CHeaders (*headers_callback)(void *user_data);
   void *user_data;
   void (*free_user_data)(void *user_data);
+  /**
+   * For `CStreamAuthKind_OAUTH`: the client ID; must not be NULL.
+   */
+  const char *client_id;
+  /**
+   * For `CStreamAuthKind_OAUTH`: the client secret; must not be NULL.
+   */
+  const char *client_secret;
 } CStreamAuth;
 
 /**
@@ -1178,9 +1193,18 @@ struct CStreamConfigurationOptions zerobus_get_default_config(void);
  *
  * `auth` selects the authentication and must not be NULL; it is copied
  * before this returns. A NULL `auth`, a `struct_size` below the first
- * `CStreamAuth` version or above 4096, a non-zero field this library does not
- * know, an unknown `kind`, and a NULL `headers_callback` for
- * `CStreamAuthKind_HEADERS_PROVIDER` fail with a non-retryable error.
+ * `CStreamAuth` version, above 4096 or ending inside a field, a non-zero
+ * field this library does not know, an unknown `kind`, and a NULL
+ * `headers_callback` for `CStreamAuthKind_HEADERS_PROVIDER` fail with a
+ * non-retryable error.
+ *
+ * With `CStreamAuthKind_OAUTH`, `client_id` and `client_secret` are the OAuth
+ * client credentials and must not be NULL. The FFI copies them before it
+ * calls `free_user_data`, so they may live in `user_data`. `free_user_data`
+ * can run during this call, before `table_name`, the descriptor and `options`
+ * are read: only the credentials may live in `user_data`, and the other
+ * arguments must stay valid until the call returns. The SDK needs the
+ * workspace URL to mint the token, and the sub-streams share it.
  *
  * With `CStreamAuthKind_HEADERS_PROVIDER`, one provider is shared by every
  * sub-stream; calls into `headers_callback` are serialized, so it need not be

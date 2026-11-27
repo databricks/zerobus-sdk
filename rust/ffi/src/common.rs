@@ -183,6 +183,11 @@ pub(crate) unsafe fn c_str_to_string(c_str: *const c_char) -> Result<String, &'s
         .map_err(|_| "Invalid UTF-8 string")
 }
 
+/// Converts a C string argument to a Rust string.
+pub(crate) unsafe fn c_str_arg(value: *const c_char) -> ZerobusResult<String> {
+    c_str_to_string(value).map_err(|e| ZerobusError::InvalidArgument(e.to_string()))
+}
+
 /// Record type selected through the C API's integer `record_type` option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CRecordType {
@@ -259,6 +264,9 @@ pub struct CStreamAuthKind(pub u32);
 impl CStreamAuthKind {
     /// Authenticate with `headers_callback`, `user_data` and `free_user_data`.
     pub const HEADERS_PROVIDER: CStreamAuthKind = CStreamAuthKind(1);
+    /// Authenticate with the OAuth client credentials `client_id` and
+    /// `client_secret`.
+    pub const OAUTH: CStreamAuthKind = CStreamAuthKind(2);
 }
 
 /// How a stream authenticates (Beta). Passed by pointer; the FFI copies it
@@ -270,8 +278,10 @@ impl CStreamAuthKind {
 /// and only pointer-sized fields, so a newer struct has no tail padding: the
 /// FFI reads only the first `struct_size` bytes, so a field past them counts
 /// as zero, and a program built against an older header keeps working. A
-/// library older than the header rejects a kind it does not know, and a newer
-/// field that is not zero. A `struct_size` above 4096 is rejected.
+/// `struct_size` below `sizeof(CStreamAuth)` must be the `sizeof(CStreamAuth)`
+/// of an earlier header, so it never ends inside a field. A library older than
+/// the header rejects a kind it does not know, and a newer field that is not
+/// zero. A `struct_size` above 4096 is rejected.
 ///
 /// `user_data` and `free_user_data` follow the ownership rules of the
 /// function that takes the `CStreamAuth`.
@@ -287,6 +297,10 @@ pub struct CStreamAuth {
     pub headers_callback: Option<extern "C" fn(user_data: *mut std::ffi::c_void) -> CHeaders>,
     pub user_data: *mut std::ffi::c_void,
     pub free_user_data: Option<extern "C" fn(user_data: *mut std::ffi::c_void)>,
+    /// For `CStreamAuthKind_OAUTH`: the client ID; must not be NULL.
+    pub client_id: *const c_char,
+    /// For `CStreamAuthKind_OAUTH`: the client secret; must not be NULL.
+    pub client_secret: *const c_char,
 }
 
 /// The smallest `struct_size` the FFI accepts: the first `CStreamAuth` version,
@@ -295,6 +309,22 @@ pub struct CStreamAuth {
 const C_STREAM_AUTH_MIN_SIZE: usize = std::mem::offset_of!(CStreamAuth, free_user_data)
     + std::mem::size_of::<Option<extern "C" fn(user_data: *mut std::ffi::c_void)>>();
 
+/// `sizeof(CStreamAuth)` of every released header, oldest first. A smaller
+/// `struct_size` than the current one must be one of them, so no field is
+/// copied in part. Append the new size when adding fields. Each entry is
+/// fixed (it ends at a named field), so an append does not change it.
+const C_STREAM_AUTH_VERSION_SIZES: [usize; 2] = [
+    C_STREAM_AUTH_MIN_SIZE,
+    std::mem::offset_of!(CStreamAuth, client_secret) + std::mem::size_of::<*const c_char>(),
+];
+
+// The last entry must be the current size. A field appended without a new
+// entry fails the build here.
+const _: () = assert!(
+    C_STREAM_AUTH_VERSION_SIZES[C_STREAM_AUTH_VERSION_SIZES.len() - 1]
+        == std::mem::size_of::<CStreamAuth>()
+);
+
 /// The largest `struct_size` the FFI accepts, so a garbage value cannot make
 /// the unknown-field check read far past the struct.
 const C_STREAM_AUTH_MAX_SIZE: usize = 4096;
@@ -302,6 +332,8 @@ const C_STREAM_AUTH_MAX_SIZE: usize = 4096;
 pub(crate) const NULL_STREAM_AUTH: &str = "CStreamAuth pointer is null";
 pub(crate) const STREAM_AUTH_TOO_SMALL: &str =
     "CStreamAuth struct_size is too small; set it to sizeof(CStreamAuth)";
+pub(crate) const STREAM_AUTH_PARTIAL_FIELD: &str =
+    "CStreamAuth struct_size ends inside a field; set it to sizeof(CStreamAuth)";
 pub(crate) const STREAM_AUTH_TOO_LARGE: &str =
     "CStreamAuth struct_size is too large; set it to sizeof(CStreamAuth)";
 pub(crate) const STREAM_AUTH_UNKNOWN_FIELDS: &str =
@@ -326,6 +358,9 @@ pub(crate) unsafe fn read_stream_auth(
         return Err(STREAM_AUTH_TOO_LARGE);
     }
     let known_size = std::mem::size_of::<CStreamAuth>();
+    if struct_size < known_size && !C_STREAM_AUTH_VERSION_SIZES.contains(&struct_size) {
+        return Err(STREAM_AUTH_PARTIAL_FIELD);
+    }
     if struct_size > known_size {
         let unknown =
             std::slice::from_raw_parts(auth.cast::<u8>().add(known_size), struct_size - known_size);
@@ -369,7 +404,7 @@ pub(crate) const UNKNOWN_STREAM_AUTH_KIND: &str =
 /// before this returns.
 ///
 /// # Safety
-/// See `read_stream_auth`.
+/// See `read_stream_auth`; non-null OAuth strings must be valid C strings.
 pub(crate) unsafe fn take_stream_auth(auth: *const CStreamAuth) -> ZerobusResult<StreamCreateAuth> {
     let invalid = |msg: &str| ZerobusError::InvalidArgument(msg.to_string());
     let auth = read_stream_auth(auth).map_err(invalid)?;
@@ -382,11 +417,20 @@ pub(crate) unsafe fn take_stream_auth(auth: *const CStreamAuth) -> ZerobusResult
             return Ok(StreamCreateAuth::HeadersProvider { headers_provider });
         }
     }
-    release_user_data(auth.user_data, auth.free_user_data, "stream auth");
-    match auth.kind {
+    // Copy the OAuth credentials before `user_data` is released: the caller
+    // may keep them in it.
+    let result = match auth.kind {
+        CStreamAuthKind::OAUTH => c_str_arg(auth.client_id).and_then(|client_id| {
+            Ok(StreamCreateAuth::OAuth {
+                client_id,
+                client_secret: c_str_arg(auth.client_secret)?,
+            })
+        }),
         CStreamAuthKind::HEADERS_PROVIDER => Err(invalid(NULL_HEADERS_CALLBACK)),
         _ => Err(invalid(UNKNOWN_STREAM_AUTH_KIND)),
-    }
+    };
+    release_user_data(auth.user_data, auth.free_user_data, "stream auth");
+    result
 }
 
 /// Queues calls into a C headers callback shared by every sub-stream.
