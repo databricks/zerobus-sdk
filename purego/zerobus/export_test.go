@@ -80,3 +80,8 @@ func ResolveStreamTuning(opts ...StreamOption) (
 	return sc.cfg.RecoveryTimeout, sc.cfg.RecoveryBackoff, sc.cfg.LackOfAckTimeout,
 		sc.cfg.MaxBatchRecords, sc.cfg.StreamPausedMaxWait
 }
+
+// BuildUnaryBody exposes buildUnaryBody for body-building tests.
+func BuildUnaryBody(records [][]byte, maxPayloadBytes int) ([]byte, error) {
+	return buildUnaryBody(records, maxPayloadBytes)
+}
