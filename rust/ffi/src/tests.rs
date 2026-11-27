@@ -194,7 +194,6 @@ fn build_via_c_builder(
     unity_catalog_url: &str,
     sdk_identifier: Option<&str>,
     application_name: Option<&str>,
-    producer_id: Option<&[u8]>,
 ) -> (*mut crate::CZerobusSdk, CResult) {
     let endpoint_c = CString::new(endpoint).unwrap();
     let uc_c = CString::new(unity_catalog_url).unwrap();
@@ -213,10 +212,6 @@ fn build_via_c_builder(
         let app_c = CString::new(app).unwrap();
         zerobus_sdk_builder_application_name(builder, app_c.as_ptr());
     }
-    if let Some(id) = producer_id {
-        let id_c = CString::new(id).unwrap();
-        zerobus_sdk_builder_producer_id(builder, id_c.as_ptr());
-    }
 
     let mut result = CResult {
         success: false,
@@ -229,13 +224,8 @@ fn build_via_c_builder(
 
 #[test]
 fn test_builder_minimal() {
-    let (sdk, result) = build_via_c_builder(
-        "https://workspace.zerobus.databricks.com",
-        "",
-        None,
-        None,
-        None,
-    );
+    let (sdk, result) =
+        build_via_c_builder("https://workspace.zerobus.databricks.com", "", None, None);
     assert!(result.success, "expected success, got error");
     assert!(!sdk.is_null());
     zerobus_sdk_free(sdk);
@@ -247,7 +237,6 @@ fn test_builder_with_sdk_identifier() {
         "https://workspace.zerobus.databricks.com",
         "",
         Some("zerobus-sdk-go/1.3.0"),
-        None,
         None,
     );
     assert!(result.success);
@@ -262,7 +251,6 @@ fn test_builder_with_application_name() {
         "",
         None,
         Some("my-app/1.0"),
-        None,
     );
     assert!(result.success);
     assert!(!sdk.is_null());
@@ -276,7 +264,6 @@ fn test_builder_both_user_agent_options() {
         "",
         Some("zerobus-sdk-go/1.3.0"),
         Some("my-app/1.0"),
-        None,
     );
     assert!(result.success);
     assert!(!sdk.is_null());
@@ -291,7 +278,6 @@ fn test_builder_empty_strings_are_noops() {
         "",
         Some(""),
         Some(""),
-        None,
     );
     assert!(result.success);
     assert!(!sdk.is_null());
@@ -300,20 +286,22 @@ fn test_builder_empty_strings_are_noops() {
 
 #[test]
 fn test_builder_with_producer_id() {
-    let (sdk, result) = build_via_c_builder(
-        "https://workspace.zerobus.databricks.com",
-        "",
-        None,
-        None,
-        Some(b"team/app-1"),
-    );
+    let endpoint_c = CString::new("https://workspace.zerobus.databricks.com").unwrap();
+    let id_c = CString::new("team/app-1").unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint_c.as_ptr());
+    zerobus_sdk_builder_producer_id(builder, id_c.as_ptr());
+
+    let mut result = CResult::success();
+    let sdk = zerobus_sdk_builder_build(builder, &mut result);
     assert!(result.success);
     assert!(!sdk.is_null());
     zerobus_sdk_free(sdk);
 }
 
 /// Builds with the given producer id values, set in order, and returns the
-/// build error message. Panics if the build succeeds.
+/// build error message and whether it is retryable. Panics if the build
+/// succeeds.
 fn producer_id_build_error(values: &[Option<&[u8]>]) -> (String, bool) {
     let endpoint_c = CString::new("https://workspace.zerobus.databricks.com").unwrap();
     let builder = zerobus_sdk_builder_new();
@@ -1590,13 +1578,8 @@ extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void) -> CHeaders {
 fn test_create_stream_releases_ack_arc_on_failure() {
     let _guard = ACK_DROP_TEST_LOCK.lock().unwrap();
 
-    let (sdk, sdk_result) = build_via_c_builder(
-        "https://workspace.zerobus.databricks.com",
-        "",
-        None,
-        None,
-        None,
-    );
+    let (sdk, sdk_result) =
+        build_via_c_builder("https://workspace.zerobus.databricks.com", "", None, None);
     assert!(sdk_result.success);
     assert!(!sdk.is_null());
 
@@ -1643,13 +1626,8 @@ fn test_create_stream_releases_ack_arc_on_failure() {
 fn test_create_stream_with_headers_provider_releases_ack_arc_on_failure() {
     let _guard = ACK_DROP_TEST_LOCK.lock().unwrap();
 
-    let (sdk, sdk_result) = build_via_c_builder(
-        "https://workspace.zerobus.databricks.com",
-        "",
-        None,
-        None,
-        None,
-    );
+    let (sdk, sdk_result) =
+        build_via_c_builder("https://workspace.zerobus.databricks.com", "", None, None);
     assert!(sdk_result.success);
     assert!(!sdk.is_null());
 
@@ -1702,13 +1680,8 @@ fn test_create_stream_with_headers_provider_frees_user_data_on_failure() {
         }
     }
 
-    let (sdk, sdk_result) = build_via_c_builder(
-        "https://workspace.zerobus.databricks.com",
-        "",
-        None,
-        None,
-        None,
-    );
+    let (sdk, sdk_result) =
+        build_via_c_builder("https://workspace.zerobus.databricks.com", "", None, None);
     assert!(sdk_result.success);
     assert!(!sdk.is_null());
 
