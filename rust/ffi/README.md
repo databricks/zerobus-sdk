@@ -486,6 +486,7 @@ when fields are appended.
 and federated auth. PAT is not supported for Arrow streams. With `eos`,
 `zerobus_sdk_create_persistent_stream_with_auth` accepts headers provider,
 OAuth, and PAT (with `pat-auth`), but not federated auth.
+`zerobus_sdk_create_multiplexed_stream` accepts only headers provider auth.
 
 For OAuth, pass a schema-only Arrow IPC stream and batches encoded as Arrow IPC
 streams with one record batch each. The schema must match the target table.
@@ -1086,6 +1087,84 @@ rule above: the FFI calls `free_user_data` after the last auth callback, or at
 once when no callback owns the data. A null `free_user_data` gives no signal
 that the last callback has returned, so `user_data` and the callback must stay
 valid for the life of the process.
+
+### Multiplexed streams (Beta)
+
+When one stream is the throughput bottleneck and global ordering is not
+required, a multiplexed stream opens several sub-streams to the same table.
+Ack callbacks receive opaque message IDs instead of offsets:
+
+```c
+CResult r = { .struct_size = sizeof(CResult) };
+CStreamConfigurationOptions opts = {0};
+opts.struct_size = sizeof(opts);
+zerobus_get_default_config(&opts);
+/* max_inflight_requests is split evenly across the sub-streams and must be
+   at least stream_count, or create fails. */
+CStreamAuth auth;
+memset(&auth, 0, sizeof auth);
+auth.struct_size = sizeof(CStreamAuth);
+auth.kind = CStreamAuthKind_HEADERS_PROVIDER;
+auth.headers_callback = headers_callback;
+auth.user_data = headers_user_data;
+auth.free_user_data = free_headers_user_data;
+CZerobusMultiplexedStream *mux = zerobus_sdk_create_multiplexed_stream(
+    sdk, "catalog.schema.table", descriptor, descriptor_len, &auth,
+    /* stream_count */ 4, &opts,
+    /* ack_on_ack, ack_on_error, ack_user_data, free_ack_user_data */
+    NULL, NULL, NULL, NULL, &r);
+if (mux == NULL) {
+    zerobus_free_error_message(r.error_message);
+    return;
+}
+
+r = (CResult){ .struct_size = sizeof(CResult) };
+if (!zerobus_multiplexed_stream_close(mux, &r))
+    zerobus_free_error_message(r.error_message);
+zerobus_multiplexed_stream_free(mux);
+```
+
+- For JSON, pass options with `record_type = ZEROBUS_RECORD_TYPE_JSON` and a
+  NULL descriptor. NULL options select protobuf.
+- Call `_free` after close and every other call on the handle return. Do not
+  start a call while `_free` runs. A free racing close is not supported.
+- Ack callbacks are create parameters (`ack_on_ack`, `ack_on_error`,
+  `ack_user_data`, `free_ack_user_data`); the `ack_on_*` fields of
+  `CStreamConfigurationOptions` must stay NULL, and its `ack_user_data` is
+  ignored. They receive opaque message IDs (not ordered, may be negative), and
+  callbacks from different sub-streams may run concurrently, so `ack_user_data`
+  must be thread-safe. The FFI owns `ack_user_data` and calls
+  `free_ack_user_data` once, from any thread, after the last callback. That can
+  be after the create returns, even a failed one, and after
+  `zerobus_multiplexed_stream_free` returns. Free closes the callback gates and
+  waits for callbacks already running; callbacks that start after their gate
+  closes are skipped. With a NULL `free_ack_user_data`, keep `ack_user_data`
+  valid for the rest of the process. The free hooks (`free_ack_user_data` and
+  the auth `free_user_data`) may run on an FFI runtime thread, including inside
+  the create call, so they must only release the data and must not call any
+  blocking `zerobus_*` function.
+  Callbacks must not call `zerobus_multiplexed_stream_*` functions except
+  `_free`, or block on a thread that waits for callbacks to drain. A free called
+  from a callback returns before that callback ends.
+- `CStreamAuth` selects the authentication. Zero it with `memset` (padding
+  too), set `struct_size` to `sizeof(CStreamAuth)` and `kind`, then the fields
+  that kind uses. The mux create accepts only `CStreamAuthKind_HEADERS_PROVIDER`.
+  It rejects `CStreamAuthKind_OAUTH`, `CStreamAuthKind_PAT`, and
+  `CStreamAuthKind_FEDERATED` with `ZEROBUS_ERROR_INVALID_ARGUMENT`. For a
+  non-NULL `auth` with `struct_size` in range, the FFI owns `user_data` when
+  `free_user_data` is set. It calls the hook once, even if an unknown field or
+  auth kind fails validation. A NULL `auth`, or a size below the minimum or
+  above 4096, leaves `user_data` with the caller. The FFI still owns
+  `ack_user_data`. Auth errors are reported before other errors, so the error
+  tells whether the FFI took `user_data`.
+- The mux rejects `has_offset_id_seed` with
+  `ZEROBUS_ERROR_INVALID_ARGUMENT`. The seed only applies to persistent
+  streams.
+- One headers callback serves every sub-stream. The FFI serializes calls into it,
+  so a slow callback delays every sub-stream's open; keep it fast. Like ack
+  callbacks, it must not call `zerobus_multiplexed_stream_*` functions except
+  `_free`.
+- Arrow Flight multiplexing is not yet exposed through the C FFI.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 
