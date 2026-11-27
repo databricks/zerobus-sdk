@@ -101,7 +101,7 @@ The SDK sends it as a `producer/<id>` token in the `user-agent` header, right
 after the SDK prefix and before any application name.
 `zerobus_sdk_builder_build` fails if the id is longer than 128 bytes or holds a
 byte other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``. A blank
-id is ignored.
+value means no producer id, and the last call wins.
 
 ### Async stream creation callback
 

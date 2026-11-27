@@ -56,10 +56,11 @@ class SdkBuilder {
   /// Set a producer id: the name of the application or component that writes
   /// the data. It is sent as a `producer/<id>` token in the `user-agent`
   /// header, right after the SDK prefix and before the application name. The
-  /// value is trimmed and a blank value is ignored. `build()` throws
-  /// `ZerobusException` if it is longer than 128 bytes or holds a byte other
-  /// than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``. A
-  /// `user-agent` from a `HeadersProvider` is sent before the SDK value.
+  /// value is trimmed; a blank value means no producer id, and the last call
+  /// wins. `build()` throws `ZerobusException` if it is longer than 128 bytes
+  /// or holds a byte other than an ASCII letter, digit or one of
+  /// ``!#$%&'*+-.^_`|~/``. A `user-agent` from a `HeadersProvider` is sent
+  /// before the SDK value.
   /// Throws `ZerobusException` on an embedded NUL.
   SdkBuilder& producer_id(const std::string& value);
   /// Give each JSON/protobuf stream a dedicated gRPC connection (default:

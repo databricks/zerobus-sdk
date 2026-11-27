@@ -12,8 +12,9 @@
   as a `producer/<id>` token in the `User-Agent` header, after the SDK prefix
   and before the application name. `Build()` throws a non-retryable
   `ZerobusException` if the id is longer than 128 bytes or holds a character
-  outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. A blank id is
-  ignored; a NUL character throws `ArgumentException`.
+  outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. A blank value means
+  no producer id, and the last call wins. A NUL character throws
+  `ArgumentException`.
 
 ### Deprecations
 

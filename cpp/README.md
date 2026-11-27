@@ -356,7 +356,8 @@ or component that writes the data. The SDK sends it as a `producer/<id>` token
 in the `user-agent` header, right after the SDK prefix and before the
 application name. `build()` throws `ZerobusException` if the id is longer than
 128 bytes or holds a byte other than an ASCII letter, digit or one of
-``!#$%&'*+-.^_`|~/``. A blank id is ignored.
+``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last call
+wins.
 
 Both option structs are plain aggregates — default-construct one and override
 only the fields you care about:

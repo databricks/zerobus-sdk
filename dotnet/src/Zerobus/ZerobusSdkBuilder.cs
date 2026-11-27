@@ -119,7 +119,8 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// Sets a producer id: the name of the application or component that writes
     /// the data. It is sent as a <c>producer/&lt;id&gt;</c> token in the
     /// <c>User-Agent</c> header, right after the SDK prefix and before the
-    /// application name. The value is trimmed, and a blank value is ignored.
+    /// application name. The value is trimmed; a blank value means no
+    /// producer id, and the last call wins.
     /// A <c>User-Agent</c> returned by a headers provider is sent before the
     /// SDK value.
     /// </summary>

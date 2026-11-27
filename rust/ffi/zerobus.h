@@ -449,8 +449,8 @@ void zerobus_sdk_builder_sdk_identifier(struct CZerobusSdkBuilder *builder, cons
 
 /**
  * Appends an application identifier to the `user-agent` header. Wire value
- * becomes `<sdk_identifier> <application_name>`. Null and empty values are
- * no-ops.
+ * becomes `<sdk_identifier>[ producer/<id>] <application_name>`. Null and
+ * empty values are no-ops.
  */
 void zerobus_sdk_builder_application_name(struct CZerobusSdkBuilder *builder, const char *value);
 
@@ -459,11 +459,11 @@ void zerobus_sdk_builder_application_name(struct CZerobusSdkBuilder *builder, co
  * the data. It is sent as a `producer/<id>` token in the `user-agent` header,
  * right after the SDK prefix:
  * `<sdk_identifier> producer/<id>[ <application_name>]`.
- * `zerobus_sdk_builder_build` trims it, treats a blank value as unset, and
- * fails if it is longer than 128 bytes or holds a byte other than an ASCII
- * letter, digit or one of ``!#$%&'*+-.^_`|~/``; invalid UTF-8 fails there
- * too. A `user-agent` from a headers provider is sent before the SDK value.
- * Null is a no-op.
+ * `zerobus_sdk_builder_build` trims it, treats a blank value as no producer
+ * id, and fails if it is longer than 128 bytes or holds a byte other than an
+ * ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``; invalid UTF-8 fails
+ * there too. The last call wins. A `user-agent` from a headers provider is
+ * sent before the SDK value. Null is a no-op.
  */
 void zerobus_sdk_builder_producer_id(struct CZerobusSdkBuilder *builder, const char *value);
 
