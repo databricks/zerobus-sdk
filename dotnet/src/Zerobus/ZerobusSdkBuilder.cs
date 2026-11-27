@@ -44,6 +44,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
     private string? _unityCatalogUrl;
     private string? _sdkIdentifier;
     private string? _applicationName;
+    private string? _producerId;
     private bool? _connectionPerStream;
     private bool _disableTls;
     private int _consumed;  // 0 = live, 1 = consumed/disposed
@@ -115,6 +116,34 @@ public sealed class ZerobusSdkBuilder : IDisposable
     }
 
     /// <summary>
+    /// Sets a producer id: the name of the application or component that writes
+    /// the data. It is sent as a <c>producer/&lt;id&gt;</c> token in the
+    /// <c>User-Agent</c> header, right after the SDK prefix and before the
+    /// application name. The value is trimmed, and a blank value is ignored.
+    /// A <c>User-Agent</c> returned by a headers provider is sent before the
+    /// SDK value.
+    /// </summary>
+    /// <param name="producerId">
+    /// The producer id. After trimming, at most 128 bytes of ASCII letters,
+    /// digits and <c>!#$%&amp;'*+-.^_`|~/</c>; otherwise <see cref="Build"/>
+    /// throws a non-retryable <see cref="ZerobusException"/>.
+    /// </param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentNullException">Thrown if <paramref name="producerId"/> is null.</exception>
+    /// <exception cref="ArgumentException">Thrown if <paramref name="producerId"/> contains a NUL character.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
+    public ZerobusSdkBuilder ProducerId(string producerId)
+    {
+        ThrowIfConsumed();
+        ArgumentNullException.ThrowIfNull(producerId);
+        // The native string marshaler would cut the value at a NUL.
+        if (producerId.Contains('\0'))
+            throw new ArgumentException("Producer id must not contain a NUL character.", nameof(producerId));
+        _producerId = producerId;
+        return this;
+    }
+
+    /// <summary>
     /// Controls whether every JSON/protobuf stream receives a dedicated gRPC
     /// connection. This is enabled by default. Pass <see langword="false"/> to
     /// share one HTTP/2 connection across streams.
@@ -168,6 +197,8 @@ public sealed class ZerobusSdkBuilder : IDisposable
                 NativeMethods.SdkBuilderSdkIdentifier(builderPtr, _sdkIdentifier);
             if (_applicationName is not null)
                 NativeMethods.SdkBuilderApplicationName(builderPtr, _applicationName);
+            if (_producerId is not null)
+                NativeMethods.SdkBuilderProducerId(builderPtr, _producerId);
             if (_connectionPerStream.HasValue)
                 NativeMethods.SdkBuilderConnectionPerStream(builderPtr, _connectionPerStream.Value);
             if (_disableTls)

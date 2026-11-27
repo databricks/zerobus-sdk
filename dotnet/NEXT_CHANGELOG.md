@@ -7,6 +7,13 @@
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
+- Added `ZerobusSdkBuilder.ProducerId(string)`, which sets a producer id: the
+  name of the application or component that writes the data. The SDK sends it
+  as a `producer/<id>` token in the `User-Agent` header, after the SDK prefix
+  and before the application name. `Build()` throws a non-retryable
+  `ZerobusException` if the id is longer than 128 bytes or holds a character
+  outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. A blank id is
+  ignored; a NUL character throws `ArgumentException`.
 
 ### Deprecations
 
@@ -46,3 +53,5 @@
 - Pin the full NuGet restore graph with `packages.lock.json` and fail CI restore when the lock files are stale (`RestoreLockedMode`).
 
 ### API Changes
+
+- Added `ZerobusSdkBuilder.ProducerId(string)`.
