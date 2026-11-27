@@ -455,6 +455,18 @@ void zerobus_sdk_builder_sdk_identifier(struct CZerobusSdkBuilder *builder, cons
 void zerobus_sdk_builder_application_name(struct CZerobusSdkBuilder *builder, const char *value);
 
 /**
+ * Sets a producer id that the server records as each stream's producer. It
+ * is sent as a `producer/<id>` token in the `user-agent` header, right after
+ * the SDK prefix: `<sdk_identifier> producer/<id>[ <application_name>]`.
+ * `zerobus_sdk_builder_build` trims it, treats a blank value as unset, and
+ * fails if it is longer than 128 bytes or holds a byte other than an ASCII
+ * letter, digit or one of ``!#$%&'*+-.^_`|~/``; invalid UTF-8 fails there
+ * too. A `user-agent` from a headers provider is sent before the SDK value.
+ * Null is a no-op.
+ */
+void zerobus_sdk_builder_producer_id(struct CZerobusSdkBuilder *builder, const char *value);
+
+/**
  * Controls whether each JSON/protobuf stream receives a dedicated gRPC
  * connection. Enabled by default. Set to false to share one connection across
  * all streams created from the SDK. No-op on null.

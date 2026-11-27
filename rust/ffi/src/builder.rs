@@ -2,6 +2,7 @@
 
 use crate::common::*;
 use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusSdk, ZerobusSdkBuilder};
+use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::ptr;
 use std::sync::Arc;
@@ -135,6 +136,32 @@ pub extern "C" fn zerobus_sdk_builder_application_name(
             _ => return,
         };
         unsafe { with_builder(builder, |b| b.application_name(s)) }
+    })
+}
+
+/// Sets a producer id that the server records as each stream's producer. It
+/// is sent as a `producer/<id>` token in the `user-agent` header, right after
+/// the SDK prefix: `<sdk_identifier> producer/<id>[ <application_name>]`.
+/// `zerobus_sdk_builder_build` trims it, treats a blank value as unset, and
+/// fails if it is longer than 128 bytes or holds a byte other than an ASCII
+/// letter, digit or one of ``!#$%&'*+-.^_`|~/``; invalid UTF-8 fails there
+/// too. A `user-agent` from a headers provider is sent before the SDK value.
+/// Null is a no-op.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_producer_id(
+    builder: *mut CZerobusSdkBuilder,
+    value: *const c_char,
+) {
+    ffi_guard(ptr::null_mut(), (), move || {
+        if value.is_null() {
+            return;
+        }
+        // Invalid UTF-8 becomes U+FFFD, which build() rejects, so a bad id
+        // fails loudly instead of being dropped.
+        let s = unsafe { CStr::from_ptr(value) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { with_builder(builder, |b| b.producer_id(s)) }
     })
 }
 

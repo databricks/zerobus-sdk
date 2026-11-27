@@ -87,6 +87,21 @@ aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, shared multiplexing is recommended to reduce
 connection overhead.
 
+### Producer id
+
+To have the server record a producer id for each stream, set it on the builder:
+
+```c
+CZerobusSdkBuilder *builder = zerobus_sdk_builder_new();
+zerobus_sdk_builder_producer_id(builder, "<producer-id>");
+```
+
+The SDK sends it as a `producer/<id>` token in the `user-agent` header, right
+after the SDK prefix and before any application name.
+`zerobus_sdk_builder_build` fails if the id is longer than 128 bytes or holds a
+byte other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``. A blank
+id is ignored.
+
 ### Async stream creation callback
 
 For callers that do not want to block a thread in the synchronous stream
