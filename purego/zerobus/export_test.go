@@ -92,3 +92,8 @@ func ResolveCreateRetries(opts ...StreamOption) *int {
 	}
 	return sc.cfg.CreateRetries
 }
+
+// BuildUnaryBody exposes buildUnaryBody for body-building tests.
+func BuildUnaryBody(records [][]byte, maxPayloadBytes int) ([]byte, error) {
+	return buildUnaryBody(records, maxPayloadBytes)
+}
