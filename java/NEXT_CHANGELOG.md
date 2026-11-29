@@ -5,10 +5,10 @@
 ### Major Changes
 
 - This version requires a `libzerobus_jni` built from the same release, even if
-  you don't use federated auth. If you load the library from
-  `java.library.path`, rebuild it before upgrading: the SDK tries that path
-  first and fails to load an older library instead of falling back to the
-  bundled one.
+  you don't use the new authentication methods (federated or personal access
+  token auth). If you load the library from `java.library.path`, rebuild it
+  before upgrading: the SDK tries that path first and fails to load an older
+  library instead of falling back to the bundled one.
 
 ### New Features and Improvements
 
@@ -22,6 +22,16 @@
   federation as a service principal. Works with JSON, protobuf, Avro, and Arrow
   streams, and `recreateStream` reuses the stream's `FederatedToken`. See
   `examples/json/FederatedAuthExample.java`.
+- Added personal access token (PAT) authentication (Private Preview). PAT
+  authentication for Zerobus requires server-side enablement. Call
+  `StreamBuilder.personalAccessToken(String)` with a PAT created with the
+  `zerobus` API scope in the workspace that the Zerobus endpoint belongs to. The
+  SDK sends it as a bearer token when it creates or recovers a stream and never
+  exchanges, caches, or refreshes it, so once it expires or is revoked, creating
+  or recovering a stream fails with `NonRetriableException`. Works with JSON,
+  protobuf, and Avro streams, and `recreateStream` reuses the stream's token.
+  Arrow Flight streams do not support it yet: `ArrowStreamBuilder.build()`
+  throws `IllegalStateException`. See `examples/json/PatAuthExample.java`.
 - Add `ZerobusSdk.builder()` returning a `ZerobusSdkBuilder`, which sets the endpoints, application
   name, connection mode, and TLS options. The existing `ZerobusSdk` constructors still work and
   keep their defaults.
@@ -53,10 +63,13 @@
 
 ### Internal Changes
 
-- Bumped the native JNI ABI version to 3 for the new federated stream-creation
-  methods and the TLS-options constructor. Release a `jni/v*` build from this
-  source before the Java release, and rebuild any laptop-built macOS dylibs that
-  `release-java.yml` imports through `macos-binaries-release`.
+- Bumped the native JNI ABI version to 4 for the new federated and personal
+  access token stream-creation methods and the TLS-options constructor. Release
+  a `jni/v*` build from this source before the Java release, and rebuild any
+  laptop-built macOS dylibs that `release-java.yml` imports through
+  `macos-binaries-release`.
+- The JNI crate now enables the Rust SDK's `pat-auth` feature (Private
+  Preview), so every `libzerobus_jni` build includes PAT authentication.
 
 ### Breaking Changes
 
@@ -70,3 +83,4 @@
 - New public API: `ZerobusSdk.builder()` returning `ZerobusSdkBuilder`; `TlsOptions` and
   `TlsOptions.Builder` (created with `TlsOptions.builder()`). `ZerobusSdkBuilder.tlsOptions(...)` takes
   a `TlsOptions`.
+- New public API (Private Preview): `StreamBuilder.personalAccessToken(String)`.

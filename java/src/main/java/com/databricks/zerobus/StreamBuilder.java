@@ -30,9 +30,10 @@ public final class StreamBuilder {
 
   private String tableName;
 
-  // Authentication. OAuth credentials, a custom headers provider, and federated auth are mutually
-  // exclusive. Federated auth is stored as a FederatedAuthHeadersProvider so that it follows the
-  // same create and recreate path as a headers provider.
+  // Authentication. OAuth credentials, a custom headers provider, federated auth, and a personal
+  // access token are mutually exclusive. Federated auth and a personal access token are stored as
+  // internal headers providers (FederatedAuthHeadersProvider, PatAuthHeadersProvider) so that they
+  // follow the same create and recreate path as a headers provider.
   private String clientId;
   private String clientSecret;
   private HeadersProvider headersProvider;
@@ -104,6 +105,39 @@ public final class StreamBuilder {
   public StreamBuilder federatedAuth(FederatedToken federatedToken) {
     this.headersProvider =
         new FederatedAuthHeadersProvider(Objects.requireNonNull(federatedToken, "federatedToken"));
+    this.clientId = null;
+    this.clientSecret = null;
+    return this;
+  }
+
+  /**
+   * Authenticates with a Databricks personal access token (PAT).
+   *
+   * <p><b>Private Preview:</b> PAT authentication for Zerobus requires server-side enablement.
+   *
+   * <p>The PAT must be created with the {@code zerobus} API scope in the workspace that the Zerobus
+   * endpoint belongs to. The SDK sends it as a bearer token when it creates or recovers a stream.
+   * It never exchanges, caches, or refreshes the token: once the token expires or is revoked,
+   * creating or recovering a stream fails with {@link NonRetriableException}. The {@link
+   * ZerobusSdk} constructor still requires the workspace URL, but PAT authentication does not use
+   * it.
+   *
+   * <p>Works with {@link #json()}, {@link #compiledProto(DescriptorProto)}, and {@link
+   * #avro(String)}, and {@code recreateStream} reuses the stream's token. Arrow Flight streams do
+   * not support PAT authentication yet: {@link ArrowStreamBuilder#build()} throws {@link
+   * IllegalStateException}; use {@link #oauth(String, String)}, {@link
+   * #federatedAuth(FederatedToken)}, or {@link #headersProvider(HeadersProvider)} for them.
+   *
+   * <p>Of this method, {@code oauth}, {@code headersProvider}, and {@code federatedAuth}, the last
+   * call wins.
+   *
+   * @param token the personal access token
+   * @return this builder for method chaining
+   * @throws NullPointerException if {@code token} is {@code null}
+   * @throws IllegalArgumentException if {@code token} is blank
+   */
+  public StreamBuilder personalAccessToken(String token) {
+    this.headersProvider = new PatAuthHeadersProvider(requireNonBlank(token, "token"));
     this.clientId = null;
     this.clientSecret = null;
     return this;
@@ -264,7 +298,8 @@ public final class StreamBuilder {
     }
     if (headersProvider == null && (isBlank(clientId) || isBlank(clientSecret))) {
       throw new IllegalStateException(
-          "authentication is required: call oauth(), headersProvider(), or federatedAuth()");
+          "authentication is required: call oauth(), headersProvider(), federatedAuth(), or"
+              + " personalAccessToken()");
     }
   }
 
@@ -528,13 +563,19 @@ public final class StreamBuilder {
      * Builds and opens the Arrow Flight stream.
      *
      * @return a future that completes with the {@link ZerobusArrowStream} when ready
-     * @throws IllegalStateException if the table name or authentication has not been set, or if an
-     *     ACK callback was configured via {@link StreamBuilder#ackCallback(AckCallback)}
+     * @throws IllegalStateException if the table name or authentication has not been set, if an ACK
+     *     callback was configured via {@link StreamBuilder#ackCallback(AckCallback)}, or if the
+     *     stream authenticates with {@link StreamBuilder#personalAccessToken(String)}
      */
     public CompletableFuture<ZerobusArrowStream> build() {
       base.validateRequired();
       if (base.ackCallback != null) {
         throw new IllegalStateException("ackCallback is not supported for Arrow Flight streams");
+      }
+      if (base.headersProvider instanceof PatAuthHeadersProvider) {
+        throw new IllegalStateException(
+            "personal access token authentication is not supported for Arrow Flight streams: use"
+                + " oauth(), federatedAuth(), or headersProvider()");
       }
       return base.sdk.createArrowStreamInternal(
           base.tableName,

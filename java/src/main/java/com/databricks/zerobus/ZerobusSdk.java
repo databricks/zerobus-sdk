@@ -1081,6 +1081,16 @@ public class ZerobusSdk implements AutoCloseable {
           options,
           formatCode);
     }
+    if (headersProvider instanceof PatAuthHeadersProvider) {
+      return nativeCreateStreamWithPat(
+          sdkHandle,
+          tableName,
+          descriptorProto,
+          avroSchemaJson,
+          ((PatAuthHeadersProvider) headersProvider).token(),
+          options,
+          formatCode);
+    }
     if (headersProvider == null) {
       return nativeCreateStream(
           sdkHandle,
@@ -1180,6 +1190,15 @@ public class ZerobusSdk implements AutoCloseable {
       IdpTokenSupplier idpTokenSupplier,
       String federatedClientId,
       String cacheIdentity,
+      Object options,
+      int formatCode);
+
+  private native CompletableFuture<Long> nativeCreateStreamWithPat(
+      long sdkHandle,
+      String tableName,
+      byte[] descriptorProto,
+      String avroSchemaJson,
+      String token,
       Object options,
       int formatCode);
 
