@@ -500,6 +500,19 @@ func (p *countingHeadersProvider) Invalidate(_ context.Context, tableName string
 	p.lastInvalidate.Store(tableName)
 }
 
+// fixedCredentialHeadersProvider is a countingHeadersProvider whose credential
+// cannot change, like a personal access token, so it opts out of the initial
+// credential-refresh retry.
+type fixedCredentialHeadersProvider struct{ countingHeadersProvider }
+
+func (*fixedCredentialHeadersProvider) CanRefresh() bool { return false }
+
+// refreshableHeadersProvider declares CanRefresh explicitly, to check that the
+// opt-out keys on the reported value rather than on the method's presence.
+type refreshableHeadersProvider struct{ countingHeadersProvider }
+
+func (*refreshableHeadersProvider) CanRefresh() bool { return true }
+
 type authRejectingOpener struct{}
 
 func (*authRejectingOpener) Open(context.Context, transport.StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {

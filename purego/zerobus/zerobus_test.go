@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -15,8 +16,11 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -212,6 +216,13 @@ type echoServer struct {
 	creates  chan *zerobuspb.CreateIngestStreamRequest
 	ingests  chan *zerobuspb.EphemeralStreamRequest
 	peers    chan string
+	// authorizations, when set, receives every authorization metadata value
+	// of each create-stream request.
+	authorizations chan []string
+	// rejectCode, when not codes.OK, fails every create-stream request with it.
+	rejectCode codes.Code
+	// createCount counts create-stream requests received, including rejected ones.
+	createCount atomic.Int64
 }
 
 func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamServer) error {
@@ -228,6 +239,14 @@ func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 	}
 	if req.GetCreateStream() == nil {
 		return io.ErrUnexpectedEOF
+	}
+	s.createCount.Add(1)
+	if s.authorizations != nil {
+		md, _ := metadata.FromIncomingContext(stream.Context())
+		s.authorizations <- md.Get("authorization")
+	}
+	if s.rejectCode != codes.OK {
+		return status.Error(s.rejectCode, "credentials rejected")
 	}
 	if s.creates != nil {
 		s.creates <- proto.Clone(req.GetCreateStream()).(*zerobuspb.CreateIngestStreamRequest)
@@ -556,6 +575,182 @@ func TestCreateStreamRejectsInvalidArguments(t *testing.T) {
 	}
 	if n := sdk.OpenStreamCount(); n != 0 {
 		t.Errorf("SDK tracks %d streams, want 0 after rejected creates", n)
+	}
+}
+
+const testPAT = "dapi-test-token"
+
+func TestCreateStreamWithPersonalAccessTokenRejectsInvalidTokenBeforeDialing(t *testing.T) {
+	var dials atomic.Int64
+	dial := func() (*transport.Conn, error) {
+		dials.Add(1)
+		return nil, errors.New("dial must not be reached")
+	}
+	sdk, err := zerobus.NewWithDial(dial, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	if err != nil {
+		t.Fatalf("NewWithDial: %v", err)
+	}
+	defer sdk.Close()
+
+	tests := []struct {
+		name  string
+		token string
+	}{
+		{name: "empty", token: ""},
+		{name: "spaces", token: "   "},
+		{name: "whitespace", token: "\t\r\n"},
+		{name: "control character", token: testPAT + "\n" + testPAT},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := sdk.CreateStreamWithPersonalAccessToken(context.Background(),
+				"main.sales.orders", tc.token, zerobus.WithJSON(), zerobus.WithWaitForReady())
+			if err == nil {
+				_ = st.Close()
+				t.Fatal("CreateStreamWithPersonalAccessToken succeeded, want an invalid-token error")
+			}
+			if zerobus.Retryable(err) {
+				t.Errorf("error %v is retryable, want permanent", err)
+			}
+			var zerr *zerobus.Error
+			if !errors.As(err, &zerr) || zerr.Op != "CreateStreamWithPersonalAccessToken" {
+				t.Errorf("error %v is not an *Error for CreateStreamWithPersonalAccessToken", err)
+			}
+			if strings.Contains(err.Error(), testPAT) {
+				t.Errorf("error %q echoes the token", err)
+			}
+		})
+	}
+	if got := dials.Load(); got != 0 {
+		t.Errorf("dialed %d time(s), want invalid tokens rejected before dialing", got)
+	}
+	if n := sdk.OpenStreamCount(); n != 0 {
+		t.Errorf("SDK tracks %d streams, want 0 after rejected creates", n)
+	}
+}
+
+func TestCreateStreamWithPersonalAccessTokenSendsBearerToken(t *testing.T) {
+	srv := &echoServer{streamID: "stream-pat", authorizations: make(chan []string, 1)}
+	conn := dialEcho(t, srv)
+	// No workspace URL: PAT authentication does not use it.
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "")
+	defer sdk.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st, err := sdk.CreateStreamWithPersonalAccessToken(ctx, "main.sales.orders", testPAT,
+		zerobus.WithJSON(), zerobus.WithWaitForReady())
+	if err != nil {
+		t.Fatalf("CreateStreamWithPersonalAccessToken: %v", err)
+	}
+	defer st.Close()
+
+	if got := <-srv.authorizations; len(got) != 1 || got[0] != "Bearer "+testPAT {
+		t.Fatalf("server saw authorization %q, want exactly [%q]", got, "Bearer "+testPAT)
+	}
+	if _, err := st.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
+		t.Fatalf("IngestRecordOffset: %v", err)
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+// A rejected PAT fails stream creation on the first attempt, while a provider
+// that may refresh its credential keeps its one retry after Invalidate.
+func TestCreateStreamAuthRejectionRetriesOnlyRefreshableProviders(t *testing.T) {
+	staticProvider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer " + testPAT})
+	tests := []struct {
+		name        string
+		create      func(context.Context, *zerobus.SDK, ...zerobus.StreamOption) (*zerobus.Stream, error)
+		wantCreates int64
+	}{
+		{
+			name: "personal access token",
+			create: func(ctx context.Context, sdk *zerobus.SDK, opts ...zerobus.StreamOption) (*zerobus.Stream, error) {
+				return sdk.CreateStreamWithPersonalAccessToken(ctx, "main.sales.orders", testPAT, opts...)
+			},
+			wantCreates: 1,
+		},
+		{
+			name: "static headers",
+			create: func(ctx context.Context, sdk *zerobus.SDK, opts ...zerobus.StreamOption) (*zerobus.Stream, error) {
+				return sdk.CreateStreamWithProvider(ctx, "main.sales.orders", staticProvider, opts...)
+			},
+			wantCreates: 2,
+		},
+	}
+	for _, tc := range tests {
+		for _, code := range []codes.Code{codes.Unauthenticated, codes.PermissionDenied} {
+			t.Run(tc.name+"/"+code.String(), func(t *testing.T) {
+				srv := &echoServer{streamID: "stream-rejected", rejectCode: code}
+				conn := dialEcho(t, srv)
+				sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+				defer sdk.Close()
+
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				st, err := tc.create(ctx, sdk,
+					zerobus.WithJSON(),
+					zerobus.WithWaitForReady(),
+					zerobus.WithRecoveryRetries(3),
+					zerobus.WithRecoveryBackoff(time.Millisecond),
+				)
+				if err == nil {
+					_ = st.Close()
+					t.Fatal("stream creation succeeded, want the auth rejection")
+				}
+				if zerobus.Retryable(err) {
+					t.Errorf("error %v is retryable, want permanent", err)
+				}
+				if got := status.Code(err); got != code {
+					t.Errorf("status code = %v, want %v (error %v)", got, code, err)
+				}
+				if strings.Contains(err.Error(), testPAT) {
+					t.Errorf("error %q echoes the token", err)
+				}
+				if got := srv.createCount.Load(); got != tc.wantCreates {
+					t.Errorf("create-stream attempts = %d, want %d", got, tc.wantCreates)
+				}
+			})
+		}
+	}
+}
+
+func TestNewPersonalAccessTokenHeadersProvider(t *testing.T) {
+	if p, err := zerobus.NewPersonalAccessTokenHeadersProvider("  "); err == nil || p != nil {
+		t.Fatalf("NewPersonalAccessTokenHeadersProvider(blank) = (%v, %v), want (nil, error)", p, err)
+	} else if zerobus.Retryable(err) {
+		t.Errorf("error %v is retryable, want permanent", err)
+	}
+
+	provider, err := zerobus.NewPersonalAccessTokenHeadersProvider(testPAT)
+	if err != nil {
+		t.Fatalf("NewPersonalAccessTokenHeadersProvider: %v", err)
+	}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+		if out := fmt.Sprintf(verb, provider); strings.Contains(out, testPAT) {
+			t.Errorf("fmt.Sprintf(%q, provider) = %q, leaks the token", verb, out)
+		}
+	}
+
+	srv := &echoServer{streamID: "stream-pat-provider", authorizations: make(chan []string, 1)}
+	conn := dialEcho(t, srv)
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	defer sdk.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	st, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider,
+		zerobus.WithJSON(), zerobus.WithWaitForReady())
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	defer st.Close()
+	if got := <-srv.authorizations; len(got) != 1 || got[0] != "Bearer "+testPAT {
+		t.Fatalf("server saw authorization %q, want exactly [%q]", got, "Bearer "+testPAT)
 	}
 }
 

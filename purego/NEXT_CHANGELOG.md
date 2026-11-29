@@ -18,6 +18,19 @@
   descriptor declares, so callers can inspect a table's columns without parsing
   the descriptor themselves. It accepts the bytes returned by
   `FetchProtoDescriptorFromUC` or passed to `WithProto`.
+- Add personal access token (PAT) authentication (Private Preview). PAT
+  authentication for Zerobus requires server-side enablement. Call
+  `CreateStreamWithPersonalAccessToken` to authenticate a stream with a
+  Databricks PAT created with the `zerobus` API scope. The SDK sends the token
+  as a bearer token and never exchanges, caches, or refreshes it, so the
+  workspace URL is not used. Once the token expires or is revoked, creating or
+  recovering the stream fails with a non-retryable error, without the one-shot
+  credential-refresh retry that OAuth streams get at creation. Unlike the Rust
+  core, which rejects only an empty token and sends the value verbatim, the Go
+  SDK trims the token and rejects a whitespace-only token or one with control or
+  non-ASCII characters before connecting, because the transport's header
+  validation would otherwise fail every open and recovery would retry that
+  failure as transient. See `examples/json/pat`.
 
 ### Bug Fixes
 
@@ -67,3 +80,13 @@
 ### Deprecations
 
 ### API Changes
+
+- Add `SDK.CreateStreamWithPersonalAccessToken` and
+  `NewPersonalAccessTokenHeadersProvider` (Private Preview). Both reject an
+  empty or whitespace-only token, or one with control or non-ASCII characters,
+  without connecting and with a non-retryable error that never contains the
+  token.
+- Add an optional `CanRefresh() bool` method to the `HeadersProvider` contract,
+  which the PAT provider (Private Preview) implements. A provider that returns
+  `false` skips the one-shot retry of a stream's first open after an
+  authentication rejection; providers without the method keep that retry.

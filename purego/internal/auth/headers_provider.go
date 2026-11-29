@@ -1,17 +1,22 @@
 // Package auth provides authentication for the Zerobus pure-Go SDK.
 //
 // Authentication is expressed through [HeadersProvider], which supplies the gRPC
-// metadata headers for a stream. Two implementations are provided:
+// metadata headers for a stream. Three implementations are provided:
 // [OAuthHeadersProvider] mints Unity Catalog OAuth 2.0 tokens per table (backed
-// by [OAuthTokenProvider]'s cache), and [StaticHeadersProvider] returns a fixed
-// headers map for tests or externally managed credentials.
+// by [OAuthTokenProvider]'s cache), [PersonalAccessTokenHeadersProvider] sends a
+// fixed Databricks personal access token (Private Preview), and
+// [StaticHeadersProvider] returns a fixed headers map for tests or externally
+// managed credentials.
 package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"strings"
+	"unicode"
 )
 
 // HeadersProvider provides gRPC metadata headers for stream authentication.
@@ -24,6 +29,9 @@ import (
 // be dropped before the next open attempt. It must not block on network I/O:
 // transport Open calls it synchronously on the failure path, and the ctx it
 // receives may already be cancelled.
+//
+// A provider may also implement CanRefresh() bool; returning false skips the
+// one-shot first-open retry after an auth rejection, for a fixed credential.
 type HeadersProvider interface {
 	GetHeaders(ctx context.Context, tableName string) (map[string]string, error)
 	Invalidate(ctx context.Context, tableName string)
@@ -31,6 +39,7 @@ type HeadersProvider interface {
 
 var (
 	_ HeadersProvider = (*OAuthHeadersProvider)(nil)
+	_ HeadersProvider = (*PersonalAccessTokenHeadersProvider)(nil)
 	_ HeadersProvider = (*StaticHeadersProvider)(nil)
 )
 
@@ -103,3 +112,63 @@ func (p *StaticHeadersProvider) GetHeaders(_ context.Context, _ string) (map[str
 
 // Invalidate is a no-op for static headers.
 func (p *StaticHeadersProvider) Invalidate(_ context.Context, _ string) {}
+
+// PersonalAccessTokenHeadersProvider authenticates streams with a Databricks
+// personal access token (PAT). Private Preview: PAT authentication for Zerobus
+// requires server-side enablement.
+//
+// It sends the token as a "Bearer" authorization header on every stream open,
+// holds no cache, and makes no network calls. A PAT cannot be refreshed, so
+// Invalidate is a no-op and CanRefresh reports false: once the token expires or
+// is revoked, opening a stream fails with an authentication error that is not
+// retried. Formatting the provider with fmt redacts the token.
+type PersonalAccessTokenHeadersProvider struct {
+	token string
+}
+
+// NewPersonalAccessTokenHeadersProvider returns a provider that sends token.
+// Surrounding whitespace is trimmed. It rejects an empty or whitespace-only
+// token, and one containing control or non-ASCII characters (which gRPC cannot
+// send), without echoing the token in the error.
+func NewPersonalAccessTokenHeadersProvider(token string) (*PersonalAccessTokenHeadersProvider, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, errors.New("auth: personal access token must not be empty")
+	}
+	// Must match transport.isUsableAsHeaderValue, or every open would fail.
+	for _, r := range token {
+		if r > unicode.MaxASCII || unicode.IsControl(r) {
+			return nil, errors.New("auth: personal access token contains control or non-ASCII characters (check for embedded newlines or curly quotes)")
+		}
+	}
+	return &PersonalAccessTokenHeadersProvider{token: token}, nil
+}
+
+// GetHeaders returns the token as a "Bearer" authorization header. The
+// table-name header is included as a convenience; transport open treats its own
+// stream-open TableName as authoritative and overwrites it.
+func (p *PersonalAccessTokenHeadersProvider) GetHeaders(_ context.Context, tableName string) (map[string]string, error) {
+	return map[string]string{
+		"authorization":                   "Bearer " + p.token,
+		"x-databricks-zerobus-table-name": strings.TrimSpace(tableName),
+	}, nil
+}
+
+// Invalidate is a no-op: a PAT has no cached state to drop or re-mint.
+func (*PersonalAccessTokenHeadersProvider) Invalidate(context.Context, string) {}
+
+// CanRefresh reports false. A rejected PAT stays rejected, so the stream
+// lifecycle skips the credential-refresh retry it gives refreshable providers.
+func (*PersonalAccessTokenHeadersProvider) CanRefresh() bool { return false }
+
+// String returns a description of the provider with the token redacted.
+func (PersonalAccessTokenHeadersProvider) String() string {
+	return "PersonalAccessTokenHeadersProvider{token: <redacted>}"
+}
+
+// Format redacts the token for every fmt verb, including %#v and %d, which would
+// otherwise print the struct's fields. String and Format use value receivers so
+// a dereferenced copy is redacted too.
+func (p PersonalAccessTokenHeadersProvider) Format(f fmt.State, _ rune) {
+	_, _ = io.WriteString(f, p.String())
+}
