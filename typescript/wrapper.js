@@ -45,6 +45,17 @@ class ZerobusSdk {
     );
     return new ZerobusStream(nativeStream, encoder);
   }
+  /**
+   * Private Preview: creates a stream authenticated with a personal access token.
+   * See wrapper.d.ts for the full contract.
+   */
+  async createStreamWithPersonalAccessToken(tableProperties, token, options) {
+    const encoder = makeEncoder(tableProperties && tableProperties.avroSchema);
+    const nativeStream = await this._native.createStreamWithPersonalAccessToken(
+      tableProperties, token, options
+    );
+    return new ZerobusStream(nativeStream, encoder);
+  }
   async recreateStream(stream) {
     const nativeStream = await this._native.recreateStream(stream._native);
     return new ZerobusStream(nativeStream, stream._avro);

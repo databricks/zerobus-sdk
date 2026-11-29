@@ -32,6 +32,7 @@ The Databricks Zerobus Ingest SDK for TypeScript provides a high-performance cli
 - **Type widening**: Accept high-level types (plain objects, protobuf messages) or low-level types (strings, buffers) - automatically handles serialization
 - **Batch ingestion**: Ingest multiple records with a single acknowledgment for higher throughput
 - **OAuth 2.0 authentication**: Secure authentication with client credentials
+- **Personal access token authentication** *(Private Preview)*: Authenticate with a Databricks personal access token via `createStreamWithPersonalAccessToken()`; requires server-side enablement and is not available for Arrow Flight streams yet. See [Personal access token](#personal-access-token-private-preview)
 - **TypeScript support**: Full type definitions for excellent IDE support
 - **Cross-platform**: Supports Linux, macOS, and Windows
 
@@ -547,6 +548,10 @@ export ZEROBUS_TABLE_NAME="main.default.air_quality"
 npm run example:json:single
 npm run example:json:batch
 
+# Personal access token example (Private Preview); reads DATABRICKS_TOKEN instead of the client ID and secret
+export DATABRICKS_TOKEN="your-personal-access-token"
+npm run example:json:pat
+
 # For Protocol Buffers, generate TypeScript code and descriptor
 npm run build:proto
 protoc --descriptor_set_out=schemas/air_quality_descriptor.pb --include_imports schemas/air_quality.proto
@@ -616,7 +621,7 @@ See `examples/json/batch.ts` and `examples/proto/batch.ts` for batch ingestion e
 
 ## Authentication
 
-The SDK uses OAuth 2.0 Client Credentials for authentication:
+By default, the SDK uses OAuth 2.0 Client Credentials for authentication:
 
 ```typescript
 import { ZerobusSdk } from '@databricks/zerobus-ingest-sdk';
@@ -636,9 +641,52 @@ The SDK automatically fetches access tokens and includes these headers:
 - `"authorization": "Bearer <oauth_token>"` - Obtained via OAuth 2.0 Client Credentials flow
 - `"x-databricks-zerobus-table-name": "<table_name>"` - The fully qualified table name
 
+### Personal access token (Private Preview)
+
+> **Private Preview.** PAT authentication for Zerobus requires server-side
+> enablement. It is compiled into every build, so no extra build feature is needed.
+
+Use `createStreamWithPersonalAccessToken()` to authenticate with a Databricks personal
+access token (PAT). Create the PAT with the `zerobus` API scope in the workspace that the
+Zerobus endpoint belongs to. The SDK sends it as a bearer token when it creates or recovers
+a stream. It does not exchange, cache, or refresh the token. Once the token expires or is
+revoked, the SDK does not retry the authentication failure: stream creation rejects, or the
+stream fails during recovery.
+
+The method takes the same table properties and options as `createStream()`, so it works
+with JSON, Protocol Buffers, and Avro streams, and `recreateStream()` reuses the token.
+Arrow Flight streams (`createArrowStream()`) do not support it yet. `ZerobusSdk` still
+needs the workspace URL, but PAT authentication does not use it.
+
+```typescript
+const stream = await sdk.createStreamWithPersonalAccessToken(
+    tableProperties,
+    process.env.DATABRICKS_TOKEN!,
+    options
+);
+for (const record of records) {
+    await stream.ingestRecordOffset(record); // queue only; do not wait per record
+}
+await stream.flush(); // wait once for all pending acknowledgments
+await stream.close();
+```
+
+An empty token is rejected before the SDK connects. The token stays in the native layer,
+never passing through a JavaScript callback, and the SDK leaves it out of its error
+messages.
+
+See [`examples/json/pat.ts`](examples/json/pat.ts) for a complete example.
+
+#### Rotating a personal access token
+
+The SDK cannot refresh a PAT, and `recreateStream()` reuses the original token. After the
+token expires or is revoked, collect `getUnackedBatches()` from the failed stream, create a
+new stream with `createStreamWithPersonalAccessToken(tableProperties, newToken)`, re-ingest
+those batches (for example with `ingestRecordsOffset()`), then close the old stream.
+
 ### Custom Authentication
 
-Beyond OAuth, you can use custom headers for Personal Access Tokens (PAT) or other auth methods:
+For other authentication methods, supply custom headers:
 
 ```typescript
 const stream = await sdk.createStream(
@@ -781,6 +829,7 @@ try {
 **Best Practices:**
 - **Rely on automatic recovery** (default): The SDK will automatically retry transient failures
 - **Use `recreateStream()` for permanent failures**: Automatically recovers all unacknowledged batches
+  - In PAT mode, an authentication failure is not recoverable with `recreateStream()`; see [Rotating a personal access token](#rotating-a-personal-access-token)
 - **Use `getUnackedRecords()` for inspection only**: Primarily for debugging or understanding failed records
 - Always close streams in a `finally` block to ensure proper cleanup
 
@@ -827,6 +876,30 @@ Creates a new ingestion stream using OAuth 2.0 Client Credentials authentication
 
 Automatically includes these headers:
 - `"authorization": "Bearer <oauth_token>"` (fetched via OAuth 2.0 Client Credentials flow)
+- `"x-databricks-zerobus-table-name": "<table_name>"`
+
+Returns a `ZerobusStream` instance.
+
+---
+
+```typescript
+async createStreamWithPersonalAccessToken(
+    tableProperties: TableProperties,
+    token: string,
+    options?: StreamConfigurationOptions
+): Promise<ZerobusStream>
+```
+
+*(Private Preview; requires server-side enablement.)* Creates a new ingestion stream
+authenticated with a Databricks personal access token created with the `zerobus` API scope.
+`tableProperties` and `options` work as for `createStream()`. The SDK sends the token as a
+bearer token and never refreshes it, so once it expires or is revoked, the SDK does not
+retry the authentication failure: stream creation rejects, or the stream fails during
+recovery. An empty token is rejected before connecting. Not available for Arrow Flight streams. See
+[Personal access token](#personal-access-token-private-preview).
+
+Automatically includes these headers:
+- `"authorization": "Bearer <token>"`
 - `"x-databricks-zerobus-table-name": "<table_name>"`
 
 Returns a `ZerobusStream` instance.
