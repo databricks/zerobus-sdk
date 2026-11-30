@@ -7,8 +7,12 @@ namespace Databricks.Zerobus.Tests;
 
 /// <summary>
 /// The multiplexed create checks, and the bridges a failed multiplexed create
-/// releases.
+/// releases (the headers provider's handle and the ack entry).
 /// </summary>
+/// <remarks>
+/// <see cref="MultiplexedAckCallbackRegistry.Count"/> is process-wide, so
+/// these tests don't run in parallel with each other.
+/// </remarks>
 [TestFixture]
 [NonParallelizable]
 public class MultiplexedStreamCreateTests
@@ -18,33 +22,58 @@ public class MultiplexedStreamCreateTests
         public IDictionary<string, string> GetHeaders() => new Dictionary<string, string>();
     }
 
-    // A failed multiplexed create (malformed descriptor, before any I/O)
-    // releases the headers provider's handle.
-    [Test]
-    public void FailedMultiplexedCreate_ReleasesTheProviderHandle()
+    // An ack callback that only has to exist.
+    private sealed class NoopMuxCallback : IMultiplexedAckCallback
+    {
+        public void OnAck(long messageId)
+        {
+        }
+
+        public void OnError(long messageId, string errorMessage)
+        {
+        }
+    }
+
+    // A failed multiplexed create (malformed descriptor, before any I/O) frees
+    // its ack entry through the FFI's free hook and releases the headers
+    // provider's handle, on both auth paths.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void FailedMultiplexedCreate_ReleasesBridges(bool headers)
     {
         using var sdk = ZerobusSdk.CreateBuilder()
             .Endpoint("http://127.0.0.1:1")
             .UnityCatalogUrl("http://127.0.0.1:1")
             .DisableTls()
             .Build();
-        var provider = FailCreatesAndForget(sdk);
+        var baseline = MultiplexedAckCallbackRegistry.Count;
 
-        for (var i = 0; i < 10 && provider.IsAlive; i++)
+        var provider = FailCreatesAndForget(sdk, headers);
+        // The FFI frees the ack user data on every path, possibly after the
+        // create returned.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (MultiplexedAckCallbackRegistry.Count != baseline && DateTime.UtcNow < deadline)
+            Thread.Sleep(10);
+        Assert.That(MultiplexedAckCallbackRegistry.Count, Is.EqualTo(baseline), "mux ack entry");
+
+        if (headers)
         {
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
+            for (var i = 0; i < 10 && provider.IsAlive; i++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+            Assert.That(provider.IsAlive, Is.False, "the headers provider's GCHandle was not freed");
         }
-        Assert.That(provider.IsAlive, Is.False, "the headers provider's GCHandle was not freed");
     }
 
     // Kept out of line so no local keeps the provider alive.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference FailCreatesAndForget(ZerobusSdk sdk)
+    private static WeakReference FailCreatesAndForget(ZerobusSdk sdk, bool headers)
     {
         var provider = new NoopHeadersProvider();
-        var auth = StreamAuth.Headers(provider);
-        var options = new MultiplexedStreamOptions();
+        var auth = headers ? StreamAuth.Headers(provider) : StreamAuth.OAuth("id", "secret");
+        var options = new MultiplexedStreamOptions { AckCallback = new NoopMuxCallback() };
         for (var i = 0; i < 2; i++)
         {
             Assert.That(
@@ -56,7 +85,7 @@ public class MultiplexedStreamCreateTests
 
     // A create that fails its managed checks (an ordinary ack callback, a bad
     // stream count, a small budget, a null auth) throws before any native
-    // call.
+    // call, and leaves no ack entry behind.
     [Test]
     public void RejectedMultiplexedCreate_ThrowsBeforeAnyNativeCall()
     {
@@ -66,14 +95,15 @@ public class MultiplexedStreamCreateTests
             .DisableTls()
             .Build();
         var auth = StreamAuth.OAuth("id", "secret");
-        var mux = new MultiplexedStreamOptions();
+        var mux = new MultiplexedStreamOptions { AckCallback = new NoopMuxCallback() };
+        var baseline = MultiplexedAckCallbackRegistry.Count;
 
         var ordinary = mux with
         {
             Options = StreamConfigurationOptions.Default with { AckCallback = new NoopAckCallback() },
         };
         Assert.That(() => sdk.CreateJsonMultiplexedStream("catalog.schema.table", auth, 2, ordinary),
-            Throws.ArgumentException.With.Message.Contains("only for ordinary streams"));
+            Throws.ArgumentException.With.Message.Contains("MultiplexedStreamOptions.AckCallback"));
         Assert.That(() => sdk.CreateJsonMultiplexedStream("catalog.schema.table", auth, 0, mux),
             Throws.InstanceOf<ArgumentOutOfRangeException>().With.Message.Contains("between 1 and 64"));
         Assert.That(() => sdk.CreateJsonMultiplexedStream("catalog.schema.table", auth, 65, mux),
@@ -95,6 +125,13 @@ public class MultiplexedStreamCreateTests
         // fails in the native create.
         Assert.That(() => sdk.CreateProtoMultiplexedStream("catalog.schema.table", new byte[] { 0xff }, auth, 1, mux),
             Throws.InstanceOf<ZerobusException>());
+
+        // The rejected creates registered nothing; the native failure's entry
+        // is freed by the FFI's free hook, possibly after the create returned.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (MultiplexedAckCallbackRegistry.Count != baseline && DateTime.UtcNow < deadline)
+            Thread.Sleep(10);
+        Assert.That(MultiplexedAckCallbackRegistry.Count, Is.EqualTo(baseline), "no ack entry is left");
 
         sdk.Dispose();
         Assert.That(() => sdk.CreateJsonMultiplexedStream("catalog.schema.table", auth, 2, mux),

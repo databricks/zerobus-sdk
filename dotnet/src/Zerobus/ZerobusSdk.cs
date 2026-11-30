@@ -573,7 +573,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
     /// <param name="auth">How the sub-streams authenticate.</param>
     /// <param name="streamCount">The number of sub-streams, 1 to 64.</param>
-    /// <param name="options">Stream options for every sub-stream; <c>null</c> keeps the defaults.</param>
+    /// <param name="options">Stream options and the mux ack callback; <c>null</c> keeps the defaults.</param>
     /// <exception cref="ArgumentNullException"><paramref name="tableName"/> or <paramref name="auth"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="streamCount"/> is outside 1 to 64.</exception>
     /// <exception cref="ArgumentException">
@@ -602,7 +602,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="descriptorProto">A serialized, non-empty <c>DescriptorProto</c> of the table's records. Only the specified memory is read.</param>
     /// <param name="auth">How the sub-streams authenticate.</param>
     /// <param name="streamCount">The number of sub-streams, 1 to 64.</param>
-    /// <param name="options">Stream options for every sub-stream; <c>null</c> keeps the defaults.</param>
+    /// <param name="options">Stream options and the mux ack callback; <c>null</c> keeps the defaults.</param>
     /// <exception cref="ArgumentNullException">
     /// <paramref name="tableName"/> or <paramref name="auth"/> is null.
     /// </exception>
@@ -647,7 +647,7 @@ public sealed class ZerobusSdk : IDisposable
         if (streamOptions.AckCallback is not null)
         {
             throw new ArgumentException(
-                "StreamConfigurationOptions.AckCallback is only for ordinary streams; a multiplexed stream does not accept it",
+                "StreamConfigurationOptions.AckCallback is only for ordinary streams; set MultiplexedStreamOptions.AckCallback instead",
                 nameof(options));
         }
         var maxInflight = streamOptions.MaxInflightRequests
@@ -685,7 +685,7 @@ public sealed class ZerobusSdk : IDisposable
         var bridge = MultiplexedHeadersBridge(auth);
         var nativeOpts = NativeInterop.ConvertConfig(streamOptions);
         var ptr = NativeInterop.SdkCreateMultiplexedStream(
-            _ptr, table.TableName, descriptor, auth, bridge, streamCount, nativeOpts);
+            _ptr, table.TableName, descriptor, auth, bridge, streamCount, nativeOpts, options?.AckCallback);
         // _ptr is all the native call got, so keep this SDK (and its finalizer)
         // from running until the create returned.
         GC.KeepAlive(this);

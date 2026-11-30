@@ -13,7 +13,9 @@ namespace Databricks.Zerobus;
 /// from an internal SDK worker thread, not the thread that created the stream, so
 /// implementations must be safe to call from any thread. A stream call can wait
 /// for <see cref="GetHeaders"/>, so a provider must not call a blocking method
-/// of a stream it serves, or close or dispose it: that can deadlock.
+/// of an ordinary stream it serves, or close or dispose it: that can deadlock.
+/// A synchronous stream create or blocking multiplexed call from <see cref="GetHeaders"/>
+/// fails at once with the FFI's fixed, non-retryable error.
 /// <para>
 /// Errors: an exception from <see cref="GetHeaders"/> is permanent by default and
 /// fails the stream. To report a temporary failure, throw a

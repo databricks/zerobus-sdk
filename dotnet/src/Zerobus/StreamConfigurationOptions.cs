@@ -108,7 +108,8 @@ public sealed record StreamConfigurationOptions
     /// Positive values round up to whole milliseconds. Other negative values are invalid.
     /// When <c>Close()</c> returns, all callbacks have run, unless its wait for
     /// them took longer than this.
-    /// Has no effect without an <see cref="AckCallback"/>.
+    /// Has no effect without an <see cref="AckCallback"/> or a
+    /// <see cref="MultiplexedStreamOptions.AckCallback"/>.
     /// Default: null.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">The value is negative and not infinite.</exception>

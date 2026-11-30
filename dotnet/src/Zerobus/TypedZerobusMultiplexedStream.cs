@@ -67,16 +67,24 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable
 
     /// <summary>
     /// Flushes and closes every sub-stream, after calls in progress. Always
-    /// runs the native close, even if <see cref="IsClosed"/> is true. The
-    /// stream stays valid for <c>GetUnackedRecords()</c> until it is disposed.
+    /// runs the native close, even if <see cref="IsClosed"/> is true. When it
+    /// returns, all ack callbacks have run, unless its wait for them took longer
+    /// than <see cref="StreamConfigurationOptions.CallbackMaxWaitTime"/>
+    /// (default 5 s; <see cref="Timeout.InfiniteTimeSpan"/> waits without a
+    /// limit). After the wait, queued callbacks are dropped and a running one
+    /// can outlive the close. The stream stays valid for
+    /// <c>GetUnackedRecords()</c> until it is disposed.
     /// </summary>
     /// <exception cref="ZerobusException">The flush or close failed; the stream is closed either way.</exception>
     public void Close() => _inner.Close();
 
     /// <summary>
-    /// Closes the stream and frees it. Close errors are logged with
-    /// <see cref="System.Diagnostics.Trace.TraceError(string)"/>. A repeated Dispose does nothing.
+    /// Closes the stream and frees it. It waits for callbacks as <see cref="Close"/> does.
+    /// Close errors are logged with <see cref="System.Diagnostics.Trace.TraceError(string)"/>.
+    /// A repeated Dispose waits for the first one; from an ack callback it does nothing.
+    /// Do not call Dispose from other SDK callbacks, including a headers provider.
     /// </summary>
+    /// <exception cref="ZerobusException">The first Dispose was called from an ack callback.</exception>
     /// <exception cref="InvalidOperationException">
     /// Called on a thread that is inside a call on this stream. A headers provider must not
     /// call it at all (see <see cref="IHeadersProvider"/>): it runs on an SDK thread, so this
