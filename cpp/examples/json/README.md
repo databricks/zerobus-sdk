@@ -12,6 +12,7 @@ Databricks Delta tables using the Zerobus C++ SDK.
 - [Batch Example](#batch-example)
   - [Running the Example](#running-the-example-1)
   - [Code Highlights](#code-highlights-1)
+- [Multiplexed Example](#multiplexed-example)
 - [Adapting for Your Custom Table](#adapting-for-your-custom-table)
 
 ## Overview
@@ -31,8 +32,10 @@ table's columns by name.
 - **`batch.cpp`** — ingest multiple records at once using
   `ingest_json_records()`, with an async ack callback and a custom
   `HeadersProvider` (shown commented out)
+- **`multiplexed.cpp`** (Beta) — batches over a multiplexed stream with a
+  `MultiplexedAckCallback`, and recovery after a failure
 
-Both open a JSON stream by setting `StreamOptions::record_type` to
+All three open a JSON stream by setting `StreamOptions::record_type` to
 `RecordType::Json` and leaving `TableProperties::descriptor_proto` empty.
 
 ## Single-Record Example
@@ -192,6 +195,27 @@ endpoint expects — at minimum an `authorization` bearer token and
 `x-databricks-zerobus-table-name`. When a provider supplies auth,
 `unity_catalog_url()` is optional on the builder. See
 [`headers_provider.hpp`](../../include/zerobus/headers_provider.hpp).
+
+## Multiplexed Example
+
+`multiplexed.cpp` (Beta) opens a multiplexed stream with four sub-streams and a
+`MultiplexedAckCallback`, ingests eight batches in a loop, then calls `flush()`
+once. Export the connection settings as shown for the single-record example
+above, then run:
+
+```bash
+./build/examples/json_multiplexed
+```
+
+**Expected output:**
+```
+8 batches acknowledged (8 ack callbacks so far). Stream closed.
+```
+
+If a call fails, the example counts the records to send again on a new stream:
+the records that `get_unacked_records()` returns, plus the batch whose ingest
+failed when the error is retryable or the stream is closed. See
+[Multiplexed streams](../../README.md#multiplexed-streams-beta) for the API.
 
 ## Adapting for Your Custom Table
 
