@@ -67,18 +67,29 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable
 
     /// <summary>
     /// Flushes and closes every sub-stream, after calls in progress. Always
-    /// runs the native close, even if <see cref="IsClosed"/> is true. The
-    /// stream stays valid for <c>GetUnackedRecords()</c> until it is disposed.
+    /// runs the native close, even if <see cref="IsClosed"/> is true. When it
+    /// returns, all ack callbacks have run, unless its wait for them took longer
+    /// than <see cref="StreamConfigurationOptions.CallbackMaxWaitTimeMs"/>
+    /// (default 5 s; <see cref="StreamConfigurationOptions.CallbackWaitForever"/>
+    /// waits without a limit). After the wait, queued callbacks are dropped and
+    /// a running one can outlive the close. The stream stays valid for
+    /// <c>GetUnackedRecords()</c> until it is disposed.
     /// </summary>
     /// <exception cref="ZerobusException">The flush or close failed; the stream is closed either way.</exception>
     public void Close() => _inner.Close();
 
     /// <summary>
-    /// Closes the stream and frees it. On a failed stream the close fails, and
+    /// Closes the stream and frees it. It waits for pending ack callbacks as
+    /// <see cref="Close"/> does. On a failed stream the close fails, and
     /// Dispose rethrows that error after it freed the handle. A repeated Dispose
-    /// does nothing.
+    /// waits for the first one; a repeated Dispose from an ack callback does
+    /// nothing.
     /// </summary>
-    /// <exception cref="ZerobusException">The close failed; the handle is freed anyway.</exception>
+    /// <exception cref="ZerobusException">
+    /// The close failed; the handle is freed anyway. Or the first Dispose was called from an
+    /// ack callback; then nothing is closed or freed, and the stream must be disposed from
+    /// another thread.
+    /// </exception>
     /// <exception cref="InvalidOperationException">
     /// Called on a thread that is inside a call on this stream. A headers provider must not
     /// call it at all (see <see cref="IHeadersProvider"/>): it runs on an SDK thread, so this

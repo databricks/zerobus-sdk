@@ -97,7 +97,9 @@ public sealed record StreamConfigurationOptions
 
     /// <summary>
     /// Maximum time in milliseconds that <c>Close()</c> and <c>Dispose()</c> wait for
-    /// pending <see cref="AckCallback"/> calls before they drop them (Beta).
+    /// pending <see cref="AckCallback"/> calls, or the calls of a multiplexed
+    /// stream's <see cref="MultiplexedStreamOptions.AckCallback"/>, before they
+    /// drop them (Beta).
     /// <list type="bullet">
     ///   <item><c>null</c> — The SDK default, 5,000 (5 seconds).</item>
     ///   <item>A value — Wait up to that many milliseconds (<c>0</c> drops them at once).</item>
@@ -105,7 +107,8 @@ public sealed record StreamConfigurationOptions
     /// </list>
     /// When <c>Close()</c> returns, all callbacks have run, unless its wait for
     /// them took longer than this (default 5 s).
-    /// Has no effect without an <see cref="AckCallback"/>.
+    /// Has no effect without an <see cref="AckCallback"/> or a
+    /// <see cref="MultiplexedStreamOptions.AckCallback"/>.
     /// Default: null.
     /// </summary>
     public ulong? CallbackMaxWaitTimeMs { get; init; }

@@ -138,7 +138,6 @@ internal static partial class NativeInterop
     }
 
     // --- Create ---
-    // No ack callback is set yet, so the four ack parameters are zero.
 
     public static unsafe IntPtr SdkCreateMultiplexedStream(
         IntPtr sdkPtr,
@@ -146,8 +145,10 @@ internal static partial class NativeInterop
         string clientId,
         string clientSecret,
         int streamCount,
-        CStreamConfigurationOptions options)
+        CStreamConfigurationOptions options,
+        long ackKey)
     {
+        var ack = MultiplexedAckCallbackRegistry.NativeParameters(ackKey);
         var descriptor = table.DescriptorProto ?? [];
         var result = new CResult();
         IntPtr mux;
@@ -155,7 +156,7 @@ internal static partial class NativeInterop
         {
             mux = NativeMethods.SdkCreateMultiplexedStream(
                 sdkPtr, table.TableName, descPtr, (nuint)descriptor.Length, clientId, clientSecret,
-                (nuint)streamCount, ref options, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, ref result);
+                (nuint)streamCount, ref options, ack.OnAck, ack.OnError, ack.UserData, ack.Free, ref result);
         }
         if (mux == IntPtr.Zero)
         {
@@ -171,8 +172,10 @@ internal static partial class NativeInterop
         HeadersProviderBridge bridge,
         IntPtr bridgeHandle,
         int streamCount,
-        CStreamConfigurationOptions options)
+        CStreamConfigurationOptions options,
+        long ackKey)
     {
+        var ack = MultiplexedAckCallbackRegistry.NativeParameters(ackKey);
         var descriptor = table.DescriptorProto ?? [];
         var result = new CResult();
         IntPtr mux;
@@ -180,8 +183,8 @@ internal static partial class NativeInterop
         {
             mux = NativeMethods.SdkCreateMultiplexedStreamWithHeadersProvider(
                 sdkPtr, table.TableName, descPtr, (nuint)descriptor.Length, bridge.Callback, bridgeHandle,
-                bridge.FreeCallback, (nuint)streamCount, ref options, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
-                IntPtr.Zero, ref result);
+                bridge.FreeCallback, (nuint)streamCount, ref options, ack.OnAck, ack.OnError, ack.UserData,
+                ack.Free, ref result);
         }
         if (mux == IntPtr.Zero)
         {

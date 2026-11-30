@@ -24,7 +24,8 @@
   streamCount, options)` open a `JsonZerobusMultiplexedStream` or `ProtoZerobusMultiplexedStream`
   of 1 to 64 sub-streams to one table. Ingest calls go round-robin across the sub-streams and
   return a message ID; every method is thread-safe. `MultiplexedStreamOptions` holds the stream
-  options for every sub-stream.
+  options and an `IMultiplexedAckCallback`, which receives message IDs from all sub-streams
+  concurrently. A blocking stream method called from that callback fails at once.
 
 ### Deprecations
 
@@ -70,5 +71,5 @@
   `StreamConfigurationOptions.CallbackWaitForever` constant (Beta).
 - Added the `StreamAuth` class with `StreamAuth.OAuth` and `StreamAuth.Headers` (Beta).
 - Added `ZerobusSdk.CreateJsonMultiplexedStream`, `ZerobusSdk.CreateProtoMultiplexedStream`,
-  `MultiplexedStreamOptions`, `TypedZerobusMultiplexedStream`, `JsonZerobusMultiplexedStream` and
-  `ProtoZerobusMultiplexedStream` (Beta).
+  `MultiplexedStreamOptions`, `TypedZerobusMultiplexedStream`, `JsonZerobusMultiplexedStream`,
+  `ProtoZerobusMultiplexedStream` and `IMultiplexedAckCallback` (Beta).
