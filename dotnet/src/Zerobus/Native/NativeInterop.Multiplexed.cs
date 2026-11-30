@@ -194,6 +194,60 @@ internal static partial class NativeInterop
         return mux;
     }
 
+    // The async creates use ScheduleAsync like the other async calls: the
+    // completion delegate is rooted until the Task completes, and the FFI owns
+    // the provider and ack user data either way.
+    private static unsafe CreateStreamAsyncCallback CreatedCallback(TaskCompletionSource<IntPtr> tcs) =>
+        (mux, result, _) => ApplyResult(tcs, (CResult*)result, mux);
+
+    public static unsafe Task<IntPtr> SdkCreateMultiplexedStreamAsync(
+        IntPtr sdkPtr,
+        TableProperties table,
+        string clientId,
+        string clientSecret,
+        int streamCount,
+        CStreamConfigurationOptions options,
+        long ackKey)
+    {
+        var ack = MultiplexedAckCallbackRegistry.NativeParameters(ackKey);
+        var descriptor = table.DescriptorProto ?? [];
+        return ScheduleAsync<IntPtr, CreateStreamAsyncCallback>(CreatedCallback,
+            (CreateStreamAsyncCallback callback, ref CResult result) =>
+        {
+            fixed (byte* descPtr = descriptor)
+            {
+                return NativeMethods.SdkCreateMultiplexedStreamAsync(
+                    sdkPtr, table.TableName, descPtr, (nuint)descriptor.Length, clientId, clientSecret,
+                    (nuint)streamCount, ref options, ack.OnAck, ack.OnError, ack.UserData, ack.Free,
+                    callback, IntPtr.Zero, ref result);
+            }
+        }, "multiplexed stream creation");
+    }
+
+    public static unsafe Task<IntPtr> SdkCreateMultiplexedStreamWithHeadersProviderAsync(
+        IntPtr sdkPtr,
+        TableProperties table,
+        HeadersProviderBridge bridge,
+        IntPtr bridgeHandle,
+        int streamCount,
+        CStreamConfigurationOptions options,
+        long ackKey)
+    {
+        var ack = MultiplexedAckCallbackRegistry.NativeParameters(ackKey);
+        var descriptor = table.DescriptorProto ?? [];
+        return ScheduleAsync<IntPtr, CreateStreamAsyncCallback>(CreatedCallback,
+            (CreateStreamAsyncCallback callback, ref CResult result) =>
+        {
+            fixed (byte* descPtr = descriptor)
+            {
+                return NativeMethods.SdkCreateMultiplexedStreamWithHeadersProviderAsync(
+                    sdkPtr, table.TableName, descPtr, (nuint)descriptor.Length, bridge.Callback, bridgeHandle,
+                    bridge.FreeCallback, (nuint)streamCount, ref options, ack.OnAck, ack.OnError,
+                    ack.UserData, ack.Free, callback, IntPtr.Zero, ref result);
+            }
+        }, "multiplexed stream creation");
+    }
+
     // --- Blocking calls ---
 
     public static unsafe long MultiplexedIngestProtoRecord(IntPtr mux, ReadOnlySpan<byte> data)
@@ -268,5 +322,151 @@ internal static partial class NativeInterop
             ThrowIfFailed(ref result, "Failed to get unacknowledged records");
         }
         return ConvertRecordArrayAndFree(array);
+    }
+
+    // --- Async calls ---
+    // Each roots its completion delegate until the Task completes. A false
+    // return means invalid arguments, and the callback never runs.
+
+    private delegate bool Schedule<TCallback>(TCallback callback, ref CResult result);
+
+    private static Task<T> ScheduleAsync<T, TCallback>(
+        Func<TaskCompletionSource<T>, TCallback> makeCallback,
+        Schedule<TCallback> schedule,
+        string what)
+        where TCallback : Delegate
+    {
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callback = makeCallback(tcs);
+        var handle = GCHandle.Alloc(callback);
+        var scheduleResult = new CResult();
+        bool scheduled;
+        try
+        {
+            scheduled = schedule(callback, ref scheduleResult);
+        }
+        catch
+        {
+            handle.Free();
+            throw;
+        }
+        if (!scheduled)
+        {
+            tcs.TrySetException(ToException(ref scheduleResult)
+                ?? new ZerobusException($"Failed to schedule {what}", isRetryable: false));
+        }
+        // TaskScheduler.Default, so a stopped custom scheduler cannot keep the
+        // completion delegate rooted.
+        _ = tcs.Task.ContinueWith(
+            _ => handle.Free(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return tcs.Task;
+    }
+
+    private static unsafe OffsetAsyncCallback IdCallback(TaskCompletionSource<long?> tcs) =>
+        (id, result, _) => ApplyResult(tcs, (CResult*)result, BatchId(id));
+
+    private static unsafe OffsetAsyncCallback SingleIdCallback(TaskCompletionSource<long> tcs) =>
+        (id, result, _) => ApplyResult(tcs, (CResult*)result, id);
+
+    private static unsafe BoolAsyncCallback DoneCallback(TaskCompletionSource<bool> tcs) =>
+        (_, result, _) => ApplyResult(tcs, (CResult*)result, true);
+
+    public static unsafe Task<long> MultiplexedIngestProtoRecordAsync(IntPtr mux, byte[] data)
+    {
+        // The FFI copies the record before the call returns, so pinning for the
+        // call is enough.
+        return ScheduleAsync<long, OffsetAsyncCallback>(SingleIdCallback,
+            (OffsetAsyncCallback callback, ref CResult result) =>
+            {
+                fixed (byte* dataPtr = data)
+                {
+                    // An empty array pins to a null pointer, which the FFI
+                    // accepts with length 0.
+                    return NativeMethods.MultiplexedStreamIngestProtoRecordAsync(
+                        mux, dataPtr, (nuint)data.Length, callback, IntPtr.Zero, ref result);
+                }
+            }, "async ingest");
+    }
+
+    public static Task<long> MultiplexedIngestJsonRecordAsync(IntPtr mux, string json)
+    {
+        return ScheduleAsync<long, OffsetAsyncCallback>(SingleIdCallback,
+            (OffsetAsyncCallback callback, ref CResult result) =>
+                NativeMethods.MultiplexedStreamIngestJsonRecordAsync(mux, json, callback, IntPtr.Zero, ref result),
+            "async ingest");
+    }
+
+    public static unsafe Task<long?> MultiplexedIngestProtoRecordsAsync(IntPtr mux, byte[][] records)
+    {
+        return ScheduleAsync<long?, OffsetAsyncCallback>(IdCallback,
+            (OffsetAsyncCallback callback, ref CResult result) =>
+            {
+                using var batch = BatchBuffers.Proto(records);
+                return NativeMethods.MultiplexedStreamIngestProtoRecordsAsync(
+                    mux, (byte**)batch.Pointers, batch.Lengths, batch.Count, callback, IntPtr.Zero, ref result);
+            }, "async batch ingest");
+    }
+
+    public static unsafe Task<long?> MultiplexedIngestJsonRecordsAsync(IntPtr mux, string[] records)
+    {
+        return ScheduleAsync<long?, OffsetAsyncCallback>(IdCallback,
+            (OffsetAsyncCallback callback, ref CResult result) =>
+            {
+                using var batch = BatchBuffers.Json(records);
+                return NativeMethods.MultiplexedStreamIngestJsonRecordsAsync(
+                    mux, batch.Pointers, batch.Count, callback, IntPtr.Zero, ref result);
+            }, "async batch ingest");
+    }
+
+    public static Task MultiplexedWaitForMessageIdAsync(IntPtr mux, long messageId)
+    {
+        return ScheduleAsync<bool, BoolAsyncCallback>(DoneCallback,
+            (BoolAsyncCallback callback, ref CResult result) =>
+                NativeMethods.MultiplexedStreamWaitForMessageIdAsync(mux, messageId, callback, IntPtr.Zero, ref result),
+            "async wait");
+    }
+
+    public static Task MultiplexedFlushAsync(IntPtr mux)
+    {
+        return ScheduleAsync<bool, BoolAsyncCallback>(DoneCallback,
+            (BoolAsyncCallback callback, ref CResult result) =>
+                NativeMethods.MultiplexedStreamFlushAsync(mux, callback, IntPtr.Zero, ref result),
+            "async flush");
+    }
+
+    public static Task MultiplexedCloseAsync(IntPtr mux)
+    {
+        return ScheduleAsync<bool, BoolAsyncCallback>(DoneCallback,
+            (BoolAsyncCallback callback, ref CResult result) =>
+                NativeMethods.MultiplexedStreamCloseAsync(mux, callback, IntPtr.Zero, ref result),
+            "async close");
+    }
+
+    public static Task<ReadOnlyMemory<byte>[]> MultiplexedGetUnackedRecordsAsync(IntPtr mux)
+    {
+        return ScheduleAsync<ReadOnlyMemory<byte>[], RecordArrayAsyncCallback>(
+            tcs => (records, result, _) =>
+            {
+                // Runs on a native thread: nothing may escape, and the task
+                // must complete either way.
+                try
+                {
+                    unsafe
+                    {
+                        var r = (CResult*)result;
+                        if (r->Success)
+                            tcs.TrySetResult(ConvertRecordArrayAndFree(records));
+                        else
+                            tcs.TrySetException(ToException(r));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+            },
+            (RecordArrayAsyncCallback callback, ref CResult result) =>
+                NativeMethods.MultiplexedStreamGetUnackedRecordsAsync(mux, callback, IntPtr.Zero, ref result),
+            "async get_unacked_records");
     }
 }

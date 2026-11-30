@@ -26,6 +26,9 @@
   return a message ID; every method is thread-safe. `MultiplexedStreamOptions` holds the stream
   options and an `IMultiplexedAckCallback`, which receives message IDs from all sub-streams
   concurrently. A blocking stream method called from that callback fails at once.
+- Added async forms of the multiplexed stream methods and creates (Beta):
+  `CreateJsonMultiplexedStreamAsync`, `CreateProtoMultiplexedStreamAsync`, the `*Async` methods
+  of the multiplexed streams, and `DisposeAsync`. `Dispose()` waits for pending async calls.
 
 ### Deprecations
 
@@ -73,3 +76,5 @@
 - Added `ZerobusSdk.CreateJsonMultiplexedStream`, `ZerobusSdk.CreateProtoMultiplexedStream`,
   `MultiplexedStreamOptions`, `TypedZerobusMultiplexedStream`, `JsonZerobusMultiplexedStream`,
   `ProtoZerobusMultiplexedStream` and `IMultiplexedAckCallback` (Beta).
+- Added `ZerobusSdk.CreateJsonMultiplexedStreamAsync`, `ZerobusSdk.CreateProtoMultiplexedStreamAsync`
+  and the `*Async` methods and `DisposeAsync` of the multiplexed streams (Beta).

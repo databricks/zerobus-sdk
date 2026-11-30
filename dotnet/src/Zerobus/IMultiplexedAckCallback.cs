@@ -37,7 +37,9 @@ namespace Databricks.Zerobus;
 /// <c>WaitForMessageId</c>, <c>Flush</c>, <c>Close</c>,
 /// <c>GetUnackedRecords</c>) or <c>Dispose()</c> called from a callback throws a
 /// non-retryable <see cref="ZerobusException"/> at once, without closing the
-/// stream; a <c>Dispose()</c> of a stream that is already disposed does nothing. Do not call any <see cref="ZerobusSdk"/> method, or a
+/// stream; a <c>Dispose()</c> of a stream that is already disposed does nothing. Use the async forms
+/// instead, and do not wait on their tasks in the callback; <c>DisposeAsync()</c>
+/// throws the same error. Do not call any <see cref="ZerobusSdk"/> method, or a
 /// blocking method of any other Zerobus stream, from a callback; hand that work
 /// to your own task. An exception thrown by a callback is caught and logged
 /// with <see cref="System.Diagnostics.Trace.TraceError(string)"/>.
