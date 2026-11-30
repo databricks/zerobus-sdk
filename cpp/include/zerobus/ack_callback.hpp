@@ -19,6 +19,7 @@ namespace zerobus {
 /// run serialized on a background task, possibly on another thread: synchronize
 /// shared state, keep them light, and don't call back into the owning `Stream`
 /// (that is concurrent use of a non-thread-safe object).
+/// A synchronous stream create from the callback fails at once.
 ///
 /// Both methods are `noexcept`: unwinding across the C FFI boundary is UB, so
 /// an escaping exception calls `std::terminate` at the throw site. Handle your

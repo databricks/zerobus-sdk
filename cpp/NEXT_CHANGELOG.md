@@ -27,6 +27,16 @@
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `recovery_retries`.
 
+- Added multiplexed streams (Beta). `Sdk::create_multiplexed_stream(table, auth, stream_count,
+  options)` opens a `MultiplexedStream` of `stream_count` sub-streams (1 to 64) to one table.
+  `auth` is a `MultiplexedAuth` (`OAuthCredentials` or a headers provider), and
+  `MultiplexedStreamOptions` holds the ordinary `StreamOptions` plus a `MultiplexedAckCallback`,
+  which receives message IDs from all sub-streams concurrently. Ingest calls go round-robin across
+  the sub-streams and return a `MessageId`. The stream has `wait_for_message_id()`, `flush()`,
+  `close()`, `is_closed()` and `get_unacked_records()`, with two differences from `Stream`:
+  `get_unacked_records()` closes an open stream, and `is_closed()` also turns true once a call
+  observes a sub-stream failure. Every method may run concurrently.
+
 ### Bug Fixes
 
 - Behavior change (no API change): `Stream::close()` now throws `ZerobusException` with
@@ -79,3 +89,7 @@
 
 - Add `zerobus::get_token` and the `zerobus::OAuthToken` struct (`access_token`,
   `expires_at`) in `zerobus/token.hpp`, included by `zerobus/zerobus.hpp`.
+
+- Added `Sdk::create_multiplexed_stream()`, `zerobus::MultiplexedStream`,
+  `zerobus::MultiplexedStreamOptions`, `zerobus::MultiplexedAuth`, `zerobus::OAuthCredentials`,
+  `zerobus::MessageId` and `zerobus::MultiplexedAckCallback` (Beta).
