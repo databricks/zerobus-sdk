@@ -19,6 +19,12 @@
 - Added `StreamAuth` (Beta), the authentication value for the stream create functions that take one:
   `StreamAuth.OAuth(clientId, clientSecret)` or `StreamAuth.Headers(provider)`. A value is
   immutable and reusable, and its `ToString()` hides the client secret.
+- Added multiplexed streams (Beta). `ZerobusSdk.CreateJsonMultiplexedStream(tableName, auth,
+  streamCount, options)` and `CreateProtoMultiplexedStream(tableName, descriptorProto, auth,
+  streamCount, options)` open a `JsonZerobusMultiplexedStream` or `ProtoZerobusMultiplexedStream`
+  of 1 to 64 sub-streams to one table. Ingest calls go round-robin across the sub-streams and
+  return a message ID; every method is thread-safe. `MultiplexedStreamOptions` holds the stream
+  options for every sub-stream.
 
 ### Deprecations
 
@@ -63,3 +69,6 @@
   `StreamConfigurationOptions.CallbackMaxWaitTimeMs` properties, and the
   `StreamConfigurationOptions.CallbackWaitForever` constant (Beta).
 - Added the `StreamAuth` class with `StreamAuth.OAuth` and `StreamAuth.Headers` (Beta).
+- Added `ZerobusSdk.CreateJsonMultiplexedStream`, `ZerobusSdk.CreateProtoMultiplexedStream`,
+  `MultiplexedStreamOptions`, `TypedZerobusMultiplexedStream`, `JsonZerobusMultiplexedStream` and
+  `ProtoZerobusMultiplexedStream` (Beta).

@@ -80,5 +80,6 @@ examples: build
 	dotnet build examples/JsonSingle
 	dotnet build examples/JsonBatch
 	dotnet build examples/JsonAckCallback
+	dotnet build examples/JsonMultiplexed
 	dotnet build examples/ProtoSingle
 	@echo "✓ Examples built successfully"
