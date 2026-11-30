@@ -5,6 +5,9 @@
 //! struct children, list elements, and map keys or values. A nested leaf has no column of its
 //! own, so the dictionary planner names each leaf that it samples or sends as a dictionary by
 //! its [`LeafPath`].
+//!
+//! Fields with an Arrow extension type, such as VARIANT or `arrow.json`, have no candidate
+//! leaves: the extension type fixes their storage type, so a dictionary would break it.
 #![cfg_attr(
     not(test),
     expect(
@@ -17,10 +20,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
-use arrow_array::{Array, ArrayRef, OffsetSizeTrait, RecordBatch, RecordBatchOptions};
+use arrow_array::{
+    Array, ArrayRef, GenericListArray, MapArray, OffsetSizeTrait, RecordBatch, RecordBatchOptions,
+    StructArray,
+};
 use arrow_schema::{ArrowError, DataType, Field, Fields, Schema, SchemaRef};
-
-use crate::schema::VARIANT_EXTENSION_NAME;
 
 /// Deepest leaf searched, where a top-level field has depth 0. It stops recursion on very
 /// deep schemas; it is not a cost limit.
@@ -51,9 +55,10 @@ pub(crate) struct LeafPath {
 /// Returns the string leaves that the planner can send as dictionaries, depth-first in field
 /// order.
 ///
-/// The search does not enter VARIANT fields, whose layout the variant extension type fixes,
-/// dictionaries that the caller built, or nested types other than struct, list, large list and
-/// map. Leaves deeper than [`MAX_LEAF_DEPTH`] are not candidates.
+/// The search does not enter fields with an Arrow extension type, such as VARIANT or
+/// `arrow.json`, whose storage type the extension type fixes, dictionaries that the caller
+/// built, or nested types other than struct, list, large list and map. Leaves deeper than
+/// [`MAX_LEAF_DEPTH`] are not candidates.
 pub(crate) fn candidate_leaves(schema: &Schema) -> Vec<LeafPath> {
     let mut leaves = Vec::new();
     for (column, field) in schema.fields().iter().enumerate() {
@@ -67,7 +72,7 @@ pub(crate) fn candidate_leaves(schema: &Schema) -> Vec<LeafPath> {
 }
 
 fn push_candidate_leaves(field: &Field, path: &mut LeafPath, leaves: &mut Vec<LeafPath>) {
-    if field.extension_type_name() == Some(VARIANT_EXTENSION_NAME) {
+    if field.extension_type_name().is_some() {
         return;
     }
     match field.data_type() {
@@ -110,7 +115,12 @@ fn push_child_candidate_leaves(
 ///
 /// A sliced list or map column keeps its whole child, so its byte count includes values of
 /// rows outside the slice. These are only the values that the rows reference. Values under a
-/// null parent row stay, because the IPC writer sends them too.
+/// null parent row stay, because the IPC writer sends them too. The result shares the buffers
+/// of `batch`, so measure it with `to_data().get_slice_memory_size()`, not
+/// `get_array_memory_size()`, and do not keep it after the sample unless you copy it.
+///
+/// `path` must reach a string leaf, but this does not check that the leaf is one of the
+/// [`candidate_leaves`].
 pub(crate) fn leaf_values(batch: &RecordBatch, path: &LeafPath) -> Result<ArrayRef, ArrowError> {
     let mut values = batch.columns().get(path.column).map(Arc::clone);
     for step in &path.steps {
@@ -120,7 +130,7 @@ pub(crate) fn leaf_values(batch: &RecordBatch, path: &LeafPath) -> Result<ArrayR
         Some(values) if matches!(values.data_type(), DataType::Utf8 | DataType::LargeUtf8) => {
             Ok(values)
         }
-        _ => Err(not_a_candidate_leaf(path)),
+        _ => Err(not_a_string_leaf(path)),
     }
 }
 
@@ -155,6 +165,10 @@ fn referenced_values<O: OffsetSizeTrait>(offsets: &[O], child: &ArrayRef) -> Opt
     let start = offsets.first()?.as_usize();
     let end = offsets.last()?.as_usize();
     Some(child.slice(start, end - start))
+}
+
+fn not_a_string_leaf(path: &LeafPath) -> ArrowError {
+    ArrowError::InvalidArgumentError(format!("{path:?} does not reach a string leaf"))
 }
 
 /// Returns `schema` with each planned leaf retyped to `Dictionary(Int32, LargeUtf8)`. Field
@@ -228,12 +242,23 @@ fn not_a_candidate_leaf(path: &LeafPath) -> ArrowError {
     ArrowError::InvalidArgumentError(format!("{path:?} is not a candidate string leaf"))
 }
 
-/// Converts `batch` to `wire_schema`, which [`wire_schema`] built from the batch's schema:
-/// one cast per column whose type changed, and the other columns shared as they are.
+/// Converts `batch` to `wire_schema`: one cast per column whose type changed, and the other
+/// columns shared as they are. Before the cast, each list and map on the way to a planned leaf
+/// keeps only the child values that its rows reference, so the dictionary of a leaf holds the
+/// distinct non-null values of [`leaf_values`].
+///
+/// `batch` must have the schema that [`wire_schema`] built `wire_schema` from. The encoder
+/// sends each dictionary as one Flight message and does not split it, so the caller keeps each
+/// batch small enough that each dictionary stays below the Flight message limit.
 pub(crate) fn to_wire_batch(
     batch: &RecordBatch,
     wire_schema: &SchemaRef,
 ) -> Result<RecordBatch, ArrowError> {
+    // A value that the wire type cannot hold is an error, not a null.
+    let cast_options = arrow_cast::CastOptions {
+        safe: false,
+        ..Default::default()
+    };
     let columns = batch
         .columns()
         .iter()
@@ -242,7 +267,12 @@ pub(crate) fn to_wire_batch(
             if column.data_type() == wire_field.data_type() {
                 Ok(Arc::clone(column))
             } else {
-                arrow_cast::cast(column.as_ref(), wire_field.data_type())
+                let column = without_unreferenced_values(column, wire_field.data_type())?;
+                arrow_cast::cast_with_options(
+                    column.as_ref(),
+                    wire_field.data_type(),
+                    &cast_options,
+                )
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -251,13 +281,89 @@ pub(crate) fn to_wire_batch(
     RecordBatch::try_new_with_options(Arc::clone(wire_schema), columns, &options)
 }
 
+/// `array` with each list and map on the way to a planned leaf cut down to the child values
+/// that its rows reference, with offsets from 0. A level is on the way when its type differs
+/// from `wire_type`. The result keeps the type of `array`.
+///
+/// A slice of a list or map keeps its whole child, and so does a cast, but the IPC writer
+/// sends a dictionary whole: without the cut, it would hold values that no row of the batch
+/// references. Values under null rows stay, because the IPC writer sends them for a plain list
+/// or map too.
+fn without_unreferenced_values(
+    array: &ArrayRef,
+    wire_type: &DataType,
+) -> Result<ArrayRef, ArrowError> {
+    let trimmed: ArrayRef = match (array.data_type(), wire_type) {
+        _ if array.data_type() == wire_type => Arc::clone(array),
+        (DataType::Struct(children), DataType::Struct(wire_children)) => {
+            let structs = array.as_struct();
+            let columns = structs
+                .columns()
+                .iter()
+                .zip(wire_children)
+                .map(|(column, wire_child)| {
+                    without_unreferenced_values(column, wire_child.data_type())
+                })
+                .collect::<Result<_, _>>()?;
+            Arc::new(StructArray::try_new_with_length(
+                children.clone(),
+                columns,
+                structs.nulls().cloned(),
+                structs.len(),
+            )?)
+        }
+        (DataType::List(_), DataType::List(wire_element)) => Arc::new(
+            list_without_unreferenced_values(array.as_list::<i32>(), wire_element)?,
+        ),
+        (DataType::LargeList(_), DataType::LargeList(wire_element)) => Arc::new(
+            list_without_unreferenced_values(array.as_list::<i64>(), wire_element)?,
+        ),
+        (DataType::Map(entries_field, sorted), DataType::Map(wire_entries, _)) => {
+            let map = array.as_map();
+            let offsets = map.offsets();
+            let start = offsets.first() as usize;
+            let entries: ArrayRef =
+                Arc::new(map.entries().slice(start, offsets.last() as usize - start));
+            let entries = without_unreferenced_values(&entries, wire_entries.data_type())?;
+            Arc::new(MapArray::try_new(
+                Arc::clone(entries_field),
+                offsets.clone().subtract(offsets.first()),
+                entries.as_struct().clone(),
+                map.nulls().cloned(),
+                *sorted,
+            )?)
+        }
+        // A planned leaf, which the cast converts.
+        _ => Arc::clone(array),
+    };
+    Ok(trimmed)
+}
+
+/// [`without_unreferenced_values`] for a list or a large list.
+fn list_without_unreferenced_values<O: OffsetSizeTrait>(
+    list: &GenericListArray<O>,
+    wire_element: &Field,
+) -> Result<GenericListArray<O>, ArrowError> {
+    let offsets = list.offsets();
+    let start = offsets.first().as_usize();
+    let values = list
+        .values()
+        .slice(start, offsets.last().as_usize() - start);
+    GenericListArray::try_new(
+        Arc::clone(list.value_field()),
+        offsets.clone().subtract(offsets.first()),
+        without_unreferenced_values(&values, wire_element.data_type())?,
+        list.nulls().cloned(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
     use arrow_array::builder::{
         Int64Builder, LargeListBuilder, LargeStringBuilder, ListBuilder, MapBuilder,
-        NullBufferBuilder, StringBuilder, StructBuilder,
+        NullBufferBuilder, OffsetBufferBuilder, StringBuilder, StructBuilder,
     };
     use arrow_array::types::Int32Type;
     use arrow_array::{
@@ -329,6 +435,14 @@ mod tests {
         .with_metadata(HashMap::from([(
             EXTENSION_TYPE_NAME_KEY.to_string(),
             "arrow.parquet.variant".to_string(),
+        )]))
+    }
+
+    /// `field` with the Arrow extension type `name`.
+    fn with_extension(field: Field, name: &str) -> Field {
+        field.with_metadata(HashMap::from([(
+            EXTENSION_TYPE_NAME_KEY.to_string(),
+            name.to_string(),
         )]))
     }
 
@@ -414,6 +528,11 @@ mod tests {
     #[case::variant_beside_a_string(
         vec![struct_of("s", vec![variant("v"), utf8("a")])],
         vec![path(0, &[StructChild(1)])]
+    )]
+    #[case::json_string(vec![with_extension(utf8("j"), "arrow.json")], vec![])]
+    #[case::extension_struct_beside_a_string(
+        vec![with_extension(struct_of("s", vec![utf8("a")]), "example.struct"), utf8("b")],
+        vec![path(1, &[])]
     )]
     #[case::fields_without_candidates(fields_without_candidates(), vec![])]
     fn candidate_leaves_finds_the_string_leaves(
@@ -506,6 +625,7 @@ mod tests {
     #[case::variant_typed_value(path(3, &[StructChild(2)]))]
     #[case::caller_built_dictionary(path(4, &[]))]
     #[case::leaf_below_the_depth_cap(path(5, &[StructChild(0); MAX_LEAF_DEPTH + 1]))]
+    #[case::json_string(path(6, &[]))]
     fn wire_schema_rejects_a_path_that_is_not_a_candidate(#[case] invalid: LeafPath) {
         let schema = Schema::new(vec![
             int64("n"),
@@ -514,6 +634,7 @@ mod tests {
             variant("v"),
             Field::new_dictionary("d", DataType::Int32, DataType::Utf8, true),
             utf8_at_depth(MAX_LEAF_DEPTH + 1),
+            with_extension(utf8("j"), "arrow.json"),
         ]);
 
         let error = wire_schema(&schema, &[path(1, &[]), invalid]).unwrap_err();
@@ -540,6 +661,36 @@ mod tests {
         }
         let (field, offsets, values, _) = builder.finish().into_parts();
         Arc::new(ListArray::try_new(field, offsets, values, validity(valid).finish()).unwrap())
+    }
+
+    fn offsets(lengths: &[usize]) -> OffsetBufferBuilder<i32> {
+        let mut offsets = OffsetBufferBuilder::new(lengths.len());
+        for &length in lengths {
+            offsets.push_length(length);
+        }
+        offsets
+    }
+
+    /// A list column whose rows hold `lengths` values of `child` in turn, null where `valid`
+    /// is false. Values of `child` after the last row stay in it.
+    fn list_over(child: ArrayRef, lengths: &[usize], valid: &[bool]) -> ArrayRef {
+        let field = Arc::new(Field::new("item", child.data_type().clone(), true));
+        let nulls = validity(valid).finish();
+        Arc::new(ListArray::try_new(field, offsets(lengths).finish(), child, nulls).unwrap())
+    }
+
+    /// A map column whose rows hold `lengths` entries of `keys` and `values` in turn, null
+    /// where `valid` is false.
+    fn map_over(keys: ArrayRef, values: ArrayRef, lengths: &[usize], valid: &[bool]) -> ArrayRef {
+        let entry = vec![
+            Field::new("key", keys.data_type().clone(), false),
+            Field::new("value", values.data_type().clone(), true),
+        ];
+        let entries = StructArray::try_new(entry.clone().into(), vec![keys, values], None).unwrap();
+        let field = Arc::new(Field::new_struct("entries", entry, false));
+        let nulls = validity(valid).finish();
+        let map = MapArray::try_new(field, offsets(lengths).finish(), entries, nulls, false);
+        Arc::new(map.unwrap())
     }
 
     fn utf8_column() -> (Field, ArrayRef) {
@@ -676,6 +827,92 @@ mod tests {
         (Field::new("ls", array.data_type().clone(), true), array)
     }
 
+    /// [`list_column`] with two more values in the child after the last row.
+    fn list_with_values_after_its_last_row() -> (Field, ArrayRef) {
+        let child = StringArray::from(vec![
+            Some("a"),
+            Some("b"),
+            Some("under-null"),
+            Some("a"),
+            None,
+            Some("c"),
+            Some("after"),
+            Some("after-too"),
+        ]);
+        let valid = [true, false, true, true, true];
+        let array = list_over(Arc::new(child), &[2, 1, 0, 2, 1], &valid);
+        (Field::new("l", array.data_type().clone(), true), array)
+    }
+
+    /// [`list_column`] in a struct that is null in row 3, whose list has values.
+    fn struct_of_list_column() -> (Field, ArrayRef) {
+        let (field, list) = list_column();
+        let valid = [true, true, true, false, true];
+        let array = struct_array(vec![field.clone()], vec![list], &valid);
+        (struct_of("sl", vec![field]), array)
+    }
+
+    /// The lists of [`list_column`] in a list that is null in row 1, which holds two of them.
+    fn list_of_list_column() -> (Field, ArrayRef) {
+        let (_, lists) = list_column();
+        let array = list_over(lists, &[1, 2, 0, 1, 1], &[true, false, true, true, true]);
+        (Field::new("ll", array.data_type().clone(), true), array)
+    }
+
+    /// A `Map<Utf8, Utf8>` that is null in row 1, which has an entry.
+    fn string_map() -> ArrayRef {
+        let keys = StringArray::from(vec!["k1", "k2", "k9", "k1", "k3"]);
+        let values = StringArray::from(vec![
+            Some("a"),
+            None,
+            Some("under-null"),
+            Some("b"),
+            Some("a"),
+        ]);
+        let valid = [true, false, true, true, true];
+        map_over(Arc::new(keys), Arc::new(values), &[2, 1, 0, 1, 1], &valid)
+    }
+
+    /// [`string_map`] in a struct that is null in row 3, whose map has an entry.
+    fn struct_of_map_column() -> (Field, ArrayRef) {
+        let map = string_map();
+        let field = Field::new("m", map.data_type().clone(), true);
+        let valid = [true, true, true, false, true];
+        let array = struct_array(vec![field.clone()], vec![map], &valid);
+        (struct_of("sm", vec![field]), array)
+    }
+
+    /// The maps of [`string_map`] in a list that is null in row 1, which holds two of them.
+    fn list_of_map_column() -> (Field, ArrayRef) {
+        let array = list_over(
+            string_map(),
+            &[1, 2, 0, 1, 1],
+            &[true, false, true, true, true],
+        );
+        (Field::new("lm", array.data_type().clone(), true), array)
+    }
+
+    /// A `Map<Utf8, Struct<Utf8>>` that is null in row 1, which has an entry, and whose struct
+    /// value in row 3 is null but has a value.
+    fn map_of_struct_column() -> (Field, ArrayRef) {
+        let keys = StringArray::from(vec!["k1", "k2", "k9", "k1", "k3"]);
+        let a = StringArray::from(vec![
+            Some("x"),
+            None,
+            Some("under-null"),
+            Some("under-null-struct"),
+            Some("y"),
+        ]);
+        let values = struct_array(
+            vec![utf8("a")],
+            vec![Arc::new(a)],
+            &[true, true, true, false, true],
+        );
+        let valid = [true, false, true, true, true];
+        let array = map_over(Arc::new(keys), values, &[2, 1, 0, 1, 1], &valid);
+        (Field::new("ms", array.data_type().clone(), true), array)
+    }
+
     /// The field at `path` in `schema`.
     fn field_at<'a>(schema: &'a Schema, path: &LeafPath) -> &'a Field {
         path.steps
@@ -696,19 +933,71 @@ mod tests {
             })
     }
 
+    /// The whole array at `path` in `batch`, also the list and map child values that no row
+    /// references.
+    fn array_at(batch: &RecordBatch, path: &LeafPath) -> ArrayRef {
+        let column = Arc::clone(batch.column(path.column));
+        path.steps.iter().fold(column, |array, step| {
+            let child = match step {
+                StructChild(index) => array.as_struct().column(*index),
+                ListElement => match array.as_list_opt::<i32>() {
+                    Some(list) => list.values(),
+                    None => array.as_list::<i64>().values(),
+                },
+                MapKey => array.as_map().keys(),
+                MapValue => array.as_map().values(),
+            };
+            Arc::clone(child)
+        })
+    }
+
+    /// Checks that in `wire`, which [`to_wire_batch`] converted from `original`, the dictionary
+    /// of each `planned` leaf has one key per value that the rows of `original` reference, and
+    /// only the distinct non-null values among them.
+    fn assert_dictionaries_hold_only_referenced_values(
+        original: &RecordBatch,
+        wire: &RecordBatch,
+        planned: &[LeafPath],
+    ) {
+        for path in planned {
+            let referenced = leaf_values(original, path).unwrap();
+            let referenced = arrow_cast::cast(&referenced, &DataType::LargeUtf8).unwrap();
+            let mut expected: Vec<_> = referenced
+                .as_string::<i64>()
+                .iter()
+                .filter(Option::is_some)
+                .collect();
+            expected.sort_unstable();
+            expected.dedup();
+
+            let leaf = array_at(wire, path);
+            let dictionary = leaf.as_dictionary::<Int32Type>();
+            let mut values: Vec<_> = dictionary.values().as_string::<i64>().iter().collect();
+            values.sort_unstable();
+
+            assert_eq!(dictionary.len(), referenced.len(), "{path:?}");
+            assert_eq!(values, expected, "{path:?}");
+        }
+    }
+
     /// Sends `batches` in one Flight stream with the `planned` leaves as dictionaries, then
-    /// checks that one cast per column, as the server does, restores each batch.
+    /// checks that one cast per column, as the server does, restores each batch. Before it
+    /// sends them, it checks that each dictionary holds only the values that its batch
+    /// references.
     async fn assert_round_trip(batches: &[RecordBatch], planned: &[LeafPath]) {
         let schema = batches[0].schema();
         let wire_schema = wire_schema(&schema, planned).unwrap();
         let wire_batches: Vec<_> = batches
             .iter()
-            .map(|batch| Ok(to_wire_batch(batch, &wire_schema).unwrap()))
+            .map(|batch| to_wire_batch(batch, &wire_schema).unwrap())
             .collect();
+        for (wire, original) in wire_batches.iter().zip(batches) {
+            assert_dictionaries_hold_only_referenced_values(original, wire, planned);
+        }
         let frames = FlightDataEncoderBuilder::new()
             .with_schema(Arc::clone(&wire_schema))
             .with_dictionary_handling(DictionaryHandling::Resend)
-            .build(futures::stream::iter(wire_batches));
+            .build(futures::stream::iter(wire_batches.into_iter().map(Ok)));
         let decoded: Vec<RecordBatch> = FlightRecordBatchStream::new_from_flight_data(frames)
             .try_collect()
             .await
@@ -741,6 +1030,12 @@ mod tests {
     #[case::large_list(large_list_column())]
     #[case::map_keys_and_values(map_column())]
     #[case::list_of_struct(list_of_struct_column())]
+    #[case::list_with_values_after_its_last_row(list_with_values_after_its_last_row())]
+    #[case::struct_of_list(struct_of_list_column())]
+    #[case::list_of_list(list_of_list_column())]
+    #[case::struct_of_map(struct_of_map_column())]
+    #[case::list_of_map(list_of_map_column())]
+    #[case::map_of_struct(map_of_struct_column())]
     #[tokio::test]
     async fn every_candidate_leaf_round_trips_as_a_dictionary(#[case] column: (Field, ArrayRef)) {
         let (field, array) = column;
@@ -820,6 +1115,67 @@ mod tests {
         assert_eq!(to_wire_batch(&batch, &wire_schema).unwrap().num_rows(), 3);
     }
 
+    #[test]
+    fn dictionaries_of_a_slice_hold_only_the_values_that_it_references() {
+        let (fields, columns): (Vec<_>, Vec<_>) =
+            [list_column(), large_list_column(), map_column()]
+                .into_iter()
+                .unzip();
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+        let wire_schema =
+            wire_schema(batch.schema_ref(), &candidate_leaves(batch.schema_ref())).unwrap();
+
+        // Rows 0 and 4 hold values that rows 1 to 3 do not, such as "b" and "c" in the list.
+        let wire = to_wire_batch(&batch.slice(1, 3), &wire_schema).unwrap();
+
+        let cases = [
+            (
+                path(0, &[ListElement]),
+                vec![Some(0), Some(1), None],
+                vec!["under-null", "a"],
+            ),
+            (
+                path(1, &[ListElement]),
+                vec![Some(0), Some(1)],
+                vec!["b", "a"],
+            ),
+            (path(2, &[MapKey]), vec![Some(0), Some(1)], vec!["k9", "k1"]),
+            (
+                path(2, &[MapValue]),
+                vec![Some(0), Some(1)],
+                vec!["under-null", "b"],
+            ),
+        ];
+        for (leaf, keys, values) in cases {
+            let column = array_at(&wire, &leaf);
+            let dictionary = column.as_dictionary::<Int32Type>();
+            assert_eq!(dictionary.keys(), &Int32Array::from(keys), "{leaf:?}");
+            assert_eq!(
+                dictionary.values().as_string::<i64>(),
+                &LargeStringArray::from(values),
+                "{leaf:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn to_wire_batch_rejects_a_value_that_the_wire_type_cannot_hold() {
+        let schema = Schema::new(vec![Field::new("n", DataType::Int32, true), utf8("name")]);
+        let wire_schema = wire_schema(&schema, &[path(1, &[])]).unwrap();
+        // `n` is Int64, not the Int32 of `schema`, and Int32 cannot hold its value.
+        let batch = RecordBatch::try_from_iter([
+            (
+                "n",
+                Arc::new(Int64Array::from(vec![5_000_000_000])) as ArrayRef,
+            ),
+            ("name", Arc::new(StringArray::from(vec!["a"])) as ArrayRef),
+        ])
+        .unwrap();
+
+        let error = to_wire_batch(&batch, &wire_schema).unwrap_err();
+        assert!(matches!(error, ArrowError::CastError(_)));
+    }
+
     fn slice_bytes(array: &ArrayRef) -> usize {
         array.to_data().get_slice_memory_size().unwrap()
     }
@@ -829,18 +1185,24 @@ mod tests {
         const ROWS: usize = 10_000;
         let mut list = ListBuilder::new(StringBuilder::new());
         let mut map = MapBuilder::new(None, StringBuilder::new(), LargeStringBuilder::new());
+        let mut large_list = LargeListBuilder::new(LargeStringBuilder::new());
         for row in 0..ROWS {
             for item in 0..3 {
                 list.values().append_value(format!("item-{row}-{item}"));
                 map.keys().append_value(format!("key-{item}"));
                 map.values().append_value(format!("value-{row}-{item}"));
+                large_list
+                    .values()
+                    .append_value(format!("item-{row}-{item}"));
             }
             list.append(true);
             map.append(true).unwrap();
+            large_list.append(true);
         }
         let batch = RecordBatch::try_from_iter([
             ("list", Arc::new(list.finish()) as ArrayRef),
             ("map", Arc::new(map.finish()) as ArrayRef),
+            ("large_list", Arc::new(large_list.finish()) as ArrayRef),
         ])
         .unwrap();
         let rows = 5_000..5_010;
@@ -867,6 +1229,12 @@ mod tests {
                 LargeStringArray::from(expected(|row, item| format!("value-{row}-{item}")))
                     .to_data(),
                 map_column.values(),
+            ),
+            (
+                path(2, &[ListElement]),
+                LargeStringArray::from(expected(|row, item| format!("item-{row}-{item}")))
+                    .to_data(),
+                batch.column(2).as_list::<i64>().values(),
             ),
         ];
 
