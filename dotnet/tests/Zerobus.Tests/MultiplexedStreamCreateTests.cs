@@ -34,12 +34,17 @@ public class MultiplexedStreamCreateTests
         }
     }
 
-    // A failed multiplexed create (malformed descriptor, before any I/O) frees
-    // its ack entry through the FFI's free hook and releases the headers
-    // provider's handle, on both auth paths.
-    [TestCase(false)]
-    [TestCase(true)]
-    public void FailedMultiplexedCreate_ReleasesBridges(bool headers)
+    // A failed multiplexed create frees its ack entry through the FFI's free
+    // hook and releases the headers provider's handle, on both auth paths: a
+    // malformed descriptor (before any I/O), and an async create whose task
+    // fails to connect (inTask).
+    [TestCase(false, false, false)]
+    [TestCase(false, true, false)]
+    [TestCase(true, false, false)]
+    [TestCase(true, true, false)]
+    [TestCase(false, true, true)]
+    [TestCase(true, true, true)]
+    public void FailedMultiplexedCreate_ReleasesBridges(bool headers, bool async, bool inTask)
     {
         using var sdk = ZerobusSdk.CreateBuilder()
             .Endpoint("http://127.0.0.1:1")
@@ -48,7 +53,7 @@ public class MultiplexedStreamCreateTests
             .Build();
         var baseline = MultiplexedAckCallbackRegistry.Count;
 
-        var provider = FailCreatesAndForget(sdk, headers);
+        var provider = FailCreatesAndForget(sdk, headers, async, inTask);
         // The FFI frees the ack user data on every path, possibly after the
         // create returned.
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
@@ -69,16 +74,34 @@ public class MultiplexedStreamCreateTests
 
     // Kept out of line so no local keeps the provider alive.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static WeakReference FailCreatesAndForget(ZerobusSdk sdk, bool headers)
+    private static WeakReference FailCreatesAndForget(ZerobusSdk sdk, bool headers, bool async, bool inTask)
     {
         var provider = new NoopHeadersProvider();
         var auth = headers ? StreamAuth.Headers(provider) : StreamAuth.OAuth("id", "secret");
         var options = new MultiplexedStreamOptions { AckCallback = new NoopMuxCallback() };
+        byte[] badDescriptor = [0xff, 0xff, 0xff];
         for (var i = 0; i < 2; i++)
         {
-            Assert.That(
-                () => sdk.CreateProtoMultiplexedStream("catalog.schema.table", new byte[] { 0xff, 0xff, 0xff }, auth, 2, options),
-                Throws.InstanceOf<ZerobusException>());
+            if (inTask)
+            {
+                // A valid JSON create: the task fails to connect to 127.0.0.1:1.
+                Assert.That(
+                    async () => await sdk.CreateJsonMultiplexedStreamAsync("catalog.schema.table", auth, 2, options),
+                    Throws.InstanceOf<ZerobusException>());
+            }
+            else if (async)
+            {
+                Assert.That(
+                    async () => await sdk.CreateProtoMultiplexedStreamAsync(
+                        "catalog.schema.table", badDescriptor, auth, 2, options),
+                    Throws.InstanceOf<ZerobusException>());
+            }
+            else
+            {
+                Assert.That(
+                    () => sdk.CreateProtoMultiplexedStream("catalog.schema.table", badDescriptor, auth, 2, options),
+                    Throws.InstanceOf<ZerobusException>());
+            }
         }
         return new WeakReference(provider);
     }
@@ -121,6 +144,20 @@ public class MultiplexedStreamCreateTests
             Assert.That(() => sdk.CreateJsonMultiplexedStream(blank, auth, 2, mux),
                 Throws.ArgumentException.With.Property("ParamName").EqualTo("tableName"), $"table name '{blank}'");
         }
+        // The async creates fault their returned tasks.
+        Assert.That(async () => await sdk.CreateJsonMultiplexedStreamAsync("catalog.schema.table", auth, 2, ordinary),
+            Throws.ArgumentException.With.Message.Contains("MultiplexedStreamOptions.AckCallback"));
+        var badJsonCreate = sdk.CreateJsonMultiplexedStreamAsync("catalog.schema.table", auth, 0, mux);
+        Assert.That(badJsonCreate.IsFaulted, Is.True);
+        Assert.That(async () => await badJsonCreate,
+            Throws.InstanceOf<ArgumentOutOfRangeException>().With.Message.Contains("between 1 and 64"));
+        Assert.That(async () => await sdk.CreateJsonMultiplexedStreamAsync("catalog.schema.table", auth, 4, small),
+            Throws.ArgumentException.With.Message.Contains("MaxInflightRequests (3) must be at least streamCount (4)"));
+        Assert.That(async () => await sdk.CreateJsonMultiplexedStreamAsync("catalog.schema.table", null!, 2, mux),
+            Throws.ArgumentNullException);
+        var badProtoCreate = sdk.CreateProtoMultiplexedStreamAsync("catalog.schema.table", ReadOnlyMemory<byte>.Empty, auth, 2, mux);
+        Assert.That(badProtoCreate.IsFaulted, Is.True);
+        Assert.That(async () => await badProtoCreate, Throws.ArgumentException);
         // streamCount 1 passes the managed checks; the malformed descriptor then
         // fails in the native create.
         Assert.That(() => sdk.CreateProtoMultiplexedStream("catalog.schema.table", new byte[] { 0xff }, auth, 1, mux),

@@ -8,12 +8,17 @@ namespace Databricks.Zerobus;
 /// calls run concurrently while Dispose waits for them.
 /// </summary>
 /// <remarks>
-/// Every call takes the lifetime lock shared with <c>TryEnterReadLock(0)</c>.
-/// Dispose, the only writer, takes it exclusive before it frees the handle, so
-/// a call never waits on the lock: while Dispose holds or waits for it, the
-/// call throws <see cref="ObjectDisposedException"/> at once. Close and Dispose
-/// always call the native close: a mux is closed for ingestion after one
-/// sub-stream fails, while the others still hold records. Close keeps the
+/// Every sync call takes the lifetime lock shared with
+/// <c>TryEnterReadLock(0)</c>. Dispose, the only writer, takes it exclusive
+/// before it frees the handle, so a call never waits on the lock: while Dispose
+/// holds or waits for it, the call throws <see cref="ObjectDisposedException"/>
+/// at once. Async calls do not take the lock. They are counted under
+/// <c>_asyncGate</c>, and Dispose sets <c>_disposed</c> (so no new one starts)
+/// and waits for that count to drain before it takes the write lock, so a
+/// callback that calls an async method never waits behind Dispose, and a
+/// pending call can still complete while Dispose waits for it. Close and
+/// Dispose always call the native close: a mux is closed for ingestion after
+/// one sub-stream fails, while the others still hold records. Close keeps the
 /// handle, so GetUnackedRecords works after a failed Close; Dispose frees it. A
 /// blocking call or Dispose made from an ack callback fails at once, before any
 /// lock, with a fixed, non-retryable error (see
@@ -21,7 +26,7 @@ namespace Databricks.Zerobus;
 /// creates and blocking mux calls from an ack callback or headers provider also
 /// fail at the FFI.
 /// </remarks>
-internal sealed class ZerobusMultiplexedStream : IDisposable
+internal sealed class ZerobusMultiplexedStream : IDisposable, IAsyncDisposable
 {
     private IntPtr _ptr;
     private int _disposed;
@@ -29,6 +34,9 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
     // can still try the lock afterwards, and it holds nothing a finalizer misses.
     private readonly ReaderWriterLockSlim _lifetimeLock = new();
     private readonly TaskCompletionSource _disposeDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly object _asyncGate = new();
+    private int _inflightAsyncOperations;
+    private TaskCompletionSource? _asyncOperationsDrained;
 
     private ZerobusMultiplexedStream(IntPtr ptr)
     {
@@ -104,6 +112,36 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
 
     public ReadOnlyMemory<byte>[] GetUnackedRecords() => WithReadLock(NativeInterop.MultiplexedGetUnackedRecords);
 
+    public Task<long> IngestProtoRecordAsync(byte[] record) =>
+        WithAsyncOperation(ptr => NativeInterop.MultiplexedIngestProtoRecordAsync(ptr, record));
+
+    public Task<long> IngestJsonRecordAsync(string record) =>
+        WithAsyncOperation(ptr => NativeInterop.MultiplexedIngestJsonRecordAsync(ptr, record));
+
+    public Task<long?> IngestProtoRecordsAsync(byte[][] records) =>
+        WithAsyncOperation(ptr => NativeInterop.MultiplexedIngestProtoRecordsAsync(ptr, records));
+
+    public Task<long?> IngestJsonRecordsAsync(string[] records) =>
+        WithAsyncOperation(ptr => NativeInterop.MultiplexedIngestJsonRecordsAsync(ptr, records));
+
+    public Task WaitForMessageIdAsync(long messageId) =>
+        WithAsyncOperation(ptr => NativeInterop.MultiplexedWaitForMessageIdAsync(ptr, messageId));
+
+    public Task FlushAsync() => WithAsyncOperation(NativeInterop.MultiplexedFlushAsync);
+
+    public Task CloseAsync() => WithAsyncOperation(NativeInterop.MultiplexedCloseAsync);
+
+    public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync() =>
+        WithAsyncOperation(NativeInterop.MultiplexedGetUnackedRecordsAsync);
+
+    // Decodes inside the tracked call, so Dispose also waits for the decoding.
+    public Task<string[]> GetUnackedJsonRecordsAsync() =>
+        WithAsyncOperation(async ptr => DecodeJson(
+            await NativeInterop.MultiplexedGetUnackedRecordsAsync(ptr).ConfigureAwait(false)));
+
+    internal static string[] DecodeJson(ReadOnlyMemory<byte>[] records) =>
+        Array.ConvertAll(records, memory => System.Text.Encoding.UTF8.GetString(memory.Span));
+
     public void Dispose()
     {
         // Only the first Dispose runs the native close, a blocking call; a
@@ -114,40 +152,98 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
         GC.SuppressFinalize(this);
     }
 
-    private void Dispose(bool disposing)
+    public ValueTask DisposeAsync()
     {
+        // Checked before the async part, so from an ack callback or inside a
+        // call on this stream DisposeAsync throws at the call, like Dispose.
         if (Volatile.Read(ref _disposed) == 0)
         {
-            // The write lock would wait for this thread's own read lock forever.
-            if (disposing && _lifetimeLock.IsReadLockHeld)
-                throw new InvalidOperationException("Dispose cannot be called from inside a call on the same stream.");
-            if (Interlocked.CompareExchange(ref _disposed, 1, 0) == 0)
+            ThrowIfInAckCallback();
+            ThrowIfInsideCall();
+        }
+        return DisposeAsyncCore();
+    }
+
+    private async ValueTask DisposeAsyncCore()
+    {
+        if (!BeginDispose())
+        {
+            await WaitForDisposeAsync().ConfigureAwait(false);
+            return;
+        }
+        try
+        {
+            await AsyncOperationsDrained().ConfigureAwait(false);
+            // Only sync calls in progress can still hold the read lock; wait for
+            // them off the caller's thread.
+            var ptr = await Task.Run(TakePointerForDispose).ConfigureAwait(false);
+            if (ptr == IntPtr.Zero)
+                return;
+            try
             {
                 try
                 {
-                    CloseAndFree(disposing);
+                    await NativeInterop.MultiplexedCloseAsync(ptr).ConfigureAwait(false);
                 }
-                finally
+                catch (Exception ex)
                 {
-                    _disposeDone.TrySetResult();
+                    Trace.TraceError($"Zerobus: multiplexed stream {ptr} close during DisposeAsync failed: {ex}");
                 }
-                return;
             }
+            finally
+            {
+                // A throwing trace listener must not skip the free.
+                NativeMethods.MultiplexedStreamFree(ptr);
+            }
+            GC.SuppressFinalize(this);
         }
-        if (disposing)
-            WaitForDispose();
+        finally
+        {
+            _disposeDone.TrySetResult();
+        }
     }
 
-    private void CloseAndFree(bool disposing)
+    // Marks the stream disposed, so no new call starts; false if it already was.
+    private bool BeginDispose()
     {
-        var ptr = disposing ? TakePointerForDispose() : Interlocked.Exchange(ref _ptr, IntPtr.Zero);
-        if (ptr == IntPtr.Zero)
+        if (Volatile.Read(ref _disposed) != 0)
+            return false;
+        ThrowIfInsideCall();
+        return Interlocked.CompareExchange(ref _disposed, 1, 0) == 0;
+    }
+
+    // The write lock would wait for this thread's own read lock forever.
+    private void ThrowIfInsideCall()
+    {
+        if (_lifetimeLock.IsReadLockHeld)
+            throw new InvalidOperationException("Dispose cannot be called from inside a call on the same stream.");
+    }
+
+    private void Dispose(bool disposing)
+    {
+        if (!disposing)
+        {
+            // The finalizer only frees: a native close does blocking I/O and can
+            // run managed callbacks on Rust threads.
+            if (Interlocked.CompareExchange(ref _disposed, 1, 0) != 0)
+                return;
+            var leaked = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+            if (leaked != IntPtr.Zero)
+                NativeMethods.MultiplexedStreamFree(leaked);
             return;
-        // The finalizer only frees: a native close does blocking I/O and can run
-        // managed callbacks on Rust threads.
+        }
+        if (!BeginDispose())
+        {
+            WaitForDispose();
+            return;
+        }
         try
         {
-            if (disposing)
+            WaitForAsyncOperations();
+            var ptr = TakePointerForDispose();
+            if (ptr == IntPtr.Zero)
+                return;
+            try
             {
                 try
                 {
@@ -158,11 +254,15 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
                     Trace.TraceError($"Zerobus: multiplexed stream {ptr} close during Dispose failed: {ex}");
                 }
             }
+            finally
+            {
+                // A throwing trace listener must not skip the free.
+                NativeMethods.MultiplexedStreamFree(ptr);
+            }
         }
         finally
         {
-            // A throwing trace listener must not skip the free.
-            NativeMethods.MultiplexedStreamFree(ptr);
+            _disposeDone.TrySetResult();
         }
     }
 
@@ -171,11 +271,12 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
     // or inside a call on this stream, it returns at once: the first Dispose
     // waits for those. A headers provider's thread cannot be seen here, so
     // IHeadersProvider forbids Dispose from a provider.
-    private void WaitForDispose()
-    {
-        if (!MultiplexedAckCallbackRegistry.InCallback && !_lifetimeLock.IsReadLockHeld)
-            _disposeDone.Task.GetAwaiter().GetResult();
-    }
+    private void WaitForDispose() => WaitForDisposeAsync().GetAwaiter().GetResult();
+
+    private Task WaitForDisposeAsync() =>
+        MultiplexedAckCallbackRegistry.InCallback || _lifetimeLock.IsReadLockHeld
+            ? Task.CompletedTask
+            : _disposeDone.Task;
 
     ~ZerobusMultiplexedStream()
     {
@@ -220,8 +321,8 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
     /// </summary>
     internal const string BlockingCallInAckCallback =
         "Blocking multiplexed stream calls (IngestRecord, IngestRecords, WaitForMessageId, Flush, " +
-        "Close, GetUnackedRecords, Dispose) cannot be called from an ack callback: callbacks run on " +
-        "SDK threads that must not block. Hand the work to another thread.";
+        "Close, GetUnackedRecords, Dispose, DisposeAsync) cannot be called from an ack callback: callbacks run on " +
+        "SDK threads that must not block. Use the other Async methods, or hand the work to another thread.";
 
     private static void ThrowIfInAckCallback()
     {
@@ -240,6 +341,92 @@ internal sealed class ZerobusMultiplexedStream : IDisposable
         finally
         {
             _lifetimeLock.ExitReadLock();
+        }
+    }
+
+    private Task<T> WithAsyncOperation<T>(Func<IntPtr, Task<T>> call) =>
+        (Task<T>)TrackAsyncOperation(call);
+
+    private Task WithAsyncOperation(Func<IntPtr, Task> call) => TrackAsyncOperation(call);
+
+    // Starts an async call, and ends it in a continuation of the task it
+    // returns, so Dispose cannot return before the native operation has completed.
+    private Task TrackAsyncOperation(Func<IntPtr, Task> call)
+    {
+        var ptr = BeginAsyncOperation();
+        Task task;
+        try
+        {
+            task = call(ptr);
+        }
+        catch
+        {
+            EndAsyncOperation();
+            throw;
+        }
+        task.ContinueWith(
+            static (finished, state) =>
+            {
+                // After a canceled WaitAsync nobody awaits this task, so read the
+                // fault here; else a later native failure is an unobserved exception.
+                _ = finished.Exception;
+                ((ZerobusMultiplexedStream)state!).EndAsyncOperation();
+            },
+            this,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+        return task;
+    }
+
+    private IntPtr BeginAsyncOperation()
+    {
+        lock (_asyncGate)
+        {
+            // Dispose sets _disposed before it reads the count under this lock,
+            // so no async call starts after Dispose began to wait for them.
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            _inflightAsyncOperations++;
+            // Dispose frees the handle only after the count drained, so it is
+            // valid for this call.
+            return _ptr;
+        }
+    }
+
+    private void EndAsyncOperation()
+    {
+        lock (_asyncGate)
+        {
+            if (--_inflightAsyncOperations == 0)
+            {
+                Monitor.PulseAll(_asyncGate);
+                _asyncOperationsDrained?.TrySetResult();
+            }
+        }
+    }
+
+    // Completes when no async call is in flight; Dispose waits for it before
+    // it takes the write lock.
+    // The sync Dispose waits on the gate. The count drops in a continuation that
+    // the thread pool runs, so if the pool is starved, Dispose can wait until it
+    // adds a thread. It does not deadlock: nothing the continuation needs is held.
+    private void WaitForAsyncOperations()
+    {
+        lock (_asyncGate)
+        {
+            while (_inflightAsyncOperations > 0)
+                Monitor.Wait(_asyncGate);
+        }
+    }
+
+    private Task AsyncOperationsDrained()
+    {
+        lock (_asyncGate)
+        {
+            if (_inflightAsyncOperations == 0)
+                return Task.CompletedTask;
+            _asyncOperationsDrained ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return _asyncOperationsDrained.Task;
         }
     }
 }

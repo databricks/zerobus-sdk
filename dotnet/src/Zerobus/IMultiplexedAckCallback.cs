@@ -39,10 +39,11 @@ namespace Databricks.Zerobus;
 /// stream; a <c>Dispose()</c> of a stream that is already disposed does
 /// nothing. A synchronous stream create or blocking multiplexed call from an
 /// ack callback or headers provider fails with a non-retryable FFI error unless
-/// the managed ack callback guard rejects it first.
-/// Do not call any <see cref="ZerobusSdk"/> method, or a blocking
-/// method of any other Zerobus stream, from a callback; hand that work to your
-/// own task. An exception thrown by a callback is caught and logged with
+/// the managed ack callback guard rejects it first. Use the async forms instead,
+/// and do not wait on their tasks in the callback; <c>DisposeAsync()</c> throws
+/// the same error. Do not call other blocking <see cref="ZerobusSdk"/> or Zerobus
+/// stream methods from a callback; hand that work to your own task. An exception
+/// thrown by a callback is caught and logged with
 /// <see cref="System.Diagnostics.Trace.TraceError(string)"/>.
 /// </para>
 /// </remarks>

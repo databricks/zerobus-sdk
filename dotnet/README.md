@@ -119,9 +119,9 @@ stream.Close();
 ```
 
 - Each ingest call goes to the next sub-stream, round-robin, and returns a message ID (`long`).
-  Records keep their order within a sub-stream, not across them. IDs can be negative; compare
-  them for equality only. `IngestRecords` returns `null` for an empty batch. Prefer one `Flush()`
-  over `WaitForMessageId()` per record.
+  Records from sync calls keep their order within a sub-stream, not across them. IDs can be
+  negative; compare them for equality only. `IngestRecords` returns `null` for an empty batch.
+  Prefer one `Flush()` over `WaitForMessageId()` per record.
 - `MultiplexedStreamOptions.Options` applies to every sub-stream. `MaxInflightRequests` is a
   budget for the whole stream: each sub-stream gets `MaxInflightRequests / streamCount`, so it
   must be at least the stream count.
@@ -137,17 +137,40 @@ stream.Close();
 - A blocking multiplexed method or `Dispose()` called from a multiplexed ack callback throws a
   non-retryable `ZerobusException` at once, without closing the stream; a repeated `Dispose()`
   does nothing. A synchronous stream create or blocking multiplexed call from an ack callback
-  or headers provider fails with a non-retryable error from the FFI
-  unless the managed ack callback guard rejects it first. Do not call `ZerobusSdk` methods,
-  or blocking methods of any other Zerobus stream, from a callback.
+  or headers provider fails with a non-retryable error from the FFI unless the managed ack
+  callback guard rejects it first. Do not call other blocking `ZerobusSdk` or stream methods
+  from a callback.
 - With `StreamAuth.Headers`, one provider serves every sub-stream and is called one at a time.
   With many sub-streams a slow `GetHeaders` makes late sub-streams time out and fails the create,
   so keep it fast (for example, return a cached token).
-- Every method is thread-safe. A call made while or after `Dispose()` runs throws
-  `ObjectDisposedException` at once; `IsClosed()` is true then and does not throw. `Close()` keeps
-  the native stream, so `GetUnackedRecords()` works after it, also after a failed close. `Dispose()`
-  closes and frees the stream and logs close errors with `Trace.TraceError`. Use `Close()` to
-  observe a close error. A repeated `Dispose()` waits for the first one.
+- Every method is thread-safe. A call made while or after `Dispose()` runs fails with
+  `ObjectDisposedException`; async methods fault their task. `IsClosed()` is true then and does not
+  throw. `Close()` keeps the native stream, so `GetUnackedRecords()` works after it, also after a
+  failed close. `Dispose()` closes and frees the stream and logs close errors with
+  `Trace.TraceError`. Use `Close()` to observe a close error. A repeated `Dispose()` waits for the
+  first one. `DisposeAsync()` also logs close errors and frees the stream.
+- Every method except `IsClosed()` also has an async form (`IngestRecordAsync`,
+  `IngestRecordsAsync`, `WaitForMessageIdAsync`, `FlushAsync`, `CloseAsync`,
+  `GetUnackedRecordsAsync`, `DisposeAsync`), and the creates have `CreateJsonMultiplexedStreamAsync`
+  and `CreateProtoMultiplexedStreamAsync`. Invalid arguments fault the returned task. All async
+  methods except `DisposeAsync()` take an optional `CancellationToken` as the last argument. An
+  already-canceled token prevents the native call. Later cancellation cancels the wait, not the
+  native operation: an ingest may still queue records, a close may still close the stream, and a
+  create may still succeed. If the create succeeds after cancellation, the SDK closes and frees that
+  stream. Cancellation completes the task as canceled (`OperationCanceledException`).
+  `ZerobusSdk.Dispose()` does not wait for a pending async create. `Dispose()` and `DisposeAsync()`
+  wait for pending async calls; with a pending `FlushAsync` they can wait about twice the flush
+  timeout (that flush, then the close's own). From an SDK callback, use async stream create and
+  multiplexed methods without waiting on their tasks. Do not call `Dispose()` or `DisposeAsync()`
+  there; the managed guard rejects them from a multiplexed ack callback unless already disposed.
+  The task of an async call can still complete after `Close()` returns.
+- Async ingests have no back-pressure, so limit how many are outstanding; one that waits for
+  capacity longer than 30 seconds fails. They can be queued in a different order than the
+  calls, an ack can arrive before the task completes, and a failed async ingest is not returned
+  by `GetUnackedRecords()`, so keep each record until its task succeeds. The record is copied
+  before the call returns. After a canceled async ingest the outcome is unknown: after
+  `FlushAsync()` succeeds, the record was either acknowledged or its ingest failed. Do not cancel
+  an ingest whose record must not be lost.
 - If a sub-stream fails, the stream stops accepting records once a call observes the failure
   (`IsClosed()`). `GetUnackedRecords()` closes the stream if it is still open and returns what
   was not acknowledged; send it on a new stream, plus any batch whose ingest call failed. Every
@@ -304,6 +327,9 @@ ProtoZerobusMultiplexedStream CreateProtoMultiplexedStream(
     string tableName, ReadOnlyMemory<byte> descriptorProto, StreamAuth auth, int streamCount,
     MultiplexedStreamOptions? options = null);
 ```
+
+`CreateJsonMultiplexedStreamAsync` and `CreateProtoMultiplexedStreamAsync` take the same
+arguments plus an optional last `CancellationToken`, and return a `Task`.
 
 #### `RecreateStream`
 
@@ -499,8 +525,9 @@ attempts remain (`RecoveryRetries`). When recovery is off or retries are spent,
 
 ### `JsonZerobusMultiplexedStream` and `ProtoZerobusMultiplexedStream` (Beta)
 
-Both have `IngestRecord` (→ `long`), `IngestRecords` (→ `long?`), `GetUnackedRecords`,
-`WaitForMessageId`, `Flush`, `Close`, `IsClosed()` and `Dispose()`. `MultiplexedStreamOptions`
+Both have `IngestRecord[Async]` (→ `long`), `IngestRecords[Async]` (→ `long?`),
+`GetUnackedRecords[Async]`, `WaitForMessageId[Async]`, `Flush[Async]`, `Close[Async]`,
+`IsClosed()`, `Dispose()` and `DisposeAsync()`. `MultiplexedStreamOptions`
 holds `Options` (a `StreamConfigurationOptions`) and `AckCallback`. See
 [Multiplexed streams](#multiplexed-streams-beta).
 

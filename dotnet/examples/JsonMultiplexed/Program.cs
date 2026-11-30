@@ -20,7 +20,7 @@ using var sdk = ZerobusSdk.CreateBuilder()
 // A multiplexed stream (Beta) opens several sub-streams to one table and sends
 // each ingest call to the next one, round-robin.
 var counter = new AckCounter();
-var stream = sdk.CreateJsonMultiplexedStream(
+var stream = await sdk.CreateJsonMultiplexedStreamAsync(
     tableName,
     StreamAuth.OAuth(clientId, clientSecret),
     streamCount: 4,
@@ -40,11 +40,11 @@ try
             records[i] = $$"""{"device_name": "sensor-{{batch * 25 + i}}", "temp": 20, "humidity": 60}""";
         }
         failedBatch = records;
-        stream.IngestRecords(records); // queue only — no per-batch wait
+        await stream.IngestRecordsAsync(records); // queue only — no per-batch wait
         failedBatch = null;
     }
-    stream.Flush();
-    stream.Close();
+    await stream.FlushAsync();
+    await stream.CloseAsync();
 }
 catch (ZerobusException ex)
 {
@@ -62,7 +62,7 @@ catch (ZerobusException ex)
         // GetUnackedRecords first closes a stream that is still open (for
         // example, after a flush timeout), so it returns every record that was
         // not acknowledged.
-        var resend = new List<string>(stream.GetUnackedRecords());
+        var resend = new List<string>(await stream.GetUnackedRecordsAsync());
         if (retryBatch is not null)
             resend.AddRange(retryBatch);
         Console.WriteLine($"{resend.Count} records to send again on a new stream.");
@@ -74,11 +74,11 @@ catch (ZerobusException ex)
 }
 finally
 {
-    // Dispose logs a close error and frees the stream.
-    stream.Dispose();
+    // DisposeAsync logs a close error and frees the stream.
+    await stream.DisposeAsync();
 }
 
-// Dispose waited for pending ack callbacks (up to CallbackMaxWaitTime), so
+// DisposeAsync waited for pending ack callbacks (up to CallbackMaxWaitTime), so
 // read the counter now; after a callback-wait timeout the counts can be low.
 Console.WriteLine($"{counter.Acked} batches acknowledged, {counter.Failed} failed.");
 return failed || counter.Failed != 0 ? 1 : 0;
