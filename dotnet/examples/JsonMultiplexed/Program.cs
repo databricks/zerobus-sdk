@@ -19,10 +19,12 @@ using var sdk = ZerobusSdk.CreateBuilder()
 
 // A multiplexed stream (Beta) opens several sub-streams to one table and sends
 // each ingest call to the next one, round-robin.
+var counter = new AckCounter();
 var stream = sdk.CreateJsonMultiplexedStream(
     tableName,
     StreamAuth.OAuth(clientId, clientSecret),
-    streamCount: 4);
+    streamCount: 4,
+    new MultiplexedStreamOptions { AckCallback = counter });
 
 string[]? failedBatch = null;
 var failed = false;
@@ -83,7 +85,26 @@ finally
     }
 }
 
-if (failed)
-    return 1;
-Console.WriteLine("All batches acknowledged.");
-return 0;
+// Dispose waited for pending ack callbacks (up to CallbackMaxWaitTimeMs), so
+// read the counter now; after a callback-wait timeout the counts can be low.
+Console.WriteLine($"{counter.Acked} batches acknowledged, {counter.Failed} failed.");
+return failed || counter.Failed != 0 ? 1 : 0;
+
+// Counts acknowledged batches. Sub-streams call it concurrently, so it only
+// touches Interlocked state and returns quickly.
+internal sealed class AckCounter : IMultiplexedAckCallback
+{
+    private long _acked;
+    private long _failed;
+
+    public long Acked => Interlocked.Read(ref _acked);
+    public long Failed => Interlocked.Read(ref _failed);
+
+    public void OnAck(long messageId) => Interlocked.Increment(ref _acked);
+
+    public void OnError(long messageId, string errorMessage)
+    {
+        Interlocked.Increment(ref _failed);
+        Console.WriteLine($"Batch {messageId} failed: {errorMessage}");
+    }
+}

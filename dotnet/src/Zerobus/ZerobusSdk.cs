@@ -550,7 +550,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
     /// <param name="auth">How the sub-streams authenticate.</param>
     /// <param name="streamCount">The number of sub-streams, 1 to 64.</param>
-    /// <param name="options">Stream options for every sub-stream; <c>null</c> keeps the defaults.</param>
+    /// <param name="options">Stream options and the mux ack callback; <c>null</c> keeps the defaults.</param>
     /// <exception cref="ArgumentNullException"><paramref name="tableName"/> or <paramref name="auth"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="streamCount"/> is outside 1 to 64.</exception>
     /// <exception cref="ArgumentException">
@@ -579,7 +579,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="descriptorProto">A serialized, non-empty <c>DescriptorProto</c> of the table's records.</param>
     /// <param name="auth">How the sub-streams authenticate.</param>
     /// <param name="streamCount">The number of sub-streams, 1 to 64.</param>
-    /// <param name="options">Stream options for every sub-stream; <c>null</c> keeps the defaults.</param>
+    /// <param name="options">Stream options and the mux ack callback; <c>null</c> keeps the defaults.</param>
     /// <exception cref="ArgumentNullException">
     /// <paramref name="tableName"/>, <paramref name="descriptorProto"/> or <paramref name="auth"/> is null.
     /// </exception>
@@ -624,7 +624,7 @@ public sealed class ZerobusSdk : IDisposable
         if (streamOptions.AckCallback is not null)
         {
             throw new ArgumentException(
-                "StreamConfigurationOptions.AckCallback is only for ordinary streams; a multiplexed stream does not accept it",
+                "StreamConfigurationOptions.AckCallback is only for ordinary streams; set MultiplexedStreamOptions.AckCallback instead",
                 nameof(options));
         }
         var maxInflight = streamOptions.MaxInflightRequests
@@ -657,17 +657,30 @@ public sealed class ZerobusSdk : IDisposable
         var streamOptions = CheckMultiplexedCreate(table, auth, streamCount, options, recordType);
         var bridge = MultiplexedHeadersBridge(auth);
         var nativeOpts = NativeInterop.ConvertConfig(streamOptions);
+        // Register last before the native create, so no ack can arrive
+        // unregistered. From the native call on, the FFI owns the key and frees
+        // it exactly once through its free hook, also when the create fails;
+        // the SDK releases it only if the call failed before the FFI took it.
+        var ackKey = MultiplexedAckCallbackRegistry.Register(options?.AckCallback);
         IntPtr ptr;
-        if (bridge is not null)
+        try
         {
-            ptr = CreateMultiplexedWithHeadersProvider(table, bridge, streamCount, nativeOpts);
+            if (bridge is not null)
+            {
+                ptr = CreateMultiplexedWithHeadersProvider(table, bridge, streamCount, nativeOpts, ackKey);
+            }
+            else
+            {
+                // MultiplexedHeadersBridge allows no other StreamAuth.
+                var oauth = (StreamAuth.OAuthCredentials)auth;
+                ptr = NativeInterop.SdkCreateMultiplexedStream(
+                    _ptr, table, oauth.ClientId, oauth.ClientSecret, streamCount, nativeOpts, ackKey);
+            }
         }
-        else
+        catch (Exception e) when (FailedBeforeNativeCall(e))
         {
-            // MultiplexedHeadersBridge allows no other StreamAuth.
-            var oauth = (StreamAuth.OAuthCredentials)auth;
-            ptr = NativeInterop.SdkCreateMultiplexedStream(
-                _ptr, table, oauth.ClientId, oauth.ClientSecret, streamCount, nativeOpts);
+            MultiplexedAckCallbackRegistry.Release(ackKey);
+            throw;
         }
         // _ptr is all the native call got, so keep this SDK (and its finalizer)
         // from running until the create returned.
@@ -694,7 +707,8 @@ public sealed class ZerobusSdk : IDisposable
         TableProperties table,
         HeadersProviderBridge bridge,
         int streamCount,
-        CStreamConfigurationOptions nativeOpts)
+        CStreamConfigurationOptions nativeOpts,
+        long ackKey)
     {
         // The FFI owns the bridge handle once called and frees it exactly once,
         // also when the create fails. It is allocated last, after the managed
@@ -703,7 +717,7 @@ public sealed class ZerobusSdk : IDisposable
         try
         {
             return NativeInterop.SdkCreateMultiplexedStreamWithHeadersProvider(
-                _ptr, table, bridge, GCHandle.ToIntPtr(handle), streamCount, nativeOpts);
+                _ptr, table, bridge, GCHandle.ToIntPtr(handle), streamCount, nativeOpts, ackKey);
         }
         catch (Exception e) when (FailedBeforeNativeCall(e))
         {

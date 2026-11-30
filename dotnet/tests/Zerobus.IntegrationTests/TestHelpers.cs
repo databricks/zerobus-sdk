@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using NUnit.Framework;
 
 namespace Databricks.Zerobus.IntegrationTests;
 
@@ -22,6 +23,24 @@ public sealed class TestHeadersProvider : IHeadersProvider
             ["authorization"] = "Bearer test_token",
             ["x-databricks-zerobus-table-name"] = "test_table",
         };
+    }
+}
+
+/// <summary>
+/// Counts callback deliveries so a test can wait, bounded, for a number of
+/// them. Shared by the ack callbacks of the ordinary and multiplexed tests.
+/// </summary>
+public sealed class AckSignal
+{
+    private readonly SemaphoreSlim _signal = new(0);
+
+    public void Signal() => _signal.Release();
+
+    public async Task WaitForSignalsAsync(int count, TimeSpan bound)
+    {
+        for (var i = 0; i < count; i++)
+            Assert.That(await _signal.WaitAsync(bound), Is.True,
+                $"callback {i + 1} of {count} did not arrive");
     }
 }
 
