@@ -511,11 +511,12 @@ async fn example(sdk: ZerobusSdk) -> ZerobusResult<()> {
 
 ### OAuth Tokens for Other Clients
 
-`DefaultTokenFactory::get_token_with_expiry` mints the same table-scoped OAuth token the SDK uses for its streams and returns it with its expiry. Use it to authenticate clients of Zerobus' other [API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols), such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new token, so call it from the client's refresh hook.
+`DefaultTokenFactory::get_token_with_expiry` mints the same table-scoped OAuth token the SDK uses for its streams and returns it with its expiry. Use it to authenticate clients of Zerobus' other [API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols), such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new token, so call it from the client's refresh hook. The workspace URL must use `https`, and `schema::SchemaFetchOptions` sets the request timeout (30 seconds by default).
 
 For example, an [rdkafka](https://crates.io/crates/rdkafka) producer writing to Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka) can authenticate with SASL/OAUTHBEARER:
 
 ```rust
+use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
 use databricks_zerobus_ingest_sdk::DefaultTokenFactory;
 use rdkafka::client::{ClientContext, OAuthToken};
 use std::time::UNIX_EPOCH;
@@ -528,6 +529,7 @@ impl ClientContext for ZerobusAuth {
     fn generate_oauth_token(&self, _: Option<&str>) -> Result<OAuthToken, Box<dyn std::error::Error>> {
         let token = self.runtime.block_on(DefaultTokenFactory::get_token_with_expiry(
             &self.workspace_url, &self.table_name, &self.client_id, &self.client_secret, &self.workspace_id,
+            &SchemaFetchOptions::default(),
         ))?;
         let expires_at = token.expires_at.ok_or("token has no expiry")?;
         Ok(OAuthToken {

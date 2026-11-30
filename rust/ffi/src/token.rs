@@ -1,6 +1,7 @@
 //! Standalone OAuth token FFI surface.
 
 use crate::common::*;
+use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
 use databricks_zerobus_ingest_sdk::{DefaultTokenFactory, ZerobusError, ZerobusResult};
 use std::ffi::CString;
 use std::os::raw::c_char;
@@ -91,6 +92,7 @@ unsafe fn get_token(
         &client_id,
         &client_secret,
         &workspace_id,
+        &SchemaFetchOptions::default(),
     ))?;
 
     let access_token = CString::new(token.access_token).map_err(|_| {

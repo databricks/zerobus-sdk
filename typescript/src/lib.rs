@@ -18,6 +18,7 @@ use napi::{Env, JsFunction, JsGlobal, JsObject, JsString, JsUnknown, ValueType};
 use napi_derive::napi;
 
 use async_trait::async_trait;
+use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
 use databricks_zerobus_ingest_sdk::{
     DefaultTokenFactory, EncodedRecord as RustRecordPayload,
     HeadersProvider as RustHeadersProvider, ZerobusError as RustZerobusError,
@@ -895,6 +896,7 @@ pub async fn get_token(
         &client_id,
         &client_secret,
         &workspace_id,
+        &SchemaFetchOptions::default(),
     )
     .await
     .map_err(|e| Error::from_reason(format!("Failed to get token: {}", e)))?;

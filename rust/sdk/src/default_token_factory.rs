@@ -5,6 +5,7 @@ use base64::Engine as _;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
+use crate::schema::{request_workspace_token, SchemaFetchOptions};
 use crate::{ZerobusError, ZerobusResult};
 
 /// An access token together with its time-to-live as reported by the OAuth
@@ -44,7 +45,7 @@ impl MintReason {
     }
 }
 
-/// Bounds a standalone mint; stream creation is bounded by its recovery timeout.
+/// Bounds `get_token`; stream creation is bounded by its recovery timeout.
 const DIRECT_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Returned by [`DefaultTokenFactory::get_token_with_expiry`]. `Debug` redacts
@@ -90,7 +91,10 @@ impl DefaultTokenFactory {
     ///
     /// # Errors
     ///
-    /// Same as [`get_token_with_expiry`](Self::get_token_with_expiry).
+    /// * `InvalidTableName` - If the table name is not "catalog.schema.table"
+    /// * `InvalidUCTokenError` - If the token request is rejected or returns invalid data
+    /// * `TokenFetchError` - If the token endpoint is unreachable, returns a 5xx, or
+    ///   doesn't respond within 30 seconds (retryable)
     pub async fn get_token(
         uc_endpoint: &str,
         table_name: &str,
@@ -98,43 +102,6 @@ impl DefaultTokenFactory {
         client_secret: &str,
         workspace_id: &str,
     ) -> ZerobusResult<String> {
-        Self::get_token_with_expiry(
-            uc_endpoint,
-            table_name,
-            client_id,
-            client_secret,
-            workspace_id,
-        )
-        .await
-        .map(|token| token.access_token)
-    }
-
-    /// Like [`get_token`](Self::get_token), but also returns the token's
-    /// expiry. Use it to authenticate clients of Zerobus' other API protocols,
-    /// e.g. Kafka's SASL/OAUTHBEARER. Every call mints a new token.
-    ///
-    /// # Arguments
-    ///
-    /// * `uc_endpoint` - Databricks workspace URL
-    /// * `table_name` - Full table name in format "catalog.schema.table"
-    /// * `client_id` - OAuth client ID
-    /// * `client_secret` - OAuth client secret
-    /// * `workspace_id` - Databricks workspace ID
-    ///
-    /// # Errors
-    ///
-    /// * `InvalidTableName` - If the table name is not "catalog.schema.table"
-    /// * `InvalidUCTokenError` - If the token request is rejected or returns invalid data
-    /// * `TokenFetchError` - If the token endpoint is unreachable, returns a 5xx, or
-    ///   doesn't respond within 30 seconds (retryable)
-    pub async fn get_token_with_expiry(
-        uc_endpoint: &str,
-        table_name: &str,
-        client_id: &str,
-        client_secret: &str,
-        workspace_id: &str,
-    ) -> ZerobusResult<OAuthToken> {
-        let requested_at = SystemTime::now();
         let fetch = Self::fetch_token(
             uc_endpoint,
             table_name,
@@ -151,6 +118,62 @@ impl DefaultTokenFactory {
                     DIRECT_TOKEN_TIMEOUT.as_secs()
                 ))
             })??;
+        Ok(fetched.token)
+    }
+
+    /// Mints the table-scoped OAuth token the SDK uses for its streams and
+    /// returns it with its expiry. Use it to authenticate clients of Zerobus'
+    /// other API protocols, e.g. Kafka's SASL/OAUTHBEARER. Every call mints a
+    /// new token.
+    ///
+    /// Unlike [`get_token`](Self::get_token), `workspace_url` must use `https`
+    /// (`http` is accepted only for a loopback IP address, for local testing),
+    /// the request doesn't follow redirects, and `options.timeout` bounds it.
+    ///
+    /// # Arguments
+    ///
+    /// * `workspace_url` - Databricks workspace URL
+    /// * `table_name` - Full table name in format "catalog.schema.table"
+    /// * `client_id` - OAuth client ID
+    /// * `client_secret` - OAuth client secret
+    /// * `workspace_id` - Databricks workspace ID
+    /// * `options` - Request options; `SchemaFetchOptions::default()` gives a
+    ///   30-second timeout
+    ///
+    /// # Errors
+    ///
+    /// Invalid input fails before anything is sent: `InvalidTableName` unless
+    /// the table name is "catalog.schema.table", `InvalidUCEndpointError` for a
+    /// malformed or non-`https` `workspace_url`, and `InvalidArgument` for a zero
+    /// timeout. Otherwise:
+    ///
+    /// * `InvalidUCTokenError` - If the token request is rejected or returns invalid data
+    /// * `TokenFetchError` - If the token endpoint is unreachable, returns a 5xx, or
+    ///   doesn't respond within `options.timeout` (retryable)
+    pub async fn get_token_with_expiry(
+        workspace_url: &str,
+        table_name: &str,
+        client_id: &str,
+        client_secret: &str,
+        workspace_id: &str,
+        options: &SchemaFetchOptions,
+    ) -> ZerobusResult<OAuthToken> {
+        debug!(table = %table_name, "requesting Zerobus token (client_credentials)");
+        let requested_at = SystemTime::now();
+        let started = Instant::now();
+        let result = async {
+            let params = Self::client_credentials_form_params(table_name, workspace_id)?;
+            request_workspace_token(workspace_url, &params, client_id, client_secret, options).await
+        }
+        .await;
+        Self::log_mint_outcome(
+            table_name,
+            MintReason::Direct,
+            started.elapsed().as_millis() as u64,
+            &result,
+            "client_credentials",
+        );
+        let fetched = result?;
         Ok(OAuthToken {
             access_token: fetched.token,
             expires_at: fetched
@@ -539,7 +562,10 @@ impl DefaultTokenFactory {
             return Err(Self::classify_status_code(status_code, error_body));
         }
 
-        let body: serde_json::Value = resp.json().await.map_err(|e| {
+        // Read the body before parsing it, so a client timeout while reading
+        // stays retryable and only malformed JSON is permanent.
+        let body = resp.bytes().await.map_err(Self::handle_http_error)?;
+        let body: serde_json::Value = serde_json::from_slice(&body).map_err(|e| {
             ZerobusError::InvalidUCTokenError(format!("Parse failed with error: {}", e))
         })?;
 
@@ -622,7 +648,10 @@ impl DefaultTokenFactory {
     /// Non-retryable:
     /// - Client errors (4xx status codes - bad credentials, invalid request, etc.)
     fn handle_http_error(error: reqwest::Error) -> ZerobusError {
-        if error.is_timeout() || error.is_connect() {
+        if error.is_timeout() {
+            return ZerobusError::TokenFetchError(format!("Token request timed out: {}", error));
+        }
+        if error.is_connect() {
             return ZerobusError::TokenFetchError(format!("Network error: {}", error));
         }
         if let Some(status) = error.status() {

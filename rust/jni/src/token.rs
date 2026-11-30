@@ -2,6 +2,7 @@
 
 use crate::errors::{throw_from_zerobus_error, throw_non_retriable_exception};
 use crate::runtime::block_on;
+use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
 use databricks_zerobus_ingest_sdk::DefaultTokenFactory;
 use jni::objects::{JClass, JLongArray, JString};
 use jni::sys::{jlong, jstring};
@@ -65,6 +66,7 @@ pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeGetToken<'lo
         &client_id,
         &client_secret,
         &workspace_id,
+        &SchemaFetchOptions::default(),
     )) {
         Ok(token) => token,
         Err(e) => {

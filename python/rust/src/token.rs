@@ -1,5 +1,6 @@
 use std::time::UNIX_EPOCH;
 
+use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
 use databricks_zerobus_ingest_sdk::{DefaultTokenFactory, OAuthToken};
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
@@ -35,6 +36,7 @@ pub fn get_token(
             &client_id,
             &client_secret,
             &workspace_id,
+            &SchemaFetchOptions::default(),
         ))
     })
     .map(to_raw)
@@ -58,6 +60,7 @@ pub fn get_token_async(
             &client_id,
             &client_secret,
             &workspace_id,
+            &SchemaFetchOptions::default(),
         )
         .await
         .map(to_raw)

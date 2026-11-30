@@ -23,7 +23,10 @@
 - `DefaultTokenFactory::get_token_with_expiry` returns the table-scoped OAuth token
   the SDK uses for its streams, with its expiry, to authenticate Zerobus' other [API
   protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
-  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
+  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token. Like
+  `schema::fetch_uc_read_token`, it takes a `SchemaFetchOptions` (a 30-second
+  timeout by default), requires an `https` workspace URL, doesn't follow redirects,
+  and rejects invalid input before sending anything.
 
 ### Bug Fixes
 
@@ -55,5 +58,7 @@
 
 ### API Changes
 
-- Add `DefaultTokenFactory::get_token_with_expiry` and the `OAuthToken` struct
-  (`access_token`, `expires_at`), whose `Debug` output redacts the access token.
+- Add `DefaultTokenFactory::get_token_with_expiry(workspace_url, table_name,
+  client_id, client_secret, workspace_id, options: &SchemaFetchOptions)` and the
+  `OAuthToken` struct (`access_token`, `expires_at`), whose `Debug` output redacts
+  the access token.

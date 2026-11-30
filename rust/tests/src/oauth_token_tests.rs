@@ -325,16 +325,26 @@ mod token_minting_and_caching_tests {
 /// `DefaultTokenFactory::get_token_with_expiry`, the standalone token utility.
 mod direct_token_tests {
     use super::*;
+    use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
     use databricks_zerobus_ingest_sdk::{DefaultTokenFactory, OAuthToken};
     use std::time::SystemTime;
 
-    async fn get_token(uc_url: &str, table_name: &str) -> Result<OAuthToken, ZerobusError> {
+    async fn get_token(workspace_url: &str, table_name: &str) -> Result<OAuthToken, ZerobusError> {
+        get_token_with(workspace_url, table_name, &SchemaFetchOptions::default()).await
+    }
+
+    async fn get_token_with(
+        workspace_url: &str,
+        table_name: &str,
+        options: &SchemaFetchOptions,
+    ) -> Result<OAuthToken, ZerobusError> {
         DefaultTokenFactory::get_token_with_expiry(
-            uc_url,
+            workspace_url,
             table_name,
             CLIENT_ID,
             CLIENT_SECRET,
             WORKSPACE_ID,
+            options,
         )
         .await
     }
@@ -420,15 +430,39 @@ mod direct_token_tests {
     async fn unresponsive_endpoint_times_out_as_retryable() {
         setup_tracing();
         let (oauth, uc_url) = start_mock_oauth_server().await;
-        oauth.set_responses(vec![MockTokenResponse::Hang]).await;
+        oauth
+            .set_responses(vec![MockTokenResponse::Hang, MockTokenResponse::Hang])
+            .await;
 
+        let started = tokio::time::Instant::now();
         let err = get_token(&uc_url, TABLE_NAME).await.unwrap_err();
-
+        assert_eq!(started.elapsed().as_secs(), 30, "default timeout");
         assert!(
             matches!(err, ZerobusError::TokenFetchError(ref msg) if msg.contains("timed out")),
             "got {err:?}"
         );
         assert!(err.is_retryable());
+
+        let started = tokio::time::Instant::now();
+        let options = SchemaFetchOptions::default().with_timeout(Duration::from_secs(5));
+        let err = get_token_with(&uc_url, TABLE_NAME, &options)
+            .await
+            .unwrap_err();
+        assert_eq!(started.elapsed().as_secs(), 5, "custom timeout");
+        assert!(err.is_retryable(), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn trailing_slash_in_workspace_url_is_accepted() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        oauth
+            .set_responses(vec![MockTokenResponse::ok("token-1")])
+            .await;
+
+        let token = get_token(&format!("{uc_url}/"), TABLE_NAME).await.unwrap();
+
+        assert_eq!(token.access_token, "token-1");
     }
 
     #[tokio::test]
@@ -440,6 +474,31 @@ mod direct_token_tests {
 
         assert!(
             matches!(err, ZerobusError::InvalidTableName(_)),
+            "got {err:?}"
+        );
+        assert_eq!(oauth.mint_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn invalid_url_or_options_fail_without_a_request() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+
+        for url in ["http://example.com", "not a url"] {
+            let err = get_token(url, TABLE_NAME).await.unwrap_err();
+            assert!(
+                matches!(err, ZerobusError::InvalidUCEndpointError(_)),
+                "{url}: got {err:?}"
+            );
+            assert!(!err.is_retryable());
+        }
+
+        let zero_timeout = SchemaFetchOptions::default().with_timeout(Duration::ZERO);
+        let err = get_token_with(&uc_url, TABLE_NAME, &zero_timeout)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ZerobusError::InvalidArgument(_)),
             "got {err:?}"
         );
         assert_eq!(oauth.mint_count(), 0);
