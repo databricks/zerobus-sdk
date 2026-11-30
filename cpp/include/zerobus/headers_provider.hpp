@@ -16,7 +16,8 @@ namespace zerobus {
 /// Implement this interface to provide custom authentication (e.g. a rotating
 /// bearer token) instead of static OAuth client credentials. The Rust core
 /// invokes `get_headers()` whenever it needs fresh headers, possibly from an
-/// internal worker thread.
+/// internal worker thread. A synchronous stream create or blocking
+/// multiplexed call from `get_headers()` fails at once.
 ///
 /// Thread safety: `get_headers()` runs on an internal blocking thread. For one
 /// stream, the SDK runs one call at a time: a later call waits for the earlier

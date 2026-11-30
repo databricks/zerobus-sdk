@@ -15,6 +15,7 @@ Databricks Delta tables using the Zerobus C++ SDK.
 - [Personal Access Token Example (Private Preview)](#personal-access-token-example-private-preview)
   - [Running the Example](#running-the-example-2)
   - [Code Highlights](#code-highlights-2)
+- [Multiplexed Example](#multiplexed-example)
 - [Adapting for Your Custom Table](#adapting-for-your-custom-table)
 
 ## Overview
@@ -37,8 +38,10 @@ table's columns by name.
 - **`pat.cpp`** *(Private Preview)* — ingest records one at a time on a stream
   authenticated with a personal access token; needs the SDK built with
   `-DZEROBUS_PAT_AUTH=ON` to run
+- **`multiplexed.cpp`** (Beta) — batches over a multiplexed stream with a
+  `MultiplexedAckCallback`, and recovery after a failure
 
-All three open a JSON stream by setting `StreamOptions::record_type` to
+All examples open a JSON stream by setting `StreamOptions::record_type` to
 `RecordType::Json` and leaving `TableProperties::descriptor_proto` empty.
 
 ## Single-Record Example
@@ -269,6 +272,27 @@ The SDK sends the token as a bearer token and does not refresh it: once it
 expires or is revoked, creating or recovering the stream fails with a
 non-retryable `ZerobusException`. Arrow Flight streams do not support PAT
 authentication yet.
+
+## Multiplexed Example
+
+`multiplexed.cpp` (Beta) opens a multiplexed stream with four sub-streams and a
+`MultiplexedAckCallback`, ingests eight batches in a loop, then calls `flush()`
+once. Export the connection settings as shown for the single-record example
+above, then run:
+
+```bash
+./build/examples/json_multiplexed
+```
+
+**Expected output:**
+```
+8 batches acknowledged (8 ack callbacks so far). Stream closed.
+```
+
+If a call fails, the example counts the records to send again on a new stream:
+the records that `get_unacked_records()` returns, plus the batch whose ingest
+failed when the error is retryable or the stream is closed. See
+[Multiplexed streams](../../README.md#multiplexed-streams-beta) for the API.
 
 ## Adapting for Your Custom Table
 
