@@ -53,6 +53,7 @@ mod batch;
 mod close;
 mod compressed_sizes;
 mod connection;
+mod dictionary_leaves;
 mod metadata;
 mod options;
 mod stats_size;

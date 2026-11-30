@@ -904,7 +904,7 @@ fn map_primitive_to_arrow(p: PrimitiveType) -> arrow_schema::DataType {
 /// `VariantType::NAME`). Stamped via raw metadata to avoid a `parquet-variant`
 /// dependency; the result is byte-identical.
 #[cfg(feature = "arrow-flight")]
-const VARIANT_EXTENSION_NAME: &str = "arrow.parquet.variant";
+pub(crate) const VARIANT_EXTENSION_NAME: &str = "arrow.parquet.variant";
 
 /// Build an Arrow field for a UC primitive. When
 /// [`ArrowSchemaOptions::annotate_variant_extension`] is set, `VARIANT` fields
