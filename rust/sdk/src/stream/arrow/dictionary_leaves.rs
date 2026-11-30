@@ -21,10 +21,10 @@ use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::{
-    Array, ArrayRef, GenericListArray, MapArray, OffsetSizeTrait, RecordBatch, RecordBatchOptions,
-    StructArray,
+    make_array, Array, ArrayRef, GenericListArray, MapArray, OffsetSizeTrait, RecordBatch,
+    RecordBatchOptions, StructArray,
 };
-use arrow_schema::{ArrowError, DataType, Field, Fields, Schema, SchemaRef};
+use arrow_schema::{ArrowError, DataType, Field, FieldRef, Fields, Schema, SchemaRef};
 
 /// Deepest leaf searched, where a top-level field has depth 0. It stops recursion on very
 /// deep schemas; it is not a cost limit.
@@ -87,7 +87,8 @@ fn push_candidate_leaves(field: &Field, path: &mut LeafPath, leaves: &mut Vec<Le
         DataType::List(element) | DataType::LargeList(element) => {
             push_child_candidate_leaves(LeafStep::ListElement, element, path, leaves);
         }
-        DataType::Map(entries, _) => {
+        // The entries struct is not a level of its own, so its extension type is checked here.
+        DataType::Map(entries, _) if entries.extension_type_name().is_none() => {
             if let DataType::Struct(entry) = entries.data_type() {
                 if let [key, value] = &entry[..] {
                     push_child_candidate_leaves(LeafStep::MapKey, key, path, leaves);
@@ -242,10 +243,11 @@ fn not_a_candidate_leaf(path: &LeafPath) -> ArrowError {
     ArrowError::InvalidArgumentError(format!("{path:?} is not a candidate string leaf"))
 }
 
-/// Converts `batch` to `wire_schema`: one cast per column whose type changed, and the other
-/// columns shared as they are. Before the cast, each list and map on the way to a planned leaf
-/// keeps only the child values that its rows reference, so the dictionary of a leaf holds the
-/// distinct non-null values of [`leaf_values`].
+/// Converts `batch` to `wire_schema`. Each column first gets the exact type of its field in the
+/// schema of `batch`. Then each column whose type changed is rebuilt down to its planned
+/// leaves, which are cast, and the other columns are shared as they are. Each list and map on
+/// the way to a planned leaf keeps only the child values that its rows reference, so the
+/// dictionary of a leaf holds the distinct non-null values of [`leaf_values`].
 ///
 /// `batch` must have the schema that [`wire_schema`] built `wire_schema` from. The encoder
 /// sends each dictionary as one Flight message and does not split it, so the caller keeps each
@@ -254,26 +256,14 @@ pub(crate) fn to_wire_batch(
     batch: &RecordBatch,
     wire_schema: &SchemaRef,
 ) -> Result<RecordBatch, ArrowError> {
-    // A value that the wire type cannot hold is an error, not a null.
-    let cast_options = arrow_cast::CastOptions {
-        safe: false,
-        ..Default::default()
-    };
     let columns = batch
         .columns()
         .iter()
+        .zip(batch.schema_ref().fields())
         .zip(wire_schema.fields())
-        .map(|(column, wire_field)| {
-            if column.data_type() == wire_field.data_type() {
-                Ok(Arc::clone(column))
-            } else {
-                let column = without_unreferenced_values(column, wire_field.data_type())?;
-                arrow_cast::cast_with_options(
-                    column.as_ref(),
-                    wire_field.data_type(),
-                    &cast_options,
-                )
-            }
+        .map(|((column, field), wire_field)| {
+            let column = with_schema_type(column, field.data_type())?;
+            to_wire_array(&column, wire_field.data_type())
         })
         .collect::<Result<Vec<_>, _>>()?;
     // A batch without columns cannot get its row count from them.
@@ -281,68 +271,157 @@ pub(crate) fn to_wire_batch(
     RecordBatch::try_new_with_options(Arc::clone(wire_schema), columns, &options)
 }
 
-/// `array` with each list and map on the way to a planned leaf cut down to the child values
-/// that its rows reference, with offsets from 0. A level is on the way when its type differs
-/// from `wire_type`. The result keeps the type of `array`.
+/// `column` with `schema_type`, the type of its field in the schema of its batch: the same
+/// buffers, nulls, offsets and children, with the field names, nullability and metadata of
+/// `schema_type`.
 ///
-/// A slice of a list or map keeps its whole child, and so does a cast, but the IPC writer
-/// sends a dictionary whole: without the cut, it would hold values that no row of the batch
-/// references. Values under null rows stay, because the IPC writer sends them for a plain list
-/// or map too.
-fn without_unreferenced_values(
-    array: &ArrayRef,
-    wire_type: &DataType,
-) -> Result<ArrayRef, ArrowError> {
-    let trimmed: ArrayRef = match (array.data_type(), wire_type) {
+/// `RecordBatchOptions::with_match_field_names(false)` lets a column have other nested field
+/// names and metadata than its field, and its union fields in another order. Arrow IPC sends
+/// the children of a column by position under the names of the schema, so each child keeps its
+/// position here too, and a union child its type id. Any other difference is an error.
+fn with_schema_type(column: &ArrayRef, schema_type: &DataType) -> Result<ArrayRef, ArrowError> {
+    if column.data_type() == schema_type {
+        return Ok(Arc::clone(column));
+    }
+    if !column.data_type().equals_datatype(schema_type) {
+        return Err(ArrowError::InvalidArgumentError(format!(
+            "a column of type {} cannot have the type {schema_type} of its field",
+            column.data_type()
+        )));
+    }
+    relabeled(column, schema_type)
+}
+
+/// `array` with the type `target`, which differs from the type of `array` only in field names,
+/// metadata and union field order.
+fn relabeled(array: &ArrayRef, target: &DataType) -> Result<ArrayRef, ArrowError> {
+    if array.data_type() == target {
+        return Ok(Arc::clone(array));
+    }
+    let data = array.to_data();
+    let children = child_types(array.data_type(), target)
+        .into_iter()
+        .map(|(index, child_type)| {
+            let child = make_array(data.child_data()[index].clone());
+            relabeled(&child, child_type).map(|child| child.to_data())
+        })
+        .collect::<Result<_, _>>()?;
+    // `build` validates this level only; each child that changed was validated when it was
+    // built.
+    let data = data
+        .into_builder()
+        .data_type(target.clone())
+        .child_data(children)
+        .build()?;
+    Ok(make_array(data))
+}
+
+/// For each child of `target`, in order: the index of the child of an array of type
+/// `array_type` that holds its values, and its type. The two types differ only in field names,
+/// metadata and union field order.
+fn child_types<'a>(array_type: &DataType, target: &'a DataType) -> Vec<(usize, &'a DataType)> {
+    match (array_type, target) {
+        // The union fields of the two types can be in other orders, so a child goes by type id.
+        (DataType::Union(array_fields, _), DataType::Union(fields, _)) => fields
+            .iter()
+            .filter_map(|(type_id, field)| {
+                let index = array_fields.iter().position(|(id, _)| id == type_id)?;
+                Some((index, field.data_type()))
+            })
+            .collect(),
+        (_, DataType::Struct(fields)) => fields
+            .iter()
+            .map(|field| field.data_type())
+            .enumerate()
+            .collect(),
+        (
+            _,
+            DataType::List(field)
+            | DataType::LargeList(field)
+            | DataType::FixedSizeList(field, _)
+            | DataType::ListView(field)
+            | DataType::LargeListView(field)
+            | DataType::Map(field, _),
+        ) => vec![(0, field.data_type())],
+        (_, DataType::Dictionary(_, values)) => vec![(0, values.as_ref())],
+        (_, DataType::RunEndEncoded(run_ends, values)) => {
+            vec![(0, run_ends.data_type()), (1, values.data_type())]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `array`, which has the type of its field in the schema of its batch, converted to
+/// `wire_type` one level at a time, with children by position. Only the planned leaves are
+/// cast, because a cast of a struct matches its children by name. A level is on the way to a
+/// planned leaf when its type differs from `wire_type`.
+///
+/// Each list and map on the way keeps only the child values that its rows reference, with
+/// offsets from 0. A slice of a list or map keeps its whole child, and so does a cast, but the
+/// IPC writer sends a dictionary whole: without the cut, it would hold values that no row of
+/// the batch references. Values under null rows stay, because the IPC writer sends them for a
+/// plain list or map too.
+fn to_wire_array(array: &ArrayRef, wire_type: &DataType) -> Result<ArrayRef, ArrowError> {
+    let converted: ArrayRef = match (array.data_type(), wire_type) {
         _ if array.data_type() == wire_type => Arc::clone(array),
-        (DataType::Struct(children), DataType::Struct(wire_children)) => {
+        (DataType::Struct(_), DataType::Struct(wire_children)) => {
             let structs = array.as_struct();
             let columns = structs
                 .columns()
                 .iter()
                 .zip(wire_children)
-                .map(|(column, wire_child)| {
-                    without_unreferenced_values(column, wire_child.data_type())
-                })
+                .map(|(column, wire_child)| to_wire_array(column, wire_child.data_type()))
                 .collect::<Result<_, _>>()?;
             Arc::new(StructArray::try_new_with_length(
-                children.clone(),
+                wire_children.clone(),
                 columns,
                 structs.nulls().cloned(),
                 structs.len(),
             )?)
         }
-        (DataType::List(_), DataType::List(wire_element)) => Arc::new(
-            list_without_unreferenced_values(array.as_list::<i32>(), wire_element)?,
-        ),
-        (DataType::LargeList(_), DataType::LargeList(wire_element)) => Arc::new(
-            list_without_unreferenced_values(array.as_list::<i64>(), wire_element)?,
-        ),
-        (DataType::Map(entries_field, sorted), DataType::Map(wire_entries, _)) => {
+        (DataType::List(_), DataType::List(wire_element)) => {
+            Arc::new(list_to_wire(array.as_list::<i32>(), wire_element)?)
+        }
+        (DataType::LargeList(_), DataType::LargeList(wire_element)) => {
+            Arc::new(list_to_wire(array.as_list::<i64>(), wire_element)?)
+        }
+        (DataType::Map(_, _), DataType::Map(wire_entries, sorted)) => {
             let map = array.as_map();
             let offsets = map.offsets();
             let start = offsets.first() as usize;
             let entries: ArrayRef =
                 Arc::new(map.entries().slice(start, offsets.last() as usize - start));
-            let entries = without_unreferenced_values(&entries, wire_entries.data_type())?;
+            let entries = to_wire_array(&entries, wire_entries.data_type())?;
             Arc::new(MapArray::try_new(
-                Arc::clone(entries_field),
+                Arc::clone(wire_entries),
                 offsets.clone().subtract(offsets.first()),
                 entries.as_struct().clone(),
                 map.nulls().cloned(),
                 *sorted,
             )?)
         }
-        // A planned leaf, which the cast converts.
-        _ => Arc::clone(array),
+        // A planned leaf.
+        (from, to) if !from.is_nested() && !to.is_nested() => {
+            // A value that the wire type cannot hold is an error, not a null.
+            let cast_options = arrow_cast::CastOptions {
+                safe: false,
+                ..Default::default()
+            };
+            arrow_cast::cast_with_options(array.as_ref(), wire_type, &cast_options)?
+        }
+        (from, to) => {
+            return Err(ArrowError::InvalidArgumentError(format!(
+                "cannot convert {from} to {to}: only planned leaves change type on the wire"
+            )))
+        }
     };
-    Ok(trimmed)
+    Ok(converted)
 }
 
-/// [`without_unreferenced_values`] for a list or a large list.
-fn list_without_unreferenced_values<O: OffsetSizeTrait>(
+/// [`to_wire_array`] for a list or a large list.
+fn list_to_wire<O: OffsetSizeTrait>(
     list: &GenericListArray<O>,
-    wire_element: &Field,
+    wire_element: &FieldRef,
 ) -> Result<GenericListArray<O>, ArrowError> {
     let offsets = list.offsets();
     let start = offsets.first().as_usize();
@@ -350,9 +429,9 @@ fn list_without_unreferenced_values<O: OffsetSizeTrait>(
         .values()
         .slice(start, offsets.last().as_usize() - start);
     GenericListArray::try_new(
-        Arc::clone(list.value_field()),
+        Arc::clone(wire_element),
         offsets.clone().subtract(offsets.first()),
-        without_unreferenced_values(&values, wire_element.data_type())?,
+        to_wire_array(&values, wire_element.data_type())?,
         list.nulls().cloned(),
     )
 }
@@ -367,10 +446,14 @@ mod tests {
     };
     use arrow_array::types::Int32Type;
     use arrow_array::{
-        Int32Array, Int64Array, LargeStringArray, ListArray, StringArray, StructArray,
+        DictionaryArray, FixedSizeListArray, Int32Array, Int64Array, Int8Array, LargeStringArray,
+        ListArray, ListViewArray, RunArray, StringArray, StructArray, UnionArray,
     };
     use arrow_flight::decode::FlightRecordBatchStream;
-    use arrow_flight::encode::{DictionaryHandling, FlightDataEncoderBuilder};
+    use arrow_flight::encode::{
+        DictionaryHandling, FlightDataEncoderBuilder, GRPC_TARGET_MAX_FLIGHT_SIZE_BYTES,
+    };
+    use arrow_flight::FlightData;
     use arrow_schema::extension::EXTENSION_TYPE_NAME_KEY;
     use arrow_schema::{UnionFields, UnionMode};
     use futures::TryStreamExt;
@@ -444,6 +527,16 @@ mod tests {
             EXTENSION_TYPE_NAME_KEY.to_string(),
             name.to_string(),
         )]))
+    }
+
+    /// A `Map<Utf8, Utf8>` whose entries field has an Arrow extension type.
+    fn map_with_extension_entries(name: &str) -> Field {
+        let entry = vec![Field::new("key", DataType::Utf8, false), utf8("value")];
+        let entries = with_extension(
+            Field::new_struct("entries", entry, false),
+            "example.entries",
+        );
+        Field::new(name, DataType::Map(Arc::new(entries), false), true)
     }
 
     /// A `Utf8` leaf below `depth` levels of single-child structs.
@@ -532,6 +625,10 @@ mod tests {
     #[case::json_string(vec![with_extension(utf8("j"), "arrow.json")], vec![])]
     #[case::extension_struct_beside_a_string(
         vec![with_extension(struct_of("s", vec![utf8("a")]), "example.struct"), utf8("b")],
+        vec![path(1, &[])]
+    )]
+    #[case::map_with_extension_entries(
+        vec![map_with_extension_entries("m"), utf8("b")],
         vec![path(1, &[])]
     )]
     #[case::fields_without_candidates(fields_without_candidates(), vec![])]
@@ -913,6 +1010,288 @@ mod tests {
         (Field::new("ms", array.data_type().clone(), true), array)
     }
 
+    /// [`string_map`], whose type says that the keys of each row are sorted, as they are.
+    fn sorted_map_column() -> (Field, ArrayRef) {
+        let (entries, offsets, entry_values, nulls, _) = string_map().as_map().clone().into_parts();
+        let map = MapArray::try_new(entries, offsets, entry_values, nulls, true).unwrap();
+        let array: ArrayRef = Arc::new(map);
+        (Field::new("sorted", array.data_type().clone(), true), array)
+    }
+
+    /// The lists of [`list_column`] as the values of a map that is null in row 1, which has an
+    /// entry.
+    fn map_of_list_column() -> (Field, ArrayRef) {
+        let keys = StringArray::from(vec!["k1", "k2", "k9", "k1", "k3"]);
+        let (_, lists) = list_column();
+        let valid = [true, false, true, true, true];
+        let array = map_over(Arc::new(keys), lists, &[2, 1, 0, 1, 1], &valid);
+        (Field::new("ml", array.data_type().clone(), true), array)
+    }
+
+    /// A `Map<Struct<k: Utf8>, Utf8>` that is null in row 1, which has an entry.
+    fn map_with_struct_key_column() -> (Field, ArrayRef) {
+        let k = StringArray::from(vec![Some("k1"), None, Some("k9"), Some("k1"), Some("k3")]);
+        let keys = struct_array(vec![utf8("k")], vec![Arc::new(k)], &[true; 5]);
+        let values = StringArray::from(vec![
+            Some("a"),
+            None,
+            Some("under-null"),
+            Some("b"),
+            Some("a"),
+        ]);
+        let valid = [true, false, true, true, true];
+        let array = map_over(keys, Arc::new(values), &[2, 1, 0, 1, 1], &valid);
+        (Field::new("mk", array.data_type().clone(), true), array)
+    }
+
+    /// A struct whose two children have the same name and different values.
+    fn struct_with_duplicate_names_column() -> (Field, ArrayRef) {
+        let children = vec![utf8("a"), utf8("a")];
+        let columns: Vec<ArrayRef> = vec![
+            Arc::new(StringArray::from(vec![
+                Some("first"),
+                Some("under-null"),
+                None,
+                Some("first"),
+                Some("x"),
+            ])),
+            Arc::new(StringArray::from(vec![
+                Some("second"),
+                None,
+                Some("y"),
+                Some("second"),
+                Some("second"),
+            ])),
+        ];
+        let array = struct_array(children.clone(), columns, &[true, false, true, true, true]);
+        (struct_of("twins", children), array)
+    }
+
+    /// A struct whose string child is null in every row, and whose list and map values are
+    /// all null.
+    fn all_null_leaves_column() -> (Field, ArrayRef) {
+        let strings: ArrayRef = Arc::new(StringArray::from(vec![None::<&str>; 5]));
+        let valid = [true, false, true, true, true];
+        let list = list_with_validity(&[&[None, None], &[None], &[], &[None], &[None]], &valid);
+        let keys = StringArray::from(vec!["k1", "k2", "k9", "k1", "k3"]);
+        let values = StringArray::from(vec![None::<&str>; 5]);
+        let map = map_over(Arc::new(keys), Arc::new(values), &[2, 1, 0, 1, 1], &valid);
+        let children = vec![
+            utf8("a"),
+            Field::new("l", list.data_type().clone(), true),
+            Field::new("m", map.data_type().clone(), true),
+        ];
+        let array = struct_array(children.clone(), vec![strings, list, map], &[true; 5]);
+        (struct_of("nulls", children), array)
+    }
+
+    /// A struct whose list and map are empty in every row, and null in row 1.
+    fn all_empty_lists_and_maps_column() -> (Field, ArrayRef) {
+        let none = || -> ArrayRef { Arc::new(StringArray::from(Vec::<&str>::new())) };
+        let valid = [true, false, true, true, true];
+        let list = list_over(none(), &[0; 5], &valid);
+        let map = map_over(none(), none(), &[0; 5], &valid);
+        let children = vec![
+            Field::new("l", list.data_type().clone(), true),
+            Field::new("m", map.data_type().clone(), true),
+        ];
+        let array = struct_array(children.clone(), vec![list, map], &[true; 5]);
+        (struct_of("empty", children), array)
+    }
+
+    /// A struct that is null in row 1, whose non-nullable children are null only in that row.
+    fn non_nullable_children_under_null_rows_column() -> (Field, ArrayRef) {
+        let valid = [true, false, true, true, true];
+        let x = Field::new("x", DataType::Utf8, false);
+        let x_values = StringArray::from(vec![Some("p"), None, Some("q"), Some("p"), Some("r")]);
+        let inner = struct_array(vec![x.clone()], vec![Arc::new(x_values)], &valid);
+        let children = vec![
+            Field::new("a", DataType::Utf8, false),
+            Field::new_struct("inner", vec![x], false),
+        ];
+        let a = StringArray::from(vec![Some("u"), None, Some("w"), Some("u"), Some("v")]);
+        let array = struct_array(children.clone(), vec![Arc::new(a), inner], &valid);
+        (struct_of("s", children), array)
+    }
+
+    /// A column whose array has other nested field names, metadata or union field order than
+    /// its field: the field, the array, and the same values with the type of the field.
+    fn renamed_column(
+        name: &str,
+        array: ArrayRef,
+        expected: ArrayRef,
+    ) -> (Field, ArrayRef, ArrayRef) {
+        (
+            Field::new(name, expected.data_type().clone(), true),
+            array,
+            expected,
+        )
+    }
+
+    /// `Struct<a: Utf8, b: Utf8>`, whose array names its children `b` and `a`: a cast that
+    /// matches children by name swaps their values.
+    fn swapped_struct_children() -> (Field, ArrayRef, ArrayRef) {
+        let columns: Vec<ArrayRef> = vec![
+            Arc::new(StringArray::from(vec![
+                Some("left"),
+                Some("under-null"),
+                None,
+                Some("left"),
+                Some("l"),
+            ])),
+            Arc::new(StringArray::from(vec!["right", "r", "right", "r", "right"])),
+        ];
+        let valid = [true, false, true, true, true];
+        let array = struct_array(vec![utf8("b"), utf8("a")], columns.clone(), &valid);
+        let expected = struct_array(vec![utf8("a"), utf8("b")], columns, &valid);
+        renamed_column("s", array, expected)
+    }
+
+    /// `Struct<a: Utf8, b: Int64>`, whose array names its children `b` and `a`.
+    fn swapped_struct_children_of_two_types() -> (Field, ArrayRef, ArrayRef) {
+        let columns: Vec<ArrayRef> = vec![
+            Arc::new(StringArray::from(vec![
+                Some("x"),
+                None,
+                Some("y"),
+                Some("x"),
+                Some("z"),
+            ])),
+            Arc::new(Int64Array::from(vec![1, 2, 3, 4, 5])),
+        ];
+        let array = struct_array(vec![utf8("b"), int64("a")], columns.clone(), &[true; 5]);
+        let expected = struct_array(vec![utf8("a"), int64("b")], columns, &[true; 5]);
+        renamed_column("s", array, expected)
+    }
+
+    /// [`list_column`], whose element is named `element` in the schema and `item` in the array.
+    fn list_element_name() -> (Field, ArrayRef, ArrayRef) {
+        let (_, array) = list_column();
+        let (_, offsets, values, nulls) = array.as_list::<i32>().clone().into_parts();
+        let element = Arc::new(utf8("element"));
+        let expected = ListArray::try_new(element, offsets, values, nulls).unwrap();
+        renamed_column("l", array, Arc::new(expected))
+    }
+
+    /// [`string_map`], whose entries are named `entries`, `key` and `value` in the schema, and
+    /// `kv`, `k` and `v` in the array.
+    fn map_entry_names() -> (Field, ArrayRef, ArrayRef) {
+        let expected = string_map();
+        let (_, offsets, entries, nulls, sorted) = expected.as_map().clone().into_parts();
+        let (_, columns, entry_nulls) = entries.into_parts();
+        let entry = Fields::from(vec![Field::new("k", DataType::Utf8, false), utf8("v")]);
+        let entries = StructArray::try_new(entry.clone(), columns, entry_nulls).unwrap();
+        let field = Arc::new(Field::new_struct("kv", entry, false));
+        let array = MapArray::try_new(field, offsets, entries, nulls, sorted).unwrap();
+        renamed_column("m", Arc::new(array), expected)
+    }
+
+    /// The structs of [`swapped_struct_children`] in a list that is null in row 1, which holds
+    /// one of them.
+    fn list_of_swapped_structs() -> (Field, ArrayRef, ArrayRef) {
+        let (_, structs, expected_structs) = swapped_struct_children();
+        let lengths = [2, 1, 0, 1, 1];
+        let valid = [true, false, true, true, true];
+        let array = list_over(structs, &lengths, &valid);
+        renamed_column("ls", array, list_over(expected_structs, &lengths, &valid))
+    }
+
+    /// [`struct_column`], whose array has no field metadata.
+    fn struct_child_metadata() -> (Field, ArrayRef, ArrayRef) {
+        let (_, expected) = struct_column();
+        let (fields, columns, nulls) = expected.as_struct().clone().into_parts();
+        let fields: Fields = fields
+            .iter()
+            .map(|field| field.as_ref().clone().with_metadata(HashMap::new()))
+            .collect();
+        let array = StructArray::try_new(fields, columns, nulls).unwrap();
+        renamed_column("s", Arc::new(array), expected)
+    }
+
+    /// A sparse union whose array lists its type ids in the other order, under other names.
+    fn union_with_reordered_type_ids() -> (Field, ArrayRef, ArrayRef) {
+        let type_ids = Int8Array::from(vec![0, 1, 1, 0, 0]).values().clone();
+        let strings: ArrayRef = Arc::new(StringArray::from(vec![
+            Some("a"),
+            None,
+            None,
+            Some("b"),
+            None,
+        ]));
+        let numbers: ArrayRef =
+            Arc::new(Int64Array::from(vec![None, Some(1), Some(2), None, None]));
+        let array_fields = UnionFields::try_new([1, 0], [int64("number"), utf8("string")]).unwrap();
+        let children = vec![Arc::clone(&numbers), Arc::clone(&strings)];
+        let array = UnionArray::try_new(array_fields, type_ids.clone(), None, children).unwrap();
+        let fields = UnionFields::try_new([0, 1], [utf8("s"), int64("n")]).unwrap();
+        let expected = UnionArray::try_new(fields, type_ids, None, vec![strings, numbers]).unwrap();
+        renamed_column("u", Arc::new(array), Arc::new(expected))
+    }
+
+    /// A list view whose element is named `element` in the schema and `item` in the array, and
+    /// whose views overlap and are out of order.
+    fn list_view_with_other_names() -> (Field, ArrayRef, ArrayRef) {
+        let values: ArrayRef = Arc::new(StringArray::from(vec!["a", "b", "c", "d"]));
+        let offsets = Int32Array::from(vec![2, 0, 1, 3, 0]).values().clone();
+        let sizes = Int32Array::from(vec![2, 3, 0, 1, 1]).values().clone();
+        let nulls = validity(&[true, true, false, true, true]).finish();
+        let list_view = |element: Field| -> ArrayRef {
+            let element = Arc::new(element);
+            let (offsets, sizes, values) = (offsets.clone(), sizes.clone(), Arc::clone(&values));
+            Arc::new(
+                ListViewArray::try_new(element, offsets, sizes, values, nulls.clone()).unwrap(),
+            )
+        };
+        renamed_column("lv", list_view(utf8("item")), list_view(utf8("element")))
+    }
+
+    /// A run-end encoded column whose struct values have the child `a` in the schema and `x`
+    /// in the array.
+    fn run_end_encoded_with_other_names() -> (Field, ArrayRef, ArrayRef) {
+        let run_ends = Int32Array::from(vec![2, 3, 5]);
+        let strings: ArrayRef = Arc::new(StringArray::from(vec![Some("p"), None, Some("q")]));
+        let runs = |child: &str| -> ArrayRef {
+            let values = struct_array(vec![utf8(child)], vec![Arc::clone(&strings)], &[true; 3]);
+            Arc::new(RunArray::<Int32Type>::try_new(&run_ends, values.as_ref()).unwrap())
+        };
+        renamed_column("ree", runs("x"), runs("a"))
+    }
+
+    /// A fixed-size list of two whose element is named `element` in the schema and `item` in
+    /// the array.
+    fn fixed_size_list_with_other_names() -> (Field, ArrayRef, ArrayRef) {
+        let values: ArrayRef = Arc::new(StringArray::from(vec![
+            Some("a"),
+            None,
+            Some("b"),
+            Some("c"),
+            Some("under-null"),
+            Some("a"),
+            None,
+            None,
+            Some("d"),
+            Some("e"),
+        ]));
+        let nulls = validity(&[true, true, false, true, true]).finish();
+        let list = |element: Field| -> ArrayRef {
+            let element = Arc::new(element);
+            let values = Arc::clone(&values);
+            Arc::new(FixedSizeListArray::try_new(element, 2, values, nulls.clone()).unwrap())
+        };
+        renamed_column("fsl", list(utf8("item")), list(utf8("element")))
+    }
+
+    /// A dictionary whose struct values have the child `a` in the schema and `x` in the array.
+    fn dictionary_with_other_names() -> (Field, ArrayRef, ArrayRef) {
+        let keys = Int32Array::from(vec![Some(1), Some(0), None, Some(1), Some(1)]);
+        let strings: ArrayRef = Arc::new(StringArray::from(vec!["p", "q"]));
+        let dictionary = |child: &str| -> ArrayRef {
+            let values = struct_array(vec![utf8(child)], vec![Arc::clone(&strings)], &[true; 2]);
+            Arc::new(DictionaryArray::<Int32Type>::try_new(keys.clone(), values).unwrap())
+        };
+        renamed_column("d", dictionary("x"), dictionary("a"))
+    }
+
     /// The field at `path` in `schema`.
     fn field_at<'a>(schema: &'a Schema, path: &LeafPath) -> &'a Field {
         path.steps
@@ -980,11 +1359,61 @@ mod tests {
         }
     }
 
+    /// The messages of one Flight stream of `batches`, which sends a dictionary when it changes
+    /// and splits a batch into record batch messages of about `max_flight_data_size` bytes.
+    async fn flight_messages(
+        schema: &SchemaRef,
+        batches: Vec<RecordBatch>,
+        max_flight_data_size: usize,
+    ) -> Vec<FlightData> {
+        FlightDataEncoderBuilder::new()
+            .with_schema(Arc::clone(schema))
+            .with_dictionary_handling(DictionaryHandling::Resend)
+            .with_max_flight_data_size(max_flight_data_size)
+            .build(futures::stream::iter(batches.into_iter().map(Ok)))
+            .try_collect()
+            .await
+            .unwrap()
+    }
+
+    /// The batches that the Flight stream of `messages` holds, one per record batch message.
+    async fn decode(messages: Vec<FlightData>) -> Vec<RecordBatch> {
+        let messages = futures::stream::iter(messages.into_iter().map(Ok));
+        FlightRecordBatchStream::new_from_flight_data(messages)
+            .try_collect()
+            .await
+            .unwrap()
+    }
+
+    /// `batches` after a Flight stream that sends them as they are: Arrow IPC sends the
+    /// children of each column by position, under the names of the schema.
+    async fn plain_round_trip(batches: &[RecordBatch]) -> Vec<RecordBatch> {
+        let schema = batches[0].schema();
+        let batches = batches.to_vec();
+        decode(flight_messages(&schema, batches, GRPC_TARGET_MAX_FLIGHT_SIZE_BYTES).await).await
+    }
+
     /// Sends `batches` in one Flight stream with the `planned` leaves as dictionaries, then
     /// checks that one cast per column, as the server does, restores each batch. Before it
     /// sends them, it checks that each dictionary holds only the values that its batch
     /// references.
     async fn assert_round_trip(batches: &[RecordBatch], planned: &[LeafPath]) {
+        assert_round_trip_to(batches, planned, batches, GRPC_TARGET_MAX_FLIGHT_SIZE_BYTES).await;
+    }
+
+    /// [`assert_round_trip`] in record batch messages of about `max_flight_data_size` bytes,
+    /// which checks that the restored rows are the rows of `expected`, one batch for each of
+    /// `batches`, in order. It returns the Flight messages.
+    ///
+    /// The encoder can split a batch into several messages, and sends none for a batch
+    /// without rows, but a message does not hold rows of two batches.
+    async fn assert_round_trip_to(
+        batches: &[RecordBatch],
+        planned: &[LeafPath],
+        expected: &[RecordBatch],
+        max_flight_data_size: usize,
+    ) -> Vec<FlightData> {
+        assert_eq!(batches.len(), expected.len());
         let schema = batches[0].schema();
         let wire_schema = wire_schema(&schema, planned).unwrap();
         let wire_batches: Vec<_> = batches
@@ -994,32 +1423,38 @@ mod tests {
         for (wire, original) in wire_batches.iter().zip(batches) {
             assert_dictionaries_hold_only_referenced_values(original, wire, planned);
         }
-        let frames = FlightDataEncoderBuilder::new()
-            .with_schema(Arc::clone(&wire_schema))
-            .with_dictionary_handling(DictionaryHandling::Resend)
-            .build(futures::stream::iter(wire_batches.into_iter().map(Ok)));
-        let decoded: Vec<RecordBatch> = FlightRecordBatchStream::new_from_flight_data(frames)
-            .try_collect()
-            .await
-            .unwrap();
+        let messages = flight_messages(&wire_schema, wire_batches, max_flight_data_size).await;
+        let decoded = decode(messages.clone()).await;
 
-        assert_eq!(decoded.len(), batches.len());
-        for (decoded, original) in decoded.iter().zip(batches) {
-            assert_eq!(decoded.schema(), wire_schema);
-            for path in planned {
-                let leaf = field_at(decoded.schema_ref(), path);
-                assert_eq!(leaf.data_type(), &dictionary(), "{path:?}");
+        let mut parts = decoded.iter();
+        for expected in expected {
+            let mut row = 0;
+            while row < expected.num_rows() {
+                let part = parts.next().expect("a message for each row");
+                let rows_left = expected.num_rows() - row;
+                assert!(
+                    part.num_rows() <= rows_left,
+                    "a message holds rows of two batches"
+                );
+                assert_eq!(part.schema(), wire_schema);
+                for path in planned {
+                    let leaf = field_at(part.schema_ref(), path);
+                    assert_eq!(leaf.data_type(), &dictionary(), "{path:?}");
+                }
+                let columns = part
+                    .columns()
+                    .iter()
+                    .zip(schema.fields())
+                    .map(|(column, field)| arrow_cast::cast(column.as_ref(), field.data_type()))
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                let restored = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
+                assert_eq!(restored, expected.slice(row, part.num_rows()));
+                row += part.num_rows();
             }
-            let columns = decoded
-                .columns()
-                .iter()
-                .zip(schema.fields())
-                .map(|(column, field)| arrow_cast::cast(column.as_ref(), field.data_type()))
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-            let restored = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
-            assert_eq!(&restored, original);
         }
+        assert_eq!(parts.next(), None);
+        messages
     }
 
     #[rstest]
@@ -1036,6 +1471,13 @@ mod tests {
     #[case::struct_of_map(struct_of_map_column())]
     #[case::list_of_map(list_of_map_column())]
     #[case::map_of_struct(map_of_struct_column())]
+    #[case::sorted_map(sorted_map_column())]
+    #[case::map_of_list(map_of_list_column())]
+    #[case::map_with_struct_key(map_with_struct_key_column())]
+    #[case::struct_with_duplicate_names(struct_with_duplicate_names_column())]
+    #[case::all_null_leaves(all_null_leaves_column())]
+    #[case::all_empty_lists_and_maps(all_empty_lists_and_maps_column())]
+    #[case::non_nullable_children_under_null_rows(non_nullable_children_under_null_rows_column())]
     #[tokio::test]
     async fn every_candidate_leaf_round_trips_as_a_dictionary(#[case] column: (Field, ArrayRef)) {
         let (field, array) = column;
@@ -1060,6 +1502,7 @@ mod tests {
             large_list_column(),
             map_column(),
             list_of_struct_column(),
+            struct_with_duplicate_names_column(),
         ]
         .into_iter()
         .unzip();
@@ -1071,6 +1514,130 @@ mod tests {
             .collect();
 
         assert_round_trip(&[batch], &planned).await;
+    }
+
+    #[rstest]
+    #[case::swapped_struct_children(swapped_struct_children())]
+    #[case::swapped_struct_children_of_two_types(swapped_struct_children_of_two_types())]
+    #[case::list_element_name(list_element_name())]
+    #[case::map_entry_names(map_entry_names())]
+    #[case::list_of_swapped_structs(list_of_swapped_structs())]
+    #[case::struct_child_metadata(struct_child_metadata())]
+    #[tokio::test]
+    async fn leaves_under_other_nested_names_round_trip_by_position(
+        #[case] column: (Field, ArrayRef, ArrayRef),
+    ) {
+        let (field, array, expected) = column;
+        let ids: ArrayRef = Arc::new(Int64Array::from_iter_values(0..array.len() as i64));
+        let schema = Arc::new(Schema::new(vec![int64("id"), field]));
+        let options = RecordBatchOptions::new().with_match_field_names(false);
+        let columns = vec![Arc::clone(&ids), array];
+        let batch = RecordBatch::try_new_with_options(Arc::clone(&schema), columns, &options);
+        let batch = batch.unwrap();
+        let expected = RecordBatch::try_new(schema, vec![ids, expected]).unwrap();
+        let rows = batch.num_rows() - 2;
+        let batches = [batch.clone(), batch.slice(1, rows)];
+
+        let plain = plain_round_trip(&batches).await;
+        assert_eq!(plain, [expected.clone(), expected.slice(1, rows)]);
+        let leaves = candidate_leaves(batch.schema_ref());
+        // Every leaf, and the first leaf alone.
+        for planned in [&leaves[..], &leaves[..1]] {
+            assert_round_trip_to(&batches, planned, &plain, GRPC_TARGET_MAX_FLIGHT_SIZE_BYTES)
+                .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn batches_without_rows_round_trip() {
+        let (fields, columns): (Vec<_>, Vec<_>) = [
+            utf8_column(),
+            struct_column(),
+            list_column(),
+            map_column(),
+            list_of_map_column(),
+        ]
+        .into_iter()
+        .unzip();
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+        let planned = candidate_leaves(batch.schema_ref());
+        let empty = RecordBatch::new_empty(batch.schema());
+
+        assert_round_trip(&[batch.slice(2, 0), empty, batch], &planned).await;
+    }
+
+    #[tokio::test]
+    async fn a_batch_in_several_messages_sends_each_dictionary_once() {
+        const ROWS: usize = 200;
+        // The slice below leaves out the first and the last 3 rows, whose values are their own.
+        let text = |prefix: &str, row: usize, distinct: usize| {
+            if (3..ROWS - 3).contains(&row) {
+                format!("{prefix}-{}", row % distinct)
+            } else {
+                format!("outside-{row}")
+            }
+        };
+        let mut names = StringBuilder::new();
+        let mut tags = ListBuilder::new(StringBuilder::new());
+        let mut attributes = MapBuilder::new(None, StringBuilder::new(), LargeStringBuilder::new());
+        for row in 0..ROWS {
+            names.append_option((row % 5 != 0).then(|| text("name", row, 7)));
+            tags.values().append_value(text("tag", row, 3));
+            tags.values().append_null();
+            tags.append(row % 4 != 1);
+            attributes.keys().append_value(text("key", row, 2));
+            attributes
+                .values()
+                .append_option((row % 3 != 0).then(|| text("value", row, 11)));
+            attributes.append(true).unwrap();
+        }
+        let batch = RecordBatch::try_from_iter([
+            ("name", Arc::new(names.finish()) as ArrayRef),
+            ("tags", Arc::new(tags.finish()) as ArrayRef),
+            ("attributes", Arc::new(attributes.finish()) as ArrayRef),
+        ])
+        .unwrap()
+        .slice(3, ROWS - 6);
+        let planned = candidate_leaves(batch.schema_ref());
+
+        let batches = [batch.clone()];
+        let messages = assert_round_trip_to(&batches, &planned, &batches, 1024).await;
+
+        let headers: Vec<_> = messages
+            .iter()
+            .map(|message| arrow_ipc::root_as_message(&message.data_header).unwrap())
+            .collect();
+        let parts = headers
+            .iter()
+            .filter(|header| header.header_as_record_batch().is_some())
+            .count();
+        assert!(parts > 1, "{parts} record batch messages");
+        // One message per leaf, with the dictionary of the whole batch, not one per part.
+        let wire_schema = wire_schema(batch.schema_ref(), &planned).unwrap();
+        let wire = to_wire_batch(&batch, &wire_schema).unwrap();
+        let dictionaries: Vec<ArrayRef> = planned
+            .iter()
+            .map(|path| Arc::clone(array_at(&wire, path).as_dictionary::<Int32Type>().values()))
+            .collect();
+        let mut sent: Vec<usize> = headers
+            .iter()
+            .filter_map(|header| header.header_as_dictionary_batch())
+            .map(|dictionary| usize::try_from(dictionary.data().unwrap().length()).unwrap())
+            .collect();
+        let mut lengths: Vec<usize> = dictionaries.iter().map(|values| values.len()).collect();
+        sent.sort_unstable();
+        lengths.sort_unstable();
+        assert_eq!(sent, lengths);
+        for part in decode(messages).await {
+            for (path, values) in planned.iter().zip(&dictionaries) {
+                let leaf = array_at(&part, path);
+                assert_eq!(
+                    leaf.as_dictionary::<Int32Type>().values(),
+                    values,
+                    "{path:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1113,6 +1680,65 @@ mod tests {
         let wire_schema = wire_schema(batch.schema_ref(), &[]).unwrap();
 
         assert_eq!(to_wire_batch(&batch, &wire_schema).unwrap().num_rows(), 3);
+    }
+
+    #[rstest]
+    #[case::swapped_struct_children(swapped_struct_children())]
+    #[case::swapped_struct_children_of_two_types(swapped_struct_children_of_two_types())]
+    #[case::list_element_name(list_element_name())]
+    #[case::map_entry_names(map_entry_names())]
+    #[case::list_of_swapped_structs(list_of_swapped_structs())]
+    #[case::struct_child_metadata(struct_child_metadata())]
+    #[case::union_with_reordered_type_ids(union_with_reordered_type_ids())]
+    #[case::list_view(list_view_with_other_names())]
+    #[case::run_end_encoded(run_end_encoded_with_other_names())]
+    #[case::fixed_size_list(fixed_size_list_with_other_names())]
+    #[case::dictionary(dictionary_with_other_names())]
+    fn to_wire_batch_gives_an_unplanned_column_the_type_of_its_field(
+        #[case] column: (Field, ArrayRef, ArrayRef),
+    ) {
+        let (field, array, expected) = column;
+        let (name_field, names) = utf8_column();
+        let schema = Arc::new(Schema::new(vec![name_field, field]));
+        let options = RecordBatchOptions::new().with_match_field_names(false);
+        let batch = RecordBatch::try_new_with_options(schema, vec![names, array], &options);
+        let batch = batch.unwrap();
+        let wire_schema = wire_schema(batch.schema_ref(), &[path(0, &[])]).unwrap();
+
+        let wire = to_wire_batch(&batch, &wire_schema).unwrap();
+        assert_eq!(wire.column(1), &expected);
+        let wire = to_wire_batch(&batch.slice(1, 3), &wire_schema).unwrap();
+        assert_eq!(wire.column(1), &expected.slice(1, 3));
+    }
+
+    #[rstest]
+    #[case::nested_type(
+        struct_array(vec![utf8("a")], vec![Arc::new(StringArray::from(vec!["x"]))], &[true]),
+        DataType::Struct(vec![large_utf8("a")].into())
+    )]
+    #[case::nullability(
+        struct_array(vec![utf8("a")], vec![Arc::new(StringArray::from(vec!["x"]))], &[true]),
+        DataType::Struct(vec![Field::new("a", DataType::Utf8, false)].into())
+    )]
+    #[case::layout(
+        list_with_validity(&[&[Some("x")]], &[true]),
+        DataType::LargeList(Arc::new(utf8("item")))
+    )]
+    #[case::child_count(
+        struct_array(vec![utf8("a")], vec![Arc::new(StringArray::from(vec!["x"]))], &[true]),
+        DataType::Struct(vec![utf8("a"), utf8("b")].into())
+    )]
+    #[case::sortedness(string_map(), sorted_map_column().0.data_type().clone())]
+    #[case::dictionary_keys(
+        Arc::new(DictionaryArray::<Int32Type>::from_iter(["x"])),
+        DataType::Dictionary(Box::new(DataType::UInt32), Box::new(DataType::Utf8))
+    )]
+    fn with_schema_type_rejects_more_than_other_names(
+        #[case] array: ArrayRef,
+        #[case] schema_type: DataType,
+    ) {
+        let error = with_schema_type(&array, &schema_type).unwrap_err();
+        assert!(matches!(error, ArrowError::InvalidArgumentError(_)));
     }
 
     #[test]
@@ -1162,7 +1788,9 @@ mod tests {
     fn to_wire_batch_rejects_a_value_that_the_wire_type_cannot_hold() {
         let schema = Schema::new(vec![Field::new("n", DataType::Int32, true), utf8("name")]);
         let wire_schema = wire_schema(&schema, &[path(1, &[])]).unwrap();
-        // `n` is Int64, not the Int32 of `schema`, and Int32 cannot hold its value.
+        // This batch breaks the contract of `to_wire_batch`: `n` is Int64, not the Int32 of
+        // `schema`. The cast still guards it: Int32 cannot hold the value, which is an error,
+        // not a null.
         let batch = RecordBatch::try_from_iter([
             (
                 "n",
