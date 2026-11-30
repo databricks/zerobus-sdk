@@ -4,7 +4,8 @@
 // personal access token cases, a token with an embedded NUL is caught by the
 // wrapper's string guard before the FFI; an empty token and one that is not a
 // valid HTTP header value are rejected by the core without any I/O. Only the
-// valid-token case dials, and it dials the closed port 127.0.0.1:1.
+// valid-token case dials, and it dials the closed port 127.0.0.1:1; it is
+// skipped under ThreadSanitizer (see kThreadSanitizer).
 //
 // Runtime ingest/ack paths need a live endpoint and are out of scope (cf.
 // #469).
@@ -27,6 +28,21 @@
 namespace {
 
 int g_failures = 0;
+
+// tokio orders a socket's registration before its readiness events through
+// epoll, which ThreadSanitizer cannot see, so any test that dials makes it
+// report a race inside tokio's I/O driver.
+#if defined(__SANITIZE_THREAD__)
+constexpr bool kThreadSanitizer = true;
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+constexpr bool kThreadSanitizer = true;
+#else
+constexpr bool kThreadSanitizer = false;
+#endif
+#else
+constexpr bool kThreadSanitizer = false;
+#endif
 
 void fail(const char* msg) {
   std::fprintf(stderr, "FAIL: %s\n", msg);
@@ -309,8 +325,8 @@ int main() {
   // A non-empty PAT passes validation and reaches the closed port, so the
   // failure is the retryable connection error rather than a local validation
   // error; that shows the call reaches the connection attempt. The message
-  // must not echo the token.
-  {
+  // must not echo the token. The plain and AddressSanitizer runs cover it.
+  if (!kThreadSanitizer) {
     Sdk sdk = build_unreachable_pat_sdk();
     const std::string token = "dapi-cpp-sdk-test-token-7f3c";
     bool threw = false;
