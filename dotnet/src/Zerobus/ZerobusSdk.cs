@@ -37,6 +37,8 @@ public sealed class ZerobusSdk : IDisposable
 {
     private IntPtr _ptr;
     private int _disposed;
+    private readonly object _asyncCreateGate = new();
+    private int _pendingAsyncCreates;
 
     /// <summary>
     /// Internal constructor used by <see cref="ZerobusSdkBuilder.Build"/>.
@@ -604,6 +606,45 @@ public sealed class ZerobusSdk : IDisposable
         return new ProtoZerobusMultiplexedStream(mux);
     }
 
+    /// <summary>
+    /// Creates a multiplexed JSON stream asynchronously (Beta). See
+    /// <see cref="CreateJsonMultiplexedStream"/>. The argument checks throw at the call;
+    /// a failed create faults the returned task.
+    /// </summary>
+    public Task<JsonZerobusMultiplexedStream> CreateJsonMultiplexedStreamAsync(
+        string tableName,
+        StreamAuth auth,
+        int streamCount,
+        MultiplexedStreamOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(tableName);
+        var create = CreateMultiplexedStreamCoreAsync(
+            new TableProperties(tableName), auth, streamCount, options, RecordType.Json);
+        return WrapTyped(create, mux => new JsonZerobusMultiplexedStream(mux));
+    }
+
+    /// <summary>
+    /// Creates a multiplexed Protocol Buffer stream asynchronously (Beta). See
+    /// <see cref="CreateProtoMultiplexedStream"/>. The argument checks throw at the call;
+    /// a failed create faults the returned task.
+    /// </summary>
+    public Task<ProtoZerobusMultiplexedStream> CreateProtoMultiplexedStreamAsync(
+        string tableName,
+        byte[] descriptorProto,
+        StreamAuth auth,
+        int streamCount,
+        MultiplexedStreamOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(tableName);
+        ArgumentNullException.ThrowIfNull(descriptorProto);
+        var create = CreateMultiplexedStreamCoreAsync(
+            new TableProperties(tableName, descriptorProto), auth, streamCount, options, RecordType.Proto);
+        return WrapTyped(create, mux => new ProtoZerobusMultiplexedStream(mux));
+    }
+
+    private static async Task<T> WrapTyped<T>(Task<ZerobusMultiplexedStream> create, Func<ZerobusMultiplexedStream, T> wrap) =>
+        wrap(await create.ConfigureAwait(false));
+
     // Checks a multiplexed create before any native call and returns the stream
     // options with the record type set.
     private static StreamConfigurationOptions CheckMultiplexedCreate(
@@ -724,6 +765,102 @@ public sealed class ZerobusSdk : IDisposable
             handle.Free();
             throw;
         }
+    }
+
+    // The checks run before any task is created, so a bad argument throws at
+    // the call, as the stream *Async methods do.
+    private Task<ZerobusMultiplexedStream> CreateMultiplexedStreamCoreAsync(
+        TableProperties table,
+        StreamAuth auth,
+        int streamCount,
+        MultiplexedStreamOptions? options,
+        RecordType recordType)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        var streamOptions = CheckMultiplexedCreate(table, auth, streamCount, options, recordType);
+        var bridge = MultiplexedHeadersBridge(auth);
+        var nativeOpts = NativeInterop.ConvertConfig(streamOptions);
+        // The FFI needs the native SDK until the completion callback, so a
+        // Dispose during the create leaves the free to the last create to end.
+        BeginAsyncCreate();
+        var ackKey = MultiplexedAckCallbackRegistry.Register(options?.AckCallback);
+        Task<IntPtr> create;
+        try
+        {
+            if (bridge is not null)
+            {
+                create = CreateMultiplexedWithHeadersProviderAsync(table, bridge, streamCount, nativeOpts, ackKey);
+            }
+            else
+            {
+                // MultiplexedHeadersBridge allows no other StreamAuth.
+                var oauth = (StreamAuth.OAuthCredentials)auth;
+                create = NativeInterop.SdkCreateMultiplexedStreamAsync(
+                    _ptr, table, oauth.ClientId, oauth.ClientSecret, streamCount, nativeOpts, ackKey);
+            }
+        }
+        catch (Exception e)
+        {
+            if (FailedBeforeNativeCall(e))
+                MultiplexedAckCallbackRegistry.Release(ackKey);
+            EndAsyncCreate();
+            throw;
+        }
+        return WrapWhenCreated(create);
+    }
+
+    private async Task<ZerobusMultiplexedStream> WrapWhenCreated(Task<IntPtr> create)
+    {
+        try
+        {
+            return ZerobusMultiplexedStream.Wrap(await create.ConfigureAwait(false));
+        }
+        finally
+        {
+            EndAsyncCreate();
+        }
+    }
+
+    private Task<IntPtr> CreateMultiplexedWithHeadersProviderAsync(
+        TableProperties table,
+        HeadersProviderBridge bridge,
+        int streamCount,
+        CStreamConfigurationOptions nativeOpts,
+        long ackKey)
+    {
+        // As in the sync create. NativeInterop still allocates its completion
+        // state after this handle; only an out-of-memory there can leak it.
+        var handle = GCHandle.Alloc(bridge);
+        try
+        {
+            return NativeInterop.SdkCreateMultiplexedStreamWithHeadersProviderAsync(
+                _ptr, table, bridge, GCHandle.ToIntPtr(handle), streamCount, nativeOpts, ackKey);
+        }
+        catch (Exception e) when (FailedBeforeNativeCall(e))
+        {
+            handle.Free();
+            throw;
+        }
+    }
+
+    private void BeginAsyncCreate()
+    {
+        lock (_asyncCreateGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            _pendingAsyncCreates++;
+        }
+    }
+
+    private void EndAsyncCreate()
+    {
+        bool free;
+        lock (_asyncCreateGate)
+            free = --_pendingAsyncCreates == 0 && Volatile.Read(ref _disposed) != 0;
+        // Runs on the caller's thread or in an async continuation, never on an
+        // FFI thread (the create's task runs its continuations asynchronously).
+        if (free)
+            Free();
     }
 
     /// <summary>
@@ -874,11 +1011,23 @@ public sealed class ZerobusSdk : IDisposable
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>Releases the native SDK.</summary>
+    /// <remarks>
+    /// Dispose does not wait for a pending
+    /// <see cref="CreateJsonMultiplexedStreamAsync"/> or
+    /// <see cref="CreateProtoMultiplexedStreamAsync"/>: that create still
+    /// completes, and the last one to end frees the native SDK. Creates started
+    /// after Dispose throw <see cref="ObjectDisposedException"/>.
+    /// </remarks>
     public void Dispose()
     {
         if (Interlocked.CompareExchange(ref _disposed, 1, 0) != 0) return;
-        Free();
+        bool free;
+        lock (_asyncCreateGate)
+            free = _pendingAsyncCreates == 0;
+        // Otherwise EndAsyncCreate frees it; Free runs at most once.
+        if (free)
+            Free();
         GC.SuppressFinalize(this);
     }
 
