@@ -96,6 +96,49 @@ stream fails, `Close()` can return before pending callbacks run: they may still 
 from `Flush()` and `GetUnackedRecords()` as the source of truth for which records failed. See
 [`examples/JsonAckCallback/`](examples/JsonAckCallback/).
 
+### Multiplexed streams (Beta)
+
+A multiplexed stream opens several sub-streams to one table behind one handle, to raise
+throughput when a single stream is the bottleneck. Create one with
+`CreateJsonMultiplexedStream` or `CreateProtoMultiplexedStream`, with a `StreamAuth` and a
+stream count (1 to 64):
+
+```csharp
+using var stream = sdk.CreateJsonMultiplexedStream(
+    "catalog.schema.table",
+    StreamAuth.OAuth(clientId, clientSecret),
+    streamCount: 4);
+foreach (var batch in batches)
+{
+    stream.IngestRecords(batch);   // each batch goes to one sub-stream
+}
+stream.Flush();
+stream.Close();
+```
+
+- Each ingest call goes to the next sub-stream, round-robin, and returns a message ID (`long`).
+  Records keep their order within a sub-stream, not across them. IDs can be negative; compare
+  them for equality only. `IngestRecords` returns `null` for an empty batch. Prefer one `Flush()`
+  over `WaitForMessageId()` per record.
+- `MultiplexedStreamOptions.Options` applies to every sub-stream. `MaxInflightRequests` is a
+  budget for the whole stream: each sub-stream gets `MaxInflightRequests / streamCount`, so it
+  must be at least the stream count.
+- An ordinary `StreamConfigurationOptions.AckCallback` is rejected with an `ArgumentException`.
+- With `StreamAuth.Headers`, one provider serves every sub-stream and is called one at a time.
+  With many sub-streams a slow `GetHeaders` makes late sub-streams time out and fails the create,
+  so keep it fast (for example, return a cached token).
+- Every method is thread-safe. A call made while or after `Dispose()` runs throws
+  `ObjectDisposedException` at once; `IsClosed()` is true then and does not throw. `Close()` keeps
+  the native stream, so `GetUnackedRecords()` works after it, also after a failed close. `Dispose()`
+  closes and frees the stream and logs close errors with `Trace.TraceError`. Use `Close()` to
+  observe a close error. A repeated `Dispose()` does nothing.
+- If a sub-stream fails, the stream stops accepting records once a call observes the failure
+  (`IsClosed()`). `GetUnackedRecords()` closes the stream if it is still open and returns what
+  was not acknowledged; send it on a new stream, plus any batch whose ingest call failed. Every
+  call returns the same records, so send them once.
+
+See [`examples/JsonMultiplexed/`](examples/JsonMultiplexed/).
+
 ## Installation
 
 ### NuGet (when published)
@@ -231,6 +274,19 @@ using var stream = sdk.CreateStreamWithHeadersProvider(
     new TableProperties("catalog.schema.table"),
     new MyHeadersProvider(),
     options);  // optional
+```
+
+#### `CreateJsonMultiplexedStream` / `CreateProtoMultiplexedStream` (Beta)
+
+Creates a multiplexed stream of `streamCount` sub-streams (1 to 64). See
+[Multiplexed streams](#multiplexed-streams-beta).
+
+```csharp
+JsonZerobusMultiplexedStream CreateJsonMultiplexedStream(
+    string tableName, StreamAuth auth, int streamCount, MultiplexedStreamOptions? options = null);
+ProtoZerobusMultiplexedStream CreateProtoMultiplexedStream(
+    string tableName, ReadOnlyMemory<byte> descriptorProto, StreamAuth auth, int streamCount,
+    MultiplexedStreamOptions? options = null);
 ```
 
 #### `RecreateStream`
@@ -424,6 +480,13 @@ To report a temporary failure, throw `ZerobusException` with
 attempts remain (`RecoveryRetries`). When recovery is off or retries are spent,
 `RawMessage` is `Token fetch failed: Headers provider error: <msg>`
 (retryable), not `Invalid argument: Headers provider error: <msg>.`.
+
+### `JsonZerobusMultiplexedStream` and `ProtoZerobusMultiplexedStream` (Beta)
+
+Both have `IngestRecord` (→ `long`), `IngestRecords` (→ `long?`), `GetUnackedRecords`,
+`WaitForMessageId`, `Flush`, `Close`, `IsClosed()` and `Dispose()`. `MultiplexedStreamOptions`
+holds `Options` (a `StreamConfigurationOptions`). See
+[Multiplexed streams](#multiplexed-streams-beta).
 
 ### `StreamAuth`
 
@@ -643,6 +706,10 @@ dotnet/
 │       ├── ZerobusException.cs                # Error type with IsRetryable
 │       ├── IHeadersProvider.cs                # Custom auth interface
 │       ├── IAckCallback.cs                    # Ack callback interface (Beta)
+│       ├── StreamAuth.cs                      # OAuth / headers-provider auth (Beta)
+│       ├── MultiplexedStreamOptions.cs        # Mux options (Beta)
+│       ├── TypedZerobusMultiplexedStream.cs   # Json/Proto multiplexed streams (Beta)
+│       ├── ZerobusMultiplexedStream.cs        # Internal mux core (lifetime lock)
 │       ├── RecordType.cs                      # Proto / Json / Unspecified enum
 │       ├── StreamConfigurationOptions.cs      # Config record with defaults
 │       ├── TableProperties.cs                 # Table name + optional descriptor
@@ -672,6 +739,7 @@ dotnet/
     ├── JsonBatch/                             # Batch JSON record ingestion
     ├── ProtoSingle/                           # Single protobuf record ingestion
     ├── JsonAckCallback/                       # Ack callback (Beta)
+    ├── JsonMultiplexed/                       # Multiplexed stream (Beta)
 ```
 
 ## Architecture

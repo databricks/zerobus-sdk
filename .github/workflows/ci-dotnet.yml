@@ -142,6 +142,10 @@ jobs:
         working-directory: dotnet/examples/JsonAckCallback
         run: dotnet build
 
+      - name: Test JSON multiplexed stream example builds
+        working-directory: dotnet/examples/JsonMultiplexed
+        run: dotnet build
+
       - name: Test Proto single example builds
         working-directory: dotnet/examples/ProtoSingle
         run: dotnet build
