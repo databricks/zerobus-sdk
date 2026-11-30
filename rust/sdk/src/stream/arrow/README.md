@@ -65,7 +65,7 @@ rotation, recovery, and terminal finalization.
   binary columns the connection sends as generated dictionaries.
 - [`stats_size.rs`](stats_size.rs) reads row counts and uncompressed buffer sizes
   from encoded IPC frames for the optional telemetry exporter.
-- [`dictionary_leaves.rs`](dictionary_leaves.rs) finds the string leaves of nested columns
+- [`dictionary_leaves.rs`](dictionary_leaves.rs) finds the string leaves of columns, top-level and nested,
   for a dictionary planner (no caller yet), normalizes batch columns to their schema by
   position, and converts batches to the wire schema.
 - `c_data.rs`, when enabled internally, imports canonical Arrow C Data into a

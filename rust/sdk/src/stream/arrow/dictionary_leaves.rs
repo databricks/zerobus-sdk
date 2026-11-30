@@ -275,15 +275,17 @@ pub(crate) fn to_wire_batch(
 /// buffers, nulls, offsets and children, with the field names, nullability and metadata of
 /// `schema_type`.
 ///
-/// `RecordBatchOptions::with_match_field_names(false)` lets a column have other nested field
-/// names and metadata than its field, and its union fields in another order. Arrow IPC sends
-/// the children of a column by position under the names of the schema, so each child keeps its
-/// position here too, and a union child its type id. Any other difference is an error.
+/// The type of `column` can differ from `schema_type` in nested field names and metadata, in
+/// the order of union fields, and in nested fields that are non-nullable in `column` and
+/// nullable in `schema_type`. `RecordBatchOptions::with_match_field_names(false)` and
+/// `RecordBatch::with_schema` build such batches. Arrow IPC sends the children of a column by
+/// position under the names of the schema, so each child keeps its position here too, and a
+/// union child its type id. Any other difference is an error.
 fn with_schema_type(column: &ArrayRef, schema_type: &DataType) -> Result<ArrayRef, ArrowError> {
     if column.data_type() == schema_type {
         return Ok(Arc::clone(column));
     }
-    if !column.data_type().equals_datatype(schema_type) {
+    if !fits_schema_type(column.data_type(), schema_type) {
         return Err(ArrowError::InvalidArgumentError(format!(
             "a column of type {} cannot have the type {schema_type} of its field",
             column.data_type()
@@ -292,8 +294,49 @@ fn with_schema_type(column: &ArrayRef, schema_type: &DataType) -> Result<ArrayRe
     relabeled(column, schema_type)
 }
 
+/// Whether a column of type `column_type` can take `schema_type`, as [`with_schema_type`]
+/// describes. Union children pair up by type id, other children by position.
+fn fits_schema_type(column_type: &DataType, schema_type: &DataType) -> bool {
+    let fits = |column: &Field, schema: &Field| {
+        (schema.is_nullable() || !column.is_nullable())
+            && fits_schema_type(column.data_type(), schema.data_type())
+    };
+    match (column_type, schema_type) {
+        (DataType::List(column), DataType::List(schema))
+        | (DataType::LargeList(column), DataType::LargeList(schema))
+        | (DataType::ListView(column), DataType::ListView(schema))
+        | (DataType::LargeListView(column), DataType::LargeListView(schema)) => {
+            fits(column, schema)
+        }
+        (DataType::FixedSizeList(column, size), DataType::FixedSizeList(schema, schema_size)) => {
+            size == schema_size && fits(column, schema)
+        }
+        (DataType::Map(column, sorted), DataType::Map(schema, schema_sorted)) => {
+            sorted == schema_sorted && fits(column, schema)
+        }
+        (DataType::Struct(column), DataType::Struct(schema)) => {
+            column.len() == schema.len() && column.iter().zip(schema).all(|(c, s)| fits(c, s))
+        }
+        (DataType::Union(column, mode), DataType::Union(schema, schema_mode)) => {
+            mode == schema_mode
+                && column.len() == schema.len()
+                && column
+                    .iter()
+                    .all(|(type_id, c)| schema.iter().any(|(id, s)| id == type_id && fits(c, s)))
+        }
+        (DataType::Dictionary(key, values), DataType::Dictionary(schema_key, schema_values)) => {
+            key == schema_key && fits_schema_type(values, schema_values)
+        }
+        (
+            DataType::RunEndEncoded(run_ends, values),
+            DataType::RunEndEncoded(schema_run_ends, schema_values),
+        ) => fits(run_ends, schema_run_ends) && fits(values, schema_values),
+        _ => column_type == schema_type,
+    }
+}
+
 /// `array` with the type `target`, which differs from the type of `array` only in field names,
-/// metadata and union field order.
+/// metadata, union field order, and nested fields that only `target` makes nullable.
 fn relabeled(array: &ArrayRef, target: &DataType) -> Result<ArrayRef, ArrowError> {
     if array.data_type() == target {
         return Ok(Arc::clone(array));
@@ -318,7 +361,7 @@ fn relabeled(array: &ArrayRef, target: &DataType) -> Result<ArrayRef, ArrowError
 
 /// For each child of `target`, in order: the index of the child of an array of type
 /// `array_type` that holds its values, and its type. The two types differ only in field names,
-/// metadata and union field order.
+/// metadata, union field order, and nested fields that only `target` makes nullable.
 fn child_types<'a>(array_type: &DataType, target: &'a DataType) -> Vec<(usize, &'a DataType)> {
     match (array_type, target) {
         // The union fields of the two types can be in other orders, so a child goes by type id.
@@ -1292,6 +1335,106 @@ mod tests {
         renamed_column("d", dictionary("x"), dictionary("a"))
     }
 
+    /// A list whose element is non-nullable in the array and nullable in the schema, and whose
+    /// row 1 is null and has a value.
+    fn list_with_non_nullable_element() -> (DataType, ArrayRef, ArrayRef) {
+        let values: ArrayRef = Arc::new(StringArray::from(vec!["a", "b", "under-null", "a", "c"]));
+        let list = |nullable: bool| -> ArrayRef {
+            let element = Arc::new(Field::new("item", DataType::Utf8, nullable));
+            let offsets = offsets(&[2, 1, 0, 1, 1]).finish();
+            let nulls = validity(&[true, false, true, true, true]).finish();
+            Arc::new(ListArray::try_new(element, offsets, Arc::clone(&values), nulls).unwrap())
+        };
+        let array = list(false);
+        (array.data_type().clone(), array, list(true))
+    }
+
+    /// A struct whose child is non-nullable in the array and nullable in the schema, and null
+    /// only in row 1, where the struct is null.
+    fn struct_with_non_nullable_child() -> (DataType, ArrayRef, ArrayRef) {
+        let a: ArrayRef = Arc::new(StringArray::from(vec![
+            Some("x"),
+            None,
+            Some("y"),
+            Some("x"),
+            Some("z"),
+        ]));
+        let structs = |nullable: bool| {
+            let child = Field::new("a", DataType::Utf8, nullable);
+            let valid = [true, false, true, true, true];
+            struct_array(vec![child], vec![Arc::clone(&a)], &valid)
+        };
+        let array = structs(false);
+        (array.data_type().clone(), array, structs(true))
+    }
+
+    /// A map whose value is non-nullable in the array and nullable in the schema, and whose
+    /// row 1 is null and has an entry.
+    fn map_with_non_nullable_value() -> (DataType, ArrayRef, ArrayRef) {
+        let keys: ArrayRef = Arc::new(StringArray::from(vec!["k1", "k2", "k9", "k1", "k3"]));
+        let values: ArrayRef = Arc::new(StringArray::from(vec!["a", "b", "under-null", "b", "a"]));
+        let map = |nullable: bool| -> ArrayRef {
+            let entry = Fields::from(vec![
+                Field::new("key", DataType::Utf8, false),
+                Field::new("value", DataType::Utf8, nullable),
+            ]);
+            let columns = vec![Arc::clone(&keys), Arc::clone(&values)];
+            let entries = StructArray::try_new(entry.clone(), columns, None).unwrap();
+            let field = Arc::new(Field::new_struct("entries", entry, false));
+            let offsets = offsets(&[2, 1, 0, 1, 1]).finish();
+            let nulls = validity(&[true, false, true, true, true]).finish();
+            Arc::new(MapArray::try_new(field, offsets, entries, nulls, false).unwrap())
+        };
+        let array = map(false);
+        (array.data_type().clone(), array, map(true))
+    }
+
+    /// A dictionary whose struct values have a child that is non-nullable in the array and
+    /// nullable in the schema.
+    fn dictionary_with_non_nullable_value_child() -> (DataType, ArrayRef, ArrayRef) {
+        let keys = Int32Array::from(vec![Some(1), Some(0), None, Some(1), Some(1)]);
+        let strings: ArrayRef = Arc::new(StringArray::from(vec!["p", "q"]));
+        let dictionary = |nullable: bool| -> ArrayRef {
+            let child = Field::new("a", DataType::Utf8, nullable);
+            let values = struct_array(vec![child], vec![Arc::clone(&strings)], &[true; 2]);
+            Arc::new(DictionaryArray::<Int32Type>::try_new(keys.clone(), values).unwrap())
+        };
+        let array = dictionary(false);
+        (array.data_type().clone(), array, dictionary(true))
+    }
+
+    /// A list of structs whose array names its element `item` and its struct children `b` and
+    /// `a`, and whose element and first child are non-nullable. The schema names them
+    /// `element`, `a` and `b`, and makes the element and the first child nullable.
+    fn list_of_non_nullable_structs_with_other_names() -> (DataType, ArrayRef, ArrayRef) {
+        let first: ArrayRef = Arc::new(StringArray::from(vec![
+            "left",
+            "l",
+            "under-null",
+            "left",
+            "x",
+        ]));
+        let second: ArrayRef = Arc::new(StringArray::from(vec![
+            Some("right"),
+            None,
+            Some("r"),
+            Some("right"),
+            None,
+        ]));
+        let list = |[element, a, b]: [&str; 3], nullable: bool| -> ArrayRef {
+            let children = vec![Field::new(a, DataType::Utf8, nullable), utf8(b)];
+            let columns = vec![Arc::clone(&first), Arc::clone(&second)];
+            let structs = struct_array(children, columns, &[true; 5]);
+            let element = Field::new(element, structs.data_type().clone(), nullable);
+            let offsets = offsets(&[2, 1, 0, 1, 1]).finish();
+            let nulls = validity(&[true, false, true, true, true]).finish();
+            Arc::new(ListArray::try_new(Arc::new(element), offsets, structs, nulls).unwrap())
+        };
+        let array = list(["item", "b", "a"], false);
+        let narrow = list(["element", "a", "b"], false).data_type().clone();
+        (narrow, array, list(["element", "a", "b"], true))
+    }
+
     /// The field at `path` in `schema`.
     fn field_at<'a>(schema: &'a Schema, path: &LeafPath) -> &'a Field {
         path.steps
@@ -1543,6 +1686,44 @@ mod tests {
         let leaves = candidate_leaves(batch.schema_ref());
         // Every leaf, and the first leaf alone.
         for planned in [&leaves[..], &leaves[..1]] {
+            assert_round_trip_to(&batches, planned, &plain, GRPC_TARGET_MAX_FLIGHT_SIZE_BYTES)
+                .await;
+        }
+    }
+
+    /// Each case is the type of the field of a column before `RecordBatch::with_schema`, the
+    /// array, and the same values with the type of the field after it.
+    #[rstest]
+    #[case::list_element(list_with_non_nullable_element())]
+    #[case::struct_child(struct_with_non_nullable_child())]
+    #[case::map_value(map_with_non_nullable_value())]
+    #[case::dictionary_values(dictionary_with_non_nullable_value_child())]
+    #[case::with_other_names(list_of_non_nullable_structs_with_other_names())]
+    #[tokio::test]
+    async fn leaves_under_fields_that_the_schema_makes_nullable_round_trip(
+        #[case] column: (DataType, ArrayRef, ArrayRef),
+    ) {
+        let (data_type, array, expected) = column;
+        let ids: ArrayRef = Arc::new(Int64Array::from_iter_values(0..array.len() as i64));
+        let schema_with = |data_type: &DataType| {
+            let fields = vec![int64("id"), Field::new("c", data_type.clone(), true)];
+            Arc::new(Schema::new(fields))
+        };
+        let options = RecordBatchOptions::new().with_match_field_names(false);
+        let columns = vec![Arc::clone(&ids), array];
+        let batch = RecordBatch::try_new_with_options(schema_with(&data_type), columns, &options);
+        // `with_schema` accepts a schema with nullable nested fields, but keeps the columns.
+        let schema = schema_with(expected.data_type());
+        let batch = batch.unwrap().with_schema(Arc::clone(&schema)).unwrap();
+        let expected = RecordBatch::try_new(schema, vec![ids, expected]).unwrap();
+        let rows = batch.num_rows() - 2;
+        let batches = [batch.clone(), batch.slice(1, rows)];
+
+        let plain = plain_round_trip(&batches).await;
+        assert_eq!(plain, [expected.clone(), expected.slice(1, rows)]);
+        let leaves = candidate_leaves(batch.schema_ref());
+        // Every leaf, and none.
+        for planned in [&leaves[..], &[]] {
             assert_round_trip_to(&batches, planned, &plain, GRPC_TARGET_MAX_FLIGHT_SIZE_BYTES)
                 .await;
         }
@@ -1802,6 +1983,21 @@ mod tests {
 
         let error = to_wire_batch(&batch, &wire_schema).unwrap_err();
         assert!(matches!(error, ArrowError::CastError(_)));
+    }
+
+    #[test]
+    fn to_wire_batch_rejects_a_list_where_the_wire_schema_has_a_large_list() {
+        let schema = Schema::new(vec![Field::new_large_list("l", utf8("item"), true)]);
+        // This batch breaks the contract of `to_wire_batch`: `l` is a list, not the large list
+        // of `schema`.
+        let list = list_with_validity(&[&[Some("a")]], &[true]);
+        let batch = RecordBatch::try_from_iter([("l", list)]).unwrap();
+
+        for planned in [vec![path(0, &[ListElement])], vec![]] {
+            let wire_schema = wire_schema(&schema, &planned).unwrap();
+            let error = to_wire_batch(&batch, &wire_schema).unwrap_err();
+            assert!(matches!(error, ArrowError::InvalidArgumentError(_)));
+        }
     }
 
     fn slice_bytes(array: &ArrayRef) -> usize {
