@@ -522,6 +522,196 @@ public sealed class ZerobusSdk : IDisposable
         }
     }
 
+    // ── Multiplexed streams (Beta) ───────────────────────────────────────
+
+    /// <summary>The largest stream count the SDK core accepts.</summary>
+    internal const int MaxMultiplexedStreamCount = 64;
+
+    /// <summary>
+    /// Creates a multiplexed JSON stream (Beta): <paramref name="streamCount"/>
+    /// sub-streams to one table behind one handle, to raise throughput when a
+    /// single stream is the bottleneck.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Ingest calls go round-robin across the sub-streams and return message IDs.
+    /// <c>MaxInflightRequests</c> is a budget for the whole stream: each
+    /// sub-stream gets <c>MaxInflightRequests / streamCount</c>. Each sub-stream
+    /// opens after a random delay of up to 1 second, and the create is
+    /// all-or-nothing: if one sub-stream fails to open, the others are closed.
+    /// </para>
+    /// <para>
+    /// With <see cref="StreamAuth.Headers"/>, one provider serves every
+    /// sub-stream and is called one at a time. The time spent in
+    /// <c>GetHeaders</c> counts against every sub-stream's open deadline, so keep
+    /// it fast (for example, return a cached token).
+    /// </para>
+    /// </remarks>
+    /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
+    /// <param name="auth">How the sub-streams authenticate.</param>
+    /// <param name="streamCount">The number of sub-streams, 1 to 64.</param>
+    /// <param name="options">Stream options for every sub-stream; <c>null</c> keeps the defaults.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="tableName"/> or <paramref name="auth"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="streamCount"/> is outside 1 to 64.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="tableName"/> is empty or whitespace,
+    /// <c>options.Options.AckCallback</c> is set, or <c>MaxInflightRequests</c> is
+    /// smaller than <paramref name="streamCount"/> or too large for a 32-bit process.
+    /// </exception>
+    /// <exception cref="ZerobusException">A sub-stream could not be opened.</exception>
+    public JsonZerobusMultiplexedStream CreateJsonMultiplexedStream(
+        string tableName,
+        StreamAuth auth,
+        int streamCount,
+        MultiplexedStreamOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(tableName);
+        var mux = CreateMultiplexedStreamCore(
+            new TableProperties(tableName), auth, streamCount, options, RecordType.Json);
+        return new JsonZerobusMultiplexedStream(mux);
+    }
+
+    /// <summary>
+    /// Creates a multiplexed Protocol Buffer stream (Beta). See
+    /// <see cref="CreateJsonMultiplexedStream"/>.
+    /// </summary>
+    /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
+    /// <param name="descriptorProto">A serialized, non-empty <c>DescriptorProto</c> of the table's records.</param>
+    /// <param name="auth">How the sub-streams authenticate.</param>
+    /// <param name="streamCount">The number of sub-streams, 1 to 64.</param>
+    /// <param name="options">Stream options for every sub-stream; <c>null</c> keeps the defaults.</param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="tableName"/>, <paramref name="descriptorProto"/> or <paramref name="auth"/> is null.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="streamCount"/> is outside 1 to 64.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="tableName"/> is empty or whitespace, <paramref name="descriptorProto"/>
+    /// is empty, <c>options.Options.AckCallback</c> is set, or <c>MaxInflightRequests</c>
+    /// is smaller than <paramref name="streamCount"/> or too large for a 32-bit process.
+    /// </exception>
+    /// <exception cref="ZerobusException">A sub-stream could not be opened.</exception>
+    public ProtoZerobusMultiplexedStream CreateProtoMultiplexedStream(
+        string tableName,
+        byte[] descriptorProto,
+        StreamAuth auth,
+        int streamCount,
+        MultiplexedStreamOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(tableName);
+        ArgumentNullException.ThrowIfNull(descriptorProto);
+        var mux = CreateMultiplexedStreamCore(
+            new TableProperties(tableName, descriptorProto), auth, streamCount, options, RecordType.Proto);
+        return new ProtoZerobusMultiplexedStream(mux);
+    }
+
+    // Checks a multiplexed create before any native call and returns the stream
+    // options with the record type set.
+    private static StreamConfigurationOptions CheckMultiplexedCreate(
+        TableProperties table,
+        StreamAuth auth,
+        int streamCount,
+        MultiplexedStreamOptions? options,
+        RecordType recordType)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(table.TableName, "tableName");
+        ArgumentNullException.ThrowIfNull(auth);
+        if (streamCount < 1 || streamCount > MaxMultiplexedStreamCount)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(streamCount), streamCount, "streamCount must be between 1 and 64");
+        }
+        var streamOptions = NormalizeStreamOptions(options?.Options, recordType);
+        if (streamOptions.AckCallback is not null)
+        {
+            throw new ArgumentException(
+                "StreamConfigurationOptions.AckCallback is only for ordinary streams; a multiplexed stream does not accept it",
+                nameof(options));
+        }
+        var maxInflight = streamOptions.MaxInflightRequests
+            ?? (ulong)NativeMethods.GetDefaultConfig().MaxInflightRequests;
+        // The FFI takes a nuint; in a 32-bit process a larger value would truncate.
+        if (maxInflight > nuint.MaxValue)
+        {
+            throw new ArgumentException(
+                $"MaxInflightRequests ({maxInflight}) must be at most {nuint.MaxValue} in this process",
+                nameof(options));
+        }
+        if (maxInflight < (ulong)streamCount)
+        {
+            throw new ArgumentException(
+                $"MaxInflightRequests ({maxInflight}) must be at least streamCount ({streamCount}): each sub-stream gets MaxInflightRequests / streamCount",
+                nameof(options));
+        }
+        ValidateStreamConfiguration(table, streamOptions);
+        return streamOptions;
+    }
+
+    private ZerobusMultiplexedStream CreateMultiplexedStreamCore(
+        TableProperties table,
+        StreamAuth auth,
+        int streamCount,
+        MultiplexedStreamOptions? options,
+        RecordType recordType)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        var streamOptions = CheckMultiplexedCreate(table, auth, streamCount, options, recordType);
+        var bridge = MultiplexedHeadersBridge(auth);
+        var nativeOpts = NativeInterop.ConvertConfig(streamOptions);
+        IntPtr ptr;
+        if (bridge is not null)
+        {
+            ptr = CreateMultiplexedWithHeadersProvider(table, bridge, streamCount, nativeOpts);
+        }
+        else
+        {
+            // MultiplexedHeadersBridge allows no other StreamAuth.
+            var oauth = (StreamAuth.OAuthCredentials)auth;
+            ptr = NativeInterop.SdkCreateMultiplexedStream(
+                _ptr, table, oauth.ClientId, oauth.ClientSecret, streamCount, nativeOpts);
+        }
+        // _ptr is all the native call got, so keep this SDK (and its finalizer)
+        // from running until the create returned.
+        GC.KeepAlive(this);
+        return ZerobusMultiplexedStream.Wrap(ptr);
+    }
+
+    // The one place that lists the StreamAuth kinds: the headers provider's
+    // bridge, or null for OAuth. It runs before any native work.
+    private static HeadersProviderBridge? MultiplexedHeadersBridge(StreamAuth auth) => auth switch
+    {
+        StreamAuth.OAuthCredentials => null,
+        StreamAuth.HeadersProviderAuth headers => new HeadersProviderBridge(headers.Provider),
+        _ => throw new ArgumentException($"Unsupported StreamAuth: {auth}", nameof(auth)),
+    };
+
+    // A failure of the P/Invoke stub itself (a missing native library or entry
+    // point) happens before the FFI takes anything, so it is the only failure
+    // after which the caller still owns what it passed.
+    private static bool FailedBeforeNativeCall(Exception e) =>
+        e is DllNotFoundException or EntryPointNotFoundException;
+
+    private IntPtr CreateMultiplexedWithHeadersProvider(
+        TableProperties table,
+        HeadersProviderBridge bridge,
+        int streamCount,
+        CStreamConfigurationOptions nativeOpts)
+    {
+        // The FFI owns the bridge handle once called and frees it exactly once,
+        // also when the create fails. It is allocated last, after the managed
+        // work; an out-of-memory in the P/Invoke marshalling can still leak it.
+        var handle = GCHandle.Alloc(bridge);
+        try
+        {
+            return NativeInterop.SdkCreateMultiplexedStreamWithHeadersProvider(
+                _ptr, table, bridge, GCHandle.ToIntPtr(handle), streamCount, nativeOpts);
+        }
+        catch (Exception e) when (FailedBeforeNativeCall(e))
+        {
+            handle.Free();
+            throw;
+        }
+    }
+
     /// <summary>
     /// Recreates a JSON or Protocol Buffer stream from an existing stream.
     /// This is used for recovery scenarios where a stream needs to be re-established
