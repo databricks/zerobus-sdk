@@ -33,6 +33,8 @@
 ### Bug Fixes
 
 - Fixed `MultiplexedStream::close()` failing with "closed by server without errors" on streams with recovery disabled, when every record was acknowledged.
+- `ParseError::UnknownTypeName` now omits the schema type name from its
+  `Display` message.
 
 ### Documentation
 
