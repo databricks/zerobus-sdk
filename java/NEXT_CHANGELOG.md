@@ -37,18 +37,6 @@
   base64 encoding of the bytes, and the SDK sends the decoded bytes as binary gRPC metadata. Names
   beginning with `grpc-` and ending in `-bin` are reserved and rejected.
 
-- Behavior change (no API change): stream creation and recovery retries now wait
-  `recoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
-  `recoveryBackoffMs` interval. The wait is never shorter than `recoveryBackoffMs`; with
-  the default 2 s it is 2–4 s per retry. If the server rejects a stream with
-  ResourceExhausted and sends a RetryInfo delay, the retry waits at least that delay,
-  plus jitter. Recovery of a gRPC stream after a failure also waits once before its
-  first reconnect (2–4 s by default), so streams the server drops together don't
-  reconnect together. A gRPC stream that ends cleanly from the server reconnects immediately; an Arrow Flight rotation waits 0.5–1.5× the base.
-
-  With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC stream waits 10–20 s, since its first reconnect also waits. To keep the
-  total retry window close to the previous one, lower `recoveryRetries`.
-
 ### Bug Fixes
 
 - Fix `AckCallback` notifications being silently dropped after a callback throws. An exception from `onAck` or `onError` was left pending on the SDK thread that ran the callback, so every later callback on that thread, including callbacks of other streams, failed without reaching Java. The exception is now cleared and normally logged at ERROR level with its stack trace through the SDK's SLF4J logger (visible when an SLF4J binding is configured; if logging itself fails, the exception is dropped), and later callbacks are delivered. Callbacks also no longer leave the thrown exception and the `onError` message referenced by native code after they return.
@@ -71,6 +59,18 @@
   `release-java.yml` imports through `macos-binaries-release`.
 
 ### Breaking Changes
+
+- Behavior change (no API change): stream creation and recovery retries now wait
+  `recoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
+  `recoveryBackoffMs` interval. The wait is never shorter than `recoveryBackoffMs`; with
+  the default 2 s it is 2–4 s per retry. If the server rejects a stream with
+  ResourceExhausted and sends a RetryInfo delay, the retry waits at least that delay,
+  plus jitter. Recovery of a gRPC stream after a failure also waits once before its
+  first reconnect (2–4 s by default), so streams the server drops together don't
+  reconnect together. A gRPC stream that ends cleanly from the server reconnects immediately; an Arrow Flight rotation waits 0.5–1.5× the base.
+
+  With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC stream waits 10–20 s, since its first reconnect also waits. To keep the
+  total retry window close to the previous one, lower `recoveryRetries`.
 
 ### Deprecations
 

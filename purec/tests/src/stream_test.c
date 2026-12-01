@@ -977,6 +977,33 @@ zb_cleanup:
     fake_zerobus_stop(service);
 }
 
+/* A healthy stream that the server ends again and again, with progress in
+ * between, keeps recovering: each loss is a new run with a fresh budget, so
+ * five losses don't exhaust the two retries of make_fast_stream. */
+static void test_recovery_budget_resets_on_progress(void)
+{
+    const fake_zerobus_options_t options = {.fail_after = 100, .fail_calls = 5};
+    fake_zerobus_t *service = NULL;
+    zerobus_sdk_t *sdk = NULL;
+    zerobus_stream_t *stream = NULL;
+    uint64_t digest = FAKE_ZEROBUS_DIGEST_SEED;
+    REQUIRE_OK(fake_zerobus_start(&options, &service));
+    sdk = make_sdk_for(service);
+    stream = make_fast_stream(sdk, true, false, NULL);
+    REQUIRE(stream != NULL);
+
+    REQUIRE_OK(ingest_ids(stream, 0, 1000, &digest));
+    CHECK_OK(zerobus_stream_flush(stream, NULL));
+    CHECK_OK(zerobus_stream_close(stream, NULL));
+    CHECK_EQ_INT(fake_zerobus_calls(service), 6);
+    CHECK(fake_zerobus_digest(service) == digest);
+
+zb_cleanup:
+    zerobus_stream_free(stream);
+    zerobus_sdk_free(sdk);
+    fake_zerobus_stop(service);
+}
+
 /* Ingests count records {"id":<first + i>} as one batch, which must get
  * offset expected, and adds them to *digest. */
 static zerobus_status_t ingest_batch(zerobus_stream_t *stream, unsigned first,
@@ -1871,6 +1898,7 @@ int main(void)
     test_stream_out_handle_untouched_on_failure();
     test_delivery();
     test_recovery();
+    test_recovery_budget_resets_on_progress();
     test_batch_delivery();
     test_wait_for_offset();
     test_batch_validation();

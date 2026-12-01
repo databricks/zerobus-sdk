@@ -8,6 +8,8 @@
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
 
+### Breaking Changes
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `RecoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
   `RecoveryBackoffMs` interval. The wait is never shorter than `RecoveryBackoffMs`; with

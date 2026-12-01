@@ -3164,3 +3164,45 @@ func TestCoreStreamLostStreamAfterFailedOpenGetsFreshBudget(t *testing.T) {
 		t.Fatalf("want %d Open attempts, got %d", want, got)
 	}
 }
+
+// timedOpener records when each Open happens, for timing a reconnect.
+type timedOpener struct {
+	*fakeOpener
+	mu    sync.Mutex
+	opens []time.Time
+}
+
+func (t *timedOpener) Open(ctx context.Context, p transport.StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
+	t.mu.Lock()
+	t.opens = append(t.opens, time.Now())
+	t.mu.Unlock()
+	return t.fakeOpener.Open(ctx, p)
+}
+
+// Pins a documented divergence from Rust. After a clean end of stream with no
+// close signal, the Rust gRPC supervisor reconnects at once, but PureGo waits
+// the retry delay first. Only the reconnect after the clean EOF is timed.
+func TestCoreStreamCleanEOFWaitsBeforeReconnectUnlikeRust(t *testing.T) {
+	const base = 100 * time.Millisecond
+	ended := newFakeRPC()
+	ended.close()
+	open := newFakeRPC()
+	opener := &timedOpener{fakeOpener: newFakeOpener(ended, open)}
+	cfg := testConfig()
+	cfg.RecoveryRetries = 2
+	cfg.RecoveryBackoff = base
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	waitCondition(t, func() bool {
+		opener.mu.Lock()
+		defer opener.mu.Unlock()
+		return len(opener.opens) >= 2
+	}, 5*time.Second)
+	opener.mu.Lock()
+	gap := opener.opens[1].Sub(opener.opens[0])
+	opener.mu.Unlock()
+	if gap < base {
+		t.Fatalf("reconnect after a clean EOF came %v after the stream ended, want at least %v", gap, base)
+	}
+}

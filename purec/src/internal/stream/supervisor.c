@@ -20,6 +20,9 @@
 #define END_REPORT_MS 1000u
 /* While opening a call, how often to check whether the stream stops. */
 #define OPEN_POLL_MS 100u
+/* As in PureGo's RecoveryResetAfter: a connection that stays open this long
+ * resets the retry budget, as durable progress does. */
+#define RECOVERY_RESET_AFTER_MS 15000u
 
 /* Whether free or close stopped the stream. */
 static bool stopping(zerobus_stream_t *stream)
@@ -410,7 +413,19 @@ void *zb_supervisor_main(void *arg)
                 failures = 0;
             }
             after_lost_stream = true;
+            /* Durable progress or a long enough connection resets the budget,
+             * as in PureGo (resetRecoveryBudget). Without it, a healthy stream
+             * that the server rotates every so often would run out of retries.
+             */
+            zerobus_offset_t acked_at_open = atomic_load(&stream->acked);
+            zb_deadline_t reset_at =
+                zb_deadline_after_ms(RECOVERY_RESET_AFTER_MS);
             status = run_attempt(stream, &attempt, &message);
+            if (atomic_load(&stream->acked) > acked_at_open ||
+                zb_deadline_expired(reset_at)) {
+                failures = 0;
+                after_lost_stream = false;
+            }
             if (status == ZEROBUS_STATUS_OK) {
                 break;
             }
