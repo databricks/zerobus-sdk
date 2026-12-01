@@ -287,6 +287,7 @@ class ZerobusSdk:
         unity_catalog_url: str,
         application_name: Optional[str] = None,
         connection_per_stream: bool = True,
+        producer_id: Optional[str] = None,
     ):
         """
         Create a Zerobus SDK instance.
@@ -301,8 +302,15 @@ class ZerobusSdk:
             connection_per_stream: Whether each JSON/protobuf stream gets a
                 dedicated gRPC connection. Defaults to True. Set to False to
                 share one connection across streams.
+            producer_id: Optional producer id: the name of the application or
+                component that writes the data. The SDK sends it as a
+                "producer/<id>" token in the user-agent header, after the SDK
+                prefix and before the application name. Surrounding whitespace is
+                trimmed and a blank value means no producer id. It must be at most
+                128 bytes of ASCII letters, digits and !#$%&'*+-.^_`|~/; otherwise
+                NonRetriableException is raised.
         """
-        self._inner = _RustZerobusSdk(host, unity_catalog_url, application_name, connection_per_stream)
+        self._inner = _RustZerobusSdk(host, unity_catalog_url, application_name, connection_per_stream, producer_id)
 
     def create_arrow_stream(
         self, table_name: str, schema, client_id: str, client_secret: str, options=None

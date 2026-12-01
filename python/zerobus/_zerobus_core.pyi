@@ -434,6 +434,7 @@ class sync:
             unity_catalog_url: str,
             application_name: Optional[str] = None,
             connection_per_stream: bool = True,
+            producer_id: Optional[str] = None,
         ) -> None:
             """
             Create a synchronous Zerobus SDK instance.
@@ -446,6 +447,13 @@ class sync:
                     gRPC requests toward the Zerobus server.
                 connection_per_stream: Whether each JSON/protobuf stream gets a
                     dedicated gRPC connection. Defaults to True.
+                producer_id: Optional producer id: the name of the application or
+                    component that writes the data. The SDK sends it as a
+                    "producer/<id>" token in the user-agent header, after the SDK
+                    prefix and before the application name. Surrounding whitespace is
+                    trimmed and a blank value means no producer id. It must be at most
+                    128 bytes of ASCII letters, digits and !#$%&'*+-.^_`|~/; otherwise
+                    NonRetriableException is raised.
             """
             ...
 
@@ -698,6 +706,7 @@ class aio:
             unity_catalog_url: str,
             application_name: Optional[str] = None,
             connection_per_stream: bool = True,
+            producer_id: Optional[str] = None,
         ) -> None:
             """
             Create an asynchronous Zerobus SDK instance.
@@ -710,6 +719,13 @@ class aio:
                     gRPC requests toward the Zerobus server.
                 connection_per_stream: Whether each JSON/protobuf stream gets a
                     dedicated gRPC connection. Defaults to True.
+                producer_id: Optional producer id: the name of the application or
+                    component that writes the data. The SDK sends it as a
+                    "producer/<id>" token in the user-agent header, after the SDK
+                    prefix and before the application name. Surrounding whitespace is
+                    trimmed and a blank value means no producer id. It must be at most
+                    128 bytes of ASCII letters, digits and !#$%&'*+-.^_`|~/; otherwise
+                    NonRetriableException is raised.
             """
             ...
 
