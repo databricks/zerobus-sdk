@@ -1380,7 +1380,7 @@ Fluent builder for `ZerobusSdk`, returned by [`ZerobusSdk.builder()`](#zerobussd
 - `unityCatalogEndpoint(String)` - The Databricks workspace URL, used for Unity Catalog and OAuth.
   Streams that use a `HeadersProvider` can omit it.
 - `applicationName(String)` - Application identifier for the `user-agent` header. Pass `null` to omit.
-- `producerId(String)` - Producer id: the name of the application or component that writes the data. The SDK sends it as a `producer/<id>` token in the `user-agent` header, after the SDK prefix and before the application name. Pass `null` or a blank value to omit. After trimming, it must be at most 128 bytes of ASCII letters, digits and ``!#$%&'*+-.^_`|~/``; otherwise `build()` throws `NonRetriableException`.
+- `producerId(String)` - Producer id: the name of the application or component that writes the data. The SDK sends it as a `producer/<id>` token in the `user-agent` header, after the SDK prefix and before the application name. Pass `null` or a blank value to omit; the last call wins. After trimming, it must be at most 128 bytes of ASCII letters, digits and ``!#$%&'*+-.^_`|~/``; otherwise `build()` throws `NonRetriableException`. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value.
 - `connectionPerStream(boolean)` - Dedicated connection per JSON/protobuf stream. Defaults to `true`.
 - `tlsOptions(TlsOptions)` - TLS settings. Defaults to the operating system's CA certificates.
 - `build()` - Creates the SDK. Throws `IllegalStateException` if the server endpoint is not set.

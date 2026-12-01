@@ -33,8 +33,8 @@
   name of the application or component that writes the data. The SDK sends it
   as a `producer/<id>` token in the `user-agent` header, after the SDK prefix
   and before the application name. `null` or a blank value means no producer
-  id. A value longer than 128 bytes or with a character outside ASCII letters,
-  digits and ``!#$%&'*+-.^_`|~/`` makes `build()` throw
+  id, and the last call wins. A value longer than 128 bytes or with a character
+  outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/`` makes `build()` throw
   `NonRetriableException`. The default `user-agent` is unchanged.
 - Add `TlsOptions` to configure TLS: trust only the CA certificates you add
   (`trustSystemRoots(false)`), add CA certificates as PEM text or as files, present a client
@@ -65,9 +65,10 @@
 ### Internal Changes
 
 - Bumped the native JNI ABI version to 4 for the new federated stream-creation
-  methods, the TLS-options constructor, and the producer id option. Release a `jni/v*` build from this
-  source before the Java release, and rebuild any laptop-built macOS dylibs that
-  `release-java.yml` imports through `macos-binaries-release`.
+  methods, the TLS-options constructor, and the producer id option. Release a
+  `jni/v*` build from this source before the Java release, and rebuild any
+  laptop-built macOS dylibs that `release-java.yml` imports through
+  `macos-binaries-release`.
 
 ### Breaking Changes
 

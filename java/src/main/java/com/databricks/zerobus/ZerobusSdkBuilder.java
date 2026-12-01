@@ -94,10 +94,10 @@ public final class ZerobusSdkBuilder {
    * Sets a producer id: the name of the application or component that writes the data. The SDK
    * sends it as a {@code producer/<id>} token in the HTTP {@code user-agent} header, after the SDK
    * prefix and before the application name. Pass {@code null}, or a value that is blank after
-   * trimming, to omit it. Leading and trailing whitespace is removed. After trimming, the value
-   * must be at most 128 bytes of ASCII letters, digits and {@code !#$%&'*+-.^_`|~/}; otherwise
-   * {@link #build()} throws {@link NonRetriableException}. A {@code user-agent} value returned by a
-   * {@link HeadersProvider} is sent before the SDK value.
+   * trimming, to omit it. The last call wins. Leading and trailing whitespace is removed. After
+   * trimming, the value must be at most 128 bytes of ASCII letters, digits and {@code
+   * !#$%&'*+-.^_`|~/}; otherwise {@link #build()} throws {@link NonRetriableException}. A {@code
+   * user-agent} value returned by a {@link HeadersProvider} is sent before the SDK value.
    *
    * @param producerId the producer id, for example {@code "ingest-service-1"}, or {@code null}
    * @return this builder for method chaining
