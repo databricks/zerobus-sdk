@@ -64,11 +64,11 @@ type multiplexedFailure struct {
 // unchanged; WithMaxBufferedPayloadBytes is a per-lane limit, so the stream
 // can buffer up to streamCount times that value.
 //
-// It opens the lanes concurrently, each after a random delay of up to 1
-// second, and waits until every lane is open, whether or not WithWaitForReady
-// is set. ctx bounds the whole creation. If any lane fails to open, it closes
-// the lanes that opened and returns the error of the lowest-index lane that
-// failed.
+// It opens the lanes concurrently and waits until every lane is open, whether
+// or not WithWaitForReady is set. With more than one lane, each lane opens
+// after a random delay of up to 1 second. ctx bounds the whole creation. If
+// any lane fails to open, it closes the lanes that opened and returns the
+// error of the lowest-index lane that failed.
 //
 // Multiplexed streams are a Beta API.
 func (s *SDK) CreateMultiplexedStream(

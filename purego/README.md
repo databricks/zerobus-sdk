@@ -87,9 +87,10 @@ defer mux.Close()
 ```
 
 - The lane count is between 1 and `MaxMultiplexedStreams` (64).
-  `CreateMultiplexedStream` opens all lanes, each after a random delay of up to
-  1 second, and waits until every lane is open. If one lane fails to open, it
-  closes the others and returns the error.
+  `CreateMultiplexedStream` opens all lanes and waits until every lane is
+  open. With more than one lane, each lane opens after a random delay of up
+  to 1 second. If one lane fails to open, it closes the others and returns
+  the error.
 - `WithMaxInflight` is the budget for the whole multiplexed stream. It counts
   ingest calls, not records, and the lanes split it evenly, so it must be at
   least the lane count. `WithAckCallback` is rejected, and `WithWaitForReady`
