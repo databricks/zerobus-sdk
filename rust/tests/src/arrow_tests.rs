@@ -330,7 +330,7 @@ mod arrow_flight_tests {
         }
 
         #[tokio::test]
-        async fn test_stream_creation_retry_backoff_doubles(
+        async fn test_stream_creation_retries_wait_jittered_base(
         ) -> Result<(), Box<dyn std::error::Error>> {
             setup_tracing();
 
@@ -364,15 +364,63 @@ mod arrow_flight_tests {
                 .await?;
             let elapsed = start_time.elapsed();
 
-            // A fixed 50ms interval waits 150ms in total. Doubling from 50ms waits at
-            // least 50 + 100 + 200 = 350ms; jitter only adds to that.
+            // Each retry waits at least the 50ms base: 3 * 50 = 150ms in total.
             assert!(
-                elapsed >= std::time::Duration::from_millis(350),
-                "three retries from a 50ms base must back off exponentially, took {elapsed:?}"
+                elapsed >= std::time::Duration::from_millis(150),
+                "three retries from a 50ms base must each wait the base, took {elapsed:?}"
             );
             assert_eq!(mock_server.connection_count(), 4);
             assert!(!stream.is_closed());
 
+            Ok(())
+        }
+
+        /// A `ResourceExhausted` status carrying `RetryInfo` must wait at least the
+        /// server's delay before the retry, even when the SDK's own base is shorter.
+        #[tokio::test]
+        async fn test_stream_creation_honors_server_retry_info(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            use tonic_types::{ErrorDetails, StatusExt};
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let throttled = tonic::Status::with_error_details(
+                tonic::Code::ResourceExhausted,
+                "Stream creation rate exceeded",
+                ErrorDetails::with_retry_info(Some(std::time::Duration::from_millis(300))),
+            );
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::FailSetup { status: throttled }],
+                )
+                .await;
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let start_time = std::time::Instant::now();
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(create_test_arrow_schema())
+                .recovery(true)
+                .recovery_retries(1)
+                .recovery_backoff_ms(10)
+                .build_arrow()
+                .await?;
+            let elapsed = start_time.elapsed();
+
+            // The 10ms base is shorter than the 300ms the server asked for, so the
+            // retry waits at least 300ms.
+            assert!(
+                elapsed >= std::time::Duration::from_millis(300),
+                "retry must wait the server's RetryInfo delay, took {elapsed:?}"
+            );
+            assert!(!stream.is_closed());
             Ok(())
         }
 
@@ -2001,8 +2049,8 @@ mod arrow_flight_tests {
         }
 
         #[tokio::test]
-        async fn test_recovery_backoff_doubles_per_failed_reconnect(
-        ) -> Result<(), Box<dyn std::error::Error>> {
+        async fn test_recovery_retries_wait_jittered_base() -> Result<(), Box<dyn std::error::Error>>
+        {
             setup_tracing();
 
             let (mock_server, server_url) = start_mock_flight_server().await?;
@@ -2052,11 +2100,10 @@ mod arrow_flight_tests {
             stream.flush().await?;
             let elapsed = start_time.elapsed();
 
-            // Three reconnect attempts. A fixed 50ms interval waits 150ms in total;
-            // doubling from 50ms waits at least 50 + 100 + 200 = 350ms.
+            // Three reconnect attempts, each waiting at least the 50ms base.
             assert!(
-                elapsed >= std::time::Duration::from_millis(350),
-                "recovery from a 50ms base must back off exponentially, took {elapsed:?}"
+                elapsed >= std::time::Duration::from_millis(150),
+                "recovery from a 50ms base must wait the base before each reconnect, took {elapsed:?}"
             );
             assert_eq!(mock_server.connection_count(), 4);
 

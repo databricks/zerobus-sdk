@@ -176,12 +176,11 @@ func WithRecoveryTimeout(d time.Duration) StreamOption {
 }
 
 // WithRecoveryBackoff sets the base delay between consecutive recovery
-// attempts. The SDK waits at least this long before retrying. The delay doubles
-// after each consecutive failed attempt, up to 15 seconds (or d, if larger), and
-// a random jitter of up to the same amount is added, which spreads out retries
-// from streams that fail at the same time. With the default, retries wait
-// 2–4s, 4–8s, 8–16s, then 15–30s. A non-positive value keeps the default
-// (2 seconds).
+// attempts. The SDK waits at least this long before retrying, plus a random
+// jitter of up to the same amount, which spreads out retries from streams that
+// fail at the same time. With the default, each retry waits 2–4s. If the server
+// sends a RetryInfo delay with a ResourceExhausted rejection, the wait is at
+// least that delay. A non-positive value keeps the default (2 seconds).
 func WithRecoveryBackoff(d time.Duration) StreamOption {
 	return func(c *streamConfig) { c.cfg.RecoveryBackoff = d }
 }

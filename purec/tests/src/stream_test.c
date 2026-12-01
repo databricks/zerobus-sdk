@@ -1460,10 +1460,9 @@ static zerobus_headers_provider_t *new_counting(counting_t *counting)
     return provider;
 }
 
-/* Retries of a refused open back off exponentially, as in the Rust core: from
- * a 50 ms base, three retries wait at least 50 + 100 + 200 = 350 ms, where a
- * fixed interval would wait 150 ms. Jitter only adds to that. */
-static void test_open_retries_back_off_exponentially(void)
+/* Each retry of a refused open waits at least the 50 ms base, so three retries
+ * wait at least 150 ms. */
+static void test_open_retries_wait_the_base(void)
 {
     const fake_zerobus_options_t options = {.refuse_status = 14};
     fake_zerobus_t *service = NULL;
@@ -1475,7 +1474,7 @@ static void test_open_retries_back_off_exponentially(void)
     zb_deadline_t floor = 0;
     REQUIRE_OK(fake_zerobus_start(&options, &service));
     sdk = make_sdk_for(service);
-    floor = zb_deadline_after_ms(350);
+    floor = zb_deadline_after_ms(150);
     CHECK_EQ_INT(build_stream(sdk, &o, &stream, &err),
                  ZEROBUS_STATUS_UNAVAILABLE);
     zerobus_error_free(err);
@@ -1878,7 +1877,7 @@ int main(void)
     test_batch_recovery();
     test_failure_without_recovery();
     test_open_refused();
-    test_open_retries_back_off_exponentially();
+    test_open_retries_wait_the_base();
     test_oauth();
     test_flush_timeout();
     test_lack_of_ack();

@@ -71,9 +71,10 @@ superviseLoop:
 			if !openedOnce {
 				backoffCtx = firstOpenCtx
 			}
-			// Exponential and jittered, matching the Rust core, so streams
-			// rejected together don't all retry together.
-			timer := time.NewTimer(recoveryBackoffDelay(cs.cfg.RecoveryBackoff, failedAttempts-1))
+			// Jittered, and at least the server's RetryInfo delay when it sent one,
+			// matching the Rust core, so streams rejected together don't all retry
+			// together.
+			timer := time.NewTimer(retryDelay(cs.cfg.RecoveryBackoff, err))
 			select {
 			case <-timer.C:
 			case <-lifecycleCtx.Done():

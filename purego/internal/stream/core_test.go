@@ -896,7 +896,7 @@ func TestCoreStreamRecoveryAfterLostStreamGetsRetriesPlusOneReconnects(t *testin
 	}
 }
 
-func TestCoreStreamRecoveryBackoffDoubles(t *testing.T) {
+func TestCoreStreamRecoveryWaitsJitteredBaseBeforeEachReconnect(t *testing.T) {
 	rpcs := []*fakeRPC{newFakeRPC(), newFakeRPC(), newFakeRPC(), newFakeRPC(), newFakeRPC()}
 	for _, rpc := range rpcs {
 		rpc.close()
@@ -915,10 +915,9 @@ func TestCoreStreamRecoveryBackoffDoubles(t *testing.T) {
 	if got := fo.openCount(); got != 5 {
 		t.Fatalf("want 5 Open attempts, got %d", got)
 	}
-	// Four waits. A fixed 20ms interval waits 80ms in total. Doubling from
-	// 20ms waits at least 20 + 40 + 80 + 160 = 300ms; jitter only adds to that.
-	if elapsed < 300*time.Millisecond {
-		t.Fatalf("four retries from a 20ms base must back off exponentially, took %v", elapsed)
+	// Four waits, each at least the 20ms base: 80ms in total.
+	if elapsed < 80*time.Millisecond {
+		t.Fatalf("four retries from a 20ms base must each wait the base, took %v", elapsed)
 	}
 }
 

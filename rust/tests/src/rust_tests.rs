@@ -3500,7 +3500,7 @@ mod failure_scenarios_tests {
         }
 
         #[tokio::test]
-        async fn test_stream_creation_retry_backoff_doubles(
+        async fn test_stream_creation_retries_wait_jittered_base(
         ) -> Result<(), Box<dyn std::error::Error>> {
             setup_tracing();
 
@@ -3536,11 +3536,10 @@ mod failure_scenarios_tests {
                 .await?;
             let elapsed = start_time.elapsed();
 
-            // A fixed 50ms interval waits 150ms in total. Doubling from 50ms waits at
-            // least 50 + 100 + 200 = 350ms; jitter only adds to that.
+            // Each retry waits at least the 50ms base: 3 * 50 = 150ms in total.
             assert!(
-                elapsed >= std::time::Duration::from_millis(350),
-                "three retries from a 50ms base must back off exponentially, took {elapsed:?}"
+                elapsed >= std::time::Duration::from_millis(150),
+                "three retries from a 50ms base must each wait the base, took {elapsed:?}"
             );
             assert!(!stream.is_closed());
 

@@ -122,9 +122,9 @@ class _PersistentStreamBuilderBase:
     def recovery_backoff_ms(self, ms: int):
         """Set the base backoff time in milliseconds between retries.
 
-        The delay doubles after each consecutive failed attempt, up to 15 s (or this
-        value, if larger), and a random jitter of up to the same amount is added, so a
-        single wait can reach 30 s.
+        Each wait is this value plus random jitter of up to the same amount, so it lies
+        between this value and twice this value. A server RetryInfo delay, when it sends
+        one, is a minimum for the wait.
         """
         self._settings["recovery_backoff_ms"] = _int_in_range("recovery_backoff_ms", ms)
         return self

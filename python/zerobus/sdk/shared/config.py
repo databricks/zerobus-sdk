@@ -63,9 +63,10 @@ Args:
     recovery_timeout_ms: Timeout for stream recovery in milliseconds (for one
         attempt of recovery). Default: 15000
     recovery_backoff_ms: Base backoff time in milliseconds between stream creation
-        and recovery retries. The delay doubles after each consecutive failed attempt,
-        up to 15 s (or this value, if larger), and a random jitter of up to the same
-        amount is added, so a single wait can reach 30 s. Default: 2000
+        and recovery retries. Each wait is this value plus random jitter of up to the
+        same amount, so it lies between this value and twice this value. A server
+        RetryInfo delay, when it sends one, is a minimum for the wait. A value of 0
+        retries immediately unless the server sends a RetryInfo delay.
     recovery_retries: Number of retries for stream recovery. Default: 4
     server_lack_of_ack_timeout_ms: The number of ms in which, if we do not
         receive an acknowledgement, the server is considered unresponsive.

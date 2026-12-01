@@ -72,10 +72,9 @@ type Config struct {
 	// lost stream gets RecoveryRetries+1 reconnect attempts (see afterLostStream
 	// in supervise).
 	RecoveryRetries int
-	// RecoveryBackoff is the base wait between reconnect attempts. The wait
-	// doubles after each consecutive failure, up to 15s (or RecoveryBackoff if
-	// larger), and random jitter of up to the same amount is added; see
-	// recoveryBackoffDelay.
+	// RecoveryBackoff is the base wait between reconnect attempts. Each wait is
+	// this value plus random jitter of up to the same amount. A server RetryInfo
+	// delay, when it sends one, is a minimum for the wait; see retryDelay.
 	RecoveryBackoff time.Duration
 	// RecoveryTimeout bounds each Open attempt.
 	RecoveryTimeout time.Duration

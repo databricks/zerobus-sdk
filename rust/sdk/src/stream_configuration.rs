@@ -79,10 +79,10 @@ pub struct StreamConfigurationOptions {
 
     /// Base backoff time in milliseconds between stream creation and recovery retry attempts.
     ///
-    /// The SDK waits at least this long before retrying. The delay doubles after each
-    /// consecutive failed attempt, up to 15 seconds (or this value, if larger), and a
-    /// random jitter of up to the same amount is added. With the default, retries wait
-    /// 2–4 s, 4–8 s, 8–16 s, then 15–30 s. The jitter spreads out retries from clients
+    /// The SDK waits at least this long before retrying. Each wait is this value plus random jitter
+    /// of up to the same amount, so it lies between this value and twice this value. A server
+    /// RetryInfo delay, when it sends one, is a minimum for the wait. A value of 0 retries
+    /// immediately unless the server sends a RetryInfo delay.
     /// that fail at the same time. A value of 0 retries immediately.
     ///
     /// Default: 2,000 (2 seconds)

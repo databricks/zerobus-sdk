@@ -671,7 +671,7 @@ const stream = await sdk.createStream(
 | `maxInflightRequests` | 1,000,000 | Maximum number of unacknowledged requests |
 | `recovery` | true | Enable automatic stream recovery |
 | `recoveryTimeoutMs` | 15,000 | Timeout for recovery operations (ms) |
-| `recoveryBackoffMs` | 2,000 | Base delay between retry attempts (ms); doubles per failure up to 15 s, plus jitter of up to the same amount (a single wait can reach 30 s) |
+| `recoveryBackoffMs` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a server RetryInfo delay, when sent, is a minimum |
 | `recoveryRetries` | 4 | Maximum number of recovery attempts |
 | `flushTimeoutMs` | 300,000 | Timeout for flush operations (ms) |
 | `serverLackOfAckTimeoutMs` | 60,000 | Server acknowledgment timeout (ms) |

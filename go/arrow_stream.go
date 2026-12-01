@@ -51,9 +51,9 @@ type ArrowStreamConfigurationOptions struct {
 	RecoveryTimeoutMs uint64
 
 	// Base delay between stream creation and recovery retries in milliseconds. The delay
-	// doubles after each consecutive failed attempt, up to 15 s (or this value, if larger),
-	// and a random jitter of up to the same amount is added, so a single wait can reach
-	// 30 s.
+	// Each wait is this value plus random jitter of up to the same amount, so it lies
+	// between this value and twice this value. A server RetryInfo delay, when it sends one,
+	// is a minimum for the wait.
 	// Default: 2,000
 	RecoveryBackoffMs uint64
 

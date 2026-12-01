@@ -1,45 +1,70 @@
 //! Delay between stream creation and recovery attempts.
 //!
 //! Clients that fail together, for example when the server rate-limits stream
-//! creation, retry together if they all wait the same fixed interval, and then
-//! fail together again. Doubling the delay after each failure and adding a random
-//! amount to it spreads those retries out over time.
+//! creation, retry together if they all wait the same fixed interval. Adding a
+//! random amount to each wait spreads those retries out. When the server says
+//! how long to wait (`google.rpc.RetryInfo` on a `ResourceExhausted` status),
+//! the wait is at least that long.
 
 use std::time::Duration;
 
 use rand::Rng;
 
-/// The un-jittered delay stops doubling at this value, unless the configured
-/// `recovery_backoff_ms` is already larger.
-pub(crate) const MAX_RECOVERY_BACKOFF_MS: u64 = 15_000;
-
-/// Returns how long to wait before retry number `retry_index` (0 for the first retry).
+/// Returns how long to wait before the next attempt.
 ///
-/// The un-jittered delay is `base_ms * 2^retry_index`, capped at the larger of
-/// `base_ms` and [`MAX_RECOVERY_BACKOFF_MS`]. A uniformly random jitter of up to that
-/// delay is added, so the result lies in `[delay, 2 * delay)`. The result is never
-/// shorter than `base_ms`, and a `base_ms` of 0 always gives zero.
-pub(crate) fn recovery_backoff_delay(base_ms: u64, retry_index: u32) -> Duration {
-    let cap_ms = base_ms.max(MAX_RECOVERY_BACKOFF_MS);
-    let factor = 1u64.checked_shl(retry_index).unwrap_or(u64::MAX);
-    let delay_ms = base_ms.saturating_mul(factor).min(cap_ms);
-    let jitter_ms = if delay_ms == 0 {
+/// Without a server hint the wait is `base_ms` plus a uniformly random jitter of up
+/// to `base_ms`, so it lies in `[base_ms, 2 * base_ms)`. With a server hint it is
+/// the larger of the hint and `base_ms`, plus jitter of up to that floor, so it is
+/// at least the server's delay. A `base_ms` of 0 with no hint gives zero.
+pub(crate) fn retry_delay(base_ms: u64, server_delay: Option<Duration>) -> Duration {
+    let floor_ms = match server_delay {
+        Some(delay) => u64::try_from(delay.as_millis())
+            .unwrap_or(u64::MAX)
+            .max(base_ms),
+        None => base_ms,
+    };
+    let jitter_ms = if floor_ms == 0 {
         0
     } else {
-        rand::rng().random_range(0..delay_ms)
+        rand::rng().random_range(0..floor_ms)
     };
-    Duration::from_millis(delay_ms.saturating_add(jitter_ms))
+    Duration::from_millis(floor_ms.saturating_add(jitter_ms))
 }
 
-/// Returns the delays for up to `retries` retries, computed by
-/// [`recovery_backoff_delay`] for retry indices starting at `first_retry_index`.
-/// Jitter is drawn lazily, as each delay is taken.
-pub(crate) fn recovery_backoff(
+/// Runs `attempt` until it succeeds, `should_retry` declines the error, or
+/// `retries` retries have been used. Waits [`retry_delay`] before each retry.
+///
+/// The first attempt runs at once. The wait after a failure depends on that
+/// failure's server hint, so this loop replaces a fixed-interval strategy.
+pub(crate) async fn retry_with_delays<T, F, Fut, C>(
     base_ms: u64,
-    first_retry_index: u32,
     retries: u32,
-) -> impl Iterator<Item = Duration> {
-    (0..retries).map(move |n| recovery_backoff_delay(base_ms, first_retry_index.saturating_add(n)))
+    mut attempt: F,
+    mut should_retry: C,
+) -> Result<T, crate::errors::ZerobusError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, crate::errors::ZerobusError>>,
+    C: FnMut(&crate::errors::ZerobusError) -> bool,
+{
+    let mut retries_used = 0u32;
+    loop {
+        match attempt().await {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                if retries_used >= retries || !should_retry(&error) {
+                    return Err(error);
+                }
+                let delay = retry_delay(base_ms, error.server_retry_delay());
+                tracing::debug!(
+                    backoff_ms = delay.as_millis() as u64,
+                    "Retrying after a failed attempt"
+                );
+                tokio::time::sleep(delay).await;
+                retries_used += 1;
+            }
+        }
+    }
 }
 
 /// Returns how long to wait before reconnecting after a server-initiated stream
@@ -59,87 +84,71 @@ mod tests {
 
     const SAMPLES: usize = 200;
 
-    fn assert_in_range(base_ms: u64, retry_index: u32, expected_floor_ms: u64) {
-        for _ in 0..SAMPLES {
-            let delay = recovery_backoff_delay(base_ms, retry_index);
-            assert!(
-                delay >= Duration::from_millis(expected_floor_ms)
-                    && delay < Duration::from_millis(2 * expected_floor_ms),
-                "retry {retry_index} with base {base_ms}ms waited {delay:?}, \
-                 expected [{expected_floor_ms}ms, {}ms)",
-                2 * expected_floor_ms
-            );
-        }
+    /// Whether every sampled wait lies in `[floor, ceiling)`.
+    fn all_waits_in(
+        base_ms: u64,
+        server: Option<Duration>,
+        floor: Duration,
+        ceiling: Duration,
+    ) -> bool {
+        (0..SAMPLES).all(|_| {
+            let delay = retry_delay(base_ms, server);
+            delay >= floor && delay < ceiling
+        })
     }
 
     #[test]
-    fn delay_doubles_per_retry_and_never_drops_below_base() {
-        assert_in_range(1_000, 0, 1_000);
-        assert_in_range(1_000, 1, 2_000);
-        assert_in_range(1_000, 2, 4_000);
-        assert_in_range(1_000, 3, 8_000);
+    fn no_hint_waits_base_plus_jitter_up_to_base() {
+        assert!(all_waits_in(
+            1_000,
+            None,
+            Duration::from_millis(1_000),
+            Duration::from_millis(2_000)
+        ));
+        let distinct: std::collections::HashSet<_> =
+            (0..SAMPLES).map(|_| retry_delay(1_000, None)).collect();
+        assert!(distinct.len() > 1, "{SAMPLES} waits were all equal");
     }
 
     #[test]
-    fn delay_stops_doubling_at_cap() {
-        assert_in_range(1_000, 4, MAX_RECOVERY_BACKOFF_MS);
-        assert_in_range(1_000, 30, MAX_RECOVERY_BACKOFF_MS);
+    fn server_hint_is_a_floor_with_jitter() {
+        assert!(all_waits_in(
+            2_000,
+            Some(Duration::from_secs(60)),
+            Duration::from_secs(60),
+            Duration::from_secs(120)
+        ));
     }
 
     #[test]
-    fn base_above_cap_is_not_reduced() {
-        assert_in_range(60_000, 0, 60_000);
-        assert_in_range(60_000, 5, 60_000);
+    fn server_hint_below_base_keeps_base_as_floor() {
+        assert!(all_waits_in(
+            2_000,
+            Some(Duration::from_millis(100)),
+            Duration::from_millis(2_000),
+            Duration::from_millis(4_000)
+        ));
     }
 
     #[test]
-    fn zero_base_never_waits() {
-        for retry_index in [0, 1, 10, u32::MAX] {
-            assert_eq!(recovery_backoff_delay(0, retry_index), Duration::ZERO);
-        }
+    fn zero_base_without_hint_never_waits() {
+        assert_eq!(retry_delay(0, None), Duration::ZERO);
+    }
+
+    #[test]
+    fn zero_base_with_hint_waits_the_hint() {
+        assert!(all_waits_in(
+            0,
+            Some(Duration::from_millis(500)),
+            Duration::from_millis(500),
+            Duration::from_millis(1_000)
+        ));
     }
 
     #[test]
     fn extreme_inputs_saturate_without_panicking() {
-        assert_eq!(
-            recovery_backoff_delay(u64::MAX, u32::MAX),
-            Duration::from_millis(u64::MAX)
-        );
-        assert_in_range(1, 63, MAX_RECOVERY_BACKOFF_MS);
-        assert_in_range(1, 64, MAX_RECOVERY_BACKOFF_MS);
-    }
-
-    #[test]
-    fn delay_is_jittered() {
-        let delays: std::collections::HashSet<_> = (0..SAMPLES)
-            .map(|_| recovery_backoff_delay(1_000, 0))
-            .collect();
-        assert!(
-            delays.len() > 1,
-            "{SAMPLES} samples drawn from a 1000ms range were all equal"
-        );
-    }
-
-    #[test]
-    fn strategy_yields_one_delay_per_retry() {
-        assert_eq!(recovery_backoff(1_000, 0, 0).count(), 0);
-        let delays: Vec<_> = recovery_backoff(1_000, 0, 4).collect();
-        assert_eq!(delays.len(), 4);
-        for (retry_index, delay) in delays.into_iter().enumerate() {
-            let floor = Duration::from_millis(1_000 << retry_index);
-            assert!(delay >= floor && delay < 2 * floor);
-        }
-    }
-
-    #[test]
-    fn strategy_can_start_at_a_later_retry() {
-        let delays: Vec<_> = recovery_backoff(1_000, 1, 3).collect();
-        assert_eq!(delays.len(), 3);
-        for (n, delay) in delays.into_iter().enumerate() {
-            let floor = Duration::from_millis(1_000 << (n + 1));
-            assert!(delay >= floor && delay < 2 * floor);
-        }
-        assert_eq!(recovery_backoff(1_000, u32::MAX, 2).count(), 2);
+        let _ = retry_delay(u64::MAX, None);
+        let _ = retry_delay(u64::MAX, Some(Duration::MAX));
     }
 
     #[cfg(feature = "arrow-flight")]
@@ -160,7 +169,6 @@ mod tests {
             "{SAMPLES} rotation delays were all equal"
         );
         assert_eq!(rotation_backoff_delay(0), Duration::ZERO);
-        // Saturates instead of overflowing.
         let _ = rotation_backoff_delay(u64::MAX);
     }
 }

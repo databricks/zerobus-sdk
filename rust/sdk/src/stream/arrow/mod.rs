@@ -18,7 +18,6 @@ use arrow_flight::error::FlightError;
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch, Mutex, Notify, Semaphore};
 use tokio::time::{timeout, Duration, Instant};
-use tokio_retry::RetryIf;
 use tracing::{debug, error, info, instrument, warn};
 
 pub use arrow_array::RecordBatch;
@@ -31,7 +30,7 @@ pub use self::options::{
     ArrowCompression, ArrowDictionaryHandling, ArrowStreamConfigurationOptions,
 };
 use self::supervisor::{Supervisor, SupervisorTaskHandle};
-use crate::backoff::recovery_backoff;
+use crate::backoff::retry_with_delays;
 use crate::errors::{should_retry_initial_connection, ZerobusError};
 use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::HeadersProvider;
@@ -266,9 +265,9 @@ impl ZerobusArrowStream {
     /// Creates a new Arrow Flight stream.
     ///
     /// If `recovery` is enabled in options, initial connection will be retried
-    /// up to `recovery_retries` times. The delay before each retry starts at
-    /// `recovery_backoff_ms`, doubles after each failure, and is jittered (see
-    /// `crate::backoff::recovery_backoff_delay`).
+    /// up to `recovery_retries` times. Each retry waits `recovery_backoff_ms` plus
+    /// jitter, or at least the server's `RetryInfo` delay when it sent one (see
+    /// `crate::backoff::retry_delay`).
     /// One available retry may refresh credentials after an authentication rejection;
     /// a second authentication rejection remains terminal.
     #[instrument(level = "debug", skip_all, fields(table_name = %table_properties.table_name))]
@@ -373,13 +372,6 @@ impl ZerobusArrowStream {
         let options = stream.options.clone();
         let headers_provider = Arc::clone(&stream.headers_provider);
         let request_bodies = stream.request_bodies.clone();
-        let strategy = recovery_backoff(options.recovery_backoff_ms, 0, options.recovery_retries)
-            .inspect(|delay| {
-                debug!(target: LOG_TARGET,
-                    backoff_ms = delay.as_millis() as u64,
-                    "Retrying Arrow stream creation"
-                )
-            });
 
         let create_attempt = || {
             let endpoint = endpoint.clone();
@@ -419,7 +411,13 @@ impl ZerobusArrowStream {
         let should_retry = |e: &ZerobusError| {
             should_retry_initial_connection(e, options.recovery, &mut auth_retry_available)
         };
-        let creation = RetryIf::spawn(strategy, create_attempt, should_retry).await;
+        let creation = retry_with_delays(
+            options.recovery_backoff_ms,
+            options.recovery_retries,
+            create_attempt,
+            should_retry,
+        )
+        .await;
 
         let connection = match creation {
             Ok(result) => result,

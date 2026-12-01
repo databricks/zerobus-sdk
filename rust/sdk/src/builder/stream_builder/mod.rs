@@ -334,8 +334,7 @@ impl<'a> StreamBuilder<'a> {
     }
 
     /// Set the base backoff time in milliseconds between stream creation and
-    /// recovery retries. The delay doubles after each failed attempt and is
-    /// jittered; see
+    /// recovery retries. Each wait is jittered; see
     /// [`StreamConfigurationOptions::recovery_backoff_ms`](crate::StreamConfigurationOptions::recovery_backoff_ms).
     pub fn recovery_backoff_ms(mut self, ms: u64) -> Self {
         self.core.recovery_backoff_ms = ms;

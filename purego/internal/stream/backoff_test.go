@@ -4,59 +4,73 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
 )
 
-const backoffSamples = 200
-
-func assertBackoffInRange(t *testing.T, base time.Duration, retryIndex int, floor time.Duration) {
+// errWithRetryInfo returns a gRPC error with the given code and a RetryInfo detail.
+func errWithRetryInfo(t *testing.T, code codes.Code, delay time.Duration) error {
 	t.Helper()
-	for range backoffSamples {
-		got := recoveryBackoffDelay(base, retryIndex)
-		if got < floor || got >= 2*floor {
-			t.Fatalf("retry %d with base %v waited %v, want [%v, %v)",
-				retryIndex, base, got, floor, 2*floor)
-		}
+	st, err := status.New(code, "rejected").WithDetails(
+		&errdetails.RetryInfo{RetryDelay: durationpb.New(delay)})
+	if err != nil {
+		t.Fatalf("WithDetails: %v", err)
 	}
+	return st.Err()
 }
 
-func TestRecoveryBackoffDoublesAndNeverDropsBelowBase(t *testing.T) {
-	assertBackoffInRange(t, time.Second, 0, time.Second)
-	assertBackoffInRange(t, time.Second, 1, 2*time.Second)
-	assertBackoffInRange(t, time.Second, 2, 4*time.Second)
-	assertBackoffInRange(t, time.Second, 3, 8*time.Second)
-}
-
-func TestRecoveryBackoffStopsDoublingAtCap(t *testing.T) {
-	assertBackoffInRange(t, time.Second, 4, maxRecoveryBackoff)
-	assertBackoffInRange(t, time.Second, 1000, maxRecoveryBackoff)
-	assertBackoffInRange(t, time.Nanosecond, 64, maxRecoveryBackoff)
-}
-
-func TestRecoveryBackoffKeepsBaseAboveCap(t *testing.T) {
-	assertBackoffInRange(t, time.Minute, 0, time.Minute)
-	assertBackoffInRange(t, time.Minute, 5, time.Minute)
-}
-
-func TestRecoveryBackoffNonPositiveBaseNeverWaits(t *testing.T) {
-	for _, base := range []time.Duration{0, -time.Second} {
-		if got := recoveryBackoffDelay(base, 3); got != 0 {
-			t.Fatalf("recoveryBackoffDelay(%v, 3) = %v, want 0", base, got)
-		}
-	}
-}
-
-func TestRecoveryBackoffSaturates(t *testing.T) {
-	if got := recoveryBackoffDelay(math.MaxInt64, math.MaxInt); got != math.MaxInt64 {
-		t.Fatalf("recoveryBackoffDelay(MaxInt64, MaxInt) = %v, want MaxInt64", got)
-	}
-}
-
-func TestRecoveryBackoffIsJittered(t *testing.T) {
+func TestRetryDelayWithoutHintIsBasePlusJitter(t *testing.T) {
 	seen := map[time.Duration]struct{}{}
-	for range backoffSamples {
-		seen[recoveryBackoffDelay(time.Second, 0)] = struct{}{}
+	for range 200 {
+		got := retryDelay(time.Second, nil)
+		if got < time.Second || got >= 2*time.Second {
+			t.Fatalf("retryDelay(1s) = %v, want [1s, 2s)", got)
+		}
+		seen[got] = struct{}{}
 	}
 	if len(seen) < 2 {
-		t.Fatalf("%d samples drawn from a 1s range were all equal", backoffSamples)
+		t.Fatal("200 waits were all equal; jitter is missing")
+	}
+}
+
+func TestRetryDelayHonorsServerRetryInfo(t *testing.T) {
+	err := errWithRetryInfo(t, codes.ResourceExhausted, 60*time.Second)
+	for range 200 {
+		got := retryDelay(2*time.Second, err)
+		if got < 60*time.Second || got >= 120*time.Second {
+			t.Fatalf("retryDelay with a 60s hint = %v, want [60s, 120s)", got)
+		}
+	}
+}
+
+func TestRetryDelayHintBelowBaseKeepsBaseFloor(t *testing.T) {
+	err := errWithRetryInfo(t, codes.ResourceExhausted, 100*time.Millisecond)
+	for range 200 {
+		got := retryDelay(2*time.Second, err)
+		if got < 2*time.Second || got >= 4*time.Second {
+			t.Fatalf("retryDelay with a 100ms hint = %v, want [2s, 4s)", got)
+		}
+	}
+}
+
+func TestRetryDelayIgnoresRetryInfoOnOtherCodes(t *testing.T) {
+	err := errWithRetryInfo(t, codes.Unavailable, time.Minute)
+	if got := retryDelay(time.Second, err); got >= 2*time.Second {
+		t.Fatalf("retryDelay with a hint on UNAVAILABLE = %v, want the base only", got)
+	}
+}
+
+func TestRetryDelayZeroBaseWithoutHintIsZero(t *testing.T) {
+	if got := retryDelay(0, nil); got != 0 {
+		t.Fatalf("retryDelay(0) = %v, want 0", got)
+	}
+}
+
+func TestRetryDelaySaturatesInsteadOfOverflowing(t *testing.T) {
+	if got := retryDelay(time.Duration(math.MaxInt64), nil); got != math.MaxInt64 {
+		t.Fatalf("retryDelay(MaxInt64) = %v, want MaxInt64", got)
 	}
 }

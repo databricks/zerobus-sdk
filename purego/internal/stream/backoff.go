@@ -4,39 +4,47 @@ import (
 	"math"
 	"math/rand/v2"
 	"time"
+
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
-// maxRecoveryBackoff caps the un-jittered reconnect delay, unless
-// Config.RecoveryBackoff is already larger. It matches MAX_RECOVERY_BACKOFF_MS
-// in rust/sdk/src/backoff.rs.
-const maxRecoveryBackoff = 15 * time.Second
-
-// recoveryBackoffDelay returns how long to wait before retry number retryIndex
-// (0 for the first retry). Streams that fail together, for example when the
-// server rate-limits stream creation, would retry together after a fixed
-// interval; doubling the delay and adding a random amount spreads them out.
+// retryDelay returns how long to wait before the next attempt, matching
+// retry_delay in rust/sdk/src/backoff.rs.
 //
-// The un-jittered delay is base doubled retryIndex times, capped at the larger
-// of base and maxRecoveryBackoff. A uniformly random jitter of up to that delay
-// is added, so the result lies in [delay, 2*delay). It is never shorter than
-// base, and a non-positive base gives zero. This matches
-// recovery_backoff_delay in rust/sdk/src/backoff.rs.
-func recoveryBackoffDelay(base time.Duration, retryIndex int) time.Duration {
-	if base <= 0 {
+// Without a server hint the wait is base plus a uniformly random jitter of up to
+// base. With one, it is the larger of the hint and base, plus jitter of up to that
+// floor, so it is at least the server's delay. A non-positive base with no hint
+// gives zero.
+func retryDelay(base time.Duration, err error) time.Duration {
+	floor := base
+	if server, ok := serverRetryDelay(err); ok && server > floor {
+		floor = server
+	}
+	if floor <= 0 {
 		return 0
 	}
-	limit := max(base, maxRecoveryBackoff)
-	delay := base
-	for i := 0; i < retryIndex && delay < limit; i++ {
-		if delay > limit/2 {
-			delay = limit
-		} else {
-			delay *= 2
-		}
-	}
-	jitter := time.Duration(rand.Int64N(int64(delay)))
-	if delay > math.MaxInt64-jitter {
+	jitter := time.Duration(rand.Int64N(int64(floor)))
+	if floor > math.MaxInt64-jitter {
 		return math.MaxInt64
 	}
-	return delay + jitter
+	return floor + jitter
+}
+
+// serverRetryDelay returns the delay the server asked for in a google.rpc.RetryInfo
+// detail, for a ResourceExhausted status. It reports false otherwise.
+func serverRetryDelay(err error) (time.Duration, bool) {
+	st, ok := status.FromError(err)
+	if !ok || st.Code() != codes.ResourceExhausted {
+		return 0, false
+	}
+	for _, detail := range st.Details() {
+		info, ok := detail.(*errdetails.RetryInfo)
+		if !ok || info.GetRetryDelay() == nil {
+			continue
+		}
+		return info.GetRetryDelay().AsDuration(), true
+	}
+	return 0, false
 }

@@ -94,10 +94,10 @@ public class ArrowStreamConfigurationOptions {
    * Returns the base backoff delay between retry attempts.
    *
    * <p>This is the base delay before retrying stream creation or recovery. The SDK waits at least
-   * this long. The delay doubles after each consecutive failed attempt, up to 15 seconds (or this
-   * value, if larger), and a random jitter of up to the same amount is added, so a single wait can
-   * reach 30 seconds. With the default, retries wait 2-4 s, 4-8 s, 8-16 s, then 15-30 s. A value of
-   * 0 retries immediately.
+   * this long. Each wait is this value plus random jitter of up to the same amount, so it lies
+   * between this value and twice this value. A server RetryInfo delay, when it sends one, is a
+   * minimum for the wait. A value of 0 retries immediately unless the server sends a RetryInfo
+   * delay.
    *
    * <p>A server-initiated stream rotation is not a failure: its reconnect waits a random time
    * between half and 1.5 times this value, so this value on average.
@@ -263,9 +263,10 @@ public class ArrowStreamConfigurationOptions {
      * Sets the base backoff delay between retry attempts.
      *
      * <p>This is the base delay before retrying stream creation or recovery. The SDK waits at least
-     * this long. The delay doubles after each consecutive failed attempt, up to 15 seconds (or this
-     * value, if larger), and a random jitter of up to the same amount is added, so a single wait
-     * can reach 30 seconds. With the default, retries wait 2-4 s, 4-8 s, 8-16 s, then 15-30 s. A
+     * this long. Each wait is this value plus random jitter of up to the same amount, so it lies
+     * between this value and twice this value. A server RetryInfo delay, when it sends one, is a
+     * minimum for the wait. A value of 0 retries immediately unless the server sends a RetryInfo
+     * delay.
      * value of 0 retries immediately.
      *
      * <p>A server-initiated stream rotation is not a failure: its reconnect waits a random time
