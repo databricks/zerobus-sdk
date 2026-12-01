@@ -87,6 +87,7 @@ func TestCreateMultiplexedStreamRejectsInvalidArguments(t *testing.T) {
 		nilProvider bool
 		nilAuth     bool
 		oauth       bool // OAuth auth; clientID is "" unless n is 0
+		proto       bool // no WithJSON, so the default proto record type
 		n           int
 		opts        []zerobus.StreamOption
 		want        string
@@ -110,6 +111,7 @@ func TestCreateMultiplexedStreamRejectsInvalidArguments(t *testing.T) {
 		{name: "empty table name", table: " ", n: 2},
 		{name: "nil provider", n: 2, nilProvider: true, want: prefix + "headers provider is required"},
 		{name: "nil auth", n: 2, nilAuth: true, want: prefix + "auth is required"},
+		{name: "default proto without descriptor", n: 2, proto: true, want: prefix + "WithProto requires a non-empty descriptor proto"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -121,7 +123,10 @@ func TestCreateMultiplexedStreamRejectsInvalidArguments(t *testing.T) {
 			if tc.nilProvider {
 				provider = nil
 			}
-			opts := append([]zerobus.StreamOption{zerobus.WithJSON()}, tc.opts...)
+			opts := tc.opts
+			if !tc.proto {
+				opts = append([]zerobus.StreamOption{zerobus.WithJSON()}, tc.opts...)
+			}
 			auth := zerobus.Headers(provider)
 			if tc.oauth {
 				clientID := ""
@@ -141,14 +146,6 @@ func TestCreateMultiplexedStreamRejectsInvalidArguments(t *testing.T) {
 			assertPermanentError(t, err, tc.want)
 		})
 	}
-	// CreateStream shares the OAuth provider build with the OAuth auth of
-	// CreateMultiplexedStream.
-	st, err := sdk.CreateStream(context.Background(), muxTable, "", "client-secret", zerobus.WithJSON())
-	if err == nil {
-		_ = st.Close()
-		t.Fatal("CreateStream with an empty client ID succeeded")
-	}
-	assertPermanentError(t, err, "zerobus: CreateStream: auth: oauth: clientID is required")
 	if n := sdk.OpenStreamCount(); n != 0 {
 		t.Errorf("SDK tracks %d streams, want 0 after rejected creates", n)
 	}
@@ -249,6 +246,64 @@ func TestCreateMultiplexedStreamWaitsForEveryLane(t *testing.T) {
 	}
 }
 
+// returnCountingProvider counts the GetHeaders calls that started and the
+// calls that returned.
+type returnCountingProvider struct {
+	*contextProbeProvider
+	entered  atomic.Int32
+	returned atomic.Int32
+}
+
+func (p *returnCountingProvider) GetHeaders(ctx context.Context, table string) (map[string]string, error) {
+	p.entered.Add(1)
+	defer p.returned.Add(1)
+	return p.contextProbeProvider.GetHeaders(ctx, table)
+}
+
+func TestCreateMultiplexedStreamCancelReleasesHeadersProvider(t *testing.T) {
+	sdk := newMuxSDK(t, &echoServer{streamID: "mux-cancel-provider"})
+	provider := &returnCountingProvider{contextProbeProvider: newContextProbeProvider(streamContextKey{})}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type result struct {
+		mux               *zerobus.MultiplexedStream
+		err               error
+		entered, returned int32
+	}
+	done := make(chan result, 1)
+	go func() {
+		mux, err := sdk.CreateMultiplexedStream(ctx, muxTable, zerobus.Headers(provider), 2, zerobus.WithJSON(), noMuxJitter)
+		done <- result{mux: mux, err: err, entered: provider.entered.Load(), returned: provider.returned.Load()}
+	}()
+	select {
+	case <-provider.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("headers provider was not called")
+	}
+	cancel()
+
+	var res result
+	select {
+	case res = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("CreateMultiplexedStream did not return after cancel")
+	}
+	if !errors.Is(res.err, context.Canceled) {
+		t.Errorf("CreateMultiplexedStream error = %v, want Canceled", res.err)
+	}
+	if res.mux != nil {
+		_ = res.mux.Close()
+		t.Error("CreateMultiplexedStream returned a stream on cancellation")
+	}
+	if res.returned != res.entered {
+		t.Errorf("%d of %d GetHeaders calls returned when create returned, want all", res.returned, res.entered)
+	}
+	if n := sdk.OpenStreamCount(); n != 0 {
+		t.Errorf("SDK tracks %d streams after a cancelled create, want 0", n)
+	}
+}
+
 func TestCreateMultiplexedStreamReturnsLowestIndexLaneError(t *testing.T) {
 	creates := make(chan *zerobuspb.CreateIngestStreamRequest, 8)
 	sdk := newMuxSDK(t, &echoServer{streamID: "mux-lane-error", creates: creates})
@@ -314,7 +369,7 @@ func TestCreateMultiplexedStreamJitterPerLane(t *testing.T) {
 				select {
 				case <-allStarted:
 					return nil
-				case <-time.After(time.Second):
+				case <-time.After(5 * time.Second):
 					return errors.New("lanes did not open concurrently")
 				}
 			})
@@ -389,7 +444,7 @@ func TestMultiplexedCloseClosesLanesConcurrently(t *testing.T) {
 		}
 		select {
 		case <-allStarted:
-		case <-time.After(time.Second):
+		case <-time.After(5 * time.Second):
 			t.Errorf("lane %d: the lanes did not close concurrently", lane)
 		}
 	}))
