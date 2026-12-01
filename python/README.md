@@ -676,7 +676,7 @@ sdk = ZerobusSdk(
 
 `application_name` is optional; when set it is appended to the `user-agent` header on gRPC requests to the Zerobus server (not on the OAuth token requests to the login service). It follows the `"<product>/<version>"` convention (e.g. `my-app/1.0`).
 
-`producer_id` is optional; it names the application or component that writes the data. The SDK sends it as a `producer/<id>` token in the `user-agent` header, right after the SDK prefix and before the application name. Surrounding whitespace is trimmed, and a blank value means no producer id. The id must be at most 128 bytes of ASCII letters, digits and ``!#$%&'*+-.^_`|~/``; otherwise the constructor raises `NonRetriableException`.
+`producer_id` is optional; it names the application or component that writes the data. The SDK sends it as a `producer/<id>` token in the `user-agent` header, right after the SDK prefix and before the application name. Surrounding whitespace is trimmed, and a blank value means no producer id. The id must be at most 128 bytes of ASCII letters, digits and ``!#$%&'*+-.^_`|~/``; otherwise the constructor raises `NonRetriableException`. A `user-agent` value returned by a headers provider is sent before the SDK value.
 
 `connection_per_stream` gives every JSON/protobuf stream a dedicated gRPC
 connection by default. Set it to `False` to share one HTTP/2 connection across

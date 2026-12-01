@@ -309,6 +309,8 @@ class ZerobusSdk:
                 trimmed and a blank value means no producer id. It must be at most
                 128 bytes of ASCII letters, digits and !#$%&'*+-.^_`|~/; otherwise
                 NonRetriableException is raised.
+                A user-agent returned by a headers provider is sent before the
+                SDK value.
         """
         self._inner = _RustZerobusSdk(host, unity_catalog_url, application_name, connection_per_stream, producer_id)
 

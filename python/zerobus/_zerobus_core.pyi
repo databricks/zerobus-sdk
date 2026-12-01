@@ -454,6 +454,8 @@ class sync:
                     trimmed and a blank value means no producer id. It must be at most
                     128 bytes of ASCII letters, digits and !#$%&'*+-.^_`|~/; otherwise
                     NonRetriableException is raised.
+                    A user-agent returned by a headers provider is sent before the
+                    SDK value.
             """
             ...
 
@@ -726,6 +728,8 @@ class aio:
                     trimmed and a blank value means no producer id. It must be at most
                     128 bytes of ASCII letters, digits and !#$%&'*+-.^_`|~/; otherwise
                     NonRetriableException is raised.
+                    A user-agent returned by a headers provider is sent before the
+                    SDK value.
             """
             ...
 
