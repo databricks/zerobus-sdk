@@ -29,6 +29,13 @@
 - Add `ZerobusSdk.builder()` returning a `ZerobusSdkBuilder`, which sets the endpoints, application
   name, connection mode, and TLS options. The existing `ZerobusSdk` constructors still work and
   keep their defaults.
+- Added `ZerobusSdkBuilder.producerId(String)`, which sets a producer id: the
+  name of the application or component that writes the data. The SDK sends it
+  as a `producer/<id>` token in the `user-agent` header, after the SDK prefix
+  and before the application name. `null` or a blank value means no producer
+  id. A value longer than 128 bytes or with a character outside ASCII letters,
+  digits and ``!#$%&'*+-.^_`|~/`` makes `build()` throw
+  `NonRetriableException`. The default `user-agent` is unchanged.
 - Add `TlsOptions` to configure TLS: trust only the CA certificates you add
   (`trustSystemRoots(false)`), add CA certificates as PEM text or as files, present a client
   certificate for mutual TLS as PEM text or as files, and override the server domain name.
@@ -57,8 +64,8 @@
 
 ### Internal Changes
 
-- Bumped the native JNI ABI version to 3 for the new federated stream-creation
-  methods and the TLS-options constructor. Release a `jni/v*` build from this
+- Bumped the native JNI ABI version to 4 for the new federated stream-creation
+  methods, the TLS-options constructor, and the producer id option. Release a `jni/v*` build from this
   source before the Java release, and rebuild any laptop-built macOS dylibs that
   `release-java.yml` imports through `macos-binaries-release`.
 
@@ -74,3 +81,4 @@
 - New public API: `ZerobusSdk.builder()` returning `ZerobusSdkBuilder`; `TlsOptions` and
   `TlsOptions.Builder` (created with `TlsOptions.builder()`). `ZerobusSdkBuilder.tlsOptions(...)` takes
   a `TlsOptions`.
+- New public API: `ZerobusSdkBuilder.producerId(String)`.
