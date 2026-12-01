@@ -3127,3 +3127,40 @@ func TestCallbackDispatcherDoesNotCoalescePastMaxOffset(t *testing.T) {
 		t.Fatalf("callback offsets = %v", got)
 	}
 }
+
+// failFirstOpen fails the first Open and then delegates to the wrapped opener.
+type failFirstOpen struct {
+	*fakeOpener
+	failed bool
+}
+
+func (f *failFirstOpen) Open(ctx context.Context, p transport.StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
+	if !f.failed {
+		f.failed = true
+		f.fakeOpener.mu.Lock()
+		f.fakeOpener.attempts++
+		f.fakeOpener.mu.Unlock()
+		return nil, errors.New("open failed")
+	}
+	return f.fakeOpener.Open(ctx, p)
+}
+
+// A failed open before an established stream must not spend the budget of the
+// stream lost afterwards: that run gets RecoveryRetries+1 reconnects, as in PureC.
+func TestCoreStreamLostStreamAfterFailedOpenGetsFreshBudget(t *testing.T) {
+	rpc := newFakeRPC()
+	rpc.close()
+	opener := &failFirstOpen{fakeOpener: newFakeOpener(rpc)}
+	cfg := testConfig()
+	cfg.RecoveryRetries = 2
+	cfg.RecoveryBackoff = time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	waitCondition(t, cs.IsClosed, 2*time.Second)
+	// One failed open, one open that establishes and is lost, then RecoveryRetries+1
+	// reconnects.
+	if got, want := opener.openCount(), 1+1+cfg.RecoveryRetries+1; got != want {
+		t.Fatalf("want %d Open attempts, got %d", want, got)
+	}
+}

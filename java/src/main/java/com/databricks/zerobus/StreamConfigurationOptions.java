@@ -293,7 +293,6 @@ public class StreamConfigurationOptions {
      * between this value and twice this value. A server RetryInfo delay, when it sends one, is a
      * minimum for the wait. A value of 0 retries immediately unless the server sends a RetryInfo
      * delay.
-     * value of 0 retries immediately.
      *
      * @param recoveryBackoffMs the recovery backoff delay in milliseconds
      * @return this builder for method chaining

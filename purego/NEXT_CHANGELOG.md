@@ -29,12 +29,11 @@
 
   Behavior change: once an established stream is lost, recovery makes up to
   `WithRecoveryRetries` + 1 reconnect attempts instead of `WithRecoveryRetries`, as the
-  Rust core's gRPC streams do: losing the stream does not spend a retry. A failed first
-  open is still retried `WithRecoveryRetries` times. With the defaults, a stream whose
-  reconnects keep failing gives up after 5 attempts and about 10–20 s of waiting. A
-  server close signal and a clean end of stream still reconnect at once.
-
-  To keep the total retry window close to the previous one, lower `WithRecoveryRetries`.
+  Rust core's gRPC streams do: losing the stream does not spend a retry. Failed opens
+  before a lost stream don't count against its budget, once per run. A failed first open
+  is still retried `WithRecoveryRetries` times. With the defaults, a stream whose
+  reconnects keep failing gives up after 5 attempts and about 10–20 s of waiting. To
+  keep the total retry window close to the previous one, lower `WithRecoveryRetries`.
   With the default 2 s base, 4 retries wait 8–16 s in total.
 
 ### Bug Fixes

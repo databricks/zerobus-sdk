@@ -67,7 +67,6 @@ pub struct StreamConfigurationOptions {
     /// value plus random jitter of up to the same amount, so it lies between this value and twice
     /// this value. A server RetryInfo delay, when it sends one, is a minimum for the wait. A value
     /// of 0 retries immediately unless the server sends a RetryInfo delay.
-    /// immediately.
     /// Default: 2,000 (2 seconds)
     pub recovery_backoff_ms: Option<u32>,
 
@@ -1317,7 +1316,6 @@ pub struct ArrowStreamConfigurationOptions {
     /// value plus random jitter of up to the same amount, so it lies between this value and twice
     /// this value. A server RetryInfo delay, when it sends one, is a minimum for the wait. A value
     /// of 0 retries immediately unless the server sends a RetryInfo delay.
-    /// immediately.
     /// Default: 2,000 (2 seconds)
     pub recovery_backoff_ms: Option<u32>,
 

@@ -403,7 +403,12 @@ void *zb_supervisor_main(void *arg)
             } else {
                 ZB_INFO("stream to %s recovered", stream->table);
             }
-            failures = 0;
+            /* Failed opens before this established stream don't count against
+             * its budget, once per run, as in PureGo. A stream that keeps dying
+             * right after opening still uses up the budget. */
+            if (!after_lost_stream && failures > 0) {
+                failures = 0;
+            }
             after_lost_stream = true;
             status = run_attempt(stream, &attempt, &message);
             if (status == ZEROBUS_STATUS_OK) {

@@ -222,7 +222,7 @@ then terminates instead of reconnecting.
 Before reconnecting after a rotation, the supervisor waits a random time between
 half and 1.5 times `recovery_backoff_ms`. The average stays at
 `recovery_backoff_ms`, and streams rotated together don't all reconnect at once.
-A rotation is not a failure, so this wait does not double.
+A rotation is not a failure, so it does not grow with retries.
 
 ## Recovery and replay
 

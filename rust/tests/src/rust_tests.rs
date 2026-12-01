@@ -3702,6 +3702,63 @@ mod failure_scenarios_tests {
             Ok(())
         }
 
+        /// The gRPC creation retry must wait at least the server's `RetryInfo` delay
+        /// on a `ResourceExhausted` rejection, even when the SDK's base is shorter.
+        #[tokio::test]
+        async fn test_grpc_stream_creation_honors_server_retry_info(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            use tonic_types::{ErrorDetails, StatusExt};
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_server().await?;
+            let throttled = tonic::Status::with_error_details(
+                tonic::Code::ResourceExhausted,
+                "Stream creation rate exceeded",
+                ErrorDetails::with_retry_info(Some(std::time::Duration::from_millis(300))),
+            );
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockResponse::Error {
+                            status: throttled,
+                            delay_ms: 0,
+                        },
+                        MockResponse::CreateStream {
+                            stream_id: "test_stream_after_retry_info".to_string(),
+                            delay_ms: 0,
+                        },
+                    ],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let start_time = std::time::Instant::now();
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                .recovery(true)
+                .recovery_retries(1)
+                .recovery_backoff_ms(10)
+                .build()
+                .await?;
+            let elapsed = start_time.elapsed();
+
+            assert!(
+                elapsed >= std::time::Duration::from_millis(300),
+                "retry must wait the server's RetryInfo delay, took {elapsed:?}"
+            );
+            assert!(!stream.is_closed());
+            Ok(())
+        }
+
         /// Streams the server drops together must not all reconnect at the same moment,
         /// so the first reconnect after a failure waits a jittered backoff too, not only
         /// the retries after it. (A clean close signal still reconnects immediately; see

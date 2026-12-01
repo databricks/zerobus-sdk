@@ -92,7 +92,6 @@ pub struct ArrowStreamConfigurationOptions {
     /// of up to the same amount, so it lies between this value and twice this value. A server
     /// RetryInfo delay, when it sends one, is a minimum for the wait. A value of 0 retries
     /// immediately unless the server sends a RetryInfo delay.
-    /// that fail at the same time. A value of 0 retries immediately.
     ///
     /// A server-initiated stream rotation is not a failure: its reconnect waits a random
     /// time between half and 1.5 times this value, so `recovery_backoff_ms` on average.

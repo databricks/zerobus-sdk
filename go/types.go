@@ -34,7 +34,7 @@ type StreamConfigurationOptions struct {
 	// Default: 15000 (15 seconds)
 	RecoveryTimeoutMs uint64
 
-	// Base delay between stream creation and recovery retries in milliseconds. The delay
+	// Base delay between stream creation and recovery retries in milliseconds.
 	// Each wait is this value plus random jitter of up to the same amount, so it lies
 	// between this value and twice this value. A server RetryInfo delay, when it sends one,
 	// is a minimum for the wait.

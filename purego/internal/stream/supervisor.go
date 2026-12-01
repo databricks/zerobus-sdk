@@ -140,7 +140,8 @@ superviseLoop:
 
 		if runErr == nil {
 			// Server closed the stream cleanly (EOF). Treat as a retryable
-			// disconnect and recover.
+			// disconnect and recover. Unlike the Rust gRPC path, which reconnects at once
+			// after a clean end of stream, this waits the retry delay first.
 			runErr = fmt.Errorf("stream: server closed the stream")
 		}
 
@@ -168,8 +169,14 @@ superviseLoop:
 		if !isRetryable(runErr) && !initialAuthRefresh {
 			break
 		}
-		if failedAttempts == 0 {
-			afterLostStream = !isOpenFailure
+		if !isOpenFailure {
+			// An established stream was lost. Failed opens before it don't count
+			// against its budget, once per run; a stream that keeps dying right
+			// after opening still uses up the budget, as before.
+			if !afterLostStream && failedAttempts > 0 {
+				failedAttempts = 0
+			}
+			afterLostStream = true
 		}
 		failedAttempts++
 	}
