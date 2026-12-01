@@ -63,7 +63,7 @@ func TestOAuthBoundedResponseDecoding(t *testing.T) {
 		name, body, token, wantError string
 	}{
 		{"malformed complete body", `{"access_token":`, "", "auth: oauth: parse token response: unexpected EOF"},
-		{"oversized JSON value", `{"access_token":"` + strings.Repeat("x", maxTokenResponseBytes) + `"}`, "", "auth: oauth: parse token response: unexpected EOF"},
+		{"oversized JSON value", `{"access_token":"` + strings.Repeat("x", maxTokenResponseBytes) + `"}`, "", fmt.Sprintf("auth: oauth: token response exceeds %d bytes", maxTokenResponseBytes)},
 		{"oversized trailing data", `{"access_token":"tok"}` + strings.Repeat("x", maxTokenResponseBytes), "tok", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
