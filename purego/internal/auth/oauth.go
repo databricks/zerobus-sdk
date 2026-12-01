@@ -287,11 +287,15 @@ func (p *OAuthTokenProvider) Invalidate(_ context.Context, tableName string) {
 	p.cache.invalidate(p.clientID, p.clientSecret, strings.TrimSpace(tableName), p.cacheScope())
 }
 
-// maxTokenResponseBytes bounds how much of an OAuth token response body is read,
-// both for the success JSON and for a best-effort error payload, so a
-// misbehaving server can't force an unbounded read or allocation. A legitimate
-// token response is far smaller.
-const maxTokenResponseBytes = 4096
+// maxTokenResponseBytes bounds how much of an OAuth success response body is
+// decoded, so a misbehaving server can't force an unbounded read or allocation.
+// A table-scoped token carries its authorization details and can be several
+// KiB, so the bound sits far above any legitimate response.
+const maxTokenResponseBytes = 1 << 20
+
+// maxErrorResponseBytes bounds the best-effort read of an error payload and the
+// drain of an unread body tail before the connection is reused.
+const maxErrorResponseBytes = 4096
 
 // fetchToken performs the OAuth 2.0 client credentials request against Unity
 // Catalog's OIDC token endpoint.
@@ -345,7 +349,7 @@ func (p *OAuthTokenProvider) fetchToken(ctx context.Context, tableName string) (
 	// response can't force an arbitrarily long read; past the cap the connection
 	// is simply closed instead of reused.
 	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxTokenResponseBytes))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorResponseBytes))
 		resp.Body.Close()
 	}()
 
@@ -361,8 +365,18 @@ func (p *OAuthTokenProvider) fetchToken(ctx context.Context, tableName string) (
 		ExpiresIn json.RawMessage `json:"expires_in"`
 	}
 	// Bound the decode so a misbehaving server can't stream an unbounded body and
-	// force arbitrary allocation. A well-formed token response is well under this.
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTokenResponseBytes)).Decode(&body); err != nil {
+	// force arbitrary allocation.
+	lr := &io.LimitedReader{R: resp.Body, N: maxTokenResponseBytes}
+	if err := json.NewDecoder(lr).Decode(&body); err != nil {
+		if lr.N == 0 {
+			// The decoder hit the cap, so the error would only say "unexpected
+			// EOF". Name the limit instead. Retrying gets the same response.
+			return fetchedToken{}, &TokenError{
+				msg:       fmt.Sprintf("token response exceeds %d bytes", maxTokenResponseBytes),
+				retryable: false,
+				cause:     err,
+			}
+		}
 		return fetchedToken{}, &TokenError{
 			msg:       fmt.Sprintf("parse token response: %v", err),
 			retryable: isRetryableTransportError(ctx, err),
@@ -512,7 +526,7 @@ func isRetryableStatus(code int) bool {
 func classifyHTTPError(resp *http.Response) error {
 	// Best-effort read of the error payload, bounded so a misbehaving server
 	// can't stream an unbounded body into the error message.
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponseBytes))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorResponseBytes))
 	raw := strings.TrimSpace(string(body))
 
 	// Prefer the structured OAuth error fields (RFC 6749 §5.2) for the message so

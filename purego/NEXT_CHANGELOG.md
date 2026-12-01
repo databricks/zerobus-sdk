@@ -21,6 +21,11 @@
 
 ### Bug Fixes
 
+- Raise the OAuth token response limit from 4 KiB to 1 MiB. A larger
+  table-scoped token failed with `parse token response: unexpected EOF` and the
+  SDK could not authenticate. A response over the new limit now fails with an
+  error that names the limit.
+
 ### Documentation
 
 - Flush recovery no longer treats every flush error as terminal. The JSON single
