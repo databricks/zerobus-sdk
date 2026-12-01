@@ -54,12 +54,21 @@ class TestNonRetriableMapping(unittest.TestCase):
         with self.assertRaises(NonRetriableException) as ctx:
             fn()
         self.assertIsInstance(ctx.exception, ZerobusException)
+        return ctx.exception
 
     def test_invalid_application_name_sync(self):
         self._assert_non_retriable(lambda: SyncSdk(HOST, UC, application_name="bad\nname"))
 
     def test_invalid_application_name_async(self):
         self._assert_non_retriable(lambda: AsyncSdk(HOST, UC, application_name="bad\nname"))
+
+    def test_invalid_producer_id_sync(self):
+        exc = self._assert_non_retriable(lambda: SyncSdk(HOST, UC, producer_id="team a"))
+        self.assertIn("producer_id", str(exc))
+
+    def test_invalid_producer_id_async(self):
+        exc = self._assert_non_retriable(lambda: AsyncSdk(HOST, UC, producer_id="team a"))
+        self.assertIn("producer_id", str(exc))
 
     def test_empty_table_name_on_create_stream(self):
         sdk = _sync_sdk()

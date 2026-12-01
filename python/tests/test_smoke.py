@@ -226,6 +226,9 @@ class TestApplicationName(unittest.TestCase):
         """application_name may also be passed positionally."""
         self.assertIsNotNone(SyncSdk(self.HOST, self.UC_URL, "my-app/1.0"))
         self.assertIsNotNone(AsyncSdk(self.HOST, self.UC_URL, "my-app/1.0"))
+        # producer_id comes after connection_per_stream, so 4 positional args still bind.
+        self.assertIsNotNone(SyncSdk(self.HOST, self.UC_URL, "my-app/1.0", False))
+        self.assertIsNotNone(AsyncSdk(self.HOST, self.UC_URL, "my-app/1.0", False))
 
 
 class TestStreamConfigurationDefaults(unittest.TestCase):
