@@ -22,7 +22,8 @@ SDK_JAR=$(ls ../target/zerobus-ingest-sdk-*-jar-with-dependencies.jar | head -n 
 javac -d . -cp "$SDK_JAR" \
   json/SingleRecordExample.java \
   json/BatchIngestionExample.java \
-  json/FederatedAuthExample.java
+  json/FederatedAuthExample.java \
+  json/PersistentStreamExample.java
 
 # Set environment variables
 export ZEROBUS_SERVER_ENDPOINT="<your-zerobus-server-endpoint>"
@@ -48,6 +49,14 @@ export ENTRA_CLIENT_SECRET="your-entra-app-client-secret"
 export DATABRICKS_SP_CLIENT_ID="your-databricks-sp-client-id"
 java -cp ".:$SDK_JAR" \
   com.databricks.zerobus.examples.json.FederatedAuthExample
+
+# Run the persistent stream example. The first run creates a stream and prints its ID.
+java -cp ".:$SDK_JAR" \
+  com.databricks.zerobus.examples.json.PersistentStreamExample
+# A later run resumes the same stream with the saved ID.
+export ZEROBUS_PERSISTENT_STREAM_ID="<the-printed-stream-id>"
+java -cp ".:$SDK_JAR" \
+  com.databricks.zerobus.examples.json.PersistentStreamExample
 ```
 
 ## API Overview
@@ -155,6 +164,15 @@ Authenticates with an Entra ID token instead of a Databricks OAuth secret, then 
 2. **Mode selection** - `FederatedToken.accountLevel(...)`, or `FederatedToken.workloadIdentity(..., spClientId)` when `DATABRICKS_SP_CLIENT_ID` is set.
 
 See [External-IdP federation](../../README.md#external-idp-federation-eg-entra-id) in the SDK README.
+
+### PersistentStreamExample
+
+Creates a persistent (Eos) stream, or resumes one when `ZEROBUS_PERSISTENT_STREAM_ID` is set. Then it ingests 100 records and flushes once:
+
+1. **First run** - `build()` opens a new stream. The example prints the stream ID. Save it.
+2. **Later runs** - `resume(streamId)` reconnects to the same stream and prints the resume watermark, which is the last offset the server committed.
+
+Closing the stream ends this connection only. The stream stays available to resume. See [Persistent Streams](../../README.md#persistent-streams-in-development) in the SDK README.
 
 ## Using JSON Libraries
 
