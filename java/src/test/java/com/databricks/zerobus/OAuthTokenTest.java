@@ -73,4 +73,13 @@ class OAuthTokenTest {
 
     assertThrows(NonRetriableException.class, this::getToken);
   }
+
+  @Test
+  void nullArgumentIsRejected() {
+    NullPointerException e =
+        assertThrows(
+            NullPointerException.class,
+            () -> ZerobusSdk.getToken("https://example.com", null, "id", "secret", "ws"));
+    assertEquals("tableName", e.getMessage());
+  }
 }

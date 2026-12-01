@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.slf4j.Logger;
@@ -238,6 +239,7 @@ public class ZerobusSdk implements AutoCloseable {
    * Fetches the table-scoped OAuth token the SDK uses for its streams, e.g. for a Kafka client's
    * SASL/OAUTHBEARER. Every call mints a new token. Blocks for at most 30 seconds.
    *
+   * @throws NullPointerException if any argument is null
    * @throws NonRetriableException if the input is invalid or the request is rejected
    * @throws ZerobusException if the token endpoint fails or times out
    */
@@ -248,6 +250,11 @@ public class ZerobusSdk implements AutoCloseable {
       String clientSecret,
       String workspaceId)
       throws ZerobusException {
+    Objects.requireNonNull(workspaceUrl, "workspaceUrl");
+    Objects.requireNonNull(tableName, "tableName");
+    Objects.requireNonNull(clientId, "clientId");
+    Objects.requireNonNull(clientSecret, "clientSecret");
+    Objects.requireNonNull(workspaceId, "workspaceId");
     long[] expiresAtOut = new long[1];
     String accessToken =
         nativeGetToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId, expiresAtOut);

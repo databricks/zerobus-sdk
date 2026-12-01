@@ -43,6 +43,9 @@
 - `DefaultTokenFactory::get_token` now fails with a retryable `TokenFetchError` if the
   token endpoint doesn't respond within 30 seconds; it could previously wait forever.
   Stream creation is unaffected, since its recovery timeout already bounds the mint.
+- `schema::fetch_uc_read_token` now fails with a retryable `TokenFetchError` when its
+  timeout expires while the token response is being read. It previously failed with a
+  non-retryable `InvalidUCTokenError`.
 
 ### Documentation
 

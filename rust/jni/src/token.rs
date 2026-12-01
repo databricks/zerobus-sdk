@@ -1,6 +1,6 @@
 //! JNI binding for `ZerobusSdk.getToken`.
 
-use crate::errors::{throw_from_zerobus_error, throw_non_retriable_exception};
+use crate::errors::{guard_or, throw_from_zerobus_error, throw_non_retriable_exception};
 use crate::runtime::block_on;
 use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
 use databricks_zerobus_ingest_sdk::DefaultTokenFactory;
@@ -26,8 +26,30 @@ use std::time::UNIX_EPOCH;
 /// ```
 #[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeGetToken<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
+    workspace_url: JString<'local>,
+    table_name: JString<'local>,
+    client_id: JString<'local>,
+    client_secret: JString<'local>,
+    workspace_id: JString<'local>,
+    expires_at_out: JLongArray<'local>,
+) -> jstring {
+    guard_or(env, ptr::null_mut(), |env| {
+        native_get_token(
+            env,
+            workspace_url,
+            table_name,
+            client_id,
+            client_secret,
+            workspace_id,
+            expires_at_out,
+        )
+    })
+}
+
+fn native_get_token<'local>(
+    mut env: JNIEnv<'local>,
     workspace_url: JString<'local>,
     table_name: JString<'local>,
     client_id: JString<'local>,
