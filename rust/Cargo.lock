@@ -906,7 +906,7 @@ dependencies = [
 
 [[package]]
 name = "databricks-zerobus-ingest-sdk"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "apache-avro",
  "arrow-array",
@@ -4428,6 +4428,7 @@ dependencies = [
  "rcgen",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
  "tokio-stream",
