@@ -55,6 +55,29 @@ describe('ZerobusSdk', () => {
             assert.ok(sdk);
         });
 
+        it('should accept producerId together with applicationName', () => {
+            // 'my app' is a valid application name but an invalid producer id
+            // (space), so swapped options would throw.
+            const sdk = new ZerobusSdk(
+                'https://1234567890.zerobus.us-west-2.cloud.databricks.com',
+                'https://test-workspace.cloud.databricks.com',
+                { applicationName: 'my app', producerId: 'team/app-1' }
+            );
+            assert.ok(sdk);
+        });
+
+        it('should reject an invalid producerId', () => {
+            assert.throws(
+                () =>
+                    new ZerobusSdk(
+                        'https://1234567890.zerobus.us-west-2.cloud.databricks.com',
+                        'https://test-workspace.cloud.databricks.com',
+                        { producerId: 'team a' }
+                    ),
+                /producer_id/
+            );
+        });
+
         it('should accept shared connection mode', () => {
             const sdk = new ZerobusSdk(
                 'https://1234567890.zerobus.us-west-2.cloud.databricks.com',
