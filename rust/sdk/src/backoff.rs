@@ -81,6 +81,8 @@ pub(crate) fn rotation_backoff_delay(base_ms: u64) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::errors::ZerobusError;
+    use crate::grpc_status::GrpcStatus;
 
     const SAMPLES: usize = 200;
 
@@ -149,6 +151,102 @@ mod tests {
     fn extreme_inputs_saturate_without_panicking() {
         let _ = retry_delay(u64::MAX, None);
         let _ = retry_delay(u64::MAX, Some(Duration::MAX));
+    }
+
+    /// A `ResourceExhausted` status that carries a `RetryInfo` delay.
+    fn throttled(delay: Duration) -> GrpcStatus {
+        use tonic_types::{ErrorDetails, StatusExt};
+        GrpcStatus::from_tonic(&tonic::Status::with_error_details(
+            tonic::Code::ResourceExhausted,
+            "throttled",
+            ErrorDetails::with_retry_info(Some(delay)),
+        ))
+    }
+
+    /// Runs the loop against a script of results and returns the attempts made
+    /// and the time waited.
+    async fn run_loop(
+        base_ms: u64,
+        retries: u32,
+        mut script: Vec<Result<(), ZerobusError>>,
+    ) -> (Result<(), ZerobusError>, usize, Duration) {
+        script.reverse();
+        let mut attempts = 0;
+        let start = tokio::time::Instant::now();
+        let result = retry_with_delays(
+            base_ms,
+            retries,
+            || {
+                attempts += 1;
+                let next = script.pop().expect("script ran out");
+                async move { next }
+            },
+            |error| error.is_retryable(),
+        )
+        .await;
+        (result, attempts, start.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn loop_makes_one_attempt_plus_the_retries() {
+        let failure = || {
+            Err(ZerobusError::UnaryIngestError(GrpcStatus::unavailable(
+                "down",
+            )))
+        };
+        let (result, attempts, waited) =
+            run_loop(100, 2, vec![failure(), failure(), failure()]).await;
+        assert!(result.is_err());
+        assert_eq!(attempts, 3);
+        // Two waits, each in [100ms, 200ms).
+        assert!(waited >= Duration::from_millis(200) && waited < Duration::from_millis(400));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn loop_stops_on_an_error_that_is_not_retryable() {
+        let (result, attempts, waited) = run_loop(
+            100,
+            5,
+            vec![Err(ZerobusError::InvalidArgument("bad".to_string()))],
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(attempts, 1);
+        assert_eq!(waited, Duration::ZERO);
+    }
+
+    /// The unary client retries through this loop, so a throttled unary call
+    /// waits at least the server's delay, like a throttled stream creation.
+    #[tokio::test(start_paused = true)]
+    async fn loop_waits_the_server_retry_info_delay_for_each_failure_kind() {
+        let hint = Duration::from_secs(60);
+        for failure in [
+            ZerobusError::UnaryIngestError(throttled(hint)),
+            ZerobusError::CreateStreamError(throttled(hint)),
+        ] {
+            let (result, attempts, waited) = run_loop(10, 1, vec![Err(failure), Ok(())]).await;
+            assert!(result.is_ok());
+            assert_eq!(attempts, 2);
+            assert!(waited >= hint && waited < 2 * hint, "waited {waited:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn loop_ignores_retry_info_on_other_codes() {
+        use tonic_types::{ErrorDetails, StatusExt};
+        let status = GrpcStatus::from_tonic(&tonic::Status::with_error_details(
+            tonic::Code::Unavailable,
+            "down",
+            ErrorDetails::with_retry_info(Some(Duration::from_secs(60))),
+        ));
+        let (result, _, waited) = run_loop(
+            10,
+            1,
+            vec![Err(ZerobusError::UnaryIngestError(status)), Ok(())],
+        )
+        .await;
+        assert!(result.is_ok());
+        assert!(waited < Duration::from_millis(20), "waited {waited:?}");
     }
 
     #[cfg(feature = "arrow-flight")]

@@ -60,14 +60,16 @@
 
 ### Breaking Changes
 
-- Behavior change (no API change): stream creation and recovery retries now wait
-  `recoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
-  `recoveryBackoffMs` interval. The wait is never shorter than `recoveryBackoffMs`; with
-  the default 2 s it is 2–4 s per retry. If the server rejects a stream with
-  ResourceExhausted and sends a RetryInfo delay, the retry waits at least that delay,
-  plus jitter. Recovery of a gRPC stream after a failure also waits once before its
-  first reconnect (2–4 s by default), so streams the server drops together don't
-  reconnect together. A gRPC stream that ends cleanly from the server reconnects immediately; an Arrow Flight rotation waits 0.5–1.5× the base.
+- Behavior change, judged non-breaking, so this release stays a minor (no API change;
+  listed here because default retry timing changes): stream creation and recovery
+  retries now wait `recoveryBackoffMs` plus random jitter of up to the same amount,
+  instead of a fixed `recoveryBackoffMs` interval. The wait is never shorter than
+  `recoveryBackoffMs`; with the default 2 s it is 2–4 s per retry. If the server rejects
+  a stream with ResourceExhausted and sends a RetryInfo delay, the retry waits at least
+  that delay, plus jitter. Recovery of a gRPC stream after a failure also waits once
+  before its first reconnect (2–4 s by default), so streams the server drops together
+  don't reconnect together. A gRPC stream that ends cleanly from the server reconnects
+  immediately; an Arrow Flight rotation waits 0.5–1.5× the base.
 
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC stream waits 10–20 s, since its first reconnect also waits. To keep the
   total retry window close to the previous one, lower `recoveryRetries`.

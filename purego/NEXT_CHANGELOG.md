@@ -64,13 +64,14 @@
 
 ### Breaking Changes
 
-- Behavior change (no API change): stream creation and reconnect retries now wait
-  `WithRecoveryBackoff` plus random jitter of up to the same amount, instead of a fixed
-  `WithRecoveryBackoff` interval. The wait is never shorter than the configured backoff;
-  with the default 2 s it is 2–4 s per retry. If the server rejects a stream with
-  ResourceExhausted and sends a RetryInfo delay, the retry waits at least that delay,
-  plus jitter. Recovery of a stream after a failure also waits once before its first
-  reconnect.
+- Behavior change, judged non-breaking, so this release stays a minor (no API change;
+  listed here because default retry timing changes): stream creation and reconnect
+  retries now wait `WithRecoveryBackoff` plus random jitter of up to the same amount,
+  instead of a fixed `WithRecoveryBackoff` interval. The wait is never shorter than the
+  configured backoff; with the default 2 s it is 2–4 s per retry. If the server rejects
+  a stream with ResourceExhausted and sends a RetryInfo delay, the retry waits at least
+  that delay, plus jitter. Recovery of a stream after a failure also waits once before
+  its first reconnect.
 
   Behavior change: once an established stream is lost, recovery makes up to
   `WithRecoveryRetries` + 1 reconnect attempts instead of `WithRecoveryRetries`, as the

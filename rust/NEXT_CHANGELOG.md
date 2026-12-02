@@ -18,7 +18,9 @@
   `ZerobusSdk::unary_client_builder()` builds a `UnaryClient` whose
   `ingest_records()` sends one batch per `InsertRecords` call and returns once it
   is durable. JSON only. Retries are on by default, so a batch can be written
-  twice after a timeout; `.recovery(false)` sends each batch at most once.
+  twice after a timeout; `.recovery(false)` sends each batch at most once. Retries
+  wait `recovery_backoff_ms` plus jitter, and at least the server's `RetryInfo`
+  delay after a `ResourceExhausted` rejection, as stream retries do.
 - Added `schema::fetch_uc_table_schema`, which fetches a table's schema from the
   Unity Catalog REST API (`GET /api/2.1/unity-catalog/tables/{table}`) with a
   bearer token and returns a `UcTableSchema`, and `schema::fetch_uc_read_token`,
@@ -39,6 +41,9 @@
 
 ### Internal Changes
 
+- The SDK no longer depends on `tokio-retry`, and `tonic-types` is now a required
+  dependency instead of one pulled in by the `arrow-flight` feature. Stream and unary
+  retries share one retry loop that reads the server's `RetryInfo` delay.
 - Added the `InsertRecords` RPC to the service proto.
 - The SDK build script now regenerates the gRPC code when
   `zerobus_service.proto` changes in builds with the `zeroparser` feature
@@ -48,14 +53,16 @@
 
 ### Breaking Changes
 
-- Behavior change (no API change): stream creation and recovery retries now wait
-  `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
-  `recovery_backoff_ms` interval. The wait is never shorter than `recovery_backoff_ms`;
-  with the default 2 s it is 2–4 s per retry. If the server rejects a stream with
-  ResourceExhausted and sends a RetryInfo delay, the retry waits at least that delay,
-  plus jitter. Recovery of a gRPC stream after a failure also waits once before its
-  first reconnect (2–4 s by default), so streams the server drops together don't
-  reconnect together. A gRPC stream that ends cleanly from the server reconnects immediately; an Arrow Flight rotation waits 0.5–1.5× the base.
+- Behavior change, judged non-breaking, so this release stays a minor (no API change;
+  listed here because default retry timing changes): stream creation and recovery
+  retries now wait `recovery_backoff_ms` plus random jitter of up to the same amount,
+  instead of a fixed `recovery_backoff_ms` interval. The wait is never shorter than
+  `recovery_backoff_ms`; with the default 2 s it is 2–4 s per retry. If the server
+  rejects a stream with ResourceExhausted and sends a RetryInfo delay, the retry waits
+  at least that delay, plus jitter. Recovery of a gRPC stream after a failure also waits
+  once before its first reconnect (2–4 s by default), so streams the server drops
+  together don't reconnect together. A gRPC stream that ends cleanly from the server
+  reconnects immediately; an Arrow Flight rotation waits 0.5–1.5× the base.
 
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC stream waits 10–20 s, since its first reconnect also waits. To keep the
   total retry window close to the previous one, lower `recovery_retries`.
