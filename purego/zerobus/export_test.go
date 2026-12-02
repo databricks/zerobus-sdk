@@ -138,6 +138,19 @@ func (m *MultiplexedStream) SetBeforeLaneClose(hook func(lane int)) (remove func
 	return func() { m.hooks.beforeLaneClose.Store(nil) }
 }
 
+// SetOnCapacityWait sets a hook that runs when an ingest call starts to wait
+// for capacity on a lane. The returned function removes it.
+func (m *MultiplexedStream) SetOnCapacityWait(hook func(lane int)) (remove func()) {
+	for i, lane := range m.lanes {
+		lane.core.SetOnCapacityWaitForTesting(func() { hook(i) })
+	}
+	return func() {
+		for _, lane := range m.lanes {
+			lane.core.SetOnCapacityWaitForTesting(nil)
+		}
+	}
+}
+
 // Lane returns lane i of a multiplexed stream.
 func (m *MultiplexedStream) Lane(i int) *Stream { return m.lanes[i] }
 

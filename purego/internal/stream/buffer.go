@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -75,6 +76,9 @@ type buffer[Req any] struct {
 	accountingReset  bool
 	waiters          *list.List
 	flightRevision   uint64
+	// onCapacityWait is a test hook. It runs when a reserve call starts to
+	// wait for capacity.
+	onCapacityWait atomic.Pointer[func()]
 }
 
 func newBuffer[Req any](maxInflight int, byteLimit int64) *buffer[Req] {
@@ -119,6 +123,9 @@ func (b *buffer[Req]) reserve(ctx context.Context, weight int64) error {
 	waiter := &capacityWaiter{weight: weight, ready: make(chan struct{})}
 	waiter.elem = b.waiters.PushBack(waiter)
 	b.mu.Unlock()
+	if hook := b.onCapacityWait.Load(); hook != nil {
+		(*hook)()
+	}
 
 	select {
 	case <-waiter.ready:
