@@ -302,21 +302,22 @@ impl AckCallbackWrapper {
     }
 }
 
-/// Prints an exception that a Python `AckCallback` method raised.
+/// Prints an exception that a method of a Python callback class (`AckCallback`,
+/// `MultiplexedAckCallback`) raised.
 ///
 /// Builds the message before `eprintln!` takes the stderr lock. Formatting a `PyErr`
 /// can release the GIL, so formatting under the lock lets a second callback thread
 /// that holds the GIL wait for the lock, and both threads hang.
-fn report_callback_error(method: &str, e: &PyErr) {
+pub(crate) fn report_callback_error(class: &str, method: &str, e: &PyErr) {
     let message = format!("{:?}", e);
-    eprintln!("Error invoking Python AckCallback.{}: {}", method, message);
+    eprintln!("Error invoking Python {}.{}: {}", class, method, message);
 }
 
 impl RustAckCallback for AckCallbackWrapper {
     fn on_ack(&self, offset_id: OffsetId) {
         Python::attach(|py| {
             if let Err(e) = self.py_callback.call_method1(py, "on_ack", (offset_id,)) {
-                report_callback_error("on_ack", &e);
+                report_callback_error("AckCallback", "on_ack", &e);
             }
         });
     }
@@ -327,14 +328,14 @@ impl RustAckCallback for AckCallbackWrapper {
                 self.py_callback
                     .call_method1(py, "on_error", (offset_id, error_message))
             {
-                report_callback_error("on_error", &e);
+                report_callback_error("AckCallback", "on_error", &e);
             }
         });
     }
 }
 
-/// Configuration options for the stream
-#[pyclass(from_py_object)]
+/// Configuration options for the stream. `subclass` lets `MultiplexedStreamOptions` extend it.
+#[pyclass(from_py_object, subclass)]
 pub struct StreamConfigurationOptions {
     #[pyo3(get, set)]
     pub max_inflight_records: i32,
@@ -467,7 +468,7 @@ impl Default for StreamConfigurationOptions {
 impl StreamConfigurationOptions {
     #[new]
     #[pyo3(signature = (**kwargs))]
-    fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+    pub(crate) fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let mut options = Self::default();
 
         if let Some(kwargs) = kwargs {
@@ -520,10 +521,19 @@ impl StreamConfigurationOptions {
     }
 
     fn __repr__(&self) -> String {
+        self.repr_as("StreamConfigurationOptions", self.ack_callback.is_some())
+    }
+}
+
+impl StreamConfigurationOptions {
+    /// The `repr` of these options under `class_name`; `has_ack_callback` is passed in
+    /// because `MultiplexedStreamOptions` keeps its own callback.
+    pub(crate) fn repr_as(&self, class_name: &str, has_ack_callback: bool) -> String {
         format!(
-            "StreamConfigurationOptions(max_inflight_records={}, recovery={}, recovery_timeout_ms={}, \
+            "{}(max_inflight_records={}, recovery={}, recovery_timeout_ms={}, \
              recovery_backoff_ms={}, recovery_retries={}, server_lack_of_ack_timeout_ms={}, \
              flush_timeout_ms={}, record_type={:?}, ack_callback={})",
+            class_name,
             self.max_inflight_records,
             self.recovery,
             self.recovery_timeout_ms,
@@ -532,7 +542,11 @@ impl StreamConfigurationOptions {
             self.server_lack_of_ack_timeout_ms,
             self.flush_timeout_ms,
             self.record_type,
-            if self.ack_callback.is_some() { "Some(...)" } else { "None" }
+            if has_ack_callback {
+                "Some(...)"
+            } else {
+                "None"
+            }
         )
     }
 }

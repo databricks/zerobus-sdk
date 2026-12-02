@@ -96,6 +96,45 @@ class AckCallback:
         """
         ...
 
+class MultiplexedAckCallback:
+    """
+    Base class for multiplexed stream (Beta) acknowledgment callbacks.
+
+    Subclass this in Python and pass an instance as ``MultiplexedStreamOptions.ack_callback``.
+    One instance is shared by every sub-stream, so its methods may be called concurrently.
+    Each method receives the message ID that the ingest call returned. A batch is one logical
+    submission and produces one callback. As with ``AckCallback``, ``close()`` waits at most
+    ``callback_max_wait_time_ms`` for in-flight callbacks.
+
+    Example:
+        class MyCallback(MultiplexedAckCallback):
+            def on_ack(self, message_id: int):
+                print(f"Message {message_id} acknowledged")
+
+            def on_error(self, message_id: int, error_message: str):
+                print(f"Message {message_id} failed: {error_message}")
+    """
+
+    def __init__(self) -> None: ...
+    def on_ack(self, message_id: int) -> None:
+        """
+        Called when a logical ingest submission is acknowledged by the server.
+
+        Args:
+            message_id: The message ID that the ingest call returned
+        """
+        ...
+
+    def on_error(self, message_id: int, error_message: str) -> None:
+        """
+        Called when a logical ingest submission encounters an error.
+
+        Args:
+            message_id: The message ID that the ingest call returned
+            error_message: Description of the error
+        """
+        ...
+
 class StreamConfigurationOptions:
     """
     Configuration options for the stream.
@@ -169,6 +208,20 @@ class StreamConfigurationOptions:
         ...
 
     def __repr__(self) -> str: ...
+
+class MultiplexedStreamOptions(StreamConfigurationOptions):
+    """Options for a multiplexed stream (Beta).
+
+    The same fields as ``StreamConfigurationOptions``, except that ``ack_callback`` takes a
+    ``MultiplexedAckCallback`` (any other type raises ``TypeError``), shared by every
+    sub-stream. A plain ``StreamConfigurationOptions`` with ``ack_callback`` set is rejected for
+    multiplexed streams, and ``create_stream`` rejects a ``MultiplexedStreamOptions`` with
+    ``ack_callback`` set.
+    """
+
+    ack_callback: Optional[MultiplexedAckCallback]  # type: ignore[assignment]
+
+    def __init__(self, **kwargs: Any) -> None: ...
 
 class PersistentStreamSettings:
     """Settings collected by ``PersistentStreamBuilder``. Internal; not for direct use."""
@@ -416,6 +469,57 @@ class sync:
             """Flush pending records and close the stream."""
             ...
 
+    class MultiplexedStream:
+        """A stream that distributes records round-robin across several sub-streams (Beta).
+
+        Created by ``ZerobusSdk.create_multiplexed_stream*``. Ingest methods return an opaque
+        message ID, which is not ordered and may be negative. Thread-safe.
+        """
+
+        @property
+        def is_closed(self) -> bool:
+            """Whether the stream is closed, by ``close`` or by a sub-stream failure.
+
+            A ``close`` or ``get_unacked_*`` call that is in progress counts as closed.
+            """
+            ...
+
+        def ingest_record(self, payload: Any) -> int:
+            """Queue a record on the next sub-stream and return its message ID."""
+            ...
+
+        def ingest_records(self, payloads: Any) -> Optional[int]:
+            """Queue a batch on one sub-stream and return its message ID.
+
+            Returns ``None`` for an empty batch. On a closed or failed stream, an empty batch
+            raises like any other.
+            """
+            ...
+
+        def wait_for_message_id(self, message_id: int) -> None:
+            """Wait until the record or batch behind ``message_id`` is acknowledged."""
+            ...
+
+        def flush(self) -> None:
+            """Wait until every sub-stream's pending records are acknowledged."""
+            ...
+
+        def close(self) -> None:
+            """Flush pending records and close every sub-stream.
+
+            When close returns, all callbacks have run, unless close waited longer than
+            ``callback_max_wait_time_ms`` (default 5 s).
+            """
+            ...
+
+        def get_unacked_records(self) -> List[bytes]:
+            """Unacknowledged records across every sub-stream. Closes the stream first."""
+            ...
+
+        def get_unacked_batches(self) -> List[List[bytes]]:
+            """Unacknowledged batches across every sub-stream. Closes the stream first."""
+            ...
+
     class ZerobusSdk:
         """Main entry point for synchronous Zerobus ingestion."""
 
@@ -551,6 +655,52 @@ class sync:
             """
             ...
 
+        def create_multiplexed_stream(
+            self,
+            client_id: str,
+            client_secret: str,
+            table_properties: TableProperties,
+            stream_count: int,
+            options: Optional[StreamConfigurationOptions] = None,
+        ) -> "MultiplexedStream":
+            """Open a multiplexed stream (Beta) with OAuth authentication.
+
+            ``options`` may be a ``MultiplexedStreamOptions``, whose ``ack_callback`` receives
+            message IDs.
+            """
+            ...
+
+        def create_multiplexed_stream_with_headers_provider(
+            self,
+            table_properties: TableProperties,
+            headers_provider: HeadersProvider,
+            stream_count: int,
+            options: Optional[StreamConfigurationOptions] = None,
+        ) -> "MultiplexedStream":
+            """Open a multiplexed stream (Beta) with a custom headers provider."""
+            ...
+
+        def create_multiplexed_stream_federated(
+            self,
+            table_properties: TableProperties,
+            idp_supplier: IdpSupplier,
+            databricks_client_id: Optional[str],
+            stream_count: int,
+            options: Optional[StreamConfigurationOptions] = None,
+        ) -> "MultiplexedStream":
+            """Open a multiplexed stream (Beta) with external-IdP federation."""
+            ...
+
+        def create_multiplexed_stream_pat(
+            self,
+            table_properties: TableProperties,
+            token: str,
+            stream_count: int,
+            options: Optional[StreamConfigurationOptions] = None,
+        ) -> "MultiplexedStream":
+            """Open a multiplexed stream (Beta) with a Databricks personal access token."""
+            ...
+
         def recreate_stream(self, old_stream: "ZerobusStream") -> "ZerobusStream":
             """
             Recreate a closed stream with the same configuration.
@@ -678,6 +828,57 @@ class aio:
 
         async def close(self) -> None:
             """Flush pending records and close the stream."""
+            ...
+
+    class MultiplexedStream:
+        """A stream that distributes records round-robin across several sub-streams (Beta).
+
+        Created by ``ZerobusSdk.create_multiplexed_stream*``. Ingest methods return an opaque
+        message ID, which is not ordered and may be negative. Thread-safe.
+        """
+
+        @property
+        def is_closed(self) -> bool:
+            """Whether the stream is closed, by ``close`` or by a sub-stream failure.
+
+            A ``close`` or ``get_unacked_*`` call that is in progress counts as closed.
+            """
+            ...
+
+        async def ingest_record(self, payload: Any) -> int:
+            """Queue a record on the next sub-stream and return its message ID (async)."""
+            ...
+
+        async def ingest_records(self, payloads: Any) -> Optional[int]:
+            """Queue a batch on one sub-stream and return its message ID (async).
+
+            Returns ``None`` for an empty batch. On a closed or failed stream, an empty batch
+            raises like any other.
+            """
+            ...
+
+        async def wait_for_message_id(self, message_id: int) -> None:
+            """Wait until the record or batch behind ``message_id`` is acknowledged (async)."""
+            ...
+
+        async def flush(self) -> None:
+            """Wait until every sub-stream's pending records are acknowledged (async)."""
+            ...
+
+        async def close(self) -> None:
+            """Flush pending records and close every sub-stream (async).
+
+            When close returns, all callbacks have run, unless close waited longer than
+            ``callback_max_wait_time_ms`` (default 5 s).
+            """
+            ...
+
+        async def get_unacked_records(self) -> List[bytes]:
+            """Unacknowledged records across every sub-stream. Closes the stream first (async)."""
+            ...
+
+        async def get_unacked_batches(self) -> List[List[bytes]]:
+            """Unacknowledged batches across every sub-stream. Closes the stream first (async)."""
             ...
 
     class ZerobusSdk:
@@ -813,6 +1014,52 @@ class aio:
             Returns:
                 A new ZerobusStream
             """
+            ...
+
+        async def create_multiplexed_stream(
+            self,
+            client_id: str,
+            client_secret: str,
+            table_properties: TableProperties,
+            stream_count: int,
+            options: Optional[StreamConfigurationOptions] = None,
+        ) -> "MultiplexedStream":
+            """Open a multiplexed stream (Beta) with OAuth authentication (async).
+
+            ``options`` may be a ``MultiplexedStreamOptions``, whose ``ack_callback`` receives
+            message IDs.
+            """
+            ...
+
+        async def create_multiplexed_stream_with_headers_provider(
+            self,
+            table_properties: TableProperties,
+            headers_provider: HeadersProvider,
+            stream_count: int,
+            options: Optional[StreamConfigurationOptions] = None,
+        ) -> "MultiplexedStream":
+            """Open a multiplexed stream (Beta) with a custom headers provider (async)."""
+            ...
+
+        async def create_multiplexed_stream_federated(
+            self,
+            table_properties: TableProperties,
+            idp_supplier: IdpSupplier,
+            databricks_client_id: Optional[str],
+            stream_count: int,
+            options: Optional[StreamConfigurationOptions] = None,
+        ) -> "MultiplexedStream":
+            """Open a multiplexed stream (Beta) with external-IdP federation (async)."""
+            ...
+
+        async def create_multiplexed_stream_pat(
+            self,
+            table_properties: TableProperties,
+            token: str,
+            stream_count: int,
+            options: Optional[StreamConfigurationOptions] = None,
+        ) -> "MultiplexedStream":
+            """Open a multiplexed stream (Beta) with a Databricks personal access token (async)."""
             ...
 
         async def recreate_stream(self, old_stream: "ZerobusStream") -> "ZerobusStream":
