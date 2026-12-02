@@ -801,6 +801,7 @@ new ZerobusSdk(zerobusEndpoint: string, unityCatalogUrl: string, options?: Zerob
 - `unityCatalogUrl` (string) - Your Databricks workspace URL, used for Unity Catalog and OAuth
 - `options` (ZerobusSdkOptions, optional) - Additional SDK configuration:
   - `applicationName` (string, optional) - Application identifier appended to the HTTP `user-agent` header, conventionally `"<product>/<version>"` (e.g. `"my-app/1.0"`). The header becomes `zerobus-sdk-ts/<version> <applicationName>`, enabling server-side attribution.
+  - `producerId` (string, optional) - Name of the application or component that writes the data. The SDK sends it as a `producer/<id>` token in the `user-agent` header, after the SDK prefix and before the application name: `zerobus-sdk-ts/<version> producer/<id> <applicationName>`. A blank value means no producer id. After trimming, it must be at most 128 bytes of ASCII letters, digits and ``!#$%&'*+-.^_`|~/``; otherwise the constructor throws. A `user-agent` value returned by a headers provider is sent before the SDK value.
   - `connectionPerStream` (boolean, optional) - Gives each JSON/protobuf stream
     a dedicated gRPC connection. Defaults to `true`; set `false` to share one
     HTTP/2 connection. Arrow Flight streams are unaffected.

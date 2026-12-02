@@ -10,6 +10,13 @@
   `ArrowStreamConfigurationOptions.ipcCompression` unset now means `IpcCompressionType.Zstd`
   instead of no compression. To keep sending uncompressed payloads, set it to the new
   `IpcCompressionType.None`.
+- Added `ZerobusSdkOptions.producerId`, which sets a producer id: the name of
+  the application or component that writes the data. The SDK sends it as a
+  `producer/<id>` token in the `user-agent` header, after the SDK prefix and
+  before the application name. A blank value means no producer id. A value
+  longer than 128 bytes or with a character outside ASCII letters, digits and
+  ``!#$%&'*+-.^_`|~/`` makes the `ZerobusSdk` constructor throw. The default
+  `user-agent` is unchanged.
 
 ### Bug Fixes
 
@@ -32,3 +39,4 @@
 ### API Changes
 
 - `IpcCompressionType` gains `None` (`-1`), which disables IPC compression.
+- `ZerobusSdkOptions` gains `producerId`.

@@ -873,6 +873,13 @@ impl RustHeadersProvider for TsOAuthHeadersProvider {
 pub struct ZerobusSdkOptions {
     /// Identifier appended to the `user-agent` header
     pub application_name: Option<String>,
+    /// Name of the application or component that writes the data. The SDK
+    /// sends it as a `producer/<id>` token in the `user-agent` header, after the
+    /// SDK prefix and before the application name. A blank value means no
+    /// producer id. After trimming, it must be at most 128 bytes of ASCII
+    /// letters, digits and ``!#$%&'*+-.^_`|~/``; otherwise the constructor
+    /// throws.
+    pub producer_id: Option<String>,
     /// Whether every JSON/protobuf stream gets a dedicated gRPC connection.
     /// Defaults to true.
     pub connection_per_stream: Option<bool>,
@@ -916,13 +923,15 @@ impl ZerobusSdk {
     ///   [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
     /// * `unity_catalog_url` - The Databricks workspace URL used for Unity Catalog.
     /// * `options` - Optional SDK configuration (see `ZerobusSdkOptions`),
-    ///   including `applicationName` for server-side attribution and
-    ///   `connectionPerStream` for connection ownership.
+    ///   including `applicationName` for server-side attribution,
+    ///   `producerId` for the producer id, and `connectionPerStream` for
+    ///   connection ownership.
     ///
     /// # Errors
     ///
     /// - Invalid endpoint URLs
     /// - Failed to extract workspace ID from the endpoint
+    /// - Invalid `producerId`
     #[napi(constructor)]
     pub fn new(
         zerobus_endpoint: String,
@@ -952,6 +961,10 @@ impl ZerobusSdk {
         };
         let builder = match options.application_name {
             Some(name) => builder.application_name(name),
+            None => builder,
+        };
+        let builder = match options.producer_id {
+            Some(id) => builder.producer_id(id),
             None => builder,
         };
         let inner = builder
