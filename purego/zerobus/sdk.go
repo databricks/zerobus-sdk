@@ -111,13 +111,9 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 		return nil, &Error{Op: "New", cause: err, retryable: false}
 	}
 
-	name := strings.TrimSpace(cfg.applicationName)
-	if err := validateApplicationName(name); err != nil {
+	ua, err := userAgent(cfg)
+	if err != nil {
 		return nil, &Error{Op: "New", cause: err, retryable: false}
-	}
-	ua := userAgentPrefix
-	if name != "" {
-		ua = ua + " " + name
 	}
 
 	dialOpts := []transport.DialOption{
@@ -455,6 +451,51 @@ func validateApplicationName(name string) error {
 		}
 	}
 	return nil
+}
+
+// userAgent validates the producer id and application name from cfg and
+// returns the user-agent value the SDK sends.
+func userAgent(cfg sdkConfig) (string, error) {
+	name := strings.TrimSpace(cfg.applicationName)
+	if err := validateApplicationName(name); err != nil {
+		return "", err
+	}
+	producerID := strings.TrimSpace(cfg.producerID)
+	if err := validateProducerID(producerID); err != nil {
+		return "", err
+	}
+	ua := userAgentPrefix
+	if producerID != "" {
+		ua = ua + " producer/" + producerID
+	}
+	if name != "" {
+		ua = ua + " " + name
+	}
+	return ua, nil
+}
+
+// maxProducerIDBytes is the maximum length of a producer id after trimming.
+const maxProducerIDBytes = 128
+
+// validateProducerID checks that id fits in one user-agent product token.
+func validateProducerID(id string) error {
+	if len(id) > maxProducerIDBytes {
+		return fmt.Errorf("producer_id is %d bytes; the maximum is %d bytes", len(id), maxProducerIDBytes)
+	}
+	for i := 0; i < len(id); i++ {
+		if !isProducerIDByte(id[i]) {
+			return fmt.Errorf("producer_id contains the byte 0x%02x; only ASCII letters, digits and !#$%%&'*+-.^_`|~/ are allowed", id[i])
+		}
+	}
+	return nil
+}
+
+func isProducerIDByte(b byte) bool {
+	switch {
+	case 'a' <= b && b <= 'z', 'A' <= b && b <= 'Z', '0' <= b && b <= '9':
+		return true
+	}
+	return strings.IndexByte("!#$%&'*+-.^_`|~/", b) >= 0
 }
 
 // forget removes a closed stream from the SDK registry.

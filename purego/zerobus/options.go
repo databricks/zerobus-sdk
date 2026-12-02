@@ -14,6 +14,7 @@ type Option func(*sdkConfig)
 
 type sdkConfig struct {
 	applicationName           string
+	producerID                string
 	tlsConfig                 *tls.Config
 	httpClient                *http.Client
 	dynamicSchemaFetchTimeout time.Duration
@@ -28,9 +29,27 @@ func defaultSDKConfig() sdkConfig {
 // to the gRPC user-agent header. Leading and trailing whitespace is trimmed and
 // blank names are ignored. Names must be valid ASCII user-agent values; invalid
 // UTF-8, control characters, and DEL cause New to fail. The final value is
-// "zerobus-sdk-go-purego/<version> <name>".
+// "zerobus-sdk-go-purego/<version> <name>", or
+// "zerobus-sdk-go-purego/<version> producer/<id> <name>" with WithProducerID.
 func WithApplicationName(name string) Option {
 	return func(c *sdkConfig) { c.applicationName = name }
+}
+
+// WithProducerID sets a producer id: the name of the application or component
+// that writes the data. The SDK sends it as a producer/<id> token in the gRPC
+// user-agent header, right after the SDK prefix: the value becomes
+// "zerobus-sdk-go-purego/<version> producer/<id>", or
+// "zerobus-sdk-go-purego/<version> producer/<id> <name>" with
+// WithApplicationName.
+//
+// Leading and trailing whitespace is trimmed; a blank id means no producer id,
+// and the last WithProducerID wins. After trimming, the id must be at most 128
+// bytes, and each byte must be an ASCII letter or digit or one of
+// !#$%&'*+-.^_`|~/; otherwise New returns a non-retryable error.
+//
+// A user-agent header returned by a HeadersProvider is not sent.
+func WithProducerID(id string) Option {
+	return func(c *sdkConfig) { c.producerID = id }
 }
 
 // WithTLSConfig replaces the default system-root TLS configuration.
