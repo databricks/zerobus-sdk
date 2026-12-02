@@ -251,8 +251,8 @@ func TestUserAgentTrimsProducerID(t *testing.T) {
 		want       string
 	}{
 		{name: "ASCII whitespace", producerID: "  \tteam/app-1\n ", want: p + " producer/team/app-1"},
-		{name: "Unicode whitespace", producerID: " team/app-1 ", want: p + " producer/team/app-1"},
-		{name: "trailing no-break space", producerID: "team ", want: p + " producer/team"},
+		{name: "Unicode whitespace", producerID: "\u00a0team/app-1\u2003", want: p + " producer/team/app-1"},
+		{name: "trailing no-break space", producerID: "team\u00a0", want: p + " producer/team"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -269,7 +269,7 @@ func TestUserAgentTrimsProducerID(t *testing.T) {
 
 func TestUserAgentIgnoresBlankProducerID(t *testing.T) {
 	p := zerobus.UserAgentPrefix
-	for _, id := range []string{"", "   ", " \t\n", "  "} {
+	for _, id := range []string{"", "   ", " \t\n", "\u00a0\u2003"} {
 		got, err := zerobus.UserAgent(zerobus.WithProducerID(id))
 		if err != nil {
 			t.Fatalf("UserAgent(%q): %v", id, err)
