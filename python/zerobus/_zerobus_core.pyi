@@ -215,8 +215,8 @@ class MultiplexedStreamOptions(StreamConfigurationOptions):
     The same fields as ``StreamConfigurationOptions``, except that ``ack_callback`` takes a
     ``MultiplexedAckCallback`` (any other type raises ``TypeError``), shared by every
     sub-stream. A plain ``StreamConfigurationOptions`` with ``ack_callback`` set is rejected for
-    multiplexed streams, and ``create_stream`` rejects a ``MultiplexedStreamOptions`` with
-    ``ack_callback`` set.
+    multiplexed streams. Passed to ``create_stream`` without ``ack_callback``, it acts as a plain
+    ``StreamConfigurationOptions``; with one, ``create_stream`` raises ``ValueError``.
     """
 
     ack_callback: Optional[MultiplexedAckCallback]  # type: ignore[assignment]

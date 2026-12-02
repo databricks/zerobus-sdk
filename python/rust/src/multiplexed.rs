@@ -89,9 +89,10 @@ impl RustAckCallback<MessageId> for MultiplexedAckCallbackWrapper {
 }
 
 /// Options for a multiplexed stream (Beta): the `StreamConfigurationOptions` fields, where
-/// `ack_callback` is a `MultiplexedAckCallback` shared by every sub-stream. `create_stream`
-/// rejects these options with `ack_callback` set.
-#[pyclass(extends = StreamConfigurationOptions)]
+/// `ack_callback` is a `MultiplexedAckCallback` shared by every sub-stream. Passed to
+/// `create_stream` without `ack_callback`, it acts as a plain `StreamConfigurationOptions`;
+/// with one, `create_stream` raises `ValueError`.
+#[pyclass(extends = StreamConfigurationOptions, subclass)]
 pub struct MultiplexedStreamOptions {
     /// Shadows the base class's `ack_callback`, which stays `None`.
     ack_callback: Option<Py<MultiplexedAckCallback>>,
@@ -110,29 +111,39 @@ fn extract_ack_callback(value: &Bound<'_, PyAny>) -> PyResult<Option<Py<Multiple
 
 #[pymethods]
 impl MultiplexedStreamOptions {
-    /// Apply the options given as keyword arguments: `ack_callback` here, the others through
-    /// the base class.
+    /// Accept and ignore any arguments, as the base class does; `__init__` applies the
+    /// options.
     #[new]
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn new(
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyClassInitializer<Self> {
+        PyClassInitializer::from(StreamConfigurationOptions::default())
+            .add_subclass(Self { ack_callback: None })
+    }
+
+    /// Apply the options given as keyword arguments: `ack_callback` here, the others through
+    /// the base class. A Python subclass with its own `__init__` calls this through
+    /// `super().__init__(**kwargs)`.
     #[pyo3(signature = (**kwargs))]
-    fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<PyClassInitializer<Self>> {
+    fn __init__(mut slf: PyRefMut<'_, Self>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        let py = slf.py();
+        let base_kwargs = PyDict::new(py);
         let mut ack_callback = None;
-        let mut base_kwargs = None;
         if let Some(kwargs) = kwargs {
-            let rest = PyDict::new(kwargs.py());
             for (key, value) in kwargs.iter() {
                 let key_str: String = key.extract()?;
                 if key_str == "ack_callback" {
                     ack_callback = extract_ack_callback(&value)?;
                 } else {
-                    rest.set_item(key, value)?;
+                    base_kwargs.set_item(key, value)?;
                 }
             }
-            base_kwargs = Some(rest);
         }
-        Ok(
-            PyClassInitializer::from(StreamConfigurationOptions::new(base_kwargs.as_ref())?)
-                .add_subclass(Self { ack_callback }),
-        )
+        slf.as_super().__init__(Some(&base_kwargs))?;
+        slf.ack_callback = ack_callback;
+        Ok(())
     }
 
     #[getter]
