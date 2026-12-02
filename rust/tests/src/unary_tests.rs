@@ -25,7 +25,8 @@ use tokio::time::Instant;
 use tonic::Status;
 use utils::{setup_tracing, BinaryHeadersProvider};
 use zerobus_test_support::mock_grpc::{
-    start_mock_server, MockInsertResponse, MockResponse, MockZerobusServer, ReceivedInsert,
+    start_mock_server, MockInsertResponse, MockResponse, MockResponseGate, MockZerobusServer,
+    ReceivedInsert,
 };
 
 const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
@@ -949,19 +950,18 @@ async fn concurrent_calls_rejected_with_one_token_mint_one_new_token() {
             MockTokenResponse::ok("token-3"),
         ])
         .await;
-    // Both calls send token-1. The first call is rejected and retried with
-    // token-2 well before the second call's rejection arrives.
+    // Both calls send token-1. The test releases the first call's rejection, so
+    // its retry gets token-2, before it releases the second call's rejection.
+    let (first_gate, second_gate) = (
+        Arc::new(MockResponseGate::new()),
+        Arc::new(MockResponseGate::new()),
+    );
+    let rejected = |gate: &Arc<MockResponseGate>| MockInsertResponse::GatedError {
+        status: Status::unauthenticated("expired"),
+        gate: Arc::clone(gate),
+    };
     server
-        .inject_insert_responses(vec![
-            MockInsertResponse::Error {
-                status: Status::unauthenticated("expired"),
-                delay_ms: 500,
-            },
-            MockInsertResponse::Error {
-                status: Status::unauthenticated("expired"),
-                delay_ms: 3_000,
-            },
-        ])
+        .inject_insert_responses(vec![rejected(&first_gate), rejected(&second_gate)])
         .await;
     let sdk = ZerobusSdk::builder()
         .endpoint(&url)
@@ -975,7 +975,6 @@ async fn concurrent_calls_rejected_with_one_token_mint_one_new_token() {
             .oauth("client-id", "client-secret")
             .json()
             .recovery_backoff_ms(10)
-            .server_lack_of_ack_timeout_ms(10_000)
             .build()
             .await
             .unwrap(),
@@ -988,7 +987,10 @@ async fn concurrent_calls_rejected_with_one_token_mint_one_new_token() {
     let first = spawn_call(0..1);
     wait_for_requests(&server, 1, |_| true).await;
     let second = spawn_call(1..2);
+    wait_for_requests(&server, 2, |_| true).await;
+    first_gate.release();
     bounded(first).await.unwrap().unwrap();
+    second_gate.release();
     bounded(second).await.unwrap().unwrap();
 
     // The second rejection must not drop token-2, which the first call's retry
@@ -1676,11 +1678,18 @@ async fn calls_on_one_client_run_in_parallel() {
 async fn concurrent_calls_on_one_client_have_independent_retry_budgets() {
     setup_tracing();
     let (server, url) = start_mock_server().await.unwrap();
-    server.inject_insert_responses(vec![unavailable(); 4]).await;
+    let gate = Arc::new(MockResponseGate::new());
+    let gated_unavailable = MockInsertResponse::GatedError {
+        status: Status::unavailable("server busy"),
+        gate: Arc::clone(&gate),
+    };
+    server
+        .inject_insert_responses(vec![gated_unavailable; 4])
+        .await;
     let sdk = sdk(&url);
     let client = Arc::new(
         client(&sdk, &TestProvider::new(TABLE_NAME), |b| {
-            b.recovery_retries(2).recovery_backoff_ms(1_500)
+            b.recovery_retries(2)
         })
         .await,
     );
@@ -1689,16 +1698,18 @@ async fn concurrent_calls_on_one_client_have_independent_retry_budgets() {
         tokio::spawn(async move { client.ingest_records(records(ids)).await })
     };
 
-    // The calls overlap, so both draw failures from the shared script. Each call
-    // absorbs 2 of the 4; a budget per client would fail one of them. The second
-    // call has one backoff (1.5 s) to start before the first call's retry.
+    // Each round fails one attempt of each call, so each call absorbs 2 of the 4
+    // failures; a budget per client would fail a call.
     let first = spawn_call(0..1);
-    wait_for_requests(&server, 1, |_| true).await;
     let second = spawn_call(1..2);
-    wait_for_requests(&server, 2, |_| true).await;
+    for attempts in [2, 4] {
+        wait_for_requests(&server, attempts, |_| true).await;
+        gate.release();
+        gate.release();
+    }
 
-    first.await.unwrap().unwrap();
-    second.await.unwrap().unwrap();
+    bounded(first).await.unwrap().unwrap();
+    bounded(second).await.unwrap().unwrap();
     assert_eq!(requests(&server).await.len(), 6);
 }
 
