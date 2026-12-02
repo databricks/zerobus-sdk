@@ -188,27 +188,19 @@ zerobus_sdk_builder_set_producer_id(zerobus_sdk_builder_t *builder,
                        "producer_id data must not be NULL");
     }
     if (id.len > MAX_PRODUCER_ID_BYTES) {
-        if (out_error != NULL) {
-            *out_error = zb_error_newf(
-                ZEROBUS_STATUS_INVALID_ARGUMENT,
-                "producer_id is %zu bytes; the maximum is %d bytes", id.len,
-                MAX_PRODUCER_ID_BYTES);
-        }
-        return ZEROBUS_STATUS_INVALID_ARGUMENT;
+        return zb_fail(out_error, ZEROBUS_STATUS_INVALID_ARGUMENT,
+                       "producer_id is %zu bytes; the maximum is %d bytes",
+                       id.len, MAX_PRODUCER_ID_BYTES);
     }
     /* One user-agent product token: tchar bytes, plus '/' so an id can have
      * parts such as "team/app-1". */
     for (size_t i = 0; i < id.len; i++) {
         unsigned char c = (unsigned char)id.data[i];
         if (c != '/' && !zb_is_tchar(c)) {
-            if (out_error != NULL) {
-                *out_error = zb_error_newf(
-                    ZEROBUS_STATUS_INVALID_ARGUMENT,
-                    "producer_id contains the byte 0x%02x; only ASCII "
-                    "letters, digits and !#$%%&'*+-.^_`|~/ are allowed",
-                    (unsigned)c);
-            }
-            return ZEROBUS_STATUS_INVALID_ARGUMENT;
+            return zb_fail(out_error, ZEROBUS_STATUS_INVALID_ARGUMENT,
+                           "producer_id contains the byte 0x%02x; only ASCII "
+                           "letters, digits and !#$%%&'*+-.^_`|~/ are allowed",
+                           (unsigned)c);
         }
     }
     if (!zb_replace_string(&builder->producer_id, id)) {
@@ -287,8 +279,6 @@ zerobus_status_t zerobus_sdk_builder_build(const zerobus_sdk_builder_t *builder,
                            strlen(host + host_len + 1), &port);
     }
     sdk->port = (uint16_t)port;
-    /* Both parts were capped or checked when set, so the sum cannot
-     * overflow. */
     const char *producer = builder->producer_id;
     const char *app = builder->application_name;
     size_t agent_len =
