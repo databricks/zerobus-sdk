@@ -302,11 +302,21 @@ impl AckCallbackWrapper {
     }
 }
 
+/// Prints an exception that a Python `AckCallback` method raised.
+///
+/// Builds the message before `eprintln!` takes the stderr lock. Formatting a `PyErr`
+/// can release the GIL, so formatting under the lock lets a second callback thread
+/// that holds the GIL wait for the lock, and both threads hang.
+fn report_callback_error(method: &str, e: &PyErr) {
+    let message = format!("{:?}", e);
+    eprintln!("Error invoking Python AckCallback.{}: {}", method, message);
+}
+
 impl RustAckCallback for AckCallbackWrapper {
     fn on_ack(&self, offset_id: OffsetId) {
         Python::attach(|py| {
             if let Err(e) = self.py_callback.call_method1(py, "on_ack", (offset_id,)) {
-                eprintln!("Error invoking Python AckCallback.on_ack: {:?}", e);
+                report_callback_error("on_ack", &e);
             }
         });
     }
@@ -317,7 +327,7 @@ impl RustAckCallback for AckCallbackWrapper {
                 self.py_callback
                     .call_method1(py, "on_error", (offset_id, error_message))
             {
-                eprintln!("Error invoking Python AckCallback.on_error: {:?}", e);
+                report_callback_error("on_error", &e);
             }
         });
     }
