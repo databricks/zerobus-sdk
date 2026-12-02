@@ -924,8 +924,8 @@ impl ZerobusSdk {
     /// * `unity_catalog_url` - The Databricks workspace URL used for Unity Catalog.
     /// * `options` - Optional SDK configuration (see `ZerobusSdkOptions`),
     ///   including `applicationName` for server-side attribution,
-    ///   `producerId` for the producer id, and `connectionPerStream` for
-    ///   connection ownership.
+    ///   `producerId` to name the component that writes the data, and
+    ///   `connectionPerStream` for connection ownership.
     ///
     /// # Errors
     ///
