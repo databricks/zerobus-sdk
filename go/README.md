@@ -477,11 +477,13 @@ sdk, err := zerobus.NewZerobusSdkWithOptions(
 )
 ```
 
-The wire value becomes `zerobus-sdk-go/<version> producer/<producer-id> my-app/1.0`.
-The id is trimmed; a blank id means no producer id, and the last
-`WithProducerID` wins. An id longer than 128 bytes, or
-with a byte other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``,
-returns a non-retryable construction error.
+The wire value becomes
+`zerobus-sdk-go/<version> producer/<producer-id> my-app/1.0`. The id is
+trimmed; a blank id means no producer id, and the last `WithProducerID` wins.
+An id longer than 128 bytes, or with a byte other than an ASCII letter, digit
+or one of ``!#$%&'*+-.^_`|~/``, returns a non-retryable construction error. A
+`user-agent` value returned by a `HeadersProvider` is sent before the SDK
+value.
 
 Every JSON/protobuf stream gets a dedicated gRPC connection by default. Pass
 `WithConnectionPerStream(false)` to multiplex streams over one shared HTTP/2
@@ -1093,7 +1095,8 @@ Creates a new SDK instance.
   default wire user-agent, `zerobus-sdk-go/<version>`; blank names are ignored
 - `WithProducerID` - Adds a `producer/<id>` token to the user-agent, right after
   the SDK prefix and before the application name; a blank id means no
-  producer id
+  producer id. A `user-agent` value returned by a `HeadersProvider` is sent
+  before the SDK value
 - `WithConnectionPerStream` - Controls whether each JSON/protobuf stream gets a
   dedicated gRPC connection. The default is `true`; pass `false` to share one
   HTTP/2 connection
