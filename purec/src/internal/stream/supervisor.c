@@ -406,17 +406,19 @@ void *zb_supervisor_main(void *arg)
             } else {
                 ZB_INFO("stream to %s recovered", stream->table);
             }
-            /* Failed opens before this established stream don't count against
-             * its budget, once per run, as in PureGo. A stream that keeps dying
-             * right after opening still uses up the budget. */
+            /* Failed opens before the first established stream don't count
+             * against its budget, as in PureGo. From here on every run of
+             * failures starts with a lost stream, so after_lost_stream stays
+             * set. */
             if (!after_lost_stream && failures > 0) {
                 failures = 0;
             }
             after_lost_stream = true;
-            /* Durable progress or a long enough connection resets the budget,
+            /* Durable progress or a long enough connection resets the count,
              * as in PureGo (resetRecoveryBudget). Without it, a healthy stream
              * that the server rotates every so often would run out of retries.
-             */
+             * A stream that keeps dying right after opening still uses up the
+             * budget. */
             zerobus_offset_t acked_at_open = atomic_load(&stream->acked);
             zb_deadline_t reset_at =
                 zb_deadline_after_ms(RECOVERY_RESET_AFTER_MS);
@@ -424,7 +426,6 @@ void *zb_supervisor_main(void *arg)
             if (atomic_load(&stream->acked) > acked_at_open ||
                 zb_deadline_expired(reset_at)) {
                 failures = 0;
-                after_lost_stream = false;
             }
             if (status == ZEROBUS_STATUS_OK) {
                 break;

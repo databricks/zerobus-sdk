@@ -1086,7 +1086,7 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
 | `maxInflightRecords` | 1000000 | Maximum number of unacknowledged records |
 | `recovery` | true | Enable automatic stream recovery |
 | `recoveryTimeoutMs` | 15000 | Timeout for recovery operations (ms) |
-| `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a server RetryInfo delay, when sent, is a minimum |
+| `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
 | `recoveryRetries` | 4 | Maximum number of recovery attempts |
 | `flushTimeoutMs` | 300000 | Timeout for flush operations (ms) |
 | `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms) |
@@ -1101,7 +1101,7 @@ Used with `ZerobusArrowStream`. Build via `ArrowStreamConfigurationOptions.build
 | `maxInflightBatches` | 1000 | Maximum number of unacknowledged Arrow batches |
 | `recovery` | true | Enable automatic stream recovery |
 | `recoveryTimeoutMs` | 15000 | Timeout for recovery operations (ms) |
-| `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a server RetryInfo delay, when sent, is a minimum |
+| `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a server-initiated rotation waits 0.5 to 1.5 times this value |
 | `recoveryRetries` | 4 | Maximum number of recovery attempts |
 | `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms) |
 | `flushTimeoutMs` | 300000 | Timeout for flush operations (ms) |
@@ -1731,7 +1731,7 @@ Sets the recovery operation timeout in milliseconds (default: 15000).
 ```java
 StreamConfigurationOptionsBuilder setRecoveryBackoffMs(int recoveryBackoffMs)
 ```
-Sets the base delay between stream creation and recovery retries in milliseconds (default: 2000). Each wait is this value plus random jitter of up to the same amount, so it lies between this value and twice this value. A server RetryInfo delay, when it sends one, is a minimum for the wait.
+Sets the base delay between stream creation and recovery retries in milliseconds (default: 2000). Each wait is this value plus random jitter of up to the same amount, so it lies between this value and twice this value. A longer server RetryInfo delay takes the place of this value in both, so a 60 s delay waits 60 to 120 s.
 
 ```java
 StreamConfigurationOptionsBuilder setRecoveryRetries(int recoveryRetries)

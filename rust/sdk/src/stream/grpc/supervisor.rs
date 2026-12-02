@@ -377,9 +377,8 @@ impl ZerobusStream {
             };
 
             // 5. Handle errors.
-            // A clean end of stream from the server, which is how a close signal
-            // normally ends, is not a failure: the next connection opens without
-            // waiting, as before.
+            // A clean end of stream from the server (an OK status) is not a
+            // failure: the next connection opens without waiting, as before.
             reconnect_after_failure = match &result {
                 Ok(()) => false,
                 Err(ZerobusError::StreamClosedError(status)) => status.code() != GrpcCode::Ok,

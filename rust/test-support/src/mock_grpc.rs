@@ -84,7 +84,7 @@ pub enum MockResponse {
         delay_ms: u64,
     },
     /// Close stream signal, then a clean end of the response stream (no error status)
-    /// `end_after_ms` later, as a server does when its close grace period runs out.
+    /// `end_after_ms` later.
     #[allow(dead_code)]
     CloseStreamSignalThenEnd {
         duration_seconds: i64,

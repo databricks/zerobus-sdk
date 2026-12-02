@@ -102,9 +102,9 @@ public class StreamConfigurationOptions {
    *
    * <p>This is the base delay before retrying stream creation or recovery. The SDK waits at least
    * this long. Each wait is this value plus random jitter of up to the same amount, so it lies
-   * between this value and twice this value. A server RetryInfo delay, when it sends one, is a
-   * minimum for the wait. A value of 0 retries immediately unless the server sends a RetryInfo
-   * delay.
+   * between this value and twice this value. A longer server RetryInfo delay takes the place of
+   * this value in both, so a 60 s delay waits 60 to 120 s. A value of 0 retries immediately unless
+   * the server sends a RetryInfo delay.
    *
    * @return the recovery backoff delay in milliseconds
    */
@@ -290,9 +290,9 @@ public class StreamConfigurationOptions {
      *
      * <p>This is the base delay before retrying stream creation or recovery. The SDK waits at least
      * this long. Each wait is this value plus random jitter of up to the same amount, so it lies
-     * between this value and twice this value. A server RetryInfo delay, when it sends one, is a
-     * minimum for the wait. A value of 0 retries immediately unless the server sends a RetryInfo
-     * delay.
+     * between this value and twice this value. A longer server RetryInfo delay takes the place of
+     * this value in both, so a 60 s delay waits 60 to 120 s. A value of 0 retries immediately
+     * unless the server sends a RetryInfo delay.
      *
      * @param recoveryBackoffMs the recovery backoff delay in milliseconds
      * @return this builder for method chaining

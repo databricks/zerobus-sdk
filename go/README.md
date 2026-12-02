@@ -750,7 +750,7 @@ if err := stream.Close(); err != nil {
 | `MaxInflightRequests` | `uint64` | 1,000,000 | Maximum number of in-flight requests |
 | `Recovery` | `bool` | true | Enable automatic stream recovery on failure |
 | `RecoveryTimeoutMs` | `uint64` | 15,000 | Timeout for recovery operations (ms) |
-| `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a server RetryInfo delay, when sent, is a minimum |
+| `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
 | `RecoveryRetries` | `uint32` | 4 | Maximum number of recovery attempts |
 | `FlushTimeoutMs` | `uint64` | 300,000 | Timeout for flush operations (ms) |
 | `ServerLackOfAckTimeoutMs` | `uint64` | 60,000 | Timeout waiting for server acks (ms) |
@@ -917,7 +917,7 @@ if err := stream.Flush(); err != nil {
 | `MaxInflightBatches` | `uint64` | 1,000 | Maximum in-flight batches |
 | `Recovery` | `RecoverySetting` | RecoveryEnabled | Automatic recovery on failure |
 | `RecoveryTimeoutMs` | `uint64` | 15,000 | Timeout per recovery attempt (ms) |
-| `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a server RetryInfo delay, when sent, is a minimum |
+| `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a server-initiated rotation waits 0.5 to 1.5 times this value |
 | `RecoveryRetries` | `uint32` | 4 | Maximum recovery attempts |
 | `ServerLackOfAckTimeoutMs` | `uint64` | 60,000 | Server ack timeout (ms) |
 | `FlushTimeoutMs` | `uint64` | 300,000 | Flush timeout (ms) |

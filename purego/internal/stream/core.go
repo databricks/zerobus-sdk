@@ -73,8 +73,8 @@ type Config struct {
 	// in supervise).
 	RecoveryRetries int
 	// RecoveryBackoff is the base wait between reconnect attempts. Each wait is
-	// this value plus random jitter of up to the same amount. A server RetryInfo
-	// delay, when it sends one, is a minimum for the wait; see retryDelay.
+	// this value plus random jitter of up to the same amount. A longer server
+	// RetryInfo delay takes the place of this value in both; see retryDelay.
 	RecoveryBackoff time.Duration
 	// RecoveryTimeout bounds each Open attempt.
 	RecoveryTimeout time.Duration

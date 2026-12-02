@@ -83,9 +83,9 @@ struct StreamOptions {
   std::uint64_t recovery_timeout_ms = 15'000;
   /// Base delay between stream creation and recovery retries. Each wait is this
   /// value plus random jitter of up to the same amount, so it lies between this
-  /// value and twice this value. A server RetryInfo delay, when it sends one,
-  /// is a minimum for the wait. A value of 0 retries immediately unless the
-  /// server sends a RetryInfo delay.
+  /// value and twice this value. A longer server RetryInfo delay takes the
+  /// place of this value in both, so a 60 s delay waits 60 to 120 s. A value of
+  /// 0 retries immediately unless the server sends a RetryInfo delay.
   std::uint64_t recovery_backoff_ms = 2'000;
   /// Number of recovery retries before giving up.
   std::uint32_t recovery_retries = 4;
@@ -133,9 +133,11 @@ struct ArrowStreamOptions {
   std::uint64_t recovery_timeout_ms = 15'000;
   /// Base delay between stream creation and recovery retries. Each wait is this
   /// value plus random jitter of up to the same amount, so it lies between this
-  /// value and twice this value. A server RetryInfo delay, when it sends one,
-  /// is a minimum for the wait. A value of 0 retries immediately unless the
-  /// server sends a RetryInfo delay.
+  /// value and twice this value. A longer server RetryInfo delay takes the
+  /// place of this value in both, so a 60 s delay waits 60 to 120 s. A value of
+  /// 0 retries immediately unless the server sends a RetryInfo delay. A
+  /// server-initiated stream rotation is not a failure: its reconnect waits a
+  /// random time between half and 1.5 times this value.
   std::uint64_t recovery_backoff_ms = 2'000;
   /// Number of recovery retries before giving up.
   std::uint32_t recovery_retries = 4;

@@ -3206,3 +3206,33 @@ func TestCoreStreamCleanEOFWaitsBeforeReconnectUnlikeRust(t *testing.T) {
 		t.Fatalf("reconnect after a clean EOF came %v after the stream ended, want at least %v", gap, base)
 	}
 }
+
+// A server RetryInfo delay applies to one wait only. Here an open is rejected
+// with a long delay, the next open succeeds, and the server then pauses the
+// stream before any progress. The reconnect after the pause must not wait the
+// first failure's delay a second time.
+func TestCoreStreamRetryInfoDelayIsNotReusedAfterPause(t *testing.T) {
+	const hint = time.Second
+	rpc := newFakeRPC()
+	opener := &scriptedOpenOpener{
+		steps: []openStep{
+			{err: errWithRetryInfo(t, codes.ResourceExhausted, hint)},
+			{rpc: rpc},
+			{rpc: newFakeRPC()},
+		},
+	}
+	cfg := testConfig()
+	cfg.RecoveryRetries = 3
+	cfg.RecoveryBackoff = time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	// The second open comes after the hint (1s to 2s) has been waited out.
+	waitCondition(t, func() bool { return opener.openCount() == 2 }, 5*time.Second)
+	paused := time.Now()
+	rpc.closeSignal() // no duration: the pause itself adds no wait
+	waitCondition(t, func() bool { return opener.openCount() == 3 }, 5*time.Second)
+	if waited := time.Since(paused); waited >= hint/2 {
+		t.Fatalf("reconnect after the pause took %v, so the %v RetryInfo delay was applied again", waited, hint)
+	}
+}

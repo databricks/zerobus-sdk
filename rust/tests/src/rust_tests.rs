@@ -3824,9 +3824,9 @@ mod failure_scenarios_tests {
             Ok(())
         }
 
-        /// A server rotation normally ends with the server closing the stream cleanly
-        /// before the client's grace period runs out, while records are still unacked.
-        /// That clean end is not a failure, so the reconnect must not wait the backoff.
+        /// The server sends a close signal and then ends the response stream cleanly
+        /// while records are still unacked. A clean end is not a failure, so the
+        /// reconnect must not wait the backoff.
         #[tokio::test]
         async fn test_clean_server_close_after_signal_reconnects_without_backoff(
         ) -> Result<(), Box<dyn std::error::Error>> {

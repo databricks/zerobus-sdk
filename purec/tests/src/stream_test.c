@@ -1651,6 +1651,38 @@ zb_cleanup:
     fake_zerobus_stop(service);
 }
 
+/* A stream that made progress before it was lost gets the same budget: the
+ * reset of the failure count must not take the extra reconnect away. With 2
+ * retries, recovery makes 3 reconnect attempts. */
+static void test_recovery_after_progress_reconnects_retries_plus_one(void)
+{
+    const fake_zerobus_options_t options = {.fail_after = 100,
+                                            .fail_calls = 1,
+                                            .refuse_status = 14,
+                                            .refuse_from = 2};
+    fake_zerobus_t *service = NULL;
+    zerobus_sdk_t *sdk = NULL;
+    zerobus_stream_t *stream = NULL;
+    uint64_t digest = FAKE_ZEROBUS_DIGEST_SEED;
+    const stream_options_t o = {
+        .recovery = true, .backoff_ms = 1, .retries = 2};
+    REQUIRE_OK(fake_zerobus_start(&options, &service));
+    sdk = make_sdk_for(service);
+    REQUIRE_OK(build_stream(sdk, &o, &stream, NULL));
+
+    /* The first call acknowledges 99 records, then ends. */
+    REQUIRE_OK(ingest_ids(stream, 0, 100, &digest));
+    CHECK_EQ_INT(zerobus_stream_flush(stream, NULL),
+                 ZEROBUS_STATUS_UNAVAILABLE);
+    /* The first call, then 2 + 1 refused reconnects. */
+    CHECK_EQ_INT(fake_zerobus_calls(service), 4);
+
+zb_cleanup:
+    zerobus_stream_free(stream);
+    zerobus_sdk_free(sdk);
+    fake_zerobus_stop(service);
+}
+
 /* A server that rejects the credentials when the stream reconnects fails the
  * stream, after one invalidate. */
 static void test_credentials_rejected_on_reopen(void)
@@ -1913,6 +1945,7 @@ int main(void)
     test_close_signal();
     test_provider_failure();
     test_recovery_after_lost_stream_reconnects_retries_plus_one();
+    test_recovery_after_progress_reconnects_retries_plus_one();
     test_credentials_rejected_on_reopen();
     test_close_during_backoff();
     test_free_during_stalled_open();

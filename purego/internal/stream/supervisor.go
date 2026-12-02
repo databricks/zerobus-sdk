@@ -44,6 +44,10 @@ func (cs *CoreStream[Req, Resp]) supervise(lifecycleCtx, firstOpenCtx context.Co
 	// stream does not spend a retry: recovery gets RecoveryRetries+1
 	// reconnect attempts, with a backoff before each, including the first.
 	afterLostStream := false
+	// The failure whose server RetryInfo delay, if any, applies to the next
+	// backoff. It is cleared once that backoff has been waited out, so a later
+	// wait, for example after a pause, doesn't apply the same delay again.
+	var retryHint error
 	openedOnce := false
 	initialAuthRefreshUsed := false
 superviseLoop:
@@ -74,9 +78,10 @@ superviseLoop:
 			// Jittered, and at least the server's RetryInfo delay when it sent one,
 			// matching the Rust core, so streams rejected together don't all retry
 			// together.
-			timer := time.NewTimer(retryDelay(cs.cfg.RecoveryBackoff, err))
+			timer := time.NewTimer(retryDelay(cs.cfg.RecoveryBackoff, retryHint))
 			select {
 			case <-timer.C:
+				retryHint = nil
 			case <-lifecycleCtx.Done():
 				timer.Stop()
 				return
@@ -166,6 +171,7 @@ superviseLoop:
 		}
 
 		err = runErr
+		retryHint = runErr
 		if !isRetryable(runErr) && !initialAuthRefresh {
 			break
 		}

@@ -123,8 +123,8 @@ class _PersistentStreamBuilderBase:
         """Set the base backoff time in milliseconds between retries.
 
         Each wait is this value plus random jitter of up to the same amount, so it lies
-        between this value and twice this value. A server RetryInfo delay, when it sends
-        one, is a minimum for the wait.
+        between this value and twice this value. A longer server RetryInfo delay takes
+        the place of this value in both, so a 60 s delay waits 60 to 120 s.
         """
         self._settings["recovery_backoff_ms"] = _int_in_range("recovery_backoff_ms", ms)
         return self
