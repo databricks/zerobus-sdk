@@ -214,8 +214,10 @@ class MultiplexedStreamOptions(StreamConfigurationOptions):
 
     The same fields as ``StreamConfigurationOptions``, except that ``ack_callback`` takes a
     ``MultiplexedAckCallback`` (any other type raises ``TypeError``), shared by every
-    sub-stream. A plain ``StreamConfigurationOptions`` with ``ack_callback`` set is rejected for
-    multiplexed streams. Passed to ``create_stream`` without ``ack_callback``, it acts as a plain
+    sub-stream. ``max_inflight_records`` is a budget for the whole stream: each sub-stream gets
+    ``max_inflight_records // stream_count``, so it must be at least ``stream_count``. A plain
+    ``StreamConfigurationOptions`` with ``ack_callback`` set is rejected for multiplexed
+    streams. Passed to ``create_stream`` without ``ack_callback``, it acts as a plain
     ``StreamConfigurationOptions``; with one, ``create_stream`` raises ``ValueError``.
     """
 
@@ -478,7 +480,7 @@ class sync:
 
         @property
         def is_closed(self) -> bool:
-            """Whether the stream is closed, by ``close`` or by a sub-stream failure.
+            """Whether the stream is closed, by ``close`` or after a call reports a sub-stream failure.
 
             A ``close`` or ``get_unacked_*`` call that is in progress counts as closed.
             """
@@ -839,7 +841,7 @@ class aio:
 
         @property
         def is_closed(self) -> bool:
-            """Whether the stream is closed, by ``close`` or by a sub-stream failure.
+            """Whether the stream is closed, by ``close`` or after a call reports a sub-stream failure.
 
             A ``close`` or ``get_unacked_*`` call that is in progress counts as closed.
             """

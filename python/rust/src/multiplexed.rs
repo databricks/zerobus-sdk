@@ -89,7 +89,9 @@ impl RustAckCallback<MessageId> for MultiplexedAckCallbackWrapper {
 }
 
 /// Options for a multiplexed stream (Beta): the `StreamConfigurationOptions` fields, where
-/// `ack_callback` is a `MultiplexedAckCallback` shared by every sub-stream. Passed to
+/// `ack_callback` is a `MultiplexedAckCallback` shared by every sub-stream.
+/// `max_inflight_records` is a budget for the whole stream: each sub-stream gets
+/// `max_inflight_records // stream_count`, so it must be at least `stream_count`. Passed to
 /// `create_stream` without `ack_callback`, it acts as a plain `StreamConfigurationOptions`;
 /// with one, `create_stream` raises `ValueError`.
 #[pyclass(extends = StreamConfigurationOptions, subclass)]
