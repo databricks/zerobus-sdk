@@ -8,6 +8,8 @@ documentation and type hints.
 # Re-export Rust types that don't need wrappers
 from zerobus._zerobus_core import (
     HeadersProvider,
+    MultiplexedAckCallback,
+    MultiplexedStreamOptions,
     NonRetriableException,
     RecordType,
     TableProperties,
@@ -15,7 +17,7 @@ from zerobus._zerobus_core import (
 )
 
 # Import Python wrappers with documentation
-from zerobus.sdk.shared.auth import FederatedToken, IdpTokenSupplier, PersonalAccessToken
+from zerobus.sdk.shared.auth import FederatedToken, IdpTokenSupplier, OAuth, PersonalAccessToken
 from zerobus.sdk.shared.config import AckCallback, StreamConfigurationOptions
 
 __all__ = [
@@ -23,7 +25,10 @@ __all__ = [
     "FederatedToken",
     "HeadersProvider",
     "IdpTokenSupplier",
+    "MultiplexedAckCallback",
+    "MultiplexedStreamOptions",
     "NonRetriableException",
+    "OAuth",
     "PersonalAccessToken",
     "RecordType",
     "StreamConfigurationOptions",
