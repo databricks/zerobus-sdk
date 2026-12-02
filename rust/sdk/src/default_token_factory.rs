@@ -562,9 +562,15 @@ impl DefaultTokenFactory {
             return Err(Self::classify_status_code(status_code, error_body));
         }
 
-        // Read the body before parsing it, so a client timeout while reading
-        // stays retryable and only malformed JSON is permanent.
-        let body = resp.bytes().await.map_err(Self::handle_http_error)?;
+        // Read the body before parsing it, so a timeout or dropped connection
+        // while reading stays retryable and only malformed JSON is permanent.
+        let body = resp.bytes().await.map_err(|e| {
+            if e.is_timeout() {
+                Self::handle_http_error(e)
+            } else {
+                ZerobusError::TokenFetchError(format!("Failed to read token response: {e}"))
+            }
+        })?;
         let body: serde_json::Value = serde_json::from_slice(&body).map_err(|e| {
             ZerobusError::InvalidUCTokenError(format!("Parse failed with error: {}", e))
         })?;

@@ -31,6 +31,11 @@
 
 ### Bug Fixes
 
+- A stream that authenticates with OAuth now gives up on a token request after 30
+  seconds with a retryable error, even when `recoveryTimeoutMs` is longer. A token
+  endpoint that never answered previously held the attempt until `recoveryTimeoutMs`
+  (15 seconds by default, so the default is unaffected).
+
 ### Documentation
 
 - Documented the GCP workspace URL and Zerobus endpoint formats. The formats for

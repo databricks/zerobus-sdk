@@ -433,17 +433,30 @@ same function as `zerobus.sdk.aio.get_token()`.
 
 For example, a [kafka-python](https://github.com/dpkp/kafka-python) producer
 writing to Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka)
-can authenticate with SASL/OAUTHBEARER:
+can authenticate with SASL/OAUTHBEARER. kafka-python asks for a token on every
+broker connection, so the provider reuses one until a minute before it expires:
 
 ```python
+import threading
+from datetime import datetime, timedelta, timezone
+
 from kafka import KafkaProducer
 from kafka.sasl.oauth import AbstractTokenProvider
 from zerobus import get_token
 
 
 class ZerobusTokenProvider(AbstractTokenProvider):
+    def __init__(self):
+        super().__init__()
+        self._lock = threading.Lock()
+        self._token = None
+
     def token(self):
-        return get_token(workspace_url, table_name, client_id, client_secret, workspace_id).access_token
+        with self._lock:
+            refresh_at = datetime.now(timezone.utc) + timedelta(minutes=1)
+            if self._token is None or self._token.expires_at is None or self._token.expires_at <= refresh_at:
+                self._token = get_token(workspace_url, table_name, client_id, client_secret, workspace_id)
+            return self._token.access_token
 
 
 producer = KafkaProducer(

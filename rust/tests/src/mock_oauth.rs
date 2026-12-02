@@ -44,6 +44,9 @@ pub enum MockTokenResponse {
     Error { status: u16, body: String },
     /// Accept the connection but never reply, so the caller's own timeout fires.
     Hang,
+    /// Send `200 OK` headers, then close the connection partway through the
+    /// declared body.
+    TruncatedBody,
 }
 
 impl MockTokenResponse {
@@ -176,6 +179,12 @@ async fn handle_connection(
         // Hold the connection open without replying so the caller's own timeout
         // is what fires (used to model a hung token endpoint).
         MockTokenResponse::Hang => std::future::pending::<()>().await,
+        MockTokenResponse::TruncatedBody => {
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                        Content-Length: 1000\r\nConnection: close\r\n\r\n{\"access_token\"";
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        }
         MockTokenResponse::Ok {
             access_token,
             expires_in,

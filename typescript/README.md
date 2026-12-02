@@ -665,20 +665,27 @@ const stream = await sdk.createStream(
 
 `getToken()` mints the same table-scoped OAuth token the SDK uses for its streams and resolves to an `OAuthToken` with `accessToken` and `expiresAt` (a `Date`, or `undefined` if the server reported no lifetime). Use it to authenticate clients of Zerobus' other [API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols), such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new token, so call it from the client's refresh hook.
 
-For example, a [KafkaJS](https://kafka.js.org/) producer writing to Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka) can authenticate with SASL/OAUTHBEARER:
+For example, a [KafkaJS](https://kafka.js.org/) producer writing to Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka) can authenticate with SASL/OAUTHBEARER. KafkaJS asks for a token on every broker connection, so the provider reuses one until a minute before it expires:
 
 ```typescript
 import { Kafka } from 'kafkajs';
-import { getToken } from '@databricks/zerobus-ingest-sdk';
+import { getToken, OAuthToken } from '@databricks/zerobus-ingest-sdk';
+
+let token: OAuthToken | undefined;
+
+async function zerobusToken(): Promise<string> {
+  if (!token?.expiresAt || token.expiresAt.getTime() - Date.now() < 60_000) {
+    token = await getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
+  }
+  return token.accessToken;
+}
 
 const kafka = new Kafka({
   brokers: [bootstrapServer],
   ssl: true,
   sasl: {
     mechanism: 'oauthbearer',
-    oauthBearerProvider: async () => ({
-      value: (await getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId)).accessToken,
-    }),
+    oauthBearerProvider: async () => ({ value: await zerobusToken() }),
   },
 });
 ```

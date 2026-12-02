@@ -1,7 +1,8 @@
+use std::future::Future;
 use std::time::UNIX_EPOCH;
 
 use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
-use databricks_zerobus_ingest_sdk::{DefaultTokenFactory, OAuthToken};
+use databricks_zerobus_ingest_sdk::{DefaultTokenFactory, OAuthToken, ZerobusError, ZerobusResult};
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 
@@ -19,6 +20,32 @@ fn to_raw(token: OAuthToken) -> RawToken {
     (token.access_token, expires_at_ms)
 }
 
+/// Runs a mint from synchronous code. A caller already inside a Tokio runtime,
+/// such as a `HeadersProvider`, can't `block_on`, so there the mint gets its
+/// own thread and current-thread runtime, which don't depend on the caller's
+/// runtime workers being free.
+fn block_on_mint<T: Send>(mint: impl Future<Output = ZerobusResult<T>> + Send) -> ZerobusResult<T> {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return get_runtime().block_on(mint);
+    }
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| {
+                        ZerobusError::TokenFetchError(format!(
+                            "failed to start a runtime for the token request: {e}"
+                        ))
+                    })?
+                    .block_on(mint)
+            })
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 /// Blocking token fetch backing `zerobus.get_token`.
 #[pyfunction]
 pub fn get_token(
@@ -30,7 +57,7 @@ pub fn get_token(
     workspace_id: String,
 ) -> PyResult<RawToken> {
     py.detach(|| {
-        get_runtime().block_on(DefaultTokenFactory::get_token_with_expiry(
+        block_on_mint(DefaultTokenFactory::get_token_with_expiry(
             &workspace_url,
             &table_name,
             &client_id,

@@ -105,14 +105,34 @@ token, so call it from the client's refresh hook.
 
 For example, a [franz-go](https://github.com/twmb/franz-go) Kafka producer writing to
 Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka)
-can authenticate with SASL/OAUTHBEARER:
+can authenticate with SASL/OAUTHBEARER. franz-go asks for a token on every broker
+connection, so the callback reuses one until a minute before it expires:
 
 ```go
-import "github.com/twmb/franz-go/pkg/sasl/oauth"
+import (
+    "context"
+    "sync"
+    "time"
+
+    "github.com/twmb/franz-go/pkg/sasl/oauth"
+)
+
+var (
+    mu  sync.Mutex
+    tok zerobus.OAuthToken
+)
 
 mechanism := oauth.Oauth(func(ctx context.Context) (oauth.Auth, error) {
-    tok, err := zerobus.GetToken(ctx, workspaceURL, tableName, clientID, clientSecret, workspaceID)
-    return oauth.Auth{Token: tok.AccessToken}, err
+    mu.Lock()
+    defer mu.Unlock()
+    if time.Until(tok.ExpiresAt) < time.Minute {
+        fresh, err := zerobus.GetToken(ctx, workspaceURL, tableName, clientID, clientSecret, workspaceID)
+        if err != nil {
+            return oauth.Auth{}, err
+        }
+        tok = fresh
+    }
+    return oauth.Auth{Token: tok.AccessToken}, nil
 })
 // Pass kgo.SASL(mechanism) to kgo.NewClient.
 ```

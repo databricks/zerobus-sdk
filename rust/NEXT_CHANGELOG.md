@@ -42,10 +42,11 @@
   in 3.3.0 the failure only came back from the server after connecting.
 - `DefaultTokenFactory::get_token` now fails with a retryable `TokenFetchError` if the
   token endpoint doesn't respond within 30 seconds; it could previously wait forever.
-  Stream creation is unaffected, since its recovery timeout already bounds the mint.
-- `schema::fetch_uc_read_token` now fails with a retryable `TokenFetchError` when its
-  timeout expires while the token response is being read. It previously failed with a
-  non-retryable `InvalidUCTokenError`.
+  Rust streams are unaffected, since their recovery timeout already bounds the mint.
+- OAuth token requests now fail with a retryable `TokenFetchError` when the connection
+  drops or times out while the token response is being read. They previously failed
+  with a non-retryable `InvalidUCTokenError`. This applies to stream creation,
+  `DefaultTokenFactory::get_token`, and `schema::fetch_uc_read_token`.
 
 ### Documentation
 

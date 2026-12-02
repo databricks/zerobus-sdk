@@ -4,6 +4,7 @@ use crate::common::*;
 use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
 use databricks_zerobus_ingest_sdk::{DefaultTokenFactory, ZerobusError, ZerobusResult};
 use std::ffi::CString;
+use std::future::Future;
 use std::os::raw::c_char;
 use std::ptr;
 use std::time::UNIX_EPOCH;
@@ -86,7 +87,7 @@ unsafe fn get_token(
     let client_secret = arg(client_secret, "client_secret")?;
     let workspace_id = arg(workspace_id, "workspace_id")?;
 
-    let token = RUNTIME.block_on(DefaultTokenFactory::get_token_with_expiry(
+    let token = block_on_mint(DefaultTokenFactory::get_token_with_expiry(
         &workspace_url,
         &table_name,
         &client_id,
@@ -106,6 +107,32 @@ unsafe fn get_token(
     Ok(CZerobusToken {
         access_token: access_token.into_raw(),
         expires_at_unix_ms,
+    })
+}
+
+/// Runs a mint from synchronous code. A caller already inside a Tokio runtime,
+/// such as a headers provider, can't `block_on`, so there the mint gets its own
+/// thread and current-thread runtime, which don't depend on the caller's
+/// runtime workers being free.
+fn block_on_mint<T: Send>(mint: impl Future<Output = ZerobusResult<T>> + Send) -> ZerobusResult<T> {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return RUNTIME.block_on(mint);
+    }
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| {
+                        ZerobusError::TokenFetchError(format!(
+                            "failed to start a runtime for the token request: {e}"
+                        ))
+                    })?
+                    .block_on(mint)
+            })
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
 }
 
@@ -213,6 +240,34 @@ mod token_tests {
 
         zerobus_free_token(&mut token);
         assert!(token.access_token.is_null());
+    }
+
+    #[test]
+    fn works_from_inside_the_runtime() {
+        // A headers provider runs inside RUNTIME, where a nested block_on would
+        // panic: within stream creation's block_on, or on a worker in recovery.
+        let mint = |url: String| -> Result<(), String> {
+            let (ok, mut token, result) = get_token(&url);
+            zerobus_free_token(&mut token);
+            if ok {
+                return Ok(());
+            }
+            let message = unsafe { CStr::from_ptr(result.error_message) }
+                .to_string_lossy()
+                .into_owned();
+            zerobus_free_error_message(result.error_message);
+            Err(message)
+        };
+        let body = r#"{"access_token":"tok","token_type":"Bearer","expires_in":3600}"#;
+
+        let url = serve_once("200 OK", body);
+        RUNTIME.block_on(async { mint(url) }).unwrap();
+
+        let url = serve_once("200 OK", body);
+        RUNTIME
+            .block_on(RUNTIME.spawn(async move { mint(url) }))
+            .unwrap()
+            .unwrap();
     }
 
     #[test]
