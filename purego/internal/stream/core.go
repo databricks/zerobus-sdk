@@ -810,6 +810,18 @@ func (cs *CoreStream[Req, Resp]) TerminalErr() error {
 	return cs.terminalErr()
 }
 
+// SetOnCapacityWaitForTesting sets a hook that runs when an ingest call starts
+// to wait for buffer capacity. A nil hook removes it. It is exported because
+// tests in other packages cannot reach the buffer; production code must not
+// use it.
+func (cs *CoreStream[Req, Resp]) SetOnCapacityWaitForTesting(hook func()) {
+	if hook == nil {
+		cs.buf.onCapacityWait.Store(nil)
+		return
+	}
+	cs.buf.onCapacityWait.Store(&hook)
+}
+
 func (cs *CoreStream[Req, Resp]) isClosed() bool {
 	select {
 	case <-cs.done:
