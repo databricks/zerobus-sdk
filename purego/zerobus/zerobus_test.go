@@ -215,11 +215,11 @@ type echoServer struct {
 	ingests  chan *zerobuspb.EphemeralStreamRequest
 	peers    chan string
 
-	// failMarker ends the stream with InvalidArgument when a single JSON
-	// record contains it: before the ack, or right after it with failAfterAck.
+	// failMarker ends the stream with InvalidArgument when a single record
+	// contains it: before the ack, or right after it with failAfterAck.
 	failMarker   string
 	failAfterAck bool
-	// holdMarker delays the ack of a single JSON record that contains it
+	// holdMarker delays the ack of a single record that contains it
 	// until release is closed; heldAcked is set right before that ack is sent.
 	holdMarker string
 	release    chan struct{}
@@ -311,13 +311,16 @@ func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 	}
 }
 
-// recordWith returns the JSON record of a single-record req if it contains
-// marker, or "" if it does not or marker is empty.
+// recordWith returns the JSON or proto record of a single-record req if it
+// contains marker, or "" if it does not or marker is empty.
 func recordWith(req *zerobuspb.EphemeralStreamRequest, marker string) string {
 	if marker == "" {
 		return ""
 	}
 	if record := req.GetIngestRecord().GetJsonRecord(); strings.Contains(record, marker) {
+		return record
+	}
+	if record := string(req.GetIngestRecord().GetProtoEncodedRecord()); strings.Contains(record, marker) {
 		return record
 	}
 	return ""

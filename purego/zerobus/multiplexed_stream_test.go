@@ -1867,23 +1867,53 @@ func TestMultiplexedGetUnackedClosesStream(t *testing.T) {
 			t.Error("Close = nil with unacked records, want the flush timeout")
 		}
 	})
-	t.Run("lane failed", func(t *testing.T) {
-		srv := &echoServer{streamID: "mux-unacked-failed", noAcks: true, failMarker: "poison"}
-		mux := createMux(t, newMuxSDK(t, srv), 2, zerobus.WithFlushTimeout(50*time.Millisecond))
-		stranded, poisoned := []byte(`{"m":"stranded"}`), []byte(`{"m":"poison-r1"}`)
-		mustIngest(t, mux, stranded) // lane 0, never acked
-		mustIngest(t, mux, poisoned) // lane 1 fails
-		waitLaneClosed(t, mux, 1)
-
-		records, err := mux.GetUnackedRecords()
-		if err != nil {
-			t.Fatalf("GetUnackedRecords: %v", err)
-		}
-		if want := [][]byte{stranded, poisoned}; !slices.EqualFunc(records, want, bytes.Equal) {
-			t.Errorf("GetUnackedRecords = %q, want %q (lane 0 first)", records, want)
-		}
-		assertRejected(t, mux.Close(), "poison-r1")
+	descriptor := mustMarshalDescriptor(t, &descriptorpb.DescriptorProto{
+		Name:  proto.String("Order"),
+		Field: []*descriptorpb.FieldDescriptorProto{descriptorField("m", 1, descriptorpb.FieldDescriptorProto_TYPE_STRING)},
 	})
+	for _, tc := range []struct {
+		name   string
+		opts   []zerobus.StreamOption
+		record func(t *testing.T, mux *zerobus.MultiplexedStream, m string) []byte
+	}{
+		{
+			name:   "lane failed",
+			record: func(_ *testing.T, _ *zerobus.MultiplexedStream, m string) []byte { return []byte(`{"m":"` + m + `"}`) },
+		},
+		{
+			name: "lane failed on a proto stream",
+			opts: []zerobus.StreamOption{zerobus.WithProto(descriptor)},
+			record: func(t *testing.T, mux *zerobus.MultiplexedStream, m string) []byte {
+				md := mux.MessageDescriptor()
+				msg := dynamicpb.NewMessage(md)
+				msg.Set(md.Fields().ByName("m"), protoreflect.ValueOfString(m))
+				record, err := proto.Marshal(msg)
+				if err != nil {
+					t.Fatalf("proto.Marshal: %v", err)
+				}
+				return record
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &echoServer{streamID: "mux-unacked-failed", noAcks: true, failMarker: "poison"}
+			mux := createMux(t, newMuxSDK(t, srv), 2,
+				append([]zerobus.StreamOption{zerobus.WithFlushTimeout(50 * time.Millisecond)}, tc.opts...)...)
+			stranded, poisoned := tc.record(t, mux, "stranded"), tc.record(t, mux, "poison-r1")
+			mustIngest(t, mux, stranded) // lane 0, never acked
+			mustIngest(t, mux, poisoned) // lane 1 fails
+			waitLaneClosed(t, mux, 1)
+
+			records, err := mux.GetUnackedRecords()
+			if err != nil {
+				t.Fatalf("GetUnackedRecords: %v", err)
+			}
+			if want := [][]byte{stranded, poisoned}; !slices.EqualFunc(records, want, bytes.Equal) {
+				t.Errorf("GetUnackedRecords = %q, want %q (lane 0 first)", records, want)
+			}
+			assertRejected(t, mux.Close(), "poison-r1")
+		})
+	}
 }
 
 func TestMultiplexedGetUnackedAfterClose(t *testing.T) {
