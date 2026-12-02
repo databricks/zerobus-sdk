@@ -345,7 +345,8 @@ in the `user-agent` header, right after the SDK prefix and before the
 application name. `build()` throws `ZerobusException` if the id is longer than
 128 bytes or holds a byte other than an ASCII letter, digit or one of
 ``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last call
-wins.
+wins. A `user-agent` value returned by a `HeadersProvider` is sent before the
+SDK value.
 
 `SdkBuilder::connection_per_stream(bool)` controls connection ownership for
 JSON/protobuf streams. It defaults to `true`, giving every stream a dedicated

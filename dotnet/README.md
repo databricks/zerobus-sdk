@@ -104,7 +104,8 @@ that writes the data. The SDK sends it as a `producer/<id>` token in the
 name. `Build()` throws a non-retryable `ZerobusException` if the id is longer
 than 128 bytes or holds a byte other than an ASCII letter, digit or one of
 ``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last call
-wins. A NUL character throws `ArgumentException`.
+wins. A NUL character throws `ArgumentException`. A `User-Agent` value returned
+by an `IHeadersProvider` is sent before the SDK value.
 
 #### `CreateJsonStream`
 
