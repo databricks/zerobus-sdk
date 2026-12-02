@@ -1,6 +1,7 @@
 package com.databricks.zerobus.examples.json;
 
 import com.databricks.zerobus.*;
+import java.util.Locale;
 
 /**
  * Personal access token (PAT) example (Private Preview).
@@ -36,7 +37,9 @@ public class PatAuthExample {
                         .build()
                         .join()) {
             for (int i = 0; i < 100; i++) {
+                // Locale.ROOT keeps the digits ASCII: the default locale may localize %d.
                 String json = String.format(
+                        Locale.ROOT,
                         "{\"device_name\": \"sensor-%d\", \"temp\": %d, \"humidity\": %d}",
                         i % 10, 20 + (i % 15), 50 + (i % 40));
                 stream.ingestRecordOffset(json);

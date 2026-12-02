@@ -62,7 +62,7 @@ Run from `java/`:
     toolchain** (enforced by `maven-enforcer`); the artifact still targets Java 8.
   - The JNI crate's `avro` cargo feature forwards to the SDK's; `make build-jni` passes it. Never
     enable it in a plain `--workspace` build, or unification turns Avro on for the FFI crate too.
-- **PAT auth (Private Preview; needs server-side enablement, not available for Arrow Flight)** —
+- **PAT auth (Private Preview; needs server-side enablement, not available for Arrow Flight yet)** —
   `StreamBuilder.personalAccessToken(token)`. Compiled in: `rust/jni/Cargo.toml` enables the SDK's
   `pat-auth` feature on its dependency, so there is no JNI feature to pass. The token is carried as
   the internal `PatAuthHeadersProvider` (like `FederatedAuthHeadersProvider`) so `recreateStream`
