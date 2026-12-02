@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 
@@ -201,6 +202,12 @@ func (c *recordingMuxCallback) errorIDs() []zerobus.MessageID {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.errIDs)
+}
+
+func (c *recordingMuxCallback) errorCauses() []error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.errs)
 }
 
 // funcMuxCallback runs onAck for every ack.
@@ -748,6 +755,19 @@ func TestMultiplexedStreamJSONAndContextIngest(t *testing.T) {
 		if _, ok, err := mux.IngestJSONRecords([][]byte{[]byte(`{"id":"8"}`)}); err != nil || !ok {
 			t.Fatalf("IngestJSONRecords = (%v, %v), want an ID", ok, err)
 		}
+		raw := func(id int64) []byte {
+			msg := dynamicpb.NewMessage(md)
+			msg.Set(md.Fields().ByName("id"), protoreflect.ValueOfInt64(id))
+			record, err := proto.Marshal(msg)
+			if err != nil {
+				t.Fatalf("proto.Marshal: %v", err)
+			}
+			return record
+		}
+		mustIngest(t, mux, raw(9))
+		if _, ok, err := mux.IngestRecords([][]byte{raw(10), raw(11)}); err != nil || !ok {
+			t.Fatalf("IngestRecords = (%v, %v), want an ID", ok, err)
+		}
 		if err := mux.Flush(); err != nil {
 			t.Fatalf("Flush: %v", err)
 		}
@@ -776,8 +796,8 @@ func TestMultiplexedStreamJSONAndContextIngest(t *testing.T) {
 			}
 		}
 		slices.Sort(ids)
-		if !slices.Equal(ids, []int64{7, 8}) {
-			t.Errorf("proto record ids = %v, want [7 8] (single and batch)", ids)
+		if !slices.Equal(ids, []int64{7, 8, 9, 10, 11}) {
+			t.Errorf("proto record ids = %v, want [7 8 9 10 11] (JSON and raw, single and batch)", ids)
 		}
 	})
 	t.Run("cancelled context", func(t *testing.T) {
@@ -814,6 +834,81 @@ func fullLaneMux(t *testing.T, srv *echoServer, record1 []byte, opts ...zerobus.
 	mustIngest(t, mux, bigMuxRecord) // lane 0 is full
 	mustIngest(t, mux, record1)      // lane 1 has room
 	return mux
+}
+
+func TestMultiplexedIngestCallerContextEndsCapacityWait(t *testing.T) {
+	mux := fullLaneMux(t, &echoServer{streamID: "mux-backpressure"}, muxRecord(1))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := mux.IngestRecordContext(ctx, bigMuxRecord) // lane 0
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("IngestRecordContext error = %v, want DeadlineExceeded", err)
+	}
+	if strings.Contains(err.Error(), "waiting for capacity") {
+		t.Errorf("error = %v, want the caller's deadline, not the capacity wait", err)
+	}
+	if mux.IsClosed() {
+		t.Error("IsClosed() = true after a caller timeout")
+	}
+}
+
+// heldLaneMux returns a two-lane stream whose lane 0 is full with a record
+// whose ack the server holds; with bothFull, lane 1 is full the same way.
+// Otherwise lane 1 has room. Call release to send the held acks.
+func heldLaneMux(t *testing.T, id string, bothFull bool) (mux *zerobus.MultiplexedStream, release func()) {
+	t.Helper()
+	srv := newHoldServer(id)
+	mux = createMux(t, newMuxSDK(t, srv), 2, zerobus.WithMaxBufferedPayloadBytes(muxBufferedBytes))
+	release = releaseHeldAck(t, srv)
+	held := []byte(`{"m":"hold","p":"` + strings.Repeat("x", 1000) + `"}`)
+	mustIngest(t, mux, held) // lane 0 is full
+	if bothFull {
+		mustIngest(t, mux, held) // lane 1 is full
+	} else {
+		mustIngest(t, mux, muxRecord(1)) // lane 1 has room
+	}
+	return mux, release
+}
+
+// An ingest on a full lane waits for that lane, not for another lane.
+func TestMultiplexedIngestWaitsOnChosenLane(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		bothFull bool
+		ingest   func(*zerobus.MultiplexedStream) (zerobus.MessageID, error)
+	}{
+		{
+			name: "batch",
+			ingest: func(mux *zerobus.MultiplexedStream) (zerobus.MessageID, error) {
+				id, ok, err := mux.IngestRecords([][]byte{bigMuxRecord})
+				if err == nil && !ok {
+					err = errors.New("IngestRecords returned no ID")
+				}
+				return id, err
+			},
+		},
+		{
+			name:     "all lanes full",
+			bothFull: true,
+			ingest: func(mux *zerobus.MultiplexedStream) (zerobus.MessageID, error) {
+				return mux.IngestRecord(bigMuxRecord)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux, release := heldLaneMux(t, "mux-chosen-lane", tc.bothFull)
+			blocked := startIngest(t, mux, 0, func() (zerobus.MessageID, error) { return tc.ingest(mux) })
+			release()
+			r := receive(t, blocked, "blocked ingest")
+			if r.err != nil || r.id != zerobus.NewMessageID(0, 1) {
+				t.Fatalf("blocked ingest = (%v, %v), want lane 0 offset 1", r.id, r.err)
+			}
+			if err := mux.WaitForMessageID(r.id); err != nil {
+				t.Errorf("WaitForMessageID(%v): %v", r.id, err)
+			}
+		})
+	}
 }
 
 func TestMultiplexedIngestCapacityWaitIsRetryable(t *testing.T) {
@@ -863,12 +958,7 @@ func TestMultiplexedIngestCapacityWaitIsRetryable(t *testing.T) {
 // Close does not cancel an ingest call in flight; it waits until the call
 // returns.
 func TestMultiplexedCloseWaitsForBlockedIngest(t *testing.T) {
-	srv := newHoldServer("mux-close-waits")
-	mux := createMux(t, newMuxSDK(t, srv), 2, zerobus.WithMaxBufferedPayloadBytes(muxBufferedBytes))
-	release := releaseHeldAck(t, srv)
-	mustIngest(t, mux, []byte(`{"m":"hold","p":"`+strings.Repeat("x", 1000)+`"}`)) // lane 0 is full
-	mustIngest(t, mux, muxRecord(1))                                               // lane 1
-
+	mux, release := heldLaneMux(t, "mux-close-waits", false)
 	blocked := startIngest(t, mux, 0, func() (zerobus.MessageID, error) { return mux.IngestRecord(bigMuxRecord) })
 	var released atomic.Bool
 	t.Cleanup(mux.SetBeforeLaneClose(func(lane int) {
@@ -1504,7 +1594,7 @@ func TestMultiplexedCloseWaitsForRunningCallback(t *testing.T) {
 	select {
 	case err := <-closed:
 		t.Fatalf("Close returned %v while OnAck still ran", err)
-	case <-time.After(50 * time.Millisecond):
+	default:
 	}
 	release()
 	if err := receive(t, closed, "Close"); err != nil {
@@ -1651,16 +1741,28 @@ func TestMultiplexedLowestIndexLaneFailureWins(t *testing.T) {
 }
 
 func TestMultiplexedAckCallbackReportsErrorIDs(t *testing.T) {
-	rec := &recordingMuxCallback{}
-	mux := createMux(t, newMuxSDK(t, &echoServer{streamID: "mux-ack-errors", noAcks: true}), 2,
-		zerobus.WithMultiplexedAckCallback(rec), zerobus.WithFlushTimeout(50*time.Millisecond))
+	t.Run("timeout", func(t *testing.T) {
+		rec := &recordingMuxCallback{}
+		mux := createMux(t, newMuxSDK(t, &echoServer{streamID: "mux-ack-errors", noAcks: true}), 2,
+			zerobus.WithMultiplexedAckCallback(rec), zerobus.WithFlushTimeout(50*time.Millisecond))
 
-	var ids []zerobus.MessageID
-	for i := range 4 {
-		ids = append(ids, mustIngest(t, mux, muxRecord(i)))
-	}
-	_ = mux.Close()
-	assertSameIDs(t, rec.errorIDs(), ids)
+		var ids []zerobus.MessageID
+		for i := range 4 {
+			ids = append(ids, mustIngest(t, mux, muxRecord(i)))
+		}
+		_ = mux.Close()
+		assertSameIDs(t, rec.errorIDs(), ids)
+	})
+	t.Run("lane failure", func(t *testing.T) {
+		rec := &recordingMuxCallback{}
+		mux := createMux(t, newMuxSDK(t, &echoServer{streamID: "mux-ack-lane-failure", failMarker: "poison"}), 2,
+			zerobus.WithMultiplexedAckCallback(rec))
+		mustIngest(t, mux, muxRecord(0))                       // lane 0
+		id1 := mustIngest(t, mux, []byte(`{"m":"poison-r1"}`)) // lane 1 fails
+		assertRejected(t, mux.Close(), "poison-r1")
+		assertSameIDs(t, rec.errorIDs(), []zerobus.MessageID{id1})
+		assertRejected(t, rec.errorCauses()[0], "poison-r1")
+	})
 }
 
 func TestMultiplexedAckCallbackPanicIsLogged(t *testing.T) {
