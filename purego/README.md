@@ -99,6 +99,8 @@ defer mux.Close()
   can buffer up to N times that value.
 - Each lane opens its own gRPC connection, unless the SDK was created with
   `WithConnectionPerStream(false)`.
+- Always call `Close`. A multiplexed stream that is dropped without `Close`
+  keeps its lanes open until `SDK.Close` or the process exits.
 - Register a `MultiplexedAckCallback` with `WithMultiplexedAckCallback`. Lanes
   call the callback concurrently and in no global order, so it must be safe for
   concurrent use. Callbacks can still run after `Close` returns. A panic in a
