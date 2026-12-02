@@ -48,6 +48,10 @@ bool zb_view_equals(zerobus_string_view_t value, const char *literal);
  * header values. {NULL, 0} is allowed; {NULL, nonzero} is not. */
 bool zb_is_header_value(zerobus_string_view_t view);
 
+/* True if c is an HTTP token character (RFC 9110, section 5.6.2): an ASCII
+ * letter or digit, or one of !#$%&'*+-.^_`|~. */
+bool zb_is_tchar(unsigned char c);
+
 /* Parses all len bytes as an unsigned decimal into *out. False, leaving *out
  * unchanged, if len is 0, a byte is not a digit, or the value exceeds
  * UINT64_MAX. */

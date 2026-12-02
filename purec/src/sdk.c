@@ -11,6 +11,7 @@
 #include "zerobus/sdk.h"
 
 #define DEFAULT_TOKEN_REFRESH_BUFFER_MS 300000
+#define MAX_PRODUCER_ID_BYTES 128
 /* ZEROBUS_VERSION comes from the CMake project version. */
 #define SDK_IDENTIFIER "zerobus-sdk-c/" ZEROBUS_VERSION
 
@@ -18,6 +19,7 @@ struct zerobus_sdk_builder {
     char *endpoint;         /* zerobus endpoint, owned */
     char *uc_endpoint;      /* unity catalog endpoint, owned */
     char *application_name; /* owned, NULL when unset */
+    char *producer_id;      /* owned, NULL when unset */
     uint64_t token_refresh_buffer_ms;
     bool connection_per_stream;
 };
@@ -167,6 +169,56 @@ zerobus_sdk_builder_set_application_name(zerobus_sdk_builder_t *builder,
 }
 
 zerobus_status_t
+zerobus_sdk_builder_set_producer_id(zerobus_sdk_builder_t *builder,
+                                    zerobus_string_view_t producer_id,
+                                    zerobus_error_t **out_error)
+{
+    zerobus_status_t status = check_setter_args(builder, out_error);
+    if (status != ZEROBUS_STATUS_OK) {
+        return status;
+    }
+    zerobus_string_view_t id = zb_trim_whitespace(producer_id);
+    if (id.len == 0) {
+        free(builder->producer_id);
+        builder->producer_id = NULL;
+        return ZEROBUS_STATUS_OK;
+    }
+    if (id.data == NULL) {
+        return zb_fail(out_error, ZEROBUS_STATUS_INVALID_ARGUMENT,
+                       "producer_id data must not be NULL");
+    }
+    if (id.len > MAX_PRODUCER_ID_BYTES) {
+        if (out_error != NULL) {
+            *out_error = zb_error_newf(
+                ZEROBUS_STATUS_INVALID_ARGUMENT,
+                "producer_id is %zu bytes; the maximum is %d bytes", id.len,
+                MAX_PRODUCER_ID_BYTES);
+        }
+        return ZEROBUS_STATUS_INVALID_ARGUMENT;
+    }
+    /* One user-agent product token: tchar bytes, plus '/' so an id can have
+     * parts such as "team/app-1". */
+    for (size_t i = 0; i < id.len; i++) {
+        unsigned char c = (unsigned char)id.data[i];
+        if (c != '/' && !zb_is_tchar(c)) {
+            if (out_error != NULL) {
+                *out_error = zb_error_newf(
+                    ZEROBUS_STATUS_INVALID_ARGUMENT,
+                    "producer_id contains the byte 0x%02x; only ASCII "
+                    "letters, digits and !#$%%&'*+-.^_`|~/ are allowed",
+                    (unsigned)c);
+            }
+            return ZEROBUS_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    if (!zb_replace_string(&builder->producer_id, id)) {
+        ZB_ERROR("SDK producer id allocation failed");
+        return ZEROBUS_STATUS_OUT_OF_MEMORY;
+    }
+    return ZEROBUS_STATUS_OK;
+}
+
+zerobus_status_t
 zerobus_sdk_builder_set_token_refresh_buffer_ms(zerobus_sdk_builder_t *builder,
                                                 uint64_t buffer_ms,
                                                 zerobus_error_t **out_error)
@@ -235,16 +287,20 @@ zerobus_status_t zerobus_sdk_builder_build(const zerobus_sdk_builder_t *builder,
                            strlen(host + host_len + 1), &port);
     }
     sdk->port = (uint16_t)port;
+    /* Both parts were capped or checked when set, so the sum cannot
+     * overflow. */
+    const char *producer = builder->producer_id;
+    const char *app = builder->application_name;
     size_t agent_len =
-        sizeof(SDK_IDENTIFIER) + (builder->application_name != NULL
-                                      ? 1 + strlen(builder->application_name)
-                                      : 0);
+        sizeof(SDK_IDENTIFIER) +
+        (producer != NULL ? strlen(" producer/") + strlen(producer) : 0) +
+        (app != NULL ? 1 + strlen(app) : 0);
     sdk->user_agent = (char *)malloc(agent_len);
     if (sdk->user_agent != NULL) {
-        (void)snprintf(
-            sdk->user_agent, agent_len, "%s%s%s", SDK_IDENTIFIER,
-            builder->application_name != NULL ? " " : "",
-            builder->application_name != NULL ? builder->application_name : "");
+        (void)snprintf(sdk->user_agent, agent_len, "%s%s%s%s%s", SDK_IDENTIFIER,
+                       producer != NULL ? " producer/" : "",
+                       producer != NULL ? producer : "", app != NULL ? " " : "",
+                       app != NULL ? app : "");
     }
     if (sdk->endpoint == NULL || sdk->uc_endpoint == NULL ||
         sdk->workspace_id == NULL ||
@@ -277,6 +333,7 @@ void zerobus_sdk_builder_free(zerobus_sdk_builder_t *builder)
     free(builder->endpoint);
     free(builder->uc_endpoint);
     free(builder->application_name);
+    free(builder->producer_id);
     free(builder);
     ZB_DEBUG("SDK builder freed");
 }
