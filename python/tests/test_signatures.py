@@ -85,6 +85,19 @@ class TestNativeBindingSignatures(unittest.TestCase):
     def test_async_create_stream_with_headers_provider_options_optional(self):
         self._assert_optional(core.aio.ZerobusSdk.create_stream_with_headers_provider, "options")
 
+    def test_create_multiplexed_stream_takes_auth_before_stream_count(self):
+        from zerobus.sdk import aio, sync
+
+        for sdk_type in (sync.ZerobusSdk, aio.ZerobusSdk):
+            params = inspect.signature(sdk_type.create_multiplexed_stream).parameters
+            self.assertEqual(list(params)[1:], ["table_properties", "auth", "stream_count", "options"])
+            for name in ("table_properties", "auth", "stream_count"):
+                self.assertEqual(params[name].kind, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                # All three are required; auth because a multiplexed stream has no unauthenticated mode.
+                self.assertIs(params[name].default, inspect.Parameter.empty)
+            self.assertEqual(params["options"].kind, inspect.Parameter.KEYWORD_ONLY)
+            self.assertIs(params["options"].default, None)
+
     def test_async_wait_for_offset_accepts_offset_only(self):
         sig = inspect.signature(core.aio.ZerobusStream.wait_for_offset)
         try:
