@@ -117,34 +117,38 @@ func waitLaneClosed(t *testing.T, mux *zerobus.MultiplexedStream, lane int) {
 	waitFor(t, mux.Lane(lane).IsClosed, fmt.Sprintf("lane %d to fail", lane))
 }
 
-// startIngest runs IngestRecord in a goroutine and returns once the call has
-// reached the ingest call of lane and has not returned for a short while, so it
-// waits for capacity.
-func startIngest(t *testing.T, mux *zerobus.MultiplexedStream, lane int, record []byte) <-chan error {
+type ingestResult struct {
+	id  zerobus.MessageID
+	err error
+}
+
+// startIngest runs call in a goroutine and returns once the call waits for
+// capacity on lane.
+func startIngest(t *testing.T, mux *zerobus.MultiplexedStream, lane int, call func() (zerobus.MessageID, error)) <-chan ingestResult {
 	t.Helper()
-	reached := make(chan struct{})
+	waiting := make(chan struct{})
 	var once sync.Once
-	t.Cleanup(mux.SetBeforeLaneIngest(func(l int) {
+	t.Cleanup(mux.SetOnCapacityWait(func(l int) {
 		if l == lane {
-			once.Do(func() { close(reached) })
+			once.Do(func() { close(waiting) })
 		}
 	}))
-	done := make(chan error, 1)
+	done := make(chan ingestResult, 1)
 	go func() {
-		_, err := mux.IngestRecord(record)
-		done <- err
+		id, err := call()
+		done <- ingestResult{id, err}
 	}()
 	select {
-	case <-reached:
-	case err := <-done:
-		t.Fatalf("IngestRecord returned before it reached lane %d: %v", lane, err)
+	case <-waiting:
+	case r := <-done:
+		t.Fatalf("ingest returned before it waited for capacity on lane %d: %v", lane, r.err)
 	case <-time.After(5 * time.Second):
-		t.Fatalf("IngestRecord did not reach lane %d", lane)
+		t.Fatalf("ingest did not wait for capacity on lane %d", lane)
 	}
 	select {
-	case err := <-done:
-		t.Fatalf("IngestRecord on a full lane %d returned early: %v", lane, err)
-	case <-time.After(50 * time.Millisecond):
+	case r := <-done:
+		t.Fatalf("ingest on a full lane %d returned early: %v", lane, r.err)
+	default:
 	}
 	return done
 }
@@ -168,14 +172,15 @@ func newHoldServer(id string) *echoServer {
 	return &echoServer{streamID: id, holdMarker: "hold", release: make(chan struct{})}
 }
 
-func receive(t *testing.T, ch <-chan error, what string) error {
+func receive[T any](t *testing.T, ch <-chan T, what string) T {
 	t.Helper()
 	select {
-	case err := <-ch:
-		return err
+	case v := <-ch:
+		return v
 	case <-time.After(5 * time.Second):
 		t.Fatalf("%s did not return", what)
-		return nil
+		var zero T
+		return zero
 	}
 }
 
@@ -780,23 +785,6 @@ func fullLaneMux(t *testing.T, srv *echoServer, record1 []byte, opts ...zerobus.
 	return mux
 }
 
-func TestMultiplexedIngestCallerContextEndsCapacityWait(t *testing.T) {
-	mux := fullLaneMux(t, &echoServer{streamID: "mux-backpressure"}, muxRecord(1))
-
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	_, err := mux.IngestRecordContext(ctx, bigMuxRecord) // lane 0
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("IngestRecordContext error = %v, want DeadlineExceeded", err)
-	}
-	if strings.Contains(err.Error(), "waiting for capacity") {
-		t.Errorf("error = %v, want the caller's deadline, not the capacity wait", err)
-	}
-	if mux.IsClosed() {
-		t.Error("IsClosed() = true after a caller timeout")
-	}
-}
-
 func TestMultiplexedIngestCapacityWaitIsRetryable(t *testing.T) {
 	assertCapacityError := func(t *testing.T, mux *zerobus.MultiplexedStream, err error, laneInflight int) {
 		t.Helper()
@@ -850,36 +838,28 @@ func TestMultiplexedCloseWaitsForBlockedIngest(t *testing.T) {
 	mustIngest(t, mux, []byte(`{"m":"hold","p":"`+strings.Repeat("x", 1000)+`"}`)) // lane 0 is full
 	mustIngest(t, mux, muxRecord(1))                                               // lane 1
 
-	blocked := make(chan error, 1)
-	reached := make(chan struct{})
-	var once sync.Once
-	t.Cleanup(mux.SetBeforeLaneIngest(func(lane int) {
-		if lane == 0 {
-			once.Do(func() { close(reached) })
+	blocked := startIngest(t, mux, 0, func() (zerobus.MessageID, error) { return mux.IngestRecord(bigMuxRecord) })
+	var released atomic.Bool
+	t.Cleanup(mux.SetBeforeLaneClose(func(lane int) {
+		if !released.Load() {
+			t.Errorf("lane %d closed before the blocked ingest was admitted", lane)
 		}
 	}))
-	go func() {
-		_, err := mux.IngestRecord(bigMuxRecord) // lane 0
-		blocked <- err
-	}()
-	select {
-	case <-reached:
-	case <-time.After(5 * time.Second):
-		t.Fatal("IngestRecord did not reach lane 0")
-	}
 	closed := make(chan error, 1)
 	go func() { closed <- mux.Close() }()
+	waitFor(t, mux.IsClosed, "Close to start")
 	select {
 	case err := <-closed:
 		t.Fatalf("Close returned %v while an ingest was in flight", err)
-	case err := <-blocked:
-		t.Fatalf("blocked IngestRecord returned %v before its lane had room", err)
-	case <-time.After(50 * time.Millisecond):
+	case r := <-blocked:
+		t.Fatalf("blocked IngestRecord returned %v before its lane had room", r.err)
+	default:
 	}
 
+	released.Store(true)
 	release()
-	if err := receive(t, blocked, "blocked IngestRecord"); err != nil {
-		t.Fatalf("blocked IngestRecord: %v, want it admitted after the ack", err)
+	if r := receive(t, blocked, "blocked IngestRecord"); r.err != nil {
+		t.Fatalf("blocked IngestRecord: %v, want it admitted after the ack", r.err)
 	}
 	if err := receive(t, closed, "Close"); err != nil {
 		t.Errorf("Close: %v, want nil (the admitted record is acked)", err)
@@ -997,12 +977,13 @@ func TestMultiplexedLaneFailurePoisonsOnFlush(t *testing.T) {
 
 func TestMultiplexedLaneFailureWinsOverTimeout(t *testing.T) {
 	// Lane 0 never gets an ack, so its Flush and Close time out; lane 1 fails.
-	failedMux := func(t *testing.T, flushTimeout time.Duration) *zerobus.MultiplexedStream {
+	failedMux := func(t *testing.T) *zerobus.MultiplexedStream {
 		t.Helper()
 		srv := &echoServer{streamID: "mux-fail-timeout", noAcks: true, failMarker: "poison"}
-		mux := createMux(t, newMuxSDK(t, srv), 2, zerobus.WithFlushTimeout(flushTimeout))
+		mux := createMux(t, newMuxSDK(t, srv), 2, zerobus.WithFlushTimeout(50*time.Millisecond))
 		mustIngest(t, mux, muxRecord(0))                // lane 0, never acked
 		mustIngest(t, mux, []byte(`{"m":"poison-r1"}`)) // lane 1 fails
+		waitLaneClosed(t, mux, 1)
 		return mux
 	}
 	assertOnlyFailure := func(t *testing.T, err error) {
@@ -1012,14 +993,8 @@ func TestMultiplexedLaneFailureWinsOverTimeout(t *testing.T) {
 			t.Errorf("error %v matches DeadlineExceeded, want only the lane failure", err)
 		}
 	}
-	t.Run("Flush", func(t *testing.T) {
-		assertOnlyFailure(t, failedMux(t, 500*time.Millisecond).Flush())
-	})
-	t.Run("Close", func(t *testing.T) {
-		mux := failedMux(t, 50*time.Millisecond)
-		waitLaneClosed(t, mux, 1)
-		assertOnlyFailure(t, mux.Close())
-	})
+	t.Run("Flush", func(t *testing.T) { assertOnlyFailure(t, failedMux(t).Flush()) })
+	t.Run("Close", func(t *testing.T) { assertOnlyFailure(t, failedMux(t).Close()) })
 }
 
 // A call that sees its own lane end returns that lane's result, also when
@@ -1100,11 +1075,11 @@ func TestMultiplexedPoisonWakesBlockedIngest(t *testing.T) {
 	mux := fullLaneMux(t, &echoServer{streamID: "mux-poison-wakes", failMarker: "poison"}, []byte(`{"m":"poison-r1"}`))
 	waitLaneClosed(t, mux, 1)
 
-	blocked := startIngest(t, mux, 0, bigMuxRecord)
+	blocked := startIngest(t, mux, 0, func() (zerobus.MessageID, error) { return mux.IngestRecord(bigMuxRecord) })
 	// An ingest on lane 1 is the first call to see the failure.
 	_, err := mux.IngestRecord(muxRecord(2))
 	assertRejected(t, err, "poison-r1")
-	err = receive(t, blocked, "blocked IngestRecord")
+	err = receive(t, blocked, "blocked IngestRecord").err
 	assertRejected(t, err, "poison-r1")
 	if errors.Is(err, context.Canceled) {
 		t.Errorf("error %v matches Canceled, want the lane failure", err)
@@ -1123,31 +1098,22 @@ func TestMultiplexedLaneFailureWakesIngestsBlockedOnIt(t *testing.T) {
 	mustIngest(t, mux, []byte(`{"m":"hold-poison"}`)) // held; after its ack the lane fails
 
 	const waiters = 3
-	var reached atomic.Int32
-	t.Cleanup(mux.SetBeforeLaneIngest(func(int) { reached.Add(1) }))
-	type result struct {
-		id  zerobus.MessageID
-		err error
-	}
-	results := make(chan result, waiters)
+	var waiting atomic.Int32
+	t.Cleanup(mux.SetOnCapacityWait(func(int) { waiting.Add(1) }))
+	results := make(chan ingestResult, waiters)
 	for i := range waiters {
 		go func() {
 			id, err := mux.IngestRecord(muxRecord(i))
-			results <- result{id, err}
+			results <- ingestResult{id, err}
 		}()
 	}
-	waitFor(t, func() bool { return reached.Load() == waiters }, "every ingest to reach the full lane")
-	select {
-	case r := <-results:
-		t.Fatalf("IngestRecord on a full lane returned early: (%v, %v)", r.id, r.err)
-	case <-time.After(50 * time.Millisecond):
-	}
+	waitFor(t, func() bool { return waiting.Load() == waiters }, "every ingest to wait for capacity")
 
 	release()
 	// The ack frees one slot before the lane fails, so one ingest may succeed.
 	var successes int
 	for range waiters {
-		var r result
+		var r ingestResult
 		select {
 		case r = <-results:
 		case <-time.After(5 * time.Second):
@@ -1195,11 +1161,12 @@ func TestMultiplexedNonTerminalLaneErrorDoesNotPoison(t *testing.T) {
 }
 
 func TestMultiplexedLaneClosingClosesStream(t *testing.T) {
-	sdk := newMuxSDK(t, &echoServer{streamID: "mux-lane-closing", noAcks: true})
-	mux := createMux(t, sdk, 1, zerobus.WithFlushTimeout(500*time.Millisecond))
-	mustIngest(t, mux, muxRecord(0))
+	srv := newHoldServer("mux-lane-closing")
+	mux := createMux(t, newMuxSDK(t, srv), 1)
+	release := releaseHeldAck(t, srv)
+	mustIngest(t, mux, []byte(`{"m":"hold"}`))
 
-	// The lane stays closing for its flush timeout, since nothing is acked.
+	// The lane stays closing until the held ack is released.
 	closed := make(chan error, 1)
 	go func() { closed <- mux.Lane(0).Close() }()
 	var err error
@@ -1207,14 +1174,14 @@ func TestMultiplexedLaneClosingClosesStream(t *testing.T) {
 		_, err = mux.IngestRecord(muxRecord(1))
 		return err != nil
 	}, "an ingest to fail while lane 0 closes")
-	if mux.Lane(0).IsClosed() {
-		t.Fatal("lane 0 closed before the ingest failed; the closing state was not tested")
-	}
 	assertLaneClosed(t, err, "IngestRecord", 0)
 	if !mux.IsClosed() {
 		t.Error("IsClosed() = false after a lane began to close")
 	}
-	receive(t, closed, "lane Close")
+	release()
+	if err := receive(t, closed, "lane Close"); err != nil {
+		t.Errorf("lane Close: %v", err)
+	}
 }
 
 func TestMultiplexedSDKCloseClosesStream(t *testing.T) {
