@@ -5,6 +5,7 @@ import static com.databricks.zerobus.MockServerTestSupport.WAIT_SECONDS;
 import static com.databricks.zerobus.MockServerTestSupport.airQuality;
 import static com.databricks.zerobus.MockServerTestSupport.awaitWriteCount;
 import static com.databricks.zerobus.MockServerTestSupport.base64;
+import static com.databricks.zerobus.MockServerTestSupport.json;
 import static com.databricks.zerobus.MockServerTestSupport.neverAcked;
 import static com.databricks.zerobus.MockServerTestSupport.sorted;
 import static com.databricks.zerobus.MockServerTestSupport.writeCount;
@@ -17,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import com.databricks.test.table.AirQualityRow.AirQuality;
+import java.nio.charset.StandardCharsets;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -34,6 +36,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -76,8 +79,8 @@ class MultiplexedStreamNativeTest {
   @Test
   void createFailuresKeepTheirRetryClass() throws Exception {
     try (ZerobusSdk sdk = new ZerobusSdk(UNREACHABLE_ENDPOINT, UNREACHABLE_UC)) {
-      // Java checks only the stream count; the inflight budget is a core rule. A valid
-      // configuration reaches the native layer and fails only on the retryable open.
+      // A valid configuration (budget equal to the stream count) reaches the native layer and
+      // fails only on the retryable open.
       assertRetryable(
           failureOf(
               unreachableBase(sdk)
@@ -90,6 +93,68 @@ class MultiplexedStreamNativeTest {
           failureOf(
               unreachableBase(sdk)
                   .compiledProto(AirQuality.getDescriptor().toProto())
+                  .multiplexed(1)
+                  .build()));
+    }
+  }
+
+  // ==================== Authentication ====================
+
+  @Test
+  void oauthFetchesItsTokenFromTheTokenEndpoint() throws Exception {
+    try (MockTokenServer tokens = new MockTokenServer()) {
+      try (ZerobusSdk sdk = new ZerobusSdk(url, tokens.url())) {
+        sdk.streamBuilder()
+            .table(TABLE)
+            .oauth("client-id", "client-secret")
+            .recovery(false)
+            .json()
+            .multiplexed(1)
+            .build()
+            .join()
+            .close();
+      }
+      assertTrue(tokens.count() >= 1, "the token endpoint got no request");
+      MockTokenServer.Request request = tokens.requests().get(0);
+      assertEquals("/oidc/v1/token", request.path);
+      assertEquals("client_credentials", request.formValue("grant_type"));
+    }
+  }
+
+  @Test
+  void headersProviderCallsAndFailuresCrossTheBridge() throws Exception {
+    AtomicInteger calls = new AtomicInteger();
+    HeadersProvider counting =
+        () -> {
+          calls.incrementAndGet();
+          return PROVIDER.getHeaders();
+        };
+    HeadersProvider throwing =
+        () -> {
+          throw new NonRetriableException("headers unavailable");
+        };
+
+    try (ZerobusSdk sdk = new ZerobusSdk(url, url)) {
+      sdk.streamBuilder()
+          .table(TABLE)
+          .headersProvider(counting)
+          .recovery(false)
+          .json()
+          .multiplexed(1)
+          .build()
+          .join()
+          .close();
+      assertTrue(calls.get() >= 1, "HeadersProvider was never called");
+
+      // The provider's exception reaches the caller with its retry class.
+      assertInstanceOf(
+          NonRetriableException.class,
+          failureOf(
+              sdk.streamBuilder()
+                  .table(TABLE)
+                  .headersProvider(throwing)
+                  .recovery(false)
+                  .json()
                   .multiplexed(1)
                   .build()));
     }
@@ -136,6 +201,53 @@ class MultiplexedStreamNativeTest {
       assertEquals(
           sorted(records.stream().map(AirQuality::toString)),
           sorted(stream.getUnackedRecords(AirQuality.parser()).stream().map(AirQuality::toString)));
+    }
+  }
+
+  @Test
+  void jsonRecordsCrossTheBridgeInBothDirections() throws Exception {
+    long before = writeCount(url);
+    List<String> records = new ArrayList<>();
+    for (int i = 0; i < 7; i++) {
+      records.add(json("json-" + i));
+    }
+
+    try (ZerobusSdk sdk = new ZerobusSdk(url, url)) {
+      ZerobusMultiplexedJsonStream stream = neverAcked(sdk).json().multiplexed(2).build().join();
+      long id = stream.ingestRecord(records.get(0));
+      stream.ingestRecord("json-1", MockServerTestSupport::json);
+      assertTrue(stream.ingestRecords(records.subList(2, 5)).isPresent());
+      assertTrue(
+          stream
+              .ingestRecords(Arrays.asList("json-5", "json-6"), MockServerTestSupport::json)
+              .isPresent());
+      assertFalse(stream.ingestRecords(Collections.<String>emptyList()).isPresent());
+      awaitWriteCount(url, before, records.size());
+
+      // On an open stream, getUnackedBatches() closes it first so the result is complete; reading
+      // again returns the same batches.
+      List<List<String>> expected = grouped(records.stream(), 1, 1, 3, 2);
+      assertEquals(
+          expected, batchContents(stream.getUnackedBatches(), MultiplexedStreamNativeTest::utf8));
+      assertTrue(stream.isClosed());
+      assertEquals(
+          expected, batchContents(stream.getUnackedBatches(), MultiplexedStreamNativeTest::utf8));
+
+      // The flush inside close() still fails, and the records stay recoverable afterwards.
+      assertThrows(ZerobusException.class, stream::close);
+      assertEquals(
+          sorted(records.stream().map(json -> "decoded " + json)),
+          sorted(stream.getUnackedRecords(json -> "decoded " + json).stream()));
+
+      // After close() the native stream is gone: calls throw without reaching it, and a second
+      // close() does nothing.
+      assertThrows(NonRetriableException.class, () -> stream.ingestRecord(json("after-close")));
+      assertThrows(
+          NonRetriableException.class, () -> stream.ingestRecords(Collections.<String>emptyList()));
+      assertThrows(NonRetriableException.class, stream::flush);
+      assertThrows(NonRetriableException.class, () -> stream.waitForMessageId(id));
+      stream.close();
+      assertEquals(sorted(records.stream()), sorted(stream.getUnackedRecords().stream()));
     }
   }
 
@@ -593,6 +705,10 @@ class MultiplexedStreamNativeTest {
     List<List<String>> sorted = new ArrayList<>(batches);
     sorted.sort(Comparator.comparing(List::toString));
     return sorted;
+  }
+
+  private static String utf8(byte[] bytes) {
+    return new String(bytes, StandardCharsets.UTF_8);
   }
 
   @FunctionalInterface

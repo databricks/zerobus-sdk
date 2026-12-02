@@ -2,11 +2,13 @@ package com.databricks.zerobus;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.AdditionalMatchers.aryEq;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
@@ -69,6 +71,20 @@ public class StreamBuilderTest {
   void validateRequiredPassesWithTableAndOauth() {
     StreamBuilder b = builder().table("catalog.schema.table").oauth("client-id", "client-secret");
     assertDoesNotThrow(b::validateRequired);
+  }
+
+  @Test
+  void multiplexedBuildRequiresTableAndAuth() {
+    IllegalStateException noTable =
+        assertThrows(
+            IllegalStateException.class,
+            () -> builder().oauth("client-id", "client-secret").json().multiplexed(2).build());
+    assertTrue(noTable.getMessage().contains("table name is required"));
+    IllegalStateException noAuth =
+        assertThrows(
+            IllegalStateException.class,
+            () -> builder().table("catalog.schema.table").json().multiplexed(2).build());
+    assertTrue(noAuth.getMessage().contains("authentication is required"));
   }
 
   @Test
@@ -476,5 +492,169 @@ public class StreamBuilderTest {
     assertFalse(opts.getValue().recovery());
     verify(sdk, never()).createJsonStreamInternal(any(), any(), any(), any(), any());
     verify(sdk, never()).createProtoStreamInternal(any(), any(), any(), any(), any(), any());
+  }
+
+  // ==================== Multiplexed streams ====================
+
+  private static AckCallback noopCallback() {
+    return new AckCallback() {
+      @Override
+      public void onAck(long offsetId) {}
+
+      @Override
+      public void onError(long offsetId, String errorMessage) {}
+    };
+  }
+
+  private static MultiplexedAckCallback noopMuxCallback() {
+    return new MultiplexedAckCallback() {
+      @Override
+      public void onAck(long messageId) {}
+
+      @Override
+      public void onError(long messageId, String errorMessage) {}
+    };
+  }
+
+  @Test
+  void multiplexedRejectsOutOfRangeStreamCount() {
+    DescriptorProto descriptor = DescriptorProto.newBuilder().setName("Rec").build();
+
+    for (int count : new int[] {0, -1, 65}) {
+      assertThrows(IllegalArgumentException.class, () -> builder().json().multiplexed(count));
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> builder().compiledProto(descriptor).multiplexed(count));
+    }
+    assertDoesNotThrow(() -> builder().json().multiplexed(1));
+    assertDoesNotThrow(() -> builder().json().multiplexed(64));
+  }
+
+  @Test
+  void multiplexedBuildChecksInflightBudgetAgainstStreamCount() {
+    assumeNativeLibrary();
+    ZerobusSdk sdk = mock(ZerobusSdk.class);
+
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                new StreamBuilder(sdk)
+                    .table("cat.sch.tbl")
+                    .oauth("id", "secret")
+                    .maxInflightRecords(3)
+                    .json()
+                    .multiplexed(4)
+                    .build());
+    assertTrue(ex.getMessage().contains("maxInflightRecords"), ex.getMessage());
+    verifyNoInteractions(sdk);
+
+    new StreamBuilder(sdk)
+        .table("cat.sch.tbl")
+        .oauth("id", "secret")
+        .maxInflightRecords(4)
+        .json()
+        .multiplexed(4)
+        .build();
+    verify(sdk)
+        .createMultiplexedStreamInternal(
+            any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(4), any());
+    verifyNoMoreInteractions(sdk);
+  }
+
+  @Test
+  void multiplexedBuildRejectsOrdinaryAckCallback() {
+    StreamBuilder.MultiplexedStreamBuilder<ZerobusMultiplexedJsonStream> mux =
+        builder()
+            .table("catalog.schema.table")
+            .oauth("client-id", "client-secret")
+            .ackCallback(noopCallback())
+            .json()
+            .multiplexed(2);
+
+    IllegalStateException ex = assertThrows(IllegalStateException.class, mux::build);
+    assertTrue(ex.getMessage().contains("multiplexed(n).ackCallback()"));
+  }
+
+  @Test
+  void multiplexedBuildRoutesToCreateMultiplexedStreamInternal() {
+    assumeNativeLibrary();
+    ZerobusSdk sdk = mock(ZerobusSdk.class);
+    DescriptorProto descriptor = DescriptorProto.newBuilder().setName("Rec").build();
+    MultiplexedAckCallback callback = noopMuxCallback();
+    HeadersProvider provider = () -> Collections.singletonMap("authorization", "Bearer token");
+
+    new StreamBuilder(sdk)
+        .table("cat.sch.proto")
+        .oauth("proto-id", "proto-secret")
+        .maxInflightRecords(800)
+        .compiledProto(descriptor)
+        .multiplexed(8)
+        .ackCallback(callback)
+        .build();
+    new StreamBuilder(sdk)
+        .table("cat.sch.json")
+        .headersProvider(provider)
+        .json()
+        .multiplexed(3)
+        .build();
+
+    ArgumentCaptor<StreamConfigurationOptions> opts =
+        ArgumentCaptor.forClass(StreamConfigurationOptions.class);
+    verify(sdk)
+        .createMultiplexedStreamInternal(
+            eq("cat.sch.proto"),
+            eq(RecordFormat.PROTO),
+            aryEq(descriptor.toByteArray()),
+            eq(null),
+            eq("proto-id"),
+            eq("proto-secret"),
+            eq(null),
+            opts.capture(),
+            eq(callback),
+            eq(8),
+            any());
+    assertEquals(800, opts.getValue().maxInflightRecords());
+    verify(sdk)
+        .createMultiplexedStreamInternal(
+            eq("cat.sch.json"),
+            eq(RecordFormat.JSON),
+            eq(null),
+            eq(null),
+            eq(null),
+            eq(null),
+            eq(provider),
+            any(),
+            eq(null),
+            eq(3),
+            any());
+    verifyNoMoreInteractions(sdk);
+  }
+
+  @Test
+  void federatedMultiplexedBuildRoutesTokenThroughHeadersProviderSlot() {
+    assumeNativeLibrary();
+    ZerobusSdk sdk = mock(ZerobusSdk.class);
+    FederatedToken token = FederatedToken.accountLevel(() -> "idp-token");
+
+    new StreamBuilder(sdk).table("cat.sch.fed").federatedAuth(token).json().multiplexed(2).build();
+
+    ArgumentCaptor<HeadersProvider> provider = ArgumentCaptor.forClass(HeadersProvider.class);
+    verify(sdk)
+        .createMultiplexedStreamInternal(
+            eq("cat.sch.fed"),
+            eq(RecordFormat.JSON),
+            eq(null),
+            eq(null),
+            eq(null),
+            eq(null),
+            provider.capture(),
+            any(),
+            eq(null),
+            eq(2),
+            any());
+    assertTrue(provider.getValue() instanceof FederatedAuthHeadersProvider);
+    assertSame(token, ((FederatedAuthHeadersProvider) provider.getValue()).token());
+    verifyNoMoreInteractions(sdk);
   }
 }
