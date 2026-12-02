@@ -39,6 +39,8 @@ fmt:
 # them into FFI too, so the SDK and JNI are checked in their own commands.
 # The `tests` crate turns on the FFI's `pat-auth`, so the workspace command
 # checks the FFI with it and the FFI's own command checks the default build.
+# The default build is linted only: testing it as well adds a build
+# configuration that the CI test runner has no disk space for.
 lint:
 	cargo clippy --workspace --exclude databricks-zerobus-ingest-sdk --exclude zerobus-jni --all-targets -- -D warnings
 	cargo clippy -p zerobus-ffi --all-targets -- -D warnings
@@ -52,8 +54,6 @@ check: fmt lint
 
 test:
 	cargo test --workspace --exclude databricks-zerobus-ingest-sdk --exclude zerobus-jni
-# The workspace run builds the FFI with `pat-auth` (see `lint`); this is the default build.
-	cargo test -p zerobus-ffi
 	cargo test -p databricks-zerobus-ingest-sdk --all-features
 	cargo test -p databricks-zerobus-ingest-sdk --no-default-features
 # The missing-auth wording is pinned per feature set; all-features and no-features above skip
