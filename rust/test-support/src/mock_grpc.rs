@@ -143,6 +143,11 @@ pub enum MockInsertResponse {
     Ok { delay_ms: u64 },
     /// Reply with `status` after `delay_ms`.
     Error { status: Status, delay_ms: u64 },
+    /// Reply with `status` once the test releases `gate`.
+    GatedError {
+        status: Status,
+        gate: Arc<MockResponseGate>,
+    },
     /// Never reply, so the caller's own timeout fires.
     Hang,
 }
@@ -936,6 +941,10 @@ impl Zerobus for MockZerobusServer {
             }
             MockInsertResponse::Error { status, delay_ms } => {
                 sleep(Duration::from_millis(delay_ms)).await;
+                Err(status)
+            }
+            MockInsertResponse::GatedError { status, gate } => {
+                gate.wait().await;
                 Err(status)
             }
             MockInsertResponse::Hang => std::future::pending().await,
