@@ -365,7 +365,7 @@ The SDK uses OAuth 2.0 client credentials flow:
 
 ### Custom Authentication
 
-For advanced use cases, you can implement the `HeadersProvider` interface to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms.
+For advanced use cases, you can implement the `HeadersProvider` interface to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value.
 
 > **Note:** The headers you provide must still conform to the authentication protocol expected by the Zerobus service. The default OAuth implementation serves as the reference for the required headers (`authorization` and `x-databricks-zerobus-table-name`). This feature provides flexibility in *how* you source your credentials, not in changing the authentication protocol itself.
 
@@ -466,7 +466,9 @@ application names use `<product>/<version>`. The existing
 no options are needed.
 
 To send a producer id, the name of the application or component that writes
-the data, add `WithProducerID`:
+the data, add `WithProducerID`. Unlike `WithApplicationName`, which names the
+client software and its version (for example `my-app/1.0`), the producer id is
+a stable name for the writer, with no version:
 
 ```go
 sdk, err := zerobus.NewZerobusSdkWithOptions(
@@ -480,7 +482,7 @@ sdk, err := zerobus.NewZerobusSdkWithOptions(
 The wire value becomes
 `zerobus-sdk-go/<version> producer/<producer-id> my-app/1.0`. The id is
 trimmed; a blank id means no producer id, and the last `WithProducerID` wins.
-An id longer than 128 bytes, or with a byte other than an ASCII letter, digit
+An id longer than 128 bytes after trimming, or with a byte other than an ASCII letter, digit
 or one of ``!#$%&'*+-.^_`|~/``, returns a non-retryable construction error. A
 `user-agent` value returned by a `HeadersProvider` is sent before the SDK
 value.
