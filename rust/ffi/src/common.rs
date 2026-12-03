@@ -391,7 +391,9 @@ impl HeadersProvider for CallbackHeadersProvider {
             if let Some(problem) = problem {
                 zerobus_free_headers(c_headers);
                 return Err(ZerobusError::InvalidArgument(format!(
-                    "Headers provider error: callback returned {problem}; return a header array from zerobus_alloc_header_array with every key and value set, or a count of 0"
+                    "Headers provider error: callback returned {problem}; \
+                     return a header array from zerobus_alloc_header_array \
+                     with every key and value set, or a count of 0"
                 )));
             }
         }
