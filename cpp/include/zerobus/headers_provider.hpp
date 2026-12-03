@@ -14,9 +14,9 @@ namespace zerobus {
 /// internal worker thread.
 ///
 /// Thread safety: `get_headers()` may run on an internal worker thread. The SDK
-/// rejects overlapping calls for one stream. A provider shared by multiple
-/// streams can receive concurrent calls, so implementations must protect their
-/// shared state.
+/// rejects an overlapping call for one stream with a permanent error. A
+/// provider shared by multiple streams can receive concurrent calls, so
+/// implementations must protect their shared state.
 ///
 /// Lifetime: you pass the provider as a `shared_ptr` and its ownership is
 /// handed to the SDK, which keeps it alive until the Rust core is done with it

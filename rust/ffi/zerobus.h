@@ -34,6 +34,8 @@ typedef struct CHeader {
  * `error_message` is null on success. A plain message reports a permanent
  * error; a message built by `zerobus_alloc_retryable_error_message` reports a
  * temporary error the SDK retries when recovery is enabled.
+ * `zerobus_alloc_cstring` can return null. Store a non-null message on failure,
+ * because a null `error_message` means success.
  *
  * `headers` must come from `zerobus_alloc_header_array`, and `error_message`
  * from `zerobus_alloc_cstring` or `zerobus_alloc_retryable_error_message`. The

@@ -24,9 +24,6 @@
   system allocator, which frees the whole block and ignores the size on every
   supported platform. The fix makes the code meet Rust's allocation contract,
   so it stays correct if a size-aware allocator is ever used.
-- Arrow stream creation now reports whether the error is retryable, as
-  ordinary stream creation does. A temporary failure, such as a retryable
-  headers provider error, is retryable. Input errors stay non-retryable.
 
 ### Documentation
 
@@ -43,6 +40,9 @@
 
 ### Behavior Changes
 
+- Arrow stream creation now reports whether the error is retryable, as
+  ordinary stream creation does. A temporary failure, such as a retryable
+  headers provider error, is retryable. Input errors stay non-retryable.
 - Arrow Flight streams now compress IPC payloads with ZSTD by default.
   `zerobus_arrow_get_default_config()` returns `ipc_compression = 1` (ZSTD) instead of `-1`
   (no compression), and passing `options = NULL` to `zerobus_sdk_create_arrow_stream` or
