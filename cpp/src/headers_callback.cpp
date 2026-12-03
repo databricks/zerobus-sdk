@@ -15,7 +15,6 @@
 #include "detail/headers_callback.hpp"
 
 #include <cstdint>
-#include <cstring>
 #include <map>
 #include <memory>
 #include <string>
@@ -52,6 +51,17 @@ CHeaders make_error(const std::string& message) {
   return headers;
 }
 
+// Like make_error, but the message marks a temporary failure that the Rust
+// core retries when recovery is enabled. The helper never returns null.
+CHeaders make_retryable_error(const std::string& message) {
+  CHeaders headers{};
+  headers.headers = nullptr;
+  headers.count = 0;
+  headers.error_message = zerobus_alloc_retryable_error_message(
+      reinterpret_cast<const std::uint8_t*>(message.data()), message.size());
+  return headers;
+}
+
 // Free a partially populated header array via the Rust core, matching how it
 // was allocated. The array is zero-initialised, so any key/value not yet filled
 // in is null and skipped; `count` need only cover the entries touched so far.
@@ -83,11 +93,7 @@ extern "C" CHeaders zerobus_cpp_headers_trampoline(void* user_data) {
     headers = provider->get_headers();
   } catch (const ZerobusException& e) {
     if (e.is_retryable()) {
-      const char* message = e.what();
-      CHeaders result{};
-      result.error_message = zerobus_alloc_retryable_error_message(
-          reinterpret_cast<const std::uint8_t*>(message), std::strlen(message));
-      return result;
+      return make_retryable_error(e.what());
     }
     return make_error(e.what());
   } catch (const std::exception& e) {
