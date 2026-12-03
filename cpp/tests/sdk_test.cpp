@@ -86,14 +86,14 @@ int main() {
 
   // build() surfaces the core error for an invalid producer id.
   {
+    auto builder = Sdk::builder();
+    builder.endpoint("http://localhost:50051")
+        .unity_catalog_url("http://localhost:8080")
+        .producer_id("team a")
+        .disable_tls();
     bool threw = false;
     try {
-      (void)Sdk::builder()
-          .endpoint("http://localhost:50051")
-          .unity_catalog_url("http://localhost:8080")
-          .producer_id("team a")
-          .disable_tls()
-          .build();
+      (void)builder.build();
     } catch (const ZerobusException& e) {
       threw = true;
       if (e.is_retryable()) {
