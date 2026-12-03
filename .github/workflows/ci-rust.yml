@@ -90,7 +90,38 @@ jobs:
           nproc
           free -h
       - name: Run tests
+        if: runner.os != 'Linux'
         run: make test
+      - name: Run tests (sample disk use)
+        if: runner.os == 'Linux'
+        run: |
+          (
+            while true; do
+              echo "disk-sample $(date -u +%FT%TZ) $(df -B1 --output=avail / | tail -n 1 | tr -d ' ')"
+              sleep 5
+            done
+          ) &
+          sampler=$!
+          set +e
+          make test
+          status=$?
+          set -e
+          kill "$sampler" 2>/dev/null || true
+          wait "$sampler" 2>/dev/null || true
+          exit "$status"
+      - name: Show largest directories on failure
+        if: failure() && runner.os == 'Linux'
+        run: |
+          df -h /
+          dus() {
+            sudo -n du "$@" 2>/dev/null || du "$@" 2>/dev/null || true
+          }
+          for dir in /tmp "$HOME" "$HOME/.cargo" "$HOME/.rustup" \
+            "$RUNNER_TEMP" "$RUNNER_TOOL_CACHE" "$GITHUB_WORKSPACE" \
+            "$GITHUB_WORKSPACE/rust/target"; do
+            dus -xsh "$dir"
+          done
+          dus -xh / --max-depth=3 | sort -h | tail -40
       - name: Show disk use after tests
         if: always() && runner.os == 'Linux'
         run: |
