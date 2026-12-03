@@ -74,10 +74,19 @@ internal sealed class HeadersProviderBridge
         {
             // Snapshot first: the provider may return a live dictionary that changes
             // during conversion. The array is sized and filled from this snapshot only.
-            var headers = _provider.GetHeaders()?.ToArray()
-                ?? Array.Empty<KeyValuePair<string, string>>();
+            // Enumerate instead of ToArray(): ToArray() reads Count and then copies, so a
+            // ConcurrentDictionary that changes between the two gives null keys or throws.
+            var headers = new List<KeyValuePair<string, string>>();
+            var source = _provider.GetHeaders();
+            if (source != null)
+            {
+                foreach (var header in source)
+                {
+                    headers.Add(header);
+                }
+            }
 
-            if (headers.Length == 0)
+            if (headers.Count == 0)
             {
                 result.Headers = IntPtr.Zero;
                 result.Count = 0;
@@ -86,7 +95,7 @@ internal sealed class HeadersProviderBridge
             }
 
             // Allocate via Rust FFI so allocation/free always happen on the same heap.
-            arrayCount = (nuint)headers.Length;
+            arrayCount = (nuint)headers.Count;
             arrayPtr = NativeMethods.AllocHeaderArray(arrayCount);
             if (arrayPtr == IntPtr.Zero)
             {
