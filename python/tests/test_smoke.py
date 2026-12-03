@@ -230,6 +230,12 @@ class TestApplicationName(unittest.TestCase):
         self.assertIsNotNone(SyncSdk(self.HOST, self.UC_URL, "my-app/1.0", False))
         self.assertIsNotNone(AsyncSdk(self.HOST, self.UC_URL, "my-app/1.0", False))
 
+    def test_producer_id_rejects_positional(self):
+        """producer_id is keyword-only; a 5th positional arg raises TypeError."""
+        for sdk_type in (SyncSdk, AsyncSdk):
+            with self.subTest(sdk_type=sdk_type), self.assertRaises(TypeError):
+                sdk_type(self.HOST, self.UC_URL, "my-app/1.0", False, "team/app-1")
+
 
 class TestStreamConfigurationDefaults(unittest.TestCase):
     """Test StreamConfigurationOptions defaults."""
