@@ -197,7 +197,9 @@ pub(crate) fn c_record_type(value: i32) -> CRecordType {
     }
 }
 
-/// A single header key-value pair for C FFI
+/// A single header key-value pair for C FFI.
+///
+/// `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
 #[repr(C)]
 pub struct CHeader {
     pub key: *mut c_char,
@@ -209,6 +211,11 @@ pub struct CHeader {
 /// `error_message` is null on success. A plain message reports a permanent
 /// error; a message built by `zerobus_alloc_retryable_error_message` reports a
 /// temporary error the SDK retries when recovery is enabled.
+///
+/// `headers` must come from `zerobus_alloc_header_array`, and `error_message`
+/// from `zerobus_alloc_cstring` or `zerobus_alloc_retryable_error_message`. The
+/// SDK takes ownership of the whole `CHeaders` and frees it after each call, so
+/// the callback must not free it or return static or shared memory.
 #[repr(C)]
 pub struct CHeaders {
     pub headers: *mut CHeader,
@@ -221,7 +228,7 @@ pub struct CHeaders {
 /// A plain `error_message` reports a permanent error; one built with
 /// `zerobus_alloc_retryable_error_message` reports a temporary error the SDK
 /// retries when recovery is enabled.
-/// The caller is responsible for freeing the returned CHeaders using zerobus_free_headers
+/// The SDK frees the returned CHeaders (see `CHeaders`); the callback must not.
 pub type HeadersProviderCallback = extern "C" fn(user_data: *mut std::ffi::c_void) -> CHeaders;
 
 /// Function pointer type for releasing the headers provider's `user_data`.
@@ -358,21 +365,50 @@ impl HeadersProvider for CallbackHeadersProvider {
             )));
         }
 
+        // Validate before converting, so a malformed result interns no keys.
+        if c_headers.count > 0 {
+            let problem = if c_headers.headers.is_null() {
+                Some(format!(
+                    "count {} with a null header array",
+                    c_headers.count
+                ))
+            } else {
+                let headers_slice =
+                    unsafe { std::slice::from_raw_parts(c_headers.headers, c_headers.count) };
+                headers_slice
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, header)| {
+                        if header.key.is_null() {
+                            Some(format!("a null header key at index {index}"))
+                        } else if header.value.is_null() {
+                            Some(format!("a null header value at index {index}"))
+                        } else {
+                            None
+                        }
+                    })
+            };
+            if let Some(problem) = problem {
+                zerobus_free_headers(c_headers);
+                return Err(ZerobusError::InvalidArgument(format!(
+                    "Headers provider error: callback returned {problem}; return a header array from zerobus_alloc_header_array with every key and value set, or a count of 0"
+                )));
+            }
+        }
+
         // Convert C headers to Rust HashMap
         let mut headers = HashMap::new();
-        if !c_headers.headers.is_null() && c_headers.count > 0 {
+        if c_headers.count > 0 {
             unsafe {
                 let headers_slice = std::slice::from_raw_parts(c_headers.headers, c_headers.count);
                 for header in headers_slice {
-                    if !header.key.is_null() && !header.value.is_null() {
-                        let key = CStr::from_ptr(header.key).to_string_lossy().into_owned();
-                        let value = CStr::from_ptr(header.value).to_string_lossy().into_owned();
+                    let key = CStr::from_ptr(header.key).to_string_lossy().into_owned();
+                    let value = CStr::from_ptr(header.value).to_string_lossy().into_owned();
 
-                        // Use interned keys to minimize memory leaks
-                        // Only unique header names are leaked (typically < 10 strings for lifetime of process)
-                        let static_key = intern_header_key(key);
-                        headers.insert(static_key, value);
-                    }
+                    // Use interned keys to minimize memory leaks
+                    // Only unique header names are leaked (typically < 10 strings for lifetime of process)
+                    let static_key = intern_header_key(key);
+                    headers.insert(static_key, value);
                 }
             }
         }

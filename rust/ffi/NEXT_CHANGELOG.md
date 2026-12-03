@@ -24,8 +24,14 @@
   system allocator, which frees the whole block and ignores the size on every
   supported platform. The fix makes the code meet Rust's allocation contract,
   so it stays correct if a size-aware allocator is ever used.
+- Arrow stream creation now reports whether the error is retryable, as
+  ordinary stream creation does. A temporary failure, such as a retryable
+  headers provider error, is retryable. Input errors stay non-retryable.
 
 ### Documentation
+
+- Documented that the SDK frees the `CHeaders` a headers provider callback
+  returns, and which allocation helpers its array and strings must come from.
 
 ### Internal Changes
 
@@ -42,6 +48,11 @@
   (no compression), and passing `options = NULL` to `zerobus_sdk_create_arrow_stream` or
   `zerobus_sdk_create_arrow_stream_with_headers_provider` also uses ZSTD. Set
   `ipc_compression = -1` to keep sending uncompressed payloads.
+- A headers provider callback result with `count` above 0 and a null `headers`
+  array, or with a null key or value, now fails with `InvalidArgument` instead
+  of being accepted. Migration: a raw C callback must return an array from
+  `zerobus_alloc_header_array` with every key and value set, or return a
+  `count` of 0.
 
 ### Breaking Changes
 
