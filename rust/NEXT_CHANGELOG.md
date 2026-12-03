@@ -93,6 +93,7 @@
   not be empty") before connecting. Before, only an empty token was rejected there.
   The SDK still does not trim the token it sends. A `PatHeadersProvider` passed to
   `.headers_provider()` is not checked.
+- Token request errors now carry only the HTTP status and the OAuth `error` and `error_description` fields (each capped at 256 characters, control characters removed) instead of the raw response body.
 - `build_arrow()` now rejects a token set with `.personal_access_token(...)`
   (`pat-auth`, Private Preview) with `ZerobusError::InvalidArgument` before
   connecting. PAT authentication is not available for Arrow Flight streams yet;
