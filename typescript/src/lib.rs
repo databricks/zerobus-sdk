@@ -751,7 +751,8 @@ impl ZerobusStream {
 ///
 /// Allows TypeScript code to provide custom authentication headers
 /// by implementing a getHeadersCallback() function. A `user-agent` value
-/// returned by a `JsHeadersProvider` is sent before the SDK value.
+/// returned by a `JsHeadersProvider` is sent before the SDK value in the
+/// same header.
 #[napi(object)]
 pub struct JsHeadersProvider {
     /// JavaScript function: () => Array<[string, string]>
@@ -886,7 +887,7 @@ pub struct ZerobusSdkOptions {
     /// producer id. After trimming, it must be at most 128 bytes of ASCII
     /// letters, digits and ``!#$%&'*+-.^_`|~/``; otherwise the constructor
     /// throws. A `user-agent` value returned by a headers provider is sent
-    /// before the SDK value.
+    /// before the SDK value in the same header.
     pub producer_id: Option<String>,
     /// Whether every JSON/protobuf stream gets a dedicated gRPC connection.
     /// Defaults to true.
