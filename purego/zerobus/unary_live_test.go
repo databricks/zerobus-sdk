@@ -1,7 +1,7 @@
-// Package zerobus_test includes unary live tests. They run only when all five
-// variables are set: ZEROBUS_SERVER_ENDPOINT, DATABRICKS_WORKSPACE_URL,
-// ZEROBUS_TABLE_NAME, DATABRICKS_CLIENT_ID, and DATABRICKS_CLIENT_SECRET.
-// Otherwise they are skipped. Run them from purego/ with:
+// Unary live tests run only when all five variables are set:
+// ZEROBUS_SERVER_ENDPOINT, DATABRICKS_WORKSPACE_URL, ZEROBUS_TABLE_NAME,
+// DATABRICKS_CLIENT_ID, and DATABRICKS_CLIENT_SECRET. Otherwise they are
+// skipped. Run them from purego/ with:
 //
 //	go test -count=1 -v -run Live ./zerobus/
 //
@@ -12,6 +12,7 @@
 //	price DOUBLE, status STRING, created_at TIMESTAMP, updated_at TIMESTAMP
 //
 // The service principal needs USE CATALOG, USE SCHEMA, MODIFY, and SELECT.
+
 package zerobus_test
 
 import (
@@ -49,7 +50,8 @@ func liveConfig(t *testing.T) unaryLiveConfig {
 
 func orderJSON(tag string, i int) []byte {
 	ts := time.Now().UnixMicro()
-	return []byte(fmt.Sprintf(`{"id":%d,"customer_name":%q,"product_name":"product","quantity":1,"price":1.5,"status":"new","created_at":%d,"updated_at":%d}`,
+	return []byte(fmt.Sprintf(
+		`{"id":%d,"customer_name":%q,"product_name":"product","quantity":1,"price":1.5,"status":"new","created_at":%d,"updated_at":%d}`,
 		i, fmt.Sprintf("purego-unary-%s-%d", tag, i), ts, ts))
 }
 
