@@ -2,6 +2,8 @@ package zerobus_test
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,7 +17,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
@@ -291,6 +295,36 @@ func TestUserAgentIgnoresBlankProducerID(t *testing.T) {
 	}
 }
 
+func TestUserAgentUsesLastWithProducerID(t *testing.T) {
+	p := zerobus.UserAgentPrefix
+	tests := []struct {
+		name  string
+		first string
+		last  string
+		want  string
+	}{
+		{name: "new id replaces old", first: "team/app-1", last: "team/app-2", want: p + " producer/team/app-2"},
+		{name: "blank clears", first: "team/app-1", last: "   ", want: p},
+		// New checks only the final value, so an invalid earlier id is not seen.
+		{name: "valid replaces invalid", first: "team a", last: "team/app-2", want: p + " producer/team/app-2"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []zerobus.Option{zerobus.WithProducerID(tc.first), zerobus.WithProducerID(tc.last)}
+			got, err := zerobus.UserAgent(opts...)
+			if err != nil {
+				t.Fatalf("UserAgent: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("UserAgent = %q, want %q", got, tc.want)
+			}
+			if err := newWithOptions(t, opts...); err != nil {
+				t.Errorf("New: %v", err)
+			}
+		})
+	}
+}
+
 func TestUserAgentAcceptsEveryAllowedProducerIDByte(t *testing.T) {
 	id := "AZaz09!#$%&'*+-.^_`|~/"
 	got, err := zerobus.UserAgent(zerobus.WithProducerID(id))
@@ -550,6 +584,75 @@ func TestConnectionPerStreamModes(t *testing.T) {
 				t.Fatalf("SDK.Close: %v", err)
 			}
 		})
+	}
+}
+
+func TestNewSendsComposedUserAgent(t *testing.T) {
+	// New always dials with TLS, so the gRPC server reuses the httptest
+	// certificate (valid for 127.0.0.1).
+	certSrv := httptest.NewTLSServer(http.NotFoundHandler())
+	cert := certSrv.TLS.Certificates[0]
+	roots := x509.NewCertPool()
+	roots.AddCert(certSrv.Certificate())
+	certSrv.Close()
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	userAgents := make(chan []string, 1)
+	gsrv := grpc.NewServer(
+		grpc.Creds(credentials.NewServerTLSFromCert(&cert)),
+		grpc.StreamInterceptor(func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+			md, _ := metadata.FromIncomingContext(ss.Context())
+			select {
+			case userAgents <- md.Get("user-agent"):
+			default:
+			}
+			return handler(srv, ss)
+		}),
+	)
+	zerobuspb.RegisterZerobusServer(gsrv, &echoServer{streamID: "user-agent-test"})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := gsrv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			t.Errorf("gRPC server: %v", err)
+		}
+	}()
+	t.Cleanup(func() {
+		gsrv.Stop()
+		<-done
+	})
+
+	sdk, err := zerobus.New("https://"+lis.Addr().String(), "https://uc",
+		zerobus.WithTLSConfig(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}),
+		zerobus.WithApplicationName("my-app/1.0"),
+		zerobus.WithProducerID("team/app-1"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sdk.Close() })
+	// The documented behavior: grpc-go drops a provider user-agent.
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{
+		"authorization": "Bearer test",
+		"user-agent":    "provider/1.0",
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider,
+		zerobus.WithJSON(), zerobus.WithWaitForReady())
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	got := <-userAgents
+	// grpc-go appends its own token after the value New sets.
+	want := zerobus.UserAgentPrefix + " producer/team/app-1 my-app/1.0 grpc-go/"
+	if len(got) != 1 || !strings.HasPrefix(got[0], want) {
+		t.Errorf("user-agent = %q, want one value starting with %q", got, want)
 	}
 }
 
