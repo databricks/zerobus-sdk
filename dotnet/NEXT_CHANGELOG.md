@@ -40,8 +40,11 @@
   (`RecoveryRetries`). Other exceptions stay permanent. Migration: a provider
   that already throws `ZerobusException(isRetryable: true)` was failing the
   stream at once; it now retries. Throw a non-retryable `ZerobusException` or
-  another exception type to keep the old behavior. This needs the matching
-  native library; with an older one the error stays permanent.
+  another exception type to keep the old behavior. When recovery is off or
+  retries are spent, `RawMessage` is `Token fetch failed: Headers provider error:
+  <msg>` (retryable), not `Invalid argument: Headers provider error: <msg>.`.
+  This needs the matching native library; with an older one the error stays
+  permanent.
 - Fixed a use-after-free in which a custom `IHeadersProvider` could be freed
   while the Rust core was still inside a `GetHeaders()` call into it during
   connection recovery. Provider ownership is now handed to the FFI via the new
