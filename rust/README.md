@@ -1605,14 +1605,6 @@ match stream.close().await {
 }
 ```
 
-## Logging
-
-The SDK emits diagnostics through `tracing`; applications choose the subscriber and levels.
-
-Token mint and cached-token fallback warnings, and stream and unary logs of token errors, do not
-include OAuth response bodies. Returned errors are unchanged and may include a response body,
-so review errors before logging them.
-
 ## Tests
 
 Integration tests live in the `tests/` crate and run against a lightweight mock Zerobus gRPC server.

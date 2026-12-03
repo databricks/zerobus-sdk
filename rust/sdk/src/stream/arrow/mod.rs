@@ -31,7 +31,6 @@ pub use self::options::{
 };
 use self::supervisor::{Supervisor, SupervisorTaskHandle};
 use crate::backoff::retry_with_delays;
-use crate::default_token_factory::redact_token_error;
 use crate::errors::{should_retry_initial_connection, ZerobusError};
 use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::HeadersProvider;
@@ -423,10 +422,7 @@ impl ZerobusArrowStream {
         let connection = match creation {
             Ok(result) => result,
             Err(e) => {
-                error!(
-                    "Arrow Flight stream creation failed after retries: {}",
-                    redact_token_error(&e)
-                );
+                error!("Arrow Flight stream creation failed after retries: {}", e);
                 return Err(e);
             }
         };

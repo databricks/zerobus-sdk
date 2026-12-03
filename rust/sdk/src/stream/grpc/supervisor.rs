@@ -21,7 +21,6 @@ use super::transport::GrpcConnectionMode;
 use super::types::{CallbackMessage, OneshotMap, RecordLandingZone};
 use super::{ZerobusStream, STREAM_TEARDOWN_DRAIN_TIMEOUT_MS};
 use crate::backoff::{retry_delay, retry_with_delays};
-use crate::default_token_factory::redact_token_error;
 use crate::errors::should_retry_initial_connection;
 use crate::grpc_channel::GrpcChannelSource;
 use crate::grpc_status::{GrpcCode, GrpcStatus};
@@ -182,7 +181,7 @@ impl ZerobusStream {
                             retryable = e.is_retryable(),
                             backoff_ms = options.recovery_backoff_ms,
                             "Stream creation attempt failed: {}",
-                            redact_token_error(e)
+                            e
                         );
                     }
                     result
@@ -220,7 +219,7 @@ impl ZerobusStream {
                             max_attempts = options.recovery_retries + 1,
                             table_name = %table_properties.table_name,
                             "Recovery failed; giving up stream re-creation: {}",
-                            redact_token_error(&e)
+                            e
                         );
                         Self::fail_stream(
                             sync_mutex.as_ref(),
@@ -387,7 +386,7 @@ impl ZerobusStream {
             };
             reconnect_server_delay = result.as_ref().err().and_then(|e| e.server_retry_delay());
             if let Err(error) = result {
-                error!(stream_id = %stream_id, "Stream failure detected: {}", redact_token_error(&error));
+                error!(stream_id = %stream_id, "Stream failure detected: {}", error);
                 let error = match &error {
                     // Mapping this to pass certain e2e tests.
                     // TODO: Remove this once we fix tests.

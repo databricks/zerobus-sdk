@@ -22,7 +22,6 @@ use super::{
     BatchSender, FlightConnectionParameters, OutboundBatch, ZerobusArrowStream,
 };
 use crate::backoff::{retry_delay, rotation_backoff_delay};
-use crate::default_token_factory::redact_token_error;
 use crate::errors::ZerobusError;
 use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::HeadersProvider;
@@ -330,7 +329,7 @@ impl Supervisor {
                         attempt = attempts + 1,
                         max_retries = self.options.recovery_retries,
                         backoff_ms = backoff.as_millis() as u64,
-                        error = %redact_token_error(&error),
+                        error = %error,
                         "Supervisor: Attempting recovery after retriable error"
                     );
 
@@ -440,7 +439,7 @@ impl Supervisor {
                     }
                 }
                 error => {
-                    error!(target: super::LOG_TARGET, "Supervisor: Non-retriable error, closing stream: {}", redact_token_error(&error));
+                    error!(target: super::LOG_TARGET, "Supervisor: Non-retriable error, closing stream: {}", error);
                     return self.finish(Err(error)).await;
                 }
             }

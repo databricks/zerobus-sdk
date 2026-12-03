@@ -16,7 +16,6 @@ use tracing::{debug, instrument, warn};
 use crate::backoff::retry_with_delays;
 use crate::builder::HeadersProviderFactory;
 use crate::databricks::zerobus::InsertRecordsRequest;
-use crate::default_token_factory::redact_token_error;
 use crate::errors::should_retry_initial_connection;
 use crate::grpc_channel::GrpcChannelSource;
 use crate::grpc_status::GrpcStatus;
@@ -249,7 +248,7 @@ impl UnaryClient {
                         retryable = e.is_retryable(),
                         backoff_ms = options.recovery_backoff_ms,
                         "InsertRecords attempt failed: {}",
-                        redact_token_error(e)
+                        e
                     );
                 }
                 result

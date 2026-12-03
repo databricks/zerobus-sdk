@@ -30,9 +30,6 @@
   together still don't reconnect together. A failed reconnect and every real
   failure still back off.
 
-- Token mint, cached-token fallback and propagated stream/unary token-error logs no longer include
-  OAuth error response bodies. The returned errors are unchanged.
-
 ### Documentation
 
 ### Internal Changes
