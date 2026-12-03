@@ -15,8 +15,8 @@ extern "C" {
  * Each SDK builder requires exclusive access. Concurrent calls must use
  * separate output/error slots.
  *
- * SDK builder. The endpoint setters validate the URL and copy their inputs, so
- * a malformed endpoint is rejected at set time. The builder is not consumed by
+ * SDK builder. The setters validate and copy their inputs. A malformed
+ * endpoint is rejected at set time. The builder is not consumed by
  * build and must be freed separately.
  */
 ZEROBUS_API zerobus_status_t ZEROBUS_CALL zerobus_sdk_builder_new(
@@ -41,9 +41,11 @@ zerobus_sdk_builder_set_application_name(zerobus_sdk_builder_t *builder,
                                          zerobus_error_t **out_error);
 
 /* Producer id: the name of the application or component that writes the data.
- * The SDK sends it as a "producer/<id>" product in the user-agent header, right
+ * Unlike zerobus_sdk_builder_set_application_name(), which names the client
+ * software and its version (for example "my-app/1.0"), the producer id is a
+ * stable name for the writer, with no version. The SDK sends it as a "producer/<id>" product in the user-agent header, right
  * after the SDK prefix and before the application name:
- * "zerobus-sdk-c/<version> producer/<id> <application name>". Surrounding
+ * "zerobus-sdk-c/<version>[ producer/<id>][ <application name>]". Surrounding
  * ASCII whitespace is trimmed, and a blank id clears it. After trimming, the
  * id must be at most 128 bytes, and each byte an ASCII letter or digit or one
  * of !#$%&'*+-.^_`|~/; otherwise this returns ZEROBUS_STATUS_INVALID_ARGUMENT
