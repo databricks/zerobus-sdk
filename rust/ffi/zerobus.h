@@ -466,11 +466,10 @@ void zerobus_sdk_builder_application_name(struct CZerobusSdkBuilder *builder, co
  * `zerobus_sdk_builder_build` trims it, treats a blank value as no producer
  * id, and fails if it is longer than 128 bytes after trimming, is not valid
  * UTF-8, or holds a byte other than an ASCII letter, digit or one of
- * ``!#$%&'*+-.^_`|~/``. The last call wins. A `user-agent` from a headers provider is sent before the
- * SDK value. Null is a no-op.
+ * ``!#$%&'*+-.^_`|~/``. The last call wins. A `user-agent` from a headers
+ * provider is sent before the SDK value. Null is a no-op.
  */
-void zerobus_sdk_builder_producer_id(struct CZerobusSdkBuilder *builder,
-                                     const char *value);
+void zerobus_sdk_builder_producer_id(struct CZerobusSdkBuilder *builder, const char *value);
 
 /**
  * Controls whether each JSON/protobuf stream receives a dedicated gRPC
