@@ -134,6 +134,10 @@ func sanitizeUnaryConfig(c unaryConfig) unaryConfig {
 
 // NewUnaryClient creates an OAuth-authenticated unary client for tableName. It
 // sends nothing; the connection opens on the first call.
+//
+// It returns a non-retryable *Error if the SDK is closed, tableName is empty,
+// WithUnaryJSON is not passed, the OAuth provider cannot be created, or the
+// connection cannot be set up.
 func (s *SDK) NewUnaryClient(tableName, clientID, clientSecret string, opts ...UnaryOption) (*UnaryClient, error) {
 	authOpts := []auth.OAuthOption{auth.WithSharedTokenCache(s.tokenCache)}
 	if s.httpClient != nil {
@@ -151,6 +155,10 @@ func (s *SDK) NewUnaryClient(tableName, clientID, clientSecret string, opts ...U
 
 // NewUnaryClientWithProvider creates a unary client with a custom
 // HeadersProvider.
+//
+// It returns a non-retryable *Error if the SDK is closed, tableName is empty,
+// WithUnaryJSON is not passed, provider is nil, or the connection cannot be set
+// up.
 func (s *SDK) NewUnaryClientWithProvider(tableName string, provider HeadersProvider, opts ...UnaryOption) (*UnaryClient, error) {
 	if provider == nil {
 		return nil, &Error{

@@ -402,7 +402,8 @@ the batch is durable. It opens no stream, so there is nothing to flush or close.
   minute, where keeping a stream open is not worth it. Each call waits for the
   server, so a loop of unary calls sends one batch per round trip.
 - Never send one record per unary call in a loop. Collect the records you have
-  and send them in one `IngestRecords` call.
+  and send them in one `IngestRecords` call. `IngestRecord` sends one record
+  as a batch of one; prefer `IngestRecords`.
 
 ```go
 client, err := sdk.NewUnaryClient("catalog.schema.orders",
