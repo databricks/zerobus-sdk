@@ -66,12 +66,29 @@ public class HeadersProviderBridgeTests
         Assert.DoesNotThrow(() => HeadersProviderBridge.NativeFree(IntPtr.Zero));
     }
 
-    private sealed class ShrinkingHeaders : Dictionary<string, string>, IEnumerable<KeyValuePair<string, string>>
+    // Shrinks in both read paths the bridge could take: enumeration, and the
+    // Count + CopyTo pair that Enumerable.ToArray() uses. A revert to ToArray()
+    // must see the same shrink as the enumerating snapshot.
+    private sealed class ShrinkingHeaders : Dictionary<string, string>, ICollection<KeyValuePair<string, string>>,
+        IEnumerable<KeyValuePair<string, string>>
     {
         IEnumerator<KeyValuePair<string, string>> IEnumerable<KeyValuePair<string, string>>.GetEnumerator()
         {
             Remove("second");
             return base.GetEnumerator();
+        }
+
+        void ICollection<KeyValuePair<string, string>>.CopyTo(KeyValuePair<string, string>[] array, int arrayIndex)
+        {
+            Remove("second");
+            // The base ICollection.CopyTo is an explicit implementation and cannot
+            // be called from here, so copy the shrunk contents with its enumerator.
+            var index = arrayIndex;
+            var enumerator = base.GetEnumerator();
+            while (enumerator.MoveNext())
+            {
+                array[index++] = enumerator.Current;
+            }
         }
     }
 
@@ -87,27 +104,27 @@ public class HeadersProviderBridgeTests
     [Test]
     public unsafe void NativeCallback_SnapshotsHeadersBeforeSizingNativeArray()
     {
-        // ShrinkingHeaders drops an entry on enumeration, so sizing from Count
-        // before enumerating leaves an empty slot.
+        // ShrinkingHeaders drops "second" on enumeration and on CopyTo, so sizing
+        // from Count before reading the entries leaves a stale or empty slot.
         IDictionary<string, string> live = new ShrinkingHeaders { ["first"] = "one", ["second"] = "two" };
         Assert.That(live.Count, Is.EqualTo(2));
         var enumerated = 0;
         foreach (var _ in live) enumerated++;
         Assert.That(enumerated, Is.EqualTo(1), "enumeration must shrink the dictionary");
+        ICollection<KeyValuePair<string, string>> copied = new ShrinkingHeaders { ["first"] = "one", ["second"] = "two" };
+        copied.CopyTo(new KeyValuePair<string, string>[2], 0);
+        Assert.That(copied.Count, Is.EqualTo(1), "CopyTo must shrink the dictionary");
 
         var bridge = new HeadersProviderBridge(new ShrinkingProvider());
         var result = bridge.NativeCallback(IntPtr.Zero);
         try
         {
             Assert.That(result.ErrorMessage, Is.EqualTo(IntPtr.Zero));
-            Assert.That(result.Count, Is.GreaterThanOrEqualTo((nuint)1));
+            Assert.That(result.Count, Is.EqualTo((nuint)1), "snapshot must not size from the stale Count");
             Assert.That(result.Headers, Is.Not.EqualTo(IntPtr.Zero));
             var headers = (CHeader*)result.Headers;
-            for (var i = 0; i < (int)result.Count; i++)
-            {
-                Assert.That(headers[i].Key, Is.Not.EqualTo(IntPtr.Zero), $"header {i} has no key");
-                Assert.That(headers[i].Value, Is.Not.EqualTo(IntPtr.Zero), $"header {i} has no value");
-            }
+            Assert.That(Marshal.PtrToStringUTF8(headers[0].Key), Is.EqualTo("first"));
+            Assert.That(Marshal.PtrToStringUTF8(headers[0].Value), Is.EqualTo("one"));
         }
         finally
         {
