@@ -43,7 +43,7 @@ public class NativeMethodsMarshalingTests
             .ToArray();
 
         Assert.That(boolParameters.Select(pair => $"{pair.Method.Name}.{pair.Parameter.Name}"),
-            Does.Contain("SdkBuilderConnectionPerStream.enabled"));
+            Does.Contain($"{nameof(NativeMethods.SdkBuilderConnectionPerStream)}.enabled"));
 
         var offenders = boolParameters
             .Where(pair =>
