@@ -1227,7 +1227,7 @@ Add to your Maven dependencies:
 
 Control log levels with system properties. The native core logs under `com.databricks.zerobus.core`, which stays at INFO here (see [Native Core Logs](#native-core-logs)):
 ```bash
-java -Dorg.slf4j.simpleLogger.log.com.databricks.zerobus=debug -Dorg.slf4j.simpleLogger.log.com.databricks.zerobus.core=info -cp "lib/*:out" com.example.ZerobusClient
+java -Dorg.slf4j.simpleLogger.log.com.databricks.zerobus=info -Dorg.slf4j.simpleLogger.log.com.databricks.zerobus.core=info -cp "lib/*:out" com.example.ZerobusClient
 ```
 
 Available log levels: `trace`, `debug`, `info`, `warn`, `error`
@@ -1252,7 +1252,7 @@ Create `logback.xml` in your resources directory:
         </encoder>
     </appender>
 
-    <logger name="com.databricks.zerobus" level="DEBUG"/>
+    <logger name="com.databricks.zerobus" level="INFO"/>
     <logger name="com.databricks.zerobus.core" level="INFO"/>
 
     <root level="INFO">
@@ -1281,7 +1281,7 @@ Create `log4j2.xml` in your resources directory:
         </Console>
     </Appenders>
     <Loggers>
-        <Logger name="com.databricks.zerobus" level="debug"/>
+        <Logger name="com.databricks.zerobus" level="info"/>
         <Logger name="com.databricks.zerobus.core" level="info"/>
         <Root level="info">
             <AppenderRef ref="Console"/>
@@ -1323,7 +1323,7 @@ Native core events are logged under `com.databricks.zerobus.core`, described bel
 
 The native Rust core logs its own events, such as connection failures, recovery attempts, token refreshes, and server errors. The SDK forwards these to SLF4J under `com.databricks.zerobus.core`, followed by the Rust module path. For example, Arrow Flight stream events use `com.databricks.zerobus.core.stream.arrow`. Events from the native JNI layer use the same namespace, so a JNI module and an SDK module with the same name share one logger.
 
-Keep `com.databricks.zerobus.core` at INFO unless you are debugging the native core. Its level inherits from the logging configuration, so a root logger at DEBUG enables core DEBUG output too. This includes Logback's default configuration when no configuration file is present. Set `com.databricks.zerobus.core` to INFO to suppress core DEBUG output. Normal per-record, per-batch, per-request and per-acknowledgment diagnostics are logged at TRACE; connection and recovery events remain at DEBUG.
+Keep `com.databricks.zerobus.core` at INFO for routine use. DEBUG includes per-record events and is intended for troubleshooting. Its level inherits from the logging configuration, so a root logger at DEBUG enables core DEBUG output too. This includes Logback's default configuration when no configuration file is present. Set `com.databricks.zerobus.core` to INFO to suppress core DEBUG output.
 
 There are two filters. The native ceiling is read from the effective level of `com.databricks.zerobus.core` after the library loads and each time a `ZerobusSdk` is created. Changing the level refreshes that ceiling at the next SDK creation. SLF4J applies its own effective logger levels when an event is delivered, so lowering an SLF4J level suppresses delivery immediately even while the native ceiling still permits formatting those events. Raising the SLF4J level cannot enable events above the native ceiling until the next SDK creation.
 

@@ -1608,12 +1608,6 @@ match stream.close().await {
 ## Logging
 
 The SDK emits diagnostics through `tracing`; applications choose the subscriber and levels.
-Connection and recovery diagnostics can be enabled at DEBUG. Normal per-record, per-batch,
-per-request and per-acknowledgment events and ingest/flush spans are at TRACE. To retain these
-events when upgrading from an earlier release, enable TRACE for
-`databricks_zerobus_ingest_sdk::stream`, `databricks_zerobus_ingest_sdk::unary_client`,
-`databricks_zerobus_ingest_sdk::token_cache`, and
-`databricks_zerobus_ingest_sdk::default_token_factory`.
 
 Token mint and cached-token fallback warnings, and stream and unary logs of token errors, do not
 include OAuth response bodies. Returned errors are unchanged and may include a response body,

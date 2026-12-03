@@ -18,7 +18,7 @@ use arrow_flight::error::FlightError;
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch, Mutex, Notify, Semaphore};
 use tokio::time::{timeout, Duration, Instant};
-use tracing::{debug, error, info, instrument, trace, warn};
+use tracing::{debug, error, info, instrument, warn};
 
 pub use arrow_array::RecordBatch;
 pub use arrow_schema::{DataType, Field, Schema as ArrowSchema, TimeUnit};
@@ -493,7 +493,7 @@ impl ZerobusArrowStream {
     /// # Ok(())
     /// # }
     /// ```
-    #[instrument(level = "trace", skip_all, fields(table_name = %self.table_properties.table_name))]
+    #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub async fn ingest_batch(&self, batch: RecordBatch) -> ZerobusResult<OffsetId> {
         if self.is_ingest_admission_closed() {
             return Err(Self::stream_closing_or_closed_error());
@@ -691,7 +691,7 @@ impl ZerobusArrowStream {
         // processor observe the batch as buffered-but-unsent and go idle again.
         self.pending_notify.notify_one();
 
-        trace!(offset_id = offset_id, "Batch queued for ingestion");
+        debug!(offset_id = offset_id, "Batch queued for ingestion");
         Ok(offset_id)
     }
 
@@ -706,7 +706,7 @@ impl ZerobusArrowStream {
     /// `tableToIPC(table, 'stream')`, etc.). Dictionary messages between the schema and
     /// the RecordBatch are supported. Trailing stream metadata (such as an end-of-stream
     /// marker after `finish()`) is allowed after that batch.
-    #[instrument(level = "trace", skip_all, fields(table_name = %self.table_properties.table_name))]
+    #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub async fn ingest_ipc_batch(&self, ipc_bytes: Bytes) -> ZerobusResult<OffsetId> {
         if self.is_ingest_admission_closed() {
             return Err(Self::stream_closing_or_closed_error());
@@ -751,7 +751,7 @@ impl ZerobusArrowStream {
                 let current_ack = *offset_rx.borrow_and_update();
                 if let Some(ack_offset) = current_ack {
                     if ack_offset >= offset_to_wait {
-                        trace!(
+                        debug!(
                             ack_offset = ack_offset,
                             target_offset = offset_to_wait,
                             "{} completed",
@@ -759,7 +759,7 @@ impl ZerobusArrowStream {
                         );
                         return Ok(());
                     }
-                    trace!(
+                    debug!(
                         current_ack = ack_offset,
                         target_offset = offset_to_wait,
                         "Waiting for more acks"
@@ -858,7 +858,7 @@ impl ZerobusArrowStream {
     /// # Ok(())
     /// # }
     /// ```
-    #[instrument(level = "trace", skip_all, fields(table_name = %self.table_properties.table_name))]
+    #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub async fn flush(&self) -> ZerobusResult<()> {
         // Serialize the snapshot with enqueue assignment and rollback so a concurrent
         // failed enqueue cannot leave this flush waiting on its withdrawn offset.
@@ -881,7 +881,7 @@ impl ZerobusArrowStream {
                         "Cannot flush: stream is closing or closed".to_string()
                     }));
                 }
-                trace!("No batches to flush");
+                debug!("No batches to flush");
                 return Ok(());
             }
         };

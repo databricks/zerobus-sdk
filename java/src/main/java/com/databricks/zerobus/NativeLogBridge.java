@@ -12,8 +12,8 @@ import org.slf4j.LoggerFactory;
  * ::} replaced by {@code .}. The crate prefix is dropped, so an event from {@code
  * databricks_zerobus_ingest_sdk::stream::arrow} is logged as {@code
  * com.databricks.zerobus.core.stream.arrow}. The level of {@value #ROOT_LOGGER} decides which
- * events the native side forwards; set it to DEBUG to see core debug output. The JNI layer's own
- * module names share this namespace.
+ * events the native side forwards. DEBUG includes per-record events and is intended for
+ * troubleshooting. The JNI layer's own module names share this namespace.
  *
  * <p>The native side reads the level when the library loads and each time a {@link ZerobusSdk} is
  * created.

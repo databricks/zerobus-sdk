@@ -11,7 +11,7 @@ use arrow_ipc::{reader::StreamReader, writer::IpcWriteOptions, CompressionType, 
 use bytes::Bytes;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{Duration, Instant};
-use tracing::trace;
+use tracing::debug;
 
 use super::{
     configured_deadline, ArrowCompression, ArrowStreamConfigurationOptions, OutboundBatch,
@@ -121,7 +121,7 @@ impl PendingBatch {
         if remaining_rows == 0 {
             None
         } else {
-            trace!(target: super::LOG_TARGET,
+            debug!(target: super::LOG_TARGET,
                 offset_id = self.offset_id,
                 total_rows = self.batch.num_rows(),
                 records_already_acked = records_already_acked,
@@ -203,7 +203,7 @@ pub(super) fn rebuild_pending_for_replay(
 
     for mut pending_batch in pending.drain(..) {
         let Some(batch) = pending_batch.unacknowledged_suffix(acked_before_disconnect) else {
-            trace!(target: super::LOG_TARGET, offset_id = pending_batch.offset_id, "Skipping fully-acked batch");
+            debug!(target: super::LOG_TARGET, offset_id = pending_batch.offset_id, "Skipping fully-acked batch");
             continue;
         };
 

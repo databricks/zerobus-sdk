@@ -41,8 +41,8 @@
   errors) are now forwarded to SLF4J under `com.databricks.zerobus.core`, followed by the Rust
   module path. Core events are filtered by the effective level of that logger. The level is
   inherited, so a root logger at DEBUG, including Logback without a configuration file, enables
-  core DEBUG output. Set `com.databricks.zerobus.core` to INFO to suppress it. See the Logging
-  section of the README.
+  core DEBUG output, including per-record events. Use DEBUG for troubleshooting and set
+  `com.databricks.zerobus.core` to INFO for routine use. See the Logging section of the README.
 
 ### Bug Fixes
 

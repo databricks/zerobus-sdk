@@ -11,7 +11,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tracing::{instrument, trace, warn};
+use tracing::{debug, instrument, warn};
 
 use crate::backoff::retry_with_delays;
 use crate::builder::HeadersProviderFactory;
@@ -199,7 +199,7 @@ impl UnaryClient {
     /// # Ok(())
     /// # }
     /// ```
-    #[instrument(level = "trace", skip_all, fields(table_name = %self.table_name))]
+    #[instrument(level = "debug", skip_all, fields(table_name = %self.table_name))]
     pub async fn ingest_records<I, T>(&self, records: I) -> ZerobusResult<UnaryIngestResult>
     where
         I: IntoIterator<Item = T>,
@@ -210,7 +210,7 @@ impl UnaryClient {
         else {
             return Ok(UnaryIngestResult::default());
         };
-        trace!(body_bytes = records_json.len(), "Sending InsertRecords");
+        debug!(body_bytes = records_json.len(), "Sending InsertRecords");
         let request = InsertRecordsRequest {
             table_name: Some(self.table_name.clone()),
             records_json: Some(records_json.into()),
