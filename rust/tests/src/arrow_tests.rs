@@ -7271,7 +7271,11 @@ mod arrow_flight_tests {
         }
 
         const DEFAULT_RECOVERY_BACKOFF_MS: u64 = 2_000;
-        const IMMEDIATE_RECONNECT_BOUND: Duration = Duration::from_millis(250);
+
+        // A skipped backoff lands far below this; a real one lands at or above the full backoff.
+        fn immediate_reconnect_bound(backoff_ms: u64) -> Duration {
+            Duration::from_millis(backoff_ms / 2)
+        }
 
         async fn build_stream_with_backoff(
             server_url: String,
@@ -7336,7 +7340,7 @@ mod arrow_flight_tests {
             assert_eq!(opens.len(), 2, "one reconnect after the rotation");
             let reconnect_gap = opens[1].duration_since(rotations[0]);
             assert!(
-                reconnect_gap < IMMEDIATE_RECONNECT_BOUND,
+                reconnect_gap < immediate_reconnect_bound(DEFAULT_RECOVERY_BACKOFF_MS),
                 "reconnect started {reconnect_gap:?} after the rotation signal"
             );
             assert!(
@@ -7421,7 +7425,7 @@ mod arrow_flight_tests {
             assert_eq!(opens.len(), 3, "rotation reconnect, rejected; then a retry");
             let first_gap = opens[1].duration_since(rotations[0]);
             assert!(
-                first_gap < IMMEDIATE_RECONNECT_BOUND,
+                first_gap < immediate_reconnect_bound(BACKOFF_MS),
                 "rotation reconnect started after {first_gap:?}"
             );
             let retry_gap = opens[2].duration_since(opens[1]);

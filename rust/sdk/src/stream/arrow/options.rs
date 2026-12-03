@@ -175,8 +175,9 @@ pub struct ArrowStreamConfigurationOptions {
     ///   or for the configured grace period to expire
     /// - Half-closes the request, then shares up to 500ms between observing request EOF
     ///   and draining the response so the peer can send `END_STREAM` before recovery
-    /// - Reconnects without waiting [`recovery_backoff_ms`](Self::recovery_backoff_ms),
-    ///   then replays the batches that are not acknowledged
+    /// - If the drain ends without a transport error, reconnects without waiting
+    ///   [`recovery_backoff_ms`](Self::recovery_backoff_ms), then replays the batches that are
+    ///   not acknowledged
     ///
     /// Configuration values:
     /// - `None`: Use the available server grace period for acknowledgments
