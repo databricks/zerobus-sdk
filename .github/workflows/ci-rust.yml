@@ -97,7 +97,11 @@ jobs:
         run: |
           (
             while true; do
-              echo "disk-sample $(date -u +%FT%TZ) $(df -B1 --output=avail / | tail -n 1 | tr -d ' ')"
+              ts=$(date -u +%FT%TZ)
+              df -B1 --output=target,avail / "$GITHUB_WORKSPACE" | tail -n +2 | tr -s ' ' |
+                while read -r mount avail; do
+                  echo "disk-sample $ts $mount $avail"
+                done
               sleep 5
             done
           ) &
@@ -112,9 +116,9 @@ jobs:
       - name: Show largest directories on failure
         if: failure() && runner.os == 'Linux'
         run: |
-          df -h /
+          df -h / "$GITHUB_WORKSPACE"
           dus() {
-            sudo -n du "$@" 2>/dev/null || du "$@" 2>/dev/null || true
+            if sudo -n true 2>/dev/null; then sudo -n du "$@"; else du "$@"; fi 2>/dev/null || true
           }
           for dir in /tmp "$HOME" "$HOME/.cargo" "$HOME/.rustup" \
             "$RUNNER_TEMP" "$RUNNER_TOOL_CACHE" "$GITHUB_WORKSPACE" \
