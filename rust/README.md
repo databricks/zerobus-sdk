@@ -1267,7 +1267,7 @@ How a call behaves:
 - **All-or-nothing:** one invalid record rejects the whole batch.
 - **Validation:** every record must be exactly one JSON object. Otherwise the call fails with `InvalidArgument`, names the 0-based index of a bad record, and sends nothing. Field names and types are checked by the server.
 - **Size limit:** `max_ingest_payload_bytes` applies to the whole request body, including the brackets and commas. A larger batch fails with `InvalidArgument` before any network I/O.
-- **Retries:** a retryable error is retried `recovery_retries` times, `recovery_backoff_ms` apart. A retried batch can be written twice if an earlier attempt reached the server (at-least-once). With `recovery(false)`, nothing is retried, so the SDK never writes a batch twice.
+- **Retries:** a retryable error is retried `recovery_retries` times. Each retry waits `recovery_backoff_ms` plus random jitter of up to the same amount, or at least the server's `RetryInfo` delay after a `ResourceExhausted` rejection. A retried batch can be written twice if an earlier attempt reached the server (at-least-once). With `recovery(false)`, nothing is retried, so the SDK never writes a batch twice.
 - **Timeout:** `server_lack_of_ack_timeout_ms` bounds each attempt, from getting the headers until the server confirms the batch.
 - **Errors:** a failed call returns `ZerobusError::UnaryIngestError` with the gRPC status. An attempt that timed out has `GrpcCode::DeadlineExceeded`. If getting the headers fails, the call returns the headers provider's error instead, such as `TokenFetchError`, after retrying it if it is retryable. A server that can't be reached, for example after a DNS, connection or TLS handshake failure, returns `UnaryIngestError` with `GrpcCode::Unavailable`, which is retried. TLS file content that the SDK can't use, such as a certificate that doesn't match the key during a rotation, or a proxy connector that can't be set up returns `ChannelCreationError`, which is retried. Settings the SDK can't use return `InvalidArgument`, are not retried and send nothing: a missing or unreadable TLS file, unusable TLS material passed as PEM data, or an unparsable proxy URL (on the first call), or a custom header with an invalid name or value. A table name or `authorization` value from the headers provider that isn't a valid HTTP header value returns `InvalidTableName` or `InvalidUCTokenError`, which is not retried.
 - **Records:** the same JSON record types as streams: `JsonValue`, `JsonString`, or `String`.
@@ -1318,7 +1318,7 @@ shared multiplexing is recommended there to reduce connection overhead.
 | `max_inflight_requests` | `usize` | 1,000,000 | Maximum unacknowledged requests in flight. For a mux, this is divided evenly across sub-streams using integer division. |
 | `recovery` | `bool` | true | Enable automatic stream recovery on failure |
 | `recovery_timeout_ms` | `u64` | 15,000 | Timeout for recovery operations (ms) |
-| `recovery_backoff_ms` | `u64` | 2,000 | Delay between recovery retry attempts (ms) |
+| `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
 | `recovery_retries` | `u32` | 4 | Maximum number of recovery attempts |
 | `server_lack_of_ack_timeout_ms` | `u64` | 60,000 | Timeout waiting for server acks (ms) |
 | `flush_timeout_ms` | `u64` | 300,000 | Timeout for flush operations (ms) |
@@ -1334,7 +1334,7 @@ shared multiplexing is recommended there to reduce connection overhead.
 | `max_inflight_batches` | `usize` | 1,000 | Maximum accepted batches awaiting acknowledgment; bounds memory and applies backpressure |
 | `recovery` | `bool` | true | Reconnect and replay unacknowledged batch suffixes after retryable failures |
 | `recovery_timeout_ms` | `u64` | 15,000 | Timeout for one recovery attempt (ms) |
-| `recovery_backoff_ms` | `u64` | 2,000 | Delay between recovery attempts (ms); the first reconnect after a clean server rotation doesn't wait |
+| `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); the first reconnect after a clean server rotation waits only a random 0 to 250 ms (at most this value) |
 | `recovery_retries` | `u32` | 4 | Maximum recovery attempts |
 | `server_lack_of_ack_timeout_ms` | `u64` | 60,000 | Maximum pending lifetime for the oldest submitted batch on an active connection |
 | `flush_timeout_ms` | `u64` | 300,000 | Timeout for `flush()`, `wait_for_offset()`, and the explicit-close acknowledgment wait |

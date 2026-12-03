@@ -86,11 +86,16 @@ pub struct ArrowStreamConfigurationOptions {
     /// Default: 15,000 (15 seconds)
     pub recovery_timeout_ms: u64,
 
-    /// Backoff time in milliseconds between stream recovery retry attempts.
+    /// Base backoff time in milliseconds between stream creation and recovery retry attempts.
     ///
-    /// The SDK will wait this duration before attempting another recovery after a failure.
-    /// The first reconnect after a server-requested graceful stream rotation does not wait;
-    /// if that reconnect fails, later attempts wait this duration.
+    /// The SDK waits at least this long before retrying. Each wait is this value plus random jitter
+    /// of up to the same amount, so it lies between this value and twice this value. A longer
+    /// server RetryInfo delay takes the place of this value in both, so a 60 s delay waits 60 to
+    /// 120 s. A value of 0 retries immediately unless the server sends a RetryInfo delay.
+    ///
+    /// A server-initiated stream rotation whose drain ends cleanly is not a failure: its
+    /// reconnect waits only a random 0 to 250 ms, capped at this value. If that reconnect fails,
+    /// later attempts wait the full backoff.
     ///
     /// Default: 2,000 (2 seconds)
     pub recovery_backoff_ms: u64,
@@ -175,9 +180,9 @@ pub struct ArrowStreamConfigurationOptions {
     ///   or for the configured grace period to expire
     /// - Half-closes the request, then shares up to 500ms between observing request EOF
     ///   and draining the response so the peer can send `END_STREAM` before recovery
-    /// - If the drain ends without a transport error, reconnects without waiting
-    ///   [`recovery_backoff_ms`](Self::recovery_backoff_ms), then replays the batches that are
-    ///   not acknowledged
+    /// - If the drain ends without a transport error, reconnects after a random 0 to 250 ms
+    ///   instead of [`recovery_backoff_ms`](Self::recovery_backoff_ms), then replays the
+    ///   batches that are not acknowledged
     ///
     /// Configuration values:
     /// - `None`: Use the available server grace period for acknowledgments
