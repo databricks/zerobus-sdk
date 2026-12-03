@@ -8,7 +8,7 @@
 
 use std::cell::Cell;
 use std::fmt::{self, Debug, Write as _};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use std::thread::Thread;
@@ -54,11 +54,17 @@ const LOG_SIGNATURE: &str = "(ILjava/lang/String;Ljava/lang/String;)V";
 /// Highest level code forwarded; `LEVEL_OFF` forwards nothing. Written by Java.
 static MAX_LEVEL: AtomicU8 = AtomicU8::new(LEVEL_OFF);
 static LEVEL_UPDATE_LOCK: Mutex<()> = Mutex::new(());
+static FORWARDER_FAILED: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "test-helpers")]
-static FORWARDER_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FORWARDER_STARTED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static IS_FORWARDER: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_IDLE_PARK: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Sets the highest forwarded level. Codes: 0 off, 1 error, 2 warn, 3 info, 4 debug,
@@ -94,8 +100,56 @@ fn update_level(max: &AtomicU8, lock: &Mutex<()>, code: u8, rebuild: impl FnOnce
     }
 }
 
-/// Installs forwarding after Java has verified the ABI. A failed class reference or
-/// subscriber installation leaves logging unforwarded; a panic is caught by the JNI guard.
+fn update_forwarding_level(
+    max: &AtomicU8,
+    lock: &Mutex<()>,
+    failed: &AtomicBool,
+    requested: jint,
+    install: impl FnOnce(),
+    rebuild: impl FnOnce(),
+) {
+    let code = if failed.load(Ordering::Acquire) {
+        LEVEL_OFF
+    } else {
+        normalize_level(requested)
+    };
+    update_level(max, lock, code, || {
+        let result = if code != LEVEL_OFF {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(install))
+        } else {
+            Ok(())
+        };
+        if result.is_err() {
+            failed.store(true, Ordering::Release);
+        }
+        if failed.load(Ordering::Acquire) {
+            max.store(LEVEL_OFF, Ordering::Relaxed);
+        }
+        rebuild();
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
+    });
+}
+
+fn record_forwarder_failure(
+    max: &AtomicU8,
+    lock: &Mutex<()>,
+    failed: &AtomicBool,
+    rebuild: impl FnOnce(),
+) {
+    failed.store(true, Ordering::Release);
+    update_level(max, lock, LEVEL_OFF, rebuild);
+}
+
+fn disable_failed_forwarder() {
+    record_forwarder_failure(&MAX_LEVEL, &LEVEL_UPDATE_LOCK, &FORWARDER_FAILED, || {
+        tracing::callsite::rebuild_interest_cache();
+    });
+}
+
+/// Installs forwarding after Java has verified the ABI. A startup failure leaves
+/// forwarding disabled; a panic is caught by the JNI guard.
 fn install(env: &mut JNIEnv<'_>, bridge: &JClass<'_>) {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
@@ -103,6 +157,7 @@ fn install(env: &mut JNIEnv<'_>, bridge: &JClass<'_>) {
             Ok(bridge) => bridge,
             Err(_) => {
                 let _ = env.exception_clear();
+                FORWARDER_FAILED.store(true, Ordering::Release);
                 return;
             }
         };
@@ -114,12 +169,17 @@ fn install(env: &mut JNIEnv<'_>, bridge: &JClass<'_>) {
             .spawn(move || run_forwarder(receiver, forward_dropped, bridge))
         {
             Ok(forwarder) => forwarder,
-            Err(_) => return,
+            Err(_) => {
+                FORWARDER_FAILED.store(true, Ordering::Release);
+                return;
+            }
         };
         #[cfg(feature = "test-helpers")]
         FORWARDER_STARTED.store(true, Ordering::Release);
         let subscriber = build_subscriber(sender, dropped, forwarder.thread().clone(), &MAX_LEVEL);
-        let _ = tracing::subscriber::set_global_default(subscriber);
+        if tracing::subscriber::set_global_default(subscriber).is_err() {
+            FORWARDER_FAILED.store(true, Ordering::Release);
+        }
     });
 }
 
@@ -146,13 +206,14 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeLogBridge_nativeSetLogL
     level: jint,
 ) {
     guard(env, |mut env| {
-        let code = normalize_level(level);
-        update_level(&MAX_LEVEL, &LEVEL_UPDATE_LOCK, code, || {
-            if code != LEVEL_OFF {
-                install(&mut env, &class);
-            }
-            tracing::callsite::rebuild_interest_cache();
-        });
+        update_forwarding_level(
+            &MAX_LEVEL,
+            &LEVEL_UPDATE_LOCK,
+            &FORWARDER_FAILED,
+            level,
+            || install(&mut env, &class),
+            tracing::callsite::rebuild_interest_cache,
+        );
     });
 }
 
@@ -327,7 +388,10 @@ fn run_forwarder(
     let jvm = get_jvm();
     let mut env = match jvm.attach_current_thread_as_daemon() {
         Ok(env) => env,
-        Err(_) => return,
+        Err(_) => {
+            disable_failed_forwarder();
+            return;
+        }
     };
     let class = as_jclass(&bridge);
     if env
@@ -340,6 +404,7 @@ fn run_forwarder(
         Ok(method) => method,
         Err(_) => {
             let _ = env.exception_clear();
+            disable_failed_forwarder();
             return;
         }
     };
@@ -390,6 +455,12 @@ fn drain_receiver(
                 if closed {
                     return;
                 }
+                #[cfg(test)]
+                BEFORE_IDLE_PARK.with(|hook| {
+                    if let Some(ready) = hook.take() {
+                        ready.send(()).unwrap();
+                    }
+                });
                 std::thread::park();
             } else {
                 let wait = report_interval.saturating_sub(last_report.elapsed());
@@ -565,7 +636,9 @@ mod tests {
         let dropped = Arc::new(AtomicU64::new(0));
         let forward_dropped = dropped.clone();
         let (reports, received) = std::sync::mpsc::channel();
+        let (parking, parking_rx) = std::sync::mpsc::channel();
         let forwarder = std::thread::spawn(move || {
+            BEFORE_IDLE_PARK.with(|hook| *hook.borrow_mut() = Some(parking));
             drain_receiver(
                 receiver,
                 &forward_dropped,
@@ -580,6 +653,7 @@ mod tests {
             dropped: dropped.clone(),
             forwarder: forwarder.thread().clone(),
         };
+        parking_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(!layer.enqueue(|| panic!("a full queue must not format")));
         let report = received.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(report.level, LEVEL_WARN);
@@ -781,6 +855,74 @@ mod tests {
             message: "after panic".into(),
         }));
         assert_eq!(receiver.try_recv().unwrap().unwrap().message, "after panic");
+    }
+
+    #[test]
+    fn startup_failure_disables_later_level_pushes() {
+        let max = AtomicU8::new(LEVEL_DEBUG);
+        let lock = Mutex::new(());
+        let failed = AtomicBool::new(false);
+        let rebuilds = AtomicU64::new(0);
+        record_forwarder_failure(&max, &lock, &failed, || {
+            rebuilds.fetch_add(1, Ordering::Relaxed);
+        });
+        assert!(failed.load(Ordering::Acquire));
+        assert_eq!(max.load(Ordering::Relaxed), LEVEL_OFF);
+        assert_eq!(rebuilds.load(Ordering::Relaxed), 1);
+
+        update_forwarding_level(
+            &max,
+            &lock,
+            &failed,
+            i32::from(LEVEL_DEBUG),
+            || panic!("failed forwarder must not restart"),
+            || panic!("an unchanged OFF level does not need a rebuild"),
+        );
+        assert_eq!(max.load(Ordering::Relaxed), LEVEL_OFF);
+    }
+
+    #[test]
+    fn startup_failure_during_install_keeps_gate_off() {
+        let max = AtomicU8::new(LEVEL_OFF);
+        let lock = Mutex::new(());
+        let failed = AtomicBool::new(false);
+        let rebuilds = AtomicU64::new(0);
+        update_forwarding_level(
+            &max,
+            &lock,
+            &failed,
+            i32::from(LEVEL_DEBUG),
+            || failed.store(true, Ordering::Release),
+            || {
+                rebuilds.fetch_add(1, Ordering::Relaxed);
+            },
+        );
+        assert_eq!(max.load(Ordering::Relaxed), LEVEL_OFF);
+        assert_eq!(rebuilds.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn startup_panic_disables_forwarding_before_unwind() {
+        let max = AtomicU8::new(LEVEL_OFF);
+        let lock = Mutex::new(());
+        let failed = AtomicBool::new(false);
+        let rebuilds = AtomicU64::new(0);
+        let result = std::panic::catch_unwind(|| {
+            update_forwarding_level(
+                &max,
+                &lock,
+                &failed,
+                i32::from(LEVEL_DEBUG),
+                || panic!("startup failed"),
+                || {
+                    rebuilds.fetch_add(1, Ordering::Relaxed);
+                },
+            );
+        });
+        assert!(result.is_err());
+        assert!(failed.load(Ordering::Acquire));
+        assert_eq!(max.load(Ordering::Relaxed), LEVEL_OFF);
+        assert_eq!(rebuilds.load(Ordering::Relaxed), 1);
     }
 
     #[test]
