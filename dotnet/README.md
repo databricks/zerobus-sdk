@@ -112,7 +112,7 @@ using var sdk = ZerobusSdk.CreateBuilder()
     .Build();
 ```
 
-The wire value becomes `zerobus-sdk-dotnet/<version> my-app/1.0`. By convention,
+The wire value starts with `zerobus-sdk-dotnet/<version> my-app/1.0`. By convention,
 application names use `<product>/<version>`. `SdkIdentifier` replaces the
 `zerobus-sdk-dotnet/<version>` part; it is meant for SDKs that wrap this one. An
 empty or whitespace-only `SdkIdentifier` keeps the default.
