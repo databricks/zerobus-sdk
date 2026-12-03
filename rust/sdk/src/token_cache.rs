@@ -24,7 +24,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
-use tracing::{debug, warn};
+use tracing::{debug, trace, warn};
 
 use crate::default_token_factory::{FetchedToken, MintReason};
 use crate::{ZerobusError, ZerobusResult};
@@ -340,9 +340,9 @@ impl TokenCache {
                 // Distinguish a healthy hit from serving a token whose refresh is in
                 // post-fallback backoff, since they are operationally different states.
                 if cached.in_backoff_window() {
-                    debug!(table = %table_name, "serving cached token; proactive refresh in backoff after a recent fallback");
+                    trace!(table = %table_name, "serving cached token; proactive refresh in backoff after a recent fallback");
                 } else {
-                    debug!(table = %table_name, "token cache hit, reusing cached token");
+                    trace!(table = %table_name, "token cache hit, reusing cached token");
                 }
                 return Ok((cached.value.clone(), cached.generation));
             }

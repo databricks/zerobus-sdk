@@ -11,7 +11,7 @@ use arrow_ipc::{reader::StreamReader, writer::IpcWriteOptions, CompressionType, 
 use bytes::Bytes;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::time::{Duration, Instant};
-use tracing::debug;
+use tracing::trace;
 
 use super::{
     configured_deadline, ArrowCompression, ArrowStreamConfigurationOptions, OutboundBatch,
@@ -121,7 +121,7 @@ impl PendingBatch {
         if remaining_rows == 0 {
             None
         } else {
-            debug!(target: super::LOG_TARGET,
+            trace!(target: super::LOG_TARGET,
                 offset_id = self.offset_id,
                 total_rows = self.batch.num_rows(),
                 records_already_acked = records_already_acked,
@@ -203,7 +203,7 @@ pub(super) fn rebuild_pending_for_replay(
 
     for mut pending_batch in pending.drain(..) {
         let Some(batch) = pending_batch.unacknowledged_suffix(acked_before_disconnect) else {
-            debug!(target: super::LOG_TARGET, offset_id = pending_batch.offset_id, "Skipping fully-acked batch");
+            trace!(target: super::LOG_TARGET, offset_id = pending_batch.offset_id, "Skipping fully-acked batch");
             continue;
         };
 
@@ -356,6 +356,34 @@ mod tests {
             None,
             Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
         )
+    }
+
+    #[test]
+    fn replay_batch_events_are_trace() {
+        use std::sync::Mutex;
+        use tracing::level_filters::LevelFilter;
+        use tracing::{Event, Level, Subscriber};
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+        struct Capture(Arc<Mutex<Vec<Level>>>);
+        impl<S: Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+                self.0.lock().unwrap().push(*event.metadata().level());
+            }
+        }
+
+        for (filter, expected) in [(LevelFilter::DEBUG, 0), (LevelFilter::TRACE, 2)] {
+            let levels = Arc::new(Mutex::new(Vec::new()));
+            let subscriber =
+                tracing_subscriber::registry().with(Capture(levels.clone()).with_filter(filter));
+            tracing::subscriber::with_default(subscriber, || {
+                let mut pending = vec![pending_batch(2, 0, 2), pending_batch(2, 2, 4)];
+                let _ = rebuild_pending_for_replay(&mut pending, 3);
+            });
+            let levels = levels.lock().unwrap();
+            assert_eq!(levels.len(), expected);
+            assert!(levels.iter().all(|level| *level == Level::TRACE));
+        }
     }
 
     #[test]
