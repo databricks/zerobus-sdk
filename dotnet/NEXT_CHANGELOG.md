@@ -57,6 +57,10 @@
   attribute traffic to the .NET SDK. An empty or whitespace-only
   `SdkIdentifier(...)` also uses this default. `ApplicationName(...)` is still
   appended after it.
+- Fixed a native heap overflow when a custom `IHeadersProvider` returns a
+  dictionary that another thread changes while the SDK converts it. The SDK
+  now copies the headers once and sizes the native array from that copy. A
+  native key is no longer leaked when its value fails to convert.
 
 ### Documentation
 

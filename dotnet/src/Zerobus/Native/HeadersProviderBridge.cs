@@ -72,9 +72,12 @@ internal sealed class HeadersProviderBridge
 
         try
         {
-            var headers = _provider.GetHeaders();
+            // Snapshot first: the provider may return a live dictionary that changes
+            // during conversion. The array is sized and filled from this snapshot only.
+            var headers = _provider.GetHeaders()?.ToArray()
+                ?? Array.Empty<KeyValuePair<string, string>>();
 
-            if (headers is null || headers.Count == 0)
+            if (headers.Length == 0)
             {
                 result.Headers = IntPtr.Zero;
                 result.Count = 0;
@@ -83,7 +86,7 @@ internal sealed class HeadersProviderBridge
             }
 
             // Allocate via Rust FFI so allocation/free always happen on the same heap.
-            arrayCount = (nuint)headers.Count;
+            arrayCount = (nuint)headers.Length;
             arrayPtr = NativeMethods.AllocHeaderArray(arrayCount);
             if (arrayPtr == IntPtr.Zero)
             {
@@ -99,18 +102,21 @@ internal sealed class HeadersProviderBridge
                     throw new OutOfMemoryException("Failed to allocate header key string");
                 }
 
+                // Store the key before allocating the value, so a value failure frees it.
+                headerArray[filledCount] = new CHeader
+                {
+                    Key = cKey,
+                    Value = IntPtr.Zero,
+                };
+                filledCount++;
+
                 var cValue = AllocUtf8String(value);
                 if (cValue == IntPtr.Zero)
                 {
                     throw new OutOfMemoryException("Failed to allocate header value string");
                 }
 
-                headerArray[filledCount] = new CHeader
-                {
-                    Key = cKey,
-                    Value = cValue,
-                };
-                filledCount++;
+                headerArray[filledCount - 1].Value = cValue;
             }
 
             result.Headers = arrayPtr;
@@ -123,8 +129,8 @@ internal sealed class HeadersProviderBridge
         {
             if (arrayPtr != IntPtr.Zero)
             {
-                // Only free the headers that were actually filled, not the entire allocated count.
-                // This prevents attempting to free uninitialized memory if an allocation failed mid-loop.
+                // Free only the slots that hold a key, not the entire allocated count.
+                // A slot whose value failed keeps a null value, which the native free skips.
                 NativeMethods.FreeHeaders(new CHeaders
                 {
                     Headers = arrayPtr,
