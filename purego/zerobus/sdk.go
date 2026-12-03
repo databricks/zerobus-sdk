@@ -1,5 +1,5 @@
 // Package zerobus is a pure-Go client for Zerobus ingestion. Create an SDK with
-// New and a stream with CreateStream.
+// New, then a stream with CreateStream or a unary client with NewUnaryClient.
 package zerobus
 
 import (
@@ -33,36 +33,53 @@ const version = "0.1.0"
 // userAgentPrefix is sent on every request.
 const userAgentPrefix = "zerobus-sdk-go-purego/" + version
 
-// HeadersProvider supplies the gRPC authentication metadata for a stream.
-// Implement it to plug in custom authentication with CreateStreamWithProvider;
-// the built-in OAuth path (CreateStream) provides one for you.
+// HeadersProvider supplies the gRPC authentication metadata for a stream or a
+// unary call. Implement it to plug in custom authentication with
+// CreateStreamWithProvider or NewUnaryClientWithProvider; the built-in OAuth
+// path (CreateStream, NewUnaryClient) provides one for you.
 //
-// GetHeaders may block on token minting (bounded by ctx).
-// Invalidate should drop cached credentials and return quickly.
+// GetHeaders may block on token minting, but it must return when ctx is done:
+// the SDK waits for it. A unary client calls it before every attempt, so cache
+// credentials. A unary client retries an error that implements
+// IsRetryable() bool if it returns true. It retries other errors unless they
+// carry a terminal gRPC status or wrap a context error; it retries an attempt
+// timeout. Invalidate is called after an auth rejection. It should drop cached
+// credentials and return quickly.
 type HeadersProvider = transport.HeadersProvider
 
 // NewStaticHeadersProvider returns a HeadersProvider that returns the same fixed
 // headers on every call. It is intended for tests or externally managed
-// credentials; pair it with CreateStreamWithProvider.
+// credentials; pair it with CreateStreamWithProvider or
+// NewUnaryClientWithProvider.
 func NewStaticHeadersProvider(headers map[string]string) HeadersProvider {
 	return auth.NewStaticHeadersProvider(headers)
 }
 
-// SDK creates streams and owns their connection state.
+// SDK creates streams and unary clients and owns their connection state.
 type SDK struct {
 	zerobusEndpoint     string
 	ucEndpoint          string
 	conn                *transport.Conn
 	connectionPerStream bool
 	dialConn            func() (*transport.Conn, error)
-	// Shared OAuth token cache across streams.
+	// dialUnaryConn dials the connection shared by unary clients. It differs from
+	// dialConn only in keepalive settings.
+	dialUnaryConn func() (*transport.Conn, error)
+	// unaryConn is shared by every unary client, dialed on first use and never
+	// used by streams. Guarded by mu.
+	unaryConn *transport.Conn
+	// Shared OAuth token cache across streams and unary clients.
 	tokenCache                *auth.SharedTokenCache
 	httpClient                *http.Client
 	dynamicSchemaFetchTimeout time.Duration
 
-	// mu guards the open-stream set and closed flag.
+	// mu guards the open-stream set, unaryConn and the closed flag.
 	mu     sync.Mutex
 	closed bool
+	// closeCtx is canceled by Close, to end unary attempts in flight and wake
+	// calls waiting between attempts.
+	closeCtx    context.Context
+	signalClose context.CancelFunc
 	// Open streams owned by this SDK.
 	streams map[*Stream]struct{}
 }
@@ -75,6 +92,7 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 	if fetchTimeout <= 0 {
 		fetchTimeout = defaultDynamicSchemaFetchTimeout
 	}
+	closeCtx, signalClose := context.WithCancel(context.Background())
 	return &SDK{
 		zerobusEndpoint:           strings.TrimSpace(zerobusEndpoint),
 		ucEndpoint:                strings.TrimSpace(ucEndpoint),
@@ -84,6 +102,8 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 		httpClient:                cfg.httpClient,
 		dynamicSchemaFetchTimeout: fetchTimeout,
 		streams:                   make(map[*Stream]struct{}),
+		closeCtx:                  closeCtx,
+		signalClose:               signalClose,
 	}
 }
 
@@ -94,8 +114,9 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 // cloud-specific formats.
 //
 // TLS uses host root CAs unless overridden by WithTLSConfig.
-// Network dialing is lazy and happens on first stream open. By default each
-// stream has a dedicated connection; WithConnectionPerStream(false) shares one.
+// Network dialing is lazy and happens on the first stream open or unary call.
+// By default each stream has a dedicated connection;
+// WithConnectionPerStream(false) shares one.
 //
 // [connection URL table]: https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id
 func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
@@ -139,11 +160,19 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	}
 	sdk := newSDK(conn, zerobusEndpoint, ucEndpoint, cfg)
 	sdk.dialConn = dialConn
+	unaryDialOpts := append(append([]transport.DialOption(nil), dialOpts...), transport.WithUnaryKeepalive())
+	sdk.dialUnaryConn = func() (*transport.Conn, error) {
+		return transport.Dial(target, unaryDialOpts...)
+	}
 	return sdk, nil
 }
 
-// Close terminates open streams and releases their connections.
-// It is idempotent; CreateStream fails after Close.
+// Close terminates open streams and releases their connections, including the
+// one shared by unary clients.
+// It is idempotent. After Close, CreateStream, NewUnaryClient and IngestRecords
+// with a non-empty batch fail, and an IngestRecords call in flight returns
+// without a retry. Close does not wait for such a call, so its headers
+// provider can still run briefly after Close returns.
 func (s *SDK) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -151,16 +180,23 @@ func (s *SDK) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.signalClose()
 	open := make([]*Stream, 0, len(s.streams))
 	for st := range s.streams {
 		open = append(open, st)
 	}
 	conn := s.conn
+	unaryConn := s.unaryConn
 	s.streams = nil
 	s.conn = nil
+	s.unaryConn = nil
 	s.mu.Unlock()
 
-	errs := make([]error, len(open)+1)
+	errs := make([]error, len(open)+2)
+	// No stream uses the unary connection, so it need not wait for teardown.
+	if unaryConn != nil {
+		errs[len(open)+1] = unaryConn.Close()
+	}
 	var wg sync.WaitGroup
 	for i, st := range open {
 		wg.Add(1)

@@ -42,6 +42,7 @@ func NewWithDial(dial func() (*transport.Conn, error), zerobusEndpoint, ucEndpoi
 	}
 	sdk := newSDK(conn, zerobusEndpoint, ucEndpoint, cfg)
 	sdk.dialConn = dial
+	sdk.dialUnaryConn = dial
 	return sdk, nil
 }
 
@@ -79,4 +80,15 @@ func ResolveStreamTuning(opts ...StreamOption) (
 	}
 	return sc.cfg.RecoveryTimeout, sc.cfg.RecoveryBackoff, sc.cfg.LackOfAckTimeout,
 		sc.cfg.MaxBatchRecords, sc.cfg.StreamPausedMaxWait
+}
+
+// BuildUnaryBody exposes buildUnaryBody for body-building tests.
+func BuildUnaryBody(records [][]byte, maxPayloadBytes int) ([]byte, error) {
+	return buildUnaryBody(records, maxPayloadBytes)
+}
+
+// ResolveUnaryConfig returns the retry and size settings from options.
+func ResolveUnaryConfig(opts ...UnaryOption) (retries int, backoff, attemptTimeout time.Duration, maxPayloadBytes int) {
+	c := resolveUnaryConfig(opts)
+	return c.retries, c.backoff, c.attemptTimeout, c.maxPayloadBytes
 }

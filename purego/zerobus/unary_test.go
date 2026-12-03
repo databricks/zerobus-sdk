@@ -1,0 +1,659 @@
+package zerobus_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"net"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
+
+	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
+	"github.com/databricks/zerobus-sdk/purego/internal/stream"
+	"github.com/databricks/zerobus-sdk/purego/internal/transport"
+	"github.com/databricks/zerobus-sdk/purego/internal/zerobuspb"
+	"github.com/databricks/zerobus-sdk/purego/zerobus"
+)
+
+// --- request body ---
+
+func recs(rs ...string) [][]byte {
+	out := make([][]byte, len(rs))
+	for i, r := range rs {
+		out[i] = []byte(r)
+	}
+	return out
+}
+
+func TestUnaryBodyJoinsRecordsIntoOneJSONArray(t *testing.T) {
+	body, err := zerobus.BuildUnaryBody(recs(`{"id":1}`, ` {"id":2} `, `{"id":3}`), math.MaxInt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(body), `[{"id":1}, {"id":2} ,{"id":3}]`; got != want {
+		t.Fatalf("body = %s, want %s", got, want)
+	}
+	var parsed []json.RawMessage
+	if err := json.Unmarshal(body, &parsed); err != nil || len(parsed) != 3 {
+		t.Fatalf("body is not a 3-element JSON array: %v", err)
+	}
+}
+
+func TestUnaryBodyEmptyBatchBuildsNoBody(t *testing.T) {
+	body, err := zerobus.BuildUnaryBody(nil, math.MaxInt)
+	if err != nil || body != nil {
+		t.Fatalf("got (%q, %v), want (nil, nil)", body, err)
+	}
+}
+
+func TestUnaryBodyRejectsInvalidRecordsWithTheirIndex(t *testing.T) {
+	for _, tc := range []struct{ record, problem string }{
+		{"", "it is empty"},
+		{"  \n", "it is empty"},
+		{"[1]", "it does not start with '{'"},
+		{`{"a":}`, "invalid character"},
+		{`{"a":1},{"a":2}`, "after top-level value"},
+	} {
+		_, err := zerobus.BuildUnaryBody(recs("{}", tc.record), math.MaxInt)
+		if err == nil {
+			t.Fatalf("%q: expected an error", tc.record)
+		}
+		msg := err.Error()
+		if !strings.HasPrefix(msg, "record 1 is not a single JSON object: ") || !strings.Contains(msg, tc.problem) {
+			t.Errorf("%q: %s", tc.record, msg)
+		}
+	}
+}
+
+func TestUnaryBodySizeLimitCountsTheWholeBody(t *testing.T) {
+	// `[{},{}]` is 7 bytes: 4 record bytes, 1 comma, 2 brackets.
+	if _, err := zerobus.BuildUnaryBody(recs("{}", "{}"), 7); err != nil {
+		t.Fatalf("7-byte limit: %v", err)
+	}
+	_, err := zerobus.BuildUnaryBody(recs("{}", "{}"), 6)
+	const want = "ingest payload too large: 7 bytes (the records joined into a JSON array) exceeds the configured limit of 6 bytes"
+	if err == nil || err.Error() != want {
+		t.Fatalf("6-byte limit: got %v, want %q", err, want)
+	}
+	// The limit is checked before the records are parsed.
+	if _, err := zerobus.BuildUnaryBody(recs("{not json"), 5); err == nil || !strings.Contains(err.Error(), "payload too large") {
+		t.Fatalf("unparsed record: got %v, want a payload-too-large error", err)
+	}
+}
+
+func TestResolveUnaryConfigOptions(t *testing.T) {
+	retries, backoff, timeout, maxPayload := zerobus.ResolveUnaryConfig()
+	defaultPayload := stream.DefaultMaxPayloadBytes
+	if retries != 4 || backoff != 2*time.Second || timeout != 60*time.Second || maxPayload != defaultPayload {
+		t.Fatalf("defaults = (%d, %v, %v, %d), want (4, 2s, 60s, %d)", retries, backoff, timeout, maxPayload, defaultPayload)
+	}
+
+	retries, backoff, timeout, maxPayload = zerobus.ResolveUnaryConfig(
+		zerobus.WithUnaryRecoveryRetries(-1),
+		zerobus.WithUnaryRecoveryBackoff(0),
+		zerobus.WithUnaryLackOfAckTimeout(-time.Second),
+		zerobus.WithUnaryMaxPayloadBytes(0))
+	if retries != 4 || backoff != 2*time.Second || timeout != 60*time.Second || maxPayload != defaultPayload {
+		t.Errorf("non-positive values = (%d, %v, %v, %d), want the defaults", retries, backoff, timeout, maxPayload)
+	}
+
+	retries, backoff, timeout, maxPayload = zerobus.ResolveUnaryConfig(
+		zerobus.WithUnaryRecoveryRetries(0),
+		zerobus.WithUnaryRecoveryBackoff(12*time.Second),
+		zerobus.WithUnaryLackOfAckTimeout(13*time.Second),
+		zerobus.WithUnaryMaxPayloadBytes(14))
+	if retries != 0 || backoff != 12*time.Second || timeout != 13*time.Second || maxPayload != 14 {
+		t.Errorf("set values = (%d, %v, %v, %d), want (0, 12s, 13s, 14)", retries, backoff, timeout, maxPayload)
+	}
+}
+
+// --- fake server ---
+
+// unaryServer answers InsertRecords with the scripted codes in order (OK once
+// the script runs out), records every call, and optionally blocks.
+type unaryServer struct {
+	echoServer
+
+	mu     sync.Mutex
+	script []codes.Code
+	calls  []unaryCall
+	block  bool
+	peers  chan string
+}
+
+type unaryCall struct {
+	reqTable, table, auth string
+	body                  []byte
+}
+
+func (s *unaryServer) InsertRecords(ctx context.Context, req *zerobuspb.InsertRecordsRequest) (*zerobuspb.InsertRecordsResponse, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	call := unaryCall{reqTable: req.GetTableName(), body: req.GetRecordsJson()}
+	if v := md.Get("x-databricks-zerobus-table-name"); len(v) > 0 {
+		call.table = v[0]
+	}
+	if v := md.Get("authorization"); len(v) > 0 {
+		call.auth = v[0]
+	}
+	s.mu.Lock()
+	s.calls = append(s.calls, call)
+	code := codes.OK
+	if len(s.script) > 0 {
+		code, s.script = s.script[0], s.script[1:]
+	}
+	block := s.block
+	s.mu.Unlock()
+	// Sent after the call is recorded, so a test woken by it sees the call.
+	if s.peers != nil {
+		if p, ok := peer.FromContext(ctx); ok {
+			s.peers <- p.Addr.String()
+		}
+	}
+	if block {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if code != codes.OK {
+		return nil, status.Error(code, "scripted "+code.String())
+	}
+	return &zerobuspb.InsertRecordsResponse{}, nil
+}
+
+func (s *unaryServer) callCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.calls)
+}
+
+func (s *unaryServer) recordedCalls() []unaryCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]unaryCall(nil), s.calls...)
+}
+
+// startUnaryServer serves srv on a local TCP port and returns a dialer.
+func startUnaryServer(t *testing.T, srv *unaryServer) (dial func() (*transport.Conn, error), dials *atomic.Int64) {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gsrv := grpc.NewServer()
+	zerobuspb.RegisterZerobusServer(gsrv, srv)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := gsrv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			t.Errorf("gRPC server: %v", err)
+		}
+	}()
+	t.Cleanup(func() {
+		gsrv.Stop()
+		<-done
+	})
+	dials = &atomic.Int64{}
+	dial = func() (*transport.Conn, error) {
+		dials.Add(1)
+		return transport.Dial(lis.Addr().String(),
+			transport.WithGRPCDialOptions(grpc.WithTransportCredentials(insecure.NewCredentials())))
+	}
+	return dial, dials
+}
+
+// countingProvider returns a bearer token and counts calls. If first is set,
+// the first GetHeaders closes it; with failFirst that call fails. With block
+// set, GetHeaders waits until ctx is done, then returns blockErr, or ctx.Err()
+// if blockErr is nil; with blockServes it serves the token if the SDK's header
+// budget ended ctx, like OAuth with a valid cached token during a slow refresh.
+type countingProvider struct {
+	gets, invalidates             atomic.Int64
+	first                         chan struct{}
+	failFirst, block, blockServes bool
+	blockErr                      error
+}
+
+func (p *countingProvider) GetHeaders(ctx context.Context, _ string) (map[string]string, error) {
+	if p.gets.Add(1) == 1 && p.first != nil {
+		close(p.first)
+		if p.failFirst {
+			return nil, errors.New("token mint failed")
+		}
+	}
+	if p.block {
+		<-ctx.Done()
+		switch {
+		case p.blockServes && context.Cause(ctx) == authctx.ErrHeadersBudgetExceeded:
+		case p.blockErr != nil:
+			return nil, p.blockErr
+		default:
+			return nil, ctx.Err()
+		}
+	}
+	return map[string]string{"authorization": "Bearer t"}, nil
+}
+
+func (p *countingProvider) Invalidate(context.Context, string) { p.invalidates.Add(1) }
+
+// nonRetryableErr classifies itself as not retryable.
+type nonRetryableErr struct{ error }
+
+func (e nonRetryableErr) Unwrap() error   { return e.error }
+func (nonRetryableErr) IsRetryable() bool { return false }
+
+func newUnarySDK(t *testing.T, srv *unaryServer, opts ...zerobus.Option) (*zerobus.SDK, *atomic.Int64) {
+	t.Helper()
+	dial, dials := startUnaryServer(t, srv)
+	sdk, err := zerobus.NewWithDial(dial, "https://zerobus", "https://uc", opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sdk.Close() })
+	return sdk, dials
+}
+
+func newUnaryClient(t *testing.T, sdk *zerobus.SDK, provider *countingProvider, opts ...zerobus.UnaryOption) *zerobus.UnaryClient {
+	t.Helper()
+	opts = append([]zerobus.UnaryOption{
+		zerobus.WithUnaryJSON(),
+		zerobus.WithUnaryRecoveryBackoff(10 * time.Millisecond),
+	}, opts...)
+	client, err := sdk.NewUnaryClientWithProvider("main.sales.orders", provider, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func newUnary(t *testing.T, srv *unaryServer, opts ...zerobus.UnaryOption) (*zerobus.UnaryClient, *zerobus.SDK, *countingProvider) {
+	t.Helper()
+	sdk, _ := newUnarySDK(t, srv)
+	provider := &countingProvider{}
+	return newUnaryClient(t, sdk, provider, opts...), sdk, provider
+}
+
+func ctxT(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// --- client behavior ---
+
+func TestUnaryClientRequiresAFormatATableAndAProvider(t *testing.T) {
+	sdk, dials := newUnarySDK(t, &unaryServer{})
+	dialsBefore := dials.Load()
+	provider := &countingProvider{}
+	for _, tc := range []struct {
+		name, table, want string
+		provider          zerobus.HeadersProvider
+		opts              []zerobus.UnaryOption
+	}{
+		{"no format", "main.sales.orders", "record format is required", provider, nil},
+		{"no table", " ", "table name is required", provider, []zerobus.UnaryOption{zerobus.WithUnaryJSON()}},
+		{"nil provider", "main.sales.orders", "headers provider is required", nil, []zerobus.UnaryOption{zerobus.WithUnaryJSON()}},
+	} {
+		_, err := sdk.NewUnaryClientWithProvider(tc.table, tc.provider, tc.opts...)
+		if err == nil || zerobus.Retryable(err) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want non-retryable %q", tc.name, err, tc.want)
+		}
+	}
+	if got := dials.Load(); got != dialsBefore {
+		t.Errorf("failed constructors dialed %d times, want 0", got-dialsBefore)
+	}
+}
+
+func TestNewUnaryClientSendsNothing(t *testing.T) {
+	uc := &ucTokenServer{}
+	ucSrv := httptest.NewServer(uc)
+	defer ucSrv.Close()
+	srv := &unaryServer{}
+	dial, _ := startUnaryServer(t, srv)
+	sdk, err := zerobus.NewWithDial(dial, "https://ws.zerobus.databricks.com", ucSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdk.Close()
+	if _, err := sdk.NewUnaryClient("main.sales.orders", "client-id", "client-secret", zerobus.WithUnaryJSON()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sdk.NewUnaryClient("main.sales.orders", "", "client-secret", zerobus.WithUnaryJSON()); err == nil || zerobus.Retryable(err) ||
+		!strings.Contains(err.Error(), "clientID is required") {
+		t.Errorf("empty client ID: got %v, want non-retryable \"clientID is required\"", err)
+	}
+	if n, m := srv.callCount(), uc.mints.Load(); n != 0 || m != 0 {
+		t.Fatalf("calls = %d, token mints = %d, want 0 and 0", n, m)
+	}
+}
+
+func TestUnaryClientSendsBodyAndMetadata(t *testing.T) {
+	srv := &unaryServer{}
+	sdk, _ := newUnarySDK(t, srv)
+	client, err := sdk.NewUnaryClientWithProvider(" main.sales.orders ", &countingProvider{}, zerobus.WithUnaryJSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := client.IngestRecords(ctxT(t), recs(`{"id":1}`, `{"id":2}`)); err != nil || res == nil {
+		t.Fatalf("IngestRecords = (%v, %v), want a non-nil result", res, err)
+	}
+	if res, err := client.IngestRecord(ctxT(t), []byte(`{"id":3}`)); err != nil || res == nil {
+		t.Fatalf("IngestRecord = (%v, %v), want a non-nil result", res, err)
+	}
+	calls := srv.recordedCalls()
+	if len(calls) != 2 {
+		t.Fatalf("calls = %d, want 2", len(calls))
+	}
+	for i, body := range []string{`[{"id":1},{"id":2}]`, `[{"id":3}]`} {
+		c := calls[i]
+		if c.reqTable != "main.sales.orders" || c.table != "main.sales.orders" || c.auth != "Bearer t" || string(c.body) != body {
+			t.Errorf("call %d = %+v, want the trimmed table and body %s", i, c, body)
+		}
+	}
+}
+
+func TestUnaryClientEmptyBatchSendsNothing(t *testing.T) {
+	srv := &unaryServer{}
+	client, _, _ := newUnary(t, srv)
+	if res, err := client.IngestRecords(ctxT(t), nil); err != nil || res == nil {
+		t.Fatalf("got (%v, %v), want a non-nil result", res, err)
+	}
+	if n := srv.callCount(); n != 0 {
+		t.Fatalf("calls = %d, want 0", n)
+	}
+}
+
+func TestUnaryClientInvalidRecordSendsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		records [][]byte
+		opts    []zerobus.UnaryOption
+		want    string
+	}{
+		{recs(`{"id":1}`, `[2]`), nil, "record 1 is not a single JSON object"},
+		{[][]byte{[]byte(`{}`), []byte("{\"a\":\"\xff\"}")}, nil, "record 1 is not valid UTF-8"},
+		{recs(`{}`, `{}`), []zerobus.UnaryOption{zerobus.WithUnaryMaxPayloadBytes(6)}, "payload too large"},
+	} {
+		srv := &unaryServer{}
+		client, _, _ := newUnary(t, srv, tc.opts...)
+		res, err := client.IngestRecords(ctxT(t), tc.records)
+		if err == nil || res != nil || zerobus.Retryable(err) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: got (%v, %v), want a nil result and non-retryable %q", tc.want, res, err, tc.want)
+		}
+		if n := srv.callCount(); n != 0 {
+			t.Errorf("%q: calls = %d, want 0", tc.want, n)
+		}
+	}
+}
+
+func TestUnaryClientRetriesRetryableErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts []zerobus.UnaryOption
+	}{
+		{"default retries", nil},
+		{"math.MaxInt retries", []zerobus.UnaryOption{zerobus.WithUnaryRecoveryRetries(math.MaxInt)}},
+	} {
+		srv := &unaryServer{script: []codes.Code{codes.Unavailable, codes.Internal}}
+		client, _, _ := newUnary(t, srv, tc.opts...)
+		if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if n := srv.callCount(); n != 3 {
+			t.Errorf("%s: calls = %d, want 3", tc.name, n)
+		}
+	}
+}
+
+func TestUnaryClientStopsWhenNoRetryIsLeft(t *testing.T) {
+	recoveryOff := zerobus.WithUnaryRecovery(zerobus.RecoveryDisabled)
+	retries := zerobus.WithUnaryRecoveryRetries
+	for _, tc := range []struct {
+		name            string
+		opt             zerobus.UnaryOption
+		script          []codes.Code // One call per code; the last one is returned.
+		wantRetryable   bool
+		wantInvalidates int64
+	}{
+		{"2 retries", retries(2), []codes.Code{codes.Unavailable, codes.Unavailable, codes.Unavailable}, true, 0},
+		{"auth retry spends the budget", retries(1), []codes.Code{codes.Unauthenticated, codes.Unavailable}, true, 1},
+		{"terminal status", nil, []codes.Code{codes.InvalidArgument}, false, 0},
+		{"recovery off", recoveryOff, []codes.Code{codes.Unavailable}, true, 0},
+		{"recovery off, auth rejected", recoveryOff, []codes.Code{codes.Unauthenticated}, false, 1},
+		{"0 retries, auth rejected", retries(0), []codes.Code{codes.Unauthenticated}, false, 1},
+		// Server statuses before the attempt deadline are not attempt timeouts.
+		{"0 retries, server DeadlineExceeded", retries(0), []codes.Code{codes.DeadlineExceeded}, true, 0},
+		{"0 retries, server Canceled", retries(0), []codes.Code{codes.Canceled}, true, 0},
+	} {
+		srv := &unaryServer{script: tc.script}
+		client, _, provider := newUnary(t, srv, tc.opt)
+		res, err := client.IngestRecords(ctxT(t), recs(`{}`))
+		want := tc.script[len(tc.script)-1]
+		if res != nil || status.Code(err) != want || zerobus.Retryable(err) != tc.wantRetryable ||
+			strings.Contains(err.Error(), "attempt timed out") {
+			t.Errorf("%s: got (%v, %v), want a nil result and %v (retryable=%v)", tc.name, res, err, want, tc.wantRetryable)
+		}
+		if n, inv := srv.callCount(), provider.invalidates.Load(); n != len(tc.script) || inv != tc.wantInvalidates {
+			t.Errorf("%s: calls = %d, invalidates = %d, want %d and %d", tc.name, n, inv, len(tc.script), tc.wantInvalidates)
+		}
+	}
+}
+
+func TestUnaryClientAuthRejectionInvalidatesAndRetriesOnce(t *testing.T) {
+	srv := &unaryServer{script: []codes.Code{codes.Unauthenticated}}
+	client, _, provider := newUnary(t, srv)
+	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if n := srv.callCount(); n != 2 {
+		t.Fatalf("calls = %d, want 2", n)
+	}
+	if n := provider.invalidates.Load(); n != 1 {
+		t.Fatalf("invalidates = %d, want 1", n)
+	}
+
+	// A second auth rejection in the same call is terminal.
+	srv2 := &unaryServer{script: []codes.Code{codes.Unauthenticated, codes.PermissionDenied}}
+	client2, _, provider2 := newUnary(t, srv2)
+	_, err := client2.IngestRecords(ctxT(t), recs(`{}`))
+	if status.Code(err) != codes.PermissionDenied || zerobus.Retryable(err) {
+		t.Fatalf("got %v, want terminal PermissionDenied", err)
+	}
+	if n := srv2.callCount(); n != 2 {
+		t.Fatalf("calls = %d, want 2", n)
+	}
+	if n := provider2.invalidates.Load(); n != 2 {
+		t.Fatalf("invalidates = %d, want 2", n)
+	}
+}
+
+func TestUnaryClientAttemptTimeoutIsRetried(t *testing.T) {
+	srv := &unaryServer{block: true}
+	client, _, _ := newUnary(t, srv,
+		zerobus.WithUnaryLackOfAckTimeout(100*time.Millisecond),
+		zerobus.WithUnaryRecoveryRetries(1))
+	_, err := client.IngestRecords(ctxT(t), recs(`{}`))
+	if err == nil || !zerobus.Retryable(err) || !strings.Contains(err.Error(), "attempt timed out after 100 ms") {
+		t.Fatalf("got %v, want a retryable attempt timeout", err)
+	}
+	if n := srv.callCount(); n != 2 {
+		t.Fatalf("calls = %d, want 2", n)
+	}
+}
+
+func TestUnaryClientAttemptTimeoutIncludesTheHeaderFetch(t *testing.T) {
+	srv := &unaryServer{}
+	sdk, _ := newUnarySDK(t, srv)
+	provider := &countingProvider{block: true}
+	client := newUnaryClient(t, sdk, provider,
+		zerobus.WithUnaryLackOfAckTimeout(100*time.Millisecond),
+		zerobus.WithUnaryRecoveryRetries(0))
+	_, err := client.IngestRecords(ctxT(t), recs(`{}`))
+	if err == nil || !zerobus.Retryable(err) || !strings.Contains(err.Error(), "attempt timed out after 100 ms") {
+		t.Fatalf("got %v, want a retryable attempt timeout", err)
+	}
+	if n := srv.callCount(); n != 0 {
+		t.Fatalf("calls = %d, want 0", n)
+	}
+
+	// The header fetch gets half the attempt, so a served cached token leaves time for the call.
+	// 2 s, so setup under load cannot use up the header budget.
+	client = newUnaryClient(t, sdk, &countingProvider{block: true, blockServes: true}, zerobus.WithUnaryLackOfAckTimeout(2*time.Second))
+	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil || srv.callCount() != 1 {
+		t.Fatalf("slow refresh with a cached token: got %v and %d calls, want success in 1 call", err, srv.callCount())
+	}
+}
+
+func TestUnaryClientErrorAtTheAttemptDeadlineKeepsItsClass(t *testing.T) {
+	for _, tc := range []struct {
+		err                       error
+		wantGets, wantInvalidates int64
+	}{
+		{status.Error(codes.InvalidArgument, "bad"), 1, 0},
+		// One auth retry, then the second rejection is terminal.
+		{status.Error(codes.Unauthenticated, "denied"), 2, 2},
+		{nonRetryableErr{context.DeadlineExceeded}, 1, 0},
+	} {
+		srv := &unaryServer{}
+		sdk, _ := newUnarySDK(t, srv)
+		provider := &countingProvider{block: true, blockErr: tc.err}
+		client := newUnaryClient(t, sdk, provider, zerobus.WithUnaryLackOfAckTimeout(100*time.Millisecond))
+		_, err := client.IngestRecords(ctxT(t), recs(`{}`))
+		if !errors.Is(err, tc.err) || zerobus.Retryable(err) || strings.Contains(err.Error(), "attempt timed out") {
+			t.Errorf("%v: got %v, want it terminal, not an attempt timeout", tc.err, err)
+		}
+		if g, inv := provider.gets.Load(), provider.invalidates.Load(); g != tc.wantGets || inv != tc.wantInvalidates {
+			t.Errorf("%v: fetches = %d, invalidates = %d, want %d and %d", tc.err, g, inv, tc.wantGets, tc.wantInvalidates)
+		}
+	}
+}
+
+func TestUnaryClientCallerDeadlineStopsTheCall(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		srv      *unaryServer
+		lastCode codes.Code
+	}{
+		{"in backoff", &unaryServer{script: []codes.Code{codes.Unavailable}}, codes.Unavailable},
+		{"in an attempt", &unaryServer{block: true}, codes.DeadlineExceeded},
+	} {
+		client, _, _ := newUnary(t, tc.srv,
+			zerobus.WithUnaryRecoveryBackoff(time.Hour),
+			zerobus.WithUnaryLackOfAckTimeout(time.Hour))
+		// The first call dials and fetches headers, so the deadline leaves it time to reach the server.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, err := client.IngestRecords(ctx, recs(`{}`))
+		cancel()
+		// The error keeps both causes: the caller's deadline and the last attempt's status.
+		if !errors.Is(err, context.DeadlineExceeded) || status.Code(err) != tc.lastCode || zerobus.Retryable(err) ||
+			strings.Contains(err.Error(), "attempt timed out") {
+			t.Errorf("%s: got %v, want non-retryable caller deadline with last status %v", tc.name, err, tc.lastCode)
+		}
+		if n := tc.srv.callCount(); n != 1 {
+			t.Errorf("%s: calls = %d, want 1", tc.name, n)
+		}
+	}
+}
+
+func TestUnaryClientFailsAfterSDKClose(t *testing.T) {
+	srv := &unaryServer{}
+	client, sdk, _ := newUnary(t, srv)
+	if err := sdk.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := client.IngestRecords(ctxT(t), recs(`{}`))
+	if err == nil || zerobus.Retryable(err) || !strings.Contains(err.Error(), "SDK is closed") {
+		t.Fatalf("got %v, want non-retryable SDK closed", err)
+	}
+	if _, err := sdk.NewUnaryClientWithProvider("main.sales.orders", &countingProvider{}, zerobus.WithUnaryJSON()); err == nil {
+		t.Fatal("NewUnaryClientWithProvider after Close: expected an error")
+	}
+}
+
+func TestUnaryClientSDKCloseStopsACallWithoutRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		srv       *unaryServer
+		provider  *countingProvider
+		retries   int
+		wantCalls int
+	}{
+		// 0 retries: the in-flight Canceled status must not leak as retryable.
+		{"in flight", &unaryServer{block: true, peers: make(chan string, 1)}, &countingProvider{}, 0, 1},
+		{"in backoff", &unaryServer{}, &countingProvider{first: make(chan struct{}), failFirst: true}, 1, 0},
+		{"in header fetch", &unaryServer{}, &countingProvider{first: make(chan struct{}), block: true}, 0, 0},
+	} {
+		sdk, _ := newUnarySDK(t, tc.srv)
+		client := newUnaryClient(t, sdk, tc.provider,
+			zerobus.WithUnaryRecoveryBackoff(time.Hour), zerobus.WithUnaryRecoveryRetries(tc.retries))
+		errc := make(chan error, 1)
+		go func() {
+			_, err := client.IngestRecords(ctxT(t), recs(`{}`))
+			errc <- err
+		}()
+		if tc.srv.peers != nil {
+			<-tc.srv.peers
+		} else {
+			<-tc.provider.first
+		}
+		_ = sdk.Close()
+		// A backoff or header fetch that Close does not end runs into the 10 s ctxT deadline.
+		err := <-errc
+		if err == nil || zerobus.Retryable(err) || !strings.Contains(err.Error(), "SDK is closed") {
+			t.Errorf("%s: got %v, want non-retryable SDK closed", tc.name, err)
+		}
+		if n := tc.srv.callCount(); n != tc.wantCalls {
+			t.Errorf("%s: calls = %d, want %d", tc.name, n, tc.wantCalls)
+		}
+	}
+}
+
+func TestUnaryConnectionIsDialedOnceAndNeverSharedWithStreams(t *testing.T) {
+	for _, perStream := range []bool{true, false} {
+		srv := &unaryServer{
+			echoServer: echoServer{streamID: "unary-conn-test", peers: make(chan string, 4)},
+			peers:      make(chan string, 4),
+		}
+		sdk, dials := newUnarySDK(t, srv, zerobus.WithConnectionPerStream(perStream))
+		provider := &countingProvider{}
+		st, err := sdk.CreateStreamWithProvider(ctxT(t), "main.sales.orders", provider,
+			zerobus.WithJSON(), zerobus.WithWaitForReady())
+		if err != nil {
+			t.Fatal(err)
+		}
+		streamPeer := <-srv.echoServer.peers
+		dialsBefore := dials.Load()
+
+		var unaryPeers []string
+		for i := 0; i < 2; i++ {
+			client, err := sdk.NewUnaryClientWithProvider("main.sales.orders", provider, zerobus.WithUnaryJSON())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+				t.Fatal(err)
+			}
+			unaryPeers = append(unaryPeers, <-srv.peers)
+		}
+		if got := dials.Load() - dialsBefore; got != 1 {
+			t.Errorf("perStream=%v: unary dials = %d, want 1", perStream, got)
+		}
+		if unaryPeers[0] != unaryPeers[1] {
+			t.Errorf("perStream=%v: unary clients used %v, want one shared connection", perStream, unaryPeers)
+		}
+		if unaryPeers[0] == streamPeer {
+			t.Errorf("perStream=%v: unary call shared the stream connection %s", perStream, streamPeer)
+		}
+		_ = st.Close()
+		_ = sdk.Close()
+	}
+}

@@ -63,14 +63,16 @@ func WithConnectionPerStream(enabled bool) Option {
 	return func(c *sdkConfig) { c.connectionPerStream = enabled }
 }
 
-// RecoverySetting controls whether a stream reconnects after a recoverable
-// failure. Its zero value enables recovery.
+// RecoverySetting controls whether a stream reconnects, or a unary call is
+// retried, after a recoverable failure. Its zero value enables recovery.
 type RecoverySetting = stream.RecoverySetting
 
 const (
-	// RecoveryEnabled reconnects on recoverable failures. It is the zero value.
+	// RecoveryEnabled reconnects a stream, or retries a unary call, on
+	// recoverable failures. It is the zero value.
 	RecoveryEnabled = stream.RecoveryEnabled
-	// RecoveryDisabled fails the stream on the first error without reconnecting.
+	// RecoveryDisabled fails the stream, or the unary call, on the first error
+	// without reconnecting or retrying.
 	RecoveryDisabled = stream.RecoveryDisabled
 )
 

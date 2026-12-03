@@ -18,6 +18,13 @@
   descriptor declares, so callers can inspect a table's columns without parsing
   the descriptor themselves. It accepts the bytes returned by
   `FetchProtoDescriptorFromUC` or passed to `WithProto`.
+- Add a unary ingestion client for sparse traffic: `SDK.NewUnaryClient` creates
+  a `UnaryClient` whose `IngestRecords` sends one batch per `InsertRecords` call
+  and returns once it is durable. JSON only. Retries are on by default, so a
+  batch can be written twice after a timeout;
+  `WithUnaryRecovery(RecoveryDisabled)` sends each batch at most once. All
+  unary clients of an SDK share one connection, separate from stream
+  connections.
 
 ### Bug Fixes
 
@@ -40,6 +47,8 @@
   table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id),
   and this SDK's README, examples, and API docs link to it instead of repeating
   cloud-specific URLs.
+- Document the unary client in the README, with a usage section, and add a
+  runnable example (`examples/json/unary`).
 
 ### Internal Changes
 
@@ -72,3 +81,10 @@
 ### Deprecations
 
 ### API Changes
+
+- Add `UnaryClient` with `IngestRecords` and `IngestRecord`, which return a
+  `UnaryIngestResult`.
+- Add `SDK.NewUnaryClient` and `SDK.NewUnaryClientWithProvider`.
+- Add `UnaryOption` and the options `WithUnaryJSON`, `WithUnaryRecovery`,
+  `WithUnaryRecoveryRetries`, `WithUnaryRecoveryBackoff`,
+  `WithUnaryLackOfAckTimeout`, and `WithUnaryMaxPayloadBytes`.
