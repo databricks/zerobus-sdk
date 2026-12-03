@@ -36,12 +36,12 @@
   marshaled as one byte.
 - A custom `IHeadersProvider` can now report a temporary failure. Throw
   `ZerobusException` with `isRetryable: true` from `GetHeaders()` and the SDK
-  retries it, when `Recovery` is enabled and `RecoveryRetries` are left. Other
-  exceptions stay permanent. Migration: a provider that already throws
-  `ZerobusException(isRetryable: true)` was failing the stream at once; it now
-  retries. Throw a non-retryable `ZerobusException` or another exception type to
-  keep the old behavior. This needs the matching native library; with an older
-  one the error stays permanent.
+  retries it when `Recovery` is enabled and retry attempts remain
+  (`RecoveryRetries`). Other exceptions stay permanent. Migration: a provider
+  that already throws `ZerobusException(isRetryable: true)` was failing the
+  stream at once; it now retries. Throw a non-retryable `ZerobusException` or
+  another exception type to keep the old behavior. This needs the matching
+  native library; with an older one the error stays permanent.
 - Fixed a use-after-free in which a custom `IHeadersProvider` could be freed
   while the Rust core was still inside a `GetHeaders()` call into it during
   connection recovery. Provider ownership is now handed to the FFI via the new

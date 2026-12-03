@@ -372,7 +372,8 @@ public class CustomHeadersProvider : IHeadersProvider
 
 An exception from `GetHeaders()` is permanent and fails the stream. To report a
 temporary failure, throw `ZerobusException` with `isRetryable: true`. The SDK
-retries it when `Recovery` is enabled and `RecoveryRetries` are left.
+retries it when `Recovery` is enabled and retry attempts remain
+(`RecoveryRetries`).
 
 ### `StreamConfigurationOptions`
 
