@@ -52,6 +52,9 @@
   Java release. The bundled library already matches. If you provide `libzerobus_jni` through
   `java.library.path`, replace it with the matching JNI build, or remove it so the SDK loads the
   bundled one.
+- Bumped the native JNI ABI version to 4 for the native logging methods. Release a `jni/v*`
+  build from this source before the Java release, and rebuild any macOS dylibs that
+  `release-java.yml` imports through `macos-binaries-release`.
 
 ### Breaking Changes
 

@@ -2,6 +2,7 @@ package com.databricks.zerobus;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -91,6 +92,8 @@ class NativeLogForwardingTest {
   void eventBelowLoggerLevelIsNotForwarded() throws InterruptedException {
     core.setLevel(Level.WARN);
     NativeLogBridge.refreshLevel();
+    // Let SLF4J accept DEBUG so only the native gate can suppress it.
+    core.setLevel(Level.DEBUG);
 
     NativeTestHelper.nativeTestEmitLog(4, "debug suppressed");
     NativeTestHelper.nativeTestEmitLog(1, "error sentinel");
@@ -99,7 +102,36 @@ class NativeLogForwardingTest {
     awaitMessage("error sentinel");
     assertTrue(
         messages().stream().noneMatch(m -> m.startsWith("debug suppressed")),
-        "DEBUG event forwarded although the logger level is WARN");
+        "DEBUG event forwarded although the native threshold is WARN");
+  }
+
+  @Test
+  void builderRefreshesNativeLogLevelBeforeCreation() throws InterruptedException {
+    core.setLevel(Level.WARN);
+    NativeLogBridge.refreshLevel();
+    core.setLevel(Level.DEBUG);
+
+    try (ZerobusSdk sdk = ZerobusSdk.builder().serverEndpoint("https://127.0.0.1:1").build()) {
+      NativeTestHelper.nativeTestEmitLog(4, "builder debug event");
+      assertEquals(Level.DEBUG, awaitMessage("builder debug event").getLevel());
+    }
+  }
+
+  @Test
+  void builderRefreshesLevelWhenNativeCreationFails() throws InterruptedException {
+    core.setLevel(Level.WARN);
+    NativeLogBridge.refreshLevel();
+    core.setLevel(Level.DEBUG);
+
+    assertThrows(
+        NonRetriableException.class,
+        () ->
+            ZerobusSdk.builder()
+                .serverEndpoint("https://127.0.0.1:1")
+                .applicationName("invalid\u0007name")
+                .build());
+    NativeTestHelper.nativeTestEmitLog(4, "failed builder debug event");
+    assertEquals(Level.DEBUG, awaitMessage("failed builder debug event").getLevel());
   }
 
   @Test

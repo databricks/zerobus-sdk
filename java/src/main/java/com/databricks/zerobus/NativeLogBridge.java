@@ -42,8 +42,8 @@ final class NativeLogBridge {
   static void refreshLevel() {
     try {
       nativeSetLogLevel(levelOf(LoggerFactory.getLogger(ROOT_LOGGER)));
-    } catch (RuntimeException | LinkageError e) {
-      // Logging is best effort; keep the previous level and never fail class initialization.
+    } catch (ZerobusException | RuntimeException | LinkageError e) {
+      // Logging is best effort and must not prevent SDK creation.
     }
   }
 
@@ -120,5 +120,5 @@ final class NativeLogBridge {
     return LEVEL_OFF;
   }
 
-  private static native void nativeSetLogLevel(int level);
+  private static native void nativeSetLogLevel(int level) throws ZerobusException;
 }
