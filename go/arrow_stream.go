@@ -50,7 +50,12 @@ type ArrowStreamConfigurationOptions struct {
 	// Default: 15,000
 	RecoveryTimeoutMs uint64
 
-	// Backoff delay between recovery attempts in milliseconds.
+	// Base delay between stream creation and recovery retries in milliseconds.
+	// Each wait is this value plus random jitter of up to the same amount, so it lies
+	// between this value and twice this value. A longer server RetryInfo delay takes the
+	// place of this value in both, so a 60 s delay waits 60 to 120 s. A server-initiated
+	// stream rotation is not a failure: its reconnect waits a random time between half
+	// and 1.5 times this value.
 	// Default: 2,000
 	RecoveryBackoffMs uint64
 

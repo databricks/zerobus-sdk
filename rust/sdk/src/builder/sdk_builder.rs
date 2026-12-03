@@ -676,6 +676,30 @@ mod tests {
     }
 
     #[test]
+    fn test_sdk_identifier_uses_last_producer_id_call() {
+        let d = crate::DEFAULT_SDK_IDENTIFIER;
+        for (first, last, expected) in [
+            (
+                "team/app-1",
+                "team/app-2",
+                format!("{d} producer/team/app-2"),
+            ),
+            // Checks run at build, so an invalid earlier value is not seen.
+            ("team a", "team/app-2", format!("{d} producer/team/app-2")),
+            ("team/app-1", "", d.to_string()),
+        ] {
+            let sdk = ZerobusSdkBuilder::new()
+                .endpoint("https://workspace.zerobus.databricks.com")
+                .producer_id(first)
+                .producer_id(last)
+                .build()
+                .expect("should build");
+
+            assert_eq!(&*sdk.sdk_identifier, expected, "for {:?}", (first, last));
+        }
+    }
+
+    #[test]
     fn test_sdk_identifier_trims_producer_id() {
         // `str::trim` removes Unicode whitespace too, not only ASCII.
         for id in ["  \tteam/app-1\n ", "\u{a0}team/app-1\u{2003}"] {

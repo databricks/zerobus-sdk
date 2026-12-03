@@ -6,6 +6,9 @@
 //! breaking change for this crate.
 
 use std::fmt;
+use std::time::Duration;
+
+use tonic_types::StatusExt;
 
 /// A gRPC status code.
 ///
@@ -130,6 +133,8 @@ pub struct GrpcStatus {
     message: String,
     /// Debug output of the underlying error that the transport attached, if any.
     source: Option<String>,
+    /// The `google.rpc.RetryInfo.retry_delay` the server attached, if any.
+    retry_delay: Option<Duration>,
 }
 
 impl GrpcStatus {
@@ -139,6 +144,7 @@ impl GrpcStatus {
             code,
             message: message.into(),
             source: None,
+            retry_delay: None,
         }
     }
 
@@ -161,7 +167,15 @@ impl GrpcStatus {
             code: GrpcCode::from_tonic(status.code()),
             message: status.message().to_string(),
             source: std::error::Error::source(status).map(|source| format!("{source:?}")),
+            retry_delay: status
+                .get_details_retry_info()
+                .and_then(|info| info.retry_delay),
         }
+    }
+
+    /// The delay the server asked for before a retry, from its `RetryInfo`.
+    pub(crate) fn retry_delay(&self) -> Option<Duration> {
+        self.retry_delay
     }
 
     /// Converts a Flight error through `tonic::Status`.
