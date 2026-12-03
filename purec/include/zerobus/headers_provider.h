@@ -91,8 +91,8 @@ typedef void(ZEROBUS_CALL *zerobus_invalidate_headers_fn)(void *user_data);
 typedef void(ZEROBUS_CALL *zerobus_destroy_user_data_fn)(void *user_data);
 
 /*
- * Creates a provider that calls its callbacks with user_data. A headers provider
- * cannot set the user-agent header; the SDK sets it. get_headers is
+ * Creates a provider that calls its callbacks with user_data. A headers
+ * provider cannot set the user-agent header; the SDK sets it. get_headers is
  * required, and destroy may be NULL. A provider serves one table and one
  * identity. It is reference counted. Each stream that uses it holds its own
  * reference, so the caller may free the provider before those streams end.
