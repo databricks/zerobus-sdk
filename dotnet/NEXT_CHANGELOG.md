@@ -30,6 +30,10 @@
   (`CreateStreamWithHeadersProviderAsync`) creation paths. Tracks the FFI
   signature change to `zerobus_sdk_create_stream_with_headers_provider` and
   `zerobus_sdk_create_stream_with_headers_provider_async`. No public API change.
+- Fixed a native heap overflow when a custom `IHeadersProvider` returns a
+  dictionary that another thread changes while the SDK converts it. The SDK
+  now copies the headers once and sizes the native array from that copy. A
+  native key is no longer leaked when its value fails to convert.
 
 ### Documentation
 
