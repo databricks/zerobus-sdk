@@ -46,7 +46,7 @@ func WithApplicationName(name string) Option {
 // bytes, and each byte must be an ASCII letter or digit or one of
 // !#$%&'*+-.^_`|~/; otherwise New returns a non-retryable error.
 //
-// A user-agent header returned by a HeadersProvider is not sent.
+// A user-agent value returned by a HeadersProvider is not sent.
 func WithProducerID(id string) Option {
 	return func(c *sdkConfig) { c.producerID = id }
 }

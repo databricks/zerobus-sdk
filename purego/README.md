@@ -94,7 +94,7 @@ or one of ``!#$%&'*+-.^_`|~/``, makes `New` return a non-retryable error. A
 
 `CreateStream` uses Unity Catalog OAuth client-credentials.
 For custom auth, use `HeadersProvider` with `CreateStreamWithProvider`. A
-`user-agent` header returned by a `HeadersProvider` is not sent:
+`user-agent` value returned by a `HeadersProvider` is not sent:
 
 ```go
 stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
