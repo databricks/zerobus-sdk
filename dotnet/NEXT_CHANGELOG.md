@@ -12,6 +12,9 @@
 
 ### Bug Fixes
 
+- `IsClosed()` could report an open stream as closed, so `Close()` and
+  `Dispose()` skipped the final flush. The native `bool` result is now
+  marshaled as one byte.
 - Fixed a use-after-free in which a custom `IHeadersProvider` could be freed
   while the Rust core was still inside a `GetHeaders()` call into it during
   connection recovery. Provider ownership is now handed to the FFI via the new

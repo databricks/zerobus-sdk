@@ -288,6 +288,7 @@ internal static partial class NativeMethods
         ref CResult result);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_is_closed")]
+    [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool StreamIsClosed(IntPtr stream);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_free")]
