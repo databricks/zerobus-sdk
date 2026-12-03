@@ -42,6 +42,11 @@
 
 ### Bug Fixes
 
+- A dropped connection or an interrupted response body on an OAuth token or UC
+  schema request (`FetchProtoDescriptorFromUC`) is now retryable. A proactive token
+  refresh that hits one now serves the still-valid cached token instead of failing.
+  Malformed JSON and caller cancellation stay non-retryable.
+
 ### Documentation
 
 - Flush recovery no longer treats every flush error as terminal. The JSON single

@@ -151,6 +151,51 @@ zb_cleanup:
     zerobus_error_free(error);
 }
 
+/* A connection cut short is a transport failure, so a retry may succeed: the
+ * server closes after part of a body, or before any status line. A complete
+ * response that is not a token is not retryable. Each leaves the token
+ * untouched. */
+static void test_connection_cut_short(void)
+{
+    static const struct {
+        const char *head; /* NULL for a server that closes without replying. */
+        const char *body;
+        zerobus_status_t status;
+        bool retryable;
+    } cases[] = {
+        /* Declares 100 body bytes and closes after 9. */
+        {"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n", "{\"access_",
+         ZEROBUS_STATUS_UNAVAILABLE, true},
+        {NULL, NULL, ZEROBUS_STATUS_UNAVAILABLE, true},
+        /* Complete, 8 bytes, and not JSON with an access_token. */
+        {"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n", "not json",
+         ZEROBUS_STATUS_UNAUTHENTICATED, false},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        http_server_t server = {0};
+        zerobus_oauth_token_t token = {NULL, 7};
+        zerobus_error_t *error = NULL;
+        if (cases[i].head != NULL) {
+            server.reply[0] = cases[i].head;
+            server.reply[1] = cases[i].body;
+        }
+        if (!http_server_start(&server)) {
+            CHECK(false);
+            continue;
+        }
+        char origin[32];
+        snprintf(origin, sizeof(origin), "http://127.0.0.1:%u",
+                 (unsigned)server.port);
+        CHECK_EQ_INT(zerobus_get_token(sv(origin), sv("c.s.t"), sv("id"),
+                                       sv("secret"), sv("123"), &token, &error),
+                     cases[i].status);
+        http_server_stop(&server);
+        CHECK(zerobus_error_is_retryable(error) == cases[i].retryable);
+        CHECK(token.access_token == NULL && token.expires_at_unix_ms == 7);
+        zerobus_error_free(error);
+    }
+}
+
 /* Each invalid argument is rejected for good, without a request, leaving the
  * token untouched. */
 static void test_invalid_arguments(void)
@@ -224,6 +269,7 @@ int main(void)
     test_no_expiry();
     test_http_errors();
     test_unreachable();
+    test_connection_cut_short();
     test_invalid_arguments();
     TEST_MAIN_RETURN();
 }

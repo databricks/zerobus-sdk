@@ -453,6 +453,23 @@ mod direct_token_tests {
     }
 
     #[tokio::test]
+    async fn dropped_response_is_retryable() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        oauth
+            .set_responses(vec![MockTokenResponse::CloseWithoutResponse])
+            .await;
+
+        let err = get_token(&uc_url, TABLE_NAME).await.unwrap_err();
+
+        assert!(
+            matches!(err, ZerobusError::TokenFetchError(_)),
+            "got {err:?}"
+        );
+        assert!(err.is_retryable());
+    }
+
+    #[tokio::test]
     async fn dropped_response_body_is_retryable() {
         setup_tracing();
         let (oauth, uc_url) = start_mock_oauth_server().await;

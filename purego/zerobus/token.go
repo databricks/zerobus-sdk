@@ -33,8 +33,8 @@ func (t OAuthToken) GoString() string {
 // e.g. for a Kafka client's SASL/OAUTHBEARER. Every call mints a new token.
 // The request is bounded by ctx and a 30-second timeout.
 //
-// The error is an *Error, non-retryable for invalid input or a 4xx or
-// malformed response.
+// The error is an *Error. A dropped connection or interrupted response body is
+// retryable; invalid input, caller cancellation, 4xx, and malformed JSON are not.
 func GetToken(
 	ctx context.Context,
 	workspaceURL, tableName, clientID, clientSecret, workspaceID string,

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -375,12 +376,8 @@ func (c *clientCredentials) fetchToken(ctx context.Context, tableName string) (f
 	// Anchor the token's TTL to response receipt so post-receipt work (JSON
 	// decode, the synchronous mint logger) can't inflate its cached lifetime.
 	receivedAt := time.Now()
-	// Drain unread bytes before closing so the keep-alive connection can be
-	// reused: json.Decode stops at the end of the JSON value and classifyHTTPError
-	// caps its read, either of which can leave a trailing tail on the body. The
-	// drain is itself capped so a server appending an unbounded tail after a valid
-	// response can't force an arbitrarily long read; past the cap the connection
-	// is simply closed instead of reused.
+	// Drain unread bytes before closing to allow reuse, but cap the drain for
+	// oversized responses.
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxTokenResponseBytes))
 		resp.Body.Close()
@@ -390,6 +387,15 @@ func (c *clientCredentials) fetchToken(ctx context.Context, tableName string) (f
 		return fetchedToken{}, classifyHTTPError(resp)
 	}
 
+	// Read before decoding so a body read failure is distinct from malformed JSON.
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponseBytes))
+	if err != nil {
+		return fetchedToken{}, &TokenError{
+			msg:       fmt.Sprintf("read token response: %v", err),
+			retryable: !isCallerCancellation(ctx),
+			cause:     err,
+		}
+	}
 	var body struct {
 		AccessToken string `json:"access_token"`
 		// RFC 6749 §4.2.2 defines expires_in as an integer number of seconds. It
@@ -397,13 +403,10 @@ func (c *clientCredentials) fetchToken(ctx context.Context, tableName string) (f
 		// that sends it as a string or float doesn't fail the whole mint.
 		ExpiresIn json.RawMessage `json:"expires_in"`
 	}
-	// Bound the decode so a misbehaving server can't stream an unbounded body and
-	// force arbitrary allocation. A well-formed token response is well under this.
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTokenResponseBytes)).Decode(&body); err != nil {
+	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&body); err != nil {
 		return fetchedToken{}, &TokenError{
-			msg:       fmt.Sprintf("parse token response: %v", err),
-			retryable: isRetryableTransportError(ctx, err),
-			cause:     err,
+			msg:   fmt.Sprintf("parse token response: %v", err),
+			cause: err,
 		}
 	}
 	if strings.TrimSpace(body.AccessToken) == "" {
@@ -593,6 +596,10 @@ func isRetryableTransportError(ctx context.Context, err error) bool {
 	}
 	// Context still live: a wrapped context error is a client/transport timeout.
 	if isContextError(err) {
+		return true
+	}
+	// The peer may close before sending a complete HTTP response.
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
 	// Network-level timeouts (dial/read deadlines, i/o timeout) are transient.

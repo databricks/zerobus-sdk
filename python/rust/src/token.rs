@@ -31,15 +31,19 @@ fn block_on_mint<T: Send>(mint: impl Future<Output = ZerobusResult<T>> + Send) -
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
-                tokio::runtime::Builder::new_current_thread()
+                let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(|e| {
                         ZerobusError::TokenFetchError(format!(
                             "failed to start a runtime for the token request: {e}"
                         ))
-                    })?
-                    .block_on(mint)
+                    })?;
+                let result = rt.block_on(mint);
+                // Dropping would wait for a still-running spawn_blocking task
+                // (reqwest's getaddrinfo), holding this call past the 30s bound.
+                rt.shutdown_background();
+                result
             })
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))

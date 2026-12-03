@@ -148,7 +148,7 @@ func (f *Fetcher) FetchTableSchema(ctx context.Context, tableFullName string) (*
 		return nil, &FetchError{
 			op:        "FetchTableSchema",
 			msg:       fmt.Sprintf("parse schema response: %v", err),
-			retryable: isRetryableTransportError(callCtx, err),
+			retryable: isRetryableResponseReadError(callCtx, err),
 			cause:     err,
 		}
 	}
@@ -219,7 +219,7 @@ func (f *Fetcher) fetchToken(ctx context.Context) (string, error) {
 		return "", &FetchError{
 			op:        "FetchToken",
 			msg:       fmt.Sprintf("parse token response: %v", err),
-			retryable: isRetryableTransportError(ctx, err),
+			retryable: isRetryableResponseReadError(ctx, err),
 			cause:     err,
 		}
 	}
@@ -258,10 +258,15 @@ func classifyHTTPError(op string, resp *http.Response) error {
 	}
 }
 
+type responseReadError struct{ cause error }
+
+func (e *responseReadError) Error() string { return e.cause.Error() }
+func (e *responseReadError) Unwrap() error { return e.cause }
+
 func decodeBoundedJSON(r io.Reader, limit int64, destination any) error {
 	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
-		return err
+		return &responseReadError{cause: err}
 	}
 	if int64(len(data)) > limit {
 		return fmt.Errorf("response exceeds %d bytes", limit)
@@ -280,12 +285,23 @@ func decodeBoundedJSON(r io.Reader, limit int64, destination any) error {
 	return nil
 }
 
+func isRetryableResponseReadError(ctx context.Context, err error) bool {
+	var readErr *responseReadError
+	if !errors.As(err, &readErr) {
+		return false
+	}
+	return ctx.Err() == nil || errors.Is(context.Cause(ctx), errRequestTimeout)
+}
+
 func isRetryableTransportError(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
 	}
 	if ctx.Err() != nil {
 		return errors.Is(context.Cause(ctx), errRequestTimeout)
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
 	}
 	var nerr net.Error
 	if errors.As(err, &nerr) && nerr.Timeout() {

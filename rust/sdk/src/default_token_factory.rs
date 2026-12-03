@@ -93,8 +93,8 @@ impl DefaultTokenFactory {
     ///
     /// * `InvalidTableName` - If the table name is not "catalog.schema.table"
     /// * `InvalidUCTokenError` - If the token request is rejected or returns invalid data
-    /// * `TokenFetchError` - If the token endpoint is unreachable, returns a 5xx, or
-    ///   doesn't respond within 30 seconds (retryable)
+    /// * `TokenFetchError` - If the token endpoint is unreachable or drops the
+    ///   connection, returns a 5xx, or doesn't respond within 30 seconds (retryable)
     pub async fn get_token(
         uc_endpoint: &str,
         table_name: &str,
@@ -148,8 +148,8 @@ impl DefaultTokenFactory {
     /// timeout. Otherwise:
     ///
     /// * `InvalidUCTokenError` - If the token request is rejected or returns invalid data
-    /// * `TokenFetchError` - If the token endpoint is unreachable, returns a 5xx, or
-    ///   doesn't respond within `options.timeout` (retryable)
+    /// * `TokenFetchError` - If the token endpoint is unreachable or drops the
+    ///   connection, returns a 5xx, or doesn't respond within `options.timeout` (retryable)
     pub async fn get_token_with_expiry(
         workspace_url: &str,
         table_name: &str,
@@ -648,11 +648,12 @@ impl DefaultTokenFactory {
     /// Helper to classify HTTP errors as retryable (TokenFetchError) or non-retryable.
     ///
     /// Retryable:
-    /// - Network errors (timeout, connection failure)
+    /// - Network errors (timeout, connection failure, dropped connection)
     /// - Server errors (5xx status codes)
     ///
     /// Non-retryable:
     /// - Client errors (4xx status codes - bad credentials, invalid request, etc.)
+    /// - Builder errors (bad URL) and redirect loops, which retrying can't fix
     fn handle_http_error(error: reqwest::Error) -> ZerobusError {
         if error.is_timeout() {
             return ZerobusError::TokenFetchError(format!("Token request timed out: {}", error));
@@ -663,7 +664,12 @@ impl DefaultTokenFactory {
         if let Some(status) = error.status() {
             return Self::classify_status_code(status.as_u16(), error.to_string());
         }
-        ZerobusError::InvalidUCTokenError(format!("Request failed: {}", error))
+        if error.is_builder() || error.is_redirect() {
+            return ZerobusError::InvalidUCTokenError(format!("Request failed: {}", error));
+        }
+        // A dropped connection, a reset mid-exchange, or any other send
+        // failure without a status: transient, so let the caller retry.
+        ZerobusError::TokenFetchError(format!("Network error: {}", error))
     }
 
     /// Parses a fully qualified table name into its components.
