@@ -362,38 +362,6 @@ mod ffi_c_data_lifetime_tests {
         .unwrap()
     }
 
-    #[tokio::test]
-    async fn test_arrow_create_retryable_headers_error_preserves_retryability(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        extern "C" fn retryable_headers(_user_data: *mut c_void) -> CHeaders {
-            CHeaders {
-                headers: ptr::null_mut(),
-                count: 0,
-                error_message: zerobus_alloc_retryable_error_message(b"boom".as_ptr(), 4),
-            }
-        }
-        let (_server, url) = start_mock_flight_server().await?;
-        let mut options = zerobus_arrow_get_default_config();
-        options.recovery = false;
-        let schema = create_test_arrow_schema();
-        let result = create_ffi_stream_with(url, schema, retryable_headers, options).await;
-        let (message, success, is_retryable) = match result {
-            Err(error) => error,
-            Ok((sdk, stream)) => {
-                zerobus_arrow_stream_free(stream as *mut _);
-                zerobus_sdk_free(sdk as *mut _);
-                panic!("retryable provider error must not create an Arrow stream");
-            }
-        };
-        assert!(!success, "provider error must fail creation");
-        assert!(is_retryable, "provider error must remain retryable");
-        assert!(
-            message.contains("Headers provider error: boom"),
-            "unexpected provider error: {message}"
-        );
-        Ok(())
-    }
-
     async fn ingest_ffi_batch(
         stream: usize,
         mut array: FFI_ArrowArray,
@@ -595,6 +563,37 @@ mod ffi_c_data_lifetime_tests {
         tokio::task::spawn_blocking(move || zerobus_sdk_free(sdk as *mut _))
             .await
             .expect("sdk free task panicked");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ffi_create_retryable_headers_error_stays_retryable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        extern "C" fn retryable_headers(_user_data: *mut c_void) -> CHeaders {
+            CHeaders {
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: zerobus_alloc_retryable_error_message(b"boom".as_ptr(), 4),
+            }
+        }
+        let (_server, url) = start_mock_flight_server().await?;
+        let mut options = zerobus_arrow_get_default_config();
+        options.recovery = false;
+        let schema = create_test_arrow_schema();
+        let result = create_ffi_stream_with(url, schema, retryable_headers, options).await;
+        let (message, success, is_retryable) = match result {
+            Err(error) => error,
+            Ok((sdk, stream)) => {
+                free_ffi_handles(sdk, stream).await;
+                panic!("retryable provider error must not create an Arrow stream");
+            }
+        };
+        assert!(!success, "provider error must fail creation");
+        assert!(is_retryable, "provider error must remain retryable");
+        assert!(
+            message.contains("Headers provider error: boom"),
+            "unexpected provider error: {message}"
+        );
         Ok(())
     }
 

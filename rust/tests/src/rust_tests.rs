@@ -3854,7 +3854,8 @@ mod failure_scenarios_tests {
                     .steps
                     .get(script.calls.fetch_add(1, Ordering::SeqCst))
                     .copied()
-                    // A call past the script fails permanently, so the call-count assert catches an extra callback.
+                    // A call past the script fails permanently, so the call-count
+                    // assert catches an extra callback.
                     .unwrap_or(Step::Plain);
                 CHeaders {
                     headers: ptr::null_mut(),
@@ -3924,7 +3925,8 @@ mod failure_scenarios_tests {
 
                 let table_name = CString::new(TABLE_NAME).unwrap();
                 let mut options = zerobus_get_default_config();
-                options.record_type = 2; // JSON
+                // Record type 2 is JSON.
+                options.record_type = 2;
                 options.recovery = true;
                 options.recovery_retries = 3;
                 options.recovery_backoff_ms = 0;
@@ -4055,7 +4057,12 @@ mod failure_scenarios_tests {
                         },
                         failure,
                         MockResponse::CreateStream {
-                            stream_id: "headers_provider_reconnect_recovered".to_string(),
+                            stream_id: if succeeds {
+                                "headers_provider_reconnect_recovered"
+                            } else {
+                                "headers_provider_reconnect_unused"
+                            }
+                            .to_string(),
                             delay_ms: 0,
                         },
                     ];
