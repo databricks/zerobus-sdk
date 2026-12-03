@@ -91,7 +91,16 @@ public class ArrowStreamConfigurationOptions {
   }
 
   /**
-   * Returns the backoff delay between recovery attempts.
+   * Returns the base backoff delay between retry attempts.
+   *
+   * <p>This is the base delay before retrying stream creation or recovery. The SDK waits at least
+   * this long. Each wait is this value plus random jitter of up to the same amount, so it lies
+   * between this value and twice this value. A longer server RetryInfo delay takes the place of
+   * this value in both, so a 60 s delay waits 60 to 120 s. A value of 0 retries immediately unless
+   * the server sends a RetryInfo delay.
+   *
+   * <p>A server-initiated stream rotation is not a failure: its reconnect waits a random time
+   * between half and 1.5 times this value, so this value on average.
    *
    * @return the recovery backoff delay in milliseconds
    */
@@ -251,7 +260,16 @@ public class ArrowStreamConfigurationOptions {
     }
 
     /**
-     * Sets the backoff delay between recovery attempts.
+     * Sets the base backoff delay between retry attempts.
+     *
+     * <p>This is the base delay before retrying stream creation or recovery. The SDK waits at least
+     * this long. Each wait is this value plus random jitter of up to the same amount, so it lies
+     * between this value and twice this value. A longer server RetryInfo delay takes the place of
+     * this value in both, so a 60 s delay waits 60 to 120 s. A value of 0 retries immediately
+     * unless the server sends a RetryInfo delay.
+     *
+     * <p>A server-initiated stream rotation is not a failure: its reconnect waits a random time
+     * between half and 1.5 times this value, so this value on average.
      *
      * @param recoveryBackoffMs the recovery backoff delay in milliseconds
      * @return this builder for method chaining
