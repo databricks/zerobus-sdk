@@ -65,6 +65,12 @@ jobs:
           - os: windows-server-latest
             runner: { group: databricks-protected-runner-group, labels: windows-server-latest }
     runs-on: ${{ matrix.runner }}
+    # Some Linux runners have a 72 GB disk with about 14 GB free after the
+    # image. Full debug info makes the test build about 13 GB.
+    # line-tables-only halves it and keeps file:line in panics and backtraces.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     defaults:
       run:
         working-directory: rust
