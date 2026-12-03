@@ -99,12 +99,15 @@ smaller, low-throughput streams, call `ConnectionPerStream(false)`; shared
 multiplexing is recommended there to reduce connection overhead.
 
 `ProducerId(id)` sets a producer id, the name of the application or component
-that writes the data. The SDK sends it as a `producer/<id>` token in the
+that writes the data. Unlike `ApplicationName`, which names the client software
+and its version (for example `my-app/1.0`), the producer id is a stable name for
+the writer, with no version. The SDK sends it as a `producer/<id>` token in the
 `User-Agent` header, right after the SDK prefix and before the application
-name. `Build()` throws a non-retryable `ZerobusException` if the id is longer
-than 128 bytes or holds a byte other than an ASCII letter, digit or one of
+name. Surrounding whitespace is trimmed. `Build()` throws a non-retryable
+`ZerobusException` if the id is longer than 128 bytes after trimming or holds a byte other than an ASCII letter, digit or one of
 ``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last call
-wins. A NUL character throws `ArgumentException`.
+wins. A NUL character throws `ArgumentException`. A `User-Agent` value returned
+by an `IHeadersProvider` is sent before the SDK value.
 
 #### `CreateJsonStream`
 
@@ -338,7 +341,7 @@ stream.Close();
 
 ### `IHeadersProvider`
 
-Interface for custom authentication.
+Interface for custom authentication. A `User-Agent` value returned by an `IHeadersProvider` is sent before the SDK value.
 
 ```csharp
 public class CustomHeadersProvider : IHeadersProvider

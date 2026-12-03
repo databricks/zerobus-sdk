@@ -54,11 +54,15 @@ class SdkBuilder {
   /// Append an application identifier to the `user-agent` header.
   SdkBuilder& application_name(const std::string& value);
   /// Set a producer id: the name of the application or component that writes
-  /// the data. It is sent as a `producer/<id>` token in the `user-agent`
-  /// header, right after the SDK prefix and before the application name. The
+  /// the data. Unlike `application_name()`, which names the client software
+  /// and its version (for example `my-app/1.0`), the producer id is a stable
+  /// name for the writer, with no version. It is sent as a `producer/<id>`
+  /// token in the `user-agent` header, right after the SDK prefix and before
+  /// the application name. With the default SDK prefix, the wire value is
+  /// `zerobus-sdk-cpp/<version>[ producer/<id>][ <application_name>]`. The
   /// value is trimmed; a blank value means no producer id, and the last call
   /// wins. `build()` throws `ZerobusException` if it is longer than 128 bytes
-  /// or holds a byte other than an ASCII letter, digit or one of
+  /// after trimming or holds a byte other than an ASCII letter, digit or one of
   /// ``!#$%&'*+-.^_`|~/``. A `user-agent` from a `HeadersProvider` is sent
   /// before the SDK value.
   /// Throws `ZerobusException` on an embedded NUL.

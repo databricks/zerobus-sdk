@@ -90,7 +90,9 @@ connection overhead.
 ### Producer id
 
 To send a producer id, the name of the application or component that writes the
-data, set it on the builder:
+data, set it on the builder. Unlike `zerobus_sdk_builder_application_name`,
+which names the client software and its version (for example `my-app/1.0`),
+the producer id is a stable name for the writer, with no version:
 
 ```c
 CZerobusSdkBuilder *builder = zerobus_sdk_builder_new();
@@ -99,9 +101,12 @@ zerobus_sdk_builder_producer_id(builder, "<producer-id>");
 
 The SDK sends it as a `producer/<id>` token in the `user-agent` header, right
 after the SDK prefix and before any application name.
-`zerobus_sdk_builder_build` fails if the id is longer than 128 bytes or holds a
-byte other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``. A blank
-value means no producer id, and the last call wins.
+Surrounding whitespace is trimmed. `zerobus_sdk_builder_build` fails if the id
+is longer than 128 bytes after trimming, is not valid UTF-8, or holds a byte
+other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``. A blank
+value means no producer id, and the last call wins. A null `value` is a no-op
+and keeps the earlier id. A `user-agent` value returned by a
+`HeadersProviderCallback` is sent before the SDK value.
 
 ### Async stream creation callback
 
