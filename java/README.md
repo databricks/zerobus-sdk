@@ -783,7 +783,7 @@ though metadata such as `avro.java.string` or docs is ignored.
 ## Authentication
 
 OAuth client credentials are the default authentication mechanism. For personal access tokens,
-custom identity providers, or externally managed credentials, implement `HeadersProvider`. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value:
+custom identity providers, or externally managed credentials, implement `HeadersProvider`:
 
 ```java
 HeadersProvider provider = () -> {
@@ -802,6 +802,9 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
     // ingest...
 }
 ```
+
+A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same
+header.
 
 The same provider works with the builder's `compiledProto()`, `avro()`, and `arrow()` format
 selectors.
@@ -1379,8 +1382,8 @@ Fluent builder for `ZerobusSdk`, returned by [`ZerobusSdk.builder()`](#zerobussd
 - `serverEndpoint(String)` - The Zerobus gRPC endpoint. Required.
 - `unityCatalogEndpoint(String)` - The Databricks workspace URL, used for Unity Catalog and OAuth.
   Streams that use a `HeadersProvider` can omit it.
-- `applicationName(String)` - Application identifier for the `user-agent` header. Pass `null` to omit.
-- `producerId(String)` - Producer id: the name of the application or component that writes the data. Unlike `applicationName`, which names the client software and its version (for example `my-app/1.0`), the producer id is a stable name for the writer, with no version. The SDK sends it as a `producer/<id>` token in the `user-agent` header, after the SDK prefix and before the application name: `zerobus-sdk-java/<version>[ producer/<id>][ <applicationName>]`. Pass `null` or a blank value to omit; the last call wins. After trimming, it must be at most 128 bytes of ASCII letters, digits and ``!#$%&'*+-.^_`|~/``; otherwise `build()` throws `NonRetriableException`. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value.
+- `applicationName(String)` - Application identifier for the `user-agent` header. Pass `null` to omit. The header becomes `zerobus-sdk-java/<version>[ producer/<id>][ <applicationName>]`.
+- `producerId(String)` - Producer id: the name of the application or component that writes the data. Unlike `applicationName`, which names the client software and its version (for example `my-app/1.0`), the producer id is a stable name for the writer, with no version. The SDK sends it as a `producer/<id>` token in the `user-agent` header, after the SDK prefix and before the application name: `zerobus-sdk-java/<version>[ producer/<id>][ <applicationName>]`. Pass `null` or a blank value to omit; the last call wins. After trimming, it must be at most 128 bytes of ASCII letters, digits and ``!#$%&'*+-.^_`|~/``; otherwise `build()` throws `NonRetriableException`. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header.
 - `connectionPerStream(boolean)` - Dedicated connection per JSON/protobuf stream. Defaults to `true`.
 - `tlsOptions(TlsOptions)` - TLS settings. Defaults to the operating system's CA certificates.
 - `build()` - Creates the SDK. Throws `IllegalStateException` if the server endpoint is not set, or `NonRetriableException` if a setting is invalid. `NonRetriableException` is not declared; use `catch (Exception e)` and check `e instanceof NonRetriableException`.

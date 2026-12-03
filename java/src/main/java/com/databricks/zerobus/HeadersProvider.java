@@ -4,7 +4,7 @@ import java.util.Map;
 
 /**
  * Supplies custom request headers for a Zerobus stream. A {@code user-agent} value returned by a
- * {@link HeadersProvider} is sent before the SDK value.
+ * {@link HeadersProvider} is sent before the SDK value in the same header.
  *
  * <p>Implement this interface to use authentication other than the built-in OAuth client
  * credentials flow, such as a personal access token or a token from a custom identity provider.

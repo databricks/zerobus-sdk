@@ -100,7 +100,7 @@ public final class ZerobusSdkBuilder {
    * The last call wins. Leading and trailing whitespace is removed. After trimming, the value must
    * be at most 128 bytes of ASCII letters, digits and {@code !#$%&'*+-.^_`|~/}; otherwise {@link
    * #build()} throws {@link NonRetriableException}. A {@code user-agent} value returned by a {@link
-   * HeadersProvider} is sent before the SDK value.
+   * HeadersProvider} is sent before the SDK value in the same header.
    *
    * @param producerId the producer id, for example {@code "ingest-service-1"}, or {@code null}
    * @return this builder for method chaining
