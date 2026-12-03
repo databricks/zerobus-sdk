@@ -554,7 +554,7 @@ impl DefaultTokenFactory {
 
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
-            let body = resp.bytes().await.ok();
+            let body = read_error_body(resp).await;
 
             return Err(Self::classify_status_code(
                 status_code,
@@ -725,6 +725,23 @@ impl DefaultTokenFactory {
 /// Longest value of any one reported error field, in characters.
 const MAX_OAUTH_ERROR_FIELD_CHARS: usize = 256;
 
+/// Largest error response body that is read and parsed, in bytes.
+const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
+
+/// Reads an error response body, stopping at [`MAX_ERROR_BODY_BYTES`]. A larger
+/// body comes back empty, which reports as omitted, and `None` means the read
+/// failed.
+async fn read_error_body(mut resp: reqwest::Response) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        if body.len() + chunk.len() > MAX_ERROR_BODY_BYTES {
+            return Some(Vec::new());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
+}
+
 /// Summarizes a token endpoint error body as the OAuth `error` and
 /// `error_description` fields, followed by the Databricks `error_code` and
 /// `message` fields when present. Everything else in the body is dropped,
@@ -750,34 +767,47 @@ fn oauth_error_details(body: Option<&[u8]>) -> String {
     }
 }
 
-/// Flattens control, whitespace and invisible formatting characters (bidi
-/// controls, zero-width characters, BOM) into single spaces and stops at the
-/// field cap, without allocating for the rest of the input.
+/// Reports characters that render as nothing or reorder text: Unicode format
+/// characters such as bidi controls, zero-width and joiner characters, the BOM
+/// and tag characters.
+fn is_invisible_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+/// Flattens control, whitespace and invisible format characters into single
+/// spaces and stops at the field cap, without allocating for the rest of the
+/// input.
 fn sanitize_error_field(value: &str) -> String {
     let mut out = String::new();
     let mut chars = 0;
     let mut pending_space = false;
     for c in value.chars() {
-        let invisible = c.is_control()
-            || c.is_whitespace()
-            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
-        if invisible {
+        if c.is_control() || c.is_whitespace() || is_invisible_format_char(c) {
             pending_space = !out.is_empty();
             continue;
         }
+        let needed = 1 + usize::from(pending_space);
+        if chars + needed > MAX_OAUTH_ERROR_FIELD_CHARS {
+            break;
+        }
         if pending_space {
             out.push(' ');
-            chars += 1;
             pending_space = false;
         }
-        if chars >= MAX_OAUTH_ERROR_FIELD_CHARS {
-            break;
-        }
         out.push(c);
-        chars += 1;
-        if chars >= MAX_OAUTH_ERROR_FIELD_CHARS {
-            break;
-        }
+        chars += needed;
     }
     out
 }
@@ -1171,12 +1201,17 @@ mod tests {
     /// Serves every request with `status` and `body` after reading the whole
     /// request, and returns the base URL.
     fn error_endpoint(status: u16, body: &[u8]) -> String {
+        error_endpoint_with_length(status, body, body.len())
+    }
+
+    /// Like [`error_endpoint`], but declares `declared_len` bytes of body, so a
+    /// shorter `body` is cut off mid-response.
+    fn error_endpoint_with_length(status: u16, body: &[u8], declared_len: usize) -> String {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let mut response = format!(
-            "HTTP/1.1 {status} Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
+            "HTTP/1.1 {status} Error\r\nContent-Type: application/json\r\nContent-Length: {declared_len}\r\nConnection: close\r\n\r\n"
         )
         .into_bytes();
         response.extend_from_slice(body);
@@ -1215,7 +1250,10 @@ mod tests {
 
     /// Runs the same failing response through every token request path.
     async fn all_path_errors(status: u16, body: &[u8]) -> Vec<ZerobusError> {
-        let url = error_endpoint(status, body);
+        errors_from(error_endpoint(status, body)).await
+    }
+
+    async fn errors_from(url: String) -> Vec<ZerobusError> {
         let table = "main.default.events";
         let client_credentials =
             DefaultTokenFactory::fetch_token_inner(&url, table, "id", "secret", "123")
@@ -1335,6 +1373,83 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_error_field_flattens_every_invisible_class() {
+        let separators = [
+            ' ',
+            '\u{a0}',
+            '\u{2028}',
+            '\u{2029}',
+            '\n',
+            '\t',
+            '\u{85}',
+            '\u{ad}',
+            '\u{61c}',
+            '\u{180e}',
+            '\u{200b}',
+            '\u{200f}',
+            '\u{202a}',
+            '\u{202e}',
+            '\u{2060}',
+            '\u{2064}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{feff}',
+            '\u{fff9}',
+            '\u{fffb}',
+            '\u{e0000}',
+            '\u{e0069}',
+            '\u{e007f}',
+        ];
+        for c in separators {
+            assert_eq!(sanitize_error_field(&format!("a{c}b")), "a b", "{c:?}");
+            assert_eq!(
+                sanitize_error_field(&format!("{c}a{c}{c} {c}b{c}")),
+                "a b",
+                "{c:?}"
+            );
+        }
+        assert_eq!(sanitize_error_field("a   b"), "a b");
+        for c in ['\u{ac}', '\u{2065}', '\u{e0080}'] {
+            assert_eq!(sanitize_error_field(&format!("a{c}b")).chars().count(), 3);
+        }
+    }
+
+    #[test]
+    fn sanitize_error_field_cap_never_ends_in_a_space() {
+        let cap = MAX_OAUTH_ERROR_FIELD_CHARS;
+        let exact = "a".repeat(cap);
+        assert_eq!(sanitize_error_field(&exact), exact);
+        assert_eq!(sanitize_error_field(&format!("{exact}b")), exact);
+        let spaced = format!("{} b", "a".repeat(cap - 1));
+        assert_eq!(sanitize_error_field(&spaced), "a".repeat(cap - 1));
+        let fits = format!("{} b", "a".repeat(cap - 2));
+        assert_eq!(
+            sanitize_error_field(&fits),
+            format!("{} b", "a".repeat(cap - 2))
+        );
+    }
+
+    #[tokio::test]
+    async fn token_error_omits_a_body_over_the_read_limit() {
+        let filler = "z".repeat(MAX_ERROR_BODY_BYTES);
+        let body = format!(r#"{{"error":"invalid_client","detail":"{filler}"}}"#);
+        for err in all_path_errors(400, body.as_bytes()).await {
+            assert!(
+                err.to_string()
+                    .ends_with("Client error (400): response body omitted."),
+                "{err}"
+            );
+        }
+        let within = format!(
+            r#"{{"error":"invalid_client","detail":"{}"}}"#,
+            "z".repeat(1000)
+        );
+        for err in all_path_errors(400, within.as_bytes()).await {
+            assert!(err.to_string().ends_with("error: invalid_client."), "{err}");
+        }
+    }
+
+    #[test]
     fn oauth_error_details_handles_partial_and_empty_fields() {
         let details = |body: &str| oauth_error_details(Some(body.as_bytes()));
         assert_eq!(
@@ -1357,31 +1472,13 @@ mod tests {
 
     #[tokio::test]
     async fn token_error_reports_unreadable_body() {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 8192];
-            let _ = stream.read(&mut buf);
-            let _ = stream.write_all(
-                b"HTTP/1.1 400 Bad\r\nContent-Length: 500\r\nConnection: close\r\n\r\nabc",
+        let url = error_endpoint_with_length(400, b"abc", 500);
+        for err in errors_from(url).await {
+            assert!(
+                err.to_string()
+                    .ends_with("Client error (400): response body unreadable."),
+                "{err}"
             );
-        });
-        let err = DefaultTokenFactory::fetch_token_inner(
-            &url,
-            "main.default.events",
-            "id",
-            "secret",
-            "123",
-        )
-        .await
-        .err()
-        .unwrap();
-        assert!(
-            err.to_string()
-                .ends_with("Client error (400): response body unreadable."),
-            "{err}"
-        );
+        }
     }
 }
