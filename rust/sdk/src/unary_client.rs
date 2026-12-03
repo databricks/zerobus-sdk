@@ -11,7 +11,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tracing::{debug, instrument, warn};
+use tracing::{debug, instrument, trace, warn};
 
 use crate::backoff::retry_with_delays;
 use crate::builder::HeadersProviderFactory;
@@ -198,7 +198,7 @@ impl UnaryClient {
     /// # Ok(())
     /// # }
     /// ```
-    #[instrument(level = "debug", skip_all, fields(table_name = %self.table_name))]
+    #[instrument(level = "trace", skip_all, fields(table_name = %self.table_name))]
     pub async fn ingest_records<I, T>(&self, records: I) -> ZerobusResult<UnaryIngestResult>
     where
         I: IntoIterator<Item = T>,
@@ -209,7 +209,7 @@ impl UnaryClient {
         else {
             return Ok(UnaryIngestResult::default());
         };
-        debug!(body_bytes = records_json.len(), "Sending InsertRecords");
+        trace!(body_bytes = records_json.len(), "Sending InsertRecords");
         let request = InsertRecordsRequest {
             table_name: Some(self.table_name.clone()),
             records_json: Some(records_json.into()),
@@ -415,6 +415,91 @@ mod tests {
 
     fn body(records: Vec<PreparedInput>) -> ZerobusResult<Option<Vec<u8>>> {
         build_request_body(records, usize::MAX)
+    }
+
+    #[tokio::test]
+    async fn unary_ingest_event_and_span_are_trace() {
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+        use tracing::field::{Field, Visit};
+        use tracing::level_filters::LevelFilter;
+        use tracing::span::{Attributes, Id};
+        use tracing::{Event, Level, Subscriber};
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+        struct FailingHeaders;
+        #[async_trait::async_trait]
+        impl HeadersProvider for FailingHeaders {
+            async fn get_headers(&self) -> ZerobusResult<HashMap<&'static str, String>> {
+                Err(ZerobusError::InvalidArgument("test failure".into()))
+            }
+        }
+        #[derive(Default)]
+        struct Message(String);
+        impl Visit for Message {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+        struct Capture(Arc<Mutex<Vec<(&'static str, Level)>>>);
+        impl<S: Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+                let mut message = Message::default();
+                event.record(&mut message);
+                if message.0.contains("Sending InsertRecords") {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push(("event", *event.metadata().level()));
+                }
+            }
+            fn on_new_span(&self, span: &Attributes<'_>, _: &Id, _: Context<'_, S>) {
+                if span.metadata().name() == "ingest_records" {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push(("span", *span.metadata().level()));
+                }
+            }
+        }
+
+        let sdk = crate::ZerobusSdk::new_with_config(
+            "http://localhost:1234".into(),
+            "http://localhost:5678".into(),
+            "12345".into(),
+            Arc::new(crate::tls_config::SecureTlsConfig::new()),
+            None,
+            Arc::from(crate::DEFAULT_SDK_IDENTIFIER),
+            true,
+            crate::token_cache::DEFAULT_REFRESH_BUFFER,
+            true,
+        );
+        let client = sdk
+            .unary_client_builder()
+            .table("cat.sch.tbl")
+            .headers_provider(Arc::new(FailingHeaders))
+            .json()
+            .recovery(false)
+            .build()
+            .await
+            .unwrap();
+        for (filter, expected) in [(LevelFilter::DEBUG, 0), (LevelFilter::TRACE, 2)] {
+            let captured = Arc::new(Mutex::new(Vec::new()));
+            let subscriber =
+                tracing_subscriber::registry().with(Capture(captured.clone()).with_filter(filter));
+            let guard = tracing::subscriber::set_default(subscriber);
+            assert!(client.ingest_record(JsonString("{}".into())).await.is_err());
+            drop(guard);
+            let captured = captured.lock().unwrap();
+            assert_eq!(captured.len(), expected);
+            assert!(captured.iter().all(|(_, level)| *level == Level::TRACE));
+            if expected == 2 {
+                assert!(captured.iter().any(|(kind, _)| *kind == "span"));
+                assert!(captured.iter().any(|(kind, _)| *kind == "event"));
+            }
+        }
     }
 
     #[test]
