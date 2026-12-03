@@ -137,9 +137,10 @@ impl ZerobusSdkBuilder {
     /// header sent on every request.
     ///
     /// The default user-agent value is `zerobus-sdk-rs/<version>`. When this is
-    /// set, the value sent becomes `zerobus-sdk-rs/<version> <application_name>`,
-    /// preserving the SDK version prefix for server-side telemetry while
-    /// adding caller-supplied identification (e.g. `"my-app/1.0"`).
+    /// set, the value sent is
+    /// `zerobus-sdk-rs/<version>[ producer/<id>][ <application_name>]`.
+    /// The SDK version prefix is preserved, and the application name adds
+    /// caller-supplied identification (e.g. `"my-app/1.0"`).
     ///
     /// A `user-agent` value returned by a
     /// [`HeadersProvider`](crate::HeadersProvider) is sent before this value
@@ -149,10 +150,10 @@ impl ZerobusSdkBuilder {
     /// this value. If [`sdk_identifier`](Self::sdk_identifier) is also set,
     /// the override replaces the SDK prefix but this value is still appended —
     /// the wire value becomes
-    /// `<sdk_identifier> [producer/<id> ]<application_name>`.
+    /// `<sdk_identifier>[ producer/<id>][ <application_name>]`.
     ///
     /// The value is trimmed of surrounding whitespace; a blank value is ignored
-    /// and the default identifier is used. A value that is not a valid
+    /// and no application name is appended. A value that is not a valid
     /// `user-agent` header value (it contains a byte other than a horizontal tab
     /// or a printable character — e.g. a newline or other control byte) is
     /// rejected by [`build`](Self::build) with
@@ -167,14 +168,14 @@ impl ZerobusSdkBuilder {
     }
 
     /// Sets a producer id: the name of the application or component that
-    /// writes the data.
+    /// writes the data. Unlike [`application_name`](Self::application_name),
+    /// which names the client software and its version (for example `my-app/1.0`),
+    /// the producer id is a stable name for the writer, with no version.
     ///
     /// The SDK sends it as a `producer/<id>` token in the HTTP `user-agent`
     /// header of every request, unary calls included, right after the SDK
-    /// prefix: the value sent becomes
-    /// `zerobus-sdk-rs/<version> producer/<id>`, or
-    /// `zerobus-sdk-rs/<version> producer/<id> <application_name>` when
-    /// [`application_name`](Self::application_name) is also set. If
+    /// prefix. The value sent is
+    /// `zerobus-sdk-rs/<version>[ producer/<id>][ <application_name>]`. If
     /// [`sdk_identifier`](Self::sdk_identifier) is set, it replaces the
     /// `zerobus-sdk-rs/<version>` prefix.
     ///
@@ -205,7 +206,7 @@ impl ZerobusSdkBuilder {
     /// Empty values are ignored and the default identifier is used. If
     /// [`application_name`](Self::application_name) is also set, it is still
     /// appended after this override — the wire value becomes
-    /// `<sdk_identifier> [producer/<id> ]<application_name>`.
+    /// `<sdk_identifier>[ producer/<id>][ <application_name>]`.
     ///
     /// # Arguments
     ///
@@ -264,8 +265,8 @@ impl ZerobusSdkBuilder {
     /// - The endpoint is not set
     /// - The workspace ID cannot be extracted from the endpoint
     /// - The `application_name` is not a valid `user-agent` header value
-    /// - The `producer_id` is longer than 128 bytes or holds a character that
-    ///   is not allowed
+    /// - The `producer_id` is longer than 128 bytes after trimming or holds a
+    ///   character that is not allowed
     #[allow(clippy::result_large_err)]
     pub fn build(self) -> ZerobusResult<ZerobusSdk> {
         let zerobus_endpoint = self
@@ -671,6 +672,30 @@ mod tests {
             let sdk = builder.build().expect("should build");
 
             assert_eq!(&*sdk.sdk_identifier, expected);
+        }
+    }
+
+    #[test]
+    fn test_sdk_identifier_uses_last_producer_id_call() {
+        let d = crate::DEFAULT_SDK_IDENTIFIER;
+        for (first, last, expected) in [
+            (
+                "team/app-1",
+                "team/app-2",
+                format!("{d} producer/team/app-2"),
+            ),
+            // Checks run at build, so an invalid earlier value is not seen.
+            ("team a", "team/app-2", format!("{d} producer/team/app-2")),
+            ("team/app-1", "", d.to_string()),
+        ] {
+            let sdk = ZerobusSdkBuilder::new()
+                .endpoint("https://workspace.zerobus.databricks.com")
+                .producer_id(first)
+                .producer_id(last)
+                .build()
+                .expect("should build");
+
+            assert_eq!(&*sdk.sdk_identifier, expected, "for {:?}", (first, last));
         }
     }
 
