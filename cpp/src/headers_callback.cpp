@@ -4,8 +4,9 @@
 // The core invokes get_headers() through this function and the result is
 // marshalled into a CHeaders. Its buffers are allocated through the Rust core
 // (zerobus_alloc_header_array for the array, zerobus_alloc_cstring for each
-// key/value/error string) rather than the C++ allocator, so the allocate and
-// the matching zerobus_free_headers happen in the same library. This avoids a
+// key/value/error string, zerobus_alloc_retryable_error_message for a retryable
+// error) rather than the C++ allocator, so the allocate and the matching
+// zerobus_free_headers happen in the same library. This avoids a
 // cross-allocator free: on Windows this statically linked library and the C++
 // translation units can resolve to different CRT heaps, and freeing a
 // C++-malloc'd pointer through Rust's allocator would corrupt the heap.
@@ -14,10 +15,12 @@
 #include "detail/headers_callback.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <string>
 
+#include "zerobus/error.hpp"
 #include "zerobus/headers_provider.hpp"
 
 namespace zerobus {
@@ -78,6 +81,15 @@ extern "C" CHeaders zerobus_cpp_headers_trampoline(void* user_data) {
   std::map<std::string, std::string> headers;
   try {
     headers = provider->get_headers();
+  } catch (const ZerobusException& e) {
+    if (e.is_retryable()) {
+      const char* message = e.what();
+      CHeaders result{};
+      result.error_message = zerobus_alloc_retryable_error_message(
+          reinterpret_cast<const std::uint8_t*>(message), std::strlen(message));
+      return result;
+    }
+    return make_error(e.what());
   } catch (const std::exception& e) {
     return make_error(e.what());
   } catch (...) {

@@ -11,6 +11,15 @@
 
 ### Bug Fixes
 
+- A custom `HeadersProvider` can now report a temporary failure. Throw
+  `ZerobusException` with `is_retryable` set to true from `get_headers()` and
+  the SDK retries it when `recovery` is enabled and retry attempts remain
+  (`recovery_retries`). Other exceptions stay permanent. Migration: a provider
+  that already throws a retryable `ZerobusException` was failing the stream at
+  once; it now retries. Throw a non-retryable `ZerobusException` or another
+  exception type to keep the old behavior. A prebuilt FFI library must match
+  the C++ SDK version.
+
 ### Documentation
 
 - Documented the GCP workspace URL and Zerobus endpoint formats. The formats for
