@@ -146,7 +146,8 @@ internal sealed class HeadersProviderBridge
     {
         if (ex is ZerobusException { IsRetryable: true } retryable)
         {
-            var temporary = AllocRetryableUtf8String(retryable.RawMessage);
+            // A null message is still a temporary failure: send empty bytes.
+            var temporary = AllocRetryableUtf8String(retryable.RawMessage ?? string.Empty);
             if (temporary != IntPtr.Zero)
             {
                 return temporary;
