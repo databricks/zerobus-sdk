@@ -878,7 +878,8 @@ pub struct ZerobusSdkOptions {
     /// SDK prefix and before the application name. A blank value means no
     /// producer id. After trimming, it must be at most 128 bytes of ASCII
     /// letters, digits and ``!#$%&'*+-.^_`|~/``; otherwise the constructor
-    /// throws.
+    /// throws. A `user-agent` value returned by a headers provider is sent
+    /// before the SDK value.
     pub producer_id: Option<String>,
     /// Whether every JSON/protobuf stream gets a dedicated gRPC connection.
     /// Defaults to true.
