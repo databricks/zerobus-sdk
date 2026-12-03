@@ -11,12 +11,18 @@
 //	id INT, customer_name STRING, product_name STRING, quantity INT,
 //	price DOUBLE, status STRING, created_at TIMESTAMP, updated_at TIMESTAMP
 //
+// One full run inserts 12 rows and deletes none: 11 in Batches and 1 in
+// SingleRecord, all with customer_name values starting purego-unary-. The
+// schema-mismatch record in SchemaMismatch is rejected and not inserted. Use a
+// test table, since the rows stay.
+//
 // The service principal needs USE CATALOG, USE SCHEMA, MODIFY, and SELECT.
 
 package zerobus_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -111,8 +117,8 @@ func TestUnaryClientLiveWrongSecret(t *testing.T) {
 	cfg.secret = "not-the-secret"
 	client := liveUnaryClient(t, cfg)
 	_, err := client.IngestRecords(liveContext(t), [][]byte{orderJSON("wrong-secret", 0)})
-	if err == nil || zerobus.Retryable(err) {
-		t.Fatalf("got %v, want a terminal token error", err)
+	if err == nil || zerobus.Retryable(err) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v, want a terminal token error, not the caller deadline", err)
 	}
 	if _, ok := status.FromError(err); ok {
 		t.Fatalf("got gRPC status in token error: %v", err)
