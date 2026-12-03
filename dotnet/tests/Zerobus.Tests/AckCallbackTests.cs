@@ -48,7 +48,7 @@ public class AckCallbackTests
         }
     }
 
-    // D1: the AckCallback key and CallbackMaxWaitTimeMs reach the C options.
+    // D1: the AckCallback key reaches the C options.
     [Test]
     public void ConvertConfig_AckKey_SetsTrampolinesAndUserData()
     {
@@ -63,17 +63,16 @@ public class AckCallbackTests
         Assert.That(withKey.AckUserData, Is.EqualTo((IntPtr)42));
     }
 
-    [TestCase(0UL, true, 0UL)]
-    [TestCase(1234UL, true, 1234UL)]
-    [TestCase(StreamConfigurationOptions.CallbackWaitForever, false, 0UL)]
-    public void ConvertConfig_CallbackMaxWaitTimeMs_MapsToNative(ulong wait, bool expectedHas, ulong expectedValue)
+    [TestCase(0L, true, 0UL)]
+    [TestCase(12340000L, true, 1234UL)]
+    [TestCase(-10000L, false, 0UL)]
+    public void ConvertConfig_CallbackMaxWaitTime_MapsToNative(long waitTicks, bool expectedHas, ulong expectedValue)
     {
         var converted = NativeInterop.ConvertConfig(
-            StreamConfigurationOptions.Default with { CallbackMaxWaitTimeMs = wait });
+            StreamConfigurationOptions.Default with { CallbackMaxWaitTime = TimeSpan.FromTicks(waitTicks) });
 
         Assert.That(converted.HasCallbackMaxWaitTimeMs, Is.EqualTo(expectedHas));
-        if (expectedHas)
-            Assert.That(converted.CallbackMaxWaitTimeMs, Is.EqualTo(expectedValue));
+        Assert.That(converted.CallbackMaxWaitTimeMs, Is.EqualTo(expectedValue));
     }
 
     // D2: keys, reference counts, and a call after the last release.

@@ -69,8 +69,8 @@ a callback while `Close()` runs stalls `Close()` until its callback wait ends. A
 thrown by a callback is caught and logged with `Trace.TraceError`.
 
 `Flush()` can return before the last `OnAck` has run. When `Close()` returns, all callbacks
-have run, unless its wait for them took longer than `CallbackMaxWaitTimeMs` (default 5 s;
-`StreamConfigurationOptions.CallbackWaitForever`: no limit). `Dispose()` does the same, so
+have run, unless its wait for them took longer than `CallbackMaxWaitTime` (default 5 s;
+`Timeout.InfiniteTimeSpan`: no limit). `Dispose()` does the same, so
 read the state the callbacks update after it:
 
 ```csharp
@@ -394,7 +394,7 @@ If you call `RecreateStream(stream)`, the original stream object is disposed and
 no longer usable.
 `Dispose()` frees native resources and should be called when recovery work is done.
 `using` calls `Dispose()` automatically. With an ack callback, `Close()`, `CloseAsync()` and
-`Dispose()` also wait up to `CallbackMaxWaitTimeMs` for pending callbacks.
+`Dispose()` also wait up to `CallbackMaxWaitTime` for pending callbacks.
 
 ```csharp
 stream.Close();
@@ -462,7 +462,7 @@ var options = StreamConfigurationOptions.Default with
 | `RecordType`                | `Proto`   | Proto / Json / Unspecified   |
 | `StreamPausedMaxWaitTimeMs` | `null`    | Graceful close wait time     |
 | `AckCallback`               | `null`    | Ack/error callback (Beta); see [Ack callback](#ack-callback-beta) |
-| `CallbackMaxWaitTimeMs`     | `null`    | Close wait for pending callbacks (`null` = 5,000 ms, `CallbackWaitForever` = no limit) (Beta) |
+| `CallbackMaxWaitTime`       | `null`    | Close wait for pending callbacks (`null` = 5,000 ms, `Timeout.InfiniteTimeSpan` = no limit) (Beta) |
 
 Typed factories set `RecordType` automatically. You only need to set it manually when using
 the untyped `CreateStream` or `CreateStreamWithHeadersProvider` APIs.

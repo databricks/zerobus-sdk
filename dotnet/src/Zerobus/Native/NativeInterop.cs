@@ -1035,17 +1035,19 @@ internal static class NativeInterop
             config.HasStreamPausedMaxWaitTimeMs = true;
         }
 
-        // null keeps the FFI default; CallbackWaitForever maps to "no limit".
-        if (options.CallbackMaxWaitTimeMs is { } callbackWait)
+        if (options.CallbackMaxWaitTime is { } callbackWait)
         {
-            if (callbackWait == StreamConfigurationOptions.CallbackWaitForever)
+            if (callbackWait == Timeout.InfiniteTimeSpan)
             {
                 config.CallbackMaxWaitTimeMs = 0;
                 config.HasCallbackMaxWaitTimeMs = false;
             }
             else
             {
-                config.CallbackMaxWaitTimeMs = callbackWait;
+                // TimeSpan's maximum ticks, rounded to milliseconds, fit in a ulong.
+                var ticks = callbackWait.Ticks;
+                config.CallbackMaxWaitTimeMs = (ulong)(ticks / TimeSpan.TicksPerMillisecond)
+                    + (ticks % TimeSpan.TicksPerMillisecond == 0 ? 0UL : 1UL);
                 config.HasCallbackMaxWaitTimeMs = true;
             }
         }

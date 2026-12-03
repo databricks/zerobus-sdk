@@ -28,9 +28,9 @@
 - Added an ack callback for streams (Beta). Set `StreamConfigurationOptions.AckCallback` to an
   `IAckCallback` to receive `OnAck` calls in the background, in offset order, and an `OnError`
   call for each pending record if the stream fails. An exception thrown by a callback is caught
-  and logged with `Trace.TraceError`. `StreamConfigurationOptions.CallbackMaxWaitTimeMs` sets how
+  and logged with `Trace.TraceError`. `StreamConfigurationOptions.CallbackMaxWaitTime` sets how
   long `Close()` and `Dispose()` wait for pending callbacks: `null` keeps the SDK default of
-  5,000 ms, and `StreamConfigurationOptions.CallbackWaitForever` waits without a limit.
+  5,000 ms, and `Timeout.InfiniteTimeSpan` waits without a limit.
   `RecreateStream` keeps the callback; offsets restart on the new stream. After a stream
   failure, callbacks can still run after `Close()` returns, until `Dispose()`, and some
   `OnError` calls may not arrive.
@@ -108,5 +108,4 @@
   and the `OAuthToken` class (`AccessToken`, `ExpiresAt`). Tracks the new FFI
   functions `zerobus_get_token` and `zerobus_free_token`.
 - Added the `IAckCallback` interface, the `StreamConfigurationOptions.AckCallback` and
-  `StreamConfigurationOptions.CallbackMaxWaitTimeMs` properties, and the
-  `StreamConfigurationOptions.CallbackWaitForever` constant (Beta).
+  `StreamConfigurationOptions.CallbackMaxWaitTime` properties (Beta).

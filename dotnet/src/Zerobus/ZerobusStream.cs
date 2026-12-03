@@ -306,7 +306,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// after you have finished any recovery operations. With an ack callback,
     /// <c>Close()</c>, <c>CloseAsync()</c> and <c>Dispose()</c> also wait for
     /// pending callbacks, for up to
-    /// <see cref="StreamConfigurationOptions.CallbackMaxWaitTimeMs"/>.
+    /// <see cref="StreamConfigurationOptions.CallbackMaxWaitTime"/>.
     /// </remarks>
     /// <exception cref="ZerobusException">
     /// Thrown if flush or close fails.

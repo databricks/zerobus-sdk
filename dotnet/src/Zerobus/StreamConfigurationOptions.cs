@@ -99,25 +99,30 @@ public sealed record StreamConfigurationOptions
     /// </summary>
     public IAckCallback? AckCallback { get; init; }
 
+    private TimeSpan? _callbackMaxWaitTime;
+
     /// <summary>
-    /// Maximum time in milliseconds that <c>Close()</c> and <c>Dispose()</c> wait for
-    /// pending <see cref="AckCallback"/> calls before they drop them (Beta).
-    /// <list type="bullet">
-    ///   <item><c>null</c> — The SDK default, 5,000 (5 seconds).</item>
-    ///   <item>A value — Wait up to that many milliseconds (<c>0</c> drops them at once).</item>
-    ///   <item><see cref="CallbackWaitForever"/> — Wait until every pending callback has run.</item>
-    /// </list>
+    /// Maximum time <c>Close()</c> and <c>Dispose()</c> wait for pending callbacks (Beta).
+    /// <c>null</c> uses the 5-second default, <see cref="Timeout.InfiniteTimeSpan"/>
+    /// waits without a limit, and <see cref="TimeSpan.Zero"/> drops them at once.
+    /// Positive values round up to whole milliseconds. Other negative values are invalid.
     /// When <c>Close()</c> returns, all callbacks have run, unless its wait for
-    /// them took longer than this (default 5 s).
+    /// them took longer than this.
     /// Has no effect without an <see cref="AckCallback"/>.
     /// Default: null.
     /// </summary>
-    public ulong? CallbackMaxWaitTimeMs { get; init; }
-
-    /// <summary>
-    /// Set as <see cref="CallbackMaxWaitTimeMs"/> to wait for every pending ack callback (Beta).
-    /// </summary>
-    public const ulong CallbackWaitForever = ulong.MaxValue;
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative and not infinite.</exception>
+    public TimeSpan? CallbackMaxWaitTime
+    {
+        get => _callbackMaxWaitTime;
+        init
+        {
+            if (value is { } wait && wait < TimeSpan.Zero && wait != Timeout.InfiniteTimeSpan)
+                throw new ArgumentOutOfRangeException(nameof(CallbackMaxWaitTime), value,
+                    "The wait must be non-negative or Timeout.InfiniteTimeSpan.");
+            _callbackMaxWaitTime = value;
+        }
+    }
 
     /// <summary>
     /// Returns the default configuration options.
