@@ -436,7 +436,6 @@ class sync:
             unity_catalog_url: str,
             application_name: Optional[str] = None,
             connection_per_stream: bool = True,
-            *,
             producer_id: Optional[str] = None,
         ) -> None:
             """
@@ -715,7 +714,6 @@ class aio:
             unity_catalog_url: str,
             application_name: Optional[str] = None,
             connection_per_stream: bool = True,
-            *,
             producer_id: Optional[str] = None,
         ) -> None:
             """
