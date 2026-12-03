@@ -47,11 +47,11 @@
   (`recovery_retries`). Other exceptions stay permanent. Migration: a provider
   that already throws a retryable `ZerobusException` was failing the stream at
   once; it now retries. Throw a non-retryable `ZerobusException` or another
-  exception type to keep the old behavior. When recovery is off or retries are spent, the caller gets the
-  retryable error `Token fetch failed: Headers provider error: <msg>`, not
-  `Invalid argument: Headers provider error: <msg>.`. A prebuilt
-  `ZEROBUS_FFI_LIBRARY` must match the C++ SDK version; replace it with the
-  matching library when upgrading.
+  exception type to keep the old behavior. When recovery is off or retries are
+  spent, the caller gets the retryable error `Token fetch failed: Headers
+  provider error: <msg>`, not `Invalid argument: Headers provider error:
+  <msg>.`. A prebuilt `ZEROBUS_FFI_LIBRARY` must match the C++ SDK version;
+  replace it with the matching library when upgrading.
 - Arrow stream creation errors report the right `is_retryable()` value. A
   temporary failure, such as a retryable headers provider error, throws
   `ZerobusException` with `is_retryable()` true. Bad input stays non-retryable.
