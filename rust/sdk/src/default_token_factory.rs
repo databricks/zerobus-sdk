@@ -554,12 +554,12 @@ impl DefaultTokenFactory {
 
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
-            let error_body = resp
-                .text()
-                .await
-                .unwrap_or_else(|_| "Failed to read error body".to_string());
+            let body = resp.text().await.unwrap_or_default();
 
-            return Err(Self::classify_status_code(status_code, error_body));
+            return Err(Self::classify_status_code(
+                status_code,
+                oauth_error_details(&body),
+            ));
         }
 
         // Read the body before parsing it, so a timeout or dropped connection
@@ -625,7 +625,7 @@ impl DefaultTokenFactory {
     /// # Arguments
     ///
     /// * `status_code` - HTTP status code (e.g., 404, 500)
-    /// * `message` - Error message or response body
+    /// * `message` - Sanitized error details, never a raw response body
     ///
     /// # Returns
     ///
@@ -719,6 +719,39 @@ impl DefaultTokenFactory {
         }
 
         Ok((catalog.to_string(), schema.to_string(), table.to_string()))
+    }
+}
+
+/// Longest `error` or `error_description` value, in characters, kept in an error.
+const MAX_OAUTH_ERROR_FIELD_CHARS: usize = 256;
+
+/// Summarizes a token endpoint error body as its OAuth `error` and
+/// `error_description` fields. Everything else in the body is dropped, because
+/// the body is arbitrary server or gateway text and the error is logged and
+/// surfaced to users.
+fn oauth_error_details(body: &str) -> String {
+    let parsed: Option<serde_json::Value> = serde_json::from_str(body).ok();
+    let field = |name: &str| {
+        let value = parsed.as_ref()?.get(name)?.as_str()?;
+        let flattened = value
+            .split(|c: char| c.is_control() || c.is_whitespace())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let capped: String = flattened
+            .chars()
+            .take(MAX_OAUTH_ERROR_FIELD_CHARS)
+            .collect();
+        (!capped.is_empty()).then_some(capped)
+    };
+
+    match (field("error"), field("error_description")) {
+        (Some(error), Some(description)) => {
+            format!("error: {error}, error_description: {description}")
+        }
+        (Some(error), None) => format!("error: {error}"),
+        (None, Some(description)) => format!("error_description: {description}"),
+        (None, None) => "response body omitted".to_string(),
     }
 }
 
@@ -1104,5 +1137,136 @@ mod tests {
         let capped =
             DefaultTokenFactory::cap_ttl_to_subject_jwt(Some(Duration::from_secs(3600)), &subject);
         assert_eq!(capped, Some(Duration::ZERO));
+    }
+
+    const SENTINEL: &str = "sentinel-secret-9f3a";
+
+    /// Serves every request with `status` and `body` and returns the base URL.
+    fn error_endpoint(status: u16, body: &str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let response = format!(
+            "HTTP/1.1 {status} Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 8192];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        url
+    }
+
+    /// Runs the same failing response through every token request path.
+    async fn all_path_errors(status: u16, body: &str) -> Vec<ZerobusError> {
+        let url = error_endpoint(status, body);
+        let table = "main.default.events";
+        let client_credentials =
+            DefaultTokenFactory::fetch_token_inner(&url, table, "id", "secret", "123")
+                .await
+                .err()
+                .unwrap();
+        let exchange =
+            DefaultTokenFactory::fetch_exchanged_token_inner(&url, table, None, "subject", "123")
+                .await
+                .err()
+                .unwrap();
+        let direct = DefaultTokenFactory::send_token_request(
+            &reqwest::Client::new(),
+            &format!("{url}/oidc/v1/token"),
+            &[("grant_type", "client_credentials".to_string())],
+            None,
+        )
+        .await
+        .err()
+        .unwrap();
+        vec![client_credentials, exchange, direct]
+    }
+
+    #[tokio::test]
+    async fn token_error_reports_status_error_and_description() {
+        let body =
+            r#"{"error":"invalid_client","error_description":"Client authentication failed"}"#;
+        for err in all_path_errors(401, body).await {
+            assert!(matches!(err, ZerobusError::InvalidUCTokenError(_)));
+            assert_eq!(
+                err.to_string(),
+                "Specified UC token is in invalid format: Client error (401): error: invalid_client, error_description: Client authentication failed."
+            );
+        }
+        for err in all_path_errors(503, body).await {
+            assert!(matches!(err, ZerobusError::TokenFetchError(_)));
+            assert!(err.is_retryable());
+            assert!(err
+                .to_string()
+                .contains("Unity catalog server error (503): error: invalid_client"));
+        }
+    }
+
+    #[tokio::test]
+    async fn token_error_never_includes_other_body_content() {
+        let bodies = [
+            format!("upstream said: Bearer {SENTINEL}"),
+            format!(
+                r#"{{"error":"invalid_grant","access_token":"{SENTINEL}","detail":"{SENTINEL}"}}"#
+            ),
+            format!(r#"{{"error":{{"nested":"{SENTINEL}"}},"error_description":["{SENTINEL}"]}}"#),
+        ];
+        for body in &bodies {
+            for status in [400, 502] {
+                for err in all_path_errors(status, body).await {
+                    for text in [err.to_string(), format!("{err:?}")] {
+                        assert!(!text.contains(SENTINEL), "leaked in: {text}");
+                    }
+                }
+            }
+        }
+        for err in all_path_errors(400, &bodies[0]).await {
+            assert!(err
+                .to_string()
+                .ends_with("Client error (400): response body omitted."));
+        }
+    }
+
+    #[tokio::test]
+    async fn token_error_caps_and_flattens_fields() {
+        let long = "x".repeat(1000);
+        let body = serde_json::json!({
+            "error": "invalid_request\r\nsecond line\u{1b}[31m",
+            "error_description": format!("first\nsecond\t{long}"),
+        })
+        .to_string();
+        for err in all_path_errors(400, &body).await {
+            let text = err.to_string();
+            assert!(!text.contains(['\n', '\r', '\t', '\u{1b}']), "{text}");
+            assert!(text.contains("error: invalid_request second line [31m, "));
+            assert!(text.contains("error_description: first second xxx"));
+            assert!(text.matches('x').count() <= MAX_OAUTH_ERROR_FIELD_CHARS);
+        }
+    }
+
+    #[test]
+    fn oauth_error_details_handles_partial_and_empty_fields() {
+        assert_eq!(
+            oauth_error_details(r#"{"error":"invalid_scope"}"#),
+            "error: invalid_scope"
+        );
+        assert_eq!(
+            oauth_error_details(r#"{"error_description":"nope"}"#),
+            "error_description: nope"
+        );
+        assert_eq!(
+            oauth_error_details(r#"{"error":""}"#),
+            "response body omitted"
+        );
+        assert_eq!(
+            oauth_error_details(r#"{"error":7}"#),
+            "response body omitted"
+        );
+        assert_eq!(oauth_error_details(""), "response body omitted");
     }
 }
