@@ -36,6 +36,7 @@ const userAgentPrefix = "zerobus-sdk-go-purego/" + version
 // HeadersProvider supplies the gRPC authentication metadata for a stream.
 // Implement it to plug in custom authentication with CreateStreamWithProvider;
 // the built-in OAuth path (CreateStream) provides one for you.
+// A user-agent header returned by a HeadersProvider is not sent.
 //
 // GetHeaders may block on token minting (bounded by ctx).
 // Invalidate should drop cached credentials and return quickly.
