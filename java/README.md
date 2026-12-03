@@ -15,6 +15,8 @@ The Databricks Zerobus Ingest SDK for Java provides a high-performance client fo
   - [JSON Examples](#json-examples)
   - [Arrow Flight Examples](#arrow-flight-examples)
 - [Authentication](#authentication)
+  - [TLS Configuration](#tls-configuration)
+  - [Binary Headers](#binary-headers)
 - [API Styles](#api-styles)
   - [Offset-Based API (Recommended)](#offset-based-api-recommended)
   - [Future-Based API (Deprecated)](#future-based-api-deprecated)
@@ -94,11 +96,11 @@ On Linux, the libc flavor (glibc vs musl) is detected at runtime. To override de
 ### Dependencies
 
 **When using Maven or Gradle** (regular JAR, recommended):
-- `protobuf-java` and `slf4j-api` are pulled transitively from the published POM. Do not redeclare them unless you need a different version.
-- Add an SLF4J implementation such as [`slf4j-simple` 2.0.17](https://mvnrepository.com/artifact/org.slf4j/slf4j-simple/2.0.17) or [`logback-classic` 1.4.14](https://mvnrepository.com/artifact/ch.qos.logback/logback-classic/1.4.14). The SDK depends on the SLF4J API only.
+- The regular JAR does not bring in `protobuf-java`. Declare it in your build file. The SDK is built and tested against protobuf-java 4.33.0, which the fat JAR bundles. From SDK v1.9.0, protobuf-java 3.25.x is supported too, and that release is tested with 3.25.9. Maven uses the version your project declares directly. Gradle picks the highest version in the graph, so if another dependency in your graph brings a newer protobuf-java, force the 3.25.x version you declare (for example with `resolutionStrategy.force`). Check the resolved version with `dependencies`.
+- `slf4j-api` must be on the classpath. An SLF4J implementation such as [`slf4j-simple` 2.0.17](https://mvnrepository.com/artifact/org.slf4j/slf4j-simple/2.0.17) or [`logback-classic` 1.4.14](https://mvnrepository.com/artifact/ch.qos.logback/logback-classic/1.4.14) brings in a matching `slf4j-api`. Avoid declaring `slf4j-api` directly: a 2.x declaration overrides the 1.x API that a binding such as `log4j-slf4j-impl` expects, and then its logging silently stops.
 
 **When using the fat JAR** (standalone scripts or CLI tools without a build system):
-- No additional dependencies required - all dependencies are bundled
+- No additional dependencies required - all dependencies are bundled. The bundled `protobuf-java` is 4.33.0. If your application uses protobuf-java 3.x, use the regular JAR with your build tool instead, because the bundled 4.x protobuf classes take precedence over yours when the fat JAR comes first on the classpath.
 
 **When shrinking or obfuscating with ProGuard or R8**: keep `com.databricks.zerobus.**`
 (for example `-keep class com.databricks.zerobus.** { *; }`). The native library binds the SDK's
@@ -143,7 +145,7 @@ to load.
 
 - **Java**: 8 or higher to run a published JAR. Building and testing from source requires JDK 11 or higher.
 - **Maven**: 3.6 or higher - [Download Maven](https://maven.apache.org/download.cgi)
-- **Protocol Buffers Compiler** (`protoc`): 33.0 - [Download protoc](https://github.com/protocolbuffers/protobuf/releases/tag/v33.0) (for compiling your own `.proto` schemas)
+- **Protocol Buffers Compiler** (`protoc`): not needed on your `PATH` to build the SDK. Maven downloads the `protoc` version set in the POM. Compiling your own schemas needs a standalone `protoc`; see [Define Your Protocol Buffer Schema](#define-your-protocol-buffer-schema).
 
 ## Quick Start User Guide
 
@@ -166,6 +168,11 @@ Add the SDK as a dependency in your `pom.xml`:
         <artifactId>zerobus-ingest-sdk</artifactId>
         <version>1.4.0</version>
     </dependency>
+    <dependency>
+        <groupId>com.google.protobuf</groupId>
+        <artifactId>protobuf-java</artifactId>
+        <version>4.33.0</version>
+    </dependency>
 </dependencies>
 ```
 
@@ -174,10 +181,11 @@ Or with Gradle (`build.gradle`):
 ```groovy
 dependencies {
     implementation 'com.databricks:zerobus-ingest-sdk:1.4.0'
+    implementation 'com.google.protobuf:protobuf-java:4.33.0'
 }
 ```
 
-Add an SLF4J implementation (the SDK depends on `slf4j-api` only):
+Add an SLF4J implementation. It brings in `slf4j-api`, which the SDK uses:
 
 ```xml
 <dependency>
@@ -280,7 +288,14 @@ Create `pom.xml`:
             <version>1.4.0</version>
         </dependency>
 
-        <!-- SLF4J implementation (the SDK depends on slf4j-api only) -->
+        <!-- protobuf-java runtime the SDK is built against; with SDK v1.9.0 or later you can declare 3.25.x instead -->
+        <dependency>
+            <groupId>com.google.protobuf</groupId>
+            <artifactId>protobuf-java</artifactId>
+            <version>4.33.0</version>
+        </dependency>
+
+        <!-- SLF4J implementation (brings in the slf4j-api the SDK uses) -->
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-simple</artifactId>
@@ -316,15 +331,13 @@ message AirQuality {
 }
 ```
 
-**Compile the protobuf:**
+**Compile the protobuf** with a standalone `protoc` installed locally. Use the release that matches the protobuf-java runtime your application declares: 33.0 for 4.33.0, or 25.x for 3.25.x (see [Dependencies](#dependencies)). [Download protoc](https://github.com/protocolbuffers/protobuf/releases)
 
 ```bash
 protoc --java_out=src/main/java src/main/proto/record.proto
 ```
 
 This generates `src/main/java/com/example/proto/Record.java`.
-
-**Note**: Ensure you have `protoc` version 33.0 installed. [Download protoc](https://github.com/protocolbuffers/protobuf/releases/tag/v33.0) if needed. The generated Java files are compatible with `protobuf-java` 4.33.0.
 
 ### Generate Protocol Buffer Schema from Unity Catalog (Alternative)
 
@@ -848,6 +861,81 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
 See [`examples/json/FederatedAuthExample.java`](examples/json/FederatedAuthExample.java) for a
 complete example.
 
+### TLS Configuration
+
+By default the SDK trusts the operating system's CA certificates. To trust a private CA, present a
+client certificate for mutual TLS, or check the server certificate against a different name, pass
+`TlsOptions` to a `ZerobusSdk` built with `ZerobusSdk.builder()`. These settings apply to the gRPC connection to the Zerobus endpoint only. OAuth and federated token
+requests to the workspace URL trust the operating system's CA certificates and the SDK's bundled
+public roots, ignore TlsOptions, and present no client certificate. A workspace behind a private CA
+must therefore be trusted by the operating system.
+
+```java
+TlsOptions tls = TlsOptions.builder()
+    .trustSystemRoots(false)
+    .addCaCertificateFile("/etc/zerobus/ca.pem")
+    .clientIdentityFiles("/etc/zerobus/tls.crt", "/etc/zerobus/tls.key")
+    .domainName("zerobus.example.com")
+    .build();
+
+try (ZerobusSdk sdk = ZerobusSdk.builder()
+        .serverEndpoint(serverEndpoint)
+        .unityCatalogEndpoint(workspaceUrl)
+        .tlsOptions(tls)
+        .build()) {
+    // Create streams with sdk.streamBuilder()
+}
+```
+
+- `trustSystemRoots(false)` trusts only the CA certificates you add. At least one CA certificate
+  is required in that case.
+- `addCaCertificatePem(...)` and `clientIdentityPem(certPem, keyPem)` take PEM text instead of
+  paths. Use them when the certificates come from a secret store rather than the file system.
+- `domainName(...)` checks the server certificate against a name other than the endpoint host. Pass
+  a DNS name or an IP address, for example `zerobus.example.com`, not a URL. A value with a scheme,
+  a port, a path or query, brackets, whitespace, or a control character fails with
+  `IllegalArgumentException` when the builder is called. Another malformed name passes this check
+  and fails when the SDK sets up TLS for the connection. Whether recovery retries that failure
+  depends on the rest of the TLS configuration.
+
+Certificate files are read each time the SDK opens a connection, so a rotated certificate takes
+effect without restarting the process. Replace the certificate and its key together, for example by
+writing both into a new directory and switching a symbolic link to it, as Kubernetes secret volumes
+do. Use absolute paths.
+
+A missing or unreadable file fails stream creation with a `NonRetriableException` that names the
+file, and the SDK does not retry it. Rotating by deleting a file and then writing its replacement can
+therefore fail a stream that is created or recovered during the gap. Switch to the new files with a
+single rename or symbolic link change instead. Content the SDK cannot use, such as a file with no
+certificate, fails with a `ZerobusException`, which is retried, because a rotation may be in
+progress.
+
+With `connectionPerStream(true)`, each new stream reads the files again and reports any failure.
+With `connectionPerStream(false)`, JSON, protobuf and Avro streams share one channel, and the next
+stream of those formats reads changed files again. If the SDK cannot apply the new settings locally,
+that stream keeps the previous channel without reporting the failure, until local setup succeeds; a
+readable certificate or key that the server rejects in the handshake fails the stream. Arrow streams
+open their own channel and always read the files themselves.
+
+### Binary Headers
+
+A `HeadersProvider` header whose name ends in `-bin` is sent as binary gRPC metadata. Its value must
+be the standard base64 encoding of the bytes, padded or unpadded. The SDK decodes the value before
+sending it:
+
+```java
+HeadersProvider provider = () -> {
+    Map<String, String> headers = new HashMap<>();
+    headers.put("authorization", "Bearer " + fetchToken());
+    headers.put("x-databricks-zerobus-table-name", tableName);
+    headers.put("x-context-bin", Base64.getEncoder().encodeToString(contextBytes));
+    return headers;
+};
+```
+
+Any other header value is sent as ASCII text. Names beginning with `grpc-` and ending in `-bin` are
+reserved for gRPC and are rejected.
+
 ---
 
 ## API Styles
@@ -1009,7 +1097,7 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
 | `maxInflightRecords` | 1000000 | Maximum number of unacknowledged records |
 | `recovery` | true | Enable automatic stream recovery |
 | `recoveryTimeoutMs` | 15000 | Timeout for recovery operations (ms) |
-| `recoveryBackoffMs` | 2000 | Delay between recovery attempts (ms) |
+| `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
 | `recoveryRetries` | 4 | Maximum number of recovery attempts |
 | `flushTimeoutMs` | 300000 | Timeout for flush operations (ms) |
 | `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms) |
@@ -1024,7 +1112,7 @@ Used with `ZerobusArrowStream`. Build via `ArrowStreamConfigurationOptions.build
 | `maxInflightBatches` | 1000 | Maximum number of unacknowledged Arrow batches |
 | `recovery` | true | Enable automatic stream recovery |
 | `recoveryTimeoutMs` | 15000 | Timeout for recovery operations (ms) |
-| `recoveryBackoffMs` | 2000 | Delay between recovery attempts (ms) |
+| `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a server-initiated rotation waits 0.5 to 1.5 times this value |
 | `recoveryRetries` | 4 | Maximum number of recovery attempts |
 | `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms) |
 | `flushTimeoutMs` | 300000 | Timeout for flush operations (ms) |
@@ -1036,7 +1124,7 @@ Used with `ZerobusArrowStream`. Build via `ArrowStreamConfigurationOptions.build
 
 ## Logging
 
-The Databricks Zerobus Ingest SDK for Java uses the standard [SLF4J logging framework](https://www.slf4j.org/). The SDK only depends on `slf4j-api`, which means **you need to add an SLF4J implementation** to your classpath to see log output.
+The Databricks Zerobus Ingest SDK for Java uses the standard [SLF4J logging framework](https://www.slf4j.org/). The SDK uses `slf4j-api`, which must be on your classpath. An SLF4J implementation brings it in. **You need to add an SLF4J implementation** to your classpath to see log output.
 
 ### Adding a Logging Implementation
 
@@ -1191,6 +1279,15 @@ aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, pass `false`; shared multiplexing is
 recommended there to reduce connection overhead.
 
+**Static methods:**
+
+```java
+ZerobusSdkBuilder builder()
+```
+Returns a [`ZerobusSdkBuilder`](#zerobussdkbuilder) for setting the endpoints, the application name,
+the connection mode, and [TLS options](#tls-configuration). The constructors above remain available
+and create an SDK with the same defaults.
+
 **Methods:**
 
 ```java
@@ -1271,6 +1368,36 @@ Same as above with custom configuration. _Deprecated — use [`streamBuilder()`]
 CompletableFuture<ZerobusArrowStream> recreateArrowStream(ZerobusArrowStream closedStream)
 ```
 Recreates an Arrow stream from a closed stream, re-ingesting unacknowledged batches and flushing.
+
+---
+
+### ZerobusSdkBuilder
+
+Fluent builder for `ZerobusSdk`, returned by [`ZerobusSdk.builder()`](#zerobussdk). Only
+`serverEndpoint` is required.
+
+- `serverEndpoint(String)` - The Zerobus gRPC endpoint. Required.
+- `unityCatalogEndpoint(String)` - The Databricks workspace URL, used for Unity Catalog and OAuth.
+  Streams that use a `HeadersProvider` can omit it.
+- `applicationName(String)` - Application identifier for the `user-agent` header. Pass `null` to omit.
+- `connectionPerStream(boolean)` - Dedicated connection per JSON/protobuf stream. Defaults to `true`.
+- `tlsOptions(TlsOptions)` - TLS settings. Defaults to the operating system's CA certificates.
+- `build()` - Creates the SDK. Throws `IllegalStateException` if the server endpoint is not set.
+
+---
+
+### TlsOptions
+
+Immutable TLS settings, created with `TlsOptions.builder()` and passed to
+`ZerobusSdkBuilder.tlsOptions(...)`. See [TLS Configuration](#tls-configuration).
+
+- `trustSystemRoots(boolean)` - Also trust the operating system's CA certificates. Defaults to `true`.
+- `addCaCertificatePem(String)`, `addCaCertificateFile(String)` - Trust more CA certificates, as PEM text or a PEM file. Call more than once to add several.
+- `clientIdentityPem(String certPem, String keyPem)`, `clientIdentityFiles(String certPath, String keyPath)` - Client certificate chain and key for mutual TLS.
+- `domainName(String)` - Server name to check the certificate against. Rejects a pasted URL.
+- `build()` - Returns the options. Throws `IllegalStateException` if `trustSystemRoots(false)` is set without a CA certificate.
+
+`toString()` reports counts and the kind of client identity. It never includes certificate or key material.
 
 ---
 
@@ -1615,7 +1742,7 @@ Sets the recovery operation timeout in milliseconds (default: 15000).
 ```java
 StreamConfigurationOptionsBuilder setRecoveryBackoffMs(int recoveryBackoffMs)
 ```
-Sets the delay between recovery attempts in milliseconds (default: 2000).
+Sets the base delay between stream creation and recovery retries in milliseconds (default: 2000). Each wait is this value plus random jitter of up to the same amount, so it lies between this value and twice this value. A longer server RetryInfo delay takes the place of this value in both, so a 60 s delay waits 60 to 120 s.
 
 ```java
 StreamConfigurationOptionsBuilder setRecoveryRetries(int recoveryRetries)
