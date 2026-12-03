@@ -23,13 +23,13 @@
 
 ### Breaking Changes
 
-- A custom `HeadersProvider` can report a temporary failure. Throw
+- A custom `HeadersProvider` can now report a temporary failure. Throw
   `ZerobusException` with `is_retryable` set to true from `get_headers()` and
   the SDK retries it when `recovery` is enabled and retry attempts remain
   (`recovery_retries`). Other exceptions stay permanent. Migration: a provider
-  that already throws a retryable `ZerobusException` now retries. Throw a
-  non-retryable `ZerobusException` or another exception type to keep the old
-  behavior. When recovery is off or retries are spent, the caller gets the
+  that already throws a retryable `ZerobusException` was failing the stream at
+  once; it now retries. Throw a non-retryable `ZerobusException` or another
+  exception type to keep the old behavior. When recovery is off or retries are spent, the caller gets the
   retryable error `Token fetch failed: Headers provider error: <msg>`, not
   `Invalid argument: Headers provider error: <msg>.`. A prebuilt
   `ZEROBUS_FFI_LIBRARY` must match the C++ SDK version; replace it with the
