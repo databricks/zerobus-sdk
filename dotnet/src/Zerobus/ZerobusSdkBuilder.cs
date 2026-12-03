@@ -125,7 +125,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// application name. The value is trimmed; a blank value means no
     /// producer id, and the last call wins.
     /// A <c>User-Agent</c> returned by a headers provider is sent before the
-    /// SDK value.
+    /// SDK value in the same header.
     /// </summary>
     /// <param name="producerId">
     /// The producer id. After trimming, at most 128 bytes of ASCII letters,

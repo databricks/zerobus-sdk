@@ -22,7 +22,8 @@ use tracing::error;
 /// The SDK sets the HTTP `user-agent` header itself. A `user-agent` value
 /// returned from `get_headers` is sent before the SDK value in the same header.
 /// Use [`ZerobusSdkBuilder::application_name`](crate::ZerobusSdkBuilder::application_name)
-/// to customize it.
+/// or [`ZerobusSdkBuilder::producer_id`](crate::ZerobusSdkBuilder::producer_id)
+/// to customize the SDK value.
 ///
 /// # Examples
 ///

@@ -106,7 +106,7 @@ is longer than 128 bytes after trimming, is not valid UTF-8, or holds a byte
 other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``. A blank
 value means no producer id, and the last call wins. A null `value` is a no-op
 and keeps the earlier id. A `user-agent` value returned by a
-`HeadersProviderCallback` is sent before the SDK value.
+`HeadersProviderCallback` is sent before the SDK value in the same header.
 
 ### Async stream creation callback
 

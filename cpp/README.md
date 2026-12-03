@@ -255,7 +255,7 @@ Arrow IPC payloads are compressed with ZSTD by default. To use LZ4 or send uncom
 
 ### Custom authentication
 
-A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value.
+A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header.
 
 ```cpp
 class MyProvider : public zerobus::HeadersProvider {
@@ -353,7 +353,8 @@ is longer than 128 bytes after trimming or holds a byte other than an ASCII
 letter, digit or one of
 ``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last call
 wins. `producer_id()` throws `ZerobusException` on an embedded NUL. A
-`user-agent` value returned by a `HeadersProvider` is sent before the SDK value.
+`user-agent` value returned by a `HeadersProvider` is sent before the SDK value
+in the same header.
 
 `SdkBuilder::connection_per_stream(bool)` controls connection ownership for
 JSON/protobuf streams. It defaults to `true`, giving every stream a dedicated
@@ -388,7 +389,7 @@ the FFI defaults.
 | `max_inflight_requests` | `std::size_t` | 1,000,000 | Maximum unacknowledged requests in flight |
 | `recovery` | `bool` | `true` | Enable automatic stream recovery on failure |
 | `recovery_timeout_ms` | `std::uint64_t` | 15,000 | Total time budget for a recovery attempt (ms) |
-| `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Backoff between recovery retries (ms) |
+| `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
 | `recovery_retries` | `std::uint32_t` | 4 | Number of recovery retries before giving up |
 | `server_lack_of_ack_timeout_ms` | `std::uint64_t` | 60,000 | How long to wait for a server ack before the stream is considered stalled (ms) |
 | `flush_timeout_ms` | `std::uint64_t` | 300,000 | Time budget for `flush()` / `close()` (ms) |
@@ -404,7 +405,7 @@ the FFI defaults.
 | `max_inflight_batches` | `std::size_t` | 1,000 | Maximum unacknowledged batches in flight |
 | `recovery` | `bool` | `true` | Enable automatic stream recovery on failure |
 | `recovery_timeout_ms` | `std::uint64_t` | 15,000 | Total time budget for a recovery attempt (ms) |
-| `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Backoff between recovery retries (ms) |
+| `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a server-initiated rotation waits 0.5 to 1.5 times this value |
 | `recovery_retries` | `std::uint32_t` | 4 | Number of recovery retries before giving up |
 | `server_lack_of_ack_timeout_ms` | `std::uint64_t` | 60,000 | How long to wait for a server ack before the stream is considered stalled (ms) |
 | `flush_timeout_ms` | `std::uint64_t` | 300,000 | Time budget for `flush()` / `close()` (ms) |

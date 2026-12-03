@@ -170,6 +170,21 @@ const UNRETRIABLE_STATUS_CODES: &[GrpcCode] = &[
 ];
 
 impl ZerobusError {
+    /// The delay the server asked for before a retry, when this is a
+    /// `ResourceExhausted` status that carried a `RetryInfo`.
+    pub(crate) fn server_retry_delay(&self) -> Option<std::time::Duration> {
+        match self {
+            ZerobusError::CreateStreamError(status)
+            | ZerobusError::StreamClosedError(status)
+            | ZerobusError::UnaryIngestError(status)
+                if status.code() == GrpcCode::ResourceExhausted =>
+            {
+                status.retry_delay()
+            }
+            _ => None,
+        }
+    }
+
     /// Classify a `tonic::Status` returned by the server during stream setup.
     ///
     /// If the server attached a schema-validation `ErrorInfo` detail (reason

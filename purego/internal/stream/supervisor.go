@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
@@ -37,6 +38,16 @@ func (cs *CoreStream[Req, Resp]) supervise(lifecycleCtx, firstOpenCtx context.Co
 
 	var err error
 	failedAttempts := 0
+	// Whether the current run of failures began with an established stream
+	// failing rather than with an Open failing. Like the Rust core
+	// (rust/sdk/src/stream/grpc/supervisor.rs), the loss of an established
+	// stream does not spend a retry: recovery gets RecoveryRetries+1
+	// reconnect attempts, with a backoff before each, including the first.
+	afterLostStream := false
+	// The failure whose server RetryInfo delay, if any, applies to the next
+	// backoff. It is cleared once that backoff has been waited out, so a later
+	// wait, for example after a pause, doesn't apply the same delay again.
+	var retryHint error
 	openedOnce := false
 	initialAuthRefreshUsed := false
 superviseLoop:
@@ -51,7 +62,11 @@ superviseLoop:
 		}
 
 		if failedAttempts > 0 {
-			if !cs.cfg.Recovery.enabled() || failedAttempts > cs.cfg.RecoveryRetries {
+			budget := cs.cfg.RecoveryRetries
+			if afterLostStream && budget < math.MaxInt {
+				budget++
+			}
+			if !cs.cfg.Recovery.enabled() || failedAttempts > budget {
 				err = fmt.Errorf("stream: recovery exhausted after %d attempt(s): %w",
 					failedAttempts, err)
 				break
@@ -60,9 +75,13 @@ superviseLoop:
 			if !openedOnce {
 				backoffCtx = firstOpenCtx
 			}
-			timer := time.NewTimer(cs.cfg.RecoveryBackoff)
+			// Jittered, and at least the server's RetryInfo delay when it sent one,
+			// matching the Rust core, so streams rejected together don't all retry
+			// together.
+			timer := time.NewTimer(retryDelay(cs.cfg.RecoveryBackoff, retryHint))
 			select {
 			case <-timer.C:
+				retryHint = nil
 			case <-lifecycleCtx.Done():
 				timer.Stop()
 				return
@@ -101,6 +120,7 @@ superviseLoop:
 		// Reset after durable progress or sufficient connection uptime.
 		if resetRecoveryBudget {
 			failedAttempts = 0
+			afterLostStream = false
 		}
 
 		// Pauses do not consume the retry budget.
@@ -125,7 +145,8 @@ superviseLoop:
 
 		if runErr == nil {
 			// Server closed the stream cleanly (EOF). Treat as a retryable
-			// disconnect and recover.
+			// disconnect and recover. Unlike the Rust gRPC path, which reconnects at once
+			// after a clean end of stream, this waits the retry delay first.
 			runErr = fmt.Errorf("stream: server closed the stream")
 		}
 
@@ -150,8 +171,18 @@ superviseLoop:
 		}
 
 		err = runErr
+		retryHint = runErr
 		if !isRetryable(runErr) && !initialAuthRefresh {
 			break
+		}
+		if !isOpenFailure {
+			// An established stream was lost. Failed opens before it don't count
+			// against its budget, once per run; a stream that keeps dying right
+			// after opening still uses up the budget, as before.
+			if !afterLostStream && failedAttempts > 0 {
+				failedAttempts = 0
+			}
+			afterLostStream = true
 		}
 		failedAttempts++
 	}

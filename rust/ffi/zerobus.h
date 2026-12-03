@@ -85,7 +85,7 @@ typedef struct CResult {
 /**
  * Function pointer type for the headers provider callback.
  * A `user-agent` value returned by a `HeadersProviderCallback` is sent before
- * the SDK value.
+ * the SDK value in the same header.
  * The callback should return a CHeaders struct
  * The caller is responsible for freeing the returned CHeaders using zerobus_free_headers
  */
@@ -467,7 +467,7 @@ void zerobus_sdk_builder_application_name(struct CZerobusSdkBuilder *builder, co
  * id, and fails if it is longer than 128 bytes after trimming, is not valid
  * UTF-8, or holds a byte other than an ASCII letter, digit or one of
  * ``!#$%&'*+-.^_`|~/``. The last call wins. A `user-agent` from a headers
- * provider is sent before the SDK value. Null is a no-op.
+ * provider is sent before the SDK value in the same header. Null is a no-op.
  */
 void zerobus_sdk_builder_producer_id(struct CZerobusSdkBuilder *builder, const char *value);
 
