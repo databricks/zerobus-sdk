@@ -185,7 +185,7 @@ func WithApplicationName(name string) SdkOption {
 // "zerobus-sdk-go/<version>[ producer/<id>][ <name>]". Leading
 // and trailing whitespace is trimmed. An empty or whitespace-only id means no
 // producer id, and the last WithProducerID wins. A user-agent returned by a
-// HeadersProvider is sent before the SDK value.
+// HeadersProvider is sent before the SDK value in the same header.
 //
 // NewZerobusSdkWithOptions returns a non-retryable construction error if the
 // id is longer than 128 bytes after trimming, holds a byte other than an ASCII letter, digit
@@ -232,7 +232,9 @@ func NewZerobusSdk(zerobusEndpoint, unityCatalogURL string) (*ZerobusSdk, error)
 //
 // Application names are trimmed before use, and blank values are ignored.
 // Invalid UTF-8, NUL bytes, and values that are invalid in an HTTP header cause
-// this function to return a non-retryable construction error.
+// this function to return a non-retryable construction error. An invalid
+// producer id (see WithProducerID) also causes a non-retryable construction
+// error.
 //
 // Existing callers that do not need options should continue to use
 // NewZerobusSdk.
@@ -373,7 +375,8 @@ func (s *ZerobusSdk) CreateStream(
 
 // HeadersProvider is an interface for providing custom authentication headers.
 // Implement this interface to provide custom authentication logic.
-// A user-agent value returned by a HeadersProvider is sent before the SDK value.
+// A user-agent value returned by a HeadersProvider is sent before the SDK value
+// in the same header.
 //
 // Example:
 //

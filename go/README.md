@@ -365,7 +365,7 @@ The SDK uses OAuth 2.0 client credentials flow:
 
 ### Custom Authentication
 
-For advanced use cases, you can implement the `HeadersProvider` interface to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value.
+For advanced use cases, you can implement the `HeadersProvider` interface to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header.
 
 > **Note:** The headers you provide must still conform to the authentication protocol expected by the Zerobus service. The default OAuth implementation serves as the reference for the required headers (`authorization` and `x-databricks-zerobus-table-name`). This feature provides flexibility in *how* you source your credentials, not in changing the authentication protocol itself.
 
@@ -485,7 +485,7 @@ trimmed; a blank id means no producer id, and the last `WithProducerID` wins.
 An id longer than 128 bytes after trimming, or with a byte other than an ASCII letter, digit
 or one of ``!#$%&'*+-.^_`|~/``, returns a non-retryable construction error. A
 `user-agent` value returned by a `HeadersProvider` is sent before the SDK
-value.
+value in the same header.
 
 Every JSON/protobuf stream gets a dedicated gRPC connection by default. Pass
 `WithConnectionPerStream(false)` to multiplex streams over one shared HTTP/2
@@ -1094,11 +1094,12 @@ Creates a new SDK instance.
 - `SdkOption` - An optional SDK-construction setting passed to
   `NewZerobusSdkWithOptions`
 - `WithApplicationName` - Appends a trimmed application identifier to the
-  default wire user-agent, `zerobus-sdk-go/<version>`; blank names are ignored
+  wire user-agent, `zerobus-sdk-go/<version>[ producer/<id>][ <name>]`; blank
+  names are ignored
 - `WithProducerID` - Adds a `producer/<id>` token to the user-agent, right after
   the SDK prefix and before the application name; a blank id means no
   producer id. A `user-agent` value returned by a `HeadersProvider` is sent
-  before the SDK value
+  before the SDK value in the same header
 - `WithConnectionPerStream` - Controls whether each JSON/protobuf stream gets a
   dedicated gRPC connection. The default is `true`; pass `false` to share one
   HTTP/2 connection
