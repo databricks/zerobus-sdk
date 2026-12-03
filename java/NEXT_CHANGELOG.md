@@ -52,6 +52,10 @@
 - The JNI library enables the Rust SDK's `eos` feature and adds the native
   methods for persistent streams. The native ABI version is now 4.
 
+- Bumped the native JNI ABI version to 4 for the native logging methods. Release a `jni/v*`
+  build from this source before the Java release, and rebuild any macOS dylibs that
+  `release-java.yml` imports through `macos-binaries-release`.
+
 ### Breaking Changes
 
 ### Deprecations

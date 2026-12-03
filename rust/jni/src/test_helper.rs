@@ -612,11 +612,15 @@ fn native_test_federated_provider_supplier_error<'local>(
 /// thread, so tests can check the native-to-SLF4J path end to end.
 #[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestEmitLog<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     level: jint,
     message: JString<'local>,
 ) {
+    guard(env, |env| native_test_emit_log(env, level, message));
+}
+
+fn native_test_emit_log(mut env: JNIEnv<'_>, level: jint, message: JString<'_>) {
     let message: String = match env.get_string(&message) {
         Ok(s) => s.into(),
         Err(_) => return,

@@ -25,6 +25,7 @@ use tracing_subscriber::layer::{Context, Filter, Layer, SubscriberExt};
 use tracing_subscriber::Registry;
 
 use crate::class_cache::{as_jclass, get_class_cache};
+use crate::errors::guard;
 use crate::runtime::get_jvm;
 
 const LEVEL_OFF: u8 = 0;
@@ -98,11 +99,11 @@ fn build_subscriber(
 
 #[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeLogBridge_nativeSetLogLevel<'local>(
-    _env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: jni::objects::JClass<'local>,
     level: jint,
 ) {
-    set_max_level(level);
+    guard(env, |_env| set_max_level(level));
 }
 
 fn level_code(level: &Level) -> u8 {

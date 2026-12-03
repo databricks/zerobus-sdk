@@ -179,6 +179,7 @@ public class ZerobusSdk implements AutoCloseable {
       TlsOptions tlsOptions) {
     this.serverEndpoint = serverEndpoint;
     this.unityCatalogEndpoint = unityCatalogEndpoint;
+    syncNativeLogLevel();
     logger.debug("Creating ZerobusSdk for endpoint: {}", serverEndpoint);
     this.nativeHandle =
         nativeCreateWithOptions(
