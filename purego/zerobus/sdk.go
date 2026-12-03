@@ -38,12 +38,13 @@ const userAgentPrefix = "zerobus-sdk-go-purego/" + version
 // CreateStreamWithProvider or NewUnaryClientWithProvider; the built-in OAuth
 // path (CreateStream, NewUnaryClient) provides one for you.
 //
-// GetHeaders may block on token minting (bounded by ctx). A unary client calls
-// it before every attempt, so cache credentials. A unary client retries an
-// error that implements IsRetryable() bool if it returns true. It retries other
-// errors unless they carry a terminal gRPC status or wrap a context error; it
-// retries an attempt timeout. Invalidate is called after an auth rejection. It
-// should drop cached credentials and return quickly.
+// GetHeaders may block on token minting, but it must return when ctx is done:
+// the SDK waits for it. A unary client calls it before every attempt, so cache
+// credentials. A unary client retries an error that implements
+// IsRetryable() bool if it returns true. It retries other errors unless they
+// carry a terminal gRPC status or wrap a context error; it retries an attempt
+// timeout. Invalidate is called after an auth rejection. It should drop cached
+// credentials and return quickly.
 type HeadersProvider = transport.HeadersProvider
 
 // NewStaticHeadersProvider returns a HeadersProvider that returns the same fixed
