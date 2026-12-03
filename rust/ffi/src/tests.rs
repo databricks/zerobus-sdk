@@ -1617,7 +1617,8 @@ fn test_headers_provider_malformed_headers_are_rejected() {
             ZerobusError::InvalidArgument(message) => {
                 let expected = format!(
                     "Headers provider error: callback returned {problem}; \
-                     return a header array from zerobus_alloc_header_array with every key and value set, \
+                     return a header array from zerobus_alloc_header_array \
+                     with every key and value set, \
                      or a count of 0"
                 );
                 assert_eq!(message, expected, "wrong message for {problem}")
