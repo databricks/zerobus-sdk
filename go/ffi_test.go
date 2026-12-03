@@ -175,6 +175,14 @@ func TestWithProducerID(t *testing.T) {
 	if options.producerID != "team/app-1" {
 		t.Errorf("WithProducerID did not normalize producer id, got %q", options.producerID)
 	}
+	WithProducerID("team/app-2")(&options)
+	if options.producerID != "team/app-2" {
+		t.Errorf("last WithProducerID did not replace producer id, got %q", options.producerID)
+	}
+	WithProducerID(" \t ")(&options)
+	if options.producerID != "" {
+		t.Errorf("blank WithProducerID did not clear producer id, got %q", options.producerID)
+	}
 }
 
 // producerIDBuildError builds an SDK with the given producer id and returns the
