@@ -654,6 +654,11 @@ func TestNewSendsComposedUserAgent(t *testing.T) {
 	if len(got) != 1 || !strings.HasPrefix(got[0], want) {
 		t.Errorf("user-agent = %q, want one value starting with %q", got, want)
 	}
+	for _, value := range got {
+		if strings.Contains(value, "provider/1.0") {
+			t.Errorf("user-agent = %q, want no provider user-agent", got)
+		}
+	}
 }
 
 func dialEcho(t *testing.T, srv *echoServer) *transport.Conn {
