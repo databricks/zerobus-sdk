@@ -149,7 +149,7 @@ pub extern "C" fn zerobus_sdk_builder_application_name(
 /// id, and fails if it is longer than 128 bytes after trimming, is not valid
 /// UTF-8, or holds a byte other than an ASCII letter, digit or one of
 /// ``!#$%&'*+-.^_`|~/``. The last call wins. A `user-agent` from a headers
-/// provider is sent before the SDK value. Null is a no-op.
+/// provider is sent before the SDK value in the same header. Null is a no-op.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_producer_id(
     builder: *mut CZerobusSdkBuilder,

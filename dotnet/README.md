@@ -107,7 +107,7 @@ name. Surrounding whitespace is trimmed. `Build()` throws a non-retryable
 `ZerobusException` if the id is longer than 128 bytes after trimming or holds a byte other than an ASCII letter, digit or one of
 ``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last call
 wins. A NUL character throws `ArgumentException`. A `User-Agent` value returned
-by an `IHeadersProvider` is sent before the SDK value.
+by an `IHeadersProvider` is sent before the SDK value in the same header.
 
 #### `CreateJsonStream`
 
@@ -341,7 +341,7 @@ stream.Close();
 
 ### `IHeadersProvider`
 
-Interface for custom authentication. A `User-Agent` value returned by an `IHeadersProvider` is sent before the SDK value.
+Interface for custom authentication. A `User-Agent` value returned by an `IHeadersProvider` is sent before the SDK value in the same header.
 
 ```csharp
 public class CustomHeadersProvider : IHeadersProvider

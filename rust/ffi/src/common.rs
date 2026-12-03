@@ -214,7 +214,7 @@ pub struct CHeaders {
 
 /// Function pointer type for the headers provider callback.
 /// A `user-agent` value returned by a `HeadersProviderCallback` is sent before
-/// the SDK value.
+/// the SDK value in the same header.
 /// The callback should return a CHeaders struct
 /// The caller is responsible for freeing the returned CHeaders using zerobus_free_headers
 pub type HeadersProviderCallback = extern "C" fn(user_data: *mut std::ffi::c_void) -> CHeaders;

@@ -255,7 +255,7 @@ Arrow IPC payloads are compressed with ZSTD by default. To use LZ4 or send uncom
 
 ### Custom authentication
 
-A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value.
+A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header.
 
 ```cpp
 class MyProvider : public zerobus::HeadersProvider {
@@ -353,7 +353,8 @@ is longer than 128 bytes after trimming or holds a byte other than an ASCII
 letter, digit or one of
 ``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last call
 wins. `producer_id()` throws `ZerobusException` on an embedded NUL. A
-`user-agent` value returned by a `HeadersProvider` is sent before the SDK value.
+`user-agent` value returned by a `HeadersProvider` is sent before the SDK value
+in the same header.
 
 `SdkBuilder::connection_per_stream(bool)` controls connection ownership for
 JSON/protobuf streams. It defaults to `true`, giving every stream a dedicated
