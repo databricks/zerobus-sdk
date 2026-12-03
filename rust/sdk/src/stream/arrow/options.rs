@@ -86,9 +86,15 @@ pub struct ArrowStreamConfigurationOptions {
     /// Default: 15,000 (15 seconds)
     pub recovery_timeout_ms: u64,
 
-    /// Backoff time in milliseconds between stream recovery retry attempts.
+    /// Base backoff time in milliseconds between stream creation and recovery retry attempts.
     ///
-    /// The SDK will wait this duration before attempting another recovery after a failure.
+    /// The SDK waits at least this long before retrying. Each wait is this value plus random jitter
+    /// of up to the same amount, so it lies between this value and twice this value. A longer
+    /// server RetryInfo delay takes the place of this value in both, so a 60 s delay waits 60 to
+    /// 120 s. A value of 0 retries immediately unless the server sends a RetryInfo delay.
+    ///
+    /// A server-initiated stream rotation is not a failure: its reconnect waits a random
+    /// time between half and 1.5 times this value, so `recovery_backoff_ms` on average.
     ///
     /// Default: 2,000 (2 seconds)
     pub recovery_backoff_ms: u64,

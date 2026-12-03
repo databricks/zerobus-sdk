@@ -330,6 +330,101 @@ mod arrow_flight_tests {
         }
 
         #[tokio::test]
+        async fn test_stream_creation_retries_wait_jittered_base(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    (0..3)
+                        .map(|_| MockFlightResponse::FailSetup {
+                            status: Status::resource_exhausted("Stream creation rate exceeded"),
+                        })
+                        .collect(),
+                )
+                .await;
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let start_time = std::time::Instant::now();
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(create_test_arrow_schema())
+                .recovery(true)
+                .recovery_retries(3)
+                .recovery_backoff_ms(50)
+                .build_arrow()
+                .await?;
+            let elapsed = start_time.elapsed();
+
+            // Each retry waits at least the 50ms base: 3 * 50 = 150ms in total.
+            assert!(
+                elapsed >= std::time::Duration::from_millis(150),
+                "three retries from a 50ms base must each wait the base, took {elapsed:?}"
+            );
+            assert_eq!(mock_server.connection_count(), 4);
+            assert!(!stream.is_closed());
+
+            Ok(())
+        }
+
+        /// A `ResourceExhausted` status carrying `RetryInfo` must wait at least the
+        /// server's delay before the retry, even when the SDK's own base is shorter.
+        #[tokio::test]
+        async fn test_stream_creation_honors_server_retry_info(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            use tonic_types::{ErrorDetails, StatusExt};
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let throttled = tonic::Status::with_error_details(
+                tonic::Code::ResourceExhausted,
+                "Stream creation rate exceeded",
+                ErrorDetails::with_retry_info(Some(std::time::Duration::from_millis(300))),
+            );
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::FailSetup { status: throttled }],
+                )
+                .await;
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let start_time = std::time::Instant::now();
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(create_test_arrow_schema())
+                .recovery(true)
+                .recovery_retries(1)
+                .recovery_backoff_ms(10)
+                .build_arrow()
+                .await?;
+            let elapsed = start_time.elapsed();
+
+            // The 10ms base is shorter than the 300ms the server asked for, so the
+            // retry waits at least 300ms.
+            assert!(
+                elapsed >= std::time::Duration::from_millis(300),
+                "retry must wait the server's RetryInfo delay, took {elapsed:?}"
+            );
+            assert!(!stream.is_closed());
+            Ok(())
+        }
+
+        #[tokio::test]
         async fn test_repeated_initial_auth_rejection_stops_after_one_refresh(
         ) -> Result<(), Box<dyn std::error::Error>> {
             setup_tracing();
@@ -1949,6 +2044,68 @@ mod arrow_flight_tests {
                 1,
                 "auth rejection must invalidate cached credentials exactly once"
             );
+
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_recovery_retries_wait_jittered_base() -> Result<(), Box<dyn std::error::Error>>
+        {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+
+            // conn1: retryable error -> recovery. conn2 and conn3: setup rejected.
+            // conn4: no scripted response -> setup succeeds and the batch is replayed.
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockFlightResponse::Error {
+                            status: Status::unavailable("Connection lost"),
+                            delay_ms: 0,
+                        },
+                        MockFlightResponse::FailSetup {
+                            status: Status::resource_exhausted("Stream creation rate exceeded"),
+                        },
+                        MockFlightResponse::FailSetup {
+                            status: Status::resource_exhausted("Stream creation rate exceeded"),
+                        },
+                    ],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url.clone())
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema.clone())
+                .recovery(true)
+                .recovery_backoff_ms(50)
+                .recovery_retries(3)
+                .flush_timeout_ms(5000)
+                .build_arrow()
+                .await?;
+
+            let start_time = std::time::Instant::now();
+            let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
+            stream.ingest_batch(batch).await?;
+            stream.flush().await?;
+            let elapsed = start_time.elapsed();
+
+            // Three reconnect attempts, each waiting at least the 50ms base.
+            assert!(
+                elapsed >= std::time::Duration::from_millis(150),
+                "recovery from a 50ms base must wait the base before each reconnect, took {elapsed:?}"
+            );
+            assert_eq!(mock_server.connection_count(), 4);
 
             Ok(())
         }
