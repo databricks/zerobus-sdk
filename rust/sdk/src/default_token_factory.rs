@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use tokio::time::Instant;
-use tracing::{info, trace, warn};
+use tracing::{debug, info, warn};
 
 use crate::schema::{request_workspace_token, SchemaFetchOptions};
 use crate::{ZerobusError, ZerobusResult};
@@ -196,7 +196,7 @@ impl DefaultTokenFactory {
         workspace_id: &str,
         reason: MintReason,
     ) -> ZerobusResult<FetchedToken> {
-        trace!(table = %table_name, "requesting Zerobus token (client_credentials)");
+        debug!(table = %table_name, "requesting Zerobus token (client_credentials)");
         let started = Instant::now();
         let result = Self::fetch_token_inner(
             uc_endpoint,
@@ -235,7 +235,7 @@ impl DefaultTokenFactory {
         workspace_id: &str,
         reason: MintReason,
     ) -> ZerobusResult<FetchedToken> {
-        trace!(table = %table_name, "requesting Zerobus token (token-exchange)");
+        debug!(table = %table_name, "requesting Zerobus token (token-exchange)");
         let started = Instant::now();
         let result = Self::fetch_exchanged_token_inner(
             uc_endpoint,

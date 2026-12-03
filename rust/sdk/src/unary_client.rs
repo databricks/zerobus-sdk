@@ -243,6 +243,7 @@ impl UnaryClient {
                 let result = self.send_attempt(request, headers_provider).await;
                 if let Err(e) = &result {
                     warn!(
+                        table_name = %self.table_name,
                         attempt = attempt_no,
                         max_attempts,
                         retryable = e.is_retryable(),
@@ -298,6 +299,7 @@ impl UnaryClient {
                     .is_err()
             {
                 warn!(
+                    table_name = %self.table_name,
                     timeout_ms,
                     "Headers provider invalidation timed out; preserving auth rejection"
                 );
@@ -435,29 +437,42 @@ mod tests {
             }
         }
         #[derive(Default)]
-        struct Message(String);
-        impl Visit for Message {
+        struct EventFields {
+            message: String,
+            table_name: String,
+        }
+        impl Visit for EventFields {
             fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "message" {
-                    self.0 = format!("{value:?}");
+                match field.name() {
+                    "message" => self.message = format!("{value:?}"),
+                    "table_name" => self.table_name = format!("{value:?}"),
+                    _ => {}
                 }
             }
         }
-        struct Capture(Arc<Mutex<Vec<(&'static str, Level)>>>);
+        struct Capture {
+            trace_items: Arc<Mutex<Vec<(&'static str, Level)>>>,
+            warnings: Arc<Mutex<Vec<(Level, String)>>>,
+        }
         impl<S: Subscriber> Layer<S> for Capture {
             fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-                let mut message = Message::default();
-                event.record(&mut message);
-                if message.0.contains("Sending InsertRecords") {
-                    self.0
+                let mut fields = EventFields::default();
+                event.record(&mut fields);
+                if fields.message.contains("Sending InsertRecords") {
+                    self.trace_items
                         .lock()
                         .unwrap()
                         .push(("event", *event.metadata().level()));
+                } else if fields.message.contains("InsertRecords attempt failed") {
+                    self.warnings
+                        .lock()
+                        .unwrap()
+                        .push((*event.metadata().level(), fields.table_name));
                 }
             }
             fn on_new_span(&self, span: &Attributes<'_>, _: &Id, _: Context<'_, S>) {
                 if span.metadata().name() == "ingest_records" {
-                    self.0
+                    self.trace_items
                         .lock()
                         .unwrap()
                         .push(("span", *span.metadata().level()));
@@ -487,11 +502,21 @@ mod tests {
             .unwrap();
         for (filter, expected) in [(LevelFilter::DEBUG, 0), (LevelFilter::TRACE, 2)] {
             let captured = Arc::new(Mutex::new(Vec::new()));
-            let subscriber =
-                tracing_subscriber::registry().with(Capture(captured.clone()).with_filter(filter));
+            let warnings = Arc::new(Mutex::new(Vec::new()));
+            let subscriber = tracing_subscriber::registry().with(
+                Capture {
+                    trace_items: captured.clone(),
+                    warnings: warnings.clone(),
+                }
+                .with_filter(filter),
+            );
             let guard = tracing::subscriber::set_default(subscriber);
             assert!(client.ingest_record(JsonString("{}".into())).await.is_err());
             drop(guard);
+            assert_eq!(
+                *warnings.lock().unwrap(),
+                vec![(Level::WARN, "cat.sch.tbl".to_string())]
+            );
             let captured = captured.lock().unwrap();
             assert_eq!(captured.len(), expected);
             assert!(captured.iter().all(|(_, level)| *level == Level::TRACE));

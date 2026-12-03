@@ -102,11 +102,10 @@
 
 ### Breaking Changes
 
-- Per-record, per-batch, per-request and per-acknowledgment events and ingest/flush spans are now
-  TRACE instead of DEBUG. To retain these diagnostics, enable TRACE for
-  `databricks_zerobus_ingest_sdk::stream`, `databricks_zerobus_ingest_sdk::unary_client`,
-  `databricks_zerobus_ingest_sdk::token_cache`, and
-  `databricks_zerobus_ingest_sdk::default_token_factory` in your tracing subscriber.
+- High-volume per-record, per-batch, per-request and per-acknowledgment events and ingest/flush
+  spans are now TRACE instead of DEBUG. To retain these diagnostics, enable TRACE for
+  `databricks_zerobus_ingest_sdk::stream`, `databricks_zerobus_ingest_sdk::unary_client`, and
+  `databricks_zerobus_ingest_sdk::token_cache` in your tracing subscriber.
 
 ### Deprecations
 
