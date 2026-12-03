@@ -1605,6 +1605,16 @@ match stream.close().await {
 }
 ```
 
+## Logging
+
+The SDK emits diagnostics through `tracing`; applications choose the subscriber and levels.
+Connection and recovery diagnostics can be enabled at DEBUG. Normal per-record, per-batch,
+per-request and per-acknowledgment events and ingest/flush spans are at TRACE. To retain these
+events when upgrading from an earlier release, enable TRACE for
+`databricks_zerobus_ingest_sdk::stream`, `databricks_zerobus_ingest_sdk::unary_client`,
+`databricks_zerobus_ingest_sdk::token_cache`, and
+`databricks_zerobus_ingest_sdk::default_token_factory`.
+
 ## Tests
 
 Integration tests live in the `tests/` crate and run against a lightweight mock Zerobus gRPC server.
