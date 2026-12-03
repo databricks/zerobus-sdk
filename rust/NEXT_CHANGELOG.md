@@ -20,6 +20,10 @@
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `recovery_retries`.
+- Added `UnaryClientBuilder::personal_access_token(token)` (Private Preview,
+  `pat-auth` feature), the unary counterpart of
+  `StreamBuilder::personal_access_token`. It is a shortcut for passing a
+  `PatHeadersProvider` to `.headers_provider()`.
 
 ### Bug Fixes
 
@@ -46,6 +50,8 @@
 
 ### API Changes
 
+- Added `UnaryClientBuilder::personal_access_token` (behind `pat-auth`). A rejected token
+  fails the call without a retry (Private Preview).
 - Added `ZerobusSdkBuilder::unary_keepalive()` behind the `testing` feature, for
   tests that need a dead unary connection detected quickly. Production unary
   clients always use a 30 s keepalive interval and a 10 s timeout.
