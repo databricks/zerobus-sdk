@@ -7,9 +7,9 @@
 ### New Features and Improvements
 
 - Added `zerobus_alloc_retryable_error_message`. A headers provider callback
-  stores its result in `CHeaders.error_message` to report a temporary failure
-  that the SDK retries when recovery is enabled; a message from
-  `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
+  stores the returned message in `CHeaders.error_message` to report a
+  temporary failure that the SDK retries when recovery is enabled; a message
+  from `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
 
 ### Bug Fixes
 

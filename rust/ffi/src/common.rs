@@ -315,7 +315,7 @@ impl Drop for CallbackHeadersProvider {
 }
 
 // Safety: We assume the headers provider callback is thread-safe, but we
-// validate at runtime
+// validate it at runtime.
 unsafe impl Send for CallbackHeadersProvider {}
 unsafe impl Sync for CallbackHeadersProvider {}
 
@@ -330,7 +330,7 @@ impl HeadersProvider for CallbackHeadersProvider {
             ));
         }
 
-        // Call the callback (synchronous)
+        // Call the callback synchronously.
         let c_headers = (self.callback)(self.user_data);
 
         // Release the lock before processing
