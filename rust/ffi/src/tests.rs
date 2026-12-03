@@ -1064,18 +1064,38 @@ fn test_headers_provider_concurrent_callback_returns_thread_safety_error() {
     ));
     let in_flight = Arc::clone(&provider);
     let worker_runtime = tokio::runtime::Runtime::new().unwrap();
-    let main_runtime = tokio::runtime::Runtime::new().unwrap();
     let worker = std::thread::spawn(move || worker_runtime.block_on(in_flight.get_headers()));
 
     while !input.entered.load(AtomicOrdering::SeqCst) {
         std::thread::yield_now();
     }
-    let concurrent_result = main_runtime.block_on(provider.get_headers());
 
+    // Run the second call on its own thread and bound the wait: if the overlap
+    // guard regresses, this call blocks in the callback instead of failing, and
+    // an unbounded wait here would hang the test rather than fail it.
+    let concurrent_provider = Arc::clone(&provider);
+    let (sender, receiver) = mpsc::channel();
+    let concurrent = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _ = sender.send(runtime.block_on(concurrent_provider.get_headers()));
+    });
+
+    let concurrent_result = receiver.recv_timeout(Duration::from_secs(10));
+
+    // Release before asserting, so a regressed blocking second call still
+    // returns and both threads can join.
     input.release.store(true, AtomicOrdering::SeqCst);
     let worker_result = worker.join();
+    let concurrent_join = concurrent.join();
 
     assert!(worker_result.is_ok(), "blocking callback worker must join");
+    assert!(
+        concurrent_join.is_ok(),
+        "concurrent get_headers thread must join"
+    );
+    let concurrent_result = concurrent_result.expect(
+        "concurrent get_headers must return; a blocked call means the overlap guard regressed",
+    );
     match &concurrent_result {
         Err(ZerobusError::InvalidArgument(message)) => assert_eq!(
             message,
