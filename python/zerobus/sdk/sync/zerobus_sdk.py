@@ -315,7 +315,7 @@ class ZerobusSdk:
                 128 bytes of ASCII letters, digits and !#$%&'*+-.^_`|~/; otherwise
                 NonRetriableException is raised.
                 A user-agent returned by a headers provider is sent before the
-                SDK value.
+                SDK value in the same header.
         """
         self._inner = _RustZerobusSdk(host, unity_catalog_url, application_name, connection_per_stream, producer_id)
 

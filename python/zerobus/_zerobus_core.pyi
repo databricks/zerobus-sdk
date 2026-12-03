@@ -225,7 +225,8 @@ class HeadersProvider:
     """
     Base class for custom authentication headers (subclassable from Python).
 
-    A user-agent value returned by a HeadersProvider is sent before the SDK value.
+    A user-agent value returned by a HeadersProvider is sent before the SDK value
+    in the same header.
 
     For custom authentication, subclass this and implement get_headers().
     For standard OAuth 2.0, use the client_id/client_secret parameters
@@ -469,7 +470,7 @@ class sync:
                     128 bytes of ASCII letters, digits and !#$%&'*+-.^_`|~/; otherwise
                     NonRetriableException is raised.
                     A user-agent returned by a headers provider is sent before the
-                    SDK value.
+                    SDK value in the same header.
             """
             ...
 
@@ -747,7 +748,7 @@ class aio:
                     128 bytes of ASCII letters, digits and !#$%&'*+-.^_`|~/; otherwise
                     NonRetriableException is raised.
                     A user-agent returned by a headers provider is sent before the
-                    SDK value.
+                    SDK value in the same header.
             """
             ...
 
