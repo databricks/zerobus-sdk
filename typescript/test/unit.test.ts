@@ -74,7 +74,7 @@ describe('ZerobusSdk', () => {
                         'https://test-workspace.cloud.databricks.com',
                         { producerId: 'team a' }
                     ),
-                /producer_id/
+                { code: 'GenericFailure', message: /producer_id/ }
             );
         });
 
