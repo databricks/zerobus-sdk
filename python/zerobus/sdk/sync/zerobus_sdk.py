@@ -287,6 +287,7 @@ class ZerobusSdk:
         unity_catalog_url: str,
         application_name: Optional[str] = None,
         connection_per_stream: bool = True,
+        *,
         producer_id: Optional[str] = None,
     ):
         """
@@ -303,10 +304,14 @@ class ZerobusSdk:
                 dedicated gRPC connection. Defaults to True. Set to False to
                 share one connection across streams.
             producer_id: Optional producer id: the name of the application or
-                component that writes the data. The SDK sends it as a
+                component that writes the data. Unlike application_name, which names the
+                client software and its version (for example "my-app/1.0"), the producer id
+                is a stable name for the writer, with no version. The SDK sends it as a
                 "producer/<id>" token in the user-agent header, after the SDK
-                prefix and before the application name. Surrounding whitespace is
-                trimmed and a blank value means no producer id. It must be at most
+                prefix and before the application name. The wire value is
+                zerobus-sdk-py/<version>[ producer/<id>][ <application_name>].
+                Surrounding whitespace is
+                trimmed and a blank value means no producer id. After trimming it must be at most
                 128 bytes of ASCII letters, digits and !#$%&'*+-.^_`|~/; otherwise
                 NonRetriableException is raised.
                 A user-agent returned by a headers provider is sent before the
