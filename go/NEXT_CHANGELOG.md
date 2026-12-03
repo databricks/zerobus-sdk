@@ -17,6 +17,9 @@
   the archives bundled with this release include it, and in a source checkout
   `go generate` rebuilds archives that lack it. See `examples/json/pat/`
   (`go run -tags zerobus_pat .`).
+- High-volume per-record, per-batch and per-acknowledgment ingest events and ingest/flush spans
+  in the Rust core are now at TRACE instead of DEBUG. To retain these diagnostics, set
+  `RUST_LOG=databricks_zerobus_ingest_sdk::stream=trace`.
 
 ### Deprecations
 
