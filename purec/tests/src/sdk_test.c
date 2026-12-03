@@ -495,15 +495,28 @@ static void test_sdk_producer_id_length_limit(void)
     zerobus_sdk_builder_free(b);
 }
 
-/* A rejected producer id keeps the earlier one, and a NULL builder is
- * refused. */
+/* A rejected producer id keeps the earlier one, a valid one replaces it, and
+ * a NULL builder is refused. */
 static void test_sdk_producer_id_transactional(void)
 {
+    char too_long[129];
+    memset(too_long, 'a', sizeof(too_long));
+
     zerobus_sdk_builder_t *b = new_user_agent_builder();
     CHECK_OK(zerobus_sdk_builder_set_producer_id(b, sv("team/app-1"), NULL));
     CHECK_EQ_INT(zerobus_sdk_builder_set_producer_id(b, sv("team a"), NULL),
                  ZEROBUS_STATUS_INVALID_ARGUMENT);
+    CHECK_EQ_INT(
+        zerobus_sdk_builder_set_producer_id(
+            b, (zerobus_string_view_t){too_long, sizeof(too_long)}, NULL),
+        ZEROBUS_STATUS_INVALID_ARGUMENT);
+    CHECK_EQ_INT(zerobus_sdk_builder_set_producer_id(
+                     b, (zerobus_string_view_t){NULL, 1}, NULL),
+                 ZEROBUS_STATUS_INVALID_ARGUMENT);
     check_user_agent(b, "producer/team/app-1");
+
+    CHECK_OK(zerobus_sdk_builder_set_producer_id(b, sv("team/app-2"), NULL));
+    check_user_agent(b, "producer/team/app-2");
     zerobus_sdk_builder_free(b);
 
     zerobus_error_t *err = NULL;
