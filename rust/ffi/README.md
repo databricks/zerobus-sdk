@@ -101,8 +101,9 @@ The SDK sends it as a `producer/<id>` token in the `user-agent` header, right
 after the SDK prefix and before any application name.
 `zerobus_sdk_builder_build` fails if the id is longer than 128 bytes or holds a
 byte other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``. A blank
-value means no producer id, and the last call wins. A `user-agent` value
-returned by a `HeadersProviderCallback` is sent before the SDK value.
+value means no producer id, and the last call wins. A null `value` is a no-op
+and keeps the earlier id. A `user-agent` value returned by a
+`HeadersProviderCallback` is sent before the SDK value.
 
 ### Async stream creation callback
 
