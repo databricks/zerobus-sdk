@@ -135,10 +135,43 @@ internal sealed class HeadersProviderBridge
 
             result.Headers = IntPtr.Zero;
             result.Count = 0;
-            result.ErrorMessage = AllocUtf8String(ex.Message);
+            result.ErrorMessage = AllocErrorMessage(ex);
         }
 
         return result;
+    }
+
+    // A non-null message always signals an error: a NULL ErrorMessage means success.
+    private static unsafe IntPtr AllocErrorMessage(Exception ex)
+    {
+        if (ex is ZerobusException { IsRetryable: true } retryable)
+        {
+            var temporary = AllocRetryableUtf8String(retryable.RawMessage);
+            if (temporary != IntPtr.Zero)
+            {
+                return temporary;
+            }
+        }
+
+        var message = AllocUtf8String(ex.Message);
+        return message != IntPtr.Zero ? message : NativeMethods.AllocCString(null, 0);
+    }
+
+    // Returns NULL if the helper is missing (older native library) or fails.
+    private static unsafe IntPtr AllocRetryableUtf8String(string s)
+    {
+        try
+        {
+            var utf8 = Encoding.UTF8.GetBytes(s);
+            fixed (byte* ptr = utf8)
+            {
+                return NativeMethods.AllocRetryableErrorMessage(ptr, (nuint)utf8.Length);
+            }
+        }
+        catch
+        {
+            return IntPtr.Zero;
+        }
     }
 
     private static unsafe IntPtr AllocUtf8String(string s)
