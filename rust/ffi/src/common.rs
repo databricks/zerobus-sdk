@@ -406,7 +406,8 @@ impl HeadersProvider for CallbackHeadersProvider {
                     let value = CStr::from_ptr(header.value).to_string_lossy().into_owned();
 
                     // Use interned keys to minimize memory leaks.
-                    // Only unique header names are leaked, typically fewer than 10 strings per process.
+                    // Only unique header names are leaked,
+                    // typically fewer than 10 strings per process.
                     let static_key = intern_header_key(key);
                     headers.insert(static_key, value);
                 }
