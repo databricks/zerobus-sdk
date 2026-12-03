@@ -27,6 +27,12 @@ class NativeLogLevelFailureTest {
   }
 
   @Test
+  void forwarderStartsOnlyWhenLevelIsEnabled() throws Exception {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+    runChild(NativeLogOffLevelRunner.class);
+  }
+
+  @Test
   void legacyAbiCheckDoesNotRequireLogBridge(@TempDir Path temp) throws Exception {
     assumeTrue(NativeLoader.isLoaded(), "Native library not available");
     URL library =

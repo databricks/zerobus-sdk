@@ -42,7 +42,10 @@
   module path. Core events are filtered by the effective level of that logger. The level is
   inherited, so a root logger at DEBUG, including Logback without a configuration file, enables
   core DEBUG output, including per-record events. Use DEBUG for troubleshooting and set
-  `com.databricks.zerobus.core` to INFO for routine use. See the Logging section of the README.
+  `com.databricks.zerobus.core` to INFO for routine use. The `zerobus-native-log-forwarder` daemon
+  starts when logging is enabled and has no periodic idle wakeups. Bounded queue admission does
+  not wait; admitted events are formatted on the emitting thread. See the Logging section of the
+  README.
 
 ### Bug Fixes
 

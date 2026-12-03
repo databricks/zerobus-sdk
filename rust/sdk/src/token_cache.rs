@@ -649,6 +649,22 @@ mod tests {
 
     #[tokio::test]
     async fn oauth_error_body_is_not_logged_on_mint_or_fallback() {
+        const ISOLATED: &str = "ZEROBUS_TEST_OAUTH_LOG_CAPTURE_CHILD";
+        if std::env::var_os(ISOLATED).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("token_cache::tests::oauth_error_body_is_not_logged_on_mint_or_fallback")
+                .arg("--nocapture")
+                .env(ISOLATED, "1")
+                .output()
+                .expect("run isolated log capture");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{stdout}\n{stderr}");
+            assert!(stdout.contains("1 passed"), "{stdout}\n{stderr}");
+            return;
+        }
+
         use crate::default_token_factory::DefaultTokenFactory;
         use std::fmt::Write as _;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

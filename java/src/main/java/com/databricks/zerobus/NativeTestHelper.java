@@ -106,6 +106,12 @@ public class NativeTestHelper {
    */
   public static native String nativeTestFederatedProviderSupplierError(IdpTokenSupplier supplier);
 
+  /** Returns whether native DEBUG events for the test target pass the tracing gate. */
+  public static native boolean nativeTestIsDebugLogEnabled();
+
+  /** Returns whether the native log forwarder has been started. */
+  public static native boolean nativeTestLogForwarderStarted();
+
   /**
    * Emits one core-style event from the native side at the given level.
    *

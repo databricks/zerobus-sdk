@@ -1327,7 +1327,7 @@ Keep `com.databricks.zerobus.core` at INFO for routine use. DEBUG includes per-r
 
 There are two filters. The native ceiling is read from the effective level of `com.databricks.zerobus.core` after the library loads and each time a `ZerobusSdk` is created. Changing the level refreshes that ceiling at the next SDK creation. SLF4J applies its own effective logger levels when an event is delivered, so lowering an SLF4J level suppresses delivery immediately even while the native ceiling still permits formatting those events. Raising the SLF4J level cannot enable events above the native ceiling until the next SDK creation.
 
-Core events go through a bounded queue to a background thread named `zerobus-native-log-forwarder`. Queue admission uses a non-waiting lock attempt: events are dropped before formatting when the queue is full or busy, and the forwarder reports the number dropped as a WARN. Formatting admitted events runs on the emitting thread and may itself take time. The forwarder polls the queue when idle, which can add a short delivery delay.
+Core events go through a bounded queue to a daemon thread named `zerobus-native-log-forwarder`. Admission reserves capacity without waiting for another thread; when the queue is full, events are dropped before formatting and the forwarder reports the number dropped as a WARN. Formatting admitted events runs on the emitting thread and may itself take time. The daemon starts on the first level push above OFF and blocks without periodic idle wakeups. If drops are pending, it wakes to report them even if no more events arrive.
 
 ## Error Handling
 

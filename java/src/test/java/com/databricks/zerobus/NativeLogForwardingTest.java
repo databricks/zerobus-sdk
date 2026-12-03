@@ -1,6 +1,7 @@
 package com.databricks.zerobus;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -94,6 +95,7 @@ class NativeLogForwardingTest {
     NativeLogBridge.refreshLevel();
     // Let SLF4J accept DEBUG so only the native gate can suppress it.
     core.setLevel(Level.DEBUG);
+    assertFalse(NativeTestHelper.nativeTestIsDebugLogEnabled());
 
     NativeTestHelper.nativeTestEmitLog(4, "debug suppressed");
     NativeTestHelper.nativeTestEmitLog(1, "error sentinel");
@@ -112,6 +114,7 @@ class NativeLogForwardingTest {
     core.setLevel(Level.DEBUG);
 
     try (ZerobusSdk sdk = ZerobusSdk.builder().serverEndpoint("https://127.0.0.1:1").build()) {
+      assertTrue(NativeTestHelper.nativeTestIsDebugLogEnabled());
       NativeTestHelper.nativeTestEmitLog(4, "builder debug event");
       assertEquals(Level.DEBUG, awaitMessage("builder debug event").getLevel());
     }
@@ -130,6 +133,7 @@ class NativeLogForwardingTest {
                 .serverEndpoint("https://127.0.0.1:1")
                 .applicationName("invalid\u0007name")
                 .build());
+    assertTrue(NativeTestHelper.nativeTestIsDebugLogEnabled());
     NativeTestHelper.nativeTestEmitLog(4, "failed builder debug event");
     assertEquals(Level.DEBUG, awaitMessage("failed builder debug event").getLevel());
   }
