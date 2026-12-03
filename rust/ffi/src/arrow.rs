@@ -225,7 +225,12 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
                 ptr
             }
             Err(err) => {
-                if !result.is_null() {
+                if result.is_null() {
+                    // No place to report the error, so free its message here.
+                    if !err.error_message.is_null() {
+                        unsafe { drop(CString::from_raw(err.error_message)) };
+                    }
+                } else {
                     unsafe {
                         *result = err;
                     }
@@ -314,7 +319,12 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
                 ptr
             }
             Err(err) => {
-                if !result.is_null() {
+                if result.is_null() {
+                    // No place to report the error, so free its message here.
+                    if !err.error_message.is_null() {
+                        unsafe { drop(CString::from_raw(err.error_message)) };
+                    }
+                } else {
                     unsafe {
                         *result = err;
                     }
@@ -411,8 +421,8 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
     })
 }
 
-/// Builds the non-retryable `CResult` for a bad caller input. Input errors are
-/// `InvalidArgument`; their text is returned as-is.
+/// Builds a non-retryable `CResult` for a bad caller input. The message is
+/// passed as-is, with no error-kind prefix, as before.
 fn input_failure(message: String) -> CResult {
     CResult {
         success: false,
