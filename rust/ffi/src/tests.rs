@@ -354,6 +354,67 @@ fn test_builder_disable_tls_for_plain_http() {
 }
 
 #[test]
+fn test_arrow_create_empty_schema_is_non_retryable() {
+    extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void) -> CHeaders {
+        CHeaders {
+            headers: ptr::null_mut(),
+            count: 0,
+            error_message: ptr::null_mut(),
+        }
+    }
+    let (sdk, result) = build_via_c_builder("http://127.0.0.1:1", "http://127.0.0.1:1", None, None);
+    assert!(result.success && !sdk.is_null(), "SDK builder must succeed");
+    let table = CString::new("main.default.events").unwrap();
+    let credential = CString::new("credential").unwrap();
+    let schema = [0u8];
+    for with_headers in [false, true] {
+        let mut result = CResult::success();
+        let stream = if with_headers {
+            crate::zerobus_sdk_create_arrow_stream_with_headers_provider(
+                sdk,
+                table.as_ptr(),
+                schema.as_ptr(),
+                0,
+                empty_headers,
+                ptr::null_mut(),
+                None,
+                ptr::null(),
+                &mut result,
+            )
+        } else {
+            crate::zerobus_sdk_create_arrow_stream(
+                sdk,
+                table.as_ptr(),
+                schema.as_ptr(),
+                0,
+                credential.as_ptr(),
+                credential.as_ptr(),
+                ptr::null(),
+                &mut result,
+            )
+        };
+        assert!(
+            stream.is_null(),
+            "empty schema must not create a stream: headers={with_headers}"
+        );
+        assert!(
+            !result.success && !result.is_retryable,
+            "empty schema must be a permanent error: headers={with_headers}"
+        );
+        assert!(
+            !result.error_message.is_null(),
+            "empty schema error must have a message"
+        );
+        let message = unsafe { CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned();
+        zerobus_free_error_message(result.error_message);
+        assert_eq!(message, "Schema IPC bytes are required for Arrow stream");
+    }
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
 fn test_get_default_config() {
     let config = zerobus_get_default_config();
 
@@ -968,11 +1029,15 @@ fn test_callback_headers_provider_returns_headers() {
     assert!(headers.contains_key("Authorization"));
 }
 
+// ========================================================================
+// Headers Provider Error Tests
+// ========================================================================
+
 struct HeadersErrorCallbackInput {
     data: *const u8,
     len: usize,
     retryable: bool,
-    returned_non_null: std::sync::atomic::AtomicBool,
+    returned_non_null: AtomicBool,
 }
 
 extern "C" fn headers_error_callback(user_data: *mut std::ffi::c_void) -> CHeaders {
@@ -982,10 +1047,9 @@ extern "C" fn headers_error_callback(user_data: *mut std::ffi::c_void) -> CHeade
     } else {
         zerobus_alloc_cstring(input.data, input.len)
     };
-    input.returned_non_null.store(
-        !error_message.is_null(),
-        std::sync::atomic::Ordering::SeqCst,
-    );
+    input
+        .returned_non_null
+        .store(!error_message.is_null(), AtomicOrdering::SeqCst);
     CHeaders {
         headers: ptr::null_mut(),
         count: 0,
@@ -993,13 +1057,12 @@ extern "C" fn headers_error_callback(user_data: *mut std::ffi::c_void) -> CHeade
     }
 }
 
-#[test]
-fn test_headers_provider_plain_error_stays_permanent() {
+fn get_headers_error(data: *const u8, len: usize, retryable: bool, case: &str) -> ZerobusError {
     let input = HeadersErrorCallbackInput {
-        data: b"boom".as_ptr(),
-        len: 4,
-        retryable: false,
-        returned_non_null: std::sync::atomic::AtomicBool::new(false),
+        data,
+        len,
+        retryable,
+        returned_non_null: AtomicBool::new(false),
     };
     let provider = CallbackHeadersProvider::new(
         headers_error_callback,
@@ -1008,168 +1071,128 @@ fn test_headers_provider_plain_error_stays_permanent() {
             .cast(),
         None,
     );
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let result = runtime.block_on(provider.get_headers());
-
-    assert!(input
-        .returned_non_null
-        .load(std::sync::atomic::Ordering::SeqCst));
-    match &result {
-        Err(ZerobusError::InvalidArgument(message)) => {
-            assert_eq!(message, "Headers provider error: boom");
-            assert!(!result.as_ref().unwrap_err().is_retryable());
-        }
-        other => panic!("expected permanent InvalidArgument, got {other:?}"),
-    }
-}
-
-#[test]
-fn test_headers_provider_marked_error_is_retryable() {
-    let input = HeadersErrorCallbackInput {
-        data: b"boom".as_ptr(),
-        len: 4,
-        retryable: true,
-        returned_non_null: std::sync::atomic::AtomicBool::new(false),
-    };
-    let provider = CallbackHeadersProvider::new(
-        headers_error_callback,
-        (&input as *const HeadersErrorCallbackInput)
-            .cast_mut()
-            .cast(),
-        None,
-    );
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let result = runtime.block_on(provider.get_headers());
-
-    assert!(input
-        .returned_non_null
-        .load(std::sync::atomic::Ordering::SeqCst));
-    match &result {
-        Err(ZerobusError::TokenFetchError(message)) => {
-            assert_eq!(message, "Headers provider error: boom");
-            assert!(result.as_ref().unwrap_err().is_retryable());
-        }
-        other => panic!("expected retryable TokenFetchError, got {other:?}"),
-    }
-}
-
-#[test]
-fn test_retryable_headers_error_helper_handles_edge_inputs() {
-    let nul_terminated = b"a\0b";
-    let invalid_utf8 = [0xff];
-    let cases = [
-        (
-            "null pointer with zero length",
-            ptr::null(),
-            0,
-            "Headers provider error: ",
-        ),
-        (
-            "null pointer with nonzero length",
-            ptr::null(),
-            5,
-            "Headers provider error: ",
-        ),
-        (
-            "non-null pointer with zero length",
-            b"ignored".as_ptr(),
-            0,
-            "Headers provider error: ",
-        ),
-        (
-            "interior NUL byte",
-            nul_terminated.as_ptr(),
-            nul_terminated.len(),
-            "Headers provider error: a b",
-        ),
-        (
-            "invalid UTF-8 byte",
-            invalid_utf8.as_ptr(),
-            invalid_utf8.len(),
-            "Headers provider error: \u{FFFD}",
-        ),
-    ];
-
-    for (case, data, len, expected) in cases {
-        let input = HeadersErrorCallbackInput {
-            data,
-            len,
-            retryable: true,
-            returned_non_null: std::sync::atomic::AtomicBool::new(false),
-        };
-        let provider = CallbackHeadersProvider::new(
-            headers_error_callback,
-            (&input as *const HeadersErrorCallbackInput)
-                .cast_mut()
-                .cast(),
-            None,
-        );
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let result = runtime.block_on(provider.get_headers());
-
+    let result = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(provider.get_headers());
+    if retryable {
         assert!(
-            input
-                .returned_non_null
-                .load(std::sync::atomic::Ordering::SeqCst),
+            input.returned_non_null.load(AtomicOrdering::SeqCst),
             "helper returned NULL for {case}"
         );
-        match &result {
-            Err(ZerobusError::TokenFetchError(message)) => {
-                assert_eq!(message, expected, "unexpected message for {case}");
-                assert!(
-                    result.as_ref().unwrap_err().is_retryable(),
-                    "expected retryable error for {case}"
-                );
-            }
-            other => panic!("expected retryable TokenFetchError for {case}, got {other:?}"),
-        }
     }
+    result.expect_err(&format!("expected provider error for {case}"))
 }
 
 #[test]
-fn test_plain_headers_error_with_embedded_marker_stays_permanent() {
+fn test_headers_provider_error_classification() {
+    // The marker const is private to common, so read it from the helper's marker-only output.
     let marker_ptr = zerobus_alloc_retryable_error_message(ptr::null(), 0);
     assert!(!marker_ptr.is_null(), "marker helper must return a string");
     let marker = unsafe { CStr::from_ptr(marker_ptr) }
         .to_string_lossy()
         .into_owned();
     zerobus_free_error_message(marker_ptr);
-
-    let bytes = format!("x{marker}y").into_bytes();
-    let expected = format!("Headers provider error: x{marker}y");
-    let input = HeadersErrorCallbackInput {
-        data: bytes.as_ptr(),
-        len: bytes.len(),
-        retryable: false,
-        returned_non_null: std::sync::atomic::AtomicBool::new(false),
-    };
-    let provider = CallbackHeadersProvider::new(
-        headers_error_callback,
-        (&input as *const HeadersErrorCallbackInput)
-            .cast_mut()
-            .cast(),
-        None,
-    );
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let result = runtime.block_on(provider.get_headers());
-
-    assert!(input
-        .returned_non_null
-        .load(std::sync::atomic::Ordering::SeqCst));
-    match &result {
-        Err(ZerobusError::InvalidArgument(message)) => {
-            assert_eq!(message, &expected);
-            assert!(!result.as_ref().unwrap_err().is_retryable());
+    let embedded = format!("x{marker}y");
+    let (interior_nul, invalid_utf8) = (b"a\0b", [0xffu8]);
+    // (case, data, len, retryable, expected text after "Headers provider error: ").
+    // A retryable row uses the helper and expects TokenFetchError; a plain row
+    // uses zerobus_alloc_cstring and expects InvalidArgument.
+    let cases: [(&str, *const u8, usize, bool, &str); 8] = [
+        ("plain", b"boom".as_ptr(), 4, false, "boom"),
+        ("marked", b"boom".as_ptr(), 4, true, "boom"),
+        ("null zero", ptr::null(), 0, true, ""),
+        ("null nonzero", ptr::null(), 5, true, ""),
+        ("non-null zero", b"ignored".as_ptr(), 0, true, ""),
+        ("interior_nul", interior_nul.as_ptr(), 3, true, "a b"),
+        ("invalid UTF-8", invalid_utf8.as_ptr(), 1, true, "\u{FFFD}"),
+        (
+            "embedded marker",
+            embedded.as_ptr(),
+            embedded.len(),
+            false,
+            &embedded,
+        ),
+    ];
+    for (case, data, len, retryable, text) in cases {
+        let error = get_headers_error(data, len, retryable, case);
+        assert_eq!(
+            error.is_retryable(),
+            retryable,
+            "wrong retryability for {case}"
+        );
+        let expected = format!("Headers provider error: {text}");
+        match &error {
+            ZerobusError::TokenFetchError(message) if retryable => {
+                assert_eq!(message, &expected, "wrong message for {case}")
+            }
+            ZerobusError::InvalidArgument(message) if !retryable => {
+                assert_eq!(message, &expected, "wrong message for {case}")
+            }
+            _ => panic!("wrong error variant for {case}: {error:?}"),
         }
-        other => panic!("expected permanent InvalidArgument, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_headers_provider_malformed_headers_are_rejected() {
+    extern "C" fn malformed(user_data: *mut std::ffi::c_void) -> CHeaders {
+        let case = unsafe { *(user_data as *const usize) };
+        if case == 0 {
+            return CHeaders {
+                headers: ptr::null_mut(),
+                count: 2,
+                error_message: ptr::null_mut(),
+            };
+        }
+        let headers = crate::zerobus_alloc_header_array(1);
+        let value = zerobus_alloc_cstring(b"value".as_ptr(), 5);
+        unsafe {
+            *headers = if case == 1 {
+                crate::CHeader {
+                    key: ptr::null_mut(),
+                    value,
+                }
+            } else {
+                crate::CHeader {
+                    key: value,
+                    value: ptr::null_mut(),
+                }
+            };
+        }
+        CHeaders {
+            headers,
+            count: 1,
+            error_message: ptr::null_mut(),
+        }
+    }
+    let cases = [
+        "count 2 with a null header array",
+        "a null header key at index 0",
+        "a null header value at index 0",
+    ];
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for (case, problem) in cases.iter().enumerate() {
+        let provider = CallbackHeadersProvider::new(
+            malformed,
+            (&case as *const usize).cast_mut().cast(),
+            None,
+        );
+        let error = runtime
+            .block_on(provider.get_headers())
+            .expect_err("malformed headers must fail");
+        assert!(
+            !error.is_retryable(),
+            "malformed headers must be permanent: {problem}"
+        );
+        match error {
+            ZerobusError::InvalidArgument(message) => assert_eq!(message, format!("Headers provider error: callback returned {problem}; return a header array from zerobus_alloc_header_array with every key and value set, or a count of 0")),
+            other => panic!("expected InvalidArgument for {problem}, got {other:?}"),
+        }
     }
 }
 
 #[test]
 fn test_headers_provider_concurrent_callback_returns_thread_safety_error() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
     struct BlockingInput {
         entered: AtomicBool,
         release: AtomicBool,
@@ -1177,8 +1200,8 @@ fn test_headers_provider_concurrent_callback_returns_thread_safety_error() {
 
     extern "C" fn blocking_callback(user_data: *mut std::ffi::c_void) -> CHeaders {
         let input = unsafe { &*(user_data as *const BlockingInput) };
-        input.entered.store(true, Ordering::SeqCst);
-        while !input.release.load(Ordering::SeqCst) {
+        input.entered.store(true, AtomicOrdering::SeqCst);
+        while !input.release.load(AtomicOrdering::SeqCst) {
             std::thread::yield_now();
         }
         CHeaders {
@@ -1202,12 +1225,12 @@ fn test_headers_provider_concurrent_callback_returns_thread_safety_error() {
     let main_runtime = tokio::runtime::Runtime::new().unwrap();
     let worker = std::thread::spawn(move || worker_runtime.block_on(in_flight.get_headers()));
 
-    while !input.entered.load(Ordering::SeqCst) {
+    while !input.entered.load(AtomicOrdering::SeqCst) {
         std::thread::yield_now();
     }
     let concurrent_result = main_runtime.block_on(provider.get_headers());
 
-    input.release.store(true, Ordering::SeqCst);
+    input.release.store(true, AtomicOrdering::SeqCst);
     let worker_result = worker.join();
 
     assert!(worker_result.is_ok(), "blocking callback worker must join");
