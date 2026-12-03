@@ -12,6 +12,9 @@ cpp/
 │   ├── zerobus.hpp       # Umbrella header — include this
 │   ├── sdk.hpp           # Sdk + SdkBuilder + TableProperties
 │   ├── stream.hpp        # Stream (proto/JSON ingestion)
+│   ├── multiplexed_stream.hpp  # MultiplexedStream + its create options (Beta)
+│   ├── multiplexed_ack_callback.hpp  # MultiplexedAckCallback (Beta)
+│   ├── message_id.hpp    # MessageId (Beta)
 │   ├── arrow_stream.hpp  # ArrowStream (Arrow Flight)
 │   ├── proto_schema.hpp  # ProtoSchema (UC JSON → descriptor + encoder)
 │   ├── headers_provider.hpp  # HeadersProvider interface
@@ -21,10 +24,11 @@ cpp/
 │   ├── error.hpp         # ZerobusException
 │   └── version.hpp       # ZEROBUS_CPP_VERSION
 ├── src/                  # Implementation (the only place that includes zerobus.h)
-│   ├── sdk.cpp / stream.cpp / arrow_stream.cpp / proto_schema.cpp
+│   ├── sdk.cpp / stream.cpp / multiplexed_stream.cpp / arrow_stream.cpp / proto_schema.cpp
+│   ├── multiplexed_ack_callback.cpp  # MultiplexedAckCallback::from + mux ack trampolines
 │   ├── ack_callback.cpp  # AckCallback::from lambda adapter
 │   ├── headers_callback.cpp  # extern "C" trampoline for HeadersProvider
-│   └── detail/           # Internal: ffi_util, config_convert, headers_callback, ack_callback
+│   └── detail/           # Internal: ffi_util, config_convert, record_util, headers_callback, ack_callback, multiplexed_ack_callback
 ├── tests/                # Dependency-free unit tests (plain executables)
 ├── examples/             # Runnable usage examples (JSON, proto, Arrow)
 ├── cmake/
@@ -91,7 +95,8 @@ instead, configure with `-DZEROBUS_FFI_LIBRARY=<path-to-.a>` and
 
 ### Headers provider callback
 
-When using a custom `HeadersProvider`:
+When using a custom `HeadersProvider` with an ordinary stream (the
+multiplexed rule differs; see [Multiplexed streams](#multiplexed-streams)):
 - `detail::zerobus_cpp_headers_trampoline` is an `extern "C"` function passed to
   `zerobus_sdk_create_stream_with_headers_provider`. `user_data` is a
   heap-allocated `std::shared_ptr<HeadersProvider>*` whose **ownership is handed
@@ -129,6 +134,40 @@ When a `StreamOptions::ack_callback` is set:
 - `AckCallback::on_ack` / `on_error` are `noexcept`. The trampolines must not let
   anything unwind across the boundary; an escaping exception calls
   `std::terminate` at the throw site.
+
+## Multiplexed streams
+
+- `Sdk::create_multiplexed_stream(table, auth, stream_count, options)` is the
+  one mux create (no builder). `MultiplexedAuth` is a `std::variant` of
+  `OAuthCredentials` and `std::shared_ptr<HeadersProvider>`;
+  `MultiplexedStreamOptions` is an aggregate of the ordinary `StreamOptions`
+  and the mux ack callback (C++17, so no designated initializers). Before any
+  native call it rejects a `stream_count` outside 1 to 64, a
+  `max_inflight_requests` below `stream_count`, an ordinary
+  `options.ack_callback` and a null provider with a non-retryable
+  `ZerobusException`, with C++ field names (the core checks the first two
+  again, with its own names). The options cross through the same
+  `to_c` as `create_stream`.
+- The auth crosses in one zeroed `CStreamAuth` (`struct_size =
+  sizeof(CStreamAuth)`) to the one FFI create,
+  `zerobus_sdk_create_multiplexed_stream`: the OAuth kind with `client_id` /
+  `client_secret`, or the headers-provider kind with the same headers
+  trampoline. The provider crosses as a heap `std::shared_ptr<HeadersProvider>*`
+  in `CStreamAuth.user_data`, with `detail::zerobus_cpp_headers_free` as
+  `free_user_data`. It follows the ack bridge rule below: a `unique_ptr` owns it
+  until the native call, after which the FFI owns it on every path and frees it
+  exactly once (also after a failed create, possibly later, from any thread).
+  The wrapper must not free it after the call.
+- The mux ack callback crosses as a heap
+  `std::shared_ptr<MultiplexedAckCallback>*` with
+  `detail::zerobus_cpp_mux_ack_free` as `free_ack_user_data`; a `unique_ptr`
+  owns it until the native call, after which the FFI frees it exactly once on
+  every path (also after a failed create, possibly later, from any thread).
+  The `MultiplexedStream` keeps no reference to it. A blocking mux call from
+  the callback fails at once with the FFI's fixed, non-retryable error.
+- The native mux is thread-safe, so `MultiplexedStream` never changes its handle
+  outside move and destruction: `close()` keeps it, and the destructor frees
+  it. Success always comes from `CResult`, never from the sign of an ID.
 
 ## Configuration mapping
 

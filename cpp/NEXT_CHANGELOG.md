@@ -8,6 +8,15 @@
   `ArrowStreamOptions::ipc_compression` defaults to `IpcCompression::Zstd` instead of
   `IpcCompression::NoCompression`. To keep sending uncompressed payloads, set it to
   `IpcCompression::NoCompression`.
+- Added multiplexed streams (Beta). `Sdk::create_multiplexed_stream(table, auth, stream_count,
+  options)` opens a `MultiplexedStream` of `stream_count` sub-streams (1 to 64) to one table.
+  `auth` is a `MultiplexedAuth` (`OAuthCredentials` or a headers provider), and
+  `MultiplexedStreamOptions` holds the ordinary `StreamOptions` plus a `MultiplexedAckCallback`,
+  which receives message IDs from all sub-streams concurrently. Ingest calls go round-robin across
+  the sub-streams and return a `MessageId`. The stream has `wait_for_message_id()`, `flush()`,
+  `close()`, `is_closed()` and `get_unacked_records()`, with two differences from `Stream`:
+  `get_unacked_records()` closes an open stream, and `is_closed()` also turns true once a call
+  observes a sub-stream failure. Every method may run concurrently.
 
 ### Bug Fixes
 
@@ -26,3 +35,7 @@
 ### Deprecations
 
 ### API Changes
+
+- Added `Sdk::create_multiplexed_stream()`, `zerobus::MultiplexedStream`,
+  `zerobus::MultiplexedStreamOptions`, `zerobus::MultiplexedAuth`, `zerobus::OAuthCredentials`,
+  `zerobus::MessageId` and `zerobus::MultiplexedAckCallback` (Beta).

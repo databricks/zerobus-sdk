@@ -9,11 +9,17 @@
 // header; comments here cover only implementation details.
 #include "zerobus/sdk.hpp"
 
+#include <cstring>
+#include <memory>
+#include <string>
+#include <type_traits>
 #include <utility>
+#include <variant>
 
 #include "detail/config_convert.hpp"
 #include "detail/ffi_util.hpp"
 #include "detail/headers_callback.hpp"
+#include "detail/multiplexed_ack_callback.hpp"
 #include "zerobus/version.hpp"
 
 namespace zerobus {
@@ -218,6 +224,140 @@ Stream Sdk::create_stream(const TableProperties& table,
   }
   // Provider ownership now lives in the FFI; keep only the ack callback alive.
   return Stream(stream, nullptr, options.ack_callback);
+}
+
+namespace {
+
+// Thrown before the native call: the FFI would reject the ordinary ack
+// trampolines only with a generic error.
+constexpr const char* kMuxOrdinaryAckCallback =
+    "MultiplexedStreamOptions::options.ack_callback must be null: a "
+    "multiplexed stream reports message IDs to "
+    "MultiplexedStreamOptions::ack_callback";
+
+// The core's sub-stream limit (MAX_STREAMS in
+// rust/sdk/src/multiplexed_stream.rs).
+constexpr std::size_t kMaxMultiplexedStreams = 64;
+
+std::string mux_stream_count_error(std::size_t stream_count) {
+  return "stream_count must be between 1 and " +
+         std::to_string(kMaxMultiplexedStreams) + ", got " +
+         std::to_string(stream_count);
+}
+
+// Joined with the budget and the stream count by mux_inflight_error.
+constexpr const char* kMuxInflightBudgetPrefix =
+    "MultiplexedStreamOptions::options.max_inflight_requests (";
+constexpr const char* kMuxInflightBudgetMiddle =
+    ") must be at least stream_count (";
+constexpr const char* kMuxInflightBudgetSuffix =
+    "): each sub-stream gets max_inflight_requests / stream_count";
+
+std::string mux_inflight_error(std::size_t budget, std::size_t stream_count) {
+  return kMuxInflightBudgetPrefix + std::to_string(budget) +
+         kMuxInflightBudgetMiddle + std::to_string(stream_count) +
+         kMuxInflightBudgetSuffix;
+}
+
+// Owns the heap shared_ptr handed to the FFI as the mux ack user_data until the
+// native create takes it. The FFI then frees it via zerobus_cpp_mux_ack_free
+// exactly once on every path, success or failure.
+struct MuxAckBridge {
+  std::unique_ptr<std::shared_ptr<MultiplexedAckCallback>> owned;
+
+  explicit MuxAckBridge(std::shared_ptr<MultiplexedAckCallback> callback) {
+    if (callback != nullptr) {
+      owned = std::make_unique<std::shared_ptr<MultiplexedAckCallback>>(
+          std::move(callback));
+    }
+  }
+  bool set() const { return owned != nullptr; }
+};
+
+// Makes a new MultiplexedAuth alternative a compile error in the create.
+template <typename>
+constexpr bool kUnhandledMultiplexedAuth = false;
+
+}  // namespace
+
+// Create a multiplexed stream. Until the native call, unique_ptrs own the ack
+// user_data and the provider, so a throw cannot leak them; once called, the
+// FFI frees each exactly once.
+MultiplexedStream Sdk::create_multiplexed_stream(
+    const TableProperties& table, MultiplexedAuth auth,
+    std::size_t stream_count, const MultiplexedStreamOptions& options) {
+  // The core checks the same, but names its own fields.
+  if (stream_count < 1 || stream_count > kMaxMultiplexedStreams) {
+    throw ZerobusException(mux_stream_count_error(stream_count), false);
+  }
+  if (options.options.max_inflight_requests < stream_count) {
+    throw ZerobusException(
+        mux_inflight_error(options.options.max_inflight_requests, stream_count),
+        false);
+  }
+  if (options.options.ack_callback != nullptr) {
+    throw ZerobusException(kMuxOrdinaryAckCallback, false);
+  }
+  if (auth.valueless_by_exception()) {
+    throw ZerobusException("invalid MultiplexedAuth", false);
+  }
+  const auto* provider = std::get_if<std::shared_ptr<HeadersProvider>>(&auth);
+  if (provider != nullptr && *provider == nullptr) {
+    throw ZerobusException("MultiplexedAuth headers provider must not be null",
+                           false);
+  }
+  detail::ResultGuard guard;
+  // The ordinary ack_callback is null, so the ordinary ack fields stay null.
+  CStreamConfigurationOptions copts = detail::to_c(options.options);
+  const char* c_table = detail::checked_c_str(table.table_name, "table_name");
+  MuxAckBridge ack(options.ack_callback);
+  const bool has_ack = ack.set();
+  const auto on_ack =
+      has_ack ? detail::zerobus_cpp_mux_ack_on_ack_trampoline : nullptr;
+  const auto on_error =
+      has_ack ? detail::zerobus_cpp_mux_ack_on_error_trampoline : nullptr;
+  const auto free_ack = has_ack ? detail::zerobus_cpp_mux_ack_free : nullptr;
+  // Zero padding too, as required by the versioned FFI auth structure.
+  CStreamAuth c_auth;
+  std::memset(&c_auth, 0, sizeof(c_auth));
+  c_auth.struct_size = sizeof(c_auth);
+  std::unique_ptr<std::shared_ptr<HeadersProvider>> owned_provider;
+  std::visit(
+      [&](auto& credentials) {
+        using Auth = std::decay_t<decltype(credentials)>;
+        if constexpr (std::is_same_v<Auth, OAuthCredentials>) {
+          c_auth.kind = CStreamAuthKind_OAUTH;
+          c_auth.client_id =
+              detail::checked_c_str(credentials.client_id, "client_id");
+          c_auth.client_secret =
+              detail::checked_c_str(credentials.client_secret, "client_secret");
+        } else if constexpr (std::is_same_v<Auth,
+                                            std::shared_ptr<HeadersProvider>>) {
+          owned_provider = std::make_unique<std::shared_ptr<HeadersProvider>>(
+              std::move(credentials));
+          c_auth.kind = CStreamAuthKind_HEADERS_PROVIDER;
+          c_auth.headers_callback = detail::zerobus_cpp_headers_trampoline;
+          c_auth.free_user_data = detail::zerobus_cpp_headers_free;
+        } else {
+          static_assert(kUnhandledMultiplexedAuth<Auth>,
+                        "create_multiplexed_stream must handle every "
+                        "MultiplexedAuth alternative");
+        }
+      },
+      auth);
+  // The FFI takes both bridges even when it rejects the create. It may free
+  // them during the call or later, so never free them here after transfer.
+  c_auth.user_data = owned_provider.release();
+  CZerobusMultiplexedStream* mux = zerobus_sdk_create_multiplexed_stream(
+      handle_, c_table, descriptor_ptr(table.descriptor_proto),
+      table.descriptor_proto.size(), &c_auth, stream_count, &copts, on_ack,
+      on_error, ack.owned.release(), free_ack, guard.ptr());
+  if (mux == nullptr) {
+    // The FFI owns the ack user_data and provider, including on failure.
+    guard.throw_if_error();
+    throw ZerobusException("failed to create multiplexed stream", false);
+  }
+  return MultiplexedStream(mux);
 }
 
 // Create an OAuth-authenticated Arrow Flight stream. The schema IPC

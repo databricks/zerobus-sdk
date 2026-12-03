@@ -208,6 +208,62 @@ stream.flush();                      // wait once for all acks
 stream.close();                      // flush + close at a controlled point
 ```
 
+### Multiplexed streams (Beta)
+
+A multiplexed stream opens several sub-streams to one table behind one handle,
+to raise throughput when a single stream is the bottleneck. Call
+`create_multiplexed_stream` with the table, the authentication, `stream_count`
+(1 to 64 sub-streams) and, optionally, a `MultiplexedStreamOptions`:
+
+```cpp
+zerobus::MultiplexedStreamOptions options;
+options.options.record_type = zerobus::RecordType::Json;  // like create_stream
+options.ack_callback = zerobus::MultiplexedAckCallback::from(
+    [](zerobus::MessageId id) noexcept { /* record or batch `id` is durable */ });
+
+zerobus::MultiplexedStream stream = sdk.create_multiplexed_stream(
+    zerobus::TableProperties{"main.analytics.events", {}},
+    zerobus::OAuthCredentials{client_id, client_secret}, 4, options);
+for (const auto& batch : batches) {
+  stream.ingest_json_records(batch);   // one batch goes to one sub-stream
+}
+stream.flush();
+stream.close();
+```
+
+- The authentication is a `MultiplexedAuth`: `OAuthCredentials` or a
+  `std::shared_ptr<HeadersProvider>` (must not be null). One provider serves
+  every sub-stream and is called one at a time, and its time counts against
+  every sub-stream's `recovery_timeout_ms` open deadline, so keep
+  `get_headers()` fast. It must not call `MultiplexedStream` methods.
+- Each ingest call goes to the next sub-stream, round-robin, and returns a
+  `MessageId`. Records keep their order within a sub-stream, not across them.
+  IDs can be negative; compare them for equality only, and use them only with
+  the stream that returned them. Prefer one `flush()` over
+  `wait_for_message_id()` per record.
+- `options.options` applies to every sub-stream. `max_inflight_requests` is a
+  budget for the whole stream: each sub-stream gets
+  `max_inflight_requests / stream_count`, so it must be at least
+  `stream_count`. A `stream_count` outside 1 to 64 or a smaller budget is
+  rejected with a non-retryable `ZerobusException` before the stream opens.
+- The ack callback is a `MultiplexedAckCallback` in
+  `MultiplexedStreamOptions::ack_callback`, not an `AckCallback`: it receives
+  message IDs, and sub-streams call it concurrently. An ordinary
+  `options.options.ack_callback` is rejected with a non-retryable
+  `ZerobusException`. A blocking stream method called from the callback throws
+  a non-retryable `ZerobusException` at once. When `close()` returns, all
+  callbacks have run, unless close waited longer than `callback_wait_policy`
+  allows (default 5 s). The SDK keeps the callback until every sub-stream has
+  released it, which can be after the stream is destroyed.
+- All `MultiplexedStream` methods may run concurrently; moving or destroying it
+  must not overlap another call.
+- If a sub-stream fails, the stream stops accepting records once a call observes
+  the failure (`is_closed()`). Send the records that `get_unacked_records()`
+  returns on a new stream. Every call returns the same records, so send them
+  again once, from one caller.
+
+See [`examples/json/multiplexed.cpp`](examples/json/multiplexed.cpp).
+
 ### Protobuf ingestion from a Unity Catalog schema (dynamic)
 
 `ProtoSchema::from_uc_json()` builds both the descriptor and a JSON→proto
@@ -324,6 +380,9 @@ canonical version):
 | Type | Purpose |
 |------|---------|
 | `zerobus::Sdk` / `zerobus::SdkBuilder` | Connection factory; creates streams |
+| `zerobus::MultiplexedStream` | Multiplexed stream (Beta); from `Sdk::create_multiplexed_stream` |
+| `zerobus::MultiplexedStreamOptions` / `zerobus::MultiplexedAuth` / `zerobus::OAuthCredentials` | Options and authentication of a multiplexed create (Beta) |
+| `zerobus::MessageId` / `zerobus::MultiplexedAckCallback` | Multiplexed message IDs and their ack callback (Beta) |
 | `zerobus::Stream` | Proto/JSON ingestion stream |
 | `zerobus::ArrowStream` | Arrow Flight ingestion stream |
 | `zerobus::ProtoSchema` | UC table metadata → descriptor + JSON encoder |
@@ -471,8 +530,9 @@ calling `close()` explicitly** rather than relying on the destructor:
 ## Thread safety
 
 A `Stream` or `ArrowStream` is **not** safe for concurrent use — serialize
-access externally (the same contract as the Rust core). A single `Sdk` may
-create many streams. See [`CLAUDE.md`](https://github.com/databricks/zerobus-sdk/blob/main/cpp/CLAUDE.md)
+access externally (the same contract as the Rust core). Every
+`MultiplexedStream` method may run concurrently; only moving or destroying it
+must not overlap another call. A single `Sdk` may create many streams. See [`CLAUDE.md`](https://github.com/databricks/zerobus-sdk/blob/main/cpp/CLAUDE.md)
 for the full memory-ownership and threading contract.
 
 ## HTTP proxy support
