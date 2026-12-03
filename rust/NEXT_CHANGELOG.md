@@ -29,6 +29,7 @@
   longer stalls for the backoff on every routine rotation, and streams rotated
   together still don't reconnect together. A failed reconnect and every real
   failure still back off.
+- Token request errors now carry only the HTTP status and the OAuth `error` and `error_description` fields (each capped at 256 characters, control characters removed) instead of the raw response body.
 - `build_arrow()` now rejects a token set with `.personal_access_token(...)`
   (`pat-auth`, Private Preview) with `ZerobusError::InvalidArgument` before
   connecting. PAT authentication is not available for Arrow Flight streams yet;
