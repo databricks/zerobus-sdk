@@ -65,6 +65,54 @@ public class HeadersProviderBridgeTests
         Assert.DoesNotThrow(() => HeadersProviderBridge.NativeFree(IntPtr.Zero));
     }
 
+    private sealed class ShrinkingHeaders : Dictionary<string, string>, IEnumerable<KeyValuePair<string, string>>
+    {
+        IEnumerator<KeyValuePair<string, string>> IEnumerable<KeyValuePair<string, string>>.GetEnumerator()
+        {
+            Remove("second");
+            return base.GetEnumerator();
+        }
+    }
+
+    private sealed class ShrinkingProvider : IHeadersProvider
+    {
+        public IDictionary<string, string> GetHeaders() => new ShrinkingHeaders
+        {
+            ["first"] = "one",
+            ["second"] = "two",
+        };
+    }
+
+    [Test]
+    public unsafe void NativeCallback_SnapshotsHeadersBeforeSizingNativeArray()
+    {
+        // The old size-then-enumerate path sees two slots but only one entry.
+        IDictionary<string, string> live = new ShrinkingHeaders { ["first"] = "one", ["second"] = "two" };
+        Assert.That(live.Count, Is.EqualTo(2));
+        var enumerated = 0;
+        foreach (var _ in live) enumerated++;
+        Assert.That(enumerated, Is.EqualTo(1), "enumeration must shrink the dictionary");
+
+        var bridge = new HeadersProviderBridge(new ShrinkingProvider());
+        var result = bridge.NativeCallback(IntPtr.Zero);
+        try
+        {
+            Assert.That(result.ErrorMessage, Is.EqualTo(IntPtr.Zero));
+            Assert.That(result.Count, Is.EqualTo((nuint)2));
+            Assert.That(result.Headers, Is.Not.EqualTo(IntPtr.Zero));
+            var headers = (CHeader*)result.Headers;
+            for (var i = 0; i < (int)result.Count; i++)
+            {
+                Assert.That(headers[i].Key, Is.Not.EqualTo(IntPtr.Zero), $"header {i} has no key");
+                Assert.That(headers[i].Value, Is.Not.EqualTo(IntPtr.Zero), $"header {i} has no value");
+            }
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(result);
+        }
+    }
+
     // --- Error paths ---
 
     // A retryable ZerobusException must reach the core as a temporary error: the
@@ -104,17 +152,17 @@ public class HeadersProviderBridgeTests
     {
         // Names avoid embedding a raw NUL byte in the discovered test name.
         yield return new TestCaseData("boom")
-            .SetName("NativeCallback_RetryableException_MarksMessageAsTemporary(boom)");
+            .SetArgDisplayNames("boom");
         yield return new TestCaseData(string.Empty)
-            .SetName("NativeCallback_RetryableException_MarksMessageAsTemporary(empty)");
+            .SetArgDisplayNames("empty");
         yield return new TestCaseData("a\0b")
-            .SetName("NativeCallback_RetryableException_MarksMessageAsTemporary(interior NUL)");
+            .SetArgDisplayNames("interior NUL");
         yield return new TestCaseData("é😀")
-            .SetName("NativeCallback_RetryableException_MarksMessageAsTemporary(non-ASCII)");
+            .SetArgDisplayNames("non-ASCII");
     }
 
     [TestCaseSource(nameof(RetryableMessages))]
-    public void NativeCallback_RetryableException_MarksMessageAsTemporary(string message)
+    public void NativeCallback_RetryableZerobusException_MarksMessageAsTemporary(string message)
     {
         var expected = ExpectedRetryableMessage(message);
         var result = default(CHeaders);
