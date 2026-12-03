@@ -1675,14 +1675,6 @@ let stream = sdk
 
 The opposite also works: `recovery(false).create_retries(n)` retries the first open up to `n` times but never reconnects a stream that was lost.
 
-## Logging
-
-The SDK emits diagnostics through `tracing`; applications choose the subscriber and levels.
-
-Token mint and cached-token fallback warnings, and stream and unary logs of token errors, do not
-include OAuth response bodies. Returned errors are unchanged and may include a response body,
-so review errors before logging them.
-
 ## Tests
 
 Integration tests live in the `tests/` crate and run against lightweight mock Zerobus servers: a gRPC server, and an Arrow Flight server behind the `arrow-flight` feature. Both run on the shared stream engine in `test-support/src/stream/`.

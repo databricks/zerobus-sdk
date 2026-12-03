@@ -118,9 +118,6 @@
   `UnaryClient::ingest_record()` sends its record through `ingest_records()`, so
   its size error now also names `record 0`.
 
-- Token mint, cached-token fallback and propagated stream/unary token-error logs no longer include
-  OAuth error response bodies. The returned errors are unchanged.
-
 ### Documentation
 
 ### Internal Changes
