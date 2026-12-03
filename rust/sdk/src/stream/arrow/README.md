@@ -226,7 +226,9 @@ Only the supervisor reconnects or publishes a replacement sender.
 On a retryable active failure:
 
 1. Pause ingestion sends and detach the failed sender under `ingest_mutex`.
-2. Wait the configured backoff unless explicit close interrupts it.
+2. Wait the configured backoff unless explicit close interrupts it. The first
+   attempt after a clean server rotation skips the backoff; an attempt that
+   fails is a transient failure, so the next attempt waits.
 3. Establish a replacement DoPut exchange and wait for READY.
 4. Rebuild pending ranges from the durable record watermark.
 5. Replay every unacknowledged suffix and any batches buffered during replay.

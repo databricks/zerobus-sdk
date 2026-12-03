@@ -329,10 +329,19 @@ impl Supervisor {
                     // failure is accepted below, that failure becomes the next trigger.
                     let recovery_error = error.clone();
 
+                    // A server-requested rotation that wound down without error is routine: the
+                    // server asked for it, the old connection is already closed, and anything
+                    // unacknowledged is replayed on the next one. So the first reconnect skips the
+                    // backoff. If that attempt fails it becomes a transient failure, and the next
+                    // attempt backs off normally.
+                    let backoff_ms = match reconnect_reason {
+                        ReconnectReason::ServerRotation => 0,
+                        _ => self.options.recovery_backoff_ms,
+                    };
                     let close_during_backoff = tokio::select! {
                         biased;
                         request = self.close.wait_for_request(&mut close_rx) => request.is_some(),
-                        _ = sleep(Duration::from_millis(self.options.recovery_backoff_ms)) => false,
+                        _ = sleep(Duration::from_millis(backoff_ms)) => false,
                     };
                     if close_during_backoff {
                         return self.finish(Err(recovery_error)).await;
