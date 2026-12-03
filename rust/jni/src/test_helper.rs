@@ -17,7 +17,7 @@ use databricks_zerobus_ingest_sdk::{
     AckCallback, FederatedTokenProvider, HeadersProvider, ZerobusError,
 };
 use jni::objects::{JClass, JObject, JString};
-use jni::sys::jint;
+use jni::sys::{jboolean, jint, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::sync::Arc;
 use std::time::Duration;
@@ -637,6 +637,39 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestRe
             let _ = env.delete_local_ref(value);
         }
         array.into()
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestIsDebugLogEnabled<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jboolean {
+    guard(env, |_env| {
+        if tracing::enabled!(target: "databricks_zerobus_ingest_sdk::native_log_test", tracing::Level::DEBUG)
+        {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestLogForwarderStarted<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jboolean {
+    guard(env, |_env| {
+        if crate::logging::forwarder_started() {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
     })
 }
 

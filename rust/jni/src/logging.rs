@@ -2,21 +2,23 @@
 //!
 //! Events from the SDK crates pass a level gate whose threshold Java pushes (see
 //! `NativeLogBridge`), then go through a bounded queue to one daemon thread attached to
-//! the JVM, which calls `NativeLogBridge.log`. Queue admission never waits: full or busy
-//! queues drop the event before formatting, and the forwarder reports the drops. The
-//! forwarder ignores its own events, so they cannot re-enter the queue.
+//! the JVM, which calls `NativeLogBridge.log`. Queue admission never waits: a full queue
+//! drops the event before formatting, and the forwarder reports the drops. The forwarder
+//! ignores its own events, so they cannot re-enter the queue.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
 use std::fmt::{self, Debug, Write as _};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, Once, TryLockError};
+use std::sync::{Arc, Mutex, Once};
+use std::task::{Context as TaskContext, Poll, Wake, Waker};
+use std::thread::Thread;
 use std::time::{Duration, Instant};
 
 use jni::objects::{GlobalRef, JClass, JStaticMethodID, JValue};
 use jni::signature::{Primitive, ReturnType};
 use jni::sys::jint;
 use jni::JNIEnv;
+use tokio::sync::mpsc;
 use tracing::field::{Field, Visit};
 use tracing::level_filters::LevelFilter;
 use tracing::subscriber::Interest;
@@ -43,7 +45,6 @@ const FORWARDED_CRATES: &[&str] = &["databricks_zerobus_ingest_sdk", "zerobus_jn
 const FORWARDER_TARGET: &str = "zerobus_jni";
 
 const QUEUE_CAPACITY: usize = 4096;
-const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Upper bound on how often the forwarder reports dropped events.
 const DROP_REPORT_INTERVAL: Duration = Duration::from_secs(1);
@@ -53,6 +54,8 @@ const LOG_SIGNATURE: &str = "(ILjava/lang/String;Ljava/lang/String;)V";
 /// Highest level code forwarded; `LEVEL_OFF` forwards nothing. Written by Java.
 static MAX_LEVEL: AtomicU8 = AtomicU8::new(LEVEL_OFF);
 static LEVEL_UPDATE_LOCK: Mutex<()> = Mutex::new(());
+#[cfg(feature = "test-helpers")]
+static FORWARDER_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 thread_local! {
     static IS_FORWARDER: Cell<bool> = const { Cell::new(false) };
@@ -61,14 +64,27 @@ thread_local! {
 /// Sets the highest forwarded level. Codes: 0 off, 1 error, 2 warn, 3 info, 4 debug,
 /// 5 trace. Unknown codes disable forwarding rather than widen it.
 pub fn set_max_level(code: jint) {
-    let code = if (i32::from(LEVEL_ERROR)..=i32::from(LEVEL_TRACE)).contains(&code) {
+    update_level(
+        &MAX_LEVEL,
+        &LEVEL_UPDATE_LOCK,
+        normalize_level(code),
+        || {
+            tracing::callsite::rebuild_interest_cache();
+        },
+    );
+}
+
+fn normalize_level(code: jint) -> u8 {
+    if (i32::from(LEVEL_ERROR)..=i32::from(LEVEL_TRACE)).contains(&code) {
         code as u8
     } else {
         LEVEL_OFF
-    };
-    update_level(&MAX_LEVEL, &LEVEL_UPDATE_LOCK, code, || {
-        tracing::callsite::rebuild_interest_cache();
-    });
+    }
+}
+
+#[cfg(feature = "test-helpers")]
+pub(crate) fn forwarder_started() -> bool {
+    FORWARDER_STARTED.load(Ordering::Acquire)
 }
 
 fn update_level(max: &AtomicU8, lock: &Mutex<()>, code: u8, rebuild: impl FnOnce()) {
@@ -90,22 +106,37 @@ fn install(env: &mut JNIEnv<'_>, bridge: &JClass<'_>) {
                 return;
             }
         };
-        let queue = Arc::new(LogQueue::new(QUEUE_CAPACITY));
-        let subscriber = build_subscriber(queue.clone(), &MAX_LEVEL);
-        if tracing::subscriber::set_global_default(subscriber).is_err() {
-            return;
-        }
-        let _ = std::thread::Builder::new()
+        let (sender, receiver) = mpsc::channel(QUEUE_CAPACITY);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let forward_dropped = dropped.clone();
+        let forwarder = match std::thread::Builder::new()
             .name("zerobus-native-log".into())
-            .spawn(move || run_forwarder(queue, bridge));
+            .spawn(move || run_forwarder(receiver, forward_dropped, bridge))
+        {
+            Ok(forwarder) => forwarder,
+            Err(_) => return,
+        };
+        #[cfg(feature = "test-helpers")]
+        FORWARDER_STARTED.store(true, Ordering::Release);
+        let subscriber = build_subscriber(sender, dropped, forwarder.thread().clone(), &MAX_LEVEL);
+        let _ = tracing::subscriber::set_global_default(subscriber);
     });
 }
 
 fn build_subscriber(
-    queue: Arc<LogQueue>,
+    sender: mpsc::Sender<Option<LogRecord>>,
+    dropped: Arc<AtomicU64>,
+    forwarder: Thread,
     max_level: &'static AtomicU8,
 ) -> impl Subscriber + Send + Sync + 'static {
-    Registry::default().with(ForwardLayer { queue }.with_filter(LevelGate { max_level }))
+    Registry::default().with(
+        ForwardLayer {
+            sender,
+            dropped,
+            forwarder,
+        }
+        .with_filter(LevelGate { max_level }),
+    )
 }
 
 #[no_mangle]
@@ -115,8 +146,13 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeLogBridge_nativeSetLogL
     level: jint,
 ) {
     guard(env, |mut env| {
-        install(&mut env, &class);
-        set_max_level(level);
+        let code = normalize_level(level);
+        update_level(&MAX_LEVEL, &LEVEL_UPDATE_LOCK, code, || {
+            if code != LEVEL_OFF {
+                install(&mut env, &class);
+            }
+            tracing::callsite::rebuild_interest_cache();
+        });
     });
 }
 
@@ -185,47 +221,35 @@ impl<S: Subscriber> Filter<S> for LevelGate {
     }
 }
 
-struct LogQueue {
-    records: Mutex<VecDeque<LogRecord>>,
-    capacity: usize,
-    dropped: AtomicU64,
-}
-
-impl LogQueue {
-    fn new(capacity: usize) -> Self {
-        Self {
-            records: Mutex::new(VecDeque::with_capacity(capacity)),
-            capacity,
-            dropped: AtomicU64::new(0),
-        }
-    }
-
-    fn enqueue(&self, make_record: impl FnOnce() -> LogRecord) {
-        let mut records = match self.records.try_lock() {
-            Ok(records) => records,
-            Err(TryLockError::Poisoned(error)) => error.into_inner(),
-            Err(TryLockError::WouldBlock) => {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
-                return;
-            }
-        };
-        if records.len() == self.capacity {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-        records.push_back(make_record());
-    }
-
-    fn pop(&self) -> Option<LogRecord> {
-        self.records
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pop_front()
-    }
-}
-
 struct ForwardLayer {
-    queue: Arc<LogQueue>,
+    sender: mpsc::Sender<Option<LogRecord>>,
+    dropped: Arc<AtomicU64>,
+    forwarder: Thread,
+}
+
+impl ForwardLayer {
+    fn enqueue(&self, make_record: impl FnOnce() -> LogRecord) -> bool {
+        match self.sender.try_reserve() {
+            Ok(permit) => {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(make_record)) {
+                    Ok(record) => permit.send(Some(record)),
+                    Err(payload) => {
+                        // Dropping a permit can lock Tokio's semaphore waitlist.
+                        permit.send(None);
+                        std::panic::resume_unwind(payload);
+                    }
+                }
+                true
+            }
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                if self.dropped.fetch_add(1, Ordering::AcqRel) == 0 {
+                    self.forwarder.unpark();
+                }
+                false
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        }
+    }
 }
 
 impl<S: Subscriber> Layer<S> for ForwardLayer {
@@ -233,7 +257,7 @@ impl<S: Subscriber> Layer<S> for ForwardLayer {
         if IS_FORWARDER.with(Cell::get) {
             return;
         }
-        self.queue.enqueue(|| {
+        self.enqueue(|| {
             let meta = event.metadata();
             let mut visitor = MessageVisitor::default();
             event.record(&mut visitor);
@@ -294,7 +318,11 @@ impl Visit for MessageVisitor {
     }
 }
 
-fn run_forwarder(queue: Arc<LogQueue>, bridge: GlobalRef) {
+fn run_forwarder(
+    receiver: mpsc::Receiver<Option<LogRecord>>,
+    dropped: Arc<AtomicU64>,
+    bridge: GlobalRef,
+) {
     IS_FORWARDER.with(|flag| flag.set(true));
     let jvm = get_jvm();
     let mut env = match jvm.attach_current_thread_as_daemon() {
@@ -315,44 +343,83 @@ fn run_forwarder(queue: Arc<LogQueue>, bridge: GlobalRef) {
             return;
         }
     };
+    drain_receiver(receiver, &dropped, DROP_REPORT_INTERVAL, |record| {
+        forward(&mut env, &bridge, method, record);
+    });
+}
 
+struct ThreadWake(Thread);
+
+impl Wake for ThreadWake {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+fn drain_receiver(
+    mut receiver: mpsc::Receiver<Option<LogRecord>>,
+    dropped: &AtomicU64,
+    report_interval: Duration,
+    mut emit: impl FnMut(LogRecord),
+) {
+    // Tokio's blocking receiver uses a mutex-backed parker; this waker avoids that
+    // lock on the producer's wake path.
+    let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
+    let mut cx = TaskContext::from_waker(&waker);
     let mut last_report = Instant::now();
     loop {
-        if !drain_once(&queue, &mut last_report, Instant::now, |record| {
-            forward(&mut env, &bridge, method, record);
-        }) {
-            std::thread::sleep(IDLE_POLL_INTERVAL);
+        let (ready, closed) = match receiver.poll_recv(&mut cx) {
+            Poll::Ready(Some(Some(record))) => {
+                emit(record);
+                (true, false)
+            }
+            Poll::Ready(Some(None)) => (true, false),
+            Poll::Ready(None) => (false, true),
+            Poll::Pending => (false, false),
+        };
+        let now = Instant::now();
+        if let Some(report) = take_drop_report(dropped, &mut last_report, now, report_interval) {
+            emit(report);
+        }
+        if !ready {
+            if dropped.load(Ordering::Acquire) == 0 {
+                if closed {
+                    return;
+                }
+                std::thread::park();
+            } else {
+                let wait = report_interval.saturating_sub(last_report.elapsed());
+                if !wait.is_zero() {
+                    std::thread::park_timeout(wait);
+                }
+            }
         }
     }
 }
 
-fn drain_once(
-    queue: &LogQueue,
+fn take_drop_report(
+    dropped: &AtomicU64,
     last_report: &mut Instant,
-    now: impl FnOnce() -> Instant,
-    mut emit: impl FnMut(LogRecord),
-) -> bool {
-    let mut emitted = false;
-    if let Some(record) = queue.pop() {
-        emit(record);
-        emitted = true;
+    now: Instant,
+    interval: Duration,
+) -> Option<LogRecord> {
+    if now.duration_since(*last_report) < interval {
+        return None;
     }
-    let now = now();
-    if now.duration_since(*last_report) >= DROP_REPORT_INTERVAL {
-        let n = queue.dropped.swap(0, Ordering::Relaxed);
-        if n > 0 {
-            emit(LogRecord {
-                level: LEVEL_WARN,
-                target: FORWARDER_TARGET,
-                message: format!(
-                    "dropped {n} native log events because the forwarding queue was full or busy"
-                ),
-            });
-            emitted = true;
-        }
-        *last_report = now;
+    let n = dropped.swap(0, Ordering::AcqRel);
+    if n == 0 {
+        return None;
     }
-    emitted
+    *last_report = now;
+    Some(LogRecord {
+        level: LEVEL_WARN,
+        target: FORWARDER_TARGET,
+        message: format!("dropped {n} native log events because the forwarding queue was full"),
+    })
 }
 
 fn forward(env: &mut JNIEnv, bridge: &GlobalRef, method: JStaticMethodID, record: LogRecord) {
@@ -391,14 +458,16 @@ mod tests {
         capacity: usize,
         emit: impl FnOnce(),
     ) -> (Vec<LogRecord>, u64) {
-        let queue = Arc::new(LogQueue::new(capacity));
-        let subscriber = build_subscriber(queue.clone(), max_level);
+        let (sender, mut receiver) = mpsc::channel(capacity);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let subscriber =
+            build_subscriber(sender, dropped.clone(), std::thread::current(), max_level);
         tracing::subscriber::with_default(subscriber, emit);
         let mut records = Vec::new();
-        while let Some(record) = queue.pop() {
+        while let Ok(Some(record)) = receiver.try_recv() {
             records.push(record);
         }
-        (records, queue.dropped.load(Ordering::Relaxed))
+        (records, dropped.load(Ordering::Relaxed))
     }
 
     #[test]
@@ -419,22 +488,24 @@ mod tests {
     #[test]
     fn gate_off_forwards_nothing() {
         static MAX: AtomicU8 = AtomicU8::new(LEVEL_OFF);
-        let (records, _) = capture(&MAX, 64, || {
+        let (records, dropped) = capture(&MAX, 64, || {
             tracing::error!(target: "databricks_zerobus_ingest_sdk::off", "e");
         });
         assert!(records.is_empty());
+        assert_eq!(dropped, 0);
     }
 
     #[test]
     fn gate_rejects_third_party_targets_even_at_trace() {
         static MAX: AtomicU8 = AtomicU8::new(LEVEL_TRACE);
-        let (records, _) = capture(&MAX, 64, || {
+        let (records, dropped) = capture(&MAX, 64, || {
             tracing::debug!(target: "h2::codec", "frame");
             tracing::info!(target: "databricks_zerobus_ingest_sdk::sdk", "kept");
             tracing::info!(target: "databricks_zerobus_ingest_sdkx::nope", "dropped");
         });
         let targets: Vec<&str> = records.iter().map(|r| r.target).collect();
         assert_eq!(targets, vec!["databricks_zerobus_ingest_sdk::sdk"]);
+        assert_eq!(dropped, 0);
     }
 
     #[test]
@@ -470,107 +541,246 @@ mod tests {
     }
 
     #[test]
-    fn full_or_busy_queue_skips_formatting() {
-        let queue = LogQueue::new(1);
-        let formatted = AtomicU64::new(0);
-        queue.enqueue(|| LogRecord {
+    fn full_queue_skips_formatting() {
+        let (sender, _receiver) = mpsc::channel(1);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let layer = ForwardLayer {
+            sender,
+            dropped: dropped.clone(),
+            forwarder: std::thread::current(),
+        };
+        assert!(layer.enqueue(|| LogRecord {
             level: LEVEL_WARN,
             target: FORWARDER_TARGET,
             message: "first".into(),
-        });
-        queue.enqueue(|| {
-            formatted.fetch_add(1, Ordering::Relaxed);
-            unreachable!()
-        });
-        queue.pop();
-        let lock = queue.records.lock().unwrap();
-        queue.enqueue(|| {
-            formatted.fetch_add(1, Ordering::Relaxed);
-            unreachable!()
-        });
-        drop(lock);
-        assert_eq!(formatted.load(Ordering::Relaxed), 0);
-        assert_eq!(queue.dropped.load(Ordering::Relaxed), 2);
+        }));
+        assert!(!layer.enqueue(|| panic!("a full queue must not format")));
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
     }
 
     #[test]
-    fn idle_queue_reports_drops_at_warn_with_rate_limit() {
-        let queue = LogQueue::new(1);
-        queue.enqueue(|| LogRecord {
-            level: LEVEL_INFO,
-            target: FORWARDER_TARGET,
-            message: "queued".into(),
+    fn idle_forwarder_reports_drop_with_only_reserved_capacity() {
+        let (sender, receiver) = mpsc::channel(1);
+        let permit = sender.try_reserve().unwrap();
+        let dropped = Arc::new(AtomicU64::new(0));
+        let forward_dropped = dropped.clone();
+        let (reports, received) = std::sync::mpsc::channel();
+        let forwarder = std::thread::spawn(move || {
+            drain_receiver(
+                receiver,
+                &forward_dropped,
+                Duration::from_millis(20),
+                |record| {
+                    reports.send(record).unwrap();
+                },
+            );
         });
-        queue.enqueue(|| unreachable!());
-        assert!(queue.pop().is_some());
-        let start = Instant::now();
-        let mut last = start;
-        let mut emitted = Vec::new();
-        assert!(!drain_once(
-            &queue,
-            &mut last,
-            || start,
-            |r| emitted.push(r)
-        ));
-        // A drop may be counted after the consumer has already found the queue empty.
-        queue.dropped.fetch_add(1, Ordering::Relaxed);
-        assert!(drain_once(
-            &queue,
-            &mut last,
-            || start + DROP_REPORT_INTERVAL,
-            |r| emitted.push(r)
-        ));
-        assert_eq!(emitted.len(), 1);
-        assert_eq!(emitted[0].level, LEVEL_WARN);
-        assert_eq!(emitted[0].target, FORWARDER_TARGET);
+        let layer = ForwardLayer {
+            sender: sender.clone(),
+            dropped: dropped.clone(),
+            forwarder: forwarder.thread().clone(),
+        };
+        assert!(!layer.enqueue(|| panic!("a full queue must not format")));
+        let report = received.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(report.level, LEVEL_WARN);
+        assert_eq!(report.target, FORWARDER_TARGET);
         assert_eq!(
-            emitted[0].message,
-            "dropped 2 native log events because the forwarding queue was full or busy"
+            report.message,
+            "dropped 1 native log events because the forwarding queue was full"
         );
-        assert_eq!(queue.dropped.load(Ordering::Relaxed), 0);
-        queue.dropped.fetch_add(1, Ordering::Relaxed);
-        assert!(!drain_once(
-            &queue,
-            &mut last,
-            || start + DROP_REPORT_INTERVAL + Duration::from_millis(500),
-            |r| emitted.push(r)
-        ));
-        assert!(drain_once(
-            &queue,
-            &mut last,
-            || start + DROP_REPORT_INTERVAL * 2,
-            |r| emitted.push(r)
-        ));
-        assert_eq!(emitted.len(), 2);
-        assert_eq!(emitted[1].level, LEVEL_WARN);
+        drop(permit);
+        drop(layer);
+        drop(sender);
+        forwarder.join().unwrap();
     }
 
     #[test]
-    fn report_clock_is_sampled_after_delivery() {
-        let queue = LogQueue::new(1);
-        queue.enqueue(|| LogRecord {
-            level: LEVEL_INFO,
-            target: FORWARDER_TARGET,
-            message: "queued".into(),
+    fn closed_channel_reports_pending_drop() {
+        let (sender, receiver) = mpsc::channel(1);
+        drop(sender);
+        let dropped = AtomicU64::new(1);
+        let (reports, received) = std::sync::mpsc::channel();
+        let forwarder = std::thread::spawn(move || {
+            drain_receiver(receiver, &dropped, Duration::from_millis(20), |record| {
+                reports.send(record).unwrap();
+            });
         });
-        queue.dropped.fetch_add(1, Ordering::Relaxed);
+        let report = received.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(report.level, LEVEL_WARN);
+        assert!(report.message.starts_with("dropped 1 "));
+        forwarder.join().unwrap();
+    }
+
+    #[test]
+    fn drop_reports_are_rate_limited() {
+        let dropped = AtomicU64::new(2);
         let start = Instant::now();
         let mut last = start;
-        let delivered = Cell::new(false);
-        let mut levels = Vec::new();
-        drain_once(
-            &queue,
+        assert!(take_drop_report(&dropped, &mut last, start, DROP_REPORT_INTERVAL).is_none());
+        let report = take_drop_report(
+            &dropped,
             &mut last,
-            || {
-                assert!(delivered.get());
-                start + DROP_REPORT_INTERVAL
-            },
-            |record| {
-                delivered.set(true);
-                levels.push(record.level);
-            },
-        );
-        assert_eq!(levels, vec![LEVEL_INFO, LEVEL_WARN]);
+            start + DROP_REPORT_INTERVAL,
+            DROP_REPORT_INTERVAL,
+        )
+        .unwrap();
+        assert_eq!(report.level, LEVEL_WARN);
+        assert_eq!(report.target, FORWARDER_TARGET);
+        assert!(report.message.starts_with("dropped 2 "));
+        dropped.fetch_add(1, Ordering::Relaxed);
+        assert!(take_drop_report(
+            &dropped,
+            &mut last,
+            start + DROP_REPORT_INTERVAL + Duration::from_millis(500),
+            DROP_REPORT_INTERVAL,
+        )
+        .is_none());
+        assert!(take_drop_report(
+            &dropped,
+            &mut last,
+            start + DROP_REPORT_INTERVAL * 2,
+            DROP_REPORT_INTERVAL,
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn single_producer_empty_queue_never_drops() {
+        let (sender, receiver) = mpsc::channel(1);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let forward_dropped = dropped.clone();
+        let (delivered, received) = std::sync::mpsc::channel();
+        let forwarder = std::thread::spawn(move || {
+            drain_receiver(receiver, &forward_dropped, DROP_REPORT_INTERVAL, |record| {
+                delivered.send(record.message).unwrap();
+            });
+        });
+        let layer = ForwardLayer {
+            sender,
+            dropped: dropped.clone(),
+            forwarder: forwarder.thread().clone(),
+        };
+        for _ in 0..5000 {
+            assert!(layer.enqueue(|| LogRecord {
+                level: LEVEL_INFO,
+                target: FORWARDER_TARGET,
+                message: "event".into(),
+            }));
+            assert_eq!(
+                received.recv_timeout(Duration::from_secs(2)).unwrap(),
+                "event"
+            );
+        }
+        assert_eq!(dropped.load(Ordering::Relaxed), 0);
+        drop(layer);
+        forwarder.join().unwrap();
+    }
+
+    #[test]
+    fn concurrent_formatting_does_not_drop_with_capacity() {
+        let (sender, mut receiver) = mpsc::channel(2);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let first = ForwardLayer {
+            sender: sender.clone(),
+            dropped: dropped.clone(),
+            forwarder: std::thread::current(),
+        };
+        let second = ForwardLayer {
+            sender,
+            dropped: dropped.clone(),
+            forwarder: std::thread::current(),
+        };
+        let (entered, entered_rx) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let producer = std::thread::spawn(move || {
+            first.enqueue(|| {
+                entered.send(()).unwrap();
+                release_rx.recv().unwrap();
+                LogRecord {
+                    level: LEVEL_INFO,
+                    target: FORWARDER_TARGET,
+                    message: "first".into(),
+                }
+            })
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(second.enqueue(|| LogRecord {
+            level: LEVEL_INFO,
+            target: FORWARDER_TARGET,
+            message: "second".into(),
+        }));
+        assert!(!second.enqueue(|| panic!("a full queue must not format")));
+        release.send(()).unwrap();
+        assert!(producer.join().unwrap());
+        assert_eq!(receiver.try_recv().unwrap().unwrap().message, "second");
+        assert_eq!(receiver.try_recv().unwrap().unwrap().message, "first");
+        assert_eq!(dropped.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn stalled_forwarder_does_not_block_admission() {
+        let (sender, receiver) = mpsc::channel(2);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let forward_dropped = dropped.clone();
+        let (entered, entered_rx) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let (delivered, received) = std::sync::mpsc::channel();
+        let forwarder = std::thread::spawn(move || {
+            let mut first = true;
+            drain_receiver(receiver, &forward_dropped, DROP_REPORT_INTERVAL, |record| {
+                if first {
+                    first = false;
+                    entered.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                }
+                delivered.send(record.message).unwrap();
+            });
+        });
+        let layer = ForwardLayer {
+            sender,
+            dropped: dropped.clone(),
+            forwarder: forwarder.thread().clone(),
+        };
+        let make = || LogRecord {
+            level: LEVEL_INFO,
+            target: FORWARDER_TARGET,
+            message: "event".into(),
+        };
+        assert!(layer.enqueue(make));
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(layer.enqueue(make));
+        assert!(layer.enqueue(make));
+        assert_eq!(dropped.load(Ordering::Relaxed), 0);
+        release.send(()).unwrap();
+        for _ in 0..3 {
+            assert_eq!(
+                received.recv_timeout(Duration::from_secs(2)).unwrap(),
+                "event"
+            );
+        }
+        drop(layer);
+        forwarder.join().unwrap();
+    }
+
+    #[test]
+    fn formatting_panic_releases_reserved_capacity() {
+        let (sender, mut receiver) = mpsc::channel(1);
+        let layer = ForwardLayer {
+            sender,
+            dropped: Arc::new(AtomicU64::new(0)),
+            forwarder: std::thread::current(),
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            layer.enqueue(|| panic!("format failed"));
+        }));
+        assert!(result.is_err());
+        assert!(matches!(receiver.try_recv(), Ok(None)));
+        assert!(layer.enqueue(|| LogRecord {
+            level: LEVEL_INFO,
+            target: FORWARDER_TARGET,
+            message: "after panic".into(),
+        }));
+        assert_eq!(receiver.try_recv().unwrap().unwrap().message, "after panic");
     }
 
     #[test]
@@ -589,6 +799,10 @@ mod tests {
             });
         });
         entered_rx.recv().unwrap();
+        assert!(matches!(
+            lock.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
         let (attempt_tx, attempt_rx) = mpsc::channel();
         let (rebuilt_tx, rebuilt_rx) = mpsc::channel();
         let second_max = max.clone();
@@ -615,8 +829,10 @@ mod tests {
         set_max_level(9);
         assert_eq!(MAX_LEVEL.load(Ordering::Relaxed), LEVEL_OFF);
 
-        let queue = Arc::new(LogQueue::new(64));
-        let subscriber = build_subscriber(queue.clone(), &MAX_LEVEL);
+        let (sender, mut receiver) = mpsc::channel(64);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let subscriber =
+            build_subscriber(sender, dropped.clone(), std::thread::current(), &MAX_LEVEL);
         tracing::subscriber::with_default(subscriber, || {
             set_max_level(i32::from(LEVEL_WARN));
             tracing::debug!(target: "databricks_zerobus_ingest_sdk::level", "below");
@@ -625,7 +841,8 @@ mod tests {
         });
         set_max_level(i32::from(previous));
 
-        assert_eq!(queue.pop().unwrap().message, "above");
-        assert!(queue.pop().is_none());
+        assert_eq!(receiver.try_recv().unwrap().unwrap().message, "above");
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(dropped.load(Ordering::Relaxed), 0);
     }
 }
