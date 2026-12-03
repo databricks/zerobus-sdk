@@ -83,5 +83,16 @@ jobs:
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+      - name: Show runner resources
+        if: runner.os == 'Linux'
+        run: |
+          df -h / "$GITHUB_WORKSPACE"
+          nproc
+          free -h
       - name: Run tests
         run: make test
+      - name: Show disk use after tests
+        if: always() && runner.os == 'Linux'
+        run: |
+          df -h / "$GITHUB_WORKSPACE"
+          du -sh target
