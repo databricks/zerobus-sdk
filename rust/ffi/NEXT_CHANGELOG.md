@@ -46,6 +46,11 @@
   `user_data` and `free_user_data` follows the headers-provider entry points
   ([#1069](https://github.com/databricks/zerobus-sdk/issues/1069)).
 
+- Added `zerobus_alloc_retryable_error_message`. A headers provider callback
+  stores its result in `CHeaders.error_message` to report a temporary failure
+  that the SDK retries when recovery is enabled; a message from
+  `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
+
 ### Bug Fixes
 
 - `zerobus_sdk_create_stream_async` and
@@ -53,6 +58,8 @@
   scheduling `CResult` before queuing the work. The callback could previously
   run first, so a caller that released `result` in the callback had it written
   to afterwards.
+- The error raised on concurrent headers provider callbacks no longer names a
+  specific language in its text.
 - The library is now built with `rustls-webpki` 0.103.16 and `webpki-roots`
   1.0.11, which stop trusting the compromised eMudhra (emSign) CAs.
 - The `CRecordArray` returned by `encoded_records_to_c_array` is now allocated at

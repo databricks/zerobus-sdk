@@ -2717,15 +2717,16 @@ fn test_every_extern_c_entry_point_is_guarded() {
         ("common.rs", include_str!("common.rs")),
     ];
     // Entry points whose body builds a `#[repr(C)]` struct from compile-time
-    // constants, does nothing, or is a pure allocator that returns null on
-    // failure — no panic-capable operation, so the guard is intentionally
-    // omitted (documented at each definition).
+    // constants, does nothing, or is a pure allocator that only copies bytes
+    // and allocates — no panic-capable operation, so the guard is
+    // intentionally omitted (documented at each definition).
     let allowed_unguarded = [
         "zerobus_get_default_config",
         "zerobus_arrow_get_default_config",
         "zerobus_sdk_set_use_tls",
         "zerobus_alloc_header_array",
         "zerobus_alloc_cstring",
+        "zerobus_alloc_retryable_error_message",
     ];
 
     let mut offenders = Vec::new();

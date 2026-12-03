@@ -27,7 +27,11 @@ typedef struct CHeader {
 } CHeader;
 
 /**
- * A collection of headers returned from Go callback
+ * A collection of headers returned from the headers provider callback.
+ *
+ * `error_message` is null on success. A plain message reports a permanent
+ * error; a message built by `zerobus_alloc_retryable_error_message` reports a
+ * temporary error the SDK retries when recovery is enabled.
  */
 typedef struct CHeaders {
   struct CHeader *headers;
@@ -83,8 +87,11 @@ typedef struct CResult {
 } CResult;
 
 /**
- * Function pointer type for the headers provider callback
- * The callback should return a CHeaders struct
+ * Function pointer type for the headers provider callback.
+ * The callback should return a CHeaders struct.
+ * A plain `error_message` reports a permanent error; one built with
+ * `zerobus_alloc_retryable_error_message` reports a temporary error the SDK
+ * retries when recovery is enabled.
  * The caller is responsible for freeing the returned CHeaders using zerobus_free_headers
  */
 typedef struct CHeaders (*HeadersProviderCallback)(void *user_data);
@@ -313,6 +320,21 @@ struct CHeader *zerobus_alloc_header_array(uintptr_t count);
  * on alloc failure or if the input has an interior NUL byte.
  */
 char *zerobus_alloc_cstring(const uint8_t *data, uintptr_t len);
+
+/**
+ * Build a retryable error message for a headers callback to store in
+ * `CHeaders.error_message`, reporting a temporary failure the SDK retries when
+ * recovery is enabled (a message from `zerobus_alloc_cstring` reports a
+ * permanent error).
+ *
+ * The result is `len` bytes from `data` prefixed with a private marker the SDK
+ * strips. A null `data` or `len` of 0 yields a marker-only message. Interior
+ * NUL bytes are replaced with spaces, since a C string cannot carry them.
+ * Never returns null. Allocated as a Rust `CString`; the SDK frees it with the
+ * headers like any `error_message`, and the caller must not free it.
+ * Thread-safe: can be called from any thread.
+ */
+char *zerobus_alloc_retryable_error_message(const uint8_t *data, uintptr_t len);
 
 /**
  * Free headers returned from callback

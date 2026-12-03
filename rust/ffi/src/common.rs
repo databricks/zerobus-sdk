@@ -204,7 +204,11 @@ pub struct CHeader {
     pub value: *mut c_char,
 }
 
-/// A collection of headers returned from Go callback
+/// A collection of headers returned from the headers provider callback.
+///
+/// `error_message` is null on success. A plain message reports a permanent
+/// error; a message built by `zerobus_alloc_retryable_error_message` reports a
+/// temporary error the SDK retries when recovery is enabled.
 #[repr(C)]
 pub struct CHeaders {
     pub headers: *mut CHeader,
@@ -212,8 +216,11 @@ pub struct CHeaders {
     pub error_message: *mut c_char,
 }
 
-/// Function pointer type for the headers provider callback
-/// The callback should return a CHeaders struct
+/// Function pointer type for the headers provider callback.
+/// The callback should return a CHeaders struct.
+/// A plain `error_message` reports a permanent error; one built with
+/// `zerobus_alloc_retryable_error_message` reports a temporary error the SDK
+/// retries when recovery is enabled.
 /// The caller is responsible for freeing the returned CHeaders using zerobus_free_headers
 pub type HeadersProviderCallback = extern "C" fn(user_data: *mut std::ffi::c_void) -> CHeaders;
 
@@ -307,7 +314,8 @@ impl Drop for CallbackHeadersProvider {
     }
 }
 
-// Safety: We assume the Go callback is thread-safe, but we validate at runtime
+// Safety: We assume the headers provider callback is thread-safe, but we
+// validate at runtime
 unsafe impl Send for CallbackHeadersProvider {}
 unsafe impl Sync for CallbackHeadersProvider {}
 
@@ -317,12 +325,12 @@ impl HeadersProvider for CallbackHeadersProvider {
         // Check for concurrent access (indicates thread-safety issue)
         if self.in_use.swap(true, Ordering::SeqCst) {
             return Err(ZerobusError::InvalidArgument(
-                "Concurrent headers provider callback detected - Go callback must be thread-safe"
+                "Concurrent headers provider callback detected - the callback must be thread-safe"
                     .to_string(),
             ));
         }
 
-        // Call the Go callback (synchronous)
+        // Call the callback (synchronous)
         let c_headers = (self.callback)(self.user_data);
 
         // Release the lock before processing
@@ -336,6 +344,14 @@ impl HeadersProvider for CallbackHeadersProvider {
                     .into_owned()
             };
             zerobus_free_headers(c_headers);
+            // A message from `zerobus_alloc_retryable_error_message` carries the
+            // marker prefix and reports a temporary failure; strip the marker
+            // and surface it as a retryable error.
+            if let Some(msg) = error_str.strip_prefix(RETRYABLE_ERROR_MARKER) {
+                return Err(ZerobusError::TokenFetchError(format!(
+                    "Headers provider error: {msg}"
+                )));
+            }
             return Err(ZerobusError::InvalidArgument(format!(
                 "Headers provider error: {}",
                 error_str
@@ -404,6 +420,47 @@ pub extern "C" fn zerobus_alloc_cstring(data: *const u8, len: usize) -> *mut c_c
     match CString::new(bytes) {
         Ok(s) => s.into_raw(),
         Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Prefix marking a headers-callback error message as retryable. Written by
+/// `zerobus_alloc_retryable_error_message` and stripped by `get_headers`; kept
+/// private so it never reaches `zerobus.h`.
+const RETRYABLE_ERROR_MARKER: &str = "\x1fzerobus:retryable\x1f";
+
+/// Build a retryable error message for a headers callback to store in
+/// `CHeaders.error_message`, reporting a temporary failure the SDK retries when
+/// recovery is enabled (a message from `zerobus_alloc_cstring` reports a
+/// permanent error).
+///
+/// The result is `len` bytes from `data` prefixed with a private marker the SDK
+/// strips. A null `data` or `len` of 0 yields a marker-only message. Interior
+/// NUL bytes are replaced with spaces, since a C string cannot carry them.
+/// Never returns null. Allocated as a Rust `CString`; the SDK frees it with the
+/// headers like any `error_message`, and the caller must not free it.
+/// Thread-safe: can be called from any thread.
+// Not wrapped in `ffi_guard`: the body only copies bytes and allocates, so it
+// cannot panic (allocation failure aborts), and it never returns null.
+#[no_mangle]
+pub extern "C" fn zerobus_alloc_retryable_error_message(
+    data: *const u8,
+    len: usize,
+) -> *mut c_char {
+    let mut message = RETRYABLE_ERROR_MARKER.as_bytes().to_vec();
+    if len > 0 && !data.is_null() {
+        message.extend(
+            unsafe { std::slice::from_raw_parts(data, len) }
+                .iter()
+                .map(|&byte| if byte == 0 { b' ' } else { byte }),
+        );
+    }
+    match CString::new(message) {
+        Ok(s) => s.into_raw(),
+        // Unreachable: the marker holds no NUL and input NULs were replaced.
+        // Fall back to a marker-only message so the return stays non-null.
+        Err(_) => CString::new(RETRYABLE_ERROR_MARKER)
+            .expect("marker contains no NUL bytes")
+            .into_raw(),
     }
 }
 
