@@ -157,7 +157,7 @@ internal sealed class HeadersProviderBridge
         return message != IntPtr.Zero ? message : NativeMethods.AllocCString(null, 0);
     }
 
-    // Returns NULL if the helper is missing (older native library) or fails.
+    // Returns NULL if the helper is missing (older native library) or the call throws.
     private static unsafe IntPtr AllocRetryableUtf8String(string s)
     {
         try
