@@ -746,7 +746,8 @@ impl ZerobusStream {
 /// JavaScript headers provider callback wrapper.
 ///
 /// Allows TypeScript code to provide custom authentication headers
-/// by implementing a getHeadersCallback() function.
+/// by implementing a getHeadersCallback() function. A `user-agent` value
+/// returned by a `JsHeadersProvider` is sent before the SDK value.
 #[napi(object)]
 pub struct JsHeadersProvider {
     /// JavaScript function: () => Array<[string, string]>
@@ -873,8 +874,10 @@ impl RustHeadersProvider for TsOAuthHeadersProvider {
 pub struct ZerobusSdkOptions {
     /// Identifier appended to the `user-agent` header
     pub application_name: Option<String>,
-    /// Name of the application or component that writes the data. The SDK
-    /// sends it as a `producer/<id>` token in the `user-agent` header, after the
+    /// Name of the application or component that writes the data. Unlike
+    /// `applicationName`, which names the client software and its version (for
+    /// example `my-app/1.0`), the producer id is a stable name for the writer,
+    /// with no version. The SDK sends it as a `producer/<id>` token in the `user-agent` header, after the
     /// SDK prefix and before the application name. A blank value means no
     /// producer id. After trimming, it must be at most 128 bytes of ASCII
     /// letters, digits and ``!#$%&'*+-.^_`|~/``; otherwise the constructor
