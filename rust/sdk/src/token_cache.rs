@@ -24,9 +24,9 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
-use tracing::{debug, warn};
+use tracing::{debug, trace, warn};
 
-use crate::default_token_factory::{FetchedToken, MintReason};
+use crate::default_token_factory::{token_log_fields, FetchedToken, MintReason};
 use crate::{ZerobusError, ZerobusResult};
 
 /// Default lead time before expiry at which a cached token is refreshed.
@@ -340,9 +340,9 @@ impl TokenCache {
                 // Distinguish a healthy hit from serving a token whose refresh is in
                 // post-fallback backoff, since they are operationally different states.
                 if cached.in_backoff_window() {
-                    debug!(table = %table_name, "serving cached token; proactive refresh in backoff after a recent fallback");
+                    trace!(table = %table_name, "serving cached token; proactive refresh in backoff after a recent fallback");
                 } else {
-                    debug!(table = %table_name, "token cache hit, reusing cached token");
+                    trace!(table = %table_name, "token cache hit, reusing cached token");
                 }
                 return Ok((cached.value.clone(), cached.generation));
             }
@@ -396,7 +396,8 @@ impl TokenCache {
                 if let Some((value, generation)) =
                     Self::serve_valid_cached_fallback(&slot, &mut guard, self.refresh_buffer)
                 {
-                    warn!(table = %table_name, error = %err, "token refresh failed; serving still-valid cached token");
+                    let (category, status) = token_log_fields(&err);
+                    warn!(table = %table_name, error_category = category, http_status = ?status, "token refresh failed; serving still-valid cached token");
                     return Ok((value, generation));
                 }
                 return Err(err);
@@ -644,6 +645,173 @@ mod tests {
         cached.expires_at = Instant::now() + remaining;
         cached.original_ttl = Duration::from_secs(3600);
         cached.refresh_retry_at = None;
+    }
+
+    #[tokio::test]
+    async fn oauth_error_body_is_not_logged_on_mint_or_fallback() {
+        use crate::default_token_factory::DefaultTokenFactory;
+        use std::fmt::Write as _;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tracing::field::{Field, Visit};
+        use tracing::{Event, Subscriber};
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+        struct Fields(String);
+        impl Visit for Fields {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                let _ = write!(self.0, "{}={value:?} ", field.name());
+            }
+        }
+        struct Capture(Arc<std::sync::Mutex<Vec<String>>>);
+        impl<S: Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+                let mut fields = Fields(String::new());
+                event.record(&mut fields);
+                self.0.lock().unwrap().push(fields.0);
+            }
+        }
+
+        const SENTINEL: &str = "oauth-body-secret-sentinel";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let requests = 2
+            + if cfg!(feature = "testing") { 2 } else { 0 }
+            + if cfg!(all(feature = "testing", feature = "arrow-flight")) {
+                1
+            } else {
+                0
+            };
+        let server = tokio::spawn(async move {
+            for _ in 0..requests {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 8192];
+                let bytes_read = socket.read(&mut request).await.unwrap();
+                assert!(bytes_read > 0);
+                let response = format!(
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    SENTINEL.len(), SENTINEL
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Capture(events.clone()));
+        let _subscriber_guard = tracing::subscriber::set_default(subscriber);
+
+        let err = match DefaultTokenFactory::fetch_token(
+            &endpoint,
+            "c.s.t",
+            "id",
+            "secret",
+            "1",
+            MintReason::Direct,
+        )
+        .await
+        {
+            Ok(_) => panic!("expected token failure"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains(SENTINEL));
+
+        let cache = TokenCache::new(true, Duration::from_secs(60));
+        cache
+            .get_or_fetch("id", "secret", "c.s.t", |_| async {
+                Ok(fetched("cached", Some(3600)))
+            })
+            .await
+            .unwrap();
+        make_due_for_refresh(&cache, "id", "secret", "c.s.t", Duration::from_secs(30)).await;
+        let (token, _) = cache
+            .get_or_fetch("id", "secret", "c.s.t", |reason| {
+                DefaultTokenFactory::fetch_token(&endpoint, "c.s.t", "id", "secret", "1", reason)
+            })
+            .await
+            .unwrap();
+        assert_eq!(token, "cached");
+
+        #[cfg(feature = "testing")]
+        {
+            let sdk = crate::ZerobusSdk::new_with_config(
+                "http://127.0.0.1:1".to_string(),
+                endpoint.clone(),
+                "1".to_string(),
+                Arc::new(crate::NoTlsConfig),
+                None,
+                Arc::from(crate::DEFAULT_SDK_IDENTIFIER),
+                false,
+                Duration::from_secs(60),
+                true,
+            );
+            let unary = sdk
+                .unary_client_builder()
+                .table("c.s.t")
+                .oauth("id", "secret")
+                .json()
+                .recovery(false)
+                .build()
+                .await
+                .unwrap();
+            let error = unary
+                .ingest_record(crate::JsonString("{}".to_string()))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(SENTINEL));
+
+            let stream = sdk
+                .stream_builder()
+                .table("c.s.t")
+                .oauth("id", "secret")
+                .json()
+                .recovery(false)
+                .build()
+                .await;
+            let error = match stream {
+                Ok(_) => panic!("expected token failure"),
+                Err(error) => error,
+            };
+            assert!(error.to_string().contains(SENTINEL));
+
+            #[cfg(feature = "arrow-flight")]
+            {
+                let stream = sdk
+                    .stream_builder()
+                    .table("c.s.t")
+                    .oauth("id", "secret")
+                    .arrow(Arc::new(arrow_schema::Schema::empty()))
+                    .recovery(false)
+                    .build_arrow()
+                    .await;
+                let error = match stream {
+                    Ok(_) => panic!("expected token failure"),
+                    Err(error) => error,
+                };
+                assert!(error.to_string().contains(SENTINEL));
+            }
+        }
+        server.await.unwrap();
+
+        let output = events.lock().unwrap().join("\n");
+        assert!(output.contains("failed to mint Zerobus token"), "{output}");
+        assert!(
+            output.contains("token refresh failed; serving still-valid cached token"),
+            "{output}"
+        );
+        assert!(output.contains("503"), "{output}");
+        assert!(output.contains("token_fetch_error"), "{output}");
+        #[cfg(feature = "testing")]
+        {
+            assert!(output.contains("InsertRecords attempt failed"), "{output}");
+            assert!(
+                output.contains("Stream creation attempt failed"),
+                "{output}"
+            );
+        }
+        #[cfg(all(feature = "testing", feature = "arrow-flight"))]
+        assert!(
+            output.contains("Arrow Flight stream creation failed"),
+            "{output}"
+        );
+        assert!(!output.contains(SENTINEL), "{output}");
     }
 
     #[tokio::test]

@@ -3,9 +3,47 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use tokio::time::Instant;
-use tracing::{debug, info, warn};
+use tracing::{info, trace, warn};
 
 use crate::{ZerobusError, ZerobusResult};
+
+pub(crate) struct TokenRedactedError<'a>(&'a ZerobusError);
+
+impl std::fmt::Display for TokenRedactedError<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            ZerobusError::TokenFetchError(_) | ZerobusError::InvalidUCTokenError(_) => {
+                let (category, status) = token_log_fields(self.0);
+                write!(formatter, "{category} (http_status={status:?})")
+            }
+            error => std::fmt::Display::fmt(error, formatter),
+        }
+    }
+}
+
+pub(crate) fn redact_token_error(error: &ZerobusError) -> TokenRedactedError<'_> {
+    TokenRedactedError(error)
+}
+
+pub(crate) fn token_log_fields(error: &ZerobusError) -> (&'static str, Option<u16>) {
+    let (category, message, prefix) = match error {
+        ZerobusError::TokenFetchError(message) => (
+            "token_fetch_error",
+            message.as_str(),
+            "Unity catalog server error (",
+        ),
+        ZerobusError::InvalidUCTokenError(message) => {
+            ("invalid_uc_token", message.as_str(), "Client error (")
+        }
+        _ => return ("other", None),
+    };
+    let status = message
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.split_once("): "))
+        .and_then(|(code, _)| code.parse::<u16>().ok())
+        .filter(|code| (100..=599).contains(code));
+    (category, status)
+}
 
 /// An access token together with its time-to-live as reported by the OAuth
 /// server, if any.
@@ -100,7 +138,7 @@ impl DefaultTokenFactory {
         workspace_id: &str,
         reason: MintReason,
     ) -> ZerobusResult<FetchedToken> {
-        debug!(table = %table_name, "requesting Zerobus token (client_credentials)");
+        trace!(table = %table_name, "requesting Zerobus token (client_credentials)");
         let started = Instant::now();
         let result = Self::fetch_token_inner(
             uc_endpoint,
@@ -139,7 +177,7 @@ impl DefaultTokenFactory {
         workspace_id: &str,
         reason: MintReason,
     ) -> ZerobusResult<FetchedToken> {
-        debug!(table = %table_name, "requesting Zerobus token (token-exchange)");
+        trace!(table = %table_name, "requesting Zerobus token (token-exchange)");
         let started = Instant::now();
         let result = Self::fetch_exchanged_token_inner(
             uc_endpoint,
@@ -189,14 +227,19 @@ impl DefaultTokenFactory {
                 elapsed_ms,
                 "minted Zerobus token but UC returned no expires_in; token will not be cached"
             ),
-            Err(err) => warn!(
-                table = %table_name,
-                reason = reason.as_str(),
-                grant,
-                retryable = err.is_retryable(),
-                elapsed_ms,
-                "failed to mint Zerobus token: {err}"
-            ),
+            Err(err) => {
+                let (category, status) = token_log_fields(err);
+                warn!(
+                    table = %table_name,
+                    reason = reason.as_str(),
+                    grant,
+                    retryable = err.is_retryable(),
+                    error_category = category,
+                    http_status = ?status,
+                    elapsed_ms,
+                    "failed to mint Zerobus token"
+                );
+            }
         }
     }
 
@@ -611,6 +654,22 @@ impl DefaultTokenFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_error_logging_preserves_status_without_body() {
+        for status in [401, 503] {
+            let error = DefaultTokenFactory::classify_status_code(status, "private-body".into());
+            let (category, logged_status) = token_log_fields(&error);
+            assert_eq!(logged_status, Some(status));
+            assert!(matches!(category, "invalid_uc_token" | "token_fetch_error"));
+            assert!(!redact_token_error(&error)
+                .to_string()
+                .contains("private-body"));
+            assert!(error.to_string().contains("private-body"));
+        }
+        let other = ZerobusError::InvalidArgument("invalid setting".into());
+        assert_eq!(redact_token_error(&other).to_string(), other.to_string());
+    }
 
     #[test]
     fn test_parse_table_name_valid() {

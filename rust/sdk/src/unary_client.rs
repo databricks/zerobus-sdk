@@ -11,11 +11,12 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tracing::{debug, instrument, warn};
+use tracing::{instrument, trace, warn};
 
 use crate::backoff::retry_with_delays;
 use crate::builder::HeadersProviderFactory;
 use crate::databricks::zerobus::InsertRecordsRequest;
+use crate::default_token_factory::redact_token_error;
 use crate::errors::should_retry_initial_connection;
 use crate::grpc_channel::GrpcChannelSource;
 use crate::grpc_status::GrpcStatus;
@@ -198,7 +199,7 @@ impl UnaryClient {
     /// # Ok(())
     /// # }
     /// ```
-    #[instrument(level = "debug", skip_all, fields(table_name = %self.table_name))]
+    #[instrument(level = "trace", skip_all, fields(table_name = %self.table_name))]
     pub async fn ingest_records<I, T>(&self, records: I) -> ZerobusResult<UnaryIngestResult>
     where
         I: IntoIterator<Item = T>,
@@ -209,7 +210,7 @@ impl UnaryClient {
         else {
             return Ok(UnaryIngestResult::default());
         };
-        debug!(body_bytes = records_json.len(), "Sending InsertRecords");
+        trace!(body_bytes = records_json.len(), "Sending InsertRecords");
         let request = InsertRecordsRequest {
             table_name: Some(self.table_name.clone()),
             records_json: Some(records_json.into()),
@@ -248,7 +249,7 @@ impl UnaryClient {
                         retryable = e.is_retryable(),
                         backoff_ms = options.recovery_backoff_ms,
                         "InsertRecords attempt failed: {}",
-                        e
+                        redact_token_error(e)
                     );
                 }
                 result

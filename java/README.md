@@ -1323,11 +1323,11 @@ Native core events are logged under `com.databricks.zerobus.core`, described bel
 
 The native Rust core logs its own events, such as connection failures, recovery attempts, token refreshes, and server errors. The SDK forwards these to SLF4J under `com.databricks.zerobus.core`, followed by the Rust module path. For example, Arrow Flight stream events use `com.databricks.zerobus.core.stream.arrow`. Events from the native JNI layer use the same namespace, so a JNI module and an SDK module with the same name share one logger.
 
-Keep `com.databricks.zerobus.core` at INFO unless you are debugging the native core. The examples above set it to INFO while `com.databricks.zerobus` is at DEBUG, which shows SDK debug output without core debug output. Core DEBUG output is verbose, and per-record, per-batch and per-acknowledgment events are logged at TRACE, so only TRACE shows them.
+Keep `com.databricks.zerobus.core` at INFO unless you are debugging the native core. Its level inherits from the logging configuration, so a root logger at DEBUG enables core DEBUG output too. This includes Logback's default configuration when no configuration file is present. Set `com.databricks.zerobus.core` to INFO to suppress core DEBUG output. Normal per-record, per-batch, per-request and per-acknowledgment diagnostics are logged at TRACE; connection and recovery events remain at DEBUG.
 
-The SDK reads the effective level of `com.databricks.zerobus.core` when the native library loads and each time a `ZerobusSdk` is created. Core events below that level are not forwarded at all. A level change at runtime takes effect the next time an SDK is created.
+There are two filters. The native ceiling is read from the effective level of `com.databricks.zerobus.core` after the library loads and each time a `ZerobusSdk` is created. Changing the level refreshes that ceiling at the next SDK creation. SLF4J applies its own effective logger levels when an event is delivered, so lowering an SLF4J level suppresses delivery immediately even while the native ceiling still permits formatting those events. Raising the SLF4J level cannot enable events above the native ceiling until the next SDK creation.
 
-Forwarding never blocks ingestion. Core events go through a bounded queue to a background thread named `zerobus-native-log-forwarder`. If logging falls behind, events are dropped and a WARN is logged with the number dropped.
+Core events go through a bounded queue to a background thread named `zerobus-native-log-forwarder`. Queue admission uses a non-waiting lock attempt: events are dropped before formatting when the queue is full or busy, and the forwarder reports the number dropped as a WARN. Formatting admitted events runs on the emitting thread and may itself take time. The forwarder polls the queue when idle, which can add a short delivery delay.
 
 ## Error Handling
 

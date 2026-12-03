@@ -11,6 +11,7 @@ use tracing::{error, trace, warn};
 
 use super::types::IngestRequest;
 use super::ZerobusStream;
+use crate::default_token_factory::redact_token_error;
 use crate::grpc_status::GrpcStatus;
 use crate::{EncodedBatch, EncodedRecord, OffsetId, PreparedInput, ZerobusError, ZerobusResult};
 
@@ -301,17 +302,20 @@ impl ZerobusStream {
             reservation = self.landing_zone.reserve_capacity() => Ok(reservation),
             _ = self.terminal_token.cancelled() => {
                 let waited_ms = started_at.elapsed().as_millis();
-                let cause = self
-                    .server_error_rx
-                    .borrow()
+                let terminal_error = self.server_error_rx.borrow().clone();
+                let cause = terminal_error
                     .as_ref()
                     .map(ToString::to_string)
                     .unwrap_or_else(|| "stream closed without a recorded server error".to_string());
+                let logged_cause = terminal_error
+                    .as_ref()
+                    .map(|error| redact_token_error(error).to_string())
+                    .unwrap_or_else(|| cause.clone());
                 warn!(
                     table_name,
                     waited_ms,
                     max_inflight_requests,
-                    cause,
+                    cause = logged_cause,
                     "Stream capacity wait cancelled by terminal shutdown"
                 );
                 Err(ZerobusError::StreamClosedError(GrpcStatus::internal(

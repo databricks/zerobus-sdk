@@ -31,6 +31,7 @@ pub use self::options::{
 };
 use self::supervisor::{Supervisor, SupervisorTaskHandle};
 use crate::backoff::retry_with_delays;
+use crate::default_token_factory::redact_token_error;
 use crate::errors::{should_retry_initial_connection, ZerobusError};
 use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::HeadersProvider;
@@ -422,7 +423,10 @@ impl ZerobusArrowStream {
         let connection = match creation {
             Ok(result) => result,
             Err(e) => {
-                error!("Arrow Flight stream creation failed after retries: {}", e);
+                error!(
+                    "Arrow Flight stream creation failed after retries: {}",
+                    redact_token_error(&e)
+                );
                 return Err(e);
             }
         };
@@ -747,7 +751,7 @@ impl ZerobusArrowStream {
                 let current_ack = *offset_rx.borrow_and_update();
                 if let Some(ack_offset) = current_ack {
                     if ack_offset >= offset_to_wait {
-                        debug!(
+                        trace!(
                             ack_offset = ack_offset,
                             target_offset = offset_to_wait,
                             "{} completed",
@@ -854,7 +858,7 @@ impl ZerobusArrowStream {
     /// # Ok(())
     /// # }
     /// ```
-    #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
+    #[instrument(level = "trace", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub async fn flush(&self) -> ZerobusResult<()> {
         // Serialize the snapshot with enqueue assignment and rollback so a concurrent
         // failed enqueue cannot leave this flush waiting on its withdrawn offset.
@@ -877,7 +881,7 @@ impl ZerobusArrowStream {
                         "Cannot flush: stream is closing or closed".to_string()
                     }));
                 }
-                debug!("No batches to flush");
+                trace!("No batches to flush");
                 return Ok(());
             }
         };

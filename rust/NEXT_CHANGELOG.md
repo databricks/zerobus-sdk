@@ -30,6 +30,9 @@
   together still don't reconnect together. A failed reconnect and every real
   failure still back off.
 
+- Token mint, cached-token fallback and propagated stream/unary token-error logs no longer include
+  OAuth error response bodies. The returned errors are unchanged.
+
 ### Documentation
 
 ### Internal Changes
@@ -38,10 +41,13 @@
   dependency instead of one pulled in by the `arrow-flight` feature. Stream and unary
   retries share one retry loop that reads the server's `RetryInfo` delay.
 
-- Per-record, per-batch and per-acknowledgment debug events and the ingest spans are now TRACE
-  instead of DEBUG, so DEBUG output stays readable when core logs are forwarded to SLF4J.
-
 ### Breaking Changes
+
+- Per-record, per-batch, per-request and per-acknowledgment events and ingest/flush spans are now
+  TRACE instead of DEBUG. To retain these diagnostics, enable TRACE for
+  `databricks_zerobus_ingest_sdk::stream`, `databricks_zerobus_ingest_sdk::unary_client`,
+  `databricks_zerobus_ingest_sdk::token_cache`, and
+  `databricks_zerobus_ingest_sdk::default_token_factory` in your tracing subscriber.
 
 ### Deprecations
 
