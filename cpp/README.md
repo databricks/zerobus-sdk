@@ -255,6 +255,8 @@ Arrow IPC payloads are compressed with ZSTD by default. To use LZ4 or send uncom
 
 ### Custom authentication
 
+A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value.
+
 ```cpp
 class MyProvider : public zerobus::HeadersProvider {
  public:
@@ -340,13 +342,18 @@ Key `Stream` methods: `ingest_proto_record`, `ingest_json_record`,
 ## Configuration
 
 `SdkBuilder::producer_id(id)` sets a producer id, the name of the application
-or component that writes the data. The SDK sends it as a `producer/<id>` token
-in the `user-agent` header, right after the SDK prefix and before the
-application name. `build()` throws `ZerobusException` if the id is longer than
-128 bytes or holds a byte other than an ASCII letter, digit or one of
+or component that writes the data. Unlike `application_name()`, which names the
+client software and its version (for example `my-app/1.0`), the producer id is
+a stable name for the writer, with no version. The SDK sends it as a
+`producer/<id>` token in the `user-agent` header, right after the SDK prefix and
+before the application name. With the default SDK prefix, the wire value is
+`zerobus-sdk-cpp/<version>[ producer/<id>][ <application_name>]`.
+Surrounding whitespace is trimmed. `build()` throws `ZerobusException` if the id
+is longer than 128 bytes after trimming or holds a byte other than an ASCII
+letter, digit or one of
 ``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last call
-wins. A `user-agent` value returned by a `HeadersProvider` is sent before the
-SDK value.
+wins. `producer_id()` throws `ZerobusException` on an embedded NUL. A
+`user-agent` value returned by a `HeadersProvider` is sent before the SDK value.
 
 `SdkBuilder::connection_per_stream(bool)` controls connection ownership for
 JSON/protobuf streams. It defaults to `true`, giving every stream a dedicated
