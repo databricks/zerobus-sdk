@@ -16,6 +16,7 @@ use databricks_zerobus_ingest_sdk::{
     ArrowCompression, HeadersProvider, RecordBatch, StreamBuilder, ZerobusArrowStream,
     ZerobusError, ZerobusResult,
 };
+use std::ffi::CString;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -185,17 +186,23 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
         };
 
         let res = RUNTIME.block_on(async {
-            let table_name_str = unsafe { c_str_to_string(table_name).map_err(|e| e.to_string())? };
-            let client_id_str = unsafe { c_str_to_string(client_id).map_err(|e| e.to_string())? };
-            let client_secret_str =
-                unsafe { c_str_to_string(client_secret).map_err(|e| e.to_string())? };
+            let table_name_str =
+                unsafe { c_str_to_string(table_name).map_err(|e| input_failure(e.to_string()))? };
+            let client_id_str =
+                unsafe { c_str_to_string(client_id).map_err(|e| input_failure(e.to_string()))? };
+            let client_secret_str = unsafe {
+                c_str_to_string(client_secret).map_err(|e| input_failure(e.to_string()))?
+            };
 
             if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
-                return Err("Schema IPC bytes are required for Arrow stream".to_string());
+                return Err(input_failure(
+                    "Schema IPC bytes are required for Arrow stream".to_string(),
+                ));
             }
             let schema_bytes =
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
-            let schema = ipc_bytes_to_schema(schema_bytes).map_err(|e| e.to_string())?;
+            let schema =
+                ipc_bytes_to_schema(schema_bytes).map_err(|e| input_failure(e.to_string()))?;
 
             let mut builder = sdk_ref
                 .stream_builder()
@@ -206,10 +213,10 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
                 builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
             }
 
-            let stream = builder.build_arrow().await.map_err(|e| e.to_string())?;
+            let stream = builder.build_arrow().await.map_err(CResult::error)?;
 
             let boxed = Box::new(stream);
-            Ok::<*mut CArrowStream, String>(Box::into_raw(boxed) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, CResult>(Box::into_raw(boxed) as *mut CArrowStream)
         });
 
         match res {
@@ -218,7 +225,11 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
                 ptr
             }
             Err(err) => {
-                write_error_result(result, &err, false);
+                if !result.is_null() {
+                    unsafe {
+                        *result = err;
+                    }
+                }
                 ptr::null_mut()
             }
         }
@@ -269,14 +280,18 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
         };
 
         let res = RUNTIME.block_on(async {
-            let table_name_str = unsafe { c_str_to_string(table_name).map_err(|e| e.to_string())? };
+            let table_name_str =
+                unsafe { c_str_to_string(table_name).map_err(|e| input_failure(e.to_string()))? };
 
             if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
-                return Err("Schema IPC bytes are required for Arrow stream".to_string());
+                return Err(input_failure(
+                    "Schema IPC bytes are required for Arrow stream".to_string(),
+                ));
             }
             let schema_bytes =
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
-            let schema = ipc_bytes_to_schema(schema_bytes).map_err(|e| e.to_string())?;
+            let schema =
+                ipc_bytes_to_schema(schema_bytes).map_err(|e| input_failure(e.to_string()))?;
 
             let mut builder = sdk_ref
                 .stream_builder()
@@ -287,10 +302,10 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
                 builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
             }
 
-            let stream = builder.build_arrow().await.map_err(|e| e.to_string())?;
+            let stream = builder.build_arrow().await.map_err(CResult::error)?;
 
             let boxed = Box::new(stream);
-            Ok::<*mut CArrowStream, String>(Box::into_raw(boxed) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, CResult>(Box::into_raw(boxed) as *mut CArrowStream)
         });
 
         match res {
@@ -299,7 +314,11 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
                 ptr
             }
             Err(err) => {
-                write_error_result(result, &err, false);
+                if !result.is_null() {
+                    unsafe {
+                        *result = err;
+                    }
+                }
                 ptr::null_mut()
             }
         }
@@ -390,6 +409,18 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
             }
         }
     })
+}
+
+/// Builds the non-retryable `CResult` for a bad caller input. Input errors are
+/// `InvalidArgument`; their text is returned as-is.
+fn input_failure(message: String) -> CResult {
+    CResult {
+        success: false,
+        error_message: CString::new(message)
+            .unwrap_or_else(|_| CString::new("Error message contains null byte").unwrap())
+            .into_raw(),
+        is_retryable: false,
+    }
 }
 
 fn abort_and_drop_arrow_stream(stream: Box<ZerobusArrowStream>) {

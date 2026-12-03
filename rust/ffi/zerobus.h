@@ -19,7 +19,9 @@ namespace zerobus {
 #endif  // __cplusplus
 
 /**
- * A single header key-value pair for C FFI
+ * A single header key-value pair for C FFI.
+ *
+ * `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
  */
 typedef struct CHeader {
   char *key;
@@ -32,6 +34,11 @@ typedef struct CHeader {
  * `error_message` is null on success. A plain message reports a permanent
  * error; a message built by `zerobus_alloc_retryable_error_message` reports a
  * temporary error the SDK retries when recovery is enabled.
+ *
+ * `headers` must come from `zerobus_alloc_header_array`, and `error_message`
+ * from `zerobus_alloc_cstring` or `zerobus_alloc_retryable_error_message`. The
+ * SDK takes ownership of the whole `CHeaders` and frees it after each call, so
+ * the callback must not free it or return static or shared memory.
  */
 typedef struct CHeaders {
   struct CHeader *headers;
@@ -92,7 +99,7 @@ typedef struct CResult {
  * A plain `error_message` reports a permanent error; one built with
  * `zerobus_alloc_retryable_error_message` reports a temporary error the SDK
  * retries when recovery is enabled.
- * The caller is responsible for freeing the returned CHeaders using zerobus_free_headers
+ * The SDK frees the returned CHeaders (see `CHeaders`); the callback must not.
  */
 typedef struct CHeaders (*HeadersProviderCallback)(void *user_data);
 

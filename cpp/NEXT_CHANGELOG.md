@@ -37,6 +37,9 @@
   once; it now retries. Throw a non-retryable `ZerobusException` or another
   exception type to keep the old behavior. A prebuilt FFI library must match
   the C++ SDK version.
+- Arrow stream creation errors now carry the right `is_retryable()` value. A
+  temporary failure, such as a retryable headers provider error, throws
+  `ZerobusException` with `is_retryable()` true. Bad input stays non-retryable.
 
 ### Documentation
 
