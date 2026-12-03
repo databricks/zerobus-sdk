@@ -472,7 +472,7 @@ When a proactive refresh fails, the SDK keeps serving the still-valid cached tok
 
 ### Custom Authentication
 
-For advanced use cases, you can implement the `HeadersProvider` trait to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms.
+For advanced use cases, you can implement the `HeadersProvider` trait to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value.
 
 > **Note:** The headers you provide must still conform to the authentication protocol expected by the Zerobus service. The default implementation, `OAuthHeadersProvider`, serves as the reference for the required headers (`authorization` and `x-databricks-zerobus-table-name`). This feature provides flexibility in *how* you source your credentials, not in changing the authentication protocol itself.
 
@@ -1300,7 +1300,7 @@ Also accepts `0` or `no`.
 | `unity_catalog_url(...)` | Unset | Set the Databricks workspace URL. Required for built-in OAuth or federated authentication (both exchange tokens at this URL). |
 | `tls_config(...)` | System CA certificates | Provide custom TLS configuration. |
 | `application_name(...)` | Unset | Append an application identifier to the SDK's HTTP `user-agent` header. |
-| `producer_id(...)` | Unset | Set a producer id that names the application or component that writes the data. Sent as a `producer/<id>` token in the `user-agent` header on every request, unary calls included. At most 128 bytes of ASCII letters, digits and ``!#$%&'*+-.^_`\|~/``. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value. |
+| `producer_id(...)` | Unset | Set a producer id that names the application or component that writes the data. Unlike `application_name`, which names the client software and its version (for example `my-app/1.0`), the producer id is a stable name for the writer, with no version. Sent as a `producer/<id>` token in the `user-agent` header on every request, unary calls included. The value is trimmed; a blank value means no producer id. After trimming it must be at most 128 bytes of ASCII letters, digits and ``!#$%&'*+-.^_`\|~/``, or `build()` returns `ZerobusError::InvalidArgument`. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value. |
 | `connection_per_stream(bool)` | `true` | Give each JSON/protobuf stream a dedicated gRPC connection. Pass `false` to multiplex streams over one shared HTTP/2 connection. Arrow Flight streams are unaffected because they already use dedicated connections. |
 | `token_cache_enabled(bool)` | `true` | Enable or disable token caching for the built-in OAuth and federated paths. |
 | `token_refresh_buffer(Duration)` | 5 minutes | Set how long before expiry a cached OAuth or federated token is refreshed. |
