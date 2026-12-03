@@ -65,6 +65,7 @@ thread_local! {
 #[cfg(test)]
 thread_local! {
     static BEFORE_IDLE_PARK: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
+    static BEFORE_LEVEL_LOCK: std::cell::RefCell<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Sets the highest forwarded level. Codes: 0 off, 1 error, 2 warn, 3 info, 4 debug,
@@ -108,12 +109,20 @@ fn update_forwarding_level(
     install: impl FnOnce(),
     rebuild: impl FnOnce(),
 ) {
+    #[cfg(test)]
+    BEFORE_LEVEL_LOCK.with(|hook| {
+        if let Some((ready, resume)) = hook.take() {
+            ready.send(()).unwrap();
+            resume.recv().unwrap();
+        }
+    });
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let code = if failed.load(Ordering::Acquire) {
         LEVEL_OFF
     } else {
         normalize_level(requested)
     };
-    update_level(max, lock, code, || {
+    if max.swap(code, Ordering::Relaxed) != code {
         let result = if code != LEVEL_OFF {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(install))
         } else {
@@ -129,7 +138,7 @@ fn update_forwarding_level(
         if let Err(payload) = result {
             std::panic::resume_unwind(payload);
         }
-    });
+    }
 }
 
 fn record_forwarder_failure(
@@ -138,8 +147,11 @@ fn record_forwarder_failure(
     failed: &AtomicBool,
     rebuild: impl FnOnce(),
 ) {
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     failed.store(true, Ordering::Release);
-    update_level(max, lock, LEVEL_OFF, rebuild);
+    if max.swap(LEVEL_OFF, Ordering::Relaxed) != LEVEL_OFF {
+        rebuild();
+    }
 }
 
 fn disable_failed_forwarder() {
@@ -148,8 +160,8 @@ fn disable_failed_forwarder() {
     });
 }
 
-/// Installs forwarding after Java has verified the ABI. A startup failure leaves
-/// forwarding disabled; a panic is caught by the JNI guard.
+/// Installs forwarding under `LEVEL_UPDATE_LOCK` after Java verifies the ABI. A startup
+/// failure leaves forwarding disabled; a panic is caught by the JNI guard.
 fn install(env: &mut JNIEnv<'_>, bridge: &JClass<'_>) {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
@@ -379,34 +391,48 @@ impl Visit for MessageVisitor {
     }
 }
 
+fn guard_forwarder_startup<T>(
+    startup: impl FnOnce() -> Option<T>,
+    on_failure: impl FnOnce(),
+) -> Option<T> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(startup))
+        .ok()
+        .flatten();
+    if result.is_none() {
+        on_failure();
+    }
+    result
+}
+
 fn run_forwarder(
     receiver: mpsc::Receiver<Option<LogRecord>>,
     dropped: Arc<AtomicU64>,
     bridge: GlobalRef,
 ) {
-    IS_FORWARDER.with(|flag| flag.set(true));
-    let jvm = get_jvm();
-    let mut env = match jvm.attach_current_thread_as_daemon() {
-        Ok(env) => env,
-        Err(_) => {
-            disable_failed_forwarder();
-            return;
-        }
-    };
-    let class = as_jclass(&bridge);
-    if env
-        .call_static_method(&class, "initForwarderThread", "()V", &[])
-        .is_err()
-    {
-        let _ = env.exception_clear();
-    }
-    let method = match env.get_static_method_id(&class, "log", LOG_SIGNATURE) {
-        Ok(method) => method,
-        Err(_) => {
-            let _ = env.exception_clear();
-            disable_failed_forwarder();
-            return;
-        }
+    let Some((mut env, method)) = guard_forwarder_startup(
+        || {
+            IS_FORWARDER.with(|flag| flag.set(true));
+            let jvm = get_jvm();
+            let mut env = jvm.attach_current_thread_as_daemon().ok()?;
+            let class = as_jclass(&bridge);
+            if env
+                .call_static_method(&class, "initForwarderThread", "()V", &[])
+                .is_err()
+            {
+                let _ = env.exception_clear();
+            }
+            let method = match env.get_static_method_id(&class, "log", LOG_SIGNATURE) {
+                Ok(method) => method,
+                Err(_) => {
+                    let _ = env.exception_clear();
+                    return None;
+                }
+            };
+            Some((env, method))
+        },
+        disable_failed_forwarder,
+    ) else {
+        return;
     };
     drain_receiver(receiver, &dropped, DROP_REPORT_INTERVAL, |record| {
         forward(&mut env, &bridge, method, record);
@@ -923,6 +949,84 @@ mod tests {
         assert!(failed.load(Ordering::Acquire));
         assert_eq!(max.load(Ordering::Relaxed), LEVEL_OFF);
         assert_eq!(rebuilds.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn worker_startup_panic_disables_forwarding() {
+        let max = Arc::new(AtomicU8::new(LEVEL_DEBUG));
+        let lock = Arc::new(Mutex::new(()));
+        let failed = Arc::new(AtomicBool::new(false));
+        let worker_max = max.clone();
+        let worker_lock = lock.clone();
+        let worker_failed = failed.clone();
+        let caller = std::thread::current().id();
+        let worker = std::thread::spawn(move || {
+            let id = std::thread::current().id();
+            let result = guard_forwarder_startup(
+                || -> Option<()> {
+                    panic!("worker startup failed");
+                },
+                || record_forwarder_failure(&worker_max, &worker_lock, &worker_failed, || {}),
+            );
+            (id, result)
+        });
+        let (id, result) = worker.join().unwrap();
+        assert_ne!(id, caller);
+        assert!(result.is_none());
+        assert!(failed.load(Ordering::Acquire));
+        assert_eq!(max.load(Ordering::Relaxed), LEVEL_OFF);
+    }
+
+    #[test]
+    fn pending_level_push_cannot_restart_after_startup_failure() {
+        use std::sync::mpsc;
+        let max = Arc::new(AtomicU8::new(LEVEL_OFF));
+        let lock = Arc::new(Mutex::new(()));
+        let failed = Arc::new(AtomicBool::new(false));
+        let (entered, entered_rx) = mpsc::channel();
+        let (fail, fail_rx) = mpsc::channel();
+        let first_max = max.clone();
+        let first_lock = lock.clone();
+        let first_failed = failed.clone();
+        let first = std::thread::spawn(move || {
+            update_forwarding_level(
+                &first_max,
+                &first_lock,
+                &first_failed,
+                i32::from(LEVEL_DEBUG),
+                || {
+                    entered.send(()).unwrap();
+                    fail_rx.recv().unwrap();
+                    panic!("startup failed");
+                },
+                || {},
+            );
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (pending, pending_rx) = mpsc::channel();
+        let (resume, resume_rx) = mpsc::channel();
+        let second_max = max.clone();
+        let second_lock = lock.clone();
+        let second_failed = failed.clone();
+        let second = std::thread::spawn(move || {
+            BEFORE_LEVEL_LOCK.with(|hook| *hook.borrow_mut() = Some((pending, resume_rx)));
+            update_forwarding_level(
+                &second_max,
+                &second_lock,
+                &second_failed,
+                i32::from(LEVEL_DEBUG),
+                || panic!("failed forwarder must not restart"),
+                || panic!("OFF must not be republished"),
+            );
+        });
+        pending_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        fail.send(()).unwrap();
+        assert!(first.join().is_err());
+        assert!(failed.load(Ordering::Acquire));
+        assert_eq!(max.load(Ordering::Relaxed), LEVEL_OFF);
+        resume.send(()).unwrap();
+        second.join().unwrap();
+        assert_eq!(max.load(Ordering::Relaxed), LEVEL_OFF);
     }
 
     #[test]
