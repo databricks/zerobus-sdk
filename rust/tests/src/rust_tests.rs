@@ -3819,6 +3819,433 @@ mod failure_scenarios_tests {
     mod recovery {
         use super::*;
 
+        mod ffi_headers_provider_error_tests {
+            use super::*;
+            use std::ffi::{c_void, CStr, CString};
+            use std::ptr;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use zerobus_ffi::{
+                zerobus_alloc_cstring, zerobus_alloc_retryable_error_message,
+                zerobus_free_error_message, zerobus_get_default_config, zerobus_sdk_builder_build,
+                zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint,
+                zerobus_sdk_builder_new, zerobus_sdk_create_stream_with_headers_provider,
+                zerobus_sdk_free, zerobus_stream_flush, zerobus_stream_free,
+                zerobus_stream_ingest_json_record, CHeaders, CResult, CZerobusSdk, CZerobusStream,
+            };
+
+            #[derive(Clone, Copy)]
+            enum Step {
+                Ok,
+                Marked,
+                Plain,
+            }
+
+            struct CallbackScript {
+                steps: &'static [Step],
+                calls: AtomicUsize,
+            }
+
+            const OPEN_MARKED_THEN_OK: &[Step] = &[Step::Marked, Step::Ok];
+            const OPEN_PLAIN: &[Step] = &[Step::Plain];
+            const RECONNECT_MARKED_THEN_OK: &[Step] = &[Step::Ok, Step::Marked, Step::Ok];
+            const RECONNECT_PLAIN: &[Step] = &[Step::Ok, Step::Plain];
+
+            extern "C" fn scripted_headers(user_data: *mut c_void) -> CHeaders {
+                let script = unsafe { &*(user_data as *const CallbackScript) };
+                match script
+                    .steps
+                    .get(script.calls.fetch_add(1, Ordering::SeqCst))
+                    .copied()
+                    .unwrap_or(Step::Plain)
+                {
+                    Step::Ok => CHeaders {
+                        headers: ptr::null_mut(),
+                        count: 0,
+                        error_message: ptr::null_mut(),
+                    },
+                    Step::Marked => CHeaders {
+                        headers: ptr::null_mut(),
+                        count: 0,
+                        error_message: zerobus_alloc_retryable_error_message(b"boom".as_ptr(), 4),
+                    },
+                    Step::Plain => CHeaders {
+                        headers: ptr::null_mut(),
+                        count: 0,
+                        error_message: zerobus_alloc_cstring(b"boom".as_ptr(), 4),
+                    },
+                }
+            }
+
+            fn empty_result() -> CResult {
+                CResult {
+                    success: false,
+                    error_message: ptr::null_mut(),
+                    is_retryable: false,
+                }
+            }
+
+            fn take_result_error(result: &mut CResult) -> Option<String> {
+                if result.error_message.is_null() {
+                    return None;
+                }
+                let message = unsafe { CStr::from_ptr(result.error_message) }
+                    .to_string_lossy()
+                    .into_owned();
+                zerobus_free_error_message(result.error_message);
+                result.error_message = ptr::null_mut();
+                Some(message)
+            }
+
+            struct FfiClient {
+                sdk: *mut CZerobusSdk,
+                stream: *mut CZerobusStream,
+            }
+
+            impl Drop for FfiClient {
+                fn drop(&mut self) {
+                    if !self.stream.is_null() {
+                        zerobus_stream_free(self.stream);
+                    }
+                    if !self.sdk.is_null() {
+                        zerobus_sdk_free(self.sdk);
+                    }
+                }
+            }
+
+            fn create_ffi_stream(
+                server_url: &str,
+                script: &CallbackScript,
+            ) -> (FfiClient, CResult) {
+                let endpoint = CString::new(server_url).unwrap();
+                let builder = zerobus_sdk_builder_new();
+                zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+                zerobus_sdk_builder_disable_tls(builder);
+
+                let mut builder_result = empty_result();
+                let sdk = zerobus_sdk_builder_build(builder, &mut builder_result);
+                let builder_error = take_result_error(&mut builder_result);
+                assert!(
+                    builder_result.success,
+                    "FFI SDK builder failed: {}",
+                    builder_error.as_deref().unwrap_or("no error message")
+                );
+                assert!(!sdk.is_null(), "FFI SDK builder returned a null handle");
+
+                let table_name = CString::new(TABLE_NAME).unwrap();
+                let mut options = zerobus_get_default_config();
+                options.record_type = 2;
+                options.recovery = true;
+                options.recovery_retries = 3;
+                options.recovery_backoff_ms = 0;
+                let mut result = empty_result();
+                let stream = zerobus_sdk_create_stream_with_headers_provider(
+                    sdk,
+                    table_name.as_ptr(),
+                    ptr::null(),
+                    0,
+                    scripted_headers,
+                    (script as *const CallbackScript).cast_mut().cast(),
+                    None,
+                    &options,
+                    &mut result,
+                );
+                (FfiClient { sdk, stream }, result)
+            }
+
+            fn ingest_five_records(client: &FfiClient) {
+                for index in 0..5 {
+                    let record = CString::new(format!(r#"{{"value":{index}}}"#)).unwrap();
+                    let mut result = empty_result();
+                    let offset = zerobus_stream_ingest_json_record(
+                        client.stream,
+                        record.as_ptr(),
+                        &mut result,
+                    );
+                    let error = take_result_error(&mut result);
+                    assert!(
+                        result.success,
+                        "FFI ingest failed for record {index}: {}",
+                        error.as_deref().unwrap_or("no error message")
+                    );
+                    assert!(
+                        offset >= 0,
+                        "FFI ingest returned an invalid offset for {index}"
+                    );
+                }
+            }
+
+            #[tokio::test]
+            async fn test_headers_provider_open_errors_follow_retryability(
+            ) -> Result<(), Box<dyn std::error::Error>> {
+                struct Case {
+                    id: &'static str,
+                    script: &'static [Step],
+                    succeeds: bool,
+                    expected_retryable: bool,
+                    expected_calls: usize,
+                }
+
+                let cases = [
+                    Case {
+                        id: "open_marked_then_ok",
+                        script: OPEN_MARKED_THEN_OK,
+                        succeeds: true,
+                        expected_retryable: false,
+                        expected_calls: 2,
+                    },
+                    Case {
+                        id: "open_plain",
+                        script: OPEN_PLAIN,
+                        succeeds: false,
+                        expected_retryable: false,
+                        expected_calls: 1,
+                    },
+                ];
+
+                for case in cases {
+                    let (mock_server, server_url) = start_mock_server().await?;
+                    mock_server
+                        .inject_responses(
+                            TABLE_NAME,
+                            vec![MockResponse::CreateStream {
+                                stream_id: format!("headers_provider_open_{}", case.id),
+                                delay_ms: 0,
+                            }],
+                        )
+                        .await;
+
+                    let case_id = case.id;
+                    let steps = case.script;
+                    let outcome = tokio::task::spawn_blocking(move || {
+                        let script = CallbackScript {
+                            steps,
+                            calls: AtomicUsize::new(0),
+                        };
+                        let (client, mut result) = create_ffi_stream(&server_url, &script);
+                        let error = take_result_error(&mut result);
+                        let outcome = (
+                            result.success,
+                            result.is_retryable,
+                            error,
+                            !client.stream.is_null(),
+                            script.calls.load(Ordering::SeqCst),
+                        );
+                        drop(client);
+                        outcome
+                    })
+                    .await?;
+
+                    if case.succeeds {
+                        assert!(
+                            outcome.0,
+                            "{}: stream creation failed: {}",
+                            case_id,
+                            outcome.2.as_deref().unwrap_or("no error message")
+                        );
+                        assert!(
+                            outcome.3,
+                            "{}: successful create returned a null stream",
+                            case_id
+                        );
+                    } else {
+                        assert!(
+                            !outcome.0,
+                            "{}: plain headers-provider error unexpectedly succeeded",
+                            case_id
+                        );
+                        assert!(!outcome.3, "{}: failed create returned a stream", case_id);
+                        assert_eq!(outcome.1, case.expected_retryable, "{}", case_id);
+                        assert!(
+                            outcome.2.as_deref().is_some_and(|message| {
+                                message.contains("Headers provider error: boom")
+                            }),
+                            "{}: expected headers-provider error text, got {:?}",
+                            case_id,
+                            outcome.2
+                        );
+                    }
+                    assert_eq!(
+                        outcome.4, case.expected_calls,
+                        "{}: unexpected number of headers callbacks",
+                        case_id
+                    );
+                }
+
+                Ok(())
+            }
+
+            #[tokio::test]
+            async fn test_headers_provider_reconnect_errors_follow_retryability(
+            ) -> Result<(), Box<dyn std::error::Error>> {
+                struct Case {
+                    id: &'static str,
+                    script: &'static [Step],
+                    succeeds: bool,
+                    expected_calls: usize,
+                }
+
+                let cases = [
+                    Case {
+                        id: "reconnect_marked_then_ok",
+                        script: RECONNECT_MARKED_THEN_OK,
+                        succeeds: true,
+                        expected_calls: 3,
+                    },
+                    Case {
+                        id: "reconnect_plain",
+                        script: RECONNECT_PLAIN,
+                        succeeds: false,
+                        expected_calls: 2,
+                    },
+                ];
+
+                for case in cases {
+                    let (mock_server, server_url) = start_mock_server().await?;
+                    let gate = Arc::new(mock_grpc::MockResponseGate::new());
+                    let error_sent = Arc::new(tokio::sync::Notify::new());
+                    let responses = if case.succeeds {
+                        vec![
+                            MockResponse::CreateStream {
+                                stream_id: "headers_provider_reconnect_initial".to_string(),
+                                delay_ms: 0,
+                            },
+                            MockResponse::Error {
+                                status: tonic::Status::unavailable("temporary receiver error"),
+                                delay_ms: 0,
+                            },
+                            MockResponse::CreateStream {
+                                stream_id: "headers_provider_reconnect_recovered".to_string(),
+                                delay_ms: 0,
+                            },
+                            MockResponse::RecordAck {
+                                ack_up_to_offset: 4,
+                                delay_ms: 0,
+                            },
+                        ]
+                    } else {
+                        vec![
+                            MockResponse::CreateStream {
+                                stream_id: "headers_provider_reconnect_initial".to_string(),
+                                delay_ms: 0,
+                            },
+                            MockResponse::GatedError {
+                                status: tonic::Status::unavailable("temporary receiver error"),
+                                gate: Arc::clone(&gate),
+                                sent: Arc::clone(&error_sent),
+                            },
+                            MockResponse::CreateStream {
+                                stream_id: "headers_provider_reconnect_unused".to_string(),
+                                delay_ms: 0,
+                            },
+                        ]
+                    };
+                    mock_server.inject_responses(TABLE_NAME, responses).await;
+
+                    let case_id = case.id;
+                    let steps = case.script;
+                    let succeeds = case.succeeds;
+                    let expected_calls = case.expected_calls;
+                    let outcome = tokio::task::spawn_blocking(move || {
+                        let script = CallbackScript {
+                            steps,
+                            calls: AtomicUsize::new(0),
+                        };
+                        let (client, mut create_result) = create_ffi_stream(&server_url, &script);
+                        let create_error = take_result_error(&mut create_result);
+                        let create_success = create_result.success;
+                        let stream_is_non_null = !client.stream.is_null();
+                        if !stream_is_non_null {
+                            return (
+                                create_success,
+                                create_error,
+                                stream_is_non_null,
+                                None,
+                                script.calls.load(Ordering::SeqCst),
+                            );
+                        }
+
+                        ingest_five_records(&client);
+                        if !succeeds {
+                            gate.release();
+                        }
+
+                        let mut flush_result = empty_result();
+                        let flush_success = zerobus_stream_flush(client.stream, &mut flush_result);
+                        let flush_error = take_result_error(&mut flush_result);
+                        let flush_outcome = Some((
+                            flush_success,
+                            flush_result.success,
+                            flush_result.is_retryable,
+                            flush_error,
+                        ));
+                        let callback_calls = script.calls.load(Ordering::SeqCst);
+                        drop(client);
+                        (
+                            create_success,
+                            create_error,
+                            stream_is_non_null,
+                            flush_outcome,
+                            callback_calls,
+                        )
+                    })
+                    .await?;
+
+                    assert!(
+                        outcome.0,
+                        "{}: initial stream creation failed: {}",
+                        case_id,
+                        outcome.1.as_deref().unwrap_or("no error message")
+                    );
+                    assert!(
+                        outcome.2,
+                        "{}: successful initial create returned a null stream",
+                        case_id
+                    );
+                    let (flush_success, result_success, is_retryable, flush_error) =
+                        outcome.3.expect("a non-null stream must be flushed");
+                    if case.succeeds {
+                        assert!(
+                            result_success,
+                            "{}: flush failed: {}",
+                            case_id,
+                            flush_error.as_deref().unwrap_or("no error message")
+                        );
+                        assert!(flush_success, "{}: flush returned false", case_id);
+                    } else {
+                        assert!(
+                            !result_success,
+                            "{}: plain reconnect error unexpectedly succeeded",
+                            case_id
+                        );
+                        assert!(
+                            !flush_success,
+                            "{}: flush unexpectedly returned true",
+                            case_id
+                        );
+                        assert!(
+                            !is_retryable,
+                            "{}: plain headers-provider error must be permanent",
+                            case_id
+                        );
+                        assert!(
+                            flush_error.as_deref().is_some_and(|message| {
+                                message.contains("Headers provider error: boom")
+                            }),
+                            "{}: expected headers-provider error text, got {flush_error:?}",
+                            case_id
+                        );
+                    }
+                    assert_eq!(
+                        outcome.4, expected_calls,
+                        "{}: unexpected number of headers callbacks",
+                        case_id
+                    );
+                }
+
+                Ok(())
+            }
+        }
+
         #[tokio::test]
         async fn test_recovery_during_stream_creation() -> Result<(), Box<dyn std::error::Error>> {
             setup_tracing();
