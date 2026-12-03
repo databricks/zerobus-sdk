@@ -6,8 +6,9 @@ import java.util.Objects;
  * Fluent builder for {@link ZerobusSdk}.
  *
  * <p>Obtain a builder with {@link ZerobusSdk#builder()}. Use it to set TLS options with {@link
- * #tlsOptions(TlsOptions)} or to change any other setting that the {@link ZerobusSdk} constructors
- * accept. The constructors remain available and create an SDK with the same defaults.
+ * #tlsOptions(TlsOptions)}, a producer id with {@link #producerId(String)}, or any other setting
+ * that the {@link ZerobusSdk} constructors accept. The constructors remain available and create an
+ * SDK with the same defaults.
  *
  * <pre>{@code
  * try (ZerobusSdk sdk = ZerobusSdk.builder()
@@ -35,6 +36,7 @@ public final class ZerobusSdkBuilder {
   private String serverEndpoint;
   private String unityCatalogEndpoint;
   private String applicationName;
+  private String producerId;
   private boolean connectionPerStream = true;
   private TlsOptions tlsOptions;
 
@@ -89,6 +91,26 @@ public final class ZerobusSdkBuilder {
   }
 
   /**
+   * Sets a producer id: the name of the application or component that writes the data. Unlike
+   * {@link #applicationName(String)}, which names the client software and its version (for example
+   * {@code my-app/1.0}), the producer id is a stable name for the writer, with no version. The SDK
+   * sends it as a {@code producer/<id>} token in the HTTP {@code user-agent} header, after the SDK
+   * prefix and before the application name: {@code zerobus-sdk-java/<version>[ producer/<id>][
+   * <applicationName>]}. Pass {@code null}, or a value that is blank after trimming, to omit it.
+   * The last call wins. Leading and trailing whitespace is removed. After trimming, the value must
+   * be at most 128 bytes of ASCII letters, digits and {@code !#$%&'*+-.^_`|~/}; otherwise {@link
+   * #build()} throws {@link NonRetriableException}. A {@code user-agent} value returned by a {@link
+   * HeadersProvider} is sent before the SDK value.
+   *
+   * @param producerId the producer id, for example {@code "ingest-service-1"}, or {@code null}
+   * @return this builder for method chaining
+   */
+  public ZerobusSdkBuilder producerId(String producerId) {
+    this.producerId = producerId;
+    return this;
+  }
+
+  /**
    * Sets whether every JSON and protobuf stream gets a dedicated gRPC connection. Defaults to
    * {@code true}. Pass {@code false} to share one connection across streams.
    *
@@ -116,8 +138,12 @@ public final class ZerobusSdkBuilder {
   /**
    * Creates the SDK. Close it with {@link ZerobusSdk#close()} or try-with-resources.
    *
+   * <p>A {@link NonRetriableException} for an invalid setting is not declared by this method. Catch
+   * it with {@code catch (Exception e)} and check {@code e instanceof NonRetriableException}.
+   *
    * @return a new SDK instance
    * @throws IllegalStateException if the server endpoint has not been set
+   * @throws NonRetriableException if a setting is invalid, such as the producer id
    */
   public ZerobusSdk build() {
     if (serverEndpoint == null) {
@@ -125,6 +151,6 @@ public final class ZerobusSdkBuilder {
     }
     String workspaceUrl = unityCatalogEndpoint == null ? "" : unityCatalogEndpoint;
     return new ZerobusSdk(
-        serverEndpoint, workspaceUrl, applicationName, connectionPerStream, tlsOptions);
+        serverEndpoint, workspaceUrl, applicationName, producerId, connectionPerStream, tlsOptions);
   }
 }
