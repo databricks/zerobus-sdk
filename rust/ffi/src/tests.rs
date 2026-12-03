@@ -1,18 +1,18 @@
 use crate::{
     c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key, validate_sdk_ptr,
-    validate_stream_ptr, write_error_result, write_success_result, zerobus_free_error_message,
-    zerobus_free_record_array, zerobus_get_default_config, zerobus_sdk_builder_application_name,
-    zerobus_sdk_builder_build, zerobus_sdk_builder_connection_per_stream,
-    zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free,
-    zerobus_sdk_builder_new, zerobus_sdk_builder_sdk_identifier,
-    zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_stream,
-    zerobus_sdk_create_stream_async, zerobus_sdk_create_stream_with_headers_provider_async,
-    zerobus_sdk_free, zerobus_sdk_recreate_stream_async, zerobus_stream_close_async,
-    zerobus_stream_flush_async, zerobus_stream_get_unacked_records_async,
-    zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
-    zerobus_stream_ingest_proto_record_async, zerobus_stream_ingest_proto_records_async,
-    zerobus_stream_wait_for_offset_async, CHeaders, CRecordArray, CRecordType, CResult,
-    CallbackHeadersProvider, ZerobusError,
+    validate_stream_ptr, write_error_result, write_success_result, zerobus_alloc_cstring,
+    zerobus_alloc_retryable_error_message, zerobus_free_error_message, zerobus_free_record_array,
+    zerobus_get_default_config, zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
+    zerobus_sdk_builder_connection_per_stream, zerobus_sdk_builder_disable_tls,
+    zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free, zerobus_sdk_builder_new,
+    zerobus_sdk_builder_sdk_identifier, zerobus_sdk_builder_unity_catalog_url,
+    zerobus_sdk_create_stream, zerobus_sdk_create_stream_async,
+    zerobus_sdk_create_stream_with_headers_provider_async, zerobus_sdk_free,
+    zerobus_sdk_recreate_stream_async, zerobus_stream_close_async, zerobus_stream_flush_async,
+    zerobus_stream_get_unacked_records_async, zerobus_stream_ingest_json_record_async,
+    zerobus_stream_ingest_json_records_async, zerobus_stream_ingest_proto_record_async,
+    zerobus_stream_ingest_proto_records_async, zerobus_stream_wait_for_offset_async, CHeaders,
+    CRecordArray, CRecordType, CResult, CallbackHeadersProvider, ZerobusError,
 };
 use databricks_zerobus_ingest_sdk::{EncodedRecord, HeadersProvider};
 use std::ffi::{CStr, CString};
@@ -938,17 +938,20 @@ fn test_callback_headers_provider_sequential() {
 #[test]
 fn test_callback_headers_provider_returns_headers() {
     extern "C" fn test_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        // Create simple test headers
-        let auth_key = CString::new("Authorization").unwrap().into_raw();
-        let auth_val = CString::new("Bearer test-token").unwrap().into_raw();
-
-        let header = Box::new(crate::CHeader {
-            key: auth_key,
-            value: auth_val,
-        });
+        // Allocate with the FFI helpers, so zerobus_free_headers frees them
+        // with the matching allocator.
+        let key = b"Authorization";
+        let value = b"Bearer test-token";
+        let headers = crate::zerobus_alloc_header_array(1);
+        unsafe {
+            *headers = crate::CHeader {
+                key: zerobus_alloc_cstring(key.as_ptr(), key.len()),
+                value: zerobus_alloc_cstring(value.as_ptr(), value.len()),
+            };
+        }
 
         CHeaders {
-            headers: Box::into_raw(header),
+            headers,
             count: 1,
             error_message: ptr::null_mut(),
         }
@@ -963,6 +966,258 @@ fn test_callback_headers_provider_returns_headers() {
     let headers = result.unwrap();
     assert_eq!(headers.len(), 1);
     assert!(headers.contains_key("Authorization"));
+}
+
+struct HeadersErrorCallbackInput {
+    data: *const u8,
+    len: usize,
+    retryable: bool,
+    returned_non_null: std::sync::atomic::AtomicBool,
+}
+
+extern "C" fn headers_error_callback(user_data: *mut std::ffi::c_void) -> CHeaders {
+    let input = unsafe { &*(user_data as *const HeadersErrorCallbackInput) };
+    let error_message = if input.retryable {
+        zerobus_alloc_retryable_error_message(input.data, input.len)
+    } else {
+        zerobus_alloc_cstring(input.data, input.len)
+    };
+    input.returned_non_null.store(
+        !error_message.is_null(),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    CHeaders {
+        headers: ptr::null_mut(),
+        count: 0,
+        error_message,
+    }
+}
+
+#[test]
+fn test_headers_provider_plain_error_stays_permanent() {
+    let input = HeadersErrorCallbackInput {
+        data: b"boom".as_ptr(),
+        len: 4,
+        retryable: false,
+        returned_non_null: std::sync::atomic::AtomicBool::new(false),
+    };
+    let provider = CallbackHeadersProvider::new(
+        headers_error_callback,
+        (&input as *const HeadersErrorCallbackInput)
+            .cast_mut()
+            .cast(),
+        None,
+    );
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let result = runtime.block_on(provider.get_headers());
+
+    assert!(input
+        .returned_non_null
+        .load(std::sync::atomic::Ordering::SeqCst));
+    match &result {
+        Err(ZerobusError::InvalidArgument(message)) => {
+            assert_eq!(message, "Headers provider error: boom");
+            assert!(!result.as_ref().unwrap_err().is_retryable());
+        }
+        other => panic!("expected permanent InvalidArgument, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_headers_provider_marked_error_is_retryable() {
+    let input = HeadersErrorCallbackInput {
+        data: b"boom".as_ptr(),
+        len: 4,
+        retryable: true,
+        returned_non_null: std::sync::atomic::AtomicBool::new(false),
+    };
+    let provider = CallbackHeadersProvider::new(
+        headers_error_callback,
+        (&input as *const HeadersErrorCallbackInput)
+            .cast_mut()
+            .cast(),
+        None,
+    );
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let result = runtime.block_on(provider.get_headers());
+
+    assert!(input
+        .returned_non_null
+        .load(std::sync::atomic::Ordering::SeqCst));
+    match &result {
+        Err(ZerobusError::TokenFetchError(message)) => {
+            assert_eq!(message, "Headers provider error: boom");
+            assert!(result.as_ref().unwrap_err().is_retryable());
+        }
+        other => panic!("expected retryable TokenFetchError, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_retryable_headers_error_helper_handles_edge_inputs() {
+    let nul_terminated = b"a\0b";
+    let invalid_utf8 = [0xff];
+    let cases = [
+        (
+            "null pointer with zero length",
+            ptr::null(),
+            0,
+            "Headers provider error: ",
+        ),
+        (
+            "null pointer with nonzero length",
+            ptr::null(),
+            5,
+            "Headers provider error: ",
+        ),
+        (
+            "non-null pointer with zero length",
+            b"ignored".as_ptr(),
+            0,
+            "Headers provider error: ",
+        ),
+        (
+            "interior NUL byte",
+            nul_terminated.as_ptr(),
+            nul_terminated.len(),
+            "Headers provider error: a b",
+        ),
+        (
+            "invalid UTF-8 byte",
+            invalid_utf8.as_ptr(),
+            invalid_utf8.len(),
+            "Headers provider error: \u{FFFD}",
+        ),
+    ];
+
+    for (case, data, len, expected) in cases {
+        let input = HeadersErrorCallbackInput {
+            data,
+            len,
+            retryable: true,
+            returned_non_null: std::sync::atomic::AtomicBool::new(false),
+        };
+        let provider = CallbackHeadersProvider::new(
+            headers_error_callback,
+            (&input as *const HeadersErrorCallbackInput)
+                .cast_mut()
+                .cast(),
+            None,
+        );
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let result = runtime.block_on(provider.get_headers());
+
+        assert!(
+            input
+                .returned_non_null
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "helper returned NULL for {case}"
+        );
+        match &result {
+            Err(ZerobusError::TokenFetchError(message)) => {
+                assert_eq!(message, expected, "unexpected message for {case}");
+                assert!(
+                    result.as_ref().unwrap_err().is_retryable(),
+                    "expected retryable error for {case}"
+                );
+            }
+            other => panic!("expected retryable TokenFetchError for {case}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_plain_headers_error_with_embedded_marker_stays_permanent() {
+    let marker_ptr = zerobus_alloc_retryable_error_message(ptr::null(), 0);
+    assert!(!marker_ptr.is_null(), "marker helper must return a string");
+    let marker = unsafe { CStr::from_ptr(marker_ptr) }
+        .to_string_lossy()
+        .into_owned();
+    zerobus_free_error_message(marker_ptr);
+
+    let bytes = format!("x{marker}y").into_bytes();
+    let expected = format!("Headers provider error: x{marker}y");
+    let input = HeadersErrorCallbackInput {
+        data: bytes.as_ptr(),
+        len: bytes.len(),
+        retryable: false,
+        returned_non_null: std::sync::atomic::AtomicBool::new(false),
+    };
+    let provider = CallbackHeadersProvider::new(
+        headers_error_callback,
+        (&input as *const HeadersErrorCallbackInput)
+            .cast_mut()
+            .cast(),
+        None,
+    );
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let result = runtime.block_on(provider.get_headers());
+
+    assert!(input
+        .returned_non_null
+        .load(std::sync::atomic::Ordering::SeqCst));
+    match &result {
+        Err(ZerobusError::InvalidArgument(message)) => {
+            assert_eq!(message, &expected);
+            assert!(!result.as_ref().unwrap_err().is_retryable());
+        }
+        other => panic!("expected permanent InvalidArgument, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_headers_provider_concurrent_callback_returns_thread_safety_error() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    struct BlockingInput {
+        entered: AtomicBool,
+        release: AtomicBool,
+    }
+
+    extern "C" fn blocking_callback(user_data: *mut std::ffi::c_void) -> CHeaders {
+        let input = unsafe { &*(user_data as *const BlockingInput) };
+        input.entered.store(true, Ordering::SeqCst);
+        while !input.release.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        CHeaders {
+            headers: ptr::null_mut(),
+            count: 0,
+            error_message: ptr::null_mut(),
+        }
+    }
+
+    let input = BlockingInput {
+        entered: AtomicBool::new(false),
+        release: AtomicBool::new(false),
+    };
+    let provider = Arc::new(CallbackHeadersProvider::new(
+        blocking_callback,
+        (&input as *const BlockingInput).cast_mut().cast(),
+        None,
+    ));
+    let in_flight = Arc::clone(&provider);
+    let worker_runtime = tokio::runtime::Runtime::new().unwrap();
+    let main_runtime = tokio::runtime::Runtime::new().unwrap();
+    let worker = std::thread::spawn(move || worker_runtime.block_on(in_flight.get_headers()));
+
+    while !input.entered.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
+    let concurrent_result = main_runtime.block_on(provider.get_headers());
+
+    input.release.store(true, Ordering::SeqCst);
+    let worker_result = worker.join();
+
+    assert!(worker_result.is_ok(), "blocking callback worker must join");
+    match &concurrent_result {
+        Err(ZerobusError::InvalidArgument(message)) => assert_eq!(
+            message,
+            "Concurrent headers provider callback detected - the callback must be thread-safe"
+        ),
+        other => panic!("expected concurrent-callback InvalidArgument, got {other:?}"),
+    }
 }
 
 // The provider owns `user_data`: dropping it must invoke `free_user_data`
