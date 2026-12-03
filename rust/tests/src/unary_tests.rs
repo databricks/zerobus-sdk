@@ -1501,14 +1501,16 @@ async fn every_retry_waits_the_backoff() {
 
     client.ingest_records(records(0..1)).await.unwrap();
 
-    // The upper bound is one extra backoff, loose enough for a loaded CI runner.
+    // Each wait is the backoff plus jitter of up to one backoff, so a gap is
+    // within [1x, 2x) backoff. The extra backoff on the upper bound is loose
+    // enough for a loaded CI runner.
     let requests = requests(&server).await;
     assert_eq!(requests.len(), 4);
     for (i, gap) in arrival_gaps(&requests).into_iter().enumerate() {
         assert!(
-            gap >= backoff && gap < 2 * backoff,
+            gap >= backoff && gap < 3 * backoff,
             "gap {i}: {gap:?} is not within [{backoff:?}, {:?})",
-            2 * backoff
+            3 * backoff
         );
     }
 }
