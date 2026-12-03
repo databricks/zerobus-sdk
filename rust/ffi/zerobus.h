@@ -83,7 +83,9 @@ typedef struct CResult {
 } CResult;
 
 /**
- * Function pointer type for the headers provider callback
+ * Function pointer type for the headers provider callback.
+ * A `user-agent` value returned by a `HeadersProviderCallback` is sent before
+ * the SDK value.
  * The callback should return a CHeaders struct
  * The caller is responsible for freeing the returned CHeaders using zerobus_free_headers
  */
@@ -449,10 +451,25 @@ void zerobus_sdk_builder_sdk_identifier(struct CZerobusSdkBuilder *builder, cons
 
 /**
  * Appends an application identifier to the `user-agent` header. Wire value
- * becomes `<sdk_identifier> <application_name>`. Null and empty values are
- * no-ops.
+ * becomes `<sdk_identifier>[ producer/<id>][ <application_name>]`. Null and
+ * empty values are no-ops.
  */
 void zerobus_sdk_builder_application_name(struct CZerobusSdkBuilder *builder, const char *value);
+
+/**
+ * Sets a producer id: the name of the application or component that writes
+ * the data. Unlike `zerobus_sdk_builder_application_name`, which names the
+ * client software and its version (for example `my-app/1.0`), the producer id
+ * is a stable name for the writer, with no version. It is sent as a
+ * `producer/<id>` token in the `user-agent` header, right after the SDK prefix:
+ * `<sdk_identifier>[ producer/<id>][ <application_name>]`.
+ * `zerobus_sdk_builder_build` trims it, treats a blank value as no producer
+ * id, and fails if it is longer than 128 bytes after trimming, is not valid
+ * UTF-8, or holds a byte other than an ASCII letter, digit or one of
+ * ``!#$%&'*+-.^_`|~/``. The last call wins. A `user-agent` from a headers
+ * provider is sent before the SDK value. Null is a no-op.
+ */
+void zerobus_sdk_builder_producer_id(struct CZerobusSdkBuilder *builder, const char *value);
 
 /**
  * Controls whether each JSON/protobuf stream receives a dedicated gRPC

@@ -2,6 +2,7 @@
 
 use crate::common::*;
 use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusSdk, ZerobusSdkBuilder};
+use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::ptr;
 use std::sync::Arc;
@@ -119,8 +120,8 @@ pub extern "C" fn zerobus_sdk_builder_sdk_identifier(
 }
 
 /// Appends an application identifier to the `user-agent` header. Wire value
-/// becomes `<sdk_identifier> <application_name>`. Null and empty values are
-/// no-ops.
+/// becomes `<sdk_identifier>[ producer/<id>][ <application_name>]`. Null and
+/// empty values are no-ops.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_application_name(
     builder: *mut CZerobusSdkBuilder,
@@ -135,6 +136,35 @@ pub extern "C" fn zerobus_sdk_builder_application_name(
             _ => return,
         };
         unsafe { with_builder(builder, |b| b.application_name(s)) }
+    })
+}
+
+/// Sets a producer id: the name of the application or component that writes
+/// the data. Unlike `zerobus_sdk_builder_application_name`, which names the
+/// client software and its version (for example `my-app/1.0`), the producer id
+/// is a stable name for the writer, with no version. It is sent as a
+/// `producer/<id>` token in the `user-agent` header, right after the SDK prefix:
+/// `<sdk_identifier>[ producer/<id>][ <application_name>]`.
+/// `zerobus_sdk_builder_build` trims it, treats a blank value as no producer
+/// id, and fails if it is longer than 128 bytes after trimming, is not valid
+/// UTF-8, or holds a byte other than an ASCII letter, digit or one of
+/// ``!#$%&'*+-.^_`|~/``. The last call wins. A `user-agent` from a headers
+/// provider is sent before the SDK value. Null is a no-op.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_producer_id(
+    builder: *mut CZerobusSdkBuilder,
+    value: *const c_char,
+) {
+    ffi_guard(ptr::null_mut(), (), move || {
+        if value.is_null() {
+            return;
+        }
+        // Invalid UTF-8 becomes U+FFFD, which build() rejects, so a bad id
+        // fails loudly instead of being dropped.
+        let s = unsafe { CStr::from_ptr(value) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { with_builder(builder, |b| b.producer_id(s)) }
     })
 }
 

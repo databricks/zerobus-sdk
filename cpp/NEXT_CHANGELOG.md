@@ -8,6 +8,13 @@
   `ArrowStreamOptions::ipc_compression` defaults to `IpcCompression::Zstd` instead of
   `IpcCompression::NoCompression`. To keep sending uncompressed payloads, set it to
   `IpcCompression::NoCompression`.
+- Added `SdkBuilder::producer_id`, which sets a producer id: the name of the
+  application or component that writes the data. The SDK sends it as a
+  `producer/<id>` token in the `user-agent` header, after the SDK prefix and
+  before the application name. `build()` throws `ZerobusException` if the id
+  is longer than 128 bytes or holds a byte outside ASCII letters, digits
+  and ``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last
+  call wins.
 
 ### Bug Fixes
 
@@ -26,3 +33,5 @@
 ### Deprecations
 
 ### API Changes
+
+- Added `SdkBuilder::producer_id`.

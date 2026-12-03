@@ -91,6 +91,12 @@ SdkBuilder& SdkBuilder::application_name(const std::string& value) {
   return *this;
 }
 
+SdkBuilder& SdkBuilder::producer_id(const std::string& value) {
+  zerobus_sdk_builder_producer_id(builder_,
+                                  detail::checked_c_str(value, "producer_id"));
+  return *this;
+}
+
 SdkBuilder& SdkBuilder::connection_per_stream(bool enabled) {
   zerobus_sdk_builder_connection_per_stream(builder_, enabled);
   return *this;

@@ -7,6 +7,8 @@
 namespace zerobus {
 
 /// Supplies authentication headers for a stream on demand.
+/// A `user-agent` value returned by a `HeadersProvider` is sent before the SDK
+/// value.
 ///
 /// Implement this interface to provide custom authentication (e.g. a rotating
 /// bearer token) instead of static OAuth client credentials. The Rust core

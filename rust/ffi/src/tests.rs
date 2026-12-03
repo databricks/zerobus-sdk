@@ -4,7 +4,7 @@ use crate::{
     zerobus_free_record_array, zerobus_get_default_config, zerobus_sdk_builder_application_name,
     zerobus_sdk_builder_build, zerobus_sdk_builder_connection_per_stream,
     zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free,
-    zerobus_sdk_builder_new, zerobus_sdk_builder_sdk_identifier,
+    zerobus_sdk_builder_new, zerobus_sdk_builder_producer_id, zerobus_sdk_builder_sdk_identifier,
     zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_stream,
     zerobus_sdk_create_stream_async, zerobus_sdk_create_stream_with_headers_provider_async,
     zerobus_sdk_free, zerobus_sdk_recreate_stream_async, zerobus_stream_close_async,
@@ -285,6 +285,88 @@ fn test_builder_empty_strings_are_noops() {
 }
 
 #[test]
+fn test_builder_with_producer_id() {
+    let endpoint_c = CString::new("https://workspace.zerobus.databricks.com").unwrap();
+    let id_c = CString::new("team/app-1").unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint_c.as_ptr());
+    zerobus_sdk_builder_producer_id(builder, id_c.as_ptr());
+
+    let mut result = CResult::success();
+    let sdk = zerobus_sdk_builder_build(builder, &mut result);
+    assert!(result.success);
+    assert!(!sdk.is_null());
+    zerobus_sdk_free(sdk);
+}
+
+/// Builds with the given producer id values, set in order, and returns the
+/// build error message and whether it is retryable. Panics if the build
+/// succeeds.
+fn producer_id_build_error(values: &[Option<&[u8]>]) -> (String, bool) {
+    let endpoint_c = CString::new("https://workspace.zerobus.databricks.com").unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint_c.as_ptr());
+    for value in values {
+        match value {
+            Some(v) => {
+                let v_c = CString::new(*v).unwrap();
+                zerobus_sdk_builder_producer_id(builder, v_c.as_ptr());
+            }
+            None => zerobus_sdk_builder_producer_id(builder, ptr::null()),
+        }
+    }
+
+    let mut result = CResult::success();
+    let sdk = zerobus_sdk_builder_build(builder, &mut result);
+    assert!(sdk.is_null());
+    assert!(!result.success);
+    let msg = unsafe { CStr::from_ptr(result.error_message) }
+        .to_string_lossy()
+        .into_owned();
+    zerobus_free_error_message(result.error_message);
+    (msg, result.is_retryable)
+}
+
+#[test]
+fn test_builder_invalid_producer_id_fails_build() {
+    let (msg, is_retryable) = producer_id_build_error(&[Some(b"team a")]);
+    assert!(!is_retryable);
+    assert!(msg.contains("producer_id"), "unexpected message: {msg}");
+}
+
+#[test]
+fn test_builder_invalid_utf8_producer_id_fails_build() {
+    // Invalid UTF-8 must fail the build, not be dropped.
+    let (msg, is_retryable) = producer_id_build_error(&[Some(b"team\xff")]);
+    assert!(!is_retryable);
+    assert!(msg.contains("producer_id"), "unexpected message: {msg}");
+}
+
+#[test]
+fn test_builder_empty_producer_id_clears_earlier_value() {
+    let endpoint_c = CString::new("https://workspace.zerobus.databricks.com").unwrap();
+    let invalid_c = CString::new("team a").unwrap();
+    let empty_c = CString::new("").unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint_c.as_ptr());
+    zerobus_sdk_builder_producer_id(builder, invalid_c.as_ptr());
+    zerobus_sdk_builder_producer_id(builder, empty_c.as_ptr());
+
+    let mut result = CResult::success();
+    let sdk = zerobus_sdk_builder_build(builder, &mut result);
+    assert!(result.success);
+    assert!(!sdk.is_null());
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
+fn test_builder_null_producer_id_is_noop() {
+    // Null keeps the earlier invalid value, so the build still fails on it.
+    let (msg, _) = producer_id_build_error(&[Some(b"team a"), None]);
+    assert!(msg.contains("producer_id"), "unexpected message: {msg}");
+}
+
+#[test]
 fn test_builder_build_consumes_on_error() {
     // Missing endpoint fails build. Builder must still be consumed —
     // don't _free the pointer afterward (use-after-free).
@@ -318,6 +400,7 @@ fn test_builder_setters_on_null_are_safe() {
     zerobus_sdk_builder_unity_catalog_url(ptr::null_mut(), s.as_ptr());
     zerobus_sdk_builder_sdk_identifier(ptr::null_mut(), s.as_ptr());
     zerobus_sdk_builder_application_name(ptr::null_mut(), s.as_ptr());
+    zerobus_sdk_builder_producer_id(ptr::null_mut(), s.as_ptr());
     zerobus_sdk_builder_connection_per_stream(ptr::null_mut(), false);
     zerobus_sdk_builder_disable_tls(ptr::null_mut());
 }
