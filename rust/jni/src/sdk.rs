@@ -4,7 +4,10 @@
 
 use crate::arrow_stream::NativeArrowStreamHandle;
 use crate::async_bridge::{create_completable_future, spawn_and_complete};
-use crate::errors::{guard, guard_or, throw_from_zerobus_error, throw_zerobus_exception};
+use crate::errors::{
+    guard, guard_or, throw_from_zerobus_error, throw_non_retriable_exception,
+    throw_zerobus_exception,
+};
 use crate::federated_auth::java_idp_token_supplier;
 use crate::headers_provider::JavaHeadersProvider;
 use crate::options::{
@@ -223,7 +226,7 @@ fn create_sdk<'local>(
         match env.get_string(&producer_id) {
             Ok(s) => Some(s.into()),
             Err(e) => {
-                throw_zerobus_exception(env, &format!("Invalid producer id: {}", e));
+                throw_non_retriable_exception(env, &format!("Invalid producer id: {}", e));
                 return 0;
             }
         }
