@@ -1675,6 +1675,20 @@ let stream = sdk
 
 The opposite also works: `recovery(false).create_retries(n)` retries the first open up to `n` times but never reconnects a stream that was lost.
 
+## Logging
+
+The SDK emits diagnostics through `tracing`; applications choose the subscriber and levels.
+Connection and recovery diagnostics can be enabled at DEBUG. Normal per-record, per-batch,
+per-request and per-acknowledgment events and ingest/flush spans are at TRACE. To retain these
+events when upgrading from an earlier release, enable TRACE for
+`databricks_zerobus_ingest_sdk::stream`, `databricks_zerobus_ingest_sdk::unary_client`,
+`databricks_zerobus_ingest_sdk::token_cache`, and
+`databricks_zerobus_ingest_sdk::default_token_factory`.
+
+Token mint and cached-token fallback warnings, and stream and unary logs of token errors, do not
+include OAuth response bodies. Returned errors are unchanged and may include a response body,
+so review errors before logging them.
+
 ## Tests
 
 Integration tests live in the `tests/` crate and run against lightweight mock Zerobus servers: a gRPC server, and an Arrow Flight server behind the `arrow-flight` feature. Both run on the shared stream engine in `test-support/src/stream/`.

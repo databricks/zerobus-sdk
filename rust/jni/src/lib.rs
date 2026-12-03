@@ -57,7 +57,6 @@ pub extern "system" fn JNI_OnLoad(vm: JavaVM, _reserved: *mut c_void) -> jint {
 }
 
 fn guard_load(load: impl FnOnce() -> jint) -> jint {
-    // The subscriber itself may have panicked during installation, so do not log here.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).unwrap_or(jni::sys::JNI_ERR)
 }
 
@@ -118,8 +117,6 @@ fn on_load(vm: JavaVM) -> jint {
         return fail_on_load(&mut env, error);
     }
 
-    logging::install();
-
     tracing::info!(
         "Zerobus JNI library loaded successfully for {}",
         package_name
@@ -172,10 +169,7 @@ fn package_name_for_current_thread(env: &mut JNIEnv) -> Result<String, String> {
 /// Called by the JVM when the native library is unloaded.
 #[no_mangle]
 pub extern "system" fn JNI_OnUnload(_vm: JavaVM, _reserved: *mut c_void) {
-    let _ = std::panic::catch_unwind(|| {
-        logging::set_max_level(0);
-        tracing::info!("Zerobus JNI library unloading");
-    });
+    let _ = std::panic::catch_unwind(|| logging::set_max_level(0));
     // The runtime will be dropped when the process exits
 }
 
@@ -187,7 +181,7 @@ mod tests {
     fn load_panic_returns_jni_err() {
         assert_eq!(guard_load(|| JNI_VERSION), JNI_VERSION);
         assert_eq!(
-            guard_load(|| panic!("subscriber setup failed")),
+            guard_load(|| panic!("runtime setup failed")),
             jni::sys::JNI_ERR
         );
     }

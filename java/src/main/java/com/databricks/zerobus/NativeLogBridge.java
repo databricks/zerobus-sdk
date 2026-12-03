@@ -42,7 +42,13 @@ final class NativeLogBridge {
   static void refreshLevel() {
     try {
       nativeSetLogLevel(levelOf(LoggerFactory.getLogger(ROOT_LOGGER)));
-    } catch (ZerobusException | RuntimeException | LinkageError e) {
+    } catch (Throwable failure) {
+      if (failure instanceof VirtualMachineError) {
+        throw (VirtualMachineError) failure;
+      }
+      if (failure instanceof ThreadDeath) {
+        throw (ThreadDeath) failure;
+      }
       // Logging is best effort and must not prevent SDK creation.
     }
   }

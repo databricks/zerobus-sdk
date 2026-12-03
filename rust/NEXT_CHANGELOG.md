@@ -118,6 +118,9 @@
   `UnaryClient::ingest_record()` sends its record through `ingest_records()`, so
   its size error now also names `record 0`.
 
+- Token mint, cached-token fallback and propagated stream/unary token-error logs no longer include
+  OAuth error response bodies. The returned errors are unchanged.
+
 ### Documentation
 
 ### Internal Changes
@@ -143,10 +146,13 @@
   a binding can find its own callback type in a stream's options. It is not
   part of the public API.
 
-- Per-record, per-batch and per-acknowledgment debug events and the ingest spans are now TRACE
-  instead of DEBUG, so DEBUG output stays readable when core logs are forwarded to SLF4J.
-
 ### Breaking Changes
+
+- Per-record, per-batch, per-request and per-acknowledgment events and ingest/flush spans are now
+  TRACE instead of DEBUG. To retain these diagnostics, enable TRACE for
+  `databricks_zerobus_ingest_sdk::stream`, `databricks_zerobus_ingest_sdk::unary_client`,
+  `databricks_zerobus_ingest_sdk::token_cache`, and
+  `databricks_zerobus_ingest_sdk::default_token_factory` in your tracing subscriber.
 
 ### Deprecations
 
