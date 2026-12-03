@@ -12,8 +12,9 @@
 
 ### Bug Fixes
 
-- `IsClosed()` could report an open stream as closed, so `Close()` and
-  `Dispose()` skipped the final flush. The native `bool` result is now
+- Fixed `IsClosed()` reporting an open stream as closed. `Close()`,
+  `CloseAsync()`, `Dispose()` and `DisposeAsync()` then skipped the flush and
+  close, so queued records could be dropped. The native `bool` result is now
   marshaled as one byte.
 - Fixed a use-after-free in which a custom `IHeadersProvider` could be freed
   while the Rust core was still inside a `GetHeaders()` call into it during
