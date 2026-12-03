@@ -2,12 +2,16 @@ package zerobus_test
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +21,7 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
@@ -124,9 +129,28 @@ func TestResolveUnaryConfigOptions(t *testing.T) {
 
 // --- fake server ---
 
-// unaryStep is one scripted reply: the code to return.
+// unaryServer records calls and returns scripted responses.
+type unaryServer struct {
+	echoServer
+	mu          sync.Mutex
+	script      []unaryStep
+	scripts     map[string][]unaryStep
+	keyByBody   bool
+	calls       []unaryCall
+	block       bool
+	peers       chan string
+	entered     chan struct{}
+	gate        chan struct{}
+	barrier     chan struct{}
+	firstBodies map[string]bool
+	listener    *countingListener
+	// hold, if set, runs for call n (1-based) before its reply and may block.
+	hold func(n int)
+}
+
 type unaryStep struct {
 	code       codes.Code
+	delay      time.Duration
 	retryAfter time.Duration // Optional RetryInfo hint sent with the status.
 }
 
@@ -138,49 +162,73 @@ func steps(codes ...codes.Code) []unaryStep {
 	return out
 }
 
-// unaryServer answers InsertRecords with the scripted steps in order (OK once
-// the script runs out), records every call, and optionally blocks. hold, if
-// set, runs for call n (1-based) before the reply and may block.
-type unaryServer struct {
-	echoServer
-
-	mu     sync.Mutex
-	script []unaryStep
-	calls  []unaryCall
-	block  bool
-	peers  chan string
-	hold   func(n int)
-}
-
 type unaryCall struct {
-	reqTable, table, auth string
-	body                  []byte
-	at                    time.Time
+	reqTable, table, auth, peer string
+	body                        []byte
+	md                          metadata.MD
+	at                          time.Time
 }
 
 func (s *unaryServer) InsertRecords(ctx context.Context, req *zerobuspb.InsertRecordsRequest) (*zerobuspb.InsertRecordsResponse, error) {
 	md, _ := metadata.FromIncomingContext(ctx)
-	call := unaryCall{reqTable: req.GetTableName(), body: req.GetRecordsJson()}
+	call := unaryCall{reqTable: req.GetTableName(), body: req.GetRecordsJson(), md: md.Copy()}
 	if v := md.Get("x-databricks-zerobus-table-name"); len(v) > 0 {
 		call.table = v[0]
 	}
 	if v := md.Get("authorization"); len(v) > 0 {
 		call.auth = v[0]
 	}
+	if p, ok := peer.FromContext(ctx); ok {
+		call.peer = p.Addr.String()
+	}
 	s.mu.Lock()
 	call.at = time.Now()
 	s.calls = append(s.calls, call)
-	var step unaryStep
-	if len(s.script) > 0 {
+	first := len(s.calls) == 1
+	step := unaryStep{}
+	key := call.reqTable
+	if s.keyByBody {
+		key = string(call.body)
+	}
+	if script, ok := s.scripts[key]; ok {
+		if len(script) > 0 {
+			step, s.scripts[key] = script[0], script[1:]
+		}
+	} else if len(s.script) > 0 {
 		step, s.script = s.script[0], s.script[1:]
 	}
-	block := s.block
+	var barrier chan struct{}
+	if s.barrier != nil && !s.firstBodies[key] {
+		if s.firstBodies == nil {
+			s.firstBodies = make(map[string]bool)
+		}
+		s.firstBodies[key] = true
+		barrier = s.barrier
+		if len(s.firstBodies) == 2 {
+			close(s.barrier)
+		}
+	}
+	block, gate, entered := s.block, s.gate, s.entered
 	n, hold := len(s.calls), s.hold
 	s.mu.Unlock()
-	// Sent after the call is recorded, so a test woken by it sees the call.
 	if s.peers != nil {
-		if p, ok := peer.FromContext(ctx); ok {
-			s.peers <- p.Addr.String()
+		s.peers <- call.peer
+	}
+	if entered != nil {
+		entered <- struct{}{}
+	}
+	if first && gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if barrier != nil {
+		select {
+		case <-barrier:
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
 	if hold != nil {
@@ -189,6 +237,15 @@ func (s *unaryServer) InsertRecords(ctx context.Context, req *zerobuspb.InsertRe
 	if block {
 		<-ctx.Done()
 		return nil, ctx.Err()
+	}
+	if step.delay > 0 {
+		timer := time.NewTimer(step.delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	if step.code != codes.OK {
 		st := status.New(step.code, "scripted "+step.code.String())
@@ -205,43 +262,59 @@ func (s *unaryServer) InsertRecords(ctx context.Context, req *zerobuspb.InsertRe
 	return &zerobuspb.InsertRecordsResponse{}, nil
 }
 
-func (s *unaryServer) callCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.calls)
-}
-
+func (s *unaryServer) callCount() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.calls) }
 func (s *unaryServer) recordedCalls() []unaryCall {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]unaryCall(nil), s.calls...)
 }
 
+type countingListener struct {
+	net.Listener
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func (l *countingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err == nil {
+		l.mu.Lock()
+		l.conns = append(l.conns, c)
+		l.mu.Unlock()
+	}
+	return c, err
+}
+func (l *countingListener) count() int { l.mu.Lock(); defer l.mu.Unlock(); return len(l.conns) }
+func (l *countingListener) closeConnections() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, c := range l.conns {
+		_ = c.Close()
+	}
+}
+
 // startUnaryServer serves srv on a local TCP port and returns a dialer.
-func startUnaryServer(t *testing.T, srv *unaryServer) (dial func() (*transport.Conn, error), dials *atomic.Int64) {
+func startUnaryServer(t *testing.T, srv *unaryServer, opts ...grpc.ServerOption) (dial func() (*transport.Conn, error), dials *atomic.Int64) {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	gsrv := grpc.NewServer()
+	srv.listener = &countingListener{Listener: lis}
+	gsrv := grpc.NewServer(opts...)
 	zerobuspb.RegisterZerobusServer(gsrv, srv)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if err := gsrv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+		if err := gsrv.Serve(srv.listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			t.Errorf("gRPC server: %v", err)
 		}
 	}()
-	t.Cleanup(func() {
-		gsrv.Stop()
-		<-done
-	})
+	t.Cleanup(func() { gsrv.Stop(); <-done })
 	dials = &atomic.Int64{}
 	dial = func() (*transport.Conn, error) {
 		dials.Add(1)
-		return transport.Dial(lis.Addr().String(),
-			transport.WithGRPCDialOptions(grpc.WithTransportCredentials(insecure.NewCredentials())))
+		return transport.Dial(lis.Addr().String(), transport.WithGRPCDialOptions(grpc.WithTransportCredentials(insecure.NewCredentials())))
 	}
 	return dial, dials
 }
@@ -252,18 +325,29 @@ func startUnaryServer(t *testing.T, srv *unaryServer) (dial func() (*transport.C
 // if blockErr is nil; with blockServes it serves the token if the SDK's header
 // budget ended ctx, like OAuth with a valid cached token during a slow refresh.
 type countingProvider struct {
-	gets, invalidates             atomic.Int64
-	first                         chan struct{}
-	failFirst, block, blockServes bool
-	blockErr                      error
+	gets, invalidates                     atomic.Int64
+	first                                 chan struct{}
+	failFirst, block, blockServes         bool
+	blockErr                              error
+	failure                               error
+	failAlways, generation, invalidHeader bool
 }
 
 func (p *countingProvider) GetHeaders(ctx context.Context, _ string) (map[string]string, error) {
 	if p.gets.Add(1) == 1 && p.first != nil {
 		close(p.first)
 		if p.failFirst {
+			if p.failure != nil {
+				return nil, p.failure
+			}
 			return nil, errors.New("token mint failed")
 		}
+	}
+	if p.failAlways {
+		return nil, p.failure
+	}
+	if p.invalidHeader {
+		return map[string]string{"x-tenant": "bad\x01value"}, nil
 	}
 	if p.block {
 		<-ctx.Done()
@@ -275,7 +359,10 @@ func (p *countingProvider) GetHeaders(ctx context.Context, _ string) (map[string
 			return nil, ctx.Err()
 		}
 	}
-	return map[string]string{"authorization": "Bearer t"}, nil
+	if p.generation {
+		return map[string]string{"authorization": fmt.Sprintf("Bearer token-%d", p.invalidates.Load())}, nil
+	}
+	return map[string]string{"authorization": "Bearer t", "x-tenant": "tenant"}, nil
 }
 
 func (p *countingProvider) Invalidate(context.Context, string) { p.invalidates.Add(1) }
@@ -374,8 +461,21 @@ func TestNewUnaryClientSendsNothing(t *testing.T) {
 		!strings.Contains(err.Error(), "clientID is required") {
 		t.Errorf("empty client ID: got %v, want non-retryable \"clientID is required\"", err)
 	}
+	if n := srv.listener.count(); n != 0 {
+		t.Fatalf("accepted connections = %d, want 0", n)
+	}
 	if n, m := srv.callCount(), uc.mints.Load(); n != 0 || m != 0 {
 		t.Fatalf("calls = %d, token mints = %d, want 0 and 0", n, m)
+	}
+	client, err := sdk.NewUnaryClient("main.sales.orders", "client-id", "client-secret", zerobus.WithUnaryJSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if n := srv.listener.count(); n != 1 {
+		t.Fatalf("accepted connections = %d, want 1", n)
 	}
 }
 
@@ -406,12 +506,15 @@ func TestUnaryClientSendsBodyAndMetadata(t *testing.T) {
 
 func TestUnaryClientEmptyBatchSendsNothing(t *testing.T) {
 	srv := &unaryServer{}
-	client, _, _ := newUnary(t, srv)
+	client, _, provider := newUnary(t, srv)
+	if provider.gets.Load() != 0 {
+		t.Fatal("unexpected header fetch")
+	}
 	if res, err := client.IngestRecords(ctxT(t), nil); err != nil || res == nil {
 		t.Fatalf("got (%v, %v), want a non-nil result", res, err)
 	}
-	if n := srv.callCount(); n != 0 {
-		t.Fatalf("calls = %d, want 0", n)
+	if n := srv.callCount(); n != 0 || provider.gets.Load() != 0 {
+		t.Fatalf("calls = %d, fetches = %d, want 0", n, provider.gets.Load())
 	}
 }
 
@@ -422,13 +525,14 @@ func TestUnaryClientInvalidRecordSendsNothing(t *testing.T) {
 		want    string
 	}{
 		{recs(`{"id":1}`, `[2]`), nil, "record 1 is not a single JSON object"},
+		{recs(`{"a":1},{"a":2}`), nil, ""},
 		{[][]byte{[]byte(`{}`), []byte("{\"a\":\"\xff\"}")}, nil, "record 1 is not valid UTF-8"},
 		{recs(`{}`, `{}`), []zerobus.UnaryOption{zerobus.WithUnaryMaxPayloadBytes(6)}, "payload too large"},
 	} {
 		srv := &unaryServer{}
 		client, _, _ := newUnary(t, srv, tc.opts...)
 		res, err := client.IngestRecords(ctxT(t), tc.records)
-		if err == nil || res != nil || zerobus.Retryable(err) || !strings.Contains(err.Error(), tc.want) {
+		if err == nil || res != nil || zerobus.Retryable(err) || (tc.want != "" && !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%q: got (%v, %v), want a nil result and non-retryable %q", tc.want, res, err, tc.want)
 		}
 		if n := srv.callCount(); n != 0 {
@@ -439,19 +543,27 @@ func TestUnaryClientInvalidRecordSendsNothing(t *testing.T) {
 
 func TestUnaryClientRetriesRetryableErrors(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		opts []zerobus.UnaryOption
+		name   string
+		opts   []zerobus.UnaryOption
+		script []unaryStep
 	}{
-		{"default retries", nil},
-		{"math.MaxInt retries", []zerobus.UnaryOption{zerobus.WithUnaryRecoveryRetries(math.MaxInt)}},
+		{"default retries", nil, steps(codes.Unavailable, codes.Internal)},
+		{"math.MaxInt retries", []zerobus.UnaryOption{zerobus.WithUnaryRecoveryRetries(math.MaxInt)}, steps(codes.Unavailable, codes.Internal)},
+		{"server deadline", nil, steps(codes.DeadlineExceeded)},
 	} {
-		srv := &unaryServer{script: steps(codes.Unavailable, codes.Internal)}
-		client, _, _ := newUnary(t, srv, tc.opts...)
+		srv := &unaryServer{script: tc.script}
+		client, _, provider := newUnary(t, srv, tc.opts...)
 		if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
 			t.Errorf("%s: %v", tc.name, err)
 		}
-		if n := srv.callCount(); n != 3 {
-			t.Errorf("%s: calls = %d, want 3", tc.name, n)
+		calls := srv.recordedCalls()
+		if len(calls) != len(tc.script)+1 || provider.gets.Load() != int64(len(calls)) || provider.invalidates.Load() != 0 {
+			t.Errorf("%s: calls=%d gets=%d invalidates=%d", tc.name, len(calls), provider.gets.Load(), provider.invalidates.Load())
+		}
+		for _, call := range calls {
+			if string(call.body) != `[{}]` {
+				t.Errorf("%s: body=%s", tc.name, call.body)
+			}
 		}
 	}
 }
@@ -515,6 +627,10 @@ func TestUnaryClientStopsWhenNoRetryIsLeft(t *testing.T) {
 		{"2 retries", retries(2), steps(codes.Unavailable, codes.Unavailable, codes.Unavailable), true, 0},
 		{"auth retry spends the budget", retries(1), steps(codes.Unauthenticated, codes.Unavailable), true, 1},
 		{"terminal status", nil, steps(codes.InvalidArgument), false, 0},
+		{"not found", nil, steps(codes.NotFound), false, 0},
+		{"out of range", nil, steps(codes.OutOfRange), false, 0},
+		{"unimplemented", nil, steps(codes.Unimplemented), false, 0},
+		{"permission denied then unavailable", retries(1), steps(codes.PermissionDenied, codes.Unavailable), true, 1},
 		{"recovery off", recoveryOff, steps(codes.Unavailable), true, 0},
 		{"recovery off, auth rejected", recoveryOff, steps(codes.Unauthenticated), false, 1},
 		{"0 retries, auth rejected", retries(0), steps(codes.Unauthenticated), false, 1},
@@ -550,7 +666,9 @@ func TestUnaryClientStopsWhenNoRetryIsLeft(t *testing.T) {
 
 func TestUnaryClientAuthRejectionInvalidatesAndRetriesOnce(t *testing.T) {
 	srv := &unaryServer{script: steps(codes.Unauthenticated)}
-	client, _, provider := newUnary(t, srv)
+	sdk, _ := newUnarySDK(t, srv)
+	provider := &countingProvider{generation: true}
+	client := newUnaryClient(t, sdk, provider)
 	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -559,6 +677,11 @@ func TestUnaryClientAuthRejectionInvalidatesAndRetriesOnce(t *testing.T) {
 	}
 	if n := provider.invalidates.Load(); n != 1 {
 		t.Fatalf("invalidates = %d, want 1", n)
+	}
+
+	calls := srv.recordedCalls()
+	if provider.gets.Load() != 2 || calls[0].auth != "Bearer token-0" || calls[1].auth != "Bearer token-1" {
+		t.Fatalf("fetches=%d, auth=%q, %q", provider.gets.Load(), calls[0].auth, calls[1].auth)
 	}
 
 	// A second auth rejection in the same call is terminal.
@@ -825,5 +948,415 @@ func TestUnaryConnectionIsDialedOnceAndNeverSharedWithStreams(t *testing.T) {
 		}
 		_ = st.Close()
 		_ = sdk.Close()
+	}
+}
+
+func TestUnaryClientProviderHeadersAndUserAgent(t *testing.T) {
+	certServer := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer certServer.Close()
+	cert := certServer.TLS.Certificates[0]
+	roots := x509.NewCertPool()
+	roots.AddCert(certServer.Certificate())
+	srv := &unaryServer{}
+	startUnaryServer(t, srv, grpc.Creds(credentials.NewServerTLSFromCert(&cert)))
+	sdk, err := zerobus.New("https://"+srv.listener.Addr().String(), "https://workspace", zerobus.WithTLSConfig(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}), zerobus.WithApplicationName("app"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdk.Close()
+	client := newUnaryClient(t, sdk, &countingProvider{})
+	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	calls := srv.recordedCalls()
+	if len(calls) != 1 {
+		t.Fatalf("calls=%d, want 1", len(calls))
+	}
+	ua := calls[0].md.Get("user-agent")
+	if got := calls[0].md.Get("x-tenant"); !reflect.DeepEqual(got, []string{"tenant"}) {
+		t.Errorf("tenant=%v", got)
+	}
+	if len(ua) != 1 || !strings.HasPrefix(ua[0], "zerobus-sdk-go-purego/") || !strings.Contains(ua[0], " app") {
+		t.Errorf("user-agent=%v", ua)
+	}
+}
+
+func TestUnaryClientInvalidProviderHeaderSendsNothing(t *testing.T) {
+	srv := &unaryServer{}
+	sdk, _ := newUnarySDK(t, srv)
+	provider := &countingProvider{invalidHeader: true}
+	client := newUnaryClient(t, sdk, provider, zerobus.WithUnaryRecoveryRetries(2))
+	// Invalid headers have the wrong retry classification; see databricks/zerobus-sdk#1150.
+	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err == nil {
+		t.Fatal("expected an error")
+	}
+	if srv.callCount() != 0 || provider.gets.Load() < 1 {
+		t.Fatalf("calls=%d, fetches=%d", srv.callCount(), provider.gets.Load())
+	}
+}
+
+func TestUnaryClientPayloadLimitAllowsExactSize(t *testing.T) {
+	srv := &unaryServer{}
+	client, _, _ := newUnary(t, srv, zerobus.WithUnaryMaxPayloadBytes(7))
+	if _, err := client.IngestRecords(ctxT(t), recs(`{}`, `{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if srv.callCount() != 1 {
+		t.Fatalf("calls=%d, want 1", srv.callCount())
+	}
+}
+
+func TestUnaryClientRetryBudgetsResetForEachCall(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		script      []unaryStep
+		invalidates int64
+	}{
+		{"transient", steps(codes.Unavailable, codes.OK, codes.Unavailable, codes.OK), 0},
+		{"auth", steps(codes.Unauthenticated, codes.OK, codes.Unauthenticated, codes.OK), 2},
+		{"shared auth and transient", steps(codes.Unauthenticated, codes.Unavailable, codes.OK), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &unaryServer{script: tc.script}
+			retries, count := 1, 2
+			if tc.name == "shared auth and transient" {
+				retries, count = 2, 1
+			}
+			client, _, provider := newUnary(t, srv, zerobus.WithUnaryRecoveryRetries(retries))
+			for i := 0; i < count; i++ {
+				if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if srv.callCount() != len(tc.script) || provider.invalidates.Load() != tc.invalidates {
+				t.Fatalf("calls=%d, invalidates=%d", srv.callCount(), provider.invalidates.Load())
+			}
+		})
+	}
+}
+
+func TestUnaryClientRetriesProviderErrors(t *testing.T) {
+	failure := errors.New("provider failed")
+	for _, tc := range []struct {
+		name        string
+		always      bool
+		gets, calls int
+	}{{"exhausted", true, 3, 0}, {"recovers", false, 2, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &unaryServer{}
+			sdk, _ := newUnarySDK(t, srv)
+			provider := &countingProvider{first: make(chan struct{}), failFirst: true, failAlways: tc.always, failure: failure}
+			client := newUnaryClient(t, sdk, provider, zerobus.WithUnaryRecoveryRetries(2))
+			_, err := client.IngestRecords(ctxT(t), recs(`{}`))
+			if tc.always && (!errors.Is(err, failure) || !zerobus.Retryable(err)) {
+				t.Fatalf("got %v, want retryable provider error", err)
+			}
+			if !tc.always && err != nil {
+				t.Fatal(err)
+			}
+			if provider.gets.Load() != int64(tc.gets) || srv.callCount() != tc.calls || provider.invalidates.Load() != 0 {
+				t.Fatalf("gets=%d calls=%d invalidates=%d", provider.gets.Load(), srv.callCount(), provider.invalidates.Load())
+			}
+		})
+	}
+}
+
+type countingRoundTripper struct {
+	count atomic.Int64
+	base  http.RoundTripper
+}
+
+func (r *countingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.count.Add(1)
+	return r.base.RoundTrip(req)
+}
+
+func TestUnaryClientOAuthCacheAndRejection(t *testing.T) {
+	uc := &ucTokenServer{}
+	ucSrv := httptest.NewServer(uc)
+	defer ucSrv.Close()
+	srv := &unaryServer{}
+	roundTripper := &countingRoundTripper{base: http.DefaultTransport}
+	dial, _ := startUnaryServer(t, srv)
+	sdk, err := zerobus.NewWithDial(dial, "https://workspace.example", ucSrv.URL, zerobus.WithHTTPClient(&http.Client{Transport: roundTripper}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdk.Close()
+	var clients []*zerobus.UnaryClient
+	for i := 0; i < 2; i++ {
+		client, err := sdk.NewUnaryClient("main.sales.orders", "id", "secret", zerobus.WithUnaryJSON(), zerobus.WithUnaryRecoveryBackoff(10*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		clients = append(clients, client)
+		if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if uc.mints.Load() != 1 || roundTripper.count.Load() != 1 {
+		t.Fatalf("mints=%d requests=%d", uc.mints.Load(), roundTripper.count.Load())
+	}
+	srv.mu.Lock()
+	srv.script = steps(codes.Unauthenticated)
+	srv.mu.Unlock()
+	if _, err := clients[0].IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if uc.mints.Load() != 2 || roundTripper.count.Load() != 2 {
+		t.Fatalf("mints=%d requests=%d", uc.mints.Load(), roundTripper.count.Load())
+	}
+}
+
+func TestUnaryClientAttemptTimeoutAndDelayedResponses(t *testing.T) {
+	t.Run("timeout", func(t *testing.T) {
+		srv := &unaryServer{block: true}
+		client, _, _ := newUnary(t, srv, zerobus.WithUnaryLackOfAckTimeout(100*time.Millisecond), zerobus.WithUnaryRecoveryRetries(0))
+		start := time.Now()
+		_, err := client.IngestRecords(ctxT(t), recs(`{}`))
+		if err == nil || !zerobus.Retryable(err) || time.Since(start) < 100*time.Millisecond || srv.callCount() != 1 {
+			t.Fatalf("err=%v elapsed=%v calls=%d", err, time.Since(start), srv.callCount())
+		}
+	})
+	t.Run("retry", func(t *testing.T) {
+		srv := &unaryServer{script: []unaryStep{{delay: time.Second}, {}}}
+		client, _, provider := newUnary(t, srv, zerobus.WithUnaryLackOfAckTimeout(100*time.Millisecond), zerobus.WithUnaryRecoveryRetries(1))
+		if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+		if srv.callCount() != 2 || provider.gets.Load() != 2 || provider.invalidates.Load() != 0 {
+			t.Fatalf("calls=%d fetches=%d invalidates=%d", srv.callCount(), provider.gets.Load(), provider.invalidates.Load())
+		}
+	})
+	t.Run("within timeout", func(t *testing.T) {
+		srv := &unaryServer{script: []unaryStep{{delay: 50 * time.Millisecond}}}
+		client, _, _ := newUnary(t, srv, zerobus.WithUnaryLackOfAckTimeout(5*time.Second), zerobus.WithUnaryRecoveryRetries(0))
+		if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil || srv.callCount() != 1 {
+			t.Fatalf("err=%v calls=%d", err, srv.callCount())
+		}
+	})
+}
+
+func TestUnaryClientUnreachableServer(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := lis.Addr().String()
+	if err := lis.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dial := func() (*transport.Conn, error) {
+		return transport.Dial(address, transport.WithGRPCDialOptions(grpc.WithTransportCredentials(insecure.NewCredentials())))
+	}
+	sdk, err := zerobus.NewWithDial(dial, "https://zerobus", "https://workspace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdk.Close()
+	client := newUnaryClient(t, sdk, &countingProvider{}, zerobus.WithUnaryRecoveryRetries(0))
+	_, err = client.IngestRecords(ctxT(t), recs(`{}`))
+	if status.Code(err) != codes.Unavailable || !zerobus.Retryable(err) {
+		t.Fatalf("got %v, want retryable Unavailable", err)
+	}
+}
+
+func TestUnaryClientSeparateSDKConnections(t *testing.T) {
+	srv := &unaryServer{}
+	dial, _ := startUnaryServer(t, srv)
+	for i := 0; i < 2; i++ {
+		sdk, err := zerobus.NewWithDial(dial, "https://zerobus", "https://workspace")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sdk.Close() })
+		client := newUnaryClient(t, sdk, &countingProvider{})
+		if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := srv.recordedCalls()
+	if srv.listener.count() != 2 || len(calls) != 2 || calls[0].peer == calls[1].peer || calls[0].peer == "" || calls[1].peer == "" {
+		t.Fatalf("connections=%d calls=%+v", srv.listener.count(), calls)
+	}
+}
+
+func TestUnaryClientReconnectsAfterConnectionClose(t *testing.T) {
+	srv := &unaryServer{}
+	client, _, _ := newUnary(t, srv, zerobus.WithUnaryRecoveryRetries(3))
+	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	srv.listener.closeConnections()
+	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if n := srv.listener.count(); n != 2 {
+		t.Fatalf("connections=%d, want 2", n)
+	}
+}
+
+func TestUnaryClientRetryBackoffBetweenAttempts(t *testing.T) {
+	const backoff = 200 * time.Millisecond
+	srv := &unaryServer{script: steps(codes.Unavailable, codes.Unavailable, codes.Unavailable)}
+	client, _, _ := newUnary(t, srv, zerobus.WithUnaryRecoveryRetries(3), zerobus.WithUnaryRecoveryBackoff(backoff))
+	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	calls := srv.recordedCalls()
+	if len(calls) != 4 {
+		t.Fatalf("calls=%d, want 4", len(calls))
+	}
+	for i := 1; i < len(calls); i++ {
+		if gap := calls[i].at.Sub(calls[i-1].at); gap < backoff {
+			t.Errorf("gap %d = %v, want at least %v", i, gap, backoff)
+		}
+	}
+}
+
+func tableUnaryClient(t *testing.T, sdk *zerobus.SDK, table string, opts ...zerobus.UnaryOption) *zerobus.UnaryClient {
+	t.Helper()
+	opts = append([]zerobus.UnaryOption{zerobus.WithUnaryJSON(), zerobus.WithUnaryRecoveryBackoff(10 * time.Millisecond)}, opts...)
+	client, err := sdk.NewUnaryClientWithProvider(table, &countingProvider{}, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func TestUnaryClientConcurrentCallsArriveIntact(t *testing.T) {
+	srv := &unaryServer{}
+	sdk, _ := newUnarySDK(t, srv)
+	tables := []string{"main.sales.a", "main.sales.b"}
+	clients := []*zerobus.UnaryClient{tableUnaryClient(t, sdk, tables[0]), tableUnaryClient(t, sdk, tables[1])}
+	expected := make(map[string]string)
+	errs := make(chan error, 64)
+	ctx := ctxT(t)
+	for i := 0; i < 64; i++ {
+		record := fmt.Sprintf(`{"id":%d}`, i)
+		expected["["+record+"]"] = tables[i%2]
+		go func(client *zerobus.UnaryClient, record string) {
+			_, err := client.IngestRecords(ctx, recs(record))
+			errs <- err
+		}(clients[i%2], record)
+	}
+	for i := 0; i < 64; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := srv.recordedCalls()
+	if len(calls) != 64 || srv.listener.count() != 1 {
+		t.Fatalf("calls=%d connections=%d", len(calls), srv.listener.count())
+	}
+	for _, call := range calls {
+		body := string(call.body)
+		table, ok := expected[body]
+		if !ok || table != call.reqTable || table != call.table {
+			t.Errorf("unexpected body/table pairing: %+v", call)
+		}
+		delete(expected, body)
+	}
+	if len(expected) != 0 {
+		t.Errorf("missing bodies: %v", expected)
+	}
+}
+
+func TestUnaryClientConcurrentCallsRunInParallel(t *testing.T) {
+	srv := &unaryServer{gate: make(chan struct{}), entered: make(chan struct{}, 2)}
+	client, _, _ := newUnary(t, srv)
+	ctx := ctxT(t)
+	first := make(chan error, 1)
+	go func() { _, err := client.IngestRecords(ctx, recs(`{"id":1}`)); first <- err }()
+	select {
+	case <-srv.entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	second := make(chan error, 1)
+	go func() { _, err := client.IngestRecords(ctx, recs(`{"id":2}`)); second <- err }()
+	select {
+	case err := <-second:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	select {
+	case err := <-first:
+		t.Fatalf("first call ended before release: %v", err)
+	default:
+	}
+	close(srv.gate)
+	select {
+	case err := <-first:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
+func TestUnaryClientBackoffDoesNotDelayAnotherClient(t *testing.T) {
+	srv := &unaryServer{scripts: map[string][]unaryStep{"main.sales.a": steps(codes.Unavailable)}, entered: make(chan struct{}, 2)}
+	sdk, _ := newUnarySDK(t, srv)
+	a := tableUnaryClient(t, sdk, "main.sales.a", zerobus.WithUnaryRecoveryBackoff(time.Hour))
+	b := tableUnaryClient(t, sdk, "main.sales.b")
+	ctx, cancel := context.WithTimeout(ctxT(t), 3*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { _, err := a.IngestRecords(ctx, recs(`{}`)); result <- err }()
+	select {
+	case <-srv.entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if _, err := b.IngestRecords(ctx, recs(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		t.Fatalf("first call ended early: %v", err)
+	default:
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.DeadlineExceeded) || zerobus.Retryable(err) {
+			t.Fatalf("got %v, want terminal caller deadline", err)
+		}
+	case <-ctxT(t).Done():
+		t.Fatal("call did not stop")
+	}
+}
+
+func TestUnaryClientConcurrentCallsHaveIndependentRetryBudgets(t *testing.T) {
+	bodies := []string{`[{"id":1}]`, `[{"id":2}]`}
+	srv := &unaryServer{keyByBody: true, barrier: make(chan struct{}), scripts: map[string][]unaryStep{
+		bodies[0]: steps(codes.Unavailable, codes.Unavailable), bodies[1]: steps(codes.Unavailable, codes.Unavailable),
+	}}
+	client, _, _ := newUnary(t, srv, zerobus.WithUnaryRecoveryRetries(2))
+	ctx := ctxT(t)
+	errs := make(chan error, 2)
+	for _, record := range []string{`{"id":1}`, `{"id":2}`} {
+		go func(record string) { _, err := client.IngestRecords(ctx, recs(record)); errs <- err }(record)
+	}
+	for range bodies {
+		select {
+		case err := <-errs:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	counts := make(map[string]int)
+	for _, call := range srv.recordedCalls() {
+		counts[string(call.body)]++
+	}
+	if len(counts) != 2 || counts[bodies[0]] != 3 || counts[bodies[1]] != 3 || srv.callCount() != 6 {
+		t.Fatalf("counts=%v calls=%d", counts, srv.callCount())
 	}
 }
