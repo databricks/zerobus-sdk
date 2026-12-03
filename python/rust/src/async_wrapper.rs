@@ -425,12 +425,13 @@ pub struct ZerobusSdk {
 #[pymethods]
 impl ZerobusSdk {
     #[new]
-    #[pyo3(signature = (host, unity_catalog_url, application_name = None, connection_per_stream = true))]
+    #[pyo3(signature = (host, unity_catalog_url, application_name = None, connection_per_stream = true, producer_id = None))]
     fn new(
         host: String,
         unity_catalog_url: String,
         application_name: Option<String>,
         connection_per_stream: bool,
+        producer_id: Option<String>,
     ) -> PyResult<Self> {
         let py_version = env!("CARGO_PKG_VERSION");
         let sdk_identifier = format!("{}/{}", SDK_IDENTIFIER_PREFIX, py_version);
@@ -442,6 +443,10 @@ impl ZerobusSdk {
             .connection_per_stream(connection_per_stream);
         let builder = match application_name {
             Some(application_name) => builder.application_name(application_name),
+            None => builder,
+        };
+        let builder = match producer_id {
+            Some(producer_id) => builder.producer_id(producer_id),
             None => builder,
         };
         let sdk = builder.build().map_err(map_error)?;

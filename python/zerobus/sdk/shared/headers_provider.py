@@ -2,6 +2,7 @@
 Headers provider for custom authentication.
 
 This module re-exports HeadersProvider from the Rust core for backward compatibility.
+A user-agent value returned by a HeadersProvider is sent before the SDK value.
 
 Note: The Rust SDK handles OAuth authentication internally by default.
 Only use HeadersProvider if you need custom authentication.
