@@ -25,3 +25,5 @@
 ### Deprecations
 
 ### API Changes
+
+- Added the `producer_id` keyword argument to `ZerobusSdk` (sync and async).
