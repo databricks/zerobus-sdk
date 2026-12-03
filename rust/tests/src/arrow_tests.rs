@@ -3009,6 +3009,41 @@ mod arrow_flight_tests {
 
         #[tokio::test]
         async fn test_flush_timeout() -> Result<(), Box<dyn std::error::Error>> {
+            use std::sync::Mutex;
+            use tracing::field::{Field, Visit};
+            use tracing::instrument::WithSubscriber;
+            use tracing::level_filters::LevelFilter;
+            use tracing::{Event, Level, Subscriber};
+            use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+            #[derive(Default)]
+            struct EventFields {
+                message: String,
+                table_name: String,
+            }
+            impl Visit for EventFields {
+                fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                    match field.name() {
+                        "message" => self.message = format!("{value:?}"),
+                        "table_name" => self.table_name = format!("{value:?}"),
+                        _ => {}
+                    }
+                }
+            }
+            struct Capture(Arc<Mutex<Vec<(Level, String)>>>);
+            impl<S: Subscriber> Layer<S> for Capture {
+                fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+                    let mut fields = EventFields::default();
+                    event.record(&mut fields);
+                    if fields.message == "Flush timed out" {
+                        self.0
+                            .lock()
+                            .unwrap()
+                            .push((*event.metadata().level(), fields.table_name));
+                    }
+                }
+            }
+
             setup_tracing();
             info!("Starting test_flush_timeout");
 
@@ -3044,8 +3079,15 @@ mod arrow_flight_tests {
             let batch = create_test_record_batch(schema, vec![1], vec![Some("test")]);
             let _ack = stream.ingest_batch(batch).await?;
 
-            let result = stream.flush().await;
+            let captured = Arc::new(Mutex::new(Vec::new()));
+            let subscriber = tracing_subscriber::registry()
+                .with(Capture(captured.clone()).with_filter(LevelFilter::DEBUG));
+            let result = stream.flush().with_subscriber(subscriber).await;
             assert!(result.is_err(), "Expected flush timeout error");
+            assert_eq!(
+                *captured.lock().unwrap(),
+                vec![(Level::ERROR, TABLE_NAME.to_string())]
+            );
 
             Ok(())
         }

@@ -1586,13 +1586,14 @@ export RUST_LOG=databricks_zerobus_ingest_sdk=debug
 export RUST_LOG=databricks_zerobus_ingest_sdk=debug,tokio=warn
 ```
 
-**Example output with `RUST_LOG=debug`:**
+Example output with `RUST_LOG=debug`:
 
 ```
-2026-01-27T13:45:23.456Z DEBUG databricks_zerobus_ingest_sdk: Creating stream for table catalog.schema.table
-2026-01-27T13:45:23.567Z DEBUG databricks_zerobus_ingest_sdk: Ingesting record at offset_id=0 record_count=1
-2026-01-27T13:45:23.678Z DEBUG databricks_zerobus_ingest_sdk: Record at offset 0 acknowledged
+2026-01-27T13:45:23.456Z DEBUG create_stream_connection_inner{table_name=catalog.schema.table}: databricks_zerobus_ingest_sdk::stream::grpc::connection: Sending stream-open request.
+2026-01-27T13:45:23.567Z DEBUG create_stream_connection_inner{table_name=catalog.schema.table}: databricks_zerobus_ingest_sdk::stream::grpc::connection: Waiting for stream-open response.
 ```
+
+Per-record and per-batch diagnostics are at TRACE; use `RUST_LOG=databricks_zerobus_ingest_sdk::stream=trace` to see them.
 
 **Log Levels:**
 - `error` - Only errors

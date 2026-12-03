@@ -629,7 +629,7 @@ impl ZerobusArrowStream {
         let send_permit = match sender.reserve().await {
             Ok(permit) => permit,
             Err(e) => {
-                warn!("Send failed: {}", e);
+                warn!(table_name = %self.table_properties.table_name, "Send failed: {}", e);
                 if self.options.recovery {
                     debug!(
                         offset_id = offset_id,
@@ -799,7 +799,7 @@ impl ZerobusArrowStream {
         };
 
         timeout(flush_timeout, wait_future).await.map_err(|_| {
-            error!(target: LOG_TARGET, "{} timed out", operation_name);
+            error!(target: LOG_TARGET, table_name = %self.table_properties.table_name, "{} timed out", operation_name);
             ZerobusError::StreamClosedError(GrpcStatus::deadline_exceeded(format!(
                 "{} timed out",
                 operation_name
