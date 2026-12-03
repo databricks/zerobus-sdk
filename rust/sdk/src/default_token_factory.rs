@@ -1285,7 +1285,8 @@ mod tests {
         }
         assert_eq!(sanitize_error_field("a   b"), "a b");
         for c in ['\u{ac}', '\u{2065}', '\u{e0080}'] {
-            assert_eq!(sanitize_error_field(&format!("a{c}b")).chars().count(), 3);
+            let kept = format!("a{c}b");
+            assert_eq!(sanitize_error_field(&kept), kept, "{c:?}");
         }
     }
 
@@ -1306,7 +1307,7 @@ mod tests {
 
     #[tokio::test]
     async fn token_error_omits_a_body_over_the_read_limit() {
-        let filler = "z".repeat(MAX_ERROR_BODY_BYTES);
+        let filler = "z".repeat(16 * 1024);
         let body = format!(r#"{{"error":"invalid_client","detail":"{filler}"}}"#);
         for err in all_path_errors(400, body.as_bytes()).await {
             assert!(
