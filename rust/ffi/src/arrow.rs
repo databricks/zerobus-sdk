@@ -15,7 +15,6 @@ use databricks_zerobus_ingest_sdk::{
     ArrowCompression, HeadersProvider, RecordBatch, StreamBuilder, ZerobusArrowStream,
     ZerobusError, ZerobusResult,
 };
-use std::ffi::CString;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -186,22 +185,21 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
 
         let res = RUNTIME.block_on(async {
             let table_name_str =
-                unsafe { c_str_to_string(table_name).map_err(|e| input_failure(e.to_string()))? };
+                unsafe { c_str_to_string(table_name).map_err(|e| (e.to_string(), false))? };
             let client_id_str =
-                unsafe { c_str_to_string(client_id).map_err(|e| input_failure(e.to_string()))? };
-            let client_secret_str = unsafe {
-                c_str_to_string(client_secret).map_err(|e| input_failure(e.to_string()))?
-            };
+                unsafe { c_str_to_string(client_id).map_err(|e| (e.to_string(), false))? };
+            let client_secret_str =
+                unsafe { c_str_to_string(client_secret).map_err(|e| (e.to_string(), false))? };
 
             if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
-                return Err(input_failure(
+                return Err((
                     "Schema IPC bytes are required for Arrow stream".to_string(),
+                    false,
                 ));
             }
             let schema_bytes =
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
-            let schema =
-                ipc_bytes_to_schema(schema_bytes).map_err(|e| input_failure(e.to_string()))?;
+            let schema = ipc_bytes_to_schema(schema_bytes).map_err(|e| (e.to_string(), false))?;
 
             let mut builder = sdk_ref
                 .stream_builder()
@@ -212,10 +210,13 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
                 builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
             }
 
-            let stream = builder.build_arrow().await.map_err(CResult::error)?;
+            let stream = builder
+                .build_arrow()
+                .await
+                .map_err(|e| (e.to_string(), e.is_retryable()))?;
 
             let boxed = Box::new(stream);
-            Ok::<*mut CArrowStream, CResult>(Box::into_raw(boxed) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, (String, bool)>(Box::into_raw(boxed) as *mut CArrowStream)
         });
 
         match res {
@@ -223,17 +224,8 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
                 write_success_result(result);
                 ptr
             }
-            Err(err) => {
-                if result.is_null() {
-                    // No place to report the error, so free its message here.
-                    if !err.error_message.is_null() {
-                        unsafe { drop(CString::from_raw(err.error_message)) };
-                    }
-                } else {
-                    unsafe {
-                        *result = err;
-                    }
-                }
+            Err((msg, retryable)) => {
+                write_error_result(result, &msg, retryable);
                 ptr::null_mut()
             }
         }
@@ -285,17 +277,17 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
 
         let res = RUNTIME.block_on(async {
             let table_name_str =
-                unsafe { c_str_to_string(table_name).map_err(|e| input_failure(e.to_string()))? };
+                unsafe { c_str_to_string(table_name).map_err(|e| (e.to_string(), false))? };
 
             if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
-                return Err(input_failure(
+                return Err((
                     "Schema IPC bytes are required for Arrow stream".to_string(),
+                    false,
                 ));
             }
             let schema_bytes =
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
-            let schema =
-                ipc_bytes_to_schema(schema_bytes).map_err(|e| input_failure(e.to_string()))?;
+            let schema = ipc_bytes_to_schema(schema_bytes).map_err(|e| (e.to_string(), false))?;
 
             let mut builder = sdk_ref
                 .stream_builder()
@@ -306,10 +298,13 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
                 builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
             }
 
-            let stream = builder.build_arrow().await.map_err(CResult::error)?;
+            let stream = builder
+                .build_arrow()
+                .await
+                .map_err(|e| (e.to_string(), e.is_retryable()))?;
 
             let boxed = Box::new(stream);
-            Ok::<*mut CArrowStream, CResult>(Box::into_raw(boxed) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, (String, bool)>(Box::into_raw(boxed) as *mut CArrowStream)
         });
 
         match res {
@@ -317,33 +312,12 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
                 write_success_result(result);
                 ptr
             }
-            Err(err) => {
-                if result.is_null() {
-                    // No place to report the error, so free its message here.
-                    if !err.error_message.is_null() {
-                        unsafe { drop(CString::from_raw(err.error_message)) };
-                    }
-                } else {
-                    unsafe {
-                        *result = err;
-                    }
-                }
+            Err((msg, retryable)) => {
+                write_error_result(result, &msg, retryable);
                 ptr::null_mut()
             }
         }
     })
-}
-
-/// Builds a non-retryable `CResult` for a bad caller input. The message is
-/// passed as-is, with no error-kind prefix, as before.
-fn input_failure(message: String) -> CResult {
-    CResult {
-        success: false,
-        error_message: CString::new(message)
-            .unwrap_or_else(|_| CString::new("Error message contains null byte").unwrap())
-            .into_raw(),
-        is_retryable: false,
-    }
 }
 
 fn abort_and_drop_arrow_stream(stream: Box<ZerobusArrowStream>) {
