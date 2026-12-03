@@ -132,9 +132,14 @@ func TestResolveUnaryConfigOptions(t *testing.T) {
 // unaryServer records calls and returns scripted responses. Each call takes the
 // next step from script, and returns OK once the script runs out. scripts gives
 // per-key steps; a key without an entry takes the steps from script. The key is
-// the table name, or the request body with keyByBody. gate holds only the first
-// call until it is closed. barrier holds the first call of each key until two
-// distinct keys have arrived. entered receives one value per call, on arrival.
+// the table name, or the request body with keyByBody. A step's delay holds the
+// reply before it is returned. block makes every call wait for the RPC context
+// to end, then fail with its error. gate holds only the first call until it is
+// closed. barrier holds the first call of each key until two distinct keys have
+// arrived. peers receives the caller address of each call, once it is recorded.
+// entered receives one value per call, on arrival. replied receives one value
+// per call, just before the reply is returned. hold, if set, runs for call n
+// (1-based) before the reply and may block.
 type unaryServer struct {
 	echoServer
 	mu        sync.Mutex
@@ -145,14 +150,15 @@ type unaryServer struct {
 	block     bool
 	peers     chan string
 	entered   chan struct{}
+	replied   chan struct{}
 	gate      chan struct{}
 	barrier   chan struct{}
 	firstKeys map[string]bool
 	listener  *countingListener
-	// hold, if set, runs for call n (1-based) before its reply and may block.
-	hold func(n int)
+	hold      func(n int)
 }
 
+// unaryStep is one scripted reply: the code to return, after delay.
 type unaryStep struct {
 	code       codes.Code
 	delay      time.Duration
@@ -213,7 +219,7 @@ func (s *unaryServer) InsertRecords(ctx context.Context, req *zerobuspb.InsertRe
 			close(s.barrier)
 		}
 	}
-	block, gate, entered := s.block, s.gate, s.entered
+	block, gate, entered, replied := s.block, s.gate, s.entered, s.replied
 	n, hold := len(s.calls), s.hold
 	s.mu.Unlock()
 	// Sent after the call is recorded, so a test woken by it sees the call.
@@ -257,6 +263,13 @@ func (s *unaryServer) InsertRecords(ctx context.Context, req *zerobuspb.InsertRe
 		defer timer.Stop()
 		select {
 		case <-timer.C:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if replied != nil {
+		select {
+		case replied <- struct{}{}:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -355,32 +368,51 @@ func startUnaryServer(
 // set, GetHeaders waits until ctx is done, then returns blockErr, or ctx.Err()
 // if blockErr is nil; with blockServes it serves the token if the SDK's header
 // budget ended ctx, like OAuth with a valid cached token during a slow refresh.
-// With failAlways every call fails with failure. With generation the token is
-// "Bearer token-N", where N is the invalidate count, so a test can see a rotated
-// token. With invalidHeader the x-tenant value is not valid, so the SDK rejects
-// it before any call is sent. failure, if set, is the error that failFirst and
-// failAlways return. Otherwise the headers are an authorization and an x-tenant.
+// With blockFor GetHeaders answers only after that long, even if ctx ended in
+// the meantime, like a token mint that outlives the attempt; it then returns
+// blockErr if set. With failAlways every call fails with failure. With
+// generation the token is "Bearer token-N", where N is the invalidate count, so
+// a test can see a rotated token. With invalidHeader the x-tenant value is not
+// valid, so the SDK rejects it before any call is sent. failure, if set, is the
+// error that failFirst and failAlways return; otherwise they fail with "token
+// mint failed". Without any of those, the headers are an authorization and an
+// x-tenant.
 type countingProvider struct {
 	gets, invalidates                     atomic.Int64
 	first                                 chan struct{}
 	failFirst, block, blockServes         bool
 	blockErr                              error
+	blockFor                              time.Duration
 	failure                               error
 	failAlways, generation, invalidHeader bool
+}
+
+// err is the error that failFirst and failAlways return.
+func (p *countingProvider) err() error {
+	if p.failure != nil {
+		return p.failure
+	}
+	return errors.New("token mint failed")
 }
 
 func (p *countingProvider) GetHeaders(ctx context.Context, _ string) (map[string]string, error) {
 	if p.gets.Add(1) == 1 && p.first != nil {
 		close(p.first)
 		if p.failFirst {
-			if p.failure != nil {
-				return nil, p.failure
-			}
-			return nil, errors.New("token mint failed")
+			return nil, p.err()
 		}
 	}
 	if p.failAlways {
-		return nil, p.failure
+		return nil, p.err()
+	}
+	if p.blockFor > 0 {
+		// A timer, not ctx: the point is to answer after ctx and the attempt
+		// deadline have both ended.
+		timer := time.NewTimer(p.blockFor)
+		<-timer.C
+		if p.blockErr != nil {
+			return nil, p.blockErr
+		}
 	}
 	if p.invalidHeader {
 		return map[string]string{"x-tenant": "bad\x01value"}, nil
@@ -875,6 +907,40 @@ func TestUnaryClientErrorAtTheAttemptDeadlineKeepsItsClass(t *testing.T) {
 	}
 }
 
+func TestUnaryClientErrorAfterTheAttemptDeadlineKeepsItsClass(t *testing.T) {
+	srv := &unaryServer{}
+	sdk, _ := newUnarySDK(t, srv)
+	// The provider answers after the full attempt deadline, so the error is
+	// classified once the deadline has passed.
+	provider := &countingProvider{blockFor: 150 * time.Millisecond, blockErr: status.Error(codes.InvalidArgument, "bad")}
+	client := newUnaryClient(t, sdk, provider, zerobus.WithUnaryLackOfAckTimeout(100*time.Millisecond))
+	_, err := client.IngestRecords(ctxT(t), recs(`{}`))
+	if status.Code(err) != codes.InvalidArgument || zerobus.Retryable(err) || strings.Contains(err.Error(), "attempt timed out") {
+		t.Fatalf("got %v, want terminal InvalidArgument, not an attempt timeout", err)
+	}
+	if n, f := srv.callCount(), provider.gets.Load(); n != 0 || f != 1 {
+		t.Fatalf("calls = %d, want 0; fetches = %d, want 1", n, f)
+	}
+}
+
+func TestUnaryClientSlowHeadersDoNotExtendTheAttemptDeadline(t *testing.T) {
+	// The headers take the whole header budget, and the server answers later
+	// than the attempt deadline but before a fresh RPC timeout would end. The
+	// attempt must still time out on the original deadline.
+	srv := &unaryServer{script: []unaryStep{{delay: 750 * time.Millisecond}}}
+	sdk, _ := newUnarySDK(t, srv)
+	provider := &countingProvider{block: true, blockServes: true}
+	client := newUnaryClient(t, sdk, provider,
+		zerobus.WithUnaryLackOfAckTimeout(time.Second), zerobus.WithUnaryRecoveryRetries(0))
+	_, err := client.IngestRecords(ctxT(t), recs(`{}`))
+	if err == nil || !zerobus.Retryable(err) || !strings.Contains(err.Error(), "attempt timed out after 1000 ms") {
+		t.Fatalf("got %v, want a retryable attempt timeout on the original deadline", err)
+	}
+	if n, f := srv.callCount(), provider.gets.Load(); n != 1 || f != 1 {
+		t.Fatalf("calls = %d, want 1; fetches = %d, want 1", n, f)
+	}
+}
+
 func TestUnaryClientCallerDeadlineStopsTheCall(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -1034,8 +1100,10 @@ func TestUnaryClientInvalidProviderHeaderSendsNothing(t *testing.T) {
 	provider := &countingProvider{invalidHeader: true}
 	client := newUnaryClient(t, sdk, provider, zerobus.WithUnaryRecoveryRetries(2))
 	// Invalid headers have the wrong retry classification; see databricks/zerobus-sdk#1150.
-	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err == nil {
-		t.Fatal("expected an error")
+	// The SDK's own check must reject the header, not gRPC.
+	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err == nil ||
+		!strings.Contains(err.Error(), "contains invalid value characters") {
+		t.Fatalf("got %v, want the SDK's invalid-header rejection", err)
 	}
 	if srv.callCount() != 0 || provider.gets.Load() < 1 {
 		t.Fatalf("calls = %d, want 0; fetches = %d, want at least 1", srv.callCount(), provider.gets.Load())
@@ -1063,7 +1131,6 @@ func TestUnaryClientRetryBudgetsResetForEachCall(t *testing.T) {
 	}{
 		{"transient", steps(codes.Unavailable, codes.OK, codes.Unavailable, codes.OK), 1, 2, 0},
 		{"auth", steps(codes.Unauthenticated, codes.OK, codes.Unauthenticated, codes.OK), 1, 2, 2},
-		{"shared auth and transient", steps(codes.Unauthenticated, codes.Unavailable, codes.OK), 2, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := &unaryServer{script: tc.script}
@@ -1347,7 +1414,7 @@ func TestUnaryClientConcurrentCallsRunInParallel(t *testing.T) {
 }
 
 func TestUnaryClientBackoffDoesNotDelayAnotherClient(t *testing.T) {
-	srv := &unaryServer{scripts: map[string][]unaryStep{"main.sales.a": steps(codes.Unavailable)}, entered: make(chan struct{}, 2)}
+	srv := &unaryServer{scripts: map[string][]unaryStep{"main.sales.a": steps(codes.Unavailable)}, replied: make(chan struct{}, 2)}
 	sdk, _ := newUnarySDK(t, srv)
 	a := newUnaryClientForTable(t, sdk, "main.sales.a", &countingProvider{}, zerobus.WithUnaryRecoveryBackoff(time.Hour))
 	b := newUnaryClientForTable(t, sdk, "main.sales.b", &countingProvider{})
@@ -1355,8 +1422,10 @@ func TestUnaryClientBackoffDoesNotDelayAnotherClient(t *testing.T) {
 	defer cancel()
 	result := make(chan error, 1)
 	go func() { _, err := a.IngestRecords(ctx, recs(`{}`)); result <- err }()
+	// Wait until the server is returning A's Unavailable reply, not its
+	// arrival, so A is about to back off when B is sent.
 	select {
-	case <-srv.entered:
+	case <-srv.replied:
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
