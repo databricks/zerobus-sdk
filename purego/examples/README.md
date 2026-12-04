@@ -54,6 +54,8 @@ export DATABRICKS_CLIENT_SECRET="<oauth-client-secret>"
 
 The `json/pat` example authenticates with a personal access token (Private
 Preview; requires server-side enablement) instead of the client id and secret.
+It uses the SDK's opt-in PAT API, so it builds only with the `zerobus_pat`
+build tag (see [Running](#running)).
 Create the token with the `zerobus` API scope in the workspace that the Zerobus
 endpoint belongs to. The user or service principal that owns the token needs
 the same Unity Catalog grants as the OAuth service principal: `USE CATALOG` and
@@ -71,7 +73,7 @@ From this directory:
 ```bash
 go run ./json/single
 go run ./json/batch
-go run ./json/pat
+go run -tags zerobus_pat ./json/pat
 go run ./proto/single
 go run ./proto/batch
 go run ./proto/runtime

@@ -1,7 +1,10 @@
+//go:build zerobus_pat
+
 // Personal access token (PAT) JSON ingestion example.
 //
 // Private Preview: PAT authentication for Zerobus requires server-side
-// enablement.
+// enablement. The SDK's PAT API, and this example, build only with the
+// zerobus_pat build tag.
 //
 // Authenticates with a Databricks PAT instead of an OAuth client id and secret.
 // Create the PAT with the zerobus API scope in the workspace that the Zerobus
@@ -15,7 +18,7 @@
 //
 // DATABRICKS_WORKSPACE_URL is optional: PAT authentication does not use it.
 //
-//	go run ./json/pat
+//	go run -tags zerobus_pat ./json/pat
 //
 // Target table:
 //

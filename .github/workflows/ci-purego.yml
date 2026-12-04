@@ -5,6 +5,10 @@ name: PureGo CI
 # job runs under the race detector because the transport layer is concurrency
 # sensitive (single-writer send, separate recv goroutine, and a supervisor that
 # will reassign the stream ID on recovery).
+#
+# Personal access token auth (Private Preview) compiles only with the
+# zerobus_pat build tag, so the build, vet, test and examples jobs run once
+# without it and once with it; neither configuration may break.
 
 on:
   workflow_call:
@@ -94,12 +98,20 @@ jobs:
           fi
 
   vet:
+    name: vet (${{ matrix.tags || 'default' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        tags: ['', 'zerobus_pat']
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest
+    env:
+      GO_TAGS: ${{ matrix.tags }}
     defaults:
       run:
         working-directory: purego
+        shell: bash
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Get JFrog OIDC token
@@ -121,13 +133,23 @@ jobs:
         with:
           go-version: '1.25'
 
+      - name: Build
+        run: go build -tags "$GO_TAGS" ./...
+
       - name: Vet
-        run: go vet ./...
+        run: go vet -tags "$GO_TAGS" ./...
 
   test:
+    name: test (${{ matrix.tags || 'default' }})
+    strategy:
+      fail-fast: false
+      matrix:
+        tags: ['', 'zerobus_pat']
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest
+    env:
+      GO_TAGS: ${{ matrix.tags }}
     defaults:
       run:
         working-directory: purego
@@ -157,12 +179,12 @@ jobs:
       # SDK's) — both on the Linux runner. It instruments Go code, so this run
       # covers data races regardless of target OS; no Windows entry needed.
       - name: Run tests (race detector)
-        run: go test -race ./...
+        run: go test -race -tags "$GO_TAGS" ./...
 
       - name: Run tests (CGO disabled)
         env:
           CGO_ENABLED: "0"
-        run: go test ./...
+        run: go test -tags "$GO_TAGS" ./...
 
   # The examples are a separate module that replaces in the local SDK, so
   # neither `./...` above reaches them. Building them here catches an SDK API
@@ -206,3 +228,8 @@ jobs:
         run: |
           go build ./...
           go vet ./...
+
+      - name: Build and vet (zerobus_pat)
+        run: |
+          go build -tags zerobus_pat ./...
+          go vet -tags zerobus_pat ./...

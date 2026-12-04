@@ -99,33 +99,6 @@ func ExampleStream_proto() {
 	}
 }
 
-// Authenticate with a Databricks personal access token (Private Preview)
-// instead of OAuth client credentials. The workspace URL is not used.
-func ExampleSDK_CreateStreamWithPersonalAccessToken() {
-	sdk, err := zerobus.New(
-		serverEndpoint(),
-		workspaceURL(),
-	)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer sdk.Close()
-
-	stream, err := sdk.CreateStreamWithPersonalAccessToken(context.Background(),
-		"catalog.schema.table", personalAccessToken(), zerobus.WithJSON())
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer stream.Close()
-
-	if _, err := stream.IngestRecordOffset([]byte(`{"id":1}`)); err != nil {
-		log.Fatal(err)
-	}
-	if err := stream.Flush(); err != nil {
-		log.Fatal(err)
-	}
-}
-
 // Check which columns a descriptor declares before ingesting into the table.
 func ExampleColumnsFromDescriptor() {
 	columns, err := zerobus.ColumnsFromDescriptor(descriptorProto())
@@ -146,10 +119,9 @@ func (logAckCallback) OnError(offset int64, err error) {
 }
 
 // Stand-ins so the examples compile without external configuration.
-func serverEndpoint() string      { return "" }
-func workspaceURL() string        { return "" }
-func clientID() string            { return "" }
-func clientSecret() string        { return "" }
-func personalAccessToken() string { return "" }
-func descriptorProto() []byte     { return nil }
-func protoBytes() []byte          { return nil }
+func serverEndpoint() string  { return "" }
+func workspaceURL() string    { return "" }
+func clientID() string        { return "" }
+func clientSecret() string    { return "" }
+func descriptorProto() []byte { return nil }
+func protoBytes() []byte      { return nil }

@@ -90,8 +90,23 @@ retry.
 
 ### Personal access token (Private Preview)
 
-> **Private Preview.** PAT authentication for Zerobus requires server-side
-> enablement.
+> **Private Preview, opt-in.** PAT authentication for Zerobus requires
+> server-side enablement. The API in this section is compiled only with the
+> `zerobus_pat` build tag; default builds are unaffected.
+
+To opt in, add the tag to every `go` command that builds your program:
+
+```bash
+go build -tags zerobus_pat ./...
+go test -tags zerobus_pat ./...
+```
+
+`-tags` takes a comma-separated list, so add `zerobus_pat` to any tags your
+build already sets. Without the tag, `CreateStreamWithPersonalAccessToken` and
+`NewPersonalAccessTokenHeadersProvider` do not exist and a call to either fails
+to compile. pkg.go.dev and `go doc` build documentation without custom tags, so
+they don't list these two functions; this section and the doc comments in
+`zerobus/pat.go` describe them.
 
 Use `CreateStreamWithPersonalAccessToken` to authenticate with a Databricks
 personal access token (PAT). Create the PAT with the `zerobus` API scope in the
@@ -127,7 +142,8 @@ ingestion, so PAT authentication applies to its proto and JSON streams.
 `NewPersonalAccessTokenHeadersProvider` returns the same provider for
 `CreateStreamWithProvider`; formatting it with `fmt` redacts the token.
 
-See `examples/json/pat/main.go` for a complete example.
+See `examples/json/pat/main.go` for a complete example; run it with
+`go run -tags zerobus_pat ./json/pat` from `examples/`.
 
 ## Stream open
 
@@ -138,11 +154,11 @@ context propagate to the connection and later reconnects, but cancellation and
 deadlines are detached because first-open outlives the call.
 
 Pass `WithWaitForReady()` to make `CreateStream`,
-`CreateStreamWithPersonalAccessToken`, or `CreateStreamWithProvider` block
-until first-open succeeds or fails. In this mode, the creation context directly
-bounds token resolution, handshake, retry backoff, and every attempt before
-success. Cancellation is detached after the first successful open, so it does
-not terminate the live stream.
+`CreateStreamWithPersonalAccessToken` (`zerobus_pat` build tag), or
+`CreateStreamWithProvider` block until first-open succeeds or fails. In this
+mode, the creation context directly bounds token resolution, handshake, retry
+backoff, and every attempt before success. Cancellation is detached after the
+first successful open, so it does not terminate the live stream.
 
 ## Record types
 
@@ -324,8 +340,9 @@ Cutting a release:
   from this repository: a maintainer there dispatches the `zerobus-sdk-purego`
   workflow with the tag, first with `dry-run` enabled as a rehearsal.
 - That workflow validates the tag and the `## Release v<semver>` changelog
-  heading, invokes `release-purego.yml` here to build, vet, and test the module,
-  and scans the `purego/` source. On a real (non-dry) run it then creates the
+  heading, invokes `release-purego.yml` here to build, vet, and test the module
+  and the examples, each with and without the `zerobus_pat` build tag, and
+  scans the `purego/` source. On a real (non-dry) run it then creates the
   GitHub Release with notes taken from `CHANGELOG.md`.
 - The Git tag is the version of record. Keep the `version` const in
   `zerobus/sdk.go` (the gRPC user-agent) in sync with it; `release-purego.yml`

@@ -19,7 +19,9 @@
   the descriptor themselves. It accepts the bytes returned by
   `FetchProtoDescriptorFromUC` or passed to `WithProto`.
 - Add personal access token (PAT) authentication (Private Preview). PAT
-  authentication for Zerobus requires server-side enablement. Call
+  authentication for Zerobus requires server-side enablement, so it is opt-in:
+  it is compiled only with the `zerobus_pat` build tag
+  (`go build -tags zerobus_pat`), and default builds are unchanged. Call
   `CreateStreamWithPersonalAccessToken` to authenticate a stream with a
   Databricks PAT created with the `zerobus` API scope. The SDK sends the token
   as a bearer token and never exchanges, caches, or refreshes it, so the
@@ -30,7 +32,8 @@
   SDK trims the token and rejects a whitespace-only token or one with control or
   non-ASCII characters before connecting, because the transport's header
   validation would otherwise fail every open and recovery would retry that
-  failure as transient. See `examples/json/pat`.
+  failure as transient. See `examples/json/pat`
+  (`go run -tags zerobus_pat ./json/pat`).
 
 ### Bug Fixes
 
@@ -85,10 +88,10 @@
 ### API Changes
 
 - Add `SDK.CreateStreamWithPersonalAccessToken` and
-  `NewPersonalAccessTokenHeadersProvider` (Private Preview). Both reject an
-  empty or whitespace-only token, or one with control or non-ASCII characters,
-  without connecting and with a non-retryable error that never contains the
-  token.
+  `NewPersonalAccessTokenHeadersProvider` (Private Preview), behind the
+  off-by-default `zerobus_pat` build tag. Both reject an empty or
+  whitespace-only token, or one with control or non-ASCII characters, without
+  connecting and with a non-retryable error that never contains the token.
 - Add an optional `CanRefresh() bool` method to the `HeadersProvider` contract,
   which the PAT provider (Private Preview) implements. A provider that returns
   `false` skips the one-shot retry of a stream's first open after an

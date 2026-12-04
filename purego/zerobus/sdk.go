@@ -54,25 +54,6 @@ func NewStaticHeadersProvider(headers map[string]string) HeadersProvider {
 	return auth.NewStaticHeadersProvider(headers)
 }
 
-// NewPersonalAccessTokenHeadersProvider returns a HeadersProvider that
-// authenticates with a Databricks personal access token (PAT), for use with
-// CreateStreamWithProvider. Most callers use
-// CreateStreamWithPersonalAccessToken instead, which documents the behavior.
-// The token is redacted when the provider is formatted with fmt.
-//
-// Private Preview: PAT authentication for Zerobus requires server-side
-// enablement.
-//
-// It returns a non-retryable error, which never contains the token, for an
-// empty or whitespace-only token or one with control or non-ASCII characters.
-func NewPersonalAccessTokenHeadersProvider(token string) (HeadersProvider, error) {
-	provider, err := auth.NewPersonalAccessTokenHeadersProvider(token)
-	if err != nil {
-		return nil, &Error{Op: "NewPersonalAccessTokenHeadersProvider", cause: err, retryable: false}
-	}
-	return provider, nil
-}
-
 // SDK creates streams and owns their connection state.
 type SDK struct {
 	zerobusEndpoint     string
@@ -116,10 +97,10 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 //
 // zerobusEndpoint is the Zerobus gRPC endpoint. ucEndpoint is the Databricks
 // workspace URL used to mint OAuth tokens and fetch Unity Catalog schemas.
-// Streams created with CreateStreamWithPersonalAccessToken do not use it, so it
-// may be empty when only PAT streams are created; CreateStream and
-// FetchProtoDescriptorFromUC still need it. See the [connection URL table] for
-// cloud-specific formats.
+// Streams created with CreateStreamWithPersonalAccessToken (zerobus_pat build
+// tag) do not use it, so it may be empty when only PAT streams are created;
+// CreateStream and FetchProtoDescriptorFromUC still need it. See the
+// [connection URL table] for cloud-specific formats.
 //
 // TLS uses host root CAs unless overridden by WithTLSConfig.
 // Network dialing is lazy and happens on first stream open. By default each
@@ -225,37 +206,6 @@ func (s *SDK) CreateStream(
 		return nil, &Error{Op: "CreateStream", cause: err, retryable: false}
 	}
 	return s.createStream(ctx, "CreateStream", tableName, provider, opts...)
-}
-
-// CreateStreamWithPersonalAccessToken opens an ingestion stream for tableName
-// authenticated with a Databricks personal access token (PAT). Stream creation
-// otherwise behaves like CreateStream, including WithWaitForReady.
-//
-// Private Preview: PAT authentication for Zerobus requires server-side
-// enablement.
-//
-// Create the PAT with the zerobus API scope in the workspace that the Zerobus
-// endpoint belongs to. The SDK sends it as a bearer token when it creates or
-// recovers the stream and never exchanges, caches, or refreshes it, so the
-// workspace URL passed to New is not used. Once the token expires or is
-// revoked, creating or recovering the stream fails with a non-retryable error;
-// unlike CreateStream, the first open is not retried after an authentication
-// rejection, because retrying cannot change the token.
-//
-// An empty or whitespace-only token, or one with control or non-ASCII
-// characters, is rejected before any connection is made. Errors never contain
-// the token.
-func (s *SDK) CreateStreamWithPersonalAccessToken(
-	ctx context.Context,
-	tableName, token string,
-	opts ...StreamOption,
-) (*Stream, error) {
-	const op = "CreateStreamWithPersonalAccessToken"
-	provider, err := auth.NewPersonalAccessTokenHeadersProvider(token)
-	if err != nil {
-		return nil, &Error{Op: op, cause: err, retryable: false}
-	}
-	return s.createStream(ctx, op, tableName, provider, opts...)
 }
 
 // CreateStreamWithProvider opens a stream with a custom HeadersProvider.
