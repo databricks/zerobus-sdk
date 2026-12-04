@@ -11,10 +11,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio_retry::strategy::FixedInterval;
-use tokio_retry::RetryIf;
 use tracing::{debug, instrument, warn};
 
+use crate::backoff::retry_with_delays;
 use crate::builder::HeadersProviderFactory;
 use crate::databricks::zerobus::InsertRecordsRequest;
 use crate::errors::should_retry_initial_connection;
@@ -219,16 +218,16 @@ impl UnaryClient {
         Ok(UnaryIngestResult::default())
     }
 
-    /// Sends the request, retrying retryable errors `recovery_backoff_ms` apart up
-    /// to `recovery_retries` times. One auth rejection may spend a retry so the
+    /// Sends the request, retrying retryable errors up to `recovery_retries` times.
+    /// Each retry waits `recovery_backoff_ms` plus jitter, or at least the server's
+    /// `RetryInfo` delay after a `ResourceExhausted` rejection, as stream retries do
+    /// (see `crate::backoff`). One auth rejection may spend a retry so the
     /// invalidated credential is re-minted, unless the headers provider cannot
     /// refresh its credential.
     async fn send_with_retries(&self, request: &InsertRecordsRequest) -> ZerobusResult<()> {
         let options = &self.options;
         let headers_provider = (self.headers_provider_factory)();
         let headers_provider = headers_provider.as_ref();
-        let strategy = FixedInterval::from_millis(options.recovery_backoff_ms)
-            .take(options.recovery_retries as usize);
         let mut auth_retry_available =
             options.recovery_retries > 0 && headers_provider.can_refresh();
         let max_attempts = if options.recovery {
@@ -258,7 +257,13 @@ impl UnaryClient {
         let should_retry = |e: &ZerobusError| {
             should_retry_initial_connection(e, options.recovery, &mut auth_retry_available)
         };
-        RetryIf::spawn(strategy, attempt, should_retry).await
+        retry_with_delays(
+            options.recovery_backoff_ms,
+            options.recovery_retries,
+            attempt,
+            should_retry,
+        )
+        .await
     }
 
     /// One attempt, bounded by `server_lack_of_ack_timeout_ms`. After an auth
