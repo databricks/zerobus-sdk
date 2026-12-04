@@ -1327,7 +1327,9 @@ Keep `com.databricks.zerobus.core` at INFO for routine use. DEBUG includes per-r
 
 There are two filters. The native ceiling is read from the effective level of `com.databricks.zerobus.core` after the library loads and each time a `ZerobusSdk` is created. Changing the level refreshes that ceiling at the next SDK creation. SLF4J applies its own effective logger levels when an event is delivered, so lowering an SLF4J level suppresses delivery immediately even while the native ceiling still permits formatting those events. Raising the SLF4J level cannot enable events above the native ceiling until the next SDK creation.
 
-Core events go through a bounded queue to a daemon thread named `zerobus-native-log-forwarder`. Admission reserves capacity without waiting for another thread; when the queue is full, events are dropped before formatting and the forwarder reports the number dropped as a WARN. Formatting admitted events runs on the emitting thread and may itself take time. The daemon starts on the first level push above OFF and blocks without periodic idle wakeups. If drops are pending, it wakes to report them even if no more events arrive. If the forwarder cannot start, native logging stays off for the rest of the process.
+Core events go through a bounded queue to a daemon thread named `zerobus-native-log-forwarder`. Admission reserves capacity without waiting for another thread; when the queue is full, events are dropped before formatting and the forwarder reports the number dropped as a WARN. Formatting admitted events runs and may allocate on the emitting thread, adding work to ingestion. The daemon starts on the first level push above OFF and blocks without periodic idle wakeups. If drops are pending, it wakes to report them even if no more events arrive. If the forwarder cannot start, native logging stays off for the rest of the process.
+
+The queue limit counts events rather than bytes, and messages are not truncated. To avoid additional per-span field storage, span fields are not automatically included in forwarded events; only fields recorded on each event are forwarded.
 
 ## Error Handling
 
