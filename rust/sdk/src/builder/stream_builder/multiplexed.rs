@@ -260,8 +260,8 @@ impl<'a> MultiplexedStreamBuilder<'a> {
     /// Opens a multiplexed Arrow Flight stream. Requires `.arrow(schema)`.
     ///
     /// Whole batches route round-robin. `max_inflight_batches` is a mux-wide
-    /// budget divided evenly across lanes (unused remainder). Callbacks and
-    /// stats exporters are unsupported.
+    /// budget divided evenly across lanes (unused remainder). Callbacks, stats
+    /// exporters and (with `pat-auth`) `.personal_access_token(...)` are unsupported.
     /// Construction is atomic and cancellation-safe, like [`Self::build`].
     #[cfg(feature = "arrow-flight")]
     pub async fn build_arrow(self) -> ZerobusResult<crate::MultiplexedArrowStream> {
