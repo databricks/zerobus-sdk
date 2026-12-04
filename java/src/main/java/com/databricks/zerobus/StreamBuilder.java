@@ -274,6 +274,24 @@ public final class StreamBuilder {
     }
   }
 
+  // Read by PersistentStreamBuilder, which keeps its shared settings in a StreamBuilder.
+
+  String getTableName() {
+    return tableName;
+  }
+
+  String getClientId() {
+    return clientId;
+  }
+
+  String getClientSecret() {
+    return clientSecret;
+  }
+
+  HeadersProvider getHeadersProvider() {
+    return headersProvider;
+  }
+
   // Numeric setters cross the JNI boundary and are cast to unsigned Rust integers (usize / u64 /
   // u32). A negative value would silently become an enormous positive limit or timeout, so reject
   // out-of-range values here rather than letting them through. {@code streamPausedMaxWaitTimeMs} is

@@ -240,11 +240,12 @@ impl<'a> StreamBuilder<'a> {
     /// stream fails with an authentication error. An empty token is rejected by
     /// [`validate`](Self::validate) and the build methods.
     ///
-    /// Not available for Arrow Flight streams (`build_arrow()`) yet: the server does
-    /// not accept a PAT there, so use [`oauth`](Self::oauth) or
+    /// Not available for Arrow Flight streams yet: `build_arrow()` rejects a PAT with
+    /// [`ZerobusError::InvalidArgument`] before connecting, so use
+    /// [`oauth`](Self::oauth), [`federated_auth`](Self::federated_auth), or
     /// [`headers_provider`](Self::headers_provider) for those. Because the token
-    /// cannot be refreshed, an authentication rejection while creating the stream is
-    /// not retried, unlike the one-shot refresh retry OAuth credentials get.
+    /// cannot be refreshed, an authentication rejection while creating the stream
+    /// is not retried, unlike the one-shot refresh retry OAuth credentials get.
     ///
     /// Of this, [`oauth`](Self::oauth), [`federated_auth`](Self::federated_auth),
     /// and [`headers_provider`](Self::headers_provider), the last call wins.
@@ -629,10 +630,12 @@ impl<'a> StreamBuilder<'a> {
     /// Build and open an Arrow Flight ingestion stream.
     ///
     /// Returns an error if table name, authentication, or format has not been set,
-    /// if a non-Arrow format was selected (use `build()` instead), or if
+    /// if a non-Arrow format was selected (use `build()` instead), if
     /// [`ack_callback`](Self::ack_callback) or
     /// [`multiplexed_ack_callback`](Self::multiplexed_ack_callback) was
-    /// configured (callbacks are unsupported for Arrow Flight streams).
+    /// configured (callbacks are unsupported for Arrow Flight streams), or, with
+    /// `pat-auth`, if authentication is a personal access token, which Arrow Flight
+    /// does not accept yet.
     #[cfg(feature = "arrow-flight")]
     pub async fn build_arrow(self) -> ZerobusResult<ZerobusArrowStream> {
         self.validate_common()?;
@@ -680,6 +683,9 @@ impl<'a> StreamBuilder<'a> {
     #[cfg(feature = "arrow-flight")]
     fn validate_arrow(&self) -> ZerobusResult<Arc<ArrowSchema>> {
         let schema = Arc::clone(self.arrow_schema()?);
+
+        #[cfg(feature = "pat-auth")]
+        self.core.reject_pat_for_arrow()?;
 
         if self.settings.ack_callback.is_some() || self.multiplexed_callback.is_some() {
             return Err(ZerobusError::InvalidArgument(

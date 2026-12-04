@@ -16,7 +16,10 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 /// Wrap payload bytes as the `EncodedRecord` variant for the stream's `RecordType`.
-fn encoded_record_from(record_type: RecordType, bytes: Vec<u8>) -> Result<EncodedRecord, String> {
+pub(crate) fn encoded_record_from(
+    record_type: RecordType,
+    bytes: Vec<u8>,
+) -> Result<EncodedRecord, String> {
     match record_type {
         RecordType::Proto => Ok(EncodedRecord::Proto(bytes)),
         RecordType::Json => String::from_utf8(bytes)

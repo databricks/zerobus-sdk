@@ -213,6 +213,24 @@ public class ZerobusSdk implements AutoCloseable {
     return new StreamBuilder(this);
   }
 
+  /**
+   * Returns a fluent {@link PersistentStreamBuilder} for creating or resuming a persistent (Eos)
+   * stream on this SDK.
+   *
+   * <p><b>In development:</b> the persistent stream API in the Rust core can change in a minor
+   * release.
+   *
+   * <p>A persistent stream records its identity and committed offset on the server. Save its stream
+   * ID and call {@code resume(streamId)} to reconnect to the same stream after a restart.
+   * Persistent streams support the JSON and Protocol Buffer record formats.
+   *
+   * @return a new persistent stream builder bound to this SDK
+   * @see PersistentStreamBuilder
+   */
+  public PersistentStreamBuilder persistentStreamBuilder() {
+    return new PersistentStreamBuilder(this);
+  }
+
   // ==================== Proto Stream Creation ====================
 
   /**
@@ -434,6 +452,99 @@ public class ZerobusSdk implements AutoCloseable {
               effectiveClientId,
               effectiveClientSecret,
               headersProvider);
+        });
+  }
+
+  // ==================== Persistent Stream Creation ====================
+
+  /**
+   * Shared implementation for creating or resuming a persistent JSON stream. Used by {@link
+   * #persistentStreamBuilder()}. A {@code null} {@code resumeStreamId} creates a new stream.
+   */
+  CompletableFuture<ZerobusPersistentJsonStream> createPersistentJsonStreamInternal(
+      String tableName,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider,
+      StreamConfigurationOptions options,
+      String resumeStreamId) {
+
+    ensureOpen();
+
+    StreamConfigurationOptions effectiveOptions = options != null ? options : DEFAULT_OPTIONS;
+    String effectiveClientId = headersProvider == null ? clientId : "";
+    String effectiveClientSecret = headersProvider == null ? clientSecret : "";
+
+    logger.debug(
+        "{} persistent JSON stream for table: {}",
+        resumeStreamId == null ? "Creating" : "Resuming",
+        tableName);
+
+    CompletableFuture<Long> handleFuture =
+        nativeCreatePersistentStream(
+            nativeHandle,
+            tableName,
+            null,
+            effectiveClientId,
+            effectiveClientSecret,
+            headersProvider,
+            effectiveOptions,
+            RecordFormat.JSON.code(),
+            resumeStreamId);
+
+    return handleFuture.thenApply(
+        handle -> {
+          if (handle == null || handle == 0) {
+            throw new RuntimeException(
+                "Failed to create persistent JSON stream: null handle returned");
+          }
+          return new ZerobusPersistentJsonStream(handle, tableName, effectiveOptions);
+        });
+  }
+
+  /**
+   * Shared implementation for creating or resuming a persistent Protocol Buffer stream. Used by
+   * {@link #persistentStreamBuilder()}. A {@code null} {@code resumeStreamId} creates a new stream.
+   */
+  CompletableFuture<ZerobusPersistentProtoStream> createPersistentProtoStreamInternal(
+      String tableName,
+      com.google.protobuf.DescriptorProtos.DescriptorProto descriptorProto,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider,
+      StreamConfigurationOptions options,
+      String resumeStreamId) {
+
+    ensureOpen();
+
+    StreamConfigurationOptions effectiveOptions = options != null ? options : DEFAULT_OPTIONS;
+    String effectiveClientId = headersProvider == null ? clientId : "";
+    String effectiveClientSecret = headersProvider == null ? clientSecret : "";
+
+    logger.debug(
+        "{} persistent Proto stream for table: {}",
+        resumeStreamId == null ? "Creating" : "Resuming",
+        tableName);
+
+    CompletableFuture<Long> handleFuture =
+        nativeCreatePersistentStream(
+            nativeHandle,
+            tableName,
+            descriptorProto.toByteArray(),
+            effectiveClientId,
+            effectiveClientSecret,
+            headersProvider,
+            effectiveOptions,
+            RecordFormat.PROTO.code(),
+            resumeStreamId);
+
+    return handleFuture.thenApply(
+        handle -> {
+          if (handle == null || handle == 0) {
+            throw new RuntimeException(
+                "Failed to create persistent proto stream: null handle returned");
+          }
+          return new ZerobusPersistentProtoStream(handle, tableName, effectiveOptions);
         });
   }
 
@@ -1182,6 +1293,17 @@ public class ZerobusSdk implements AutoCloseable {
       String cacheIdentity,
       Object options,
       int formatCode);
+
+  private native CompletableFuture<Long> nativeCreatePersistentStream(
+      long sdkHandle,
+      String tableName,
+      byte[] descriptorProto,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider,
+      Object options,
+      int formatCode,
+      String resumeStreamId);
 
   private native CompletableFuture<Long> nativeCreateArrowStream(
       long sdkHandle,
