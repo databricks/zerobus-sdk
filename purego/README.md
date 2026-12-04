@@ -94,6 +94,53 @@ mode, the creation context directly bounds token resolution, handshake, retry
 backoff, and every attempt before success. Cancellation is detached after the
 first successful open, so it does not terminate the live stream.
 
+## OAuth tokens for other clients
+
+`GetToken` mints the same table-scoped OAuth token the SDK uses for its streams and
+returns an `OAuthToken` with `AccessToken` and `ExpiresAt` (the zero `time.Time` if the
+server reported no lifetime). Use it to authenticate clients of Zerobus' other
+[API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols),
+such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new
+token, so call it from the client's refresh hook.
+
+For example, a [franz-go](https://github.com/twmb/franz-go) Kafka producer writing to
+Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka)
+can authenticate with SASL/OAUTHBEARER. franz-go asks for a token on every broker
+connection, so the callback reuses one until a minute before it expires:
+
+```go
+import (
+    "context"
+    "sync"
+    "time"
+
+    "github.com/twmb/franz-go/pkg/sasl/oauth"
+)
+
+var (
+    mu  sync.Mutex
+    tok zerobus.OAuthToken
+)
+
+mechanism := oauth.Oauth(func(ctx context.Context) (oauth.Auth, error) {
+    mu.Lock()
+    defer mu.Unlock()
+    if time.Until(tok.ExpiresAt) < time.Minute {
+        fresh, err := zerobus.GetToken(ctx, workspaceURL, tableName, clientID, clientSecret, workspaceID)
+        if err != nil {
+            return oauth.Auth{}, err
+        }
+        tok = fresh
+    }
+    return oauth.Auth{Token: tok.AccessToken}, nil
+})
+// Pass kgo.SASL(mechanism) to kgo.NewClient.
+```
+
+See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for the workspace URL and workspace ID, and the Zerobus Kafka documentation linked above
+for the rest of the producer setup.
+
 ## Record types
 
 - **Protocol Buffers** (default): `WithProto(descriptorProto)`.

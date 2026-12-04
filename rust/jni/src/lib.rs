@@ -18,6 +18,7 @@ mod stream;
 #[cfg(feature = "test-helpers")]
 mod test_helper;
 mod tls_options;
+mod token;
 
 use jni::sys::jint;
 use jni::JavaVM;
@@ -34,6 +35,7 @@ pub use persistent_stream::*;
 pub use runtime::*;
 pub use sdk::*;
 pub use stream::*;
+pub use token::*;
 
 /// JNI version required by this library.
 const JNI_VERSION: jint = jni::sys::JNI_VERSION_1_8;

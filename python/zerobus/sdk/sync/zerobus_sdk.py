@@ -42,6 +42,7 @@ from typing import Iterator, Optional
 # Import Rust-backed implementations
 import zerobus._zerobus_core as _core
 from zerobus.sdk.shared.auth import FederatedToken, PersonalAccessToken
+from zerobus.sdk.shared.oauth import OAuthToken, _from_native
 from zerobus.sdk.shared.persistent import _PersistentStreamBuilderBase
 
 # Import base Rust SDK classes
@@ -445,6 +446,24 @@ class ZerobusSdk:
         return ZerobusStream(rust_stream, avro_encoder=old_stream._avro)
 
 
+def get_token(
+    workspace_url: str,
+    table_name: str,
+    client_id: str,
+    client_secret: str,
+    workspace_id: str,
+) -> OAuthToken:
+    """
+    Fetch the table-scoped OAuth token the SDK uses for its streams, e.g. for a
+    Kafka producer's SASL/OAUTHBEARER callback. Every call mints a new token.
+
+    Raises:
+        NonRetriableException: Invalid input, or the request was rejected.
+        ZerobusException: The token endpoint failed or timed out (retryable).
+    """
+    return _from_native(_core.get_token(workspace_url, table_name, client_id, client_secret, workspace_id))
+
+
 # Direct re-exports
 RecordAcknowledgment = _core.sync.RecordAcknowledgment
 
@@ -469,6 +488,8 @@ __all__ = [
     "RecordType",
     "AckCallback",
     "HeadersProvider",
+    "OAuthToken",
+    "get_token",
     "ZerobusException",
     "NonRetriableException",
 ]
