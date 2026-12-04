@@ -496,21 +496,25 @@ mod stream_creation_tests {
             .build()
             .expect("SDK should build");
 
-        // First stream: a cold mint of the short-lived token.
+        // First stream: a cold mint of the short-lived token. It keeps the default
+        // timeout, because a cold mint can take over a second on a loaded CI
+        // runner; only the second stream, which never mints, needs the tight
+        // budget.
+        let started = tokio::time::Instant::now();
         let first = sdk
             .stream_builder()
             .table(TABLE_NAME)
             .oauth(CLIENT_ID, CLIENT_SECRET)
             .json()
             .recovery(false)
-            .recovery_timeout_ms(1000)
             .build()
             .await;
         assert!(first.is_ok(), "first stream: {:?}", first.err());
         assert_eq!(oauth.mint_count(), 1);
 
         // Let the cached token age into its refresh window (without expiring).
-        tokio::time::sleep(Duration::from_secs(4)).await;
+        // Age it from its mint start, so a slow first build can't use up its life.
+        tokio::time::sleep_until(started + Duration::from_secs(4)).await;
 
         // Second stream: the cached token is in its refresh window, so a
         // proactive refresh fires and hangs. The 500ms cap must make the SDK
