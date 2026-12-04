@@ -66,6 +66,11 @@ type MockZerobusServer struct {
 	// Last user-agent observed on an incoming stream.
 	lastUserAgent      string
 	lastUserAgentMutex sync.RWMutex
+
+	// Last authentication metadata observed on an incoming stream.
+	lastAuthorization   string
+	lastTableNameHeader string
+	lastAuthMutex       sync.RWMutex
 }
 
 // NewMockZerobusServer creates a new mock server
@@ -110,6 +115,22 @@ func (m *MockZerobusServer) GetLastUserAgent() string {
 	return m.lastUserAgent
 }
 
+// GetLastAuthorization returns the most recent authorization metadata value
+// observed on a stream.
+func (m *MockZerobusServer) GetLastAuthorization() string {
+	m.lastAuthMutex.RLock()
+	defer m.lastAuthMutex.RUnlock()
+	return m.lastAuthorization
+}
+
+// GetLastTableNameHeader returns the most recent
+// x-databricks-zerobus-table-name metadata value observed on a stream.
+func (m *MockZerobusServer) GetLastTableNameHeader() string {
+	m.lastAuthMutex.RLock()
+	defer m.lastAuthMutex.RUnlock()
+	return m.lastTableNameHeader
+}
+
 // Reset resets the server state
 func (m *MockZerobusServer) Reset() {
 	m.responsesMutex.Lock()
@@ -135,6 +156,11 @@ func (m *MockZerobusServer) Reset() {
 	m.lastUserAgentMutex.Lock()
 	m.lastUserAgent = ""
 	m.lastUserAgentMutex.Unlock()
+
+	m.lastAuthMutex.Lock()
+	m.lastAuthorization = ""
+	m.lastTableNameHeader = ""
+	m.lastAuthMutex.Unlock()
 }
 
 // EphemeralStream implements the bidirectional streaming RPC
@@ -145,6 +171,10 @@ func (m *MockZerobusServer) EphemeralStream(stream pb.Zerobus_EphemeralStreamSer
 			m.lastUserAgent = values[0]
 			m.lastUserAgentMutex.Unlock()
 		}
+		m.lastAuthMutex.Lock()
+		m.lastAuthorization = firstMetadataValue(incoming, "authorization")
+		m.lastTableNameHeader = firstMetadataValue(incoming, "x-databricks-zerobus-table-name")
+		m.lastAuthMutex.Unlock()
 	}
 
 	// Send initial headers/metadata to signal readiness
@@ -273,6 +303,13 @@ func (m *MockZerobusServer) EphemeralStream(stream pb.Zerobus_EphemeralStreamSer
 			}
 		}
 	}
+}
+
+func firstMetadataValue(md metadata.MD, key string) string {
+	if values := md.Get(key); len(values) > 0 {
+		return values[0]
+	}
+	return ""
 }
 
 func (m *MockZerobusServer) handleIngestRecord(stream pb.Zerobus_EphemeralStreamServer, req *pb.IngestRecordRequest, streamResponses *[]MockResponse, responseIndex *int, tableName string) error {
