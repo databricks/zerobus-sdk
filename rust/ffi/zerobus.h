@@ -538,6 +538,7 @@ bool zerobus_sdk_create_stream_async(struct CZerobusSdk *sdk,
                                      void *user_data,
                                      struct CResult *result);
 
+#if defined(ZEROBUS_PAT_AUTH)
 /**
  * Create a stream with personal access token (PAT) authentication
  * descriptor_proto_bytes: protobuf-encoded DescriptorProto (can be NULL for JSON streams)
@@ -552,8 +553,11 @@ bool zerobus_sdk_create_stream_async(struct CZerobusSdk *sdk,
  * because a PAT cannot be refreshed. The workspace URL is not used for PAT
  * streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
  * passed as `zerobus_sdk_new`'s `unity_catalog_url`). Not available for Arrow
- * Flight streams; use `zerobus_sdk_create_arrow_stream` or
+ * Flight streams yet; use `zerobus_sdk_create_arrow_stream` or
  * `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+ *
+ * Exported only when the library is built with the `pat-auth` Cargo feature;
+ * define `ZEROBUS_PAT_AUTH` before including `zerobus.h` to declare it.
  *
  * `token` is copied before this function returns; the caller keeps ownership
  * of it. An empty token fails with a non-retryable error.
@@ -573,7 +577,9 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sd
                                                           const char *token,
                                                           const struct CStreamConfigurationOptions *options,
                                                           struct CResult *result);
+#endif
 
+#if defined(ZEROBUS_PAT_AUTH)
 /**
  * Create a stream with personal access token (PAT) authentication on a
  * background task.
@@ -593,8 +599,11 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sd
  * because a PAT cannot be refreshed. The workspace URL is not used for PAT
  * streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
  * passed as `zerobus_sdk_new`'s `unity_catalog_url`). Not available for Arrow
- * Flight streams; use `zerobus_sdk_create_arrow_stream` or
+ * Flight streams yet; use `zerobus_sdk_create_arrow_stream` or
  * `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+ *
+ * Exported only when the library is built with the `pat-auth` Cargo feature;
+ * define `ZEROBUS_PAT_AUTH` before including `zerobus.h` to declare it.
  *
  * `token` is copied before this function returns; the caller keeps ownership
  * of it. An empty token is reported through the callback as a non-retryable
@@ -619,6 +628,7 @@ bool zerobus_sdk_create_stream_with_pat_async(struct CZerobusSdk *sdk,
                                               CreateStreamAsyncCallback callback,
                                               void *user_data,
                                               struct CResult *result);
+#endif
 
 /**
  * Create a stream with a custom headers provider callback
