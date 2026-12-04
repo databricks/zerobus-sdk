@@ -1334,7 +1334,7 @@ shared multiplexing is recommended there to reduce connection overhead.
 | `max_inflight_batches` | `usize` | 1,000 | Maximum accepted batches awaiting acknowledgment; bounds memory and applies backpressure |
 | `recovery` | `bool` | true | Reconnect and replay unacknowledged batch suffixes after retryable failures |
 | `recovery_timeout_ms` | `u64` | 15,000 | Timeout for one recovery attempt (ms) |
-| `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a server-initiated rotation waits 0.5 to 1.5 times this value |
+| `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); the first reconnect after a clean server rotation waits only a random 0 to 250 ms (at most this value) |
 | `recovery_retries` | `u32` | 4 | Maximum recovery attempts |
 | `server_lack_of_ack_timeout_ms` | `u64` | 60,000 | Maximum pending lifetime for the oldest submitted batch on an active connection |
 | `flush_timeout_ms` | `u64` | 300,000 | Timeout for `flush()`, `wait_for_offset()`, and the explicit-close acknowledgment wait |

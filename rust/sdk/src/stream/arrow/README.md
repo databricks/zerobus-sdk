@@ -219,10 +219,11 @@ the option to `Some(0)` skips ACK waiting but does not skip transport cleanup.
 When recovery is disabled, the same half-close/drain still runs, but the stream
 then terminates instead of reconnecting.
 
-Before reconnecting after a rotation, the supervisor waits a random time between
-half and 1.5 times `recovery_backoff_ms`. The average stays at
-`recovery_backoff_ms`, and streams rotated together don't all reconnect at once.
-A rotation is not a failure, so it does not grow with retries.
+Before reconnecting after a rotation whose drain ended without a transport
+error, the supervisor waits a random 0 to 250 ms, capped at
+`recovery_backoff_ms`, so streams rotated together don't all reconnect at once.
+A rotation is not a failure, so it skips the backoff and does not grow with
+retries; the client buffers everything while it waits.
 
 ## Recovery and replay
 
@@ -234,8 +235,10 @@ On a retryable active failure:
 2. Wait the backoff unless explicit close interrupts it. It is
    `recovery_backoff_ms` plus random jitter of up to the same amount, and at least
    the server's `RetryInfo` delay when the failure was a `ResourceExhausted`
-   rejection that carried one (`crate::backoff`). A server-initiated rotation
-   instead waits between half and 1.5 times `recovery_backoff_ms`.
+   rejection that carried one (`crate::backoff`). The first attempt after a clean
+   server rotation instead waits a random 0 to 250 ms (at most
+   `recovery_backoff_ms`); an attempt that fails is a transient failure, so the
+   next attempt waits the full backoff.
 3. Establish a replacement DoPut exchange and wait for READY.
 4. Rebuild pending ranges from the durable record watermark.
 5. Replay every unacknowledged suffix and any batches buffered during replay.

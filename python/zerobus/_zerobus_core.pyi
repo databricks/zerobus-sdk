@@ -871,8 +871,8 @@ class arrow:
         between this value and twice this value. A longer server RetryInfo delay takes
         the place of this value in both, so a 60 s delay waits 60 to 120 s. A value of 0
         retries immediately unless the server sends a RetryInfo delay. A
-        server-initiated stream rotation is not a failure: its reconnect waits a random
-        time between half and 1.5 times this value.
+        server-initiated stream rotation is not a failure: its reconnect waits only a
+        random 0 to 250 ms, at most this value.
         Default: 2000
         """
 

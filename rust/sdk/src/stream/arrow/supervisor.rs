@@ -315,9 +315,11 @@ impl Supervisor {
                     }
 
                     // Jittered so lanes and clients that lose their connections together
-                    // don't reconnect together. A clean rotation is not a failure: it keeps
-                    // the average wait of `recovery_backoff_ms`. A failure waits at least
-                    // the server's RetryInfo delay, when it sent one.
+                    // don't reconnect together. A rotation that wound down without error is
+                    // routine: the old connection is already closed and anything unacknowledged
+                    // is replayed, so it waits only a short jitter. If that reconnect fails it
+                    // becomes a transient failure and backs off normally. A failure waits at
+                    // least the server's RetryInfo delay, when it sent one.
                     let backoff = if matches!(reconnect_reason, ReconnectReason::ServerRotation) {
                         rotation_backoff_delay(self.options.recovery_backoff_ms)
                     } else {
