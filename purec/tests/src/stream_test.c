@@ -977,6 +977,33 @@ zb_cleanup:
     fake_zerobus_stop(service);
 }
 
+/* A healthy stream that the server ends again and again, with progress in
+ * between, keeps recovering: each loss is a new run with a fresh budget, so
+ * five losses don't exhaust the two retries of make_fast_stream. */
+static void test_recovery_budget_resets_on_progress(void)
+{
+    const fake_zerobus_options_t options = {.fail_after = 100, .fail_calls = 5};
+    fake_zerobus_t *service = NULL;
+    zerobus_sdk_t *sdk = NULL;
+    zerobus_stream_t *stream = NULL;
+    uint64_t digest = FAKE_ZEROBUS_DIGEST_SEED;
+    REQUIRE_OK(fake_zerobus_start(&options, &service));
+    sdk = make_sdk_for(service);
+    stream = make_fast_stream(sdk, true, false, NULL);
+    REQUIRE(stream != NULL);
+
+    REQUIRE_OK(ingest_ids(stream, 0, 1000, &digest));
+    CHECK_OK(zerobus_stream_flush(stream, NULL));
+    CHECK_OK(zerobus_stream_close(stream, NULL));
+    CHECK_EQ_INT(fake_zerobus_calls(service), 6);
+    CHECK(fake_zerobus_digest(service) == digest);
+
+zb_cleanup:
+    zerobus_stream_free(stream);
+    zerobus_sdk_free(sdk);
+    fake_zerobus_stop(service);
+}
+
 /* Ingests count records {"id":<first + i>} as one batch, which must get
  * offset expected, and adds them to *digest. */
 static zerobus_status_t ingest_batch(zerobus_stream_t *stream, unsigned first,
@@ -1460,6 +1487,33 @@ static zerobus_headers_provider_t *new_counting(counting_t *counting)
     return provider;
 }
 
+/* Each retry of a refused open waits at least the 50 ms base, so three retries
+ * wait at least 150 ms. */
+static void test_open_retries_wait_the_base(void)
+{
+    const fake_zerobus_options_t options = {.refuse_status = 14};
+    fake_zerobus_t *service = NULL;
+    zerobus_sdk_t *sdk = NULL;
+    zerobus_stream_t *stream = NULL;
+    zerobus_error_t *err = NULL;
+    const stream_options_t o = {
+        .recovery = true, .backoff_ms = 50, .retries = 3};
+    zb_deadline_t floor = 0;
+    REQUIRE_OK(fake_zerobus_start(&options, &service));
+    sdk = make_sdk_for(service);
+    floor = zb_deadline_after_ms(150);
+    CHECK_EQ_INT(build_stream(sdk, &o, &stream, &err),
+                 ZEROBUS_STATUS_UNAVAILABLE);
+    zerobus_error_free(err);
+    CHECK(stream == NULL);
+    CHECK_EQ_INT(fake_zerobus_calls(service), 4);
+    CHECK(zb_deadline_expired(floor));
+zb_cleanup:
+    zerobus_stream_free(stream);
+    zerobus_sdk_free(sdk);
+    fake_zerobus_stop(service);
+}
+
 /* A record ingested after an idle gap longer than the lack-of-ack timeout
  * still gets the whole timeout. */
 static void test_ack_timeout_after_idle(void)
@@ -1563,6 +1617,68 @@ zb_cleanup:
     zerobus_error_free(err);
     zerobus_stream_free(stream);
     zerobus_headers_provider_free(provider);
+    zerobus_sdk_free(sdk);
+    fake_zerobus_stop(service);
+}
+
+/* As in the Rust core, losing an open stream doesn't spend a retry: with 2
+ * retries, recovery makes 3 reconnect attempts before the stream fails. */
+static void test_recovery_after_lost_stream_reconnects_retries_plus_one(void)
+{
+    const fake_zerobus_options_t options = {.fail_after = 1,
+                                            .fail_calls = 1,
+                                            .refuse_status = 14,
+                                            .refuse_from = 2};
+    fake_zerobus_t *service = NULL;
+    zerobus_sdk_t *sdk = NULL;
+    zerobus_stream_t *stream = NULL;
+    uint64_t digest = FAKE_ZEROBUS_DIGEST_SEED;
+    const stream_options_t o = {
+        .recovery = true, .backoff_ms = 1, .retries = 2};
+    REQUIRE_OK(fake_zerobus_start(&options, &service));
+    sdk = make_sdk_for(service);
+    REQUIRE_OK(build_stream(sdk, &o, &stream, NULL));
+
+    REQUIRE_OK(ingest_ids(stream, 0, 1, &digest));
+    CHECK_EQ_INT(zerobus_stream_flush(stream, NULL),
+                 ZEROBUS_STATUS_UNAVAILABLE);
+    /* The first call, then 2 + 1 refused reconnects. */
+    CHECK_EQ_INT(fake_zerobus_calls(service), 4);
+
+zb_cleanup:
+    zerobus_stream_free(stream);
+    zerobus_sdk_free(sdk);
+    fake_zerobus_stop(service);
+}
+
+/* A stream that made progress before it was lost gets the same budget: the
+ * reset of the failure count must not take the extra reconnect away. With 2
+ * retries, recovery makes 3 reconnect attempts. */
+static void test_recovery_after_progress_reconnects_retries_plus_one(void)
+{
+    const fake_zerobus_options_t options = {.fail_after = 100,
+                                            .fail_calls = 1,
+                                            .refuse_status = 14,
+                                            .refuse_from = 2};
+    fake_zerobus_t *service = NULL;
+    zerobus_sdk_t *sdk = NULL;
+    zerobus_stream_t *stream = NULL;
+    uint64_t digest = FAKE_ZEROBUS_DIGEST_SEED;
+    const stream_options_t o = {
+        .recovery = true, .backoff_ms = 1, .retries = 2};
+    REQUIRE_OK(fake_zerobus_start(&options, &service));
+    sdk = make_sdk_for(service);
+    REQUIRE_OK(build_stream(sdk, &o, &stream, NULL));
+
+    /* The first call acknowledges 99 records, then ends. */
+    REQUIRE_OK(ingest_ids(stream, 0, 100, &digest));
+    CHECK_EQ_INT(zerobus_stream_flush(stream, NULL),
+                 ZEROBUS_STATUS_UNAVAILABLE);
+    /* The first call, then 2 + 1 refused reconnects. */
+    CHECK_EQ_INT(fake_zerobus_calls(service), 4);
+
+zb_cleanup:
+    zerobus_stream_free(stream);
     zerobus_sdk_free(sdk);
     fake_zerobus_stop(service);
 }
@@ -1814,18 +1930,22 @@ int main(void)
     test_stream_out_handle_untouched_on_failure();
     test_delivery();
     test_recovery();
+    test_recovery_budget_resets_on_progress();
     test_batch_delivery();
     test_wait_for_offset();
     test_batch_validation();
     test_batch_recovery();
     test_failure_without_recovery();
     test_open_refused();
+    test_open_retries_wait_the_base();
     test_oauth();
     test_flush_timeout();
     test_lack_of_ack();
     test_ack_timeout_after_idle();
     test_close_signal();
     test_provider_failure();
+    test_recovery_after_lost_stream_reconnects_retries_plus_one();
+    test_recovery_after_progress_reconnects_retries_plus_one();
     test_credentials_rejected_on_reopen();
     test_close_during_backoff();
     test_free_during_stalled_open();

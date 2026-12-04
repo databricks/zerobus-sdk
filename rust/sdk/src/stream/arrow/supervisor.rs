@@ -21,6 +21,7 @@ use super::{
     configured_deadline, ArrowStreamConfigurationOptions, ArrowTableProperties, BatchItem,
     BatchSender, FlightConnectionParameters, OutboundBatch, ZerobusArrowStream,
 };
+use crate::backoff::{retry_delay, rotation_backoff_delay};
 use crate::errors::ZerobusError;
 use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::HeadersProvider;
@@ -313,9 +314,21 @@ impl Supervisor {
                         return self.finish(Err(error.clone())).await;
                     }
 
+                    // Jittered so lanes and clients that lose their connections together
+                    // don't reconnect together. A rotation that wound down without error is
+                    // routine: the old connection is already closed and anything unacknowledged
+                    // is replayed, so it waits only a short jitter. If that reconnect fails it
+                    // becomes a transient failure and backs off normally. A failure waits at
+                    // least the server's RetryInfo delay, when it sent one.
+                    let backoff = if matches!(reconnect_reason, ReconnectReason::ServerRotation) {
+                        rotation_backoff_delay(self.options.recovery_backoff_ms)
+                    } else {
+                        retry_delay(self.options.recovery_backoff_ms, error.server_retry_delay())
+                    };
                     info!(target: super::LOG_TARGET,
                         attempt = attempts + 1,
                         max_retries = self.options.recovery_retries,
+                        backoff_ms = backoff.as_millis() as u64,
                         error = %error,
                         "Supervisor: Attempting recovery after retriable error"
                     );
@@ -332,7 +345,7 @@ impl Supervisor {
                     let close_during_backoff = tokio::select! {
                         biased;
                         request = self.close.wait_for_request(&mut close_rx) => request.is_some(),
-                        _ = sleep(Duration::from_millis(self.options.recovery_backoff_ms)) => false,
+                        _ = sleep(backoff) => false,
                     };
                     if close_during_backoff {
                         return self.finish(Err(recovery_error)).await;
