@@ -304,9 +304,26 @@ public final class StreamBuilder {
     }
     if (headersProvider == null && (isBlank(clientId) || isBlank(clientSecret))) {
       throw new IllegalStateException(
-          "authentication is required: call oauth(), headersProvider(), federatedAuth(), or"
-              + " personalAccessToken()");
+          "authentication is required: call oauth(), headersProvider(), or federatedAuth()");
     }
+  }
+
+  // Read by PersistentStreamBuilder, which keeps its shared settings in a StreamBuilder.
+
+  String getTableName() {
+    return tableName;
+  }
+
+  String getClientId() {
+    return clientId;
+  }
+
+  String getClientSecret() {
+    return clientSecret;
+  }
+
+  HeadersProvider getHeadersProvider() {
+    return headersProvider;
   }
 
   // Numeric setters cross the JNI boundary and are cast to unsigned Rust integers (usize / u64 /

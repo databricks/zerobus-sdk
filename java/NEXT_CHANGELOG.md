@@ -4,13 +4,24 @@
 
 ### Major Changes
 
-- This version requires a `libzerobus_jni` built from the same release, even if
-  you don't use personal access token auth. If you load the library from
-  `java.library.path`, rebuild it before upgrading: the SDK tries that path
-  first and fails to load an older library instead of falling back to the
-  bundled one.
+- This version requires a `libzerobus_jni` built from the same release. If you
+  load the library from `java.library.path`, rebuild it before you upgrade. The
+  SDK rejects an older library when it loads.
 
 ### New Features and Improvements
+
+- Added persistent (Eos) streams *(in development)*. Call
+  `ZerobusSdk.persistentStreamBuilder()`, select `json()` or
+  `compiledProto(descriptorProto)`, and then call `build()` to open a new
+  stream or `resume(streamId)` to reconnect to an existing one, also from a new
+  process. The server records the stream's identity and committed offset.
+  `ZerobusPersistentJsonStream` and `ZerobusPersistentProtoStream` have the
+  same ingest methods as the ephemeral streams, plus `getStreamId()` and
+  `getResumeWatermark()`, which is the offset the server had committed when the
+  stream opened. Persistent streams support OAuth and a custom
+  `HeadersProvider`; they do not support Arrow Flight, Avro, or external-IdP
+  federation. The API can change in a minor release. See
+  `examples/json/PersistentStreamExample.java`.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
@@ -42,12 +53,11 @@
 
 ### Internal Changes
 
-- Bumped the native JNI ABI version to 4 for the new personal access token
-  stream-creation method. Release a `jni/v*` build from this source before the
-  Java release, and rebuild any laptop-built macOS dylibs that
-  `release-java.yml` imports through `macos-binaries-release`.
+- The JNI library enables the Rust SDK's `eos` feature and adds the native
+  methods for persistent streams. The native ABI version is now 4.
 - The JNI crate now enables the Rust SDK's `pat-auth` feature (Private
-  Preview), so every `libzerobus_jni` build includes PAT authentication.
+  Preview), so every `libzerobus_jni` build includes PAT authentication. Its
+  native method is part of native ABI version 4.
 
 ### Breaking Changes
 

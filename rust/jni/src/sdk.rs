@@ -71,7 +71,7 @@ impl NativeSdkHandle {
 }
 
 /// How a stream created over JNI authenticates.
-enum JniStreamAuth {
+pub(crate) enum JniStreamAuth {
     /// OAuth client credentials.
     OAuth {
         client_id: String,
@@ -124,7 +124,7 @@ impl JniStreamAuth {
 
 /// Reads OAuth credentials, or a `HeadersProvider` when one is passed (the
 /// credentials are then empty and ignored).
-fn extract_oauth_or_headers_provider_auth(
+pub(crate) fn extract_oauth_or_headers_provider_auth(
     env: &mut JNIEnv<'_>,
     client_id: &JString<'_>,
     client_secret: &JString<'_>,

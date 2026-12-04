@@ -120,11 +120,14 @@ public class StreamBuilderTest {
     assertFalse(e.getMessage().contains(TEST_PAT));
   }
 
+  // The message predates personal access tokens and callers may match on it.
   @Test
-  void validationMessageMentionsPersonalAccessToken() {
+  void missingAuthenticationMessageIsUnchanged() {
     StreamBuilder b = builder().table("catalog.schema.table");
     IllegalStateException ex = assertThrows(IllegalStateException.class, b::validateRequired);
-    assertTrue(ex.getMessage().contains("personalAccessToken()"));
+    assertEquals(
+        "authentication is required: call oauth(), headersProvider(), or federatedAuth()",
+        ex.getMessage());
   }
 
   @Test

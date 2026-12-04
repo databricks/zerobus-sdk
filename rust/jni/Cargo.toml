@@ -15,7 +15,7 @@ name = "zerobus_jni"
 
 [dependencies]
 # PAT auth (Private Preview) is always on, so every Java release ships it.
-databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.3.0", features = ["arrow-flight", "pat-auth"] }
+databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.3.0", features = ["arrow-flight", "eos", "pat-auth"] }
 async-trait.workspace = true
 jni.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
