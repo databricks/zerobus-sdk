@@ -4,6 +4,12 @@
 
 ### New Features and Improvements
 
+- Configure up to n first-open retries independently of reconnect retries for
+  gRPC and Arrow streams. Unset preserves existing behavior; zero fails fast.
+  Before this option, turning off first-open retries meant setting the recovery retry
+  count to 0 (which also removes reconnect retries) or disabling recovery (no
+  reconnects).
+
 - Arrow Flight streams now compress IPC payloads with ZSTD by default.
   `ArrowStreamOptions::ipc_compression` defaults to `IpcCompression::Zstd` instead of
   `IpcCompression::NoCompression`. To keep sending uncompressed payloads, set it to
@@ -40,3 +46,8 @@
 ### Deprecations
 
 ### API Changes
+
+- Added `create_retries` to `StreamOptions` and `ArrowStreamOptions`. When
+  supplying a prebuilt FFI archive, rebuild the C++ wrapper against its matching
+  `zerobus.h` and library. Mixing an older wrapper binary with the new FFI, or
+  the reverse, can corrupt memory because the FFI configuration structs grew.

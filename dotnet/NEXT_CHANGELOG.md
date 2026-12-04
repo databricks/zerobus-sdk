@@ -4,6 +4,12 @@
 
 ### New Features and Improvements
 
+- Configure up to n first-open retries independently of reconnect retries. Unset
+  preserves existing behavior; zero fails fast. `RecreateStream` is also a first
+  open and uses the stream's saved retry options. Before this option, turning off
+  first-open retries meant setting the recovery retry count to 0 (which also
+  removes reconnect retries) or disabling recovery (no reconnects).
+
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
@@ -60,3 +66,8 @@
 - Pin the full NuGet restore graph with `packages.lock.json` and fail CI restore when the lock files are stale (`RestoreLockedMode`).
 
 ### API Changes
+
+- Added `CreateRetries` to `StreamConfigurationOptions`. If supplying a prebuilt
+  native FFI library, use the library matching this .NET SDK. Mixing older managed
+  bindings with the new library, or newer bindings with an old library, can
+  corrupt memory because the FFI configuration structs grew.

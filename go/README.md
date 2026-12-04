@@ -748,14 +748,20 @@ if err := stream.Close(); err != nil {
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `MaxInflightRequests` | `uint64` | 1,000,000 | Maximum number of in-flight requests |
-| `Recovery` | `bool` | true | Enable automatic stream recovery on failure |
+| `Recovery` | `bool` | true | Enable reconnects; when `CreateRetries` is nil, disabling recovery also disables retries on the first open. Explicit `CreateRetries` still applies when disabled. To disable, start from `DefaultStreamConfigurationOptions()` and set `Recovery` to false |
 | `RecoveryTimeoutMs` | `uint64` | 15,000 | Timeout for recovery operations (ms) |
 | `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
-| `RecoveryRetries` | `uint32` | 4 | Maximum number of recovery attempts |
+| `RecoveryRetries` | `uint32` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is nil and recovery is enabled |
+| `CreateRetries` | `*uint32` | nil | Allows up to this many first-open retries independently of recovery; nil uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecoveryRetries = 0` uses the default of 4, including for the first open. An explicit `CreateRetries` of zero fails fast (including auth rejection without refresh); reconnects still use `RecoveryRetries` when enabled |
 | `FlushTimeoutMs` | `uint64` | 300,000 | Timeout for flush operations (ms) |
 | `ServerLackOfAckTimeoutMs` | `uint64` | 60,000 | Timeout waiting for server acks (ms) |
 | `RecordType` | `int` | Proto | Record type: `RecordTypeProto` or `RecordTypeJson` |
 | `StreamPausedMaxWaitTimeMs` | `*uint64` | nil | Max time to wait during graceful close when server sends pause signal (`nil` = wait full server duration, `0` = immediate, `x` = min(x, server_duration)) |
+
+To retry the first open without reconnects, start from
+`DefaultStreamConfigurationOptions()` and set `Recovery = false` and
+`CreateRetries` to the desired count. A zero-value options struct with only
+`Recovery = false` and `CreateRetries` set is treated as recovery enabled.
 
 **Example:**
 
@@ -915,10 +921,11 @@ if err := stream.Flush(); err != nil {
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `MaxInflightBatches` | `uint64` | 1,000 | Maximum in-flight batches |
-| `Recovery` | `RecoverySetting` | RecoveryEnabled | Automatic recovery on failure |
+| `Recovery` | `RecoverySetting` | RecoveryEnabled | Enable reconnects; when `CreateRetries` is nil, `RecoveryDisabled` also disables retries on the first open. Explicit `CreateRetries` still applies when disabled |
 | `RecoveryTimeoutMs` | `uint64` | 15,000 | Timeout per recovery attempt (ms) |
 | `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a server-initiated rotation waits 0.5 to 1.5 times this value |
-| `RecoveryRetries` | `uint32` | 4 | Maximum recovery attempts |
+| `RecoveryRetries` | `uint32` | 4 | Reconnect retries; also first-open retries when `CreateRetries` is nil and recovery is enabled |
+| `CreateRetries` | `*uint32` | nil | Allows up to this many first-open retries independently of recovery; nil uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecoveryRetries = 0` uses the default of 4, including for the first open. An explicit `CreateRetries` of zero fails fast (including auth rejection without refresh); reconnects still use `RecoveryRetries` when enabled |
 | `ServerLackOfAckTimeoutMs` | `uint64` | 60,000 | Server ack timeout (ms) |
 | `FlushTimeoutMs` | `uint64` | 300,000 | Flush timeout (ms) |
 | `ConnectionTimeoutMs` | `uint64` | 30,000 | Connection timeout (ms) |

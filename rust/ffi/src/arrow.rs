@@ -45,9 +45,14 @@ pub struct CArrowStream {
 #[derive(Clone, Copy)]
 pub struct CArrowStreamConfigurationOptions {
     pub max_inflight_batches: usize,
+    /// Enable reconnects. When create retries are unset, disabling recovery also
+    /// disables retries on the first open. An explicit create retry count still
+    /// applies to the first open when recovery is disabled.
     pub recovery: bool,
     pub recovery_timeout_ms: u64,
     pub recovery_backoff_ms: u64,
+    /// Reconnect retries; also used for first open when create retries are unset
+    /// and recovery is enabled. Default: 4.
     pub recovery_retries: u32,
     pub server_lack_of_ack_timeout_ms: u64,
     pub flush_timeout_ms: u64,
@@ -59,6 +64,13 @@ pub struct CArrowStreamConfigurationOptions {
     /// Bounded transport cleanup still runs with 0; very short server grace periods get a
     /// best-effort local cleanup window even if the server may already have hard-closed.
     pub stream_paused_max_wait_time_ms: i64,
+    /// Whether create_retries is set. False (default) uses recovery_retries
+    /// for first open when recovery is enabled, otherwise no retries.
+    pub has_create_retries: bool,
+    /// First-open retry count when has_create_retries is true: up to this many
+    /// retries; 0 fails fast, including on auth rejection without credential
+    /// refresh. Reconnects still use recovery_retries when recovery is enabled.
+    pub create_retries: u32,
 }
 
 fn c_to_compression(value: i32) -> ArrowCompression {
@@ -144,7 +156,7 @@ fn apply_c_arrow_stream_options<'a>(
     builder: StreamBuilder<'a>,
     c: &CArrowStreamConfigurationOptions,
 ) -> StreamBuilder<'a> {
-    builder
+    let builder = builder
         .max_inflight_batches(c.max_inflight_batches)
         .recovery(c.recovery)
         .recovery_timeout_ms(c.recovery_timeout_ms)
@@ -154,7 +166,11 @@ fn apply_c_arrow_stream_options<'a>(
         .flush_timeout_ms(c.flush_timeout_ms)
         .connection_timeout_ms(c.connection_timeout_ms)
         .compression(c_to_compression(c.ipc_compression))
-        .stream_paused_max_wait_time_ms(c_to_stream_paused_ms(c.stream_paused_max_wait_time_ms))
+        .stream_paused_max_wait_time_ms(c_to_stream_paused_ms(c.stream_paused_max_wait_time_ms));
+    match optional_create_retries(c.has_create_retries, c.create_retries) {
+        Some(retries) => builder.create_retries(retries),
+        None => builder,
+    }
 }
 
 // ---- Arrow FFI functions ----
@@ -868,5 +884,7 @@ pub extern "C" fn zerobus_arrow_get_default_config() -> CArrowStreamConfiguratio
         connection_timeout_ms: defaults::CONNECTION_TIMEOUT_MS,
         ipc_compression: 1,
         stream_paused_max_wait_time_ms: -1,
+        has_create_retries: false,
+        create_retries: 0,
     }
 }

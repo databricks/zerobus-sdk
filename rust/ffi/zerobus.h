@@ -56,9 +56,18 @@ typedef struct CZerobusSdk {
  */
 typedef struct CArrowStreamConfigurationOptions {
   uintptr_t max_inflight_batches;
+  /**
+   * Enable reconnects. When create retries are unset, disabling recovery also
+   * disables retries on the first open. An explicit create retry count still
+   * applies to the first open when recovery is disabled.
+   */
   bool recovery;
   uint64_t recovery_timeout_ms;
   uint64_t recovery_backoff_ms;
+  /**
+   * Reconnect retries; also used for first open when create retries are unset
+   * and recovery is enabled. Default: 4.
+   */
   uint32_t recovery_retries;
   uint64_t server_lack_of_ack_timeout_ms;
   uint64_t flush_timeout_ms;
@@ -74,6 +83,17 @@ typedef struct CArrowStreamConfigurationOptions {
    * best-effort local cleanup window even if the server may already have hard-closed.
    */
   int64_t stream_paused_max_wait_time_ms;
+  /**
+   * Whether create_retries is set. False (default) uses recovery_retries
+   * for first open when recovery is enabled, otherwise no retries.
+   */
+  bool has_create_retries;
+  /**
+   * First-open retry count when has_create_retries is true: up to this many
+   * retries; 0 fails fast, including on auth rejection without credential
+   * refresh. Reconnects still use recovery_retries when recovery is enabled.
+   */
+  uint32_t create_retries;
 } CArrowStreamConfigurationOptions;
 
 typedef struct CResult {
@@ -136,9 +156,18 @@ typedef struct CZerobusStream {
 
 typedef struct CStreamConfigurationOptions {
   uintptr_t max_inflight_requests;
+  /**
+   * Enable reconnects. When create retries are unset, disabling recovery also
+   * disables retries on the first open. An explicit create retry count still
+   * applies to the first open when recovery is disabled.
+   */
   bool recovery;
   uint64_t recovery_timeout_ms;
   uint64_t recovery_backoff_ms;
+  /**
+   * Reconnect retry count; also used for first open when create retries are
+   * unset and recovery is enabled. Default: 4.
+   */
   uint32_t recovery_retries;
   uint64_t server_lack_of_ack_timeout_ms;
   uint64_t flush_timeout_ms;
@@ -164,6 +193,18 @@ typedef struct CStreamConfigurationOptions {
   void (*ack_on_ack)(int64_t offset_id, void *user_data);
   void (*ack_on_error)(int64_t offset_id, const char *error_message, void *user_data);
   void *ack_user_data;
+  /**
+   * Whether create_retries is set. False (default) uses recovery_retries
+   * for first open when recovery is enabled, otherwise no retries.
+   */
+  bool has_create_retries;
+  /**
+   * First-open retry count when has_create_retries is true: up to this many
+   * retries; 0 fails fast, including on auth rejection without credential
+   * refresh. `zerobus_sdk_recreate_stream` is also a first open and uses this
+   * setting. Reconnects still use recovery_retries when recovery is enabled.
+   */
+  uint32_t create_retries;
 } CStreamConfigurationOptions;
 
 /**

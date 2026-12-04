@@ -96,6 +96,13 @@ func (m *MockZerobusServer) GetMaxOffsetSent() int64 {
 	return m.maxOffsetSent
 }
 
+// GetCreateCount returns the number of CreateStream requests received.
+func (m *MockZerobusServer) GetCreateCount() int32 {
+	m.counterMutex.Lock()
+	defer m.counterMutex.Unlock()
+	return m.streamCounter
+}
+
 // GetWriteCount returns the number of writes received
 func (m *MockZerobusServer) GetWriteCount() uint64 {
 	m.writeCountMutex.Lock()
@@ -425,8 +432,6 @@ func StartMockServer() (*MockZerobusServer, string, *grpc.Server, error) {
 		}
 	}()
 
-	// Give the server a moment to start
-	time.Sleep(100 * time.Millisecond)
-
+	// The listener is already bound; connections can queue until Serve accepts them.
 	return mockServer, serverURL, grpcServer, nil
 }

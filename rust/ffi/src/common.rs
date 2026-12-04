@@ -128,9 +128,14 @@ impl CResult {
 #[derive(Clone, Copy)]
 pub struct CStreamConfigurationOptions {
     pub max_inflight_requests: usize,
+    /// Enable reconnects. When create retries are unset, disabling recovery also
+    /// disables retries on the first open. An explicit create retry count still
+    /// applies to the first open when recovery is disabled.
     pub recovery: bool,
     pub recovery_timeout_ms: u64,
     pub recovery_backoff_ms: u64,
+    /// Reconnect retry count; also used for first open when create retries are
+    /// unset and recovery is enabled. Default: 4.
     pub recovery_retries: u32,
     pub server_lack_of_ack_timeout_ms: u64,
     pub flush_timeout_ms: u64,
@@ -162,6 +167,18 @@ pub struct CStreamConfigurationOptions {
         ),
     >,
     pub ack_user_data: *mut std::ffi::c_void,
+    /// Whether create_retries is set. False (default) uses recovery_retries
+    /// for first open when recovery is enabled, otherwise no retries.
+    pub has_create_retries: bool,
+    /// First-open retry count when has_create_retries is true: up to this many
+    /// retries; 0 fails fast, including on auth rejection without credential
+    /// refresh. `zerobus_sdk_recreate_stream` is also a first open and uses this
+    /// setting. Reconnects still use recovery_retries when recovery is enabled.
+    pub create_retries: u32,
+}
+
+pub(crate) fn optional_create_retries(has: bool, value: u32) -> Option<u32> {
+    has.then_some(value)
 }
 
 // Safety: this POD struct only carries scalars, function pointers, and an

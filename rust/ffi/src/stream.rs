@@ -36,6 +36,11 @@ fn apply_c_stream_options<'a>(
             None
         });
 
+    let builder = match optional_create_retries(c.has_create_retries, c.create_retries) {
+        Some(retries) => builder.create_retries(retries),
+        None => builder,
+    };
+
     // Register the ack callback only when the caller supplied a function pointer.
     if c.ack_on_ack.is_some() || c.ack_on_error.is_some() {
         builder.ack_callback(Arc::new(CallbackAckCallback::new(
@@ -1923,5 +1928,7 @@ pub extern "C" fn zerobus_get_default_config() -> CStreamConfigurationOptions {
         ack_on_ack: None,
         ack_on_error: None,
         ack_user_data: ptr::null_mut(),
+        has_create_retries: false,
+        create_retries: 0,
     }
 }

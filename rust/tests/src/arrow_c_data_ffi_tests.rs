@@ -347,6 +347,82 @@ mod ffi_c_data_lifetime_tests {
         .unwrap()
     }
 
+    async fn assert_create_retries_attempts(
+        recovery: bool,
+        has_create_retries: bool,
+        create_retries: u32,
+        expected_attempts: u64,
+    ) {
+        let (mock_server, server_url) = start_mock_flight_server().await.unwrap();
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                (0..8)
+                    .map(|_| MockFlightResponse::FailSetup {
+                        status: Status::unavailable("refused setup"),
+                    })
+                    .collect(),
+            )
+            .await;
+        let schema = create_test_arrow_schema();
+        let schema_bytes = schema_ipc_bytes(schema.as_ref());
+
+        let error = tokio::task::spawn_blocking(move || {
+            let endpoint = CString::new(server_url).unwrap();
+            let builder = zerobus_sdk_builder_new();
+            zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+            zerobus_sdk_builder_disable_tls(builder);
+            let mut result = CResult {
+                success: true,
+                error_message: ptr::null_mut(),
+                is_retryable: false,
+            };
+            let sdk = zerobus_sdk_builder_build(builder, &mut result);
+            assert!(!sdk.is_null(), "SDK builder returned null");
+
+            let table_name = CString::new(TABLE_NAME).unwrap();
+            let mut options = zerobus_arrow_get_default_config();
+            options.recovery = recovery;
+            options.recovery_backoff_ms = 1;
+            options.has_create_retries = has_create_retries;
+            options.create_retries = create_retries;
+            let stream = zerobus_sdk_create_arrow_stream_with_headers_provider(
+                sdk,
+                table_name.as_ptr(),
+                schema_bytes.as_ptr(),
+                schema_bytes.len(),
+                empty_headers,
+                ptr::null_mut(),
+                None,
+                &options,
+                &mut result,
+            );
+            assert!(stream.is_null(), "all scripted setup attempts should fail");
+            let error = take_result_error(&mut result)
+                .unwrap_or_else(|| "Arrow stream creation failed without an error".to_string());
+            zerobus_sdk_free(sdk);
+            error
+        })
+        .await
+        .unwrap();
+
+        assert!(!error.is_empty());
+        assert_eq!(
+            mock_server.connection_count(),
+            expected_attempts,
+            "recovery {recovery}, has_create_retries {has_create_retries}, create_retries {create_retries}"
+        );
+    }
+
+    #[tokio::test]
+    async fn ffi_create_retries_are_forwarded_to_arrow_builder() {
+        let defaults = zerobus_arrow_get_default_config();
+        assert_create_retries_attempts(true, false, 0, u64::from(defaults.recovery_retries) + 1)
+            .await;
+        assert_create_retries_attempts(true, true, 0, 1).await;
+        assert_create_retries_attempts(false, true, 2, 3).await;
+    }
+
     async fn ingest_ffi_batch(
         stream: usize,
         mut array: FFI_ArrowArray,
