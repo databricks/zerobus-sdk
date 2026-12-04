@@ -30,7 +30,9 @@ public final class StreamBuilder {
 
   private String tableName;
 
-  // Authentication. OAuth credentials and a custom headers provider are mutually exclusive.
+  // Authentication. OAuth credentials, a custom headers provider, and federated auth are mutually
+  // exclusive. Federated auth is stored as a FederatedAuthHeadersProvider so that it follows the
+  // same create and recreate path as a headers provider.
   private String clientId;
   private String clientSecret;
   private HeadersProvider headersProvider;
@@ -92,6 +94,22 @@ public final class StreamBuilder {
   }
 
   /**
+   * Authenticates by federating an external identity provider token (for example from Microsoft
+   * Entra ID). The SDK exchanges it for a Zerobus-scoped Databricks token and refreshes it before
+   * it expires. See {@link FederatedToken} for the supported modes.
+   *
+   * @param federatedToken the federated identity to authenticate as
+   * @return this builder for method chaining
+   */
+  public StreamBuilder federatedAuth(FederatedToken federatedToken) {
+    this.headersProvider =
+        new FederatedAuthHeadersProvider(Objects.requireNonNull(federatedToken, "federatedToken"));
+    this.clientId = null;
+    this.clientSecret = null;
+    return this;
+  }
+
+  /**
    * Enables or disables automatic stream recovery.
    *
    * @param recovery true to enable automatic recovery, false to disable
@@ -115,7 +133,13 @@ public final class StreamBuilder {
   }
 
   /**
-   * Sets the backoff delay between recovery attempts.
+   * Sets the base backoff delay between retry attempts.
+   *
+   * <p>This is the base delay before retrying stream creation or recovery. The SDK waits at least
+   * this long. Each wait is this value plus random jitter of up to the same amount, so it lies
+   * between this value and twice this value. A longer server RetryInfo delay takes the place of
+   * this value in both, so a 60 s delay waits 60 to 120 s. A value of 0 retries immediately unless
+   * the server sends a RetryInfo delay.
    *
    * @param recoveryBackoffMs the recovery backoff delay in milliseconds
    * @return this builder for method chaining
@@ -246,7 +270,7 @@ public final class StreamBuilder {
     }
     if (headersProvider == null && (isBlank(clientId) || isBlank(clientSecret))) {
       throw new IllegalStateException(
-          "authentication is required: call oauth() or headersProvider()");
+          "authentication is required: call oauth(), headersProvider(), or federatedAuth()");
     }
   }
 

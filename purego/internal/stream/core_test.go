@@ -837,7 +837,7 @@ func TestCoreStreamRecoveryRequeuesUnacked(t *testing.T) {
 }
 
 func TestCoreStreamImmediateEOFExhaustsRecovery(t *testing.T) {
-	rpcs := []*fakeRPC{newFakeRPC(), newFakeRPC(), newFakeRPC()}
+	rpcs := []*fakeRPC{newFakeRPC(), newFakeRPC(), newFakeRPC(), newFakeRPC()}
 	for _, rpc := range rpcs {
 		rpc.close()
 	}
@@ -849,8 +849,75 @@ func TestCoreStreamImmediateEOFExhaustsRecovery(t *testing.T) {
 	t.Cleanup(func() { cs.Close() })
 
 	waitCondition(t, cs.IsClosed, time.Second)
-	if got := fo.openCount(); got != 3 {
-		t.Fatalf("want 3 Open attempts, got %d", got)
+	// The first open, then RecoveryRetries+1 reconnects: the lost stream that
+	// starts recovery doesn't spend a retry. Opens that make no progress
+	// don't reset the budget, so recovery still runs out.
+	if got := fo.openCount(); got != 4 {
+		t.Fatalf("want 4 Open attempts, got %d", got)
+	}
+}
+
+// The extra reconnect after a lost stream must not overflow a RecoveryRetries
+// of math.MaxInt, which callers use to retry indefinitely.
+func TestCoreStreamMaxRecoveryRetriesKeepsReconnecting(t *testing.T) {
+	rpc := newFakeRPC()
+	rpc.close()
+	// One stream opens and ends; every reconnect then fails to open.
+	fo := newFakeOpener(rpc)
+	cfg := testConfig()
+	cfg.RecoveryRetries = math.MaxInt
+	cfg.RecoveryBackoff = time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, fo, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	waitCondition(t, func() bool { return fo.openCount() >= 4 || cs.IsClosed() }, 5*time.Second)
+	if cs.IsClosed() {
+		t.Fatalf("stream gave up after %d Open attempts with RecoveryRetries = MaxInt", fo.openCount())
+	}
+}
+
+// Matches the Rust core's gRPC recovery (rust/sdk/src/stream/grpc/supervisor.rs):
+// once an established stream is lost, recovery makes RecoveryRetries+1
+// reconnect attempts, each after a backoff, before it gives up.
+func TestCoreStreamRecoveryAfterLostStreamGetsRetriesPlusOneReconnects(t *testing.T) {
+	rpc := newFakeRPC()
+	rpc.close()
+	// One stream opens and ends; every reconnect then fails to open.
+	fo := newFakeOpener(rpc)
+	cfg := testConfig()
+	cfg.RecoveryRetries = 2
+	cfg.RecoveryBackoff = time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, fo, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	waitCondition(t, cs.IsClosed, time.Second)
+	if got := fo.openCount(); got != 1+cfg.RecoveryRetries+1 {
+		t.Fatalf("want %d Open attempts, got %d", 1+cfg.RecoveryRetries+1, got)
+	}
+}
+
+func TestCoreStreamRecoveryWaitsJitteredBaseBeforeEachReconnect(t *testing.T) {
+	rpcs := []*fakeRPC{newFakeRPC(), newFakeRPC(), newFakeRPC(), newFakeRPC(), newFakeRPC()}
+	for _, rpc := range rpcs {
+		rpc.close()
+	}
+	fo := newFakeOpener(rpcs...)
+	cfg := testConfig()
+	cfg.RecoveryRetries = 3
+	cfg.RecoveryBackoff = 20 * time.Millisecond
+	start := time.Now()
+	cs := newCoreForTest(testParams(), cfg, fo, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	waitCondition(t, cs.IsClosed, 5*time.Second)
+	elapsed := time.Since(start)
+	// The first open, then RecoveryRetries+1 reconnects.
+	if got := fo.openCount(); got != 5 {
+		t.Fatalf("want 5 Open attempts, got %d", got)
+	}
+	// Four waits, each at least the 20ms base: 80ms in total.
+	if elapsed < 80*time.Millisecond {
+		t.Fatalf("four retries from a 20ms base must each wait the base, took %v", elapsed)
 	}
 }
 
@@ -3058,5 +3125,114 @@ func TestCallbackDispatcherDoesNotCoalescePastMaxOffset(t *testing.T) {
 
 	if got := cb.ackOffsets(); !slices.Equal(got, []int64{math.MaxInt64, math.MinInt64}) {
 		t.Fatalf("callback offsets = %v", got)
+	}
+}
+
+// failFirstOpen fails the first Open and then delegates to the wrapped opener.
+type failFirstOpen struct {
+	*fakeOpener
+	failed bool
+}
+
+func (f *failFirstOpen) Open(ctx context.Context, p transport.StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
+	if !f.failed {
+		f.failed = true
+		f.fakeOpener.mu.Lock()
+		f.fakeOpener.attempts++
+		f.fakeOpener.mu.Unlock()
+		return nil, errors.New("open failed")
+	}
+	return f.fakeOpener.Open(ctx, p)
+}
+
+// A failed open before an established stream must not spend the budget of the
+// stream lost afterwards: that run gets RecoveryRetries+1 reconnects, as in PureC.
+func TestCoreStreamLostStreamAfterFailedOpenGetsFreshBudget(t *testing.T) {
+	rpc := newFakeRPC()
+	rpc.close()
+	opener := &failFirstOpen{fakeOpener: newFakeOpener(rpc)}
+	cfg := testConfig()
+	cfg.RecoveryRetries = 2
+	cfg.RecoveryBackoff = time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	waitCondition(t, cs.IsClosed, 2*time.Second)
+	// One failed open, one open that establishes and is lost, then RecoveryRetries+1
+	// reconnects.
+	if got, want := opener.openCount(), 1+1+cfg.RecoveryRetries+1; got != want {
+		t.Fatalf("want %d Open attempts, got %d", want, got)
+	}
+}
+
+// timedOpener records when each Open happens, for timing a reconnect.
+type timedOpener struct {
+	*fakeOpener
+	mu    sync.Mutex
+	opens []time.Time
+}
+
+func (t *timedOpener) Open(ctx context.Context, p transport.StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
+	t.mu.Lock()
+	t.opens = append(t.opens, time.Now())
+	t.mu.Unlock()
+	return t.fakeOpener.Open(ctx, p)
+}
+
+// Pins a documented divergence from Rust. After a clean end of stream with no
+// close signal, the Rust gRPC supervisor reconnects at once, but PureGo waits
+// the retry delay first. Only the reconnect after the clean EOF is timed.
+func TestCoreStreamCleanEOFWaitsBeforeReconnectUnlikeRust(t *testing.T) {
+	const base = 100 * time.Millisecond
+	ended := newFakeRPC()
+	ended.close()
+	open := newFakeRPC()
+	opener := &timedOpener{fakeOpener: newFakeOpener(ended, open)}
+	cfg := testConfig()
+	cfg.RecoveryRetries = 2
+	cfg.RecoveryBackoff = base
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	waitCondition(t, func() bool {
+		opener.mu.Lock()
+		defer opener.mu.Unlock()
+		return len(opener.opens) >= 2
+	}, 5*time.Second)
+	opener.mu.Lock()
+	gap := opener.opens[1].Sub(opener.opens[0])
+	opener.mu.Unlock()
+	if gap < base {
+		t.Fatalf("reconnect after a clean EOF came %v after the stream ended, want at least %v", gap, base)
+	}
+}
+
+// A server RetryInfo delay applies to one wait only. Here an open is rejected
+// with a long delay, the next open succeeds, and the server then pauses the
+// stream before any progress. The reconnect after the pause must not wait the
+// first failure's delay a second time.
+func TestCoreStreamRetryInfoDelayIsNotReusedAfterPause(t *testing.T) {
+	const hint = time.Second
+	rpc := newFakeRPC()
+	opener := &scriptedOpenOpener{
+		steps: []openStep{
+			{err: errWithRetryInfo(t, codes.ResourceExhausted, hint)},
+			{rpc: rpc},
+			{rpc: newFakeRPC()},
+		},
+	}
+	cfg := testConfig()
+	cfg.RecoveryRetries = 3
+	cfg.RecoveryBackoff = time.Millisecond
+	cs := newCoreForTest(testParams(), cfg, opener, nil)
+	t.Cleanup(func() { cs.Close() })
+
+	// The second open comes after the hint (1s to 2s) has been waited out.
+	waitCondition(t, func() bool { return opener.openCount() == 2 }, 5*time.Second)
+	paused := time.Now()
+	rpc.closeSignal() // no duration: the pause itself adds no wait
+	waitCondition(t, func() bool { return opener.openCount() == 3 }, 5*time.Second)
+	if waited := time.Since(paused); waited >= hint/2 {
+		t.Fatalf("reconnect after the pause took %v, so the %v RetryInfo delay was applied again", waited, hint)
 	}
 }

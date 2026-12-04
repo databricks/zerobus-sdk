@@ -15,8 +15,8 @@ use databricks::zerobus::{
     zerobus_server::{Zerobus, ZerobusServer},
     CloseStreamSignal, CreateIngestStreamRequest, CreateIngestStreamResponse,
     EphemeralStreamRequest, EphemeralStreamResponse, IngestRecordRequest, IngestRecordResponse,
-    PersistentStreamRequest, PersistentStreamResponse, ResumeIngestStreamResponse,
-    RetireStreamRequest, RetireStreamResponse,
+    InsertRecordsRequest, InsertRecordsResponse, PersistentStreamRequest, PersistentStreamResponse,
+    ResumeIngestStreamResponse, RetireStreamRequest, RetireStreamResponse,
 };
 use prost_types::Duration as ProtobufDuration;
 use rcgen::{generate_simple_self_signed, CertifiedKey};
@@ -82,6 +82,13 @@ pub enum MockResponse {
     CloseStreamSignal {
         duration_seconds: i64,
         delay_ms: u64,
+    },
+    /// Close stream signal, then a clean end of the response stream (no error status)
+    /// `end_after_ms` later.
+    #[allow(dead_code)]
+    CloseStreamSignalThenEnd {
+        duration_seconds: i64,
+        end_after_ms: u64,
     },
     /// Error response
     #[allow(dead_code)]
@@ -810,6 +817,16 @@ impl Zerobus for MockZerobusServer {
             "RetireStream is not implemented in the mock server",
         ))
     }
+
+    /// Not exercised by the existing tests; returns `Unimplemented`.
+    async fn insert_records(
+        &self,
+        _request: Request<InsertRecordsRequest>,
+    ) -> Result<Response<InsertRecordsResponse>, Status> {
+        Err(Status::unimplemented(
+            "InsertRecords is not implemented in the mock server",
+        ))
+    }
 }
 
 /// Helper function to create a mock server and return its address
@@ -986,6 +1003,29 @@ async fn handle_mock_response(
                 return (false, current_index);
             }
             (true, current_index + 1)
+        }
+        MockResponse::CloseStreamSignalThenEnd {
+            duration_seconds,
+            end_after_ms,
+        } => {
+            info!(
+                "Sending CloseStreamSignal with duration: {}s, ending the stream in {}ms",
+                duration_seconds, end_after_ms
+            );
+            let response = EphemeralStreamResponse {
+                payload: Some(ResponsePayload::CloseStreamSignal(CloseStreamSignal {
+                    duration: Some(ProtobufDuration {
+                        seconds: *duration_seconds,
+                        nanos: 0,
+                    }),
+                })),
+            };
+            if tx.send(Ok(response)).await.is_err() {
+                return (false, current_index);
+            }
+            sleep(Duration::from_millis(*end_after_ms)).await;
+            // Returning `false` drops the sender, which ends the stream cleanly.
+            (false, current_index + 1)
         }
         MockResponse::Error { status, delay_ms } => {
             if *delay_ms > 0 {

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arrow_array::{Array, DictionaryArray, StringArray};
 use arrow_flight::decode::{DecodedPayload, FlightDataDecoder};
@@ -220,6 +220,10 @@ pub struct MockFlightServer {
     grpc_encodings: Arc<Mutex<Vec<Option<String>>>>,
     /// The decoded `x-test-bin` request header bytes of each DoPut, in arrival order.
     test_bin_headers: Arc<Mutex<Vec<Option<Vec<u8>>>>>,
+    /// When each DoPut arrived, in arrival order.
+    do_put_times: Arc<Mutex<Vec<Instant>>>,
+    /// When each graceful close signal was sent, in send order.
+    graceful_close_times: Arc<Mutex<Vec<Instant>>>,
 }
 
 impl MockFlightServer {
@@ -243,7 +247,19 @@ impl MockFlightServer {
             decoded_utf8_columns: Arc::new(Mutex::new(Vec::new())),
             grpc_encodings: Arc::new(Mutex::new(Vec::new())),
             test_bin_headers: Arc::new(Mutex::new(Vec::new())),
+            do_put_times: Arc::new(Mutex::new(Vec::new())),
+            graceful_close_times: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// When each DoPut arrived, in arrival order.
+    pub async fn get_do_put_times(&self) -> Vec<Instant> {
+        self.do_put_times.lock().await.clone()
+    }
+
+    /// When each graceful close signal was sent, in send order.
+    pub async fn get_graceful_close_times(&self) -> Vec<Instant> {
+        self.graceful_close_times.lock().await.clone()
     }
 
     /// Returns a notification that fires immediately before the mock waits on a
@@ -354,6 +370,8 @@ impl MockFlightServer {
         *self.record_batch_message_count.lock().await = 0;
         self.grpc_encodings.lock().await.clear();
         self.test_bin_headers.lock().await.clear();
+        self.do_put_times.lock().await.clear();
+        self.graceful_close_times.lock().await.clear();
         *self.wire_ipc_schema_has_dictionary_encoding.lock().await = false;
         self.decoded_utf8_columns.lock().await.clear();
     }
@@ -418,6 +436,7 @@ impl FlightService for MockFlightServer {
         request: Request<Streaming<FlightData>>,
     ) -> Result<Response<Self::DoPutStream>, Status> {
         // Extract table name from headers
+        self.do_put_times.lock().await.push(Instant::now());
         let table_name = request
             .metadata()
             .get("x-databricks-zerobus-table-name")
@@ -460,6 +479,7 @@ impl FlightService for MockFlightServer {
         let wire_ipc_schema_has_dictionary_encoding =
             Arc::clone(&self.wire_ipc_schema_has_dictionary_encoding);
         let decoded_utf8_columns = Arc::clone(&self.decoded_utf8_columns);
+        let graceful_close_times = Arc::clone(&self.graceful_close_times);
 
         tokio::spawn(async move {
             let mut stream_responses: Vec<MockFlightResponse> = Vec::new();
@@ -790,6 +810,7 @@ impl FlightService for MockFlightServer {
                                 error!("Failed to send graceful close signal - channel closed");
                                 return;
                             }
+                            graceful_close_times.lock().await.push(Instant::now());
                             response_index += 1;
                             {
                                 let mut indices = response_indices.lock().await;
@@ -957,6 +978,8 @@ async fn start_mock_flight_server_inner(
         decoded_utf8_columns: Arc::clone(&mock_server.decoded_utf8_columns),
         grpc_encodings: Arc::clone(&mock_server.grpc_encodings),
         test_bin_headers: Arc::clone(&mock_server.test_bin_headers),
+        do_put_times: Arc::clone(&mock_server.do_put_times),
+        graceful_close_times: Arc::clone(&mock_server.graceful_close_times),
     };
 
     let addr: std::net::SocketAddr = "127.0.0.1:0".parse()?;
