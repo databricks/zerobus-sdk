@@ -316,6 +316,10 @@ impl<'a> StreamBuilder<'a> {
     }
 
     /// Enable or disable automatic stream recovery.
+    ///
+    /// With `false`, a stream that was lost is not reconnected. While
+    /// [`create_retries`](Self::create_retries) is unset, `false` also means the first
+    /// open makes a single attempt; an explicit `create_retries` applies either way.
     pub fn recovery(mut self, enabled: bool) -> Self {
         self.core.recovery = enabled;
         self
@@ -342,8 +346,30 @@ impl<'a> StreamBuilder<'a> {
     }
 
     /// Set the maximum number of recovery retry attempts.
+    ///
+    /// Reconnects after an established stream is lost use this value. The first open
+    /// uses it too while [`create_retries`](Self::create_retries) is unset and
+    /// [`recovery`](Self::recovery) is on.
     pub fn recovery_retries(mut self, n: u32) -> Self {
         self.core.recovery_retries = n;
+        self
+    }
+
+    /// Set the maximum number of retries of the first open of the stream.
+    ///
+    /// The first open is the creation that `build()` (or `build_arrow()`) performs. An
+    /// explicit value retries it up to `n` times even when [`recovery`](Self::recovery) is
+    /// off. Reconnects after an established stream is lost still follow `recovery` and
+    /// [`recovery_retries`](Self::recovery_retries), so `recovery(false)` still means no
+    /// reconnect. With `0`, a retryable error on the first open fails the build at once,
+    /// and so does an auth rejection, even when the headers provider can refresh its
+    /// credential: the rejected credential is still invalidated, but not retried.
+    ///
+    /// Default: unset, so the first open uses `recovery_retries` when `recovery` is on
+    /// and makes a single attempt when it is off.
+    /// See [`StreamConfigurationOptions::create_retries`](crate::StreamConfigurationOptions::create_retries).
+    pub fn create_retries(mut self, n: u32) -> Self {
+        self.core.create_retries = Some(n);
         self
     }
 
@@ -495,6 +521,7 @@ impl<'a> StreamBuilder<'a> {
             record_type,
             recovery: core.recovery,
             recovery_retries: core.recovery_retries,
+            create_retries: core.create_retries,
             recovery_backoff_ms: core.recovery_backoff_ms,
             server_lack_of_ack_timeout_ms: core.server_lack_of_ack_timeout_ms,
             max_ingest_payload_bytes: core.max_ingest_payload_bytes,
@@ -516,6 +543,7 @@ impl<'a> StreamBuilder<'a> {
         ArrowStreamConfigurationOptions {
             recovery: core.recovery,
             recovery_retries: core.recovery_retries,
+            create_retries: core.create_retries,
             recovery_backoff_ms: core.recovery_backoff_ms,
             server_lack_of_ack_timeout_ms: core.server_lack_of_ack_timeout_ms,
             recovery_timeout_ms: s.recovery_timeout_ms,

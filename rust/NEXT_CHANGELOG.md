@@ -21,6 +21,23 @@
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `recovery_retries`.
 
+- Add `create_retries`, a retry count for the first open of a stream (`build()`,
+  `build_arrow()`, `recreate_stream`, `recreate_arrow_stream`, or a persistent
+  stream's `resume()`) that is separate from `recovery_retries`. Reconnects after a
+  lost stream still follow `recovery` and `recovery_retries`. When unset, which is
+  the default, nothing changes: the first open uses `recovery_retries` with
+  `recovery(true)` and makes one attempt with `recovery(false)`. A value that is set
+  applies even with `recovery(false)`, so `recovery(false).create_retries(3)` retries
+  the first open up to 3 times but never reconnects. With `create_retries(0)`, a
+  retryable error or an auth rejection on the first open fails at once, while a
+  stream that has opened still reconnects under `recovery_retries`. An auth rejection
+  on the first open always invalidates the rejected credential; the one-shot retry
+  with a refreshed credential needs at least one first-open retry and a headers
+  provider that can refresh.
+  Applies to gRPC, Arrow Flight, multiplexed, and persistent streams (the persistent
+  builder is part of the `eos` feature, which is in development). The unary client
+  is unchanged.
+
 ### Bug Fixes
 
 - Reconnect Arrow Flight streams within a random 0–250 ms (at most
@@ -29,6 +46,15 @@
   longer stalls for the backoff on every routine rotation, and streams rotated
   together still don't reconnect together. A failed reconnect and every real
   failure still back off.
+
+- Fix gRPC streams built with `recovery_retries(u32::MAX)` (or the new
+  `create_retries(u32::MAX)`) in debug builds. Logging the attempt limit overflowed
+  and panicked the stream's supervisor task on the first failed creation attempt:
+  a refused first open made `build()` fail with `UnexpectedStreamResponseError`
+  ("Supervisor task died before stream creation") instead of retrying, and after a
+  failed reconnect attempt the stream was neither recovered nor failed, so `flush()`
+  waited out `flush_timeout_ms`. Release builds logged `max_attempts=0`. The logged
+  limit now saturates at `u32::MAX`.
 
 ### Documentation
 
@@ -43,3 +69,9 @@
 ### Deprecations
 
 ### API Changes
+
+- Added `StreamBuilder::create_retries(u32)`,
+  `PersistentStreamBuilder::create_retries(u32)` (`eos` feature), and the
+  `create_retries: Option<u32>` field on `StreamConfigurationOptions` and
+  `ArrowStreamConfigurationOptions`. Both option structs are `#[non_exhaustive]`, so
+  the field is additive.
