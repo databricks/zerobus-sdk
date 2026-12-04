@@ -5,13 +5,16 @@
  * Integration tests that require a Databricks workspace are in integration.test.ts
  */
 
-import { describe, it, before, after } from 'node:test';
+import { describe, it, before, after, beforeEach } from 'node:test';
 import * as assert from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import * as util from 'node:util';
 import {
     ArrowDataType,
     IpcCompressionType,
@@ -21,7 +24,7 @@ import {
     TableProperties,
     StreamConfigurationOptions,
 } from '../index';
-import { ZerobusSdk as WrappedZerobusSdk } from '../wrapper';
+import { OAuthToken, getToken, ZerobusSdk as WrappedZerobusSdk } from '../wrapper';
 import { HeadersProvider } from '../src/headers_provider';
 import { loadDescriptorProto } from '../utils/descriptor.js';
 // AvroEncoder lives in the internal avro.js module; require it directly for tests.
@@ -518,13 +521,56 @@ describe('Package entry (ESM interop)', () => {
             [
                 '--input-type=module',
                 '-e',
-                `import { ZerobusSdk, ZerobusStream, RecordType } from ${JSON.stringify(entry)};
+                `import { ZerobusSdk, ZerobusStream, RecordType, getToken } from ${JSON.stringify(entry)};
                  if (typeof ZerobusSdk !== 'function') process.exit(1);
                  if (typeof ZerobusStream !== 'function') process.exit(1);
+                 if (typeof getToken !== 'function') process.exit(1);
                  if (RecordType.Avro !== 2) process.exit(1);`,
             ],
             { stdio: 'pipe' }
         );
+    });
+});
+
+describe('getToken', () => {
+    const SECRET_TOKEN = 'secret-token-value';
+    let server: http.Server;
+    let url: string;
+    let status: number;
+
+    before(async () => {
+        server = http.createServer((req, res) => {
+            req.resume().on('end', () => {
+                const body = status === 200 ? { access_token: SECRET_TOKEN, expires_in: 3600 } : { error: 'denied' };
+                res.writeHead(status, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(body));
+            });
+        });
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    });
+
+    after(() => server.close());
+
+    beforeEach(() => (status = 200));
+
+    const fetchToken = () => getToken(url, 'c.s.t', 'id', 'secret', 'ws');
+
+    it('returns the token and its expiry', async () => {
+        const start = Date.now();
+        const token = await fetchToken();
+        const end = Date.now();
+
+        assert.ok(token instanceof OAuthToken);
+        assert.strictEqual(token.accessToken, SECRET_TOKEN);
+        assert.ok(token.expiresAt!.getTime() >= start + 3600_000);
+        assert.ok(token.expiresAt!.getTime() <= end + 3600_000);
+        assert.ok(!util.inspect(token).includes(SECRET_TOKEN));
+    });
+
+    it('rejects when the token endpoint rejects the request', async () => {
+        status = 401;
+        await assert.rejects(fetchToken(), /401/);
     });
 });
 
