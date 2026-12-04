@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -185,6 +187,40 @@ func TestPersonalAccessTokenHeadersProviderCannotRefresh(t *testing.T) {
 	}
 }
 
+func TestPersonalAccessTokenHeadersProviderCopySendsSameToken(t *testing.T) {
+	p, err := NewPersonalAccessTokenHeadersProvider(testPAT)
+	if err != nil {
+		t.Fatalf("NewPersonalAccessTokenHeadersProvider: %v", err)
+	}
+	cp := *p
+	got, err := cp.GetHeaders(context.Background(), "c.s.t")
+	if err != nil {
+		t.Fatalf("GetHeaders on a copy: %v", err)
+	}
+	if got["authorization"] != "Bearer "+testPAT {
+		t.Fatalf("copy sent authorization %q, want the original token", got["authorization"])
+	}
+}
+
+func TestPersonalAccessTokenHeadersProviderZeroValue(t *testing.T) {
+	var p PersonalAccessTokenHeadersProvider
+	headers, err := p.GetHeaders(context.Background(), "c.s.t")
+	if err == nil {
+		t.Fatalf("GetHeaders on the zero value = %v, want an error", headers)
+	}
+	var re retryableError
+	if !errors.As(err, &re) || re.IsRetryable() {
+		t.Fatalf("GetHeaders error %v is not marked non-retryable", err)
+	}
+	p.Invalidate(context.Background(), "c.s.t")
+	if p.CanRefresh() {
+		t.Fatal("CanRefresh = true, want false")
+	}
+	if out := fmt.Sprintf("%v %+v", p, &p); !strings.Contains(out, "redacted") {
+		t.Fatalf("formatting the zero value = %q, want the redacted description", out)
+	}
+}
+
 func TestPersonalAccessTokenHeadersProviderRedactsToken(t *testing.T) {
 	p, err := NewPersonalAccessTokenHeadersProvider(testPAT)
 	if err != nil {
@@ -192,17 +228,37 @@ func TestPersonalAccessTokenHeadersProviderRedactsToken(t *testing.T) {
 	}
 	// A struct holding the provider through an interface, as stream params do.
 	type holder struct{ Provider HeadersProvider }
+	// fmt prints unexported fields by reflection, without calling Format.
+	type unexportedPointer struct {
+		provider *PersonalAccessTokenHeadersProvider
+	}
+	type unexportedValue struct {
+		provider PersonalAccessTokenHeadersProvider
+	}
 	values := map[string]any{
-		"pointer": p,
-		"value":   *p,
-		"holder":  holder{Provider: p},
+		"pointer":                    p,
+		"value":                      *p,
+		"holder":                     holder{Provider: p},
+		"unexported pointer field":   unexportedPointer{provider: p},
+		"unexported value field":     unexportedValue{provider: *p},
+		"unexported pointer field &": &unexportedPointer{provider: p},
+		"unexported value field &":   &unexportedValue{provider: *p},
+	}
+	// %w with a non-error and %p with a non-pointer are bad verbs, so fmt skips
+	// Format and prints the operand by reflection. %x and %X would print the
+	// token hex-encoded.
+	hexPAT := hex.EncodeToString([]byte(testPAT))
+	leaks := func(out string) bool {
+		return strings.Contains(out, testPAT) || strings.Contains(strings.ToLower(out), hexPAT)
 	}
 	for name, v := range values {
-		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d"} {
+		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d", "%w", "%p"} {
 			t.Run(name+"/"+verb, func(t *testing.T) {
-				out := fmt.Sprintf(verb, v)
-				if strings.Contains(out, testPAT) {
-					t.Fatalf("fmt.Sprintf(%q) = %q, leaks the token", verb, out)
+				if out := fmt.Sprintf(verb, v); leaks(out) {
+					t.Errorf("fmt.Sprintf(%q) = %q, leaks the token", verb, out)
+				}
+				if out := fmt.Errorf(verb, v).Error(); leaks(out) {
+					t.Errorf("fmt.Errorf(%q) = %q, leaks the token", verb, out)
 				}
 			})
 		}

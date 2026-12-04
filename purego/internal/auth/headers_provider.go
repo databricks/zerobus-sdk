@@ -122,9 +122,25 @@ func (p *StaticHeadersProvider) Invalidate(_ context.Context, _ string) {}
 // Invalidate is a no-op and CanRefresh reports false: once the token expires or
 // is revoked, opening a stream fails with an authentication error that is not
 // retried. Formatting the provider with fmt redacts the token.
+//
+// Create it with [NewPersonalAccessTokenHeadersProvider]. The zero value has no
+// token, and its GetHeaders returns a non-retryable error.
 type PersonalAccessTokenHeadersProvider struct {
-	token string
+	// A pointer, so that fmt paths which skip Format (a bad verb such as %w,
+	// or a provider in an unexported field) print an address, not the token.
+	token *string
 }
+
+// errNoPersonalAccessToken is returned by GetHeaders on a zero-value provider.
+var errNoPersonalAccessToken = &nonRetryableError{
+	msg: "auth: personal access token provider has no token; create it with NewPersonalAccessTokenHeadersProvider",
+}
+
+// nonRetryableError is an error that stream recovery does not retry.
+type nonRetryableError struct{ msg string }
+
+func (e *nonRetryableError) Error() string   { return e.msg }
+func (*nonRetryableError) IsRetryable() bool { return false }
 
 // NewPersonalAccessTokenHeadersProvider returns a provider that sends token.
 // Surrounding whitespace is trimmed. It rejects an empty or whitespace-only
@@ -141,15 +157,18 @@ func NewPersonalAccessTokenHeadersProvider(token string) (*PersonalAccessTokenHe
 			return nil, errors.New("auth: personal access token contains control or non-ASCII characters (check for embedded newlines or curly quotes)")
 		}
 	}
-	return &PersonalAccessTokenHeadersProvider{token: token}, nil
+	return &PersonalAccessTokenHeadersProvider{token: &token}, nil
 }
 
 // GetHeaders returns the token as a "Bearer" authorization header. The
 // table-name header is included as a convenience; transport open treats its own
 // stream-open TableName as authoritative and overwrites it.
 func (p *PersonalAccessTokenHeadersProvider) GetHeaders(_ context.Context, tableName string) (map[string]string, error) {
+	if p.token == nil {
+		return nil, errNoPersonalAccessToken
+	}
 	return map[string]string{
-		"authorization":                   "Bearer " + p.token,
+		"authorization":                   "Bearer " + *p.token,
 		"x-databricks-zerobus-table-name": strings.TrimSpace(tableName),
 	}, nil
 }
