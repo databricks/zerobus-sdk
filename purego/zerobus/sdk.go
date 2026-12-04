@@ -225,7 +225,8 @@ func (s *SDK) CreateStreamWithProvider(
 
 // FetchProtoDescriptorFromUC returns a protobuf descriptor built from a Unity
 // Catalog table schema. Every call performs a fresh Unity Catalog request; the
-// SDK does not cache the result.
+// SDK does not cache the result. A dropped connection or interrupted response
+// body is retryable.
 func (s *SDK) FetchProtoDescriptorFromUC(
 	ctx context.Context,
 	tableName, clientID, clientSecret string,

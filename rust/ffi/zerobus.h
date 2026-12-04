@@ -234,6 +234,20 @@ typedef struct CZerobusProtoSchema {
   uint8_t _private[0];
 } CZerobusProtoSchema;
 
+/**
+ * Filled by `zerobus_get_token`; release it with `zerobus_free_token`.
+ */
+typedef struct CZerobusToken {
+  /**
+   * NUL-terminated.
+   */
+  char *access_token;
+  /**
+   * Unix epoch milliseconds, or 0 if the server reported no lifetime.
+   */
+  uint64_t expires_at_unix_ms;
+} CZerobusToken;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -992,6 +1006,27 @@ void zerobus_free_proto_bytes(uint8_t *data, uintptr_t len);
  * must not race any of them.
  */
 void zerobus_proto_schema_free(struct CZerobusProtoSchema *schema);
+
+/**
+ * Fetch the table-scoped OAuth token the SDK uses for its streams, e.g. for a
+ * Kafka client's SASL/OAUTHBEARER. Every call mints a new token. Blocks for at
+ * most 30 seconds.
+ *
+ * On success returns true and fills `out_token`. On failure returns false,
+ * leaves `out_token` zeroed, and fills `result`.
+ */
+bool zerobus_get_token(const char *workspace_url,
+                       const char *table_name,
+                       const char *client_id,
+                       const char *client_secret,
+                       const char *workspace_id,
+                       struct CZerobusToken *out_token,
+                       struct CResult *result);
+
+/**
+ * Free a token and zero it. Accepts null and an already-freed token.
+ */
+void zerobus_free_token(struct CZerobusToken *token);
 
 #ifdef __cplusplus
 }  // extern "C"

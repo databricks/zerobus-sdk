@@ -32,3 +32,16 @@ export declare class ZerobusSdk extends NativeZerobusSdk {
   createStream(tableProperties: TableProperties, clientId: string, clientSecret: string, options?: StreamConfigurationOptions | undefined | null, headersProvider?: JsHeadersProvider | undefined | null): Promise<ZerobusStream>
   recreateStream(stream: ZerobusStream): Promise<ZerobusStream>
 }
+
+/** Returned by {@link getToken}. `util.inspect` redacts `accessToken`. */
+export declare class OAuthToken {
+  readonly accessToken: string
+  /** Measured from when the request was sent; `undefined` if the server reported no lifetime. */
+  readonly expiresAt: Date | undefined
+}
+
+/**
+ * Fetches the table-scoped OAuth token the SDK uses for its streams, e.g. for a Kafka
+ * client's SASL/OAUTHBEARER. Every call mints a new token.
+ */
+export declare function getToken(workspaceUrl: string, tableName: string, clientId: string, clientSecret: string, workspaceId: string): Promise<OAuthToken>
