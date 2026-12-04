@@ -49,8 +49,8 @@ namespace Databricks.Zerobus;
 /// <see cref="ZerobusSdk"/> methods (such as <c>CreateStream</c> or
 /// <c>RecreateStream</c>) from a callback; do recovery on your own task. A
 /// stream method called from a callback while <c>Close()</c> runs stalls
-/// <c>Close()</c> until its callback wait ends (never, with
-/// <see cref="Timeout.InfiniteTimeSpan"/>).
+/// <c>Close()</c> until its callback wait ends (never, when
+/// <c>CallbackMaxWaitTime</c> is <see cref="Timeout.InfiniteTimeSpan"/>).
 /// An exception thrown by a callback is caught and reported with
 /// <see cref="System.Diagnostics.Trace.TraceError(string)"/>, including the
 /// offset; later callbacks still run.

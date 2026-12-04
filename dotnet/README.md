@@ -70,8 +70,8 @@ thrown by a callback is caught and logged with `Trace.TraceError`.
 
 `Flush()` can return before the last `OnAck` has run. When `Close()` returns, all callbacks
 have run, unless its wait for them took longer than `CallbackMaxWaitTime` (default 5 s;
-`Timeout.InfiniteTimeSpan`: no limit). `Dispose()` does the same, so
-read the state the callbacks update after it:
+`Timeout.InfiniteTimeSpan`: no limit). `Dispose()` does the same, so read the state the
+callbacks update after it:
 
 ```csharp
 var tracker = new AckTracker();   // implements IAckCallback

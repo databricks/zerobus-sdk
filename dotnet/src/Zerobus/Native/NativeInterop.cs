@@ -1035,6 +1035,8 @@ internal static class NativeInterop
             config.HasStreamPausedMaxWaitTimeMs = true;
         }
 
+        // null keeps the FFI default (5 s). InfiniteTimeSpan clears Has*, which
+        // the FFI reads as no limit.
         if (options.CallbackMaxWaitTime is { } callbackWait)
         {
             if (callbackWait == Timeout.InfiniteTimeSpan)
