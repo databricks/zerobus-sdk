@@ -76,7 +76,6 @@ export class OAuthHeadersProvider {
             'OAuthHeadersProvider should not be instantiated directly. ' +
             'OAuth authentication is handled internally by the Rust SDK. ' +
             'To use OAuth: call createStream(tableProperties, clientId, clientSecret, options) without a headers provider. ' +
-            'To use a personal access token: call createStreamWithPersonalAccessToken(tableProperties, token, options). ' +
             'To use custom authentication: pass { getHeadersCallback: () => [...] } as the headers provider.'
         );
     }
