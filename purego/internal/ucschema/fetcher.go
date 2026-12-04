@@ -148,7 +148,7 @@ func (f *Fetcher) FetchTableSchema(ctx context.Context, tableFullName string) (*
 		return nil, &FetchError{
 			op:        "FetchTableSchema",
 			msg:       fmt.Sprintf("parse schema response: %v", err),
-			retryable: isRetryableResponseReadError(callCtx, err),
+			retryable: isRetryableResponseError(callCtx, err),
 			cause:     err,
 		}
 	}
@@ -219,7 +219,7 @@ func (f *Fetcher) fetchToken(ctx context.Context) (string, error) {
 		return "", &FetchError{
 			op:        "FetchToken",
 			msg:       fmt.Sprintf("parse token response: %v", err),
-			retryable: isRetryableResponseReadError(ctx, err),
+			retryable: isRetryableResponseError(ctx, err),
 			cause:     err,
 		}
 	}
@@ -285,12 +285,16 @@ func decodeBoundedJSON(r io.Reader, limit int64, destination any) error {
 	return nil
 }
 
-func isRetryableResponseReadError(ctx context.Context, err error) bool {
-	var readErr *responseReadError
-	if !errors.As(err, &readErr) {
-		return false
+// isRetryableResponseError classifies a failure to read or decode a response.
+// After the fetcher's own timeout any failure is transient, since a response
+// that races the cancellation can arrive empty; after caller cancellation none
+// is; otherwise only a failed read is.
+func isRetryableResponseError(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return errors.Is(context.Cause(ctx), errRequestTimeout)
 	}
-	return ctx.Err() == nil || errors.Is(context.Cause(ctx), errRequestTimeout)
+	var readErr *responseReadError
+	return errors.As(err, &readErr)
 }
 
 func isRetryableTransportError(ctx context.Context, err error) bool {

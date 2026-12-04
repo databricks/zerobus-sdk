@@ -85,23 +85,27 @@ func TestResponseReadErrorsRemainDistinctFromJSONErrors(t *testing.T) {
 	var body map[string]any
 	readErr := errors.New("response checksum failure")
 	err := decodeBoundedJSON(iotest.ErrReader(readErr), 1024, &body)
-	if !errors.Is(err, readErr) || !isRetryableResponseReadError(context.Background(), err) {
+	if !errors.Is(err, readErr) || !isRetryableResponseError(context.Background(), err) {
 		t.Fatalf("read error = %v, want retryable wrapped read error", err)
 	}
 
 	callerCtx, cancelCaller := context.WithCancel(context.Background())
 	cancelCaller()
-	if isRetryableResponseReadError(callerCtx, err) || isRetryableTransportError(callerCtx, io.EOF) {
+	if isRetryableResponseError(callerCtx, err) || isRetryableTransportError(callerCtx, io.EOF) {
 		t.Fatal("caller cancellation must not be retryable")
 	}
 	budgetCtx, cancelBudget := context.WithCancelCause(context.Background())
 	cancelBudget(errRequestTimeout)
-	if !isRetryableResponseReadError(budgetCtx, err) {
+	if !isRetryableResponseError(budgetCtx, err) {
 		t.Fatal("request budget expiry must be retryable")
+	}
+	// A response racing the timeout can arrive complete but empty.
+	if empty := decodeBoundedJSON(strings.NewReader(""), 1024, &body); !isRetryableResponseError(budgetCtx, empty) {
+		t.Fatalf("decode error %v after request budget expiry must be retryable", empty)
 	}
 
 	err = decodeBoundedJSON(strings.NewReader(`{"access_token":`), 1024, &body)
-	if !errors.Is(err, io.ErrUnexpectedEOF) || isRetryableResponseReadError(context.Background(), err) {
+	if !errors.Is(err, io.ErrUnexpectedEOF) || isRetryableResponseError(context.Background(), err) {
 		t.Fatalf("parse error = %v, want permanent JSON error", err)
 	}
 }
