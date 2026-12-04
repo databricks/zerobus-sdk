@@ -266,8 +266,9 @@ class PersistentStreamBuilder(_PersistentStreamBuilderBase):
         return self._sdk.open_persistent_stream(table_properties, settings)
 
     def resume(self, stream_id: str) -> PersistentStream:
-        """Reconnect to an existing persistent stream by its ``stream_id``.
+        """Open an existing persistent stream by its ``stream_id``.
 
+        This is a first open governed by ``create_retries``, not an automatic reconnect.
         The table and record format must match those the stream was created with. New
         records get offsets that start after ``resume_watermark``.
 
@@ -433,9 +434,10 @@ class ZerobusSdk:
         Start building a persistent (Eos) stream.
 
         A persistent stream records its identity and committed offset on the server, so
-        ``PersistentStreamBuilder.resume()`` can reconnect to it after a restart with
-        exactly-once delivery. It supports JSON and protobuf records, with OAuth, a personal
-        access token, or a custom headers provider.
+        ``PersistentStreamBuilder.resume()`` can open it after a restart with exactly-once
+        delivery. Resume is a first open governed by ``create_retries``. It supports JSON
+        and protobuf records, with OAuth, a personal access token, or a custom headers
+        provider.
         """
         return PersistentStreamBuilder(self._inner)
 

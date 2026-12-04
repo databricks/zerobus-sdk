@@ -59,7 +59,8 @@ Args:
     max_inflight_records: Maximum number of records that can be sent to the
         server before waiting for acknowledgment. Default: 1000000
     recovery: Whether to enable automatic recovery of the stream in case of
-        failure. Default: True
+        failure (reconnects after an established stream is lost). With recovery off
+        and create_retries unset, a refused first open is not retried. Default: True
     recovery_timeout_ms: Timeout for stream recovery in milliseconds (for one
         attempt of recovery). Default: 15000
     recovery_backoff_ms: Base backoff time in milliseconds between stream creation
@@ -68,7 +69,21 @@ Args:
         RetryInfo delay takes the place of this value in both, so a 60 s delay waits 60
         to 120 s. A value of 0 retries immediately unless the server sends a RetryInfo
         delay. Default: 2000
-    recovery_retries: Number of retries for stream recovery. Default: 4
+    recovery_retries: Maximum number of reconnect attempts after an established stream
+        is lost. While create_retries is None, it also bounds the first-open retries
+        when recovery is enabled. Default: 4
+    create_retries: Maximum retries for a first open, including create_stream(),
+        recreate_stream(), and, with the corresponding builder or Arrow option,
+        persistent build() and resume(), create_arrow_stream(), and
+        recreate_arrow_stream(). None (default) follows recovery_retries: the first open
+        is retried up to recovery_retries times when recovery is True, and not at all
+        when it is False. An integer n from 0 to 4294967295 retries the first open up to
+        n times whether or not recovery is enabled; other non-retryable errors are not
+        retried. While the first open has at least one retry, one auth rejection is
+        retried once after the credential is refreshed, and that retry uses one of the
+        retries; with 0 an auth rejection is not retried. A non-integer value, including
+        bool, raises TypeError; an integer outside that range raises ValueError.
+        Reconnects still follow recovery and recovery_retries. Default: None
     server_lack_of_ack_timeout_ms: The number of ms in which, if we do not
         receive an acknowledgement, the server is considered unresponsive.
         Default: 60000

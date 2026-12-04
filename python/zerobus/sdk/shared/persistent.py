@@ -2,9 +2,10 @@
 Builder for persistent (Eos) streams, shared by the sync and async SDKs.
 
 A persistent stream records its identity and committed offset on the server. After a
-restart, ``resume(stream_id)`` reconnects to the same stream and delivery into Delta stays
-exactly-once. The sync and async builders in ``zerobus.sdk.sync`` and ``zerobus.sdk.aio``
-add the ``build()`` and ``resume()`` methods.
+restart, ``resume(stream_id)`` opens the same stream and delivery into Delta stays
+exactly-once. This is a first open, not an automatic reconnect of an established stream.
+The sync and async builders in ``zerobus.sdk.sync`` and ``zerobus.sdk.aio`` add the
+``build()`` and ``resume()`` methods.
 
 Persistent streams support the JSON and protobuf record formats, with OAuth, a personal
 access token, or a custom headers provider for authentication. The Avro format and
@@ -108,7 +109,12 @@ class _PersistentStreamBuilderBase:
         return self
 
     def recovery(self, enabled: bool):
-        """Enable or disable automatic stream recovery."""
+        """Enable or disable automatic reconnects after an established stream is lost.
+
+        When ``create_retries`` is unset, this also determines whether the first open
+        is retried, up to ``recovery_retries`` times. An explicit ``create_retries``
+        controls first-open retries regardless of this setting.
+        """
         if not isinstance(enabled, bool):
             raise ValueError("recovery must be a bool")
         self._settings["recovery"] = enabled
@@ -130,8 +136,42 @@ class _PersistentStreamBuilderBase:
         return self
 
     def recovery_retries(self, n: int):
-        """Set the maximum number of recovery retry attempts."""
+        """Set the maximum reconnect retries after an established stream is lost.
+
+        When ``create_retries`` is unset and ``recovery`` is enabled, this also bounds
+        first-open retries. When recovery is disabled, there are no reconnects, and an
+        unset ``create_retries`` means no first-open retries.
+        """
         self._settings["recovery_retries"] = _int_in_range("recovery_retries", n, _MAX_U32)
+        return self
+
+    def create_retries(self, n: int):
+        """Set the maximum retries for the first open of a stream.
+
+        Both ``build()`` and ``resume()`` are first opens. The corresponding options on
+        regular and Arrow streams also apply to stream creation and recreation.
+        When unset (the default), the first open is retried up to ``recovery_retries``
+        times while ``recovery`` is enabled, and not at all when it is disabled. Setting
+        it to ``n`` retries the first open up to ``n`` times whether or not ``recovery``
+        is enabled. Other non-retryable errors are not retried. While the first open has
+        at least one retry, one auth rejection is retried once after the credential is
+        refreshed, and that retry uses one of the retries; with ``0`` an auth rejection
+        is not retried. Reconnects after an established stream is lost still follow
+        ``recovery`` and ``recovery_retries``.
+
+        Args:
+            n: Number of first-open retries, an integer from 0 to 4294967295.
+
+        Raises:
+            TypeError: If ``n`` is not an ``int`` (a ``bool`` is not accepted).
+            ValueError: If ``n`` is outside that range.
+        """
+        # A bool is an int subclass in Python but is not a retry count.
+        if isinstance(n, bool) or not isinstance(n, int):
+            raise TypeError("create_retries must be an int")
+        if not 0 <= n <= _MAX_U32:
+            raise ValueError(f"create_retries must be an integer between 0 and {_MAX_U32}")
+        self._settings["create_retries"] = n
         return self
 
     def server_lack_of_ack_timeout_ms(self, ms: int):

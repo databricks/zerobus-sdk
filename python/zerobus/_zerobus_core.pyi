@@ -107,7 +107,8 @@ class StreamConfigurationOptions:
     """Maximum number of records that can be sent to the server before waiting for acknowledgment (default: 1000000)"""
 
     recovery: bool
-    """Whether to enable automatic recovery of the stream in case of failure (default: True)"""
+    """Enable reconnects after an established stream is lost. When create_retries is None,
+    this also determines whether the first open is retried (default: True)."""
 
     recovery_timeout_ms: int
     """Timeout for stream recovery in milliseconds for one attempt (default: 15000)"""
@@ -122,7 +123,22 @@ class StreamConfigurationOptions:
     """
 
     recovery_retries: int
-    """Number of retries for stream recovery (default: 4)"""
+    """Maximum reconnect attempts after an established stream is lost. While create_retries is None, also bounds first-open retries when recovery is enabled (default: 4)"""
+
+    create_retries: Optional[int]
+    """Maximum retries for a first open, or None to follow recovery_retries (default: None).
+
+    First opens include stream creation and recreate_stream(). The corresponding builder
+    and Arrow options apply to persistent build() and resume(), create_arrow_stream(),
+    and recreate_arrow_stream(). None: the first open is retried up to recovery_retries
+    times when recovery is True, and not at all when recovery is False. An integer n from
+    0 to 4294967295 retries the first open up to n times regardless of recovery; other
+    non-retryable errors are not retried. While the first open has at least one retry,
+    one auth rejection is retried once after the credential is refreshed, and that retry
+    uses one of the retries; with 0 an auth rejection is not retried. Reconnects still
+    follow recovery and recovery_retries. A non-integer value, including bool, raises
+    TypeError; an integer outside that range raises ValueError.
+    """
 
     server_lack_of_ack_timeout_ms: int
     """Number of ms in which, if we do not receive an acknowledgement, the server is considered unresponsive (default: 60000)"""
@@ -155,24 +171,26 @@ class StreamConfigurationOptions:
         stream_paused_max_wait_time_ms: Optional[int] = None,
         callback_max_wait_time_ms: Optional[int] = 5000,
         ack_callback: Optional[AckCallback] = None,
+        create_retries: Optional[int] = None,
     ) -> None:
         """
         Create stream configuration options.
 
         Args:
             max_inflight_records: Maximum number of unacknowledged records (default: 1000000)
-            recovery: Enable automatic stream recovery (default: True)
+            recovery: Enable automatic stream recovery of established streams; with recovery off and create_retries unset, a refused first open is not retried (default: True)
             recovery_timeout_ms: Recovery operation timeout in ms (default: 15000)
             recovery_backoff_ms: Base delay between retry attempts in ms; plus random
             jitter of up to the same amount; a server RetryInfo delay, when sent, is a
             minimum. (default: 2000)
-            recovery_retries: Maximum number of recovery attempts (default: 4)
+            recovery_retries: Maximum number of reconnect attempts; while create_retries is None, also bounds first-open retries when recovery is enabled (default: 4)
             server_lack_of_ack_timeout_ms: Server acknowledgment timeout in ms (default: 60000)
             flush_timeout_ms: Flush operation timeout in ms (default: 300000)
             record_type: Optional record format; must match the format inferred from TableProperties when not UNSPECIFIED (default: RecordType.UNSPECIFIED)
             stream_paused_max_wait_time_ms: Max wait time during graceful close in ms (default: None)
             callback_max_wait_time_ms: Max wait time for callbacks after close in ms (default: 5000)
             ack_callback: Callback invoked once per successfully queued ingest submission that later acknowledges or fails (default: None)
+            create_retries: Retries for the first open, 0 to 4294967295, or None to follow recovery_retries (default: None). See the create_retries attribute.
         """
         ...
 
@@ -191,6 +209,7 @@ class PersistentStreamSettings:
         recovery_timeout_ms: Optional[int] = None,
         recovery_backoff_ms: Optional[int] = None,
         recovery_retries: Optional[int] = None,
+        create_retries: Optional[int] = None,
         server_lack_of_ack_timeout_ms: Optional[int] = None,
         flush_timeout_ms: Optional[int] = None,
         max_inflight_requests: Optional[int] = None,
@@ -859,7 +878,8 @@ class arrow:
         """Maximum number of batches in-flight (pending acknowledgment). Default: 1000"""
 
         recovery: bool
-        """Enable automatic stream recovery on retryable failures. Default: True"""
+        """Enable reconnects after an established stream is lost. When create_retries is
+        None, this also determines whether the first open is retried. Default: True"""
 
         recovery_timeout_ms: int
         """Timeout per recovery attempt in milliseconds. Default: 15000"""
@@ -877,7 +897,23 @@ class arrow:
         """
 
         recovery_retries: int
-        """Maximum recovery retry attempts. Default: 4"""
+        """Maximum reconnect attempts after an established stream is lost. While create_retries is None, also bounds first-open retries when recovery is enabled. Default: 4"""
+
+        create_retries: Optional[int]
+        """Maximum retries for a first open, or None to follow recovery_retries.
+
+        First opens include create_arrow_stream() and recreate_arrow_stream(). The
+        corresponding regular stream and builder options apply to stream creation and
+        recreation and persistent build() and resume(). None: the first open is retried up
+        to recovery_retries times when recovery is True, and not at all when recovery is
+        False. An integer n from 0 to 4294967295 retries the first open up to n times
+        regardless of recovery; other non-retryable errors are not retried. While the
+        first open has at least one retry, one auth rejection is retried once after the
+        credential is refreshed, and that retry uses one of the retries; with 0 an auth
+        rejection is not retried. Reconnects still follow recovery and recovery_retries.
+        A non-integer value, including bool, raises TypeError; an integer outside that
+        range raises ValueError. Default: None
+        """
 
         server_lack_of_ack_timeout_ms: int
         """Server acknowledgment timeout in milliseconds. Default: 60000"""
@@ -911,6 +947,7 @@ class arrow:
             connection_timeout_ms: int = 30000,
             ipc_compression: "arrow.IPCCompression" = ...,
             stream_paused_max_wait_time_ms: Optional[int] = None,
+            create_retries: Optional[int] = None,
         ) -> None: ...
         def __repr__(self) -> str: ...
 
