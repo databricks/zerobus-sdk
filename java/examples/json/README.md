@@ -23,7 +23,7 @@ javac -d . -cp "$SDK_JAR" \
   json/SingleRecordExample.java \
   json/BatchIngestionExample.java \
   json/FederatedAuthExample.java \
-  json/PatAuthExample.java
+  json/PatAuthExample.java \
   json/PersistentStreamExample.java
 
 # Set environment variables

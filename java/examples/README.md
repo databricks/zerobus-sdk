@@ -52,7 +52,7 @@ examples/
 | `json/SingleRecordExample` | `ZerobusJsonStream` | Single record ingestion (Object + String) |
 | `json/BatchIngestionExample` | `ZerobusJsonStream` | Batch ingestion |
 | `json/FederatedAuthExample` | `ZerobusJsonStream` | External-IdP (Entra ID) token federation |
-| `json/PatAuthExample` | `ZerobusJsonStream` | Personal access token authentication (Private Preview) |
+| `json/PatAuthExample` | `ZerobusJsonStream` | Simple: personal access token authentication (Private Preview) |
 | `arrow/ArrowIngestionExample` | `ZerobusArrowStream` | Three streams demonstrating each IPC compression codec (NONE, LZ4_FRAME, ZSTD); 10 batches per stream, then flush + close |
 | `avro/SingleRecordExample` | `ZerobusAvroStream` | Single record ingestion (GenericRecord + byte[]) |
 | `avro/BatchIngestionExample` | `ZerobusAvroStream` | Batch ingestion |

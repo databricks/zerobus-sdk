@@ -4,7 +4,8 @@ import com.databricks.zerobus.*;
 import java.util.Locale;
 
 /**
- * Personal access token (PAT) example (Private Preview).
+ * Simple example: personal access token (PAT) authentication (Private Preview). Optimized for
+ * readability, not throughput.
  *
  * <p>Authenticates with a Databricks personal access token instead of OAuth client credentials. PAT
  * authentication for Zerobus requires server-side enablement. Create the PAT with the {@code
