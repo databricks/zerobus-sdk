@@ -64,7 +64,11 @@ pub struct StreamConfigurationOptions {
     /// Default: 15,000 (15 seconds)
     pub recovery_timeout_ms: Option<u32>,
 
-    /// Delay between recovery retry attempts in milliseconds.
+    /// Base delay between stream creation and recovery retries in milliseconds. Each wait is this
+    /// value plus random jitter of up to the same amount, so it lies between this value and twice
+    /// this value. A longer server RetryInfo delay takes the place of this value in both, so a 60 s
+    /// delay waits 60 to 120 s. A value of 0 retries immediately unless the server sends a
+    /// RetryInfo delay.
     /// Default: 2,000 (2 seconds)
     pub recovery_backoff_ms: Option<u32>,
 
@@ -1413,7 +1417,12 @@ pub struct ArrowStreamConfigurationOptions {
     /// Default: 15,000 (15 seconds)
     pub recovery_timeout_ms: Option<u32>,
 
-    /// Delay between recovery retry attempts in milliseconds.
+    /// Base delay between stream creation and recovery retries in milliseconds. Each wait is this
+    /// value plus random jitter of up to the same amount, so it lies between this value and twice
+    /// this value. A longer server RetryInfo delay takes the place of this value in both, so a 60 s
+    /// delay waits 60 to 120 s. A value of 0 retries immediately unless the server sends a
+    /// RetryInfo delay. A server-initiated stream rotation is not a failure: its reconnect waits
+    /// only a random 0 to 250 ms, at most this value.
     /// Default: 2,000 (2 seconds)
     pub recovery_backoff_ms: Option<u32>,
 

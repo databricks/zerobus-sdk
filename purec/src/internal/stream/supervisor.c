@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "backoff.h"
 #include "error.h"
 #include "headers_provider.h"
 #include "internal/common/utils.h"
@@ -19,6 +20,9 @@
 #define END_REPORT_MS 1000u
 /* While opening a call, how often to check whether the stream stops. */
 #define OPEN_POLL_MS 100u
+/* As in PureGo's RecoveryResetAfter: a connection that stays open this long
+ * resets the retry budget, as durable progress does. */
+#define RECOVERY_RESET_AFTER_MS 15000u
 
 /* Whether free or close stopped the stream. */
 static bool stopping(zerobus_stream_t *stream)
@@ -355,12 +359,11 @@ static void drop_transport(zb_transport_t **transport)
     }
 }
 
-/* Sleeps for the recovery backoff unless the stream stops first. Returns
- * false once it stops. */
-static bool back_off(zerobus_stream_t *stream)
+/* Sleeps for delay_ms unless the stream stops first. Returns false once it
+ * stops. */
+static bool back_off(zerobus_stream_t *stream, uint64_t delay_ms)
 {
-    zb_deadline_t until =
-        zb_deadline_after_ms(stream->config.recovery_backoff_ms);
+    zb_deadline_t until = zb_deadline_after_ms(delay_ms);
     (void)zb_mutex_lock(&stream->mutex);
     while (!stream->aborting && !stream->finishing &&
            zb_cond_wait_until(&stream->changed, &stream->mutex, until) !=
@@ -379,6 +382,11 @@ void *zb_supervisor_main(void *arg)
     bool opened = false;
     bool auth_retry = config->recovery && config->recovery_retries > 0;
     uint32_t failures = 0;
+    /* Whether the failures being retried began with an open stream failing.
+     * As in the Rust core (rust/sdk/src/stream/grpc/supervisor.rs), losing an
+     * open stream doesn't spend a retry: recovery gets recovery_retries + 1
+     * reconnects. A failed first open gets recovery_retries retries. */
+    bool after_lost_stream = false;
     for (;;) {
         if (stopping(stream)) {
             break;
@@ -398,8 +406,27 @@ void *zb_supervisor_main(void *arg)
             } else {
                 ZB_INFO("stream to %s recovered", stream->table);
             }
-            failures = 0;
+            /* Failed opens before the first established stream don't count
+             * against its budget, as in PureGo. From here on every run of
+             * failures starts with a lost stream, so after_lost_stream stays
+             * set. */
+            if (!after_lost_stream && failures > 0) {
+                failures = 0;
+            }
+            after_lost_stream = true;
+            /* Durable progress or a long enough connection resets the count,
+             * as in PureGo (resetRecoveryBudget). Without it, a healthy stream
+             * that the server rotates every so often would run out of retries.
+             * A stream that keeps dying right after opening still uses up the
+             * budget. */
+            zerobus_offset_t acked_at_open = atomic_load(&stream->acked);
+            zb_deadline_t reset_at =
+                zb_deadline_after_ms(RECOVERY_RESET_AFTER_MS);
             status = run_attempt(stream, &attempt, &message);
+            if (atomic_load(&stream->acked) > acked_at_open ||
+                zb_deadline_expired(reset_at)) {
+                failures = 0;
+            }
             if (status == ZEROBUS_STATUS_OK) {
                 break;
             }
@@ -419,8 +446,11 @@ void *zb_supervisor_main(void *arg)
             zb_headers_provider_invalidate(stream->headers_provider);
         }
         /* The first open may spend one retry on a stale credential. */
+        bool budget_left = after_lost_stream
+                               ? failures <= config->recovery_retries
+                               : failures < config->recovery_retries;
         bool retry =
-            config->recovery && failures < config->recovery_retries &&
+            config->recovery && budget_left &&
             (zb_status_is_retryable(status) || (!opened && auth && auth_retry));
         if (!opened && auth) {
             auth_retry = false;
@@ -432,11 +462,20 @@ void *zb_supervisor_main(void *arg)
             fail_stream(stream, status, message);
             break;
         }
-        ZB_WARN("stream to %s: %s (status %u), retrying", stream->table,
-                message ? message : "failed", (unsigned)status);
+        /* Base plus jitter, like the Rust core (rust/sdk/src/backoff.rs) and
+         * PureGo, so streams that fail together don't retry together. The
+         * first reconnect after a lost stream waits too. Unlike the Rust core,
+         * a server close (a close signal or a clean end of the call) ends as
+         * UNAVAILABLE here, so its reconnect also waits instead of starting at
+         * once. The server's RetryInfo delay is not read yet (see backoff.h).
+         */
+        uint64_t delay_ms = zb_retry_delay_ms(config->recovery_backoff_ms);
+        ZB_WARN("stream to %s: %s (status %u), retrying in %llu ms",
+                stream->table, message ? message : "failed", (unsigned)status,
+                (unsigned long long)delay_ms);
         free(message);
         ++failures;
-        if (!back_off(stream)) {
+        if (!back_off(stream, delay_ms)) {
             break;
         }
     }
