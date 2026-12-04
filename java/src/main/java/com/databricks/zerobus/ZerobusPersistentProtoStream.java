@@ -21,7 +21,8 @@ import java.util.Optional;
  *         .oauth(clientId, clientSecret)
  *         .compiledProto(MyProto.getDescriptor().toProto());
  *
- * // First run: create a stream and save its ID. Later runs: resume(savedId).
+ * // Create a new stream and save its ID. To resume it later, call resume(savedId) and send
+ * // only the records after getResumeWatermark().
  * try (ZerobusPersistentProtoStream stream = builder.build().join()) {
  *     saveStreamId(stream.getStreamId());
  *

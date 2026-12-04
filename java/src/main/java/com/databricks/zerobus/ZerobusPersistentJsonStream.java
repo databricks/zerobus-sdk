@@ -21,7 +21,8 @@ import java.util.Optional;
  *         .oauth(clientId, clientSecret)
  *         .json();
  *
- * // First run: create a stream and save its ID. Later runs: resume(savedId).
+ * // Create a new stream and save its ID. To resume it later, call resume(savedId) and send
+ * // only the records after getResumeWatermark().
  * try (ZerobusPersistentJsonStream stream = builder.build().join()) {
  *     saveStreamId(stream.getStreamId());
  *
@@ -102,8 +103,7 @@ public class ZerobusPersistentJsonStream extends BasePersistentStream {
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public <T> Optional<Long> ingestRecordsOffset(
-      Iterable<T> objects, ZerobusJsonStream.JsonSerializer<T> serializer)
-      throws ZerobusException {
+      Iterable<T> objects, ZerobusJsonStream.JsonSerializer<T> serializer) throws ZerobusException {
     ensureOpen();
     List<byte[]> payloads = new ArrayList<>();
     for (T obj : objects) {

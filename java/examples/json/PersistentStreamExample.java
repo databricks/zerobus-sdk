@@ -49,8 +49,12 @@ public class PersistentStreamExample {
 
             // Closing ends this connection only. The persistent stream stays available to resume.
             try (ZerobusPersistentJsonStream stream = createOrResume(builder, savedStreamId)) {
+                // Each ingestRecordOffset() call uses one offset, so record i has offset i. The
+                // records up to the committed offset are already in the table: send only the rest.
+                long next = stream.getResumeWatermark().map(w -> w + 1).orElse(0L);
+
                 // Queue the records, then flush once to confirm them.
-                for (int i = 0; i < NUM_RECORDS; i++) {
+                for (long i = next; i < NUM_RECORDS; i++) {
                     String json = String.format(
                         "{\"device_name\": \"sensor-%d\", \"temp\": %d, \"humidity\": %d}",
                         i, 20 + i % 10, 50 + i % 20
@@ -58,7 +62,7 @@ public class PersistentStreamExample {
                     stream.ingestRecordOffset(json);
                 }
                 stream.flush();
-                System.out.println(NUM_RECORDS + " records queued and flushed. All of them are durable.");
+                System.out.println((NUM_RECORDS - next) + " records queued and flushed. All of them are durable.");
             }
         }
     }

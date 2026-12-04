@@ -20,8 +20,8 @@ import org.slf4j.LoggerFactory;
  * <p>The server records the identity and the committed offset of a persistent stream. Save {@link
  * #getStreamId()} and reconnect with {@code resume(streamId)} on {@link
  * ZerobusSdk#persistentStreamBuilder()}, also from a new process. After a resume, {@link
- * #getResumeWatermark()} is the last offset the server committed. Send again only the records
- * after that offset.
+ * #getResumeWatermark()} is the last offset the server committed. Send again only the records after
+ * that offset.
  *
  * <h3>Resource Management</h3>
  *
@@ -199,15 +199,25 @@ abstract class BasePersistentStream implements AutoCloseable {
   public void close() throws ZerobusException {
     long handle = nativeHandle;
     if (handle != 0) {
+      ZerobusException closeFailure = null;
       try {
         // Close the stream first (flushes pending records).
         nativeClose(handle);
-      } finally {
+      } catch (ZerobusException e) {
         // Closing marks the Rust stream closed even when flushing fails, and a persistent stream
-        // has no recovery data to copy out, so the native stream can always be destroyed.
-        nativeHandle = 0;
-        nativeDestroy(handle);
-        logger.info("Stream closed");
+        // has no recovery data to copy out, so the native stream can still be destroyed.
+        closeFailure = e;
+      }
+      // Any other exception propagates before the handle is destroyed. For example, close() from
+      // an AckCallback throws IllegalStateException without closing anything, while the flush()
+      // or close() that fired the callback still uses the native stream.
+
+      nativeHandle = 0;
+      nativeDestroy(handle);
+      logger.info("Stream closed");
+
+      if (closeFailure != null) {
+        throw closeFailure;
       }
     }
   }

@@ -220,8 +220,8 @@ public class ZerobusSdk implements AutoCloseable {
    * <p><b>In development:</b> the persistent stream API in the Rust core can change in a minor
    * release.
    *
-   * <p>A persistent stream records its identity and committed offset on the server. Save its
-   * stream ID and call {@code resume(streamId)} to reconnect to the same stream after a restart.
+   * <p>A persistent stream records its identity and committed offset on the server. Save its stream
+   * ID and call {@code resume(streamId)} to reconnect to the same stream after a restart.
    * Persistent streams support the JSON and Protocol Buffer record formats.
    *
    * @return a new persistent stream builder bound to this SDK

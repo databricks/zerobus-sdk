@@ -811,8 +811,11 @@ if (savedId != null) {
     System.out.println("Save this stream ID to resume later: " + stream.getStreamId());
 }
 
-for (String record : records) {
-    stream.ingestRecordOffset(record);
+// Each ingestRecordOffset() call uses one offset, so records.get(i) has offset i.
+// The records up to the committed offset are already in the table: send only the rest.
+long next = stream.getResumeWatermark().map(w -> w + 1).orElse(0L);
+for (long i = next; i < records.size(); i++) {
+    stream.ingestRecordOffset(records.get((int) i));
 }
 stream.flush();
 stream.close(); // ends this connection only; the stream stays available to resume
@@ -833,10 +836,12 @@ stops before you save it, you cannot resume the stream.
 A persistent stream has no `getUnackedRecords()` and no `recreateStream()`. To recover, follow
 these steps:
 
-1. Call `resume(streamId)` with the same table and record format.
-2. Read `getResumeWatermark()`. This is the last offset the server committed, or empty if it
+1. Close the failed stream with `close()`. Try-with-resources does this for you. A `flush()` or
+   `waitForOffset()` timeout does not close the stream.
+2. Call `resume(streamId)` with the same table and record format.
+3. Read `getResumeWatermark()`. This is the last offset the server committed, or empty if it
    committed nothing.
-3. Send again every record that your source holds after that offset. If `getResumeWatermark()`
+4. Send again every record that your source holds after that offset. If `getResumeWatermark()`
    is empty, send again every record.
 
 The SDK does not store your records. Your application must know which of its records match
@@ -1377,6 +1382,11 @@ StreamBuilder streamBuilder()
 Returns a fluent [`StreamBuilder`](#streambuilder) for creating JSON, Protocol Buffer, or Arrow Flight streams. This is the recommended way to create streams.
 
 ```java
+PersistentStreamBuilder persistentStreamBuilder()
+```
+Returns a [`PersistentStreamBuilder`](#persistentstreambuilder-in-development) for creating or resuming a persistent stream. _In development._ See [Persistent Streams](#persistent-streams-in-development).
+
+```java
 <RecordType extends Message> CompletableFuture<ZerobusStream<RecordType>> createStream(
     TableProperties<RecordType> tableProperties,
     String clientId,
@@ -1675,6 +1685,61 @@ List<byte[]> getUnackedBatches() throws ZerobusException
 Returns unacknowledged batches as serialized Arrow IPC byte arrays. After the stream is closed, returns cached data captured at close time. Each element can be re-ingested into a recreated stream, or deserialized with `ArrowStreamReader`.
 
 **Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`, `getTableName()`, `getOptions()`
+
+---
+
+### PersistentStreamBuilder (In Development)
+
+Builder for persistent streams, returned by [`ZerobusSdk.persistentStreamBuilder()`](#zerobussdk). It has the same shared setters as [`StreamBuilder`](#streambuilder), without `federatedAuth`. See [Persistent Streams](#persistent-streams-in-development).
+
+```java
+PersistentStreamBuilder table(String tableName)
+PersistentStreamBuilder oauth(String clientId, String clientSecret)
+PersistentStreamBuilder headersProvider(HeadersProvider headersProvider)
+PersistentStreamBuilder recovery(boolean recovery)
+PersistentStreamBuilder recoveryTimeoutMs(int ms)
+PersistentStreamBuilder recoveryBackoffMs(int ms)
+PersistentStreamBuilder recoveryRetries(int n)
+PersistentStreamBuilder serverLackOfAckTimeoutMs(int ms)
+PersistentStreamBuilder flushTimeoutMs(int ms)
+PersistentStreamBuilder maxInflightRecords(int n)
+PersistentStreamBuilder ackCallback(AckCallback callback)
+
+// Format selection -> typed sub-builder:
+PersistentJsonStreamBuilder  json()
+PersistentProtoStreamBuilder compiledProto(DescriptorProto descriptorProto)
+```
+
+Each sub-builder has `build()`, which opens a new stream, and `resume(String streamId)`, which reconnects to an existing stream:
+
+```java
+CompletableFuture<ZerobusPersistentJsonStream>  PersistentJsonStreamBuilder.build()
+CompletableFuture<ZerobusPersistentJsonStream>  PersistentJsonStreamBuilder.resume(String streamId)
+CompletableFuture<ZerobusPersistentProtoStream> PersistentProtoStreamBuilder.build()
+CompletableFuture<ZerobusPersistentProtoStream> PersistentProtoStreamBuilder.resume(String streamId)
+```
+
+---
+
+### ZerobusPersistentJsonStream / ZerobusPersistentProtoStream (In Development)
+
+Persistent streams for JSON and Protocol Buffer ingestion. Use [`PersistentStreamBuilder`](#persistentstreambuilder-in-development) to create or resume instances.
+
+**Ingestion:** the same `ingestRecordOffset()` and `ingestRecordsOffset()` overloads as [`ZerobusJsonStream`](#zerobusjsonstream) and [`ZerobusProtoStream`](#zerobusprotostream).
+
+**Stream identity:**
+
+```java
+String getStreamId()
+```
+Returns the stream ID. Save it to resume the stream later.
+
+```java
+Optional<Long> getResumeWatermark()
+```
+Returns the offset that the server had committed when the stream opened, or empty if the server had committed nothing. The value does not change after the stream opens.
+
+**Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`, `getTableName()`, `getOptions()`. `close()` ends this connection only; the stream stays available to resume. There are no `getUnacked*()` methods.
 
 ---
 

@@ -170,7 +170,7 @@ See [External-IdP federation](../../README.md#external-idp-federation-eg-entra-i
 Creates a persistent (Eos) stream, or resumes one when `ZEROBUS_PERSISTENT_STREAM_ID` is set. Then it ingests 100 records and flushes once:
 
 1. **First run** - `build()` opens a new stream. The example prints the stream ID. Save it.
-2. **Later runs** - `resume(streamId)` reconnects to the same stream and prints the resume watermark, which is the last offset the server committed.
+2. **Later runs** - `resume(streamId)` reconnects to the same stream and prints the resume watermark, which is the last offset the server committed. The example sends only the records after the watermark, so it does not write a record twice.
 
 Closing the stream ends this connection only. The stream stays available to resume. See [Persistent Streams](../../README.md#persistent-streams-in-development) in the SDK README.
 
