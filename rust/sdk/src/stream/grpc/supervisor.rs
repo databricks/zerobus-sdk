@@ -203,6 +203,7 @@ impl ZerobusStream {
                 options.recovery_retries,
                 create_attempt,
                 should_retry,
+                None,
             )
             .await;
 

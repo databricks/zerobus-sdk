@@ -41,6 +41,7 @@ pub(crate) async fn retry_with_delays<T, F, Fut, C>(
     retries: u32,
     mut attempt: F,
     mut should_retry: C,
+    table_name: Option<&str>,
 ) -> Result<T, crate::errors::ZerobusError>
 where
     F: FnMut() -> Fut,
@@ -56,10 +57,18 @@ where
                     return Err(error);
                 }
                 let delay = retry_delay(base_ms, error.server_retry_delay());
-                tracing::debug!(
-                    backoff_ms = delay.as_millis() as u64,
-                    "Retrying after a failed attempt"
-                );
+                if let Some(table_name) = table_name {
+                    tracing::debug!(
+                        table_name = %table_name,
+                        backoff_ms = delay.as_millis() as u64,
+                        "Retrying after a failed attempt"
+                    );
+                } else {
+                    tracing::debug!(
+                        backoff_ms = delay.as_millis() as u64,
+                        "Retrying after a failed attempt"
+                    );
+                }
                 tokio::time::sleep(delay).await;
                 retries_used += 1;
             }
@@ -186,6 +195,7 @@ mod tests {
                 async move { next }
             },
             |error| error.is_retryable(),
+            None,
         )
         .await;
         (result, attempts, start.elapsed())
