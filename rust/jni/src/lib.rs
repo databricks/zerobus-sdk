@@ -10,6 +10,7 @@ mod class_cache;
 mod errors;
 mod federated_auth;
 mod headers_provider;
+mod logging;
 mod options;
 mod persistent_stream;
 mod runtime;
@@ -45,10 +46,11 @@ const JNI_VERSION: jint = jni::sys::JNI_VERSION_1_8;
 /// (`System.load` throws `UnsatisfiedLinkError`) instead of aborting the JVM.
 #[no_mangle]
 pub extern "system" fn JNI_OnLoad(vm: JavaVM, _reserved: *mut c_void) -> jint {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_load(vm))).unwrap_or_else(|_| {
-        tracing::error!("Panic while loading the Zerobus JNI library");
-        jni::sys::JNI_ERR
-    })
+    guard_load(|| on_load(vm))
+}
+
+fn guard_load(load: impl FnOnce() -> jint) -> jint {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).unwrap_or(jni::sys::JNI_ERR)
 }
 
 fn on_load(vm: JavaVM) -> jint {
@@ -86,6 +88,20 @@ fn on_load(vm: JavaVM) -> jint {
 /// Called by the JVM when the native library is unloaded.
 #[no_mangle]
 pub extern "system" fn JNI_OnUnload(_vm: JavaVM, _reserved: *mut c_void) {
-    tracing::info!("Zerobus JNI library unloading");
+    let _ = std::panic::catch_unwind(|| logging::set_max_level(0));
     // The runtime will be dropped when the process exits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_panic_returns_jni_err() {
+        assert_eq!(guard_load(|| JNI_VERSION), JNI_VERSION);
+        assert_eq!(
+            guard_load(|| panic!("runtime setup failed")),
+            jni::sys::JNI_ERR
+        );
+    }
 }

@@ -4,12 +4,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import java.io.ByteArrayOutputStream;
-import java.io.PrintStream;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import java.lang.ref.WeakReference;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 class AckCallbackNativeTest {
 
@@ -34,23 +36,35 @@ class AckCallbackNativeTest {
           }
         };
 
-    PrintStream originalErr = System.err;
-    ByteArrayOutputStream captured = new ByteArrayOutputStream();
+    Logger logger = (Logger) LoggerFactory.getLogger(AckCallback.class);
+    ListAppender<ILoggingEvent> captured = new ListAppender<>();
+    captured.start();
+    logger.addAppender(captured);
     String result;
-    System.setErr(new PrintStream(captured, true));
     try {
       result = NativeTestHelper.nativeTestAckCallbackExceptions(callback, 3);
     } finally {
-      System.setErr(originalErr);
+      logger.detachAppender(captured);
+      captured.stop();
     }
 
     assertEquals("OK", result);
     assertEquals(3, acks.get());
     assertEquals(1, errors.get());
-    String log = captured.toString();
-    assertTrue(log.contains("AckCallback.onAck threw"), log);
-    assertTrue(log.contains("java.lang.IllegalStateException: onAck failed"), log);
-    assertTrue(log.contains("AckCallback.onError threw"), log);
+    assertTrue(
+        captured.list.stream()
+            .anyMatch(
+                event ->
+                    event.getFormattedMessage().contains("AckCallback.onAck threw")
+                        && event.getThrowableProxy() != null
+                        && event
+                            .getThrowableProxy()
+                            .getClassName()
+                            .equals("java.lang.IllegalStateException")
+                        && event.getThrowableProxy().getMessage().equals("onAck failed")));
+    assertTrue(
+        captured.list.stream()
+            .anyMatch(event -> event.getFormattedMessage().contains("AckCallback.onError threw")));
   }
 
   @Test

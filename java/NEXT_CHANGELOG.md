@@ -37,14 +37,26 @@
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `recoveryRetries`.
 
+- Native core log events (connection failures, recovery attempts, token refreshes, server
+  errors) are now forwarded to SLF4J under `com.databricks.zerobus.core`, followed by the Rust
+  module path. Core events are filtered by the effective level of that logger. The level is
+  inherited, so a root logger at DEBUG, including Logback without a configuration file, enables
+  core DEBUG output, including per-record events. Use DEBUG for troubleshooting and set
+  `com.databricks.zerobus.core` to INFO for routine use. The `zerobus-native-log-forwarder` daemon
+  starts when logging is enabled and has no periodic idle wakeups. Bounded queue admission does
+  not wait; admitted events are formatted on the emitting thread. See the Logging section of the
+  README.
+
 ### Bug Fixes
 
 ### Documentation
 
 ### Internal Changes
 
-- The JNI library enables the Rust SDK's `eos` feature and adds the native
-  methods for persistent streams. The native ABI version is now 4.
+- The JNI library enables the Rust SDK's `eos` feature and adds native methods for persistent
+  streams and log forwarding. The native ABI version is now 5. Release a `jni/v*` build from this
+  source before the Java release, and rebuild any macOS dylibs that `release-java.yml` imports
+  through `macos-binaries-release`.
 
 ### Breaking Changes
 
