@@ -15,7 +15,7 @@ use std::time::Duration;
 
 #[cfg(feature = "test-hooks")]
 use tokio::sync::{oneshot, Notify};
-use tracing::{debug, instrument, trace, warn};
+use tracing::{instrument, trace, warn};
 
 use crate::backoff::retry_with_delays;
 use crate::builder::HeadersProviderFactory;
