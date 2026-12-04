@@ -22,6 +22,22 @@
   its expiry, to authenticate Zerobus' other [API
   protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
   (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
+- Add personal access token (PAT) authentication (Private Preview). PAT
+  authentication for Zerobus requires server-side enablement, so it is opt-in:
+  it is compiled only with the `zerobus_pat` build tag
+  (`go build -tags zerobus_pat`). A build without the tag behaves exactly as
+  before. Call `CreateStreamWithPersonalAccessToken` to authenticate a stream
+  with a Databricks PAT created with the `zerobus` API scope. The SDK sends the
+  token as a bearer token and never exchanges, caches, or refreshes it, so the
+  workspace URL is not used. Once the token expires or is revoked, creating or
+  recovering the stream fails with a non-retryable error, without the one-shot
+  credential-refresh retry that other streams get at creation; every other
+  headers provider keeps that retry. Unlike the Rust core, which rejects only an
+  empty token and sends the value verbatim, the Go SDK trims the token and
+  rejects a whitespace-only token or one with control or non-ASCII characters
+  before connecting, because the transport's header validation would otherwise
+  fail every open and recovery would retry that failure as transient. See
+  `examples/json/pat` (`go run -tags zerobus_pat ./json/pat`).
 
 - Behavior change (no API change): stream creation and reconnect retries now wait
   `WithRecoveryBackoff` plus random jitter of up to the same amount, instead of a fixed
@@ -61,6 +77,9 @@
   table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id),
   and this SDK's README, examples, and API docs link to it instead of repeating
   cloud-specific URLs.
+- The examples module now requires the same grpc and `golang.org/x` versions as
+  the SDK. Its `go.mod` still pinned grpc v1.81.1, below the SDK's v1.82.0, so
+  `go run` stopped with "updates to go.mod needed" on a clean checkout.
 
 ### Internal Changes
 
@@ -97,3 +116,8 @@
 - Add `GetToken(ctx, workspaceURL, tableName, clientID, clientSecret,
   workspaceID)` and the `OAuthToken` type (`AccessToken`, `ExpiresAt`), whose
   `String` and `GoString` redact the access token.
+- Add `SDK.CreateStreamWithPersonalAccessToken` and
+  `NewPersonalAccessTokenHeadersProvider` (Private Preview), behind the
+  off-by-default `zerobus_pat` build tag. Both reject an empty or
+  whitespace-only token, or one with control or non-ASCII characters, without
+  connecting and with a non-retryable error that never contains the token.
