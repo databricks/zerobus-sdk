@@ -1,6 +1,7 @@
 //go:build zerobus_pat
 
-// Personal access token (PAT) JSON ingestion example.
+// Simple example: personal access token (PAT) authentication for a JSON
+// stream. Optimized for readability, not throughput.
 //
 // Private Preview: PAT authentication for Zerobus requires server-side
 // enablement. The SDK's PAT API, and this example, build only with the

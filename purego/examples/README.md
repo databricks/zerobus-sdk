@@ -8,7 +8,7 @@ Runnable examples for `github.com/databricks/zerobus-sdk/purego`.
 | ------------ | ---------------- | -------------------------------- | -------------- |
 | JSON single  | JSON             | Single-record loop, then `Flush` | `json/single`  |
 | JSON batch   | JSON             | One atomic batch                 | `json/batch`   |
-| JSON PAT     | JSON             | Personal access token auth (Private Preview) | `json/pat` |
+| JSON PAT auth (Private Preview) | JSON | Simple: single-record loop, then `Flush` | `json/pat` |
 | Proto single | Protocol Buffers | Single-record loop, then `Flush` | `proto/single` |
 | Proto batch  | Protocol Buffers | One atomic batch                 | `proto/batch`  |
 | Proto runtime | Runtime Protocol Buffers | Descriptor and messages built in Go | `proto/runtime` |
