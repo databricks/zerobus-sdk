@@ -4,6 +4,12 @@
 
 ### New Features and Improvements
 
+- Configure up to n first-open retries independently of reconnect retries for
+  gRPC and Arrow streams. Unset preserves existing behavior; zero fails fast.
+  Before this option, the only way to stop first-open retries was to disable
+  recovery, which also stops reconnects. (`RecoveryRetries = 0` means the default
+  of 4 in Go, so it never limited them.)
+
 - Arrow Flight streams now compress IPC payloads with ZSTD by default.
   `DefaultArrowStreamConfigurationOptions()` sets `IPCCompression` to `IPCCompressionZstd`, and the
   zero value `IPCCompressionDefault` and nil options also mean ZSTD instead of no compression. To
@@ -38,3 +44,6 @@
 ### Internal Changes
 
 ### API Changes
+
+- Added `CreateRetries *uint32` to `StreamConfigurationOptions` and
+  `ArrowStreamConfigurationOptions`.

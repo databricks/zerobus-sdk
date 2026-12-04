@@ -6,6 +6,13 @@
 
 ### New Features and Improvements
 
+- Configure up to n first-open retries separately from reconnect retries for gRPC
+  and Arrow streams. Unset preserves existing behavior; zero fails fast. For gRPC,
+  `zerobus_sdk_recreate_stream` is also a first open and reuses the stream's saved
+  options. Before this option, turning off first-open retries meant setting the
+  recovery retry count to 0 (which also removes reconnect retries) or disabling
+  recovery (no reconnects).
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
   `recovery_backoff_ms` interval. The wait is never shorter than `recovery_backoff_ms`;
@@ -55,3 +62,12 @@
 ### Deprecations
 
 ### API Changes
+
+- Appended `has_create_retries` and `create_retries` to the end of
+  `CStreamConfigurationOptions` and `CArrowStreamConfigurationOptions`; existing
+  fields keep their order and offsets. The structs grow, so a binary compiled
+  against an older `zerobus.h` is not binary-compatible with this library. The
+  library reads and writes the larger structs; mixing an old binary with the new
+  library, or a new binary with an old library, can corrupt memory. Recompile
+  callers against the matching header and library. Consumers that hand-mirror
+  these structs must update their layouts too.

@@ -18,7 +18,9 @@ type StreamConfigurationOptions struct {
 	// Default: 1,000,000
 	MaxInflightRequests uint64
 
-	// Enable automatic stream recovery on retryable failures.
+	// Enable automatic reconnects on retryable failures. When CreateRetries is nil,
+	// disabling recovery also disables retries on the first open. An explicit
+	// CreateRetries still applies to the first open when recovery is disabled.
 	// Default: true
 	//
 	// NOTE: Because false is Go's zero value for bool, setting Recovery = false
@@ -41,9 +43,19 @@ type StreamConfigurationOptions struct {
 	// Default: 2000 (2 seconds)
 	RecoveryBackoffMs uint64
 
-	// Maximum number of recovery retry attempts
-	// Default: 4
+	// Maximum reconnect retry attempts; also used for the first open when
+	// CreateRetries is nil and recovery is enabled. Default: 4.
 	RecoveryRetries uint32
+
+	// CreateRetries allows up to this many retries of the first open, independently
+	// of recovery. nil (default) uses RecoveryRetries with recovery on, otherwise no
+	// retries. RecoveryRetries = 0 uses the default of 4, including for the first
+	// open. An explicit CreateRetries of 0 fails fast, including on auth rejection
+	// without credential refresh;
+	// reconnects still use RecoveryRetries when recovery is enabled. To retry the
+	// first open without reconnects, start from DefaultStreamConfigurationOptions()
+	// before setting Recovery = false; the zero-value struct would override it.
+	CreateRetries *uint32
 
 	// Server acknowledgment timeout in milliseconds
 	// Default: 60000 (60 seconds)

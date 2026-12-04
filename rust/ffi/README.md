@@ -68,6 +68,25 @@ private static extern IntPtr zerobus_sdk_new(string endpoint, string ucUrl, ref 
 // Link with -lzerobus_ffi
 ```
 
+### Stream retry configuration
+
+`CStreamConfigurationOptions` and `CArrowStreamConfigurationOptions` both
+use these retry fields:
+
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `recovery_retries` | 4 | Reconnect retries; also first-open retries when `has_create_retries` is false and recovery is enabled |
+| `has_create_retries`, `create_retries` | false, 0 | When present, `create_retries` allows up to this many first-open retries independently of recovery. When absent, use `recovery_retries` with recovery on, otherwise none. Zero fails fast (including auth rejection without refresh); reconnects still use `recovery_retries` when enabled |
+
+For gRPC streams, `zerobus_sdk_recreate_stream` is also a first open and uses the
+stream's saved retry options.
+
+The appended fields change struct sizes. A binary compiled against an older
+`zerobus.h` is not binary-compatible with this library: the library reads and
+writes the larger structs. Mixing an old binary with the new library, or a new
+binary with an old library, can corrupt memory. Recompile callers against the
+matching header and library; update any hand-mirrored struct layouts too.
+
 ### SDK connection ownership
 
 Each JSON/protobuf stream uses a dedicated gRPC connection by default. To
