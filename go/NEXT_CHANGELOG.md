@@ -17,10 +17,6 @@
   Zerobus-scoped Databricks token (RFC 8693), caches it, and refreshes it before
   it expires ([#1069](https://github.com/databricks/zerobus-sdk/issues/1069)).
 
-- High-volume per-record, per-batch and per-acknowledgment ingest events and ingest/flush spans
-  in the Rust core are now at TRACE instead of DEBUG. To retain these diagnostics, set
-  `RUST_LOG=databricks_zerobus_ingest_sdk::stream=trace`.
-
 - Behavior change (no API change): stream creation and recovery retries now wait
   `RecoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
   `RecoveryBackoffMs` interval. The wait is never shorter than `RecoveryBackoffMs`; with
@@ -72,6 +68,10 @@
   cloud-specific URLs.
 
 ### Internal Changes
+
+- High-volume per-record, per-batch and per-acknowledgment ingest events and ingest/flush spans
+  in the Rust core are now at TRACE instead of DEBUG. To retain these diagnostics, set
+  `RUST_LOG=databricks_zerobus_ingest_sdk::stream=trace`.
 
 ### API Changes
 

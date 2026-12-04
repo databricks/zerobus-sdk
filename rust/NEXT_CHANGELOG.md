@@ -99,13 +99,12 @@
 - Added live tests for the unary client against a real Zerobus server. Like
   the Java and TypeScript integration tests, they run only when the
   connection environment variables are set, including under `make test`.
-
-### Breaking Changes
-
 - High-volume per-record, per-batch, per-request and per-acknowledgment events and ingest/flush
   spans are now TRACE instead of DEBUG. To retain these diagnostics, enable TRACE for
   `databricks_zerobus_ingest_sdk::stream`, `databricks_zerobus_ingest_sdk::unary_client`, and
   `databricks_zerobus_ingest_sdk::token_cache` in your tracing subscriber.
+
+### Breaking Changes
 
 ### Deprecations
 
