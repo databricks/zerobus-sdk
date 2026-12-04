@@ -233,10 +233,37 @@ For proto streams, records queued through `IngestJSON*` are returned as
 converted protobuf bytes. Replay them through `IngestRecordOffset` /
 `IngestRecordsOffset`, not through the `IngestJSON*` methods.
 
-Recovery and buffering can be tuned with `WithRecoveryRetries`,
-`WithRecoveryTimeout`, `WithRecoveryBackoff`, `WithLackOfAckTimeout`,
-`WithMaxInflight`, `WithMaxBufferedPayloadBytes`, `WithMaxBatchRecords`, and
-`WithStreamPausedMaxWait`.
+The first open of a stream and reconnects are budgeted separately. By default
+both follow the recovery setting: a failed first open is retried
+`WithRecoveryRetries` times when recovery is enabled, and is not retried when
+it is disabled. `WithCreateRetries` sets the first-open budget explicitly,
+independently of recovery. The reconnect retry count still comes from the
+recovery settings; the one difference is that when `WithCreateRetries` is set,
+failed first-open attempts are not counted against the reconnect budget of a
+stream that pauses right after opening (as in the Rust core), while unset keeps
+the earlier accounting. Use it, for example, to fail fast on a refused first
+open (a connection pool growing under server pressure) while keeping reconnects
+for a stream that did open:
+
+```go
+stream, err := sdk.CreateStream(ctx, "catalog.schema.table",
+    clientID, clientSecret,
+    zerobus.WithJSON(),
+    zerobus.WithCreateRetries(0), // no first-open retries; reconnects unaffected
+    zerobus.WithWaitForReady(),   // return the first-open result from CreateStream
+)
+```
+
+Without `WithWaitForReady()`, the first open runs asynchronously and its
+failure is not returned by `CreateStream`. Once the stream has failed, it can
+surface through `IngestRecordOffset`, `Flush`, or `WaitForOffset`, or through
+the ack callback for queued records. A `Flush` with no queued records can
+return before the background open completes.
+
+Recovery and buffering can be tuned with `WithCreateRetries`,
+`WithRecoveryRetries`, `WithRecoveryTimeout`, `WithRecoveryBackoff`,
+`WithLackOfAckTimeout`, `WithMaxInflight`, `WithMaxBufferedPayloadBytes`,
+`WithMaxBatchRecords`, and `WithStreamPausedMaxWait`.
 
 ## Package layout
 
