@@ -80,3 +80,15 @@ func ResolveStreamTuning(opts ...StreamOption) (
 	return sc.cfg.RecoveryTimeout, sc.cfg.RecoveryBackoff, sc.cfg.LackOfAckTimeout,
 		sc.cfg.MaxBatchRecords, sc.cfg.StreamPausedMaxWait
 }
+
+// ResolveCreateRetries applies the given options and returns the resolved
+// first-open retry setting: nil when unset.
+func ResolveCreateRetries(opts ...StreamOption) *int {
+	sc := defaultStreamConfig()
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&sc)
+		}
+	}
+	return sc.cfg.CreateRetries
+}

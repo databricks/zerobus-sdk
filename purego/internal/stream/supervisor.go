@@ -66,9 +66,25 @@ superviseLoop:
 			if afterLostStream && budget < math.MaxInt {
 				budget++
 			}
-			if !cs.cfg.Recovery.enabled() || failedAttempts > budget {
-				err = fmt.Errorf("stream: recovery exhausted after %d attempt(s): %w",
-					failedAttempts, err)
+			allowed := cs.cfg.Recovery.enabled()
+			// The first open is budgeted by the create-retries setting: an
+			// explicit WithCreateRetries applies whether or not recovery is
+			// enabled, and replaces the budget; when it is unset, the first
+			// open follows the recovery setting and budget exactly as before.
+			// A stream lost after failed opens (openedOnce by then) still gets
+			// the fresh RecoveryRetries+1 reconnect budget above.
+			if !openedOnce && cs.cfg.CreateRetries != nil {
+				budget = *cs.cfg.CreateRetries
+				allowed = true
+			}
+			if !allowed || failedAttempts > budget {
+				if !openedOnce && cs.cfg.CreateRetries != nil {
+					err = fmt.Errorf("stream: first open failed after %d attempt(s): %w",
+						failedAttempts, err)
+				} else {
+					err = fmt.Errorf("stream: recovery exhausted after %d attempt(s): %w",
+						failedAttempts, err)
+				}
 				break
 			}
 			backoffCtx := lifecycleCtx
@@ -126,6 +142,17 @@ superviseLoop:
 		// Pauses do not consume the retry budget.
 		var ps pauseSignal
 		if errors.As(runErr, &ps) {
+			// With an explicit create budget, failed first opens must not count
+			// against reconnects or introduce a retry wait after this pause; the
+			// Rust core works this way, giving every reconnect a fresh budget.
+			// With the option unset, the pre-existing accounting is kept so unset
+			// behavior stays identical to earlier releases: the failed first opens
+			// remain in failedAttempts and do count against the post-pause
+			// reconnect budget. That is a deliberate divergence from the Rust
+			// core, pinned by TestCreateRetriesUnsetPauseCountsFirstOpensAgainstReconnects.
+			if !openedOnce && cs.cfg.CreateRetries != nil {
+				failedAttempts = 0
+			}
 			// A pause can only come from an established stream. Authentication
 			// failures on the following Open are therefore reconnect failures,
 			// not candidates for the one initial credential refresh.
@@ -152,13 +179,15 @@ superviseLoop:
 
 		var openErr *openFailure
 		isOpenFailure := errors.As(runErr, &openErr)
+		// The one-shot credential refresh belongs to the first open: it is
+		// available only while a first-open retry remains, under the same
+		// effective budget the open itself retries with.
 		initialAuthRefresh := !openedOnce &&
 			!initialAuthRefreshUsed &&
 			isOpenFailure &&
 			transport.IsAuthRejection(runErr) &&
 			cs.params.HeadersProvider != nil &&
-			cs.cfg.Recovery.enabled() &&
-			failedAttempts < cs.cfg.RecoveryRetries
+			failedAttempts < cs.cfg.createRetryBudget()
 		if initialAuthRefresh {
 			initialAuthRefreshUsed = true
 		}

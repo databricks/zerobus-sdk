@@ -4,6 +4,22 @@
 
 ### New Features and Improvements
 
+- Add `WithCreateRetries`, a separate retry count for the first open of a
+  stream. Previously, limiting first-open retries meant lowering
+  `WithRecoveryRetries` (which also limits reconnect retries) or disabling
+  recovery (which prevents reconnects). `WithCreateRetries(n)` retries a failed
+  first open up to n times whether or not recovery is enabled;
+  `WithCreateRetries(0)` does not retry a failed first open. With
+  `WithWaitForReady()`, `CreateStream` returns the terminal first-open error;
+  otherwise the open is asynchronous, and failures surface later on ingest,
+  flush, offset waiting, or the ack callback for queued records. When the
+  option is unset, first-open behavior follows the recovery setting exactly as
+  before. The reconnect retry count still comes from the recovery settings; the
+  one difference is that when the option is set, failed first-open attempts are
+  not counted against the reconnect budget of a stream that pauses right after
+  opening (as in the Rust core), whereas unset keeps the earlier accounting.
+  The one-shot credential refresh on an initial auth rejection follows the
+  first-open budget.
 - Give each PureGo stream a dedicated gRPC connection by default, matching the
   other SDKs. Pass `WithConnectionPerStream(false)` to keep the previous shared
   connection behavior for many low-throughput streams.
@@ -84,3 +100,5 @@
 ### Deprecations
 
 ### API Changes
+
+- Add `WithCreateRetries(n int) StreamOption` in package `zerobus`.
