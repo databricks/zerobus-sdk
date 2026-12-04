@@ -42,10 +42,11 @@ public final class NativeLoader {
   private static final String LIBRARY_NAME = "zerobus_jni";
   private static final String NATIVE_RESOURCE_PATH = "/native";
 
-  // Bumped with the Rust NATIVE_ABI_VERSION whenever native signatures change, to reject a stale
-  // libzerobus_jni (natives bind by name only, so an old one would read arguments from wrong
-  // slots).
-  static final int EXPECTED_NATIVE_ABI = 3;
+  // Bumped with the Rust NATIVE_ABI_VERSION whenever native signatures change, or the Java members
+  // the native code reads from option objects change, to reject a stale libzerobus_jni (natives
+  // bind by name only, so an old one would read arguments from wrong slots or fail on a missing
+  // member).
+  static final int EXPECTED_NATIVE_ABI = 4;
 
   private static volatile boolean loaded = false;
   private static volatile Throwable loadError = null;
