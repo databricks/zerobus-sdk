@@ -677,9 +677,9 @@ impl ZerobusStream {
 
     /// Gets the list of unacknowledged records.
     ///
-    /// This method should only be called after a stream failure to retrieve records
-    /// that were sent but not acknowledged by the server. These records can be
-    /// re-ingested into a new stream.
+    /// Call after a terminal stream failure and before `close()` releases the native handle.
+    /// To replay JSON records, convert the returned Buffers to UTF-8 strings; protobuf and
+    /// Avro Buffers can be replayed directly.
     ///
     /// # Returns
     ///
@@ -705,8 +705,10 @@ impl ZerobusStream {
     /// - Each ingestRecord() call → 1-element batch
     /// - Each ingestRecords() call → N-element batch
     ///
-    /// Should only be called after stream failure. All records returned as Buffers
-    /// (JSON strings are converted to UTF-8 bytes).
+    /// Should only be called after terminal stream failure and before `close()` releases the
+    /// native handle. All records are returned as Buffers (JSON strings become UTF-8 bytes).
+    /// To replay JSON records, convert the Buffers to UTF-8 strings; protobuf and Avro Buffers
+    /// can be replayed directly.
     ///
     /// # Returns
     ///
@@ -1088,6 +1090,27 @@ impl ZerobusSdk {
     /// rejects, or the stream fails during recovery.
     /// The SDK's workspace URL (Unity Catalog endpoint) is not used in this mode.
     /// Arrow Flight streams (`createArrowStream`) do not support PAT authentication yet.
+    ///
+    /// For token rotation after an authentication failure, `recreateStream()` reuses the
+    /// original token. Instead, replay a terminally failed JSON stream using a new PAT. Here
+    /// `failed` is the failed stream, `tableProperties` and `options` are the values used to
+    /// create it (including `recordType: RecordType.Json`), and `newToken` is the replacement
+    /// PAT. Read batches before `failed.close()` releases the native handle.
+    ///
+    /// ```typescript
+    /// const batches = await failed.getUnackedBatches();
+    /// const next = await sdk.createStreamWithPersonalAccessToken(tableProperties, newToken, options);
+    /// for (const batch of batches) {
+    ///   await next.ingestRecordsOffset(batch.map((record) => record.toString('utf8')));
+    /// }
+    /// await next.flush();
+    /// await failed.close();
+    /// ```
+    ///
+    /// JSON records are returned as UTF-8 Buffers and must be converted back to strings for replay.
+    /// For protobuf and Avro, pass each batch of Buffers directly to `ingestRecordsOffset()` instead.
+    /// Keep `next` open for further ingestion and close it when done. Unacknowledged records may
+    /// already have reached the server, so replay can duplicate them.
     ///
     /// # Arguments
     ///

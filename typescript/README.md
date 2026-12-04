@@ -679,10 +679,27 @@ See [`examples/json/pat.ts`](examples/json/pat.ts) for a complete example.
 
 #### Rotating a personal access token
 
-The SDK cannot refresh a PAT, and `recreateStream()` reuses the original token. After the
-token expires or is revoked, collect `getUnackedBatches()` from the failed stream, create a
-new stream with `createStreamWithPersonalAccessToken(tableProperties, newToken)`, re-ingest
-those batches (for example with `ingestRecordsOffset()`), then close the old stream.
+The SDK cannot refresh a PAT, and `recreateStream()` reuses the original token. After an
+authentication failure, replay a terminally failed JSON stream with a new PAT. Here `failed`
+is the failed stream, `tableProperties` and `options` are the values used to create it
+(including `recordType: RecordType.Json`), and `newToken` is the replacement PAT. Read the
+batches before calling `failed.close()`, which releases the native handle.
+
+```typescript
+const batches = await failed.getUnackedBatches();
+const next = await sdk.createStreamWithPersonalAccessToken(tableProperties, newToken, options);
+for (const batch of batches) {
+    await next.ingestRecordsOffset(batch.map((record) => record.toString('utf8')));
+}
+await next.flush();
+await failed.close();
+```
+
+JSON records are returned as UTF-8 Buffers and must be converted back to strings before
+replay. For protobuf and Avro streams, pass each batch of Buffers directly to
+`ingestRecordsOffset()` instead. Keep `next` open for further ingestion and close it when
+done. Unacknowledged records may already have reached the server, so replay can duplicate
+them.
 
 ### Custom Authentication
 
@@ -1098,9 +1115,11 @@ Returns unacknowledged record payloads as a flat array for inspection purposes.
 **Important:** This can only be called after a terminal stream failure. Do not call
 `stream.close()` first: the TypeScript wrapper releases the underlying stream handle on close.
 
-**Returns:** Array of Buffer containing the raw record payloads
+**Returns:** Array of Buffers containing the raw record payloads. JSON Buffers contain UTF-8
+strings; convert them back to strings for replay. Protobuf and Avro Buffers can be replayed
+directly.
 
-**Use case:** For inspecting unacknowledged individual records when using `ingestRecord()`. **Note:** This method is primarily for debugging and inspection. For recovery, use `recreateStream()` (recommended) or automatic recovery (default).
+**Use case:** For inspecting unacknowledged individual records when using `ingestRecord()`. For recovery, use `recreateStream()` or automatic recovery (default); for PAT rotation, see [Rotating a personal access token](#rotating-a-personal-access-token).
 
 ---
 
@@ -1113,9 +1132,11 @@ Returns unacknowledged records grouped by their original batches for inspection 
 **Important:** This can only be called after a terminal stream failure. Do not call
 `stream.close()` first: the TypeScript wrapper releases the underlying stream handle on close.
 
-**Returns:** Array of arrays, where each inner array represents a batch of records as Buffers
+**Returns:** Array of arrays, where each inner array represents a batch of records as Buffers.
+JSON Buffers contain UTF-8 strings; convert them back to strings for replay. Protobuf and Avro
+Buffers can be replayed directly.
 
-**Use case:** For inspecting unacknowledged batches when using `ingestRecords()`. Preserves the original batch structure. **Note:** This method is primarily for debugging and inspection. For recovery, use `recreateStream()` (recommended) or automatic recovery (default).
+**Use case:** For inspecting unacknowledged batches when using `ingestRecords()`. Preserves the original batch structure. For recovery, use `recreateStream()` or automatic recovery (default); for PAT rotation, see [Rotating a personal access token](#rotating-a-personal-access-token).
 
 **Example:**
 ```typescript

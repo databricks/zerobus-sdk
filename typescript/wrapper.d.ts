@@ -48,10 +48,25 @@ export declare class ZerobusSdk extends NativeZerobusSdk {
    * still requires the workspace URL, but this mode does not use it.
    *
    * Token rotation: the SDK cannot refresh a PAT, and `recreateStream()` reuses the original
-   * token. After the token expires or is revoked, collect `getUnackedBatches()` from the failed
-   * stream, create a new stream with
-   * `createStreamWithPersonalAccessToken(tableProperties, newToken)`, re-ingest those batches,
-   * then close the old stream.
+   * token. After an authentication failure, replay a terminally failed JSON stream using a new
+   * PAT. Here `failed` is the failed stream, `tableProperties` and `options` are the values used
+   * to create it (including `recordType: RecordType.Json`), and `newToken` is the replacement
+   * PAT. Read batches before `failed.close()` releases the native handle.
+   *
+   * ```typescript
+   * const batches = await failed.getUnackedBatches();
+   * const next = await sdk.createStreamWithPersonalAccessToken(tableProperties, newToken, options);
+   * for (const batch of batches) {
+   *   await next.ingestRecordsOffset(batch.map((record) => record.toString('utf8')));
+   * }
+   * await next.flush();
+   * await failed.close();
+   * ```
+   *
+   * JSON records are returned as UTF-8 Buffers and must be converted back to strings for replay.
+   * For protobuf and Avro, pass each batch of Buffers directly to `ingestRecordsOffset()` instead.
+   * Keep `next` open for further ingestion and close it when done. Unacknowledged records may
+   * already have reached the server, so replay can duplicate them.
    *
    * @param tableProperties - The target table and optional schema, as for `createStream`.
    * @param token - The personal access token. An empty token, or one that is not a valid HTTP
