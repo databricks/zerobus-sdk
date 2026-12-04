@@ -18,6 +18,10 @@
   descriptor declares, so callers can inspect a table's columns without parsing
   the descriptor themselves. It accepts the bytes returned by
   `FetchProtoDescriptorFromUC` or passed to `WithProto`.
+- `GetToken` returns the table-scoped OAuth token that `CreateStream` uses, with
+  its expiry, to authenticate Zerobus' other [API
+  protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
+  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
 
 - Behavior change (no API change): stream creation and reconnect retries now wait
   `WithRecoveryBackoff` plus random jitter of up to the same amount, instead of a fixed
@@ -37,6 +41,11 @@
   With the default 2 s base, 4 retries wait 8–16 s in total.
 
 ### Bug Fixes
+
+- A dropped connection or an interrupted response body on an OAuth token or UC
+  schema request (`FetchProtoDescriptorFromUC`) is now retryable. A proactive token
+  refresh that hits one now serves the still-valid cached token instead of failing.
+  Malformed JSON and caller cancellation stay non-retryable.
 
 ### Documentation
 
@@ -84,3 +93,7 @@
 ### Deprecations
 
 ### API Changes
+
+- Add `GetToken(ctx, workspaceURL, tableName, clientID, clientSecret,
+  workspaceID)` and the `OAuthToken` type (`AccessToken`, `ExpiresAt`), whose
+  `String` and `GoString` redact the access token.
