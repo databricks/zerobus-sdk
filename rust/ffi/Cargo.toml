@@ -11,10 +11,15 @@ publish = false
 # Published FFI artifacts remain the static and dynamic libraries.
 crate-type = ["rlib", "staticlib", "cdylib"]
 
+[features]
+default = []
+# Personal access token auth (Private Preview; needs server-side enablement).
+# Exports `zerobus_sdk_create_stream_with_pat[_async]`; `zerobus.h` declares
+# them under `ZEROBUS_PAT_AUTH`. No new dependencies or toolchain floor.
+pat-auth = ["databricks-zerobus-ingest-sdk/pat-auth"]
+
 [dependencies]
-# `pat-auth` is always on, as in the Python binding: it adds no dependencies or
-# toolchain floor, and server-side enablement gates the Private Preview.
-databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.0.0", features = ["arrow-flight", "internal-arrow-c-data", "pat-auth", "testing"] }
+databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.0.0", features = ["arrow-flight", "internal-arrow-c-data", "testing"] }
 
 # Arrow IPC fallback plus schema and unacknowledged-batch serialization.
 arrow-ipc.workspace = true

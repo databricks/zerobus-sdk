@@ -70,9 +70,8 @@ enum StreamCreateAuth {
         client_id: String,
         client_secret: String,
     },
-    PersonalAccessToken {
-        token: String,
-    },
+    #[cfg(feature = "pat-auth")]
+    PersonalAccessToken { token: String },
     HeadersProvider {
         // A fully-constructed provider. It is built by the FFI entry point
         // *before* any fallible work so that it owns `user_data`/`free_user_data`
@@ -103,6 +102,7 @@ async fn build_stream_from_parts(
             .stream_builder()
             .table(table_name)
             .oauth(client_id, client_secret),
+        #[cfg(feature = "pat-auth")]
         StreamCreateAuth::PersonalAccessToken { token } => sdk_ref
             .stream_builder()
             .table(table_name)
@@ -444,6 +444,9 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
 
         let sdk_ptr = SendPtr::new(sdk);
         let callback_user_data = SendPtr::new(user_data);
+        // Written before the spawn: the callback can run on a runtime thread
+        // before this function returns, and the caller may release `result` in it.
+        write_success_result(result);
         RUNTIME.spawn(async move {
             let callback_result = match validate_sdk_ptr(sdk_ptr.get()) {
                 Ok(sdk_ref) => match build_stream_from_parts(
@@ -485,8 +488,6 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
                 callback_user_data.get(),
             );
         });
-
-        write_success_result(result);
         true
     })
 }
@@ -504,8 +505,11 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
 /// because a PAT cannot be refreshed. The workspace URL is not used for PAT
 /// streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
 /// passed as `zerobus_sdk_new`'s `unity_catalog_url`). Not available for Arrow
-/// Flight streams; use `zerobus_sdk_create_arrow_stream` or
+/// Flight streams yet; use `zerobus_sdk_create_arrow_stream` or
 /// `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+///
+/// Exported only when the library is built with the `pat-auth` Cargo feature;
+/// define `ZEROBUS_PAT_AUTH` before including `zerobus.h` to declare it.
 ///
 /// `token` is copied before this function returns; the caller keeps ownership
 /// of it. An empty token fails with a non-retryable error.
@@ -517,6 +521,7 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
 /// `options` to a valid `CStreamConfigurationOptions`, and `result` to a
 /// writable `CResult` whose `error_message` is NULL (for example
 /// `CResult r = {0};`).
+#[cfg(feature = "pat-auth")]
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_pat(
     sdk: *mut CZerobusSdk,
@@ -609,8 +614,11 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
 /// because a PAT cannot be refreshed. The workspace URL is not used for PAT
 /// streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
 /// passed as `zerobus_sdk_new`'s `unity_catalog_url`). Not available for Arrow
-/// Flight streams; use `zerobus_sdk_create_arrow_stream` or
+/// Flight streams yet; use `zerobus_sdk_create_arrow_stream` or
 /// `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+///
+/// Exported only when the library is built with the `pat-auth` Cargo feature;
+/// define `ZEROBUS_PAT_AUTH` before including `zerobus.h` to declare it.
 ///
 /// `token` is copied before this function returns; the caller keeps ownership
 /// of it. An empty token is reported through the callback as a non-retryable
@@ -625,6 +633,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
 /// `error_message` is NULL (for example `CResult r = {0};`). `user_data` is
 /// passed to `callback` unchanged; keeping it valid is the caller's
 /// responsibility.
+#[cfg(feature = "pat-auth")]
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
     sdk: *mut CZerobusSdk,
@@ -680,6 +689,8 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
 
         let sdk_ptr = SendPtr::new(sdk);
         let callback_user_data = SendPtr::new(user_data);
+        // Before the spawn; see `zerobus_sdk_create_stream_async`.
+        write_success_result(result);
         RUNTIME.spawn(async move {
             let callback_result = match validate_sdk_ptr(sdk_ptr.get()) {
                 Ok(sdk_ref) => match build_stream_from_parts(
@@ -718,8 +729,6 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
                 callback_user_data.get(),
             );
         });
-
-        write_success_result(result);
         true
     })
 }
@@ -921,6 +930,8 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
 
         let sdk_ptr = SendPtr::new(sdk);
         let callback_user_data = SendPtr::new(callback_user_data);
+        // Before the spawn; see `zerobus_sdk_create_stream_async`.
+        write_success_result(result);
         RUNTIME.spawn(async move {
             let callback_result = match validate_sdk_ptr(sdk_ptr.get()) {
                 Ok(sdk_ref) => match build_stream_from_parts(
@@ -959,8 +970,6 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
                 callback_user_data.get(),
             );
         });
-
-        write_success_result(result);
         true
     })
 }
