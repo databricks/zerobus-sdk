@@ -68,9 +68,13 @@ type Config struct {
 	// Recovery controls whether stream reconnection is attempted on failure. The
 	// zero value (RecoveryEnabled) recovers; set RecoveryDisabled to opt out.
 	Recovery RecoverySetting
-	// RecoveryRetries limits consecutive reconnect failures.
+	// RecoveryRetries limits consecutive reconnect failures. Recovery after a
+	// lost stream gets RecoveryRetries+1 reconnect attempts (see afterLostStream
+	// in supervise).
 	RecoveryRetries int
-	// RecoveryBackoff is the fixed wait between reconnect attempts.
+	// RecoveryBackoff is the base wait between reconnect attempts. Each wait is
+	// this value plus random jitter of up to the same amount. A longer server
+	// RetryInfo delay takes the place of this value in both; see retryDelay.
 	RecoveryBackoff time.Duration
 	// RecoveryTimeout bounds each Open attempt.
 	RecoveryTimeout time.Duration

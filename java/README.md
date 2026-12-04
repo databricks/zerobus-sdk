@@ -14,6 +14,7 @@ The Databricks Zerobus Ingest SDK for Java provides a high-performance client fo
   - [Protocol Buffers Examples](#protocol-buffers-examples)
   - [JSON Examples](#json-examples)
   - [Arrow Flight Examples](#arrow-flight-examples)
+- [Persistent Streams (In Development)](#persistent-streams-in-development)
 - [Authentication](#authentication)
   - [TLS Configuration](#tls-configuration)
   - [Binary Headers](#binary-headers)
@@ -38,6 +39,7 @@ The Databricks Zerobus Ingest SDK for Java provides a high-performance client fo
 - **JSON support**: Ingest JSON records without Protocol Buffer schemas
 - **Arrow Flight**: Columnar ingestion of Apache Arrow `VectorSchemaRoot` batches
 - **Avro** *(Beta)*: Ingest Avro record objects (need Java 11+) or pre-encoded datums (see [Avro Examples](#avro-examples))
+- **Persistent streams** *(In Development)*: Resume a stream by its stream ID after a restart (see [Persistent Streams](#persistent-streams-in-development))
 - **Offset-based API**: Low-overhead alternative to CompletableFuture for high throughput
 - **OAuth 2.0 authentication**: Secure authentication with client credentials
 - **Custom authentication**: Supply request headers with `HeadersProvider`
@@ -780,6 +782,90 @@ though metadata such as `avro.java.string` or docs is ignored.
 
 ---
 
+## Persistent Streams (In Development)
+
+A persistent (Eos) stream records its identity and committed offset on the server. After a
+restart, you resume the same stream by its stream ID.
+
+Persistent streams support JSON and Protocol Buffer records. They authenticate with OAuth or a
+custom `HeadersProvider`. They do not support Arrow Flight, Avro, or external-IdP federation.
+
+> **In development.** The persistent stream API in the Rust core is in development. It can
+> change in a minor release.
+
+```java
+PersistentStreamBuilder.PersistentJsonStreamBuilder builder = sdk.persistentStreamBuilder()
+        .table("catalog.schema.events")
+        .oauth(clientId, clientSecret)
+        .json();
+
+// First run: create a stream. The server assigns the stream ID.
+// Later runs: resume the stream with the saved stream ID.
+String savedId = System.getenv("ZEROBUS_PERSISTENT_STREAM_ID");
+ZerobusPersistentJsonStream stream;
+if (savedId != null) {
+    stream = builder.resume(savedId).join(); // use the same table and record format
+    System.out.println(stream.getResumeWatermark()); // committed offset, or Optional.empty
+} else {
+    stream = builder.build().join();
+    System.out.println("Save this stream ID to resume later: " + stream.getStreamId());
+}
+
+// Each ingestRecordOffset() call uses one offset, so records.get(i) has offset i.
+// The records up to the committed offset are already in the table: send only the rest.
+long next = stream.getResumeWatermark().map(w -> w + 1).orElse(0L);
+for (long i = next; i < records.size(); i++) {
+    stream.ingestRecordOffset(records.get((int) i));
+}
+stream.flush();
+stream.close(); // ends this connection only; the stream stays available to resume
+```
+
+Run the program once with no stream ID. Save the printed stream ID. After a restart, run it
+again with the saved ID. `getResumeWatermark()` is empty when the server has committed nothing
+yet. This is always the case for a new stream, and it can also be the case after `resume()`.
+
+For Protocol Buffer records, call `compiledProto(descriptorProto)` instead of `json()`. It returns
+a builder for a `ZerobusPersistentProtoStream`.
+
+### Recovering after a failure
+
+Save the stream ID as soon as `build()` returns, before you ingest any record. If the process
+stops before you save it, you cannot resume the stream.
+
+A persistent stream has no `getUnackedRecords()` and no `recreateStream()`. To recover, follow
+these steps:
+
+1. Close the failed stream with `close()`. Try-with-resources does this for you. A `flush()` or
+   `waitForOffset()` timeout does not close the stream.
+2. Call `resume(streamId)` with the same table and record format.
+3. Read `getResumeWatermark()`. This is the last offset the server committed, or empty if it
+   committed nothing.
+4. Send again every record that your source holds after that offset. If `getResumeWatermark()`
+   is empty, send again every record.
+
+The SDK does not store your records. Your application must know which of its records match
+which offsets, for example by storing its own source position with each batch.
+
+Use one process per stream ID. The SDK does not check whether another client has resumed the
+same stream.
+
+`PersistentStreamBuilder` has the same shared setters as `StreamBuilder`: `table`, `oauth`,
+`headersProvider`, `recovery`, `recoveryTimeoutMs`, `recoveryBackoffMs`, `recoveryRetries`,
+`serverLackOfAckTimeoutMs`, `flushTimeoutMs`, `maxInflightRecords`, and `ackCallback`. Unset
+values use the SDK defaults. Of `oauth` and `headersProvider`, the last call wins.
+
+`ZerobusPersistentJsonStream` and `ZerobusPersistentProtoStream` have the same
+`ingestRecordOffset()` and `ingestRecordsOffset()` overloads as `ZerobusJsonStream` and
+`ZerobusProtoStream`, and also `waitForOffset()`, `flush()`, `close()`, `isClosed()`,
+`getStreamId()`, and `getResumeWatermark()`. They have no `getUnacked*()` methods and no
+future-based `ingestRecord()`.
+
+See [`examples/json/PersistentStreamExample.java`](examples/json/PersistentStreamExample.java). It
+reads the optional `ZEROBUS_PERSISTENT_STREAM_ID` environment variable.
+
+---
+
 ## Authentication
 
 OAuth client credentials are the default authentication mechanism. For personal access tokens,
@@ -1097,7 +1183,7 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
 | `maxInflightRecords` | 1000000 | Maximum number of unacknowledged records |
 | `recovery` | true | Enable automatic stream recovery |
 | `recoveryTimeoutMs` | 15000 | Timeout for recovery operations (ms) |
-| `recoveryBackoffMs` | 2000 | Delay between recovery attempts (ms) |
+| `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
 | `recoveryRetries` | 4 | Maximum number of recovery attempts |
 | `flushTimeoutMs` | 300000 | Timeout for flush operations (ms) |
 | `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms) |
@@ -1112,7 +1198,7 @@ Used with `ZerobusArrowStream`. Build via `ArrowStreamConfigurationOptions.build
 | `maxInflightBatches` | 1000 | Maximum number of unacknowledged Arrow batches |
 | `recovery` | true | Enable automatic stream recovery |
 | `recoveryTimeoutMs` | 15000 | Timeout for recovery operations (ms) |
-| `recoveryBackoffMs` | 2000 | Delay between recovery attempts (ms) |
+| `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a server-initiated rotation waits 0.5 to 1.5 times this value |
 | `recoveryRetries` | 4 | Maximum number of recovery attempts |
 | `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms) |
 | `flushTimeoutMs` | 300000 | Timeout for flush operations (ms) |
@@ -1294,6 +1380,11 @@ and create an SDK with the same defaults.
 StreamBuilder streamBuilder()
 ```
 Returns a fluent [`StreamBuilder`](#streambuilder) for creating JSON, Protocol Buffer, or Arrow Flight streams. This is the recommended way to create streams.
+
+```java
+PersistentStreamBuilder persistentStreamBuilder()
+```
+Returns a [`PersistentStreamBuilder`](#persistentstreambuilder-in-development) for creating or resuming a persistent stream. _In development._ See [Persistent Streams](#persistent-streams-in-development).
 
 ```java
 <RecordType extends Message> CompletableFuture<ZerobusStream<RecordType>> createStream(
@@ -1597,6 +1688,61 @@ Returns unacknowledged batches as serialized Arrow IPC byte arrays. After the st
 
 ---
 
+### PersistentStreamBuilder (In Development)
+
+Builder for persistent streams, returned by [`ZerobusSdk.persistentStreamBuilder()`](#zerobussdk). It has the same shared setters as [`StreamBuilder`](#streambuilder), without `federatedAuth`. See [Persistent Streams](#persistent-streams-in-development).
+
+```java
+PersistentStreamBuilder table(String tableName)
+PersistentStreamBuilder oauth(String clientId, String clientSecret)
+PersistentStreamBuilder headersProvider(HeadersProvider headersProvider)
+PersistentStreamBuilder recovery(boolean recovery)
+PersistentStreamBuilder recoveryTimeoutMs(int ms)
+PersistentStreamBuilder recoveryBackoffMs(int ms)
+PersistentStreamBuilder recoveryRetries(int n)
+PersistentStreamBuilder serverLackOfAckTimeoutMs(int ms)
+PersistentStreamBuilder flushTimeoutMs(int ms)
+PersistentStreamBuilder maxInflightRecords(int n)
+PersistentStreamBuilder ackCallback(AckCallback callback)
+
+// Format selection -> typed sub-builder:
+PersistentJsonStreamBuilder  json()
+PersistentProtoStreamBuilder compiledProto(DescriptorProto descriptorProto)
+```
+
+Each sub-builder has `build()`, which opens a new stream, and `resume(String streamId)`, which reconnects to an existing stream:
+
+```java
+CompletableFuture<ZerobusPersistentJsonStream>  PersistentJsonStreamBuilder.build()
+CompletableFuture<ZerobusPersistentJsonStream>  PersistentJsonStreamBuilder.resume(String streamId)
+CompletableFuture<ZerobusPersistentProtoStream> PersistentProtoStreamBuilder.build()
+CompletableFuture<ZerobusPersistentProtoStream> PersistentProtoStreamBuilder.resume(String streamId)
+```
+
+---
+
+### ZerobusPersistentJsonStream / ZerobusPersistentProtoStream (In Development)
+
+Persistent streams for JSON and Protocol Buffer ingestion. Use [`PersistentStreamBuilder`](#persistentstreambuilder-in-development) to create or resume instances.
+
+**Ingestion:** the same `ingestRecordOffset()` and `ingestRecordsOffset()` overloads as [`ZerobusJsonStream`](#zerobusjsonstream) and [`ZerobusProtoStream`](#zerobusprotostream).
+
+**Stream identity:**
+
+```java
+String getStreamId()
+```
+Returns the stream ID. Save it to resume the stream later.
+
+```java
+Optional<Long> getResumeWatermark()
+```
+Returns the offset that the server had committed when the stream opened, or empty if the server had committed nothing. The value does not change after the stream opens.
+
+**Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`, `getTableName()`, `getOptions()`. `close()` ends this connection only; the stream stays available to resume. There are no `getUnacked*()` methods.
+
+---
+
 ### ArrowStreamConfigurationOptions
 
 Configuration options for `ZerobusArrowStream`. Build via `ArrowStreamConfigurationOptions.builder()`. See [Arrow Stream Configuration Options](#arrow-stream-configuration-options) for the full table of fields and defaults.
@@ -1742,7 +1888,7 @@ Sets the recovery operation timeout in milliseconds (default: 15000).
 ```java
 StreamConfigurationOptionsBuilder setRecoveryBackoffMs(int recoveryBackoffMs)
 ```
-Sets the delay between recovery attempts in milliseconds (default: 2000).
+Sets the base delay between stream creation and recovery retries in milliseconds (default: 2000). Each wait is this value plus random jitter of up to the same amount, so it lies between this value and twice this value. A longer server RetryInfo delay takes the place of this value in both, so a 60 s delay waits 60 to 120 s.
 
 ```java
 StreamConfigurationOptionsBuilder setRecoveryRetries(int recoveryRetries)

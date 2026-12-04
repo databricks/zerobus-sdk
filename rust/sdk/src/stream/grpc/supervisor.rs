@@ -13,8 +13,6 @@ use std::sync::Arc;
 
 use tokio::sync::RwLock;
 use tokio::time::Duration;
-use tokio_retry::strategy::FixedInterval;
-use tokio_retry::RetryIf;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::{debug, error, info, instrument, warn};
@@ -22,6 +20,7 @@ use tracing::{debug, error, info, instrument, warn};
 use super::transport::GrpcConnectionMode;
 use super::types::{CallbackMessage, OneshotMap, RecordLandingZone};
 use super::{ZerobusStream, STREAM_TEARDOWN_DRAIN_TIMEOUT_MS};
+use crate::backoff::{retry_delay, retry_with_delays};
 use crate::errors::should_retry_initial_connection;
 use crate::grpc_channel::GrpcChannelSource;
 use crate::grpc_status::{GrpcCode, GrpcStatus};
@@ -69,6 +68,11 @@ impl ZerobusStream {
         callback_tx: Option<tokio::sync::mpsc::UnboundedSender<CallbackMessage>>,
     ) -> ZerobusResult<()> {
         let mut initial_stream_creation = true;
+        // Whether the previous connection ended in a (retryable) failure rather
+        // than a clean server-initiated close, and the server's RetryInfo delay
+        // for that failure, if any.
+        let mut reconnect_after_failure = false;
+        let mut reconnect_server_delay: Option<Duration> = None;
         let mut stream_init_result_tx = Some(stream_init_result_tx);
         // One-shot budget: initial setup may spend a single recovery retry to refresh a
         // stale credential after an auth rejection. Reconnect iterations never consume it,
@@ -97,9 +101,24 @@ impl ZerobusStream {
             let landing_zone_receiver = Arc::clone(&landing_zone);
             let landing_zone_recovery = Arc::clone(&landing_zone);
 
-            // 1. Create a stream.
-            let strategy = FixedInterval::from_millis(options.recovery_backoff_ms)
-                .take(options.recovery_retries as usize);
+            // 1. Create a stream. After a failure, wait before the first reconnect so
+            // that streams the server drops together don't all reconnect together. A
+            // clean server-initiated close still reconnects immediately, as before.
+            // The wait honors the server's RetryInfo delay when it sent one.
+            if reconnect_after_failure {
+                let delay = retry_delay(options.recovery_backoff_ms, reconnect_server_delay);
+                info!(
+                    backoff_ms = delay.as_millis() as u64,
+                    "Waiting before reconnecting after stream failure"
+                );
+                tokio::select! {
+                    _ = cancellation_token.cancelled() => {
+                        debug!("Supervisor task cancelled during recovery backoff, exiting");
+                        return Ok(());
+                    }
+                    _ = tokio::time::sleep(delay) => {}
+                }
+            }
 
             // Initial setup may refresh one stale credential (auth rejection consumes the
             // one-shot budget); reconnect keeps the plain `recovery && is_retryable()` rule
@@ -179,7 +198,13 @@ impl ZerobusStream {
                     options.recovery && e.is_retryable()
                 }
             };
-            let creation = RetryIf::spawn(strategy, create_attempt, should_retry).await;
+            let creation = retry_with_delays(
+                options.recovery_backoff_ms,
+                options.recovery_retries,
+                create_attempt,
+                should_retry,
+            )
+            .await;
 
             let connection = match creation {
                 Ok(connection) => connection,
@@ -352,6 +377,14 @@ impl ZerobusStream {
             };
 
             // 5. Handle errors.
+            // A clean end of stream from the server (an OK status) is not a
+            // failure: the next connection opens without waiting, as before.
+            reconnect_after_failure = match &result {
+                Ok(()) => false,
+                Err(ZerobusError::StreamClosedError(status)) => status.code() != GrpcCode::Ok,
+                Err(_) => true,
+            };
+            reconnect_server_delay = result.as_ref().err().and_then(|e| e.server_retry_delay());
             if let Err(error) = result {
                 // A clean end-of-stream (status OK) after shutdown started
                 // is not a failure: a `recovery(false)` multiplexed stream

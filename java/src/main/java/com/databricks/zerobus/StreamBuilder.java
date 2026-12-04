@@ -133,7 +133,13 @@ public final class StreamBuilder {
   }
 
   /**
-   * Sets the backoff delay between recovery attempts.
+   * Sets the base backoff delay between retry attempts.
+   *
+   * <p>This is the base delay before retrying stream creation or recovery. The SDK waits at least
+   * this long. Each wait is this value plus random jitter of up to the same amount, so it lies
+   * between this value and twice this value. A longer server RetryInfo delay takes the place of
+   * this value in both, so a 60 s delay waits 60 to 120 s. A value of 0 retries immediately unless
+   * the server sends a RetryInfo delay.
    *
    * @param recoveryBackoffMs the recovery backoff delay in milliseconds
    * @return this builder for method chaining
@@ -266,6 +272,24 @@ public final class StreamBuilder {
       throw new IllegalStateException(
           "authentication is required: call oauth(), headersProvider(), or federatedAuth()");
     }
+  }
+
+  // Read by PersistentStreamBuilder, which keeps its shared settings in a StreamBuilder.
+
+  String getTableName() {
+    return tableName;
+  }
+
+  String getClientId() {
+    return clientId;
+  }
+
+  String getClientSecret() {
+    return clientSecret;
+  }
+
+  HeadersProvider getHeadersProvider() {
+    return headersProvider;
   }
 
   // Numeric setters cross the JNI boundary and are cast to unsigned Rust integers (usize / u64 /
