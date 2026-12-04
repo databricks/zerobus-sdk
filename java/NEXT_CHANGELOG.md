@@ -7,10 +7,6 @@
 - This version requires a `libzerobus_jni` built from the same release. If you
   load the library from `java.library.path`, rebuild it before you upgrade. The
   SDK rejects an older library when it loads.
-- This version requires a `libzerobus_jni` built from the same release, even if
-  you don't use `getToken()`. If you load the library from `java.library.path`,
-  rebuild it before upgrading: the SDK tries that path first and fails to load an
-  older library instead of falling back to the bundled one.
 
 ### New Features and Improvements
 
@@ -54,9 +50,9 @@
 
 - The JNI library enables the Rust SDK's `eos` feature and adds the native
   methods for persistent streams. The native ABI version is now 4.
-- Bumped the native JNI ABI version to 4 for the new `nativeGetToken` method.
-  Release a `jni/v*` build from this source before the Java release, and rebuild
-  any laptop-built macOS dylibs that `release-java.yml` imports through
+- Native ABI version 4 also covers the new `nativeGetToken` method. Release a
+  `jni/v*` build from this source before the Java release, and rebuild any
+  laptop-built macOS dylibs that `release-java.yml` imports through
   `macos-binaries-release`.
 
 ### Breaking Changes
