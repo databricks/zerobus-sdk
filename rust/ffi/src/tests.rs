@@ -8,7 +8,7 @@ use crate::{
     zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_stream,
     zerobus_sdk_create_stream_async, zerobus_sdk_create_stream_with_headers_provider_async,
     zerobus_sdk_free, zerobus_sdk_recreate_stream_async, zerobus_stream_close_async,
-    zerobus_stream_flush_async, zerobus_stream_get_unacked_records_async,
+    zerobus_stream_flush_async, zerobus_stream_free, zerobus_stream_get_unacked_records_async,
     zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
     zerobus_stream_ingest_proto_record_async, zerobus_stream_ingest_proto_records_async,
     zerobus_stream_wait_for_offset_async, CHeaders, CRecordArray, CRecordType, CResult,
@@ -418,59 +418,12 @@ fn test_create_stream_retryable_error_sets_retryable_flag() {
 
 #[test]
 fn test_create_stream_async_reports_completion_error_via_callback() {
-    extern "C" fn create_callback(
-        stream: *mut crate::CZerobusStream,
-        result: *const CResult,
-        user_data: *mut std::ffi::c_void,
-    ) {
-        let sender = unsafe { &*(user_data as *const mpsc::Sender<(bool, bool, bool, String)>) };
-        let result_ref = unsafe { &*result };
-        let error_message = if result_ref.error_message.is_null() {
-            String::new()
-        } else {
-            unsafe { CStr::from_ptr(result_ref.error_message) }
-                .to_string_lossy()
-                .into_owned()
-        };
-        sender
-            .send((
-                stream.is_null(),
-                result_ref.success,
-                result_ref.is_retryable,
-                error_message,
-            ))
-            .unwrap();
-    }
-
-    let endpoint_c = CString::new("http://127.0.0.1:1").unwrap();
-    let uc_c = CString::new("http://127.0.0.1:1").unwrap();
-    let builder = zerobus_sdk_builder_new();
-    zerobus_sdk_builder_endpoint(builder, endpoint_c.as_ptr());
-    zerobus_sdk_builder_unity_catalog_url(builder, uc_c.as_ptr());
-    zerobus_sdk_builder_disable_tls(builder);
-
-    let mut build_result = CResult {
-        success: false,
-        error_message: ptr::null_mut(),
-        is_retryable: false,
-    };
-    let sdk = zerobus_sdk_builder_build(builder, &mut build_result as *mut CResult);
-    assert!(build_result.success, "SDK build should succeed");
-    assert!(!sdk.is_null(), "SDK pointer should be non-null");
-
+    let sdk = build_unreachable_sdk();
     let table = CString::new("main.default.events").unwrap();
     let client_id = CString::new("client-id").unwrap();
     let client_secret = CString::new("client-secret").unwrap();
-    let mut create_result = CResult {
-        success: false,
-        error_message: ptr::null_mut(),
-        is_retryable: false,
-    };
-    let (sender, receiver): (
-        mpsc::Sender<(bool, bool, bool, String)>,
-        mpsc::Receiver<(bool, bool, bool, String)>,
-    ) = mpsc::channel();
-    let sender = Box::new(sender);
+    let mut create_result = unwritten_result();
+    let (user_data, receiver) = create_stream_outcome_channel();
 
     let started = zerobus_sdk_create_stream_async(
         sdk,
@@ -480,13 +433,11 @@ fn test_create_stream_async_reports_completion_error_via_callback() {
         client_id.as_ptr(),
         client_secret.as_ptr(),
         ptr::null(),
-        create_callback,
-        Box::as_ref(&sender) as *const _ as *mut std::ffi::c_void,
+        send_create_stream_outcome,
+        user_data,
         &mut create_result as *mut CResult,
     );
-
-    assert!(started, "create_stream_async should schedule the task");
-    assert!(create_result.success, "scheduling result should succeed");
+    assert_create_stream_scheduled(started, user_data, &create_result, "create_stream_async");
 
     let (stream_is_null, callback_success, callback_retryable, callback_message) = receiver
         .recv_timeout(Duration::from_secs(2))
@@ -505,7 +456,6 @@ fn test_create_stream_async_reports_completion_error_via_callback() {
         "callback should surface the create error"
     );
 
-    drop(sender);
     zerobus_sdk_free(sdk);
 }
 
@@ -519,57 +469,10 @@ fn test_create_stream_with_headers_provider_async_reports_completion_error_via_c
         }
     }
 
-    extern "C" fn create_callback(
-        stream: *mut crate::CZerobusStream,
-        result: *const CResult,
-        user_data: *mut std::ffi::c_void,
-    ) {
-        let sender = unsafe { &*(user_data as *const mpsc::Sender<(bool, bool, bool, String)>) };
-        let result_ref = unsafe { &*result };
-        let error_message = if result_ref.error_message.is_null() {
-            String::new()
-        } else {
-            unsafe { CStr::from_ptr(result_ref.error_message) }
-                .to_string_lossy()
-                .into_owned()
-        };
-        sender
-            .send((
-                stream.is_null(),
-                result_ref.success,
-                result_ref.is_retryable,
-                error_message,
-            ))
-            .unwrap();
-    }
-
-    let endpoint_c = CString::new("http://127.0.0.1:1").unwrap();
-    let uc_c = CString::new("http://127.0.0.1:1").unwrap();
-    let builder = zerobus_sdk_builder_new();
-    zerobus_sdk_builder_endpoint(builder, endpoint_c.as_ptr());
-    zerobus_sdk_builder_unity_catalog_url(builder, uc_c.as_ptr());
-    zerobus_sdk_builder_disable_tls(builder);
-
-    let mut build_result = CResult {
-        success: false,
-        error_message: ptr::null_mut(),
-        is_retryable: false,
-    };
-    let sdk = zerobus_sdk_builder_build(builder, &mut build_result as *mut CResult);
-    assert!(build_result.success, "SDK build should succeed");
-    assert!(!sdk.is_null(), "SDK pointer should be non-null");
-
+    let sdk = build_unreachable_sdk();
     let table = CString::new("main.default.events").unwrap();
-    let mut create_result = CResult {
-        success: false,
-        error_message: ptr::null_mut(),
-        is_retryable: false,
-    };
-    let (sender, receiver): (
-        mpsc::Sender<(bool, bool, bool, String)>,
-        mpsc::Receiver<(bool, bool, bool, String)>,
-    ) = mpsc::channel();
-    let sender = Box::new(sender);
+    let mut create_result = unwritten_result();
+    let (user_data, receiver) = create_stream_outcome_channel();
 
     let started = zerobus_sdk_create_stream_with_headers_provider_async(
         sdk,
@@ -580,16 +483,16 @@ fn test_create_stream_with_headers_provider_async_reports_completion_error_via_c
         ptr::null_mut(),
         None,
         ptr::null(),
-        create_callback,
-        Box::as_ref(&sender) as *const _ as *mut std::ffi::c_void,
+        send_create_stream_outcome,
+        user_data,
         &mut create_result as *mut CResult,
     );
-
-    assert!(
+    assert_create_stream_scheduled(
         started,
-        "create_stream_with_headers_provider_async should schedule the task"
+        user_data,
+        &create_result,
+        "create_stream_with_headers_provider_async",
     );
-    assert!(create_result.success, "scheduling result should succeed");
 
     let (stream_is_null, callback_success, callback_retryable, callback_message) = receiver
         .recv_timeout(Duration::from_secs(2))
@@ -608,8 +511,317 @@ fn test_create_stream_with_headers_provider_async_reports_completion_error_via_c
         "callback should surface the create error"
     );
 
-    drop(sender);
     zerobus_sdk_free(sdk);
+}
+
+// Points at a closed local port, so a create that reaches the network fails with
+// a retryable connection error. A non-retryable failure therefore comes from
+// local validation, which is how the empty-token tests tell the two apart.
+fn build_unreachable_sdk() -> *mut crate::CZerobusSdk {
+    let endpoint_c = CString::new("http://127.0.0.1:1").unwrap();
+    let uc_c = CString::new("http://127.0.0.1:1").unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint_c.as_ptr());
+    zerobus_sdk_builder_unity_catalog_url(builder, uc_c.as_ptr());
+    zerobus_sdk_builder_disable_tls(builder);
+
+    let mut build_result = unwritten_result();
+    let sdk = zerobus_sdk_builder_build(builder, &mut build_result as *mut CResult);
+    assert!(build_result.success, "SDK build should succeed");
+    assert!(!sdk.is_null(), "SDK pointer should be non-null");
+    sdk
+}
+
+// (stream_is_null, success, is_retryable, error_message) as the create callback saw them.
+type CreateStreamOutcome = (bool, bool, bool, String);
+
+// The callback owns the boxed sender, so it never touches memory the test
+// thread dropped after giving up on the receive.
+fn create_stream_outcome_channel() -> (*mut std::ffi::c_void, mpsc::Receiver<CreateStreamOutcome>) {
+    let (sender, receiver) = mpsc::channel::<CreateStreamOutcome>();
+    (
+        Box::into_raw(Box::new(sender)) as *mut std::ffi::c_void,
+        receiver,
+    )
+}
+
+// `user_data` must come from `create_stream_outcome_channel`. The `CResult` is
+// only valid during the call, so the message is copied before it is sent. A
+// panic here would abort, so a receiver that already timed out is ignored.
+extern "C" fn send_create_stream_outcome(
+    stream: *mut crate::CZerobusStream,
+    result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    let sender = unsafe { Box::from_raw(user_data as *mut mpsc::Sender<CreateStreamOutcome>) };
+    let result_ref = unsafe { &*result };
+    let error_message = if result_ref.error_message.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(result_ref.error_message) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    let _ = sender.send((
+        stream.is_null(),
+        result_ref.success,
+        result_ref.is_retryable,
+        error_message,
+    ));
+    if !stream.is_null() {
+        zerobus_stream_free(stream);
+    }
+}
+
+// `user_data` must come from `create_stream_outcome_channel`. Every entry point
+// returns false only before it spawns, so the callback never runs and the boxed
+// sender is reclaimed here instead of leaking when the assert fails.
+fn assert_create_stream_scheduled(
+    started: bool,
+    user_data: *mut std::ffi::c_void,
+    create_result: &CResult,
+    entry_point: &str,
+) {
+    if !started {
+        drop(unsafe { Box::from_raw(user_data as *mut mpsc::Sender<CreateStreamOutcome>) });
+    }
+    assert!(started, "{entry_point} should schedule the task");
+    assert!(create_result.success, "scheduling result should succeed");
+}
+
+#[cfg(feature = "pat-auth")]
+mod pat_auth {
+    use super::*;
+    use crate::{zerobus_sdk_create_stream_with_pat, zerobus_sdk_create_stream_with_pat_async};
+
+    // Upper bound on waiting for a create callback in `create_stream_with_pat_async_outcome`.
+    const CREATE_CALLBACK_RECV_TIMEOUT: Duration = Duration::from_secs(10);
+
+    // JSON keeps the descriptor check out of the way, so the token is what's validated.
+    // Recovery is off and the 2 s `recovery_timeout_ms` cap is well below the
+    // `CREATE_CALLBACK_RECV_TIMEOUT` that `create_stream_with_pat_async_outcome`
+    // waits, so a create that reaches the closed port always fails in time.
+    fn json_stream_config() -> crate::CStreamConfigurationOptions {
+        let mut opts = zerobus_get_default_config();
+        opts.record_type = 2; // CRecordType::Json
+        opts.recovery = false;
+        opts.recovery_timeout_ms = 2_000;
+        opts
+    }
+
+    // Schedules a PAT create on `sdk` and returns what its callback reported.
+    fn create_stream_with_pat_async_outcome(
+        sdk: *mut crate::CZerobusSdk,
+        token: &CStr,
+    ) -> CreateStreamOutcome {
+        let table = CString::new("main.default.events").unwrap();
+        let opts = json_stream_config();
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
+
+        let started = zerobus_sdk_create_stream_with_pat_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            token.as_ptr(),
+            &opts as *const _,
+            send_create_stream_outcome,
+            user_data,
+            &mut create_result as *mut CResult,
+        );
+        assert_create_stream_scheduled(
+            started,
+            user_data,
+            &create_result,
+            "create_stream_with_pat_async",
+        );
+
+        receiver
+            .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+            .expect("callback should be invoked")
+    }
+
+    #[test]
+    fn test_create_stream_with_pat_empty_token_is_non_retryable_error() {
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("main.default.events").unwrap();
+        let token = CString::new("").unwrap();
+        let opts = json_stream_config();
+        let mut create_result = presumed_success_result();
+
+        let stream = zerobus_sdk_create_stream_with_pat(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            token.as_ptr(),
+            &opts as *const _,
+            &mut create_result as *mut CResult,
+        );
+
+        assert!(stream.is_null(), "an empty token must not create a stream");
+        let (success, retryable, msg) = drain_result(&mut create_result);
+        assert!(!success, "result should indicate failure");
+        assert!(
+            !retryable,
+            "an empty token is a caller error and must not be retryable"
+        );
+        assert!(
+            msg.contains("personal access token must not be empty"),
+            "unexpected error message: {msg}"
+        );
+
+        zerobus_sdk_free(sdk);
+    }
+
+    #[test]
+    fn test_create_stream_with_pat_retryable_error_sets_retryable_flag() {
+        // A non-empty token passes local validation, so the create reaches the
+        // network and fails on the closed port.
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("main.default.events").unwrap();
+        let token = CString::new("dapi-test-token").unwrap();
+        let opts = json_stream_config();
+        let mut create_result = presumed_success_result();
+
+        let stream = zerobus_sdk_create_stream_with_pat(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            token.as_ptr(),
+            &opts as *const _,
+            &mut create_result as *mut CResult,
+        );
+
+        assert!(stream.is_null(), "create_stream_with_pat should fail");
+        let (success, retryable, msg) = drain_result(&mut create_result);
+        assert!(!success, "result should indicate failure");
+        assert!(
+            retryable,
+            "retryable create failures must set is_retryable=true"
+        );
+        assert!(!msg.is_empty(), "the failure should carry an error message");
+        assert!(
+            !msg.contains("dapi-test-token"),
+            "the token must not reach the error message: {msg}"
+        );
+
+        zerobus_sdk_free(sdk);
+    }
+
+    #[test]
+    fn test_create_stream_with_pat_async_reports_completion_error_via_callback() {
+        let sdk = build_unreachable_sdk();
+        let token = CString::new("").unwrap();
+
+        let (stream_is_null, callback_success, callback_retryable, callback_message) =
+            create_stream_with_pat_async_outcome(sdk, &token);
+
+        assert!(
+            stream_is_null,
+            "callback should receive a null stream on failure"
+        );
+        assert!(!callback_success, "callback result should indicate failure");
+        assert!(
+            !callback_retryable,
+            "an empty token should be reported as a non-retryable error"
+        );
+        assert!(
+            callback_message.contains("personal access token must not be empty"),
+            "unexpected callback error message: {callback_message}"
+        );
+
+        zerobus_sdk_free(sdk);
+    }
+
+    #[test]
+    fn test_create_stream_with_pat_async_reports_retryable_error_via_callback() {
+        // A non-empty token passes local validation, so the create reaches the
+        // network and the closed port's failure arrives through the callback.
+        let sdk = build_unreachable_sdk();
+        let token = CString::new("dapi-test-token").unwrap();
+
+        let (stream_is_null, callback_success, callback_retryable, callback_message) =
+            create_stream_with_pat_async_outcome(sdk, &token);
+
+        assert!(
+            stream_is_null,
+            "callback should receive a null stream on failure"
+        );
+        assert!(!callback_success, "callback result should indicate failure");
+        assert!(
+            callback_retryable,
+            "a connection failure should be reported as retryable"
+        );
+        assert!(
+            !callback_message.is_empty(),
+            "callback should surface the create error"
+        );
+        assert!(
+            !callback_message.contains("dapi-test-token"),
+            "the token must not reach the callback error message: {callback_message}"
+        );
+
+        zerobus_sdk_free(sdk);
+    }
+
+    #[test]
+    fn test_create_stream_with_pat_rejects_null_token() {
+        extern "C" fn unscheduled_callback(
+            _stream: *mut crate::CZerobusStream,
+            _result: *const CResult,
+            _user_data: *mut std::ffi::c_void,
+        ) {
+        }
+
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("main.default.events").unwrap();
+        let opts = json_stream_config();
+
+        let mut sync_result = presumed_success_result();
+        let stream = zerobus_sdk_create_stream_with_pat(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            ptr::null(),
+            &opts as *const _,
+            &mut sync_result as *mut CResult,
+        );
+        assert!(stream.is_null(), "a null token must not create a stream");
+        let (success, retryable, msg) = drain_result(&mut sync_result);
+        assert!(!success, "a null token should fail");
+        assert!(!retryable, "a null token must not be retryable");
+        assert!(
+            msg.contains("Null pointer passed"),
+            "unexpected error message: {msg}"
+        );
+
+        let mut async_result = presumed_success_result();
+        let started = zerobus_sdk_create_stream_with_pat_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            ptr::null(),
+            &opts as *const _,
+            unscheduled_callback,
+            ptr::null_mut(),
+            &mut async_result as *mut CResult,
+        );
+        assert!(!started, "a null token must fail before scheduling");
+        let (success, retryable, msg) = drain_result(&mut async_result);
+        assert!(!success, "a null token should fail");
+        assert!(!retryable, "a null token must not be retryable");
+        assert!(
+            msg.contains("Null pointer passed"),
+            "unexpected error message: {msg}"
+        );
+
+        zerobus_sdk_free(sdk);
+    }
 }
 
 #[test]
@@ -675,6 +887,29 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     ));
     assert!(!r.success);
     zerobus_free_error_message(r.error_message);
+
+    #[cfg(feature = "pat-auth")]
+    {
+        let token = CString::new("dapi-token").unwrap();
+        r = CResult {
+            success: true,
+            error_message: ptr::null_mut(),
+            is_retryable: false,
+        };
+        assert!(!crate::zerobus_sdk_create_stream_with_pat_async(
+            ptr::null_mut(),
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            token.as_ptr(),
+            ptr::null(),
+            stream_cb,
+            ptr::null_mut(),
+            &mut r as *mut CResult,
+        ));
+        assert!(!r.success);
+        zerobus_free_error_message(r.error_message);
+    }
 
     r = CResult {
         success: true,
