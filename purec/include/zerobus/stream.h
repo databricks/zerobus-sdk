@@ -67,7 +67,9 @@ zerobus_stream_builder_set_max_ingest_payload_bytes(
     zerobus_error_t **out_error);
 
 /* Whether the stream reconnects automatically after a retryable failure.
- * Default true. */
+ * Recovery also sets the retries of the first open, recovery_retries, unless
+ * zerobus_stream_builder_set_create_retries sets its own count; with recovery
+ * off and no such count, a failed first open is not retried. Default true. */
 ZEROBUS_API zerobus_status_t ZEROBUS_CALL
 zerobus_stream_builder_set_recovery(zerobus_stream_builder_t *builder,
                                     bool enabled, zerobus_error_t **out_error);
@@ -90,13 +92,30 @@ zerobus_stream_builder_set_recovery_backoff_ms(
     zerobus_stream_builder_t *builder, uint64_t backoff_ms,
     zerobus_error_t **out_error);
 
-/* Retries before the stream fails. Default 4. A failed open is retried this
- * many times. Once an open stream is lost, recovery makes up to this many + 1
- * reconnect attempts, as in the other SDKs. */
+/* Retries before the stream fails. Default 4. Once an open stream is lost,
+ * recovery makes up to this many + 1 reconnect attempts, as in the other SDKs.
+ * A retryable failed first open is retried up to this many times, with
+ * recovery on, unless zerobus_stream_builder_set_create_retries sets its own
+ * count. */
 ZEROBUS_API zerobus_status_t ZEROBUS_CALL
 zerobus_stream_builder_set_recovery_retries(zerobus_stream_builder_t *builder,
                                             uint32_t retries,
                                             zerobus_error_t **out_error);
+
+/* Retries of the first open, before the stream is established for the first
+ * time: a retryable failed open is retried up to this many times, so 0 fails
+ * the build after one attempt. Not calling it leaves the count unset, and no
+ * call unsets it. Unset, the first open is retried up to recovery_retries times
+ * with recovery on, and not at all with recovery off. Once set, the count
+ * applies even with recovery off. A rejected credential on the first open is
+ * retried once only if the effective first-open retry count described above is
+ * greater than 0, and that retry counts as one of those retries, so the first
+ * open makes at most N + 1 attempts. Reconnects after a lost stream don't use
+ * it: they follow recovery and recovery_retries. */
+ZEROBUS_API zerobus_status_t ZEROBUS_CALL
+zerobus_stream_builder_set_create_retries(zerobus_stream_builder_t *builder,
+                                          uint32_t retries,
+                                          zerobus_error_t **out_error);
 
 /* How long records may stay unacknowledged before the stream is treated as
  * failed and recovery starts. Must be non-zero. Default 60 seconds. */
@@ -133,15 +152,19 @@ zerobus_stream_builder_set_headers_provider(
 
 /*
  * Validates configuration and opens the stream: gets the headers, connects,
- * and creates the server-side stream, retrying retryable failures while
- * recovery is enabled. The builder is not consumed and may be reused or freed.
+ * and creates the server-side stream, retrying retryable failures of the first
+ * open as set_create_retries and recovery allow. The builder is not consumed
+ * and may be reused or freed.
  *
- * Blocks until the open succeeds or recovery gives up: at most
- * recovery_retries + 1 attempts, one without recovery, with the backoff between
- * them, so up to about 91 seconds with the defaults (5 attempts of up to 15
- * seconds, and up to 16 seconds of backoff). Each attempt is bounded by
- * the recovery timeout, except for its DNS lookup and for the get_headers of a
- * headers provider other than OAuth.
+ * Blocks until the open succeeds or its retries run out. The first open makes
+ * at most N + 1 attempts, with the backoff between them, where N is the create
+ * retries count when set; otherwise recovery_retries with recovery on, and none
+ * with recovery off, which makes a single attempt. With the defaults (recovery
+ * on, recovery_retries 4, backoff 2 seconds, recovery timeout 15 seconds) that
+ * is 5 attempts of up to 15 seconds each and up to 16 seconds of backoff, so up
+ * to about 91 seconds. Each attempt is bounded by the recovery timeout, except
+ * for its DNS lookup and for the get_headers of a headers provider other than
+ * OAuth.
  *
  * Streams that share one connection (see
  * zerobus_sdk_builder_set_connection_per_stream) are not implemented yet:
