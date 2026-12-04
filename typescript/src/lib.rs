@@ -56,6 +56,10 @@ pub struct StreamConfigurationOptions {
     pub max_inflight_requests: Option<u32>,
 
     /// Enable automatic stream recovery on transient failures.
+    ///
+    /// When false, a stream lost after it was established is not reconnected. If
+    /// `createRetries` is unset, the first open also makes only one attempt. An
+    /// explicit `createRetries` sets the first-open retry limit independently.
     /// Default: true
     pub recovery: Option<bool>,
 
@@ -71,9 +75,26 @@ pub struct StreamConfigurationOptions {
     /// Default: 2,000 (2 seconds)
     pub recovery_backoff_ms: Option<u32>,
 
-    /// Maximum number of recovery attempts before giving up.
+    /// Maximum number of recovery retries before giving up. Reconnects of a lost
+    /// stream use this value, and so does the first open of the stream while
+    /// `createRetries` is unset and `recovery` is true.
     /// Default: 4
     pub recovery_retries: Option<u32>,
+
+    /// Maximum number of retries of the first open of a stream, even when `recovery`
+    /// is false. This applies to `createStream` and to `recreateStream`, which opens
+    /// a new stream using the original stream's options. Reconnects after the stream
+    /// is established are unaffected and still follow `recovery` and `recoveryRetries`.
+    ///
+    /// With `0`, a retryable error on the first open fails at once, and an auth
+    /// rejection fails without the one-time credential refresh.
+    ///
+    /// Must be an integer between 0 and 4294967295 inclusive; otherwise the create
+    /// call rejects with an invalid-argument error.
+    ///
+    /// Default: undefined — the first open uses `recoveryRetries` when `recovery` is
+    /// true and makes a single attempt when it is false.
+    pub create_retries: Option<f64>,
 
     /// Timeout for flush operations in milliseconds.
     /// Default: 300,000 (5 minutes)
@@ -154,6 +175,38 @@ fn bigint_to_i64(value: BigInt) -> Result<i64> {
         ));
     }
     Ok(n)
+}
+
+/// Validate before casting so JavaScript's number conversion cannot truncate or wrap retries.
+fn validate_create_retries(value: Option<f64>) -> Result<Option<u32>> {
+    value
+        .map(|v| {
+            if !v.is_finite() || v.fract() != 0.0 || !(0.0..=u32::MAX as f64).contains(&v) {
+                return Err(Error::from_reason(
+                    "Invalid argument: createRetries must be an integer between 0 and 4294967295",
+                ));
+            }
+            Ok(v as u32)
+        })
+        .transpose()
+}
+
+#[cfg(test)]
+mod create_retries_tests {
+    use super::validate_create_retries;
+
+    #[test]
+    fn validates_u32_boundaries() {
+        assert_eq!(validate_create_retries(None).unwrap(), None);
+        assert_eq!(validate_create_retries(Some(0.0)).unwrap(), Some(0));
+        assert_eq!(
+            validate_create_retries(Some(u32::MAX as f64)).unwrap(),
+            Some(u32::MAX)
+        );
+        for value in [-1.0, f64::NAN, f64::INFINITY, 1.9, u32::MAX as f64 + 1.0] {
+            assert!(validate_create_retries(Some(value)).is_err());
+        }
+    }
 }
 
 /// Converts a JavaScript value to a RustRecordPayload per the stream's `record_type`.
@@ -1053,6 +1106,7 @@ impl ZerobusSdk {
             recovery_timeout_ms: None,
             recovery_backoff_ms: None,
             recovery_retries: None,
+            create_retries: None,
             flush_timeout_ms: None,
             server_lack_of_ack_timeout_ms: None,
             record_type: None,
@@ -1104,6 +1158,7 @@ impl ZerobusSdk {
 
         env.execute_tokio_future(
             async move {
+                let create_retries = validate_create_retries(opts.create_retries)?;
                 let headers_provider_arc: Arc<dyn RustHeadersProvider> = if let Some(tsfn) =
                     headers_tsfn
                 {
@@ -1142,6 +1197,9 @@ impl ZerobusSdk {
                 }
                 if let Some(v) = opts.recovery_retries {
                     builder = builder.recovery_retries(v);
+                }
+                if let Some(v) = create_retries {
+                    builder = builder.create_retries(v);
                 }
                 if let Some(v) = opts.flush_timeout_ms {
                     builder = builder.flush_timeout_ms(v as u64);
@@ -1306,6 +1364,10 @@ pub struct ArrowStreamConfigurationOptions {
     pub max_inflight_batches: Option<u32>,
 
     /// Whether to enable automatic stream recovery on failure.
+    ///
+    /// When false, a stream lost after it was established is not reconnected. If
+    /// `createRetries` is unset, the first open also makes only one attempt. An
+    /// explicit `createRetries` sets the first-open retry limit independently.
     /// Default: true
     pub recovery: Option<bool>,
 
@@ -1322,9 +1384,26 @@ pub struct ArrowStreamConfigurationOptions {
     /// Default: 2,000 (2 seconds)
     pub recovery_backoff_ms: Option<u32>,
 
-    /// Maximum number of recovery attempts before giving up.
+    /// Maximum number of recovery retries before giving up. Reconnects of a lost
+    /// stream use this value, and so does the first open of the stream while
+    /// `createRetries` is unset and `recovery` is true.
     /// Default: 4
     pub recovery_retries: Option<u32>,
+
+    /// Maximum number of retries of the first open of a stream, even when `recovery`
+    /// is false. This applies to `createArrowStream` and to `recreateArrowStream`, which
+    /// opens a new stream using the original stream's options. Reconnects after the stream
+    /// is established are unaffected and still follow `recovery` and `recoveryRetries`.
+    ///
+    /// With `0`, a retryable error on the first open fails at once, and an auth
+    /// rejection fails without the one-time credential refresh.
+    ///
+    /// Must be an integer between 0 and 4294967295 inclusive; otherwise the create
+    /// call rejects with an invalid-argument error.
+    ///
+    /// Default: undefined — the first open uses `recoveryRetries` when `recovery` is
+    /// true and makes a single attempt when it is false.
+    pub create_retries: Option<f64>,
 
     /// Timeout waiting for server acknowledgments in milliseconds.
     /// Default: 60,000 (1 minute)
@@ -1755,6 +1834,7 @@ impl ZerobusSdk {
             recovery_timeout_ms: None,
             recovery_backoff_ms: None,
             recovery_retries: None,
+            create_retries: None,
             server_lack_of_ack_timeout_ms: None,
             flush_timeout_ms: None,
             connection_timeout_ms: None,
@@ -1767,6 +1847,7 @@ impl ZerobusSdk {
 
         env.execute_tokio_future(
             async move {
+                let create_retries = validate_create_retries(opts.create_retries)?;
                 let mut builder = sdk
                     .stream_builder()
                     .table(table_name)
@@ -1787,6 +1868,9 @@ impl ZerobusSdk {
                 }
                 if let Some(v) = opts.recovery_retries {
                     builder = builder.recovery_retries(v);
+                }
+                if let Some(v) = create_retries {
+                    builder = builder.create_retries(v);
                 }
                 if let Some(v) = opts.server_lack_of_ack_timeout_ms {
                     builder = builder.server_lack_of_ack_timeout_ms(v as u64);

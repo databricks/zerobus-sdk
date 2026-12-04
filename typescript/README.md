@@ -669,10 +669,11 @@ const stream = await sdk.createStream(
 |--------|---------|-------------|
 | `recordType` | `RecordType.Proto` | Optional serialization format (`Json` / `Proto` / `Avro`); the schema on `TableProperties` selects it |
 | `maxInflightRequests` | 1,000,000 | Maximum number of unacknowledged requests |
-| `recovery` | true | Enable automatic stream recovery |
+| `recovery` | true | Enable reconnects after a stream is lost. When false and `createRetries` is unset, the first open also makes only one attempt |
 | `recoveryTimeoutMs` | 15,000 | Timeout for recovery operations (ms) |
 | `recoveryBackoffMs` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
-| `recoveryRetries` | 4 | Maximum number of recovery attempts |
+| `recoveryRetries` | 4 | Maximum number of recovery retries after a stream is lost; also caps first-open retries while `createRetries` is unset and `recovery` is on |
+| `createRetries` | undefined | Maximum retries of a stream's first open, even when `recovery` is off. For both gRPC and Arrow, it must be an integer from 0 to 4294967295 inclusive; otherwise the create call rejects with an invalid-argument error. `recreateStream` and `recreateArrowStream` open new streams using the original stream's options. Reconnects still follow `recovery` and `recoveryRetries`. With `0`, a retryable first-open error fails immediately, and an auth rejection fails without the one-time credential refresh |
 | `flushTimeoutMs` | 300,000 | Timeout for flush operations (ms) |
 | `serverLackOfAckTimeoutMs` | 60,000 | Server acknowledgment timeout (ms) |
 | `streamPausedMaxWaitTimeMs` | undefined | Max wait time during graceful stream close (ms) |
@@ -1104,6 +1105,7 @@ interface StreamConfigurationOptions {
     recoveryTimeoutMs?: number;           // Default: 15,000
     recoveryBackoffMs?: number;           // Default: 2,000
     recoveryRetries?: number;             // Default: 4
+    createRetries?: number;               // Integer 0–4294967295; otherwise creation rejects. Default: undefined (follows recovery and recoveryRetries)
     flushTimeoutMs?: number;              // Default: 300,000
     serverLackOfAckTimeoutMs?: number;    // Default: 60,000
     streamPausedMaxWaitTimeMs?: number;   // Default: undefined (wait for full server duration)
