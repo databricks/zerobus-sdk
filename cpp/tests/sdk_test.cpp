@@ -1,6 +1,11 @@
 // Sdk / SdkBuilder. build() only stores the endpoint (the channel is lazy), so
-// construction does no network I/O; the create_* cases hit the wrapper's
-// argument guards (null provider, empty schema) before any FFI call.
+// construction does no network I/O; the null-provider and empty-schema create_*
+// cases hit the wrapper's argument guards before any FFI call. Of the
+// personal access token cases, a token with an embedded NUL is caught by the
+// wrapper's string guard before the FFI; an empty token and one that is not a
+// valid HTTP header value are rejected by the core without any I/O. Only the
+// valid-token case dials, and it dials the closed port 127.0.0.1:1; it is
+// skipped under ThreadSanitizer (see kThreadSanitizer).
 //
 // Runtime ingest/ack paths need a live endpoint and are out of scope (cf.
 // #469).
@@ -11,14 +16,33 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
+#include "zerobus/config.hpp"
 #include "zerobus/error.hpp"
 #include "zerobus/headers_provider.hpp"
+#include "zerobus/stream.hpp"
 
 namespace {
 
 int g_failures = 0;
+
+// tokio orders a socket's registration before its readiness events through
+// epoll, which ThreadSanitizer cannot see, so any test that dials makes it
+// report a race inside tokio's I/O driver.
+#if defined(__SANITIZE_THREAD__)
+constexpr bool kThreadSanitizer = true;
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+constexpr bool kThreadSanitizer = true;
+#else
+constexpr bool kThreadSanitizer = false;
+#endif
+#else
+constexpr bool kThreadSanitizer = false;
+#endif
 
 void fail(const char* msg) {
   std::fprintf(stderr, "FAIL: %s\n", msg);
@@ -33,10 +57,88 @@ zerobus::Sdk build_local_sdk() {
       .build();
 }
 
+// Points at a closed port, so a create that gets past local validation fails
+// with a retryable connection error. No workspace URL: PAT auth must not need
+// one.
+zerobus::Sdk build_unreachable_pat_sdk() {
+  return zerobus::Sdk::builder()
+      .endpoint("http://127.0.0.1:1")
+      .disable_tls()
+      .build();
+}
+
+zerobus::TableProperties json_table() {
+  zerobus::TableProperties table;
+  table.table_name = "main.analytics.events";
+  return table;
+}
+
+// JSON keeps the core's descriptor check out of the way, so the token is what
+// gets validated. Recovery off makes the connection failure a single attempt
+// instead of retries with backoff.
+zerobus::StreamOptions json_options_without_recovery() {
+  zerobus::StreamOptions options;
+  options.record_type = zerobus::RecordType::Json;
+  options.recovery = false;
+  return options;
+}
+
+bool contains(const char* haystack, const std::string& needle) {
+  return std::string(haystack).find(needle) != std::string::npos;
+}
+
+// The PAT overload must neither capture nor be captured by the OAuth (two
+// strings) or headers-provider overloads; these fail to compile on ambiguity.
+template <typename... Args>
+using CreateStreamResult = decltype(std::declval<zerobus::Sdk&>().create_stream(
+    std::declval<const zerobus::TableProperties&>(), std::declval<Args>()...));
+
+static_assert(
+    !std::is_convertible<std::string, zerobus::PersonalAccessToken>::value,
+    "a bare string must not select the PAT overload");
+static_assert(std::is_same<CreateStreamResult<zerobus::PersonalAccessToken>,
+                           zerobus::Stream>::value,
+              "create_stream(table, PersonalAccessToken{...}) must resolve");
+static_assert(std::is_same<CreateStreamResult<const char*, const char*>,
+                           zerobus::Stream>::value,
+              "create_stream(table, \"id\", \"secret\") must still resolve");
+static_assert(
+    std::is_same<CreateStreamResult<std::shared_ptr<zerobus::HeadersProvider>>,
+                 zerobus::Stream>::value,
+    "create_stream(table, provider) must still resolve");
+static_assert(
+    !std::is_convertible<const char*, zerobus::PersonalAccessToken>::value,
+    "a string literal must not select the PAT overload");
+
+// `{}` cannot form a PersonalAccessToken (no default constructor), so it
+// value-initializes the HeadersProvider argument, as before the PAT overload
+// existed, instead of becoming ambiguous.
+static_assert(
+    std::is_same<decltype(std::declval<zerobus::Sdk&>().create_stream(
+                     std::declval<const zerobus::TableProperties&>(), {})),
+                 zerobus::Stream>::value,
+    "create_stream(table, {}) must resolve to the headers-provider overload");
+
+// A braced `{token}` argument must not reach the PAT overload either: the
+// explicit constructor makes that copy-list-initialization ill-formed.
+template <typename Token, typename = void>
+struct AcceptsBracedToken : std::false_type {};
+template <typename Token>
+struct AcceptsBracedToken<
+    Token, std::void_t<decltype(std::declval<zerobus::Sdk&>().create_stream(
+               std::declval<const zerobus::TableProperties&>(),
+               {std::declval<Token>()}))>> : std::true_type {};
+
+static_assert(!AcceptsBracedToken<std::string>::value,
+              "create_stream(table, {token}) must not compile");
+static_assert(AcceptsBracedToken<zerobus::PersonalAccessToken>::value,
+              "detection control: a braced PersonalAccessToken must compile");
+
 }  // namespace
 
 int main() {
   using zerobus::HeadersProvider;
+  using zerobus::PersonalAccessToken;
   using zerobus::Sdk;
   using zerobus::TableProperties;
   using zerobus::ZerobusException;
@@ -125,6 +227,126 @@ int main() {
     }
     if (!threw) {
       fail("create_arrow_stream did not reject a null headers provider");
+    }
+  }
+
+  // An empty PAT is a caller error: the core rejects it before any network
+  // I/O as non-retryable, and wrappers surface its message verbatim.
+  {
+    Sdk sdk = build_unreachable_pat_sdk();
+    bool threw = false;
+    try {
+      (void)sdk.create_stream(json_table(), PersonalAccessToken{""},
+                              json_options_without_recovery());
+    } catch (const ZerobusException& e) {
+      threw = true;
+      bool mismatch = false;
+      if (e.is_retryable()) {
+        fail("an empty personal access token was reported as retryable");
+        mismatch = true;
+      }
+      if (!contains(e.what(), "personal access token must not be empty")) {
+        fail("empty-token error did not carry the core's message");
+        mismatch = true;
+      }
+      if (mismatch) {
+        std::fprintf(stderr, "  what(): %s\n", e.what());
+      }
+    }
+    if (!threw) {
+      fail("create_stream did not reject an empty personal access token");
+    }
+  }
+
+  // A token with an embedded NUL is rejected before the FFI, like every other
+  // string argument, instead of being truncated by the core.
+  {
+    Sdk sdk = build_unreachable_pat_sdk();
+    bool threw = false;
+    try {
+      (void)sdk.create_stream(json_table(),
+                              PersonalAccessToken{std::string("dapi\0tail", 9)},
+                              json_options_without_recovery());
+    } catch (const ZerobusException& e) {
+      threw = true;
+      bool mismatch = false;
+      if (e.is_retryable()) {
+        fail("a token with an embedded NUL was reported as retryable");
+        mismatch = true;
+      }
+      if (!contains(e.what(), "token contains an embedded NUL")) {
+        fail("embedded-NUL error did not name the token argument");
+        mismatch = true;
+      }
+      if (mismatch) {
+        std::fprintf(stderr, "  what(): %s\n", e.what());
+      }
+    }
+    if (!threw) {
+      fail("create_stream did not reject a token with an embedded NUL");
+    }
+  }
+
+  // A token that cannot be sent as an HTTP header value (here, a newline) is a
+  // caller error: the core rejects it as non-retryable before opening the RPC,
+  // and the message must not echo any part of the token.
+  {
+    Sdk sdk = build_unreachable_pat_sdk();
+    const std::string token = "dapi-secret\nx";
+    bool threw = false;
+    try {
+      (void)sdk.create_stream(json_table(), PersonalAccessToken{token},
+                              json_options_without_recovery());
+    } catch (const ZerobusException& e) {
+      threw = true;
+      bool mismatch = false;
+      if (e.is_retryable()) {
+        fail("a token that is not a valid header value was reported retryable");
+        mismatch = true;
+      }
+      if (!contains(e.what(), "not a valid HTTP header value")) {
+        fail("invalid-header-value error did not carry the core's message");
+        mismatch = true;
+      }
+      bool leaked = false;
+      if (contains(e.what(), "dapi-secret") || contains(e.what(), token)) {
+        fail("invalid-header-value error message contains the token");
+        leaked = true;
+      }
+      if (mismatch && !leaked) {
+        std::fprintf(stderr, "  what(): %s\n", e.what());
+      }
+    }
+    if (!threw) {
+      fail("create_stream did not reject a token that is not a header value");
+    }
+  }
+
+  // A non-empty PAT passes validation and reaches the closed port, so the
+  // failure is the retryable connection error rather than a local validation
+  // error; that shows the call reaches the connection attempt. The message
+  // must not echo the token. The plain and AddressSanitizer runs cover it.
+  if (!kThreadSanitizer) {
+    Sdk sdk = build_unreachable_pat_sdk();
+    const std::string token = "dapi-cpp-sdk-test-token-7f3c";
+    bool threw = false;
+    try {
+      (void)sdk.create_stream(json_table(), PersonalAccessToken{token},
+                              json_options_without_recovery());
+    } catch (const ZerobusException& e) {
+      threw = true;
+      if (contains(e.what(), token)) {
+        fail("create_stream error message contains the personal access token");
+      } else if (!e.is_retryable() ||
+                 !contains(e.what(), "Failed to create stream")) {
+        fail(
+            "PAT stream creation against a closed port did not surface a "
+            "retryable create-stream error");
+        std::fprintf(stderr, "  what(): %s\n", e.what());
+      }
+    }
+    if (!threw) {
+      fail("PAT create_stream against a closed port did not throw");
     }
   }
 

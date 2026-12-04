@@ -34,7 +34,8 @@ columnar `ArrowStream`:
   ingestion over the Arrow Flight protocol.
 
 Beyond the basic ingestion flow, several examples also demonstrate advanced
-features inline: an async ack callback and a custom `HeadersProvider` in
+features inline: an async ack callback, plus a custom `HeadersProvider` and a
+personal access token (Private Preview) as commented-out alternatives, in
 [`json/batch.cpp`](json/batch.cpp), recovering unacknowledged records after a
 failure in [`json/single.cpp`](json/single.cpp), and Arrow IPC compression in
 [`arrow/arrow_ingest.cpp`](arrow/arrow_ingest.cpp).

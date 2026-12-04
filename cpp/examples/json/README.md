@@ -29,8 +29,9 @@ table's columns by name.
 - **`single.cpp`** — ingest records one at a time using `ingest_json_record()`,
   and recover unacknowledged records after a failure with `get_unacked_records()`
 - **`batch.cpp`** — ingest multiple records at once using
-  `ingest_json_records()`, with an async ack callback and a custom
-  `HeadersProvider` (shown commented out)
+  `ingest_json_records()`, with an async ack callback, plus a custom
+  `HeadersProvider` and a personal access token (Private Preview) as
+  alternative authentication (both shown commented out)
 
 Both open a JSON stream by setting `StreamOptions::record_type` to
 `RecordType::Json` and leaving `TableProperties::descriptor_proto` empty.
@@ -192,6 +193,12 @@ endpoint expects — at minimum an `authorization` bearer token and
 `x-databricks-zerobus-table-name`. When a provider supplies auth,
 `unity_catalog_url()` is optional on the builder. See
 [`headers_provider.hpp`](../../include/zerobus/headers_provider.hpp).
+
+**Personal access token (Private Preview).** Pass
+`zerobus::PersonalAccessToken{token}` to `create_stream()` (shown commented out
+in `batch.cpp`); the PAT needs the `zerobus` API scope and `unity_catalog_url()`
+is optional. See
+[Personal access token](../../README.md#personal-access-token-private-preview).
 
 ## Adapting for Your Custom Table
 

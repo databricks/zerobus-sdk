@@ -220,6 +220,25 @@ Stream Sdk::create_stream(const TableProperties& table,
   return Stream(stream, nullptr, options.ack_callback);
 }
 
+// Same shape as the OAuth path with a single token argument. An empty token is
+// not checked here: the core already rejects it as a non-retryable invalid
+// argument, which throw_if_error surfaces as a ZerobusException.
+Stream Sdk::create_stream(const TableProperties& table,
+                          const PersonalAccessToken& pat,
+                          const StreamOptions& options) {
+  detail::ResultGuard guard;
+  CStreamConfigurationOptions copts = detail::to_c(options);
+  CZerobusStream* stream = zerobus_sdk_create_stream_with_pat(
+      handle_, detail::checked_c_str(table.table_name, "table_name"),
+      descriptor_ptr(table.descriptor_proto), table.descriptor_proto.size(),
+      detail::checked_c_str(pat.token, "token"), &copts, guard.ptr());
+  if (stream == nullptr) {
+    guard.throw_if_error();
+    throw ZerobusException("failed to create stream", false);
+  }
+  return Stream(stream, nullptr, options.ack_callback);
+}
+
 // Create an OAuth-authenticated Arrow Flight stream. The schema IPC
 // bytes are required (an Arrow stream has no JSON fallback), so reject an empty
 // schema before crossing the FFI rather than letting the core fail less
