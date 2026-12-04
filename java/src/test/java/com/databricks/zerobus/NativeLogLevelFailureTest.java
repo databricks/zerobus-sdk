@@ -49,7 +49,7 @@ class NativeLogLevelFailureTest {
         "package com.databricks.zerobus; public final class NativeLoader {"
             + "private static native int nativeAbiVersion();"
             + "public static void load(String path) { System.load(path); int actual = nativeAbiVersion();"
-            + "if (actual != 3) throw new UnsatisfiedLinkError(\"ABI \" + actual + \", expected 3\"); }}";
+            + "if (actual != 4) throw new UnsatisfiedLinkError(\"ABI \" + actual + \", expected 4\"); }}";
     Files.write(source, legacy.getBytes(StandardCharsets.UTF_8));
     assertEquals(
         0,
