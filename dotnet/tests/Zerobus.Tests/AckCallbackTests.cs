@@ -64,8 +64,9 @@ public class AckCallbackTests
     }
 
     [TestCase(0L, true, 0UL)]
+    [TestCase(5000L, true, 1UL)]
     [TestCase(12340000L, true, 1234UL)]
-    [TestCase(-10000L, false, 0UL)]
+    [TestCase(-10000L, false, 0UL)] // -10000 ticks = Timeout.InfiniteTimeSpan.
     public void ConvertConfig_CallbackMaxWaitTime_MapsToNative(long waitTicks, bool expectedHas, ulong expectedValue)
     {
         var converted = NativeInterop.ConvertConfig(
@@ -73,6 +74,18 @@ public class AckCallbackTests
 
         Assert.That(converted.HasCallbackMaxWaitTimeMs, Is.EqualTo(expectedHas));
         Assert.That(converted.CallbackMaxWaitTimeMs, Is.EqualTo(expectedValue));
+    }
+
+    [TestCase(-1L)]
+    [TestCase(-10001L)]
+    public void CallbackMaxWaitTime_OtherNegativeValue_ThrowsOnSet(long waitTicks)
+    {
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(() =>
+        {
+            _ = StreamConfigurationOptions.Default with { CallbackMaxWaitTime = TimeSpan.FromTicks(waitTicks) };
+        });
+
+        Assert.That(ex!.ParamName, Is.EqualTo(nameof(StreamConfigurationOptions.CallbackMaxWaitTime)));
     }
 
     // D2: keys, reference counts, and a call after the last release.
