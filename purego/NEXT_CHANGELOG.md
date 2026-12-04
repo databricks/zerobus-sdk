@@ -35,6 +35,23 @@
   failure as transient. See `examples/json/pat`
   (`go run -tags zerobus_pat ./json/pat`).
 
+- Behavior change (no API change): stream creation and reconnect retries now wait
+  `WithRecoveryBackoff` plus random jitter of up to the same amount, instead of a fixed
+  `WithRecoveryBackoff` interval. The wait is never shorter than the configured backoff;
+  with the default 2 s it is 2–4 s per retry. If the server rejects a stream with
+  ResourceExhausted and sends a RetryInfo delay, the retry waits at least that delay,
+  plus jitter. Recovery of a stream after a failure also waits once before its first
+  reconnect.
+
+  Behavior change: once an established stream is lost, recovery makes up to
+  `WithRecoveryRetries` + 1 reconnect attempts instead of `WithRecoveryRetries`, as the
+  Rust core's gRPC streams do: losing the stream does not spend a retry. Failed opens
+  before a lost stream don't count against its budget, once per run. A failed first open
+  is still retried `WithRecoveryRetries` times. With the defaults, a stream whose
+  reconnects keep failing gives up after 5 attempts and about 10–20 s of waiting. To
+  keep the total retry window close to the previous one, lower `WithRecoveryRetries`.
+  With the default 2 s base, 4 retries wait 8–16 s in total.
+
 ### Bug Fixes
 
 ### Documentation
