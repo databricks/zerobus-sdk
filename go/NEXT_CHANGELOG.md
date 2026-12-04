@@ -8,9 +8,6 @@
   `DefaultArrowStreamConfigurationOptions()` sets `IPCCompression` to `IPCCompressionZstd`, and the
   zero value `IPCCompressionDefault` and nil options also mean ZSTD instead of no compression. To
   keep sending uncompressed payloads, set `IPCCompression` to `IPCCompressionNone`.
-- High-volume per-record, per-batch and per-acknowledgment ingest events and ingest/flush spans
-  in the Rust core are now at TRACE instead of DEBUG. To retain these diagnostics, set
-  `RUST_LOG=databricks_zerobus_ingest_sdk::stream=trace`.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `RecoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
@@ -39,5 +36,9 @@
   cloud-specific URLs.
 
 ### Internal Changes
+
+- High-volume per-record, per-batch and per-acknowledgment ingest events and ingest/flush spans
+  in the Rust core are now at TRACE instead of DEBUG. To retain these diagnostics, set
+  `RUST_LOG=databricks_zerobus_ingest_sdk::stream=trace`.
 
 ### API Changes

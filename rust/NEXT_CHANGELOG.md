@@ -37,13 +37,12 @@
 - The SDK no longer depends on `tokio-retry`, and `tonic-types` is now a required
   dependency instead of one pulled in by the `arrow-flight` feature. Stream and unary
   retries share one retry loop that reads the server's `RetryInfo` delay.
-
-### Breaking Changes
-
 - High-volume per-record, per-batch, per-request and per-acknowledgment events and ingest/flush
   spans are now TRACE instead of DEBUG. To retain these diagnostics, enable TRACE for
   `databricks_zerobus_ingest_sdk::stream`, `databricks_zerobus_ingest_sdk::unary_client`, and
   `databricks_zerobus_ingest_sdk::token_cache` in your tracing subscriber.
+
+### Breaking Changes
 
 ### Deprecations
 
