@@ -8,6 +8,14 @@
   `DefaultArrowStreamConfigurationOptions()` sets `IPCCompression` to `IPCCompressionZstd`, and the
   zero value `IPCCompressionDefault` and nil options also mean ZSTD instead of no compression. To
   keep sending uncompressed payloads, set `IPCCompression` to `IPCCompressionNone`.
+- Added external-IdP token federation, for example with Microsoft Entra ID, so a
+  stream can authenticate with an IdP token instead of a Databricks OAuth client
+  secret. Build a `FederatedToken` with `NewFederatedToken` from an
+  `IdpTokenSupplier`, optionally with `WithClientID` for workload identity
+  federation, and pass it to `CreateStreamWithFederatedToken` or
+  `CreateArrowStreamWithFederatedToken`. The SDK exchanges the IdP token for a
+  Zerobus-scoped Databricks token (RFC 8693), caches it, and refreshes it before
+  it expires ([#1069](https://github.com/databricks/zerobus-sdk/issues/1069)).
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `RecoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
@@ -27,6 +35,30 @@
 
 ### Bug Fixes
 
+- A custom `HeadersProvider`'s `cgo.Handle` now stays an integer on the Go side
+  and is converted to the FFI's `user_data` pointer only in C. Holding a handle in
+  a pointer-typed Go variable isn't allowed by `runtime/cgo`, and the runtime
+  could throw `invalid pointer found on stack` if a goroutine's stack moved while
+  it held one.
+- `CreateStream`, `CreateStreamWithHeadersProvider`, `CreateArrowStream` and
+  `CreateArrowStreamWithHeadersProvider` now keep the `ZerobusSdk` alive until the
+  native create returns. If the create was the caller's last use of the SDK, a GC
+  during the call could run the SDK's finalizer and free it while the FFI was still
+  using it.
+- `ZerobusStream` and `ZerobusArrowStream` methods, such as `Flush` and
+  `WaitForOffset`, now keep the stream alive until the native call returns. If the
+  call was the caller's last use of the stream, a GC while it waited could run the
+  stream's finalizer, which closed and freed the stream mid-call.
+- `RecordAck.Await` now holds its stream rather than the stream's native pointer.
+  The stream stays alive while an ack is pending, and `Await` after `Close` returns
+  a closed-stream error instead of using the freed stream.
+- A custom `HeadersProvider`'s header names, values and error messages are now
+  allocated by the FFI library, which frees them. They were allocated with
+  `C.CString`, and on Windows the two can use different heaps. A header name or
+  value containing a NUL byte now fails the request instead of being cut at the
+  NUL, and a NUL byte in an error message is escaped. A panic in `GetHeaders` now
+  fails the request instead of crashing the program.
+
 ### Documentation
 
 - Documented the GCP workspace URL and Zerobus endpoint formats. The formats for
@@ -38,3 +70,8 @@
 ### Internal Changes
 
 ### API Changes
+
+- Added `IdpTokenSupplier`, `FederatedToken`, `FederatedTokenOption`,
+  `NewFederatedToken`, `WithClientID`,
+  `ZerobusSdk.CreateStreamWithFederatedToken`, and
+  `ZerobusSdk.CreateArrowStreamWithFederatedToken`.
