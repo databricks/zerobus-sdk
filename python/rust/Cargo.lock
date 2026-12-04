@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "databricks-zerobus-ingest-sdk"
-version = "3.2.0"
+version = "3.3.0"
 dependencies = [
  "apache-avro",
  "arrow-array",
@@ -571,7 +571,6 @@ dependencies = [
  "smallvec",
  "thiserror 1.0.69",
  "tokio",
- "tokio-retry",
  "tokio-stream",
  "tokio-util",
  "tonic",
@@ -2573,17 +2572,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tokio-retry"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a129d95275ebf4c493ec53bf0f8cd95f5ac161bc4f381700809a54f595d4470"
-dependencies = [
- "pin-project-lite",
- "rand 0.10.2",
- "tokio",
-]
-
-[[package]]
 name = "tokio-rustls"
 version = "0.26.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3180,7 +3168,7 @@ dependencies = [
 
 [[package]]
 name = "zerobus-python"
-version = "1.11.0"
+version = "1.12.0"
 dependencies = [
  "arrow-array",
  "arrow-ipc",

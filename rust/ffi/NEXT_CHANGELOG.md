@@ -6,15 +6,36 @@
 
 ### New Features and Improvements
 
+- Behavior change (no API change): stream creation and recovery retries now wait
+  `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
+  `recovery_backoff_ms` interval. The wait is never shorter than `recovery_backoff_ms`;
+  with the default 2 s it is 2–4 s per retry. If the server rejects a stream with
+  ResourceExhausted and sends a RetryInfo delay, the retry waits at least that delay,
+  plus jitter. Recovery of a gRPC stream after a failure also waits once before its
+  first reconnect (2–4 s by default), so streams the server drops together don't
+  reconnect together. A gRPC stream that ends cleanly from the server reconnects
+  immediately; an Arrow Flight rotation that winds down cleanly waits only 0–250 ms.
+
+  With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
+  stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
+  window close to the previous one, lower `recovery_retries`.
 - Added `zerobus_sdk_create_stream_with_pat` and
   `zerobus_sdk_create_stream_with_pat_async` (Private Preview) to create JSON and
   protobuf streams authenticated with a personal access token. PAT
   authentication requires server-side enablement and a PAT created with the
-  `zerobus` API scope. Not available for Arrow Flight streams. The library is
-  now built with the core SDK's `pat-auth` feature.
+  `zerobus` API scope. Not available for Arrow Flight streams yet. Both are
+  behind the new off-by-default `pat-auth` Cargo feature
+  (`cargo build -p zerobus-ffi --features pat-auth`), and `zerobus.h` declares
+  them only when `ZEROBUS_PAT_AUTH` is defined. Default builds and the released
+  libraries do not include them.
 
 ### Bug Fixes
 
+- `zerobus_sdk_create_stream_async` and
+  `zerobus_sdk_create_stream_with_headers_provider_async` now write the
+  scheduling `CResult` before queuing the work. The callback could previously
+  run first, so a caller that released `result` in the callback had it written
+  to afterwards.
 - The library is now built with `rustls-webpki` 0.103.16 and `webpki-roots`
   1.0.11, which stop trusting the compromised eMudhra (emSign) CAs.
 - The `CRecordArray` returned by `encoded_records_to_c_array` is now allocated at
@@ -50,5 +71,6 @@
 ### API Changes
 
 - Added the additive `zerobus_sdk_create_stream_with_pat` and
-  `zerobus_sdk_create_stream_with_pat_async` (Private Preview); `zerobus.h` gains
-  two prototypes and no existing signature changes.
+  `zerobus_sdk_create_stream_with_pat_async` (Private Preview) behind the
+  off-by-default `pat-auth` feature; `zerobus.h` gains two prototypes under
+  `#if defined(ZEROBUS_PAT_AUTH)` and no existing signature changes.
