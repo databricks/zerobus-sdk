@@ -1,8 +1,9 @@
 """
 Tests for the persistent (Eos) stream builder.
 
-These tests need only the built extension (no network, no credentials). The create and
-resume round trip against a server is covered by the Rust core tests.
+These tests need only the built extension (no external service or credentials). Successful
+create and resume round trips are covered by the Rust core tests. The behavioral checks
+use a local gRPC endpoint that rejects stream-open requests to count attempts.
 """
 
 import asyncio
@@ -11,17 +12,15 @@ import json
 
 import pytest
 
+from tests.retry_helpers import Headers as _Headers
+from tests.retry_helpers import RefusingEndpoint as _RefusingEndpoint
+from tests.retry_helpers import open_in_mode as _open
 from zerobus import PersonalAccessToken
 from zerobus import _zerobus_core as core
 from zerobus.sdk import aio, sync
 
 SDK_ARGS = ("https://localhost", "https://localhost")
 PAT = "dapi-test-secret"
-
-
-class _Headers(core.HeadersProvider):
-    def get_headers(self):
-        return [("authorization", "Bearer token")]
 
 
 @pytest.fixture(params=["sync", "aio"])
@@ -32,13 +31,6 @@ def mode(request):
 @pytest.fixture
 def sdk(mode):
     return (sync if mode == "sync" else aio).ZerobusSdk(*SDK_ARGS)
-
-
-def _open(mode, op):
-    """Run `op`, awaiting it first in async mode."""
-    if mode == "sync":
-        return op()
-    return asyncio.run(op())
 
 
 class TestBuilderValidation:
@@ -112,6 +104,7 @@ class TestBuilderValidation:
             "recovery_timeout_ms",
             "recovery_backoff_ms",
             "recovery_retries",
+            "create_retries",
             "server_lack_of_ack_timeout_ms",
             "flush_timeout_ms",
             "max_inflight_requests",
@@ -134,6 +127,23 @@ class TestBuilderValidation:
             sdk.persistent_stream_builder().flush_timeout_ms(2**70)
         with pytest.raises(ValueError, match="recovery_retries"):
             sdk.persistent_stream_builder().recovery_retries(2**32)
+        with pytest.raises(ValueError, match="create_retries"):
+            sdk.persistent_stream_builder().create_retries(2**32)
+
+    def test_create_retries_round_trips_and_keeps_zero(self, sdk):
+        builder = sdk.persistent_stream_builder().table("c.s.t").headers_provider(_Headers()).json()
+        assert "create_retries" not in builder._settings
+        assert builder.create_retries(0) is builder
+        assert builder._settings["create_retries"] == 0
+        builder.create_retries(2**32 - 1)
+        assert builder._settings["create_retries"] == 2**32 - 1
+        builder.create_retries(0)
+        builder._native_args()  # the native settings object accepts the value
+
+    @pytest.mark.parametrize("bad", ["3", 1.5, True, False])
+    def test_create_retries_rejects_wrong_type(self, sdk, bad):
+        with pytest.raises(TypeError, match="create_retries must be an int"):
+            sdk.persistent_stream_builder().create_retries(bad)
 
     def test_callback_max_wait_time_accepts_none(self, sdk):
         assert sdk.persistent_stream_builder().callback_max_wait_time_ms(None) is not None
@@ -232,6 +242,46 @@ class TestValidConfiguration:
         )
         with pytest.raises(core.ZerobusException):
             builder.build()
+
+
+class TestCreateRetriesAttempts:
+    """`create_retries` decides how many times a refused first open is attempted.
+
+    Reconnects are not involved: the stream is never established. Expected count: with
+    `create_retries` unset, `recovery_retries` + 1 attempts while `recovery` is enabled
+    and a single attempt while it is disabled; an explicit `create_retries=n` always
+    means n + 1 attempts.
+    """
+
+    @staticmethod
+    def _first_open_attempts(mode, configure, resume):
+        with _RefusingEndpoint() as endpoint:
+            sdk_cls = sync if mode == "sync" else aio
+            sdk = sdk_cls.ZerobusSdk(f"http://127.0.0.1:{endpoint.port}", "http://127.0.0.1:1")
+            builder = configure(sdk.persistent_stream_builder().table("c.s.t").headers_provider(_Headers()).json())
+            builder.recovery_backoff_ms(1).recovery_timeout_ms(5000)
+            with pytest.raises(core.ZerobusException):
+                _open(mode, lambda: builder.resume("stream-1") if resume else builder.build())
+            return endpoint.attempts
+
+    @pytest.mark.parametrize(
+        ("configure", "expected"),
+        [
+            # recovery on, unset: the first open follows recovery_retries (1 + 2 retries).
+            (lambda b: b.recovery(True).recovery_retries(2), 3),
+            # recovery off, unset: no first-open retry (today's behavior).
+            (lambda b: b.recovery(False).recovery_retries(2), 1),
+            # create_retries=0: a refused first open fails after one attempt, even with
+            # recovery on and retries available.
+            (lambda b: b.recovery(True).recovery_retries(5).create_retries(0), 1),
+            # create_retries=n with recovery off: n retries despite recovery=False.
+            (lambda b: b.recovery(False).recovery_retries(0).create_retries(2), 3),
+        ],
+        ids=["unset-recovery-on", "unset-recovery-off", "zero-overrides-recovery", "n-with-recovery-off"],
+    )
+    @pytest.mark.parametrize("resume", [False, True], ids=["build", "resume"])
+    def test_first_open_attempts(self, mode, configure, expected, resume):
+        assert self._first_open_attempts(mode, configure, resume) == expected
 
 
 class TestNativeValidation:

@@ -31,6 +31,7 @@ pub struct PersistentStreamSettings {
     recovery_timeout_ms: Option<u64>,
     recovery_backoff_ms: Option<u64>,
     recovery_retries: Option<u32>,
+    create_retries: Option<u32>,
     server_lack_of_ack_timeout_ms: Option<u64>,
     flush_timeout_ms: Option<u64>,
     max_inflight_requests: Option<usize>,
@@ -54,6 +55,7 @@ impl PersistentStreamSettings {
         recovery_timeout_ms = None,
         recovery_backoff_ms = None,
         recovery_retries = None,
+        create_retries = None,
         server_lack_of_ack_timeout_ms = None,
         flush_timeout_ms = None,
         max_inflight_requests = None,
@@ -72,6 +74,7 @@ impl PersistentStreamSettings {
         recovery_timeout_ms: Option<u64>,
         recovery_backoff_ms: Option<u64>,
         recovery_retries: Option<u32>,
+        create_retries: Option<u32>,
         server_lack_of_ack_timeout_ms: Option<u64>,
         flush_timeout_ms: Option<u64>,
         max_inflight_requests: Option<usize>,
@@ -89,6 +92,7 @@ impl PersistentStreamSettings {
             recovery_timeout_ms,
             recovery_backoff_ms,
             recovery_retries,
+            create_retries,
             server_lack_of_ack_timeout_ms,
             flush_timeout_ms,
             max_inflight_requests,
@@ -119,6 +123,7 @@ pub(crate) struct PersistentConfig {
     recovery_timeout_ms: Option<u64>,
     recovery_backoff_ms: Option<u64>,
     recovery_retries: Option<u32>,
+    create_retries: Option<u32>,
     server_lack_of_ack_timeout_ms: Option<u64>,
     flush_timeout_ms: Option<u64>,
     max_inflight_requests: Option<usize>,
@@ -171,6 +176,7 @@ impl PersistentConfig {
             recovery_timeout_ms: settings.recovery_timeout_ms,
             recovery_backoff_ms: settings.recovery_backoff_ms,
             recovery_retries: settings.recovery_retries,
+            create_retries: settings.create_retries,
             server_lack_of_ack_timeout_ms: settings.server_lack_of_ack_timeout_ms,
             flush_timeout_ms: settings.flush_timeout_ms,
             max_inflight_requests: settings.max_inflight_requests,
@@ -215,6 +221,9 @@ impl PersistentConfig {
         }
         if let Some(v) = self.recovery_retries {
             b = b.recovery_retries(v);
+        }
+        if let Some(v) = self.create_retries {
+            b = b.create_retries(v);
         }
         if let Some(v) = self.server_lack_of_ack_timeout_ms {
             b = b.server_lack_of_ack_timeout_ms(v);

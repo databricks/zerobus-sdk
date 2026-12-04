@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use prost::Message;
-use pyo3::exceptions::{PyException, PyValueError};
+use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyByteArray, PyBytes, PyDict, PyList, PyMemoryView, PyString, PyTuple};
+use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyList, PyMemoryView, PyString, PyTuple};
 
 use databricks_zerobus_ingest_sdk::{
     AckCallback as RustAckCallback, EncodedRecord, OffsetId, StreamBuilder, ZerobusError,
@@ -341,6 +341,10 @@ pub struct StreamConfigurationOptions {
     #[pyo3(get, set)]
     pub recovery_retries: i32,
 
+    /// First-open retry count (`None` = unset, follow `recovery_retries`). Exposed through
+    /// the `create_retries` getter/setter, which validate the range.
+    pub create_retries: Option<u32>,
+
     #[pyo3(get, set)]
     pub server_lack_of_ack_timeout_ms: i32,
 
@@ -374,6 +378,7 @@ impl Clone for StreamConfigurationOptions {
             recovery_timeout_ms: self.recovery_timeout_ms,
             recovery_backoff_ms: self.recovery_backoff_ms,
             recovery_retries: self.recovery_retries,
+            create_retries: self.create_retries,
             server_lack_of_ack_timeout_ms: self.server_lack_of_ack_timeout_ms,
             flush_timeout_ms: self.flush_timeout_ms,
             record_type: self.record_type,
@@ -443,6 +448,7 @@ impl Default for StreamConfigurationOptions {
             recovery_timeout_ms: 15_000,
             recovery_backoff_ms: 2_000,
             recovery_retries: 4,
+            create_retries: None,
             server_lack_of_ack_timeout_ms: 60_000,
             flush_timeout_ms: 300_000,
             record_type: RecordType::default(), // UNSPECIFIED
@@ -453,8 +459,58 @@ impl Default for StreamConfigurationOptions {
     }
 }
 
+/// `create_retries` as shown in `__repr__`: the number, or `None` when unset.
+pub(crate) fn fmt_create_retries(value: Option<u32>) -> String {
+    value.map_or_else(|| "None".to_string(), |v| v.to_string())
+}
+
+/// Validate a `create_retries` value: `None` (unset) or an integer in `0..=u32::MAX`.
+/// A `bool` is rejected like any other wrong type, even though it is an `int` subclass.
+pub(crate) fn checked_create_retries(value: &Bound<'_, PyAny>) -> PyResult<Option<u32>> {
+    let range_error = || {
+        PyValueError::new_err(format!(
+            "create_retries must be an integer between 0 and {}",
+            u32::MAX
+        ))
+    };
+    let type_error = || PyTypeError::new_err("create_retries must be an int or None");
+    if value.is_none() {
+        return Ok(None);
+    }
+    if value.is_instance_of::<PyBool>() {
+        return Err(type_error());
+    }
+    let value: i128 = value.extract().map_err(|err: PyErr| {
+        if err.is_instance_of::<PyOverflowError>(value.py()) {
+            range_error()
+        } else {
+            type_error()
+        }
+    })?;
+    u32::try_from(value).map(Some).map_err(|_| range_error())
+}
+
 #[pymethods]
 impl StreamConfigurationOptions {
+    /// Maximum retries for a first open, including creation and recreation.
+    /// `None` follows `recovery_retries` when `recovery` is enabled and otherwise
+    /// means no retries. An integer in `0..=4294967295` permits up to that many
+    /// retries regardless of `recovery`; other non-retryable errors are not retried.
+    /// While the first open has at least one retry, one auth rejection is retried
+    /// once after the credential is refreshed, and that retry uses one of the
+    /// retries; with `0` an auth rejection is not retried. The persistent builder's
+    /// matching method applies to `build()` and `resume()`.
+    #[getter(create_retries)]
+    fn get_create_retries(&self) -> Option<u32> {
+        self.create_retries
+    }
+
+    #[setter(create_retries)]
+    fn set_create_retries(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.create_retries = checked_create_retries(value)?;
+        Ok(())
+    }
+
     #[new]
     #[pyo3(signature = (**kwargs))]
     fn new(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -470,6 +526,7 @@ impl StreamConfigurationOptions {
                     "recovery_timeout_ms" => options.recovery_timeout_ms = value.extract()?,
                     "recovery_backoff_ms" => options.recovery_backoff_ms = value.extract()?,
                     "recovery_retries" => options.recovery_retries = value.extract()?,
+                    "create_retries" => options.create_retries = checked_create_retries(&value)?,
                     "server_lack_of_ack_timeout_ms" => {
                         options.server_lack_of_ack_timeout_ms = value.extract()?
                     }
@@ -512,13 +569,14 @@ impl StreamConfigurationOptions {
     fn __repr__(&self) -> String {
         format!(
             "StreamConfigurationOptions(max_inflight_records={}, recovery={}, recovery_timeout_ms={}, \
-             recovery_backoff_ms={}, recovery_retries={}, server_lack_of_ack_timeout_ms={}, \
-             flush_timeout_ms={}, record_type={:?}, ack_callback={})",
+             recovery_backoff_ms={}, recovery_retries={}, create_retries={}, \
+             server_lack_of_ack_timeout_ms={}, flush_timeout_ms={}, record_type={:?}, ack_callback={})",
             self.max_inflight_records,
             self.recovery,
             self.recovery_timeout_ms,
             self.recovery_backoff_ms,
             self.recovery_retries,
+            fmt_create_retries(self.create_retries),
             self.server_lack_of_ack_timeout_ms,
             self.flush_timeout_ms,
             self.record_type,
@@ -661,6 +719,11 @@ pub(crate) fn apply_grpc_options<'a>(
         .flush_timeout_ms(opts.flush_timeout_ms as u64)
         .stream_paused_max_wait_time_ms(opts.stream_paused_max_wait_time_ms.map(|v| v as u64))
         .callback_max_wait_time_ms(opts.callback_max_wait_time_ms.map(|v| v as u64));
+
+    // Unset (`None`) leaves the core's default: the first open follows `recovery_retries`.
+    if let Some(n) = opts.create_retries {
+        b = b.create_retries(n);
+    }
 
     if let Some(cb) = opts
         .ack_callback
