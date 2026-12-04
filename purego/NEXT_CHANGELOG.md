@@ -48,6 +48,9 @@
   table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id),
   and this SDK's README, examples, and API docs link to it instead of repeating
   cloud-specific URLs.
+- The examples module now requires the same grpc and `golang.org/x` versions as
+  the SDK. Its `go.mod` still pinned grpc v1.81.1, below the SDK's v1.82.0, so
+  `go run` stopped with "updates to go.mod needed" on a clean checkout.
 
 ### Internal Changes
 
