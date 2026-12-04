@@ -231,6 +231,7 @@ impl ZerobusStream {
                 max_retries,
                 create_attempt,
                 should_retry,
+                None,
             )
             .await;
 
