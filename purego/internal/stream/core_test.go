@@ -1735,67 +1735,44 @@ func TestCoreStreamSecondInitialAuthRejectionIsTerminal(t *testing.T) {
 	}
 }
 
-// A provider that cannot refresh its credential, such as a personal access
-// token, skips the initial refresh retry: the first rejection is terminal and
-// non-retryable even though recovery is on and budget remains.
-func TestCoreStreamInitialAuthRejectionWithoutRefreshIsTerminal(t *testing.T) {
-	for _, code := range []codes.Code{codes.Unauthenticated, codes.PermissionDenied} {
-		t.Run(code.String(), func(t *testing.T) {
-			provider := &fixedCredentialHeadersProvider{}
-			params := testParams()
-			params.HeadersProvider = provider
-			opener := &authRefreshOpener{
-				rpc:        newFakeRPC(),
-				rejections: 1,
-				code:       code,
-			}
-			cfg := testConfig()
-			cfg.Recovery = RecoveryEnabled
-			cfg.RecoveryRetries = 3
-			cfg.RecoveryBackoff = time.Millisecond
-			cs := newCoreForTest(params, cfg, opener, nil)
-			t.Cleanup(func() { cs.Close() })
+// The one-shot refresh retry does not depend on methods a provider has beyond
+// HeadersProvider: a provider with a CanRefresh method gets the retry whatever
+// the method returns, and the method is never called.
+func TestCoreStreamInitialAuthRefreshIgnoresCanRefreshMethod(t *testing.T) {
+	for _, canRefresh := range []bool{false, true} {
+		for _, code := range []codes.Code{codes.Unauthenticated, codes.PermissionDenied} {
+			t.Run(fmt.Sprintf("CanRefresh=%v/%v", canRefresh, code), func(t *testing.T) {
+				provider := &canRefreshMethodProvider{canRefresh: canRefresh}
+				params := testParams()
+				params.HeadersProvider = provider
+				opener := &authRefreshOpener{
+					rpc:        newFakeRPC(),
+					rejections: 1,
+					code:       code,
+				}
+				cfg := testConfig()
+				cfg.Recovery = RecoveryEnabled
+				cfg.RecoveryRetries = 3
+				cfg.RecoveryBackoff = time.Millisecond
+				cs := newCoreForTest(params, cfg, opener, nil)
+				t.Cleanup(func() { cs.Close() })
 
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			err := cs.WaitReady(ctx)
-			if status.Code(err) != code {
-				t.Fatalf("WaitReady error = %v, want status %v", err, code)
-			}
-			if IsRetryable(err) {
-				t.Fatalf("WaitReady error %v is retryable, want permanent", err)
-			}
-			waitCondition(t, cs.IsClosed, time.Second)
-			if got := opener.openCount(); got != 1 {
-				t.Fatalf("Open attempts = %d, want 1 for a non-refreshable provider", got)
-			}
-			// Invalidate still runs; the provider decides that it is a no-op.
-			if got := provider.invalidations.Load(); got != 1 {
-				t.Fatalf("Invalidate calls = %d, want 1", got)
-			}
-		})
-	}
-}
-
-func TestCoreStreamInitialAuthRejectionRefreshesWhenProviderCanRefresh(t *testing.T) {
-	provider := &refreshableHeadersProvider{}
-	params := testParams()
-	params.HeadersProvider = provider
-	opener := &authRefreshOpener{rpc: newFakeRPC(), rejections: 1}
-	cfg := testConfig()
-	cfg.Recovery = RecoveryEnabled
-	cfg.RecoveryRetries = 3
-	cfg.RecoveryBackoff = time.Millisecond
-	cs := newCoreForTest(params, cfg, opener, nil)
-	t.Cleanup(func() { cs.Close() })
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := cs.WaitReady(ctx); err != nil {
-		t.Fatalf("WaitReady: %v, want the refreshed open to succeed", err)
-	}
-	if got := opener.openCount(); got != 2 {
-		t.Fatalf("Open attempts = %d, want 2", got)
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				if err := cs.WaitReady(ctx); err != nil {
+					t.Fatalf("WaitReady: %v, want the refreshed open to succeed", err)
+				}
+				if got := opener.openCount(); got != 2 {
+					t.Fatalf("Open attempts = %d, want 2", got)
+				}
+				if got := provider.invalidations.Load(); got != 1 {
+					t.Fatalf("Invalidate calls = %d, want 1", got)
+				}
+				if got := provider.canRefreshCalls.Load(); got != 0 {
+					t.Fatalf("CanRefresh calls = %d, want 0", got)
+				}
+			})
+		}
 	}
 }
 

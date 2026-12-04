@@ -84,15 +84,14 @@ stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
 
 With recovery enabled, when the server rejects the credentials on a stream's
 first open, the SDK calls the provider's `Invalidate` and retries that open
-once, so a refreshed credential can be sent. A provider whose credential cannot
-change can also implement `CanRefresh() bool` and return `false` to skip that
-retry.
+once, so a refreshed credential can be sent.
 
 ### Personal access token (Private Preview)
 
 > **Private Preview, opt-in.** PAT authentication for Zerobus requires
 > server-side enablement. The API in this section is compiled only with the
-> `zerobus_pat` build tag; default builds are unaffected.
+> `zerobus_pat` build tag; a build without the tag behaves exactly as if PAT
+> support did not exist.
 
 To opt in, add the tag to every `go` command that builds your program:
 
@@ -115,10 +114,12 @@ token when it creates or recovers a stream. It does not exchange, cache, or
 refresh the token. Once the token expires or is revoked, creating or recovering
 a stream fails with a non-retryable error (`Retryable(err)` reports `false`).
 The SDK does not retry that failure, not even with the one-shot
-credential-refresh retry that OAuth streams get at creation, because a PAT
-cannot be refreshed. With `WithWaitForReady()`, the rejection at creation is
-returned by `CreateStreamWithPersonalAccessToken`; otherwise, and during
-recovery, it surfaces on `Flush`, `WaitForOffset`, or the ack callbacks.
+credential-refresh retry that other streams get at creation, because a PAT
+cannot be refreshed. Only the SDK's own PAT provider skips that retry; a
+provider you implement keeps it, with or without the tag. With
+`WithWaitForReady()`, the rejection at creation is returned by
+`CreateStreamWithPersonalAccessToken`; otherwise, and during recovery, it
+surfaces on `Flush`, `WaitForOffset`, or the ack callbacks.
 
 ```go
 token := os.Getenv("DATABRICKS_TOKEN")

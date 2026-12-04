@@ -39,13 +39,3 @@ func TestOpenSendsPersonalAccessTokenOnce(t *testing.T) {
 			got.tableName, got.tableNameCount, "c.s.t")
 	}
 }
-
-func TestCanRefreshCredentialsPersonalAccessToken(t *testing.T) {
-	p, err := auth.NewPersonalAccessTokenHeadersProvider("dapi-test-token")
-	if err != nil {
-		t.Fatalf("NewPersonalAccessTokenHeadersProvider: %v", err)
-	}
-	if transport.CanRefreshCredentials(p) {
-		t.Fatal("CanRefreshCredentials = true, want false for a personal access token")
-	}
-}

@@ -42,9 +42,7 @@ const userAgentPrefix = "zerobus-sdk-go-purego/" + version
 //
 // With recovery enabled, when the server rejects the credentials on a stream's
 // first open, the SDK calls Invalidate and retries that open once so a
-// refreshed credential can be sent. A provider whose credential cannot change
-// can also implement CanRefresh() bool and return false to skip that retry and
-// surface the rejection at once.
+// refreshed credential can be sent.
 type HeadersProvider = transport.HeadersProvider
 
 // NewStaticHeadersProvider returns a HeadersProvider that returns the same fixed

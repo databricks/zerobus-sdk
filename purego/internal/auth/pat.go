@@ -20,9 +20,10 @@ var _ HeadersProvider = (*PersonalAccessTokenHeadersProvider)(nil)
 //
 // It sends the token as a "Bearer" authorization header on every stream open,
 // holds no cache, and makes no network calls. A PAT cannot be refreshed, so
-// Invalidate is a no-op and CanRefresh reports false: once the token expires or
-// is revoked, opening a stream fails with an authentication error that is not
-// retried. Formatting the provider with fmt redacts the token.
+// Invalidate is a no-op and the stream lifecycle recognizes this type and skips
+// the credential-refresh retry it gives other providers: once the token expires
+// or is revoked, opening a stream fails with an authentication error that is
+// not retried. Formatting the provider with fmt redacts the token.
 //
 // Create it with [NewPersonalAccessTokenHeadersProvider]. The zero value has no
 // token, and its GetHeaders returns a non-retryable error.
@@ -76,10 +77,6 @@ func (p *PersonalAccessTokenHeadersProvider) GetHeaders(_ context.Context, table
 
 // Invalidate is a no-op: a PAT has no cached state to drop or re-mint.
 func (*PersonalAccessTokenHeadersProvider) Invalidate(context.Context, string) {}
-
-// CanRefresh reports false. A rejected PAT stays rejected, so the stream
-// lifecycle skips the credential-refresh retry it gives refreshable providers.
-func (*PersonalAccessTokenHeadersProvider) CanRefresh() bool { return false }
 
 // String returns a description of the provider with the token redacted.
 func (PersonalAccessTokenHeadersProvider) String() string {

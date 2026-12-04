@@ -109,13 +109,10 @@ func TestPersonalAccessTokenHeadersProviderReturnsIndependentMaps(t *testing.T) 
 	}
 }
 
-func TestPersonalAccessTokenHeadersProviderCannotRefresh(t *testing.T) {
+func TestPersonalAccessTokenHeadersProviderInvalidateIsNoOp(t *testing.T) {
 	p, err := NewPersonalAccessTokenHeadersProvider(testPAT)
 	if err != nil {
 		t.Fatalf("NewPersonalAccessTokenHeadersProvider: %v", err)
-	}
-	if p.CanRefresh() {
-		t.Fatal("CanRefresh = true, want false for a personal access token")
 	}
 
 	// Invalidate is a no-op: the same token is served afterwards, and a
@@ -158,9 +155,6 @@ func TestPersonalAccessTokenHeadersProviderZeroValue(t *testing.T) {
 		t.Fatalf("GetHeaders error %v is not marked non-retryable", err)
 	}
 	p.Invalidate(context.Background(), "c.s.t")
-	if p.CanRefresh() {
-		t.Fatal("CanRefresh = true, want false")
-	}
 	if out := fmt.Sprintf("%v %+v", p, &p); !strings.Contains(out, "redacted") {
 		t.Fatalf("formatting the zero value = %q, want the redacted description", out)
 	}

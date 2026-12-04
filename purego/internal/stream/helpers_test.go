@@ -500,18 +500,19 @@ func (p *countingHeadersProvider) Invalidate(_ context.Context, tableName string
 	p.lastInvalidate.Store(tableName)
 }
 
-// fixedCredentialHeadersProvider is a countingHeadersProvider whose credential
-// cannot change, like a personal access token, so it opts out of the initial
-// credential-refresh retry.
-type fixedCredentialHeadersProvider struct{ countingHeadersProvider }
+// canRefreshMethodProvider is a countingHeadersProvider that also has a
+// CanRefresh method, as a caller's own provider might. It counts the calls, to
+// check that the stream lifecycle never consults the method.
+type canRefreshMethodProvider struct {
+	countingHeadersProvider
+	canRefresh      bool
+	canRefreshCalls atomic.Int64
+}
 
-func (*fixedCredentialHeadersProvider) CanRefresh() bool { return false }
-
-// refreshableHeadersProvider declares CanRefresh explicitly, to check that the
-// opt-out keys on the reported value rather than on the method's presence.
-type refreshableHeadersProvider struct{ countingHeadersProvider }
-
-func (*refreshableHeadersProvider) CanRefresh() bool { return true }
+func (p *canRefreshMethodProvider) CanRefresh() bool {
+	p.canRefreshCalls.Add(1)
+	return p.canRefresh
+}
 
 type authRejectingOpener struct{}
 

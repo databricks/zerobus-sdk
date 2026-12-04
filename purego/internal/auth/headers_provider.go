@@ -26,9 +26,6 @@ import (
 // be dropped before the next open attempt. It must not block on network I/O:
 // transport Open calls it synchronously on the failure path, and the ctx it
 // receives may already be cancelled.
-//
-// A provider may also implement CanRefresh() bool; returning false skips the
-// one-shot first-open retry after an auth rejection, for a fixed credential.
 type HeadersProvider interface {
 	GetHeaders(ctx context.Context, tableName string) (map[string]string, error)
 	Invalidate(ctx context.Context, tableName string)

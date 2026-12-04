@@ -43,18 +43,6 @@ type HeadersProvider interface {
 	Invalidate(ctx context.Context, tableName string)
 }
 
-// CanRefreshCredentials reports whether p may present a different credential
-// after Invalidate. When the first open of a stream is rejected with
-// Unauthenticated or PermissionDenied, the stream lifecycle retries it once so
-// a refreshed credential can be sent. A provider whose credential is fixed, such
-// as a personal access token, opts out by implementing CanRefresh() bool and
-// returning false, so its rejection surfaces at once. A provider without the
-// method is assumed refreshable.
-func CanRefreshCredentials(p HeadersProvider) bool {
-	r, ok := p.(interface{ CanRefresh() bool })
-	return !ok || r.CanRefresh()
-}
-
 // resolveHeaders fetches the provider's headers for the open attempt and
 // validates that each key and value is safe to send as gRPC metadata, so a
 // malformed header fails loudly here rather than opaquely inside gRPC. It

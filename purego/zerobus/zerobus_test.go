@@ -588,6 +588,34 @@ func TestCreateStreamAuthRejectionRetriesRefreshableProvider(t *testing.T) {
 		})
 }
 
+// A caller's provider keeps that retry even if it has a CanRefresh method that
+// returns false; the SDK never calls the method.
+func TestCreateStreamAuthRejectionIgnoresProviderCanRefreshMethod(t *testing.T) {
+	const token = "custom-test-token"
+	provider := &canRefreshMethodProvider{
+		HeadersProvider: zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer " + token}),
+	}
+	testCreateStreamAuthRejection(t, 2, token,
+		func(ctx context.Context, sdk *zerobus.SDK, opts ...zerobus.StreamOption) (*zerobus.Stream, error) {
+			return sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider, opts...)
+		})
+	if got := provider.canRefreshCalls.Load(); got != 0 {
+		t.Fatalf("CanRefresh calls = %d, want 0", got)
+	}
+}
+
+// canRefreshMethodProvider wraps a HeadersProvider with a CanRefresh method
+// that returns false and counts its calls.
+type canRefreshMethodProvider struct {
+	zerobus.HeadersProvider
+	canRefreshCalls atomic.Int64
+}
+
+func (p *canRefreshMethodProvider) CanRefresh() bool {
+	p.canRefreshCalls.Add(1)
+	return false
+}
+
 // testCreateStreamAuthRejection runs create against a server that rejects every
 // create-stream request, with Unauthenticated and then PermissionDenied. It
 // checks that creation fails after wantCreates requests with a permanent error
