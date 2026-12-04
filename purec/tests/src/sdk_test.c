@@ -1,6 +1,7 @@
 /* Unit tests for the SDK builder and SDK handle (sdk.c). */
 #include <string.h>
 
+#include "internal/common/utils.h"
 #include "sdk.h"
 #include "test_common.h"
 
@@ -254,33 +255,276 @@ static void test_sdk_endpoint_parts(void)
     }
 }
 
-/* The user agent names the SDK and its version, then the application, if
- * one is set. */
+/* A builder with both endpoints set, ready to build. */
+static zerobus_sdk_builder_t *new_user_agent_builder(void)
+{
+    zerobus_sdk_builder_t *b = NULL;
+    CHECK_OK(zerobus_sdk_builder_new(&b, NULL));
+    CHECK_OK(zerobus_sdk_builder_set_endpoint(
+        b, sv("https://ws.zerobus.us-west-2.cloud.databricks.com"), NULL));
+    CHECK_OK(zerobus_sdk_builder_set_unity_catalog_endpoint(
+        b, sv("https://ws.cloud.databricks.com"), NULL));
+    return b;
+}
+
+/* Builds the SDK and checks its user agent: "zerobus-sdk-c/<version>", then
+ * exactly `suffix` after the first space, or no space when `suffix` is NULL.
+ * Tests do not get ZEROBUS_VERSION, so the version is only checked as
+ * present. */
+static void check_user_agent(const zerobus_sdk_builder_t *b, const char *suffix)
+{
+    zerobus_sdk_t *sdk = NULL;
+    CHECK_OK(zerobus_sdk_builder_build(b, &sdk, NULL));
+    const char *agent = sdk != NULL ? sdk->user_agent : "";
+    const char *space = strchr(agent, ' ');
+    CHECK(strncmp(agent, "zerobus-sdk-c/", 14) == 0 && agent[14] != '\0');
+    CHECK(suffix == NULL ? space == NULL
+                         : space != NULL && strcmp(space + 1, suffix) == 0);
+    zerobus_sdk_free(sdk);
+}
+
+/* The user agent names the SDK and its version, then the producer id, if one
+ * is set, then the application, if one is set. The application name is set
+ * first, so the order does not follow the call order. */
 static void test_sdk_user_agent(void)
 {
-    const char *const names[] = {NULL, "my-app/1.0"};
-    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
-        zerobus_sdk_builder_t *b = NULL;
-        zerobus_sdk_t *sdk = NULL;
-        CHECK_OK(zerobus_sdk_builder_new(&b, NULL));
-        CHECK_OK(zerobus_sdk_builder_set_endpoint(
-            b, sv("https://ws.zerobus.us-west-2.cloud.databricks.com"), NULL));
-        CHECK_OK(zerobus_sdk_builder_set_unity_catalog_endpoint(
-            b, sv("https://ws.cloud.databricks.com"), NULL));
-        if (names[i] != NULL) {
-            CHECK_OK(zerobus_sdk_builder_set_application_name(b, sv(names[i]),
-                                                              NULL));
+    static const struct {
+        const char *application_name;
+        const char *producer_id;
+        const char *suffix;
+    } cases[] = {
+        {NULL, NULL, NULL},
+        {"my app/1.0", NULL, "my app/1.0"},
+        {NULL, "team/app-1", "producer/team/app-1"},
+        {"my app/1.0", "team/app-1", "producer/team/app-1 my app/1.0"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        zerobus_sdk_builder_t *b = new_user_agent_builder();
+        if (cases[i].application_name != NULL) {
+            CHECK_OK(zerobus_sdk_builder_set_application_name(
+                b, sv(cases[i].application_name), NULL));
         }
-        CHECK_OK(zerobus_sdk_builder_build(b, &sdk, NULL));
-        const char *agent = sdk != NULL ? sdk->user_agent : "";
-        const char *space = strchr(agent, ' ');
-        CHECK(strncmp(agent, "zerobus-sdk-c/", 14) == 0 && agent[14] != '\0');
-        CHECK(names[i] == NULL
-                  ? space == NULL
-                  : space != NULL && strcmp(space + 1, names[i]) == 0);
+        if (cases[i].producer_id != NULL) {
+            CHECK_OK(zerobus_sdk_builder_set_producer_id(
+                b, sv(cases[i].producer_id), NULL));
+        }
+        check_user_agent(b, cases[i].suffix);
         zerobus_sdk_builder_free(b);
-        zerobus_sdk_free(sdk);
     }
+}
+
+/* Surrounding ASCII whitespace is trimmed from the producer id. Other
+ * whitespace, such as a no-break space, is not trimmed and is rejected. */
+static void test_sdk_producer_id_trims_ascii_whitespace(void)
+{
+    zerobus_error_t *err = NULL;
+    zerobus_sdk_builder_t *b = new_user_agent_builder();
+
+    CHECK_OK(zerobus_sdk_builder_set_producer_id(
+        b, sv(" \t\v\f\r\nteam/app-1 \n"), NULL));
+    check_user_agent(b, "producer/team/app-1");
+
+    CHECK_EQ_INT(
+        zerobus_sdk_builder_set_producer_id(b, sv("\xc2\xa0team/app-1"), &err),
+        ZEROBUS_STATUS_INVALID_ARGUMENT);
+    CHECK(err != NULL &&
+          zb_view_equals(zerobus_error_message(err),
+                         "producer_id contains the byte 0xc2; only ASCII "
+                         "letters, digits and !#$%&'*+-.^_`|~/ are allowed"));
+    zerobus_error_free(err);
+
+    zerobus_sdk_builder_free(b);
+}
+
+/* A blank producer id clears an earlier one, and leaves no extra space. */
+static void test_sdk_producer_id_blank_clears(void)
+{
+    static const zerobus_string_view_t blanks[] = {
+        {"", 0},
+        {"   ", 3},
+        {" \t\n", 3},
+        {NULL, 0},
+    };
+    zerobus_sdk_builder_t *b = new_user_agent_builder();
+    for (size_t i = 0; i < sizeof(blanks) / sizeof(blanks[0]); ++i) {
+        CHECK_OK(
+            zerobus_sdk_builder_set_producer_id(b, sv("team/app-1"), NULL));
+        CHECK_OK(zerobus_sdk_builder_set_producer_id(b, blanks[i], NULL));
+        check_user_agent(b, NULL);
+    }
+
+    CHECK_OK(
+        zerobus_sdk_builder_set_application_name(b, sv("my app/1.0"), NULL));
+    CHECK_OK(zerobus_sdk_builder_set_producer_id(b, sv("team/app-1"), NULL));
+    CHECK_OK(zerobus_sdk_builder_set_producer_id(b, sv(" "), NULL));
+    check_user_agent(b, "my app/1.0");
+
+    zerobus_sdk_builder_free(b);
+}
+
+/* Every allowed byte class: letters, digits, the token symbols, and '/'. */
+static void test_sdk_producer_id_accepts_every_allowed_byte(void)
+{
+    zerobus_sdk_builder_t *b = new_user_agent_builder();
+    CHECK_OK(zerobus_sdk_builder_set_producer_id(
+        b, sv("AZaz09!#$%&'*+-.^_`|~/"), NULL));
+    check_user_agent(b, "producer/AZaz09!#$%&'*+-.^_`|~/");
+    zerobus_sdk_builder_free(b);
+}
+
+#define BYTE_ERROR(hex)                                                        \
+    "producer_id contains the byte " hex "; only ASCII letters, digits and "   \
+    "!#$%&'*+-.^_`|~/ are allowed"
+
+/* The setter rejects each byte that is not allowed, with a non-NULL error.
+ * Non-ASCII and control bytes are octal escapes, so the next letter is not
+ * read as part of the escape.
+ * Rows with a message pin the exact text: the first bad byte, as two lowercase
+ * hex digits, and the length after trimming, checked before the bytes. */
+static void test_sdk_producer_id_rejects_invalid(void)
+{
+    char long_a[129];
+    char padded_a[131];
+    char long_e[130];
+    memset(long_a, 'a', sizeof(long_a));
+    padded_a[0] = ' ';
+    memset(padded_a + 1, 'a', 129);
+    padded_a[130] = ' ';
+    for (size_t i = 0; i < sizeof(long_e); i += 2) {
+        long_e[i] = '\xc3';
+        long_e[i + 1] = '\xa9';
+    }
+
+    const struct {
+        zerobus_string_view_t id;
+        const char *message; /* NULL: only the byte message prefix */
+    } cases[] = {
+        {{"team a", 6}, NULL},
+        {{"team\ta", 6}, NULL},
+        {{"team(a", 6}, NULL},
+        {{"team)a", 6}, NULL},
+        {{"team\"a", 6}, NULL},
+        {{"team,a", 6}, NULL},
+        {{"team;a", 6}, NULL},
+        {{"team:a", 6}, NULL},
+        {{"team<a", 6}, NULL},
+        {{"team=a", 6}, NULL},
+        {{"team>a", 6}, NULL},
+        {{"team?a", 6}, NULL},
+        {{"team@a", 6}, NULL},
+        {{"team[a", 6}, NULL},
+        {{"team\\a", 6}, NULL},
+        {{"team]a", 6}, NULL},
+        {{"team{a", 6}, NULL},
+        {{"team}a", 6}, NULL},
+        {{"team\na", 6}, NULL},
+        {{"team\ra", 6}, NULL},
+        {{"team\177a", 6}, NULL},
+        {{"team\346\227\245a", 8}, NULL}, /* U+65E5 */
+        {{"team\377a", 6}, NULL},
+        {{"@", 1}, NULL},
+        {{"team\303\251a", 7}, BYTE_ERROR("0xc3")}, /* U+00E9 */
+        {{"team;a b", 8}, BYTE_ERROR("0x3b")},
+        {{"team\001a", 6}, BYTE_ERROR("0x01")},
+        {{"team\0a", 6}, BYTE_ERROR("0x00")},
+        {{long_a, sizeof(long_a)},
+         "producer_id is 129 bytes; the maximum is 128 bytes"},
+        {{long_e, sizeof(long_e)},
+         "producer_id is 130 bytes; the maximum is 128 bytes"},
+        {{padded_a, sizeof(padded_a)},
+         "producer_id is 129 bytes; the maximum is 128 bytes"},
+    };
+    const char *const byte_prefix = "producer_id contains the byte 0x";
+
+    zerobus_error_t *err = NULL;
+    zerobus_sdk_builder_t *b = new_user_agent_builder();
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        CHECK_EQ_INT(zerobus_sdk_builder_set_producer_id(b, cases[i].id, &err),
+                     ZEROBUS_STATUS_INVALID_ARGUMENT);
+        CHECK(err != NULL);
+        if (err != NULL) {
+            zerobus_string_view_t message = zerobus_error_message(err);
+            CHECK_EQ_INT(zerobus_error_status(err),
+                         ZEROBUS_STATUS_INVALID_ARGUMENT);
+            CHECK(cases[i].message != NULL
+                      ? zb_view_equals(message, cases[i].message)
+                      : zb_starts_with(message.data, message.len, byte_prefix));
+        }
+        zerobus_error_free(err);
+        err = NULL;
+    }
+
+    /* A NULL data pointer with a length is rejected, not read. */
+    CHECK_EQ_INT(zerobus_sdk_builder_set_producer_id(
+                     b, (zerobus_string_view_t){NULL, 1}, &err),
+                 ZEROBUS_STATUS_INVALID_ARGUMENT);
+    CHECK(err != NULL);
+    zerobus_error_free(err);
+
+    zerobus_sdk_builder_free(b);
+}
+
+/* The producer id may be 128 bytes after trimming, and no longer. */
+static void test_sdk_producer_id_length_limit(void)
+{
+    char id[129];
+    char padded[133];
+    char suffix[sizeof("producer/") + 128];
+    memset(id, 'a', sizeof(id));
+    memcpy(padded, "  ", 2);
+    memset(padded + 2, 'a', 128);
+    memcpy(padded + 130, "  ", 3);
+    memcpy(suffix, "producer/", 9);
+    memset(suffix + 9, 'a', 128);
+    suffix[sizeof(suffix) - 1] = '\0';
+
+    zerobus_sdk_builder_t *b = new_user_agent_builder();
+    CHECK_OK(zerobus_sdk_builder_set_producer_id(
+        b, (zerobus_string_view_t){id, 128}, NULL));
+    check_user_agent(b, suffix);
+    zerobus_sdk_builder_free(b);
+
+    b = new_user_agent_builder();
+    CHECK_OK(zerobus_sdk_builder_set_producer_id(b, sv(padded), NULL));
+    check_user_agent(b, suffix);
+
+    /* Rejected with no error out-parameter. */
+    CHECK_EQ_INT(zerobus_sdk_builder_set_producer_id(
+                     b, (zerobus_string_view_t){id, sizeof(id)}, NULL),
+                 ZEROBUS_STATUS_INVALID_ARGUMENT);
+    zerobus_sdk_builder_free(b);
+}
+
+/* A rejected producer id keeps the earlier one, a valid one replaces it, and
+ * a NULL builder is refused. */
+static void test_sdk_producer_id_transactional(void)
+{
+    char too_long[129];
+    memset(too_long, 'a', sizeof(too_long));
+
+    zerobus_sdk_builder_t *b = new_user_agent_builder();
+    CHECK_OK(zerobus_sdk_builder_set_producer_id(b, sv("team/app-1"), NULL));
+    CHECK_EQ_INT(zerobus_sdk_builder_set_producer_id(b, sv("team a"), NULL),
+                 ZEROBUS_STATUS_INVALID_ARGUMENT);
+    CHECK_EQ_INT(
+        zerobus_sdk_builder_set_producer_id(
+            b, (zerobus_string_view_t){too_long, sizeof(too_long)}, NULL),
+        ZEROBUS_STATUS_INVALID_ARGUMENT);
+    CHECK_EQ_INT(zerobus_sdk_builder_set_producer_id(
+                     b, (zerobus_string_view_t){NULL, 1}, NULL),
+                 ZEROBUS_STATUS_INVALID_ARGUMENT);
+    check_user_agent(b, "producer/team/app-1");
+
+    CHECK_OK(zerobus_sdk_builder_set_producer_id(b, sv("team/app-2"), NULL));
+    check_user_agent(b, "producer/team/app-2");
+    zerobus_sdk_builder_free(b);
+
+    zerobus_error_t *err = NULL;
+    CHECK_EQ_INT(
+        zerobus_sdk_builder_set_producer_id(NULL, sv("team/app-1"), &err),
+        ZEROBUS_STATUS_INVALID_ARGUMENT);
+    CHECK(err != NULL);
+    zerobus_error_free(err);
 }
 
 /* A rejected setter is transactional: it leaves the previous value in place. */
@@ -492,6 +736,12 @@ int main(void)
     test_sdk_tls_context();
     test_sdk_endpoint_parts();
     test_sdk_user_agent();
+    test_sdk_producer_id_trims_ascii_whitespace();
+    test_sdk_producer_id_blank_clears();
+    test_sdk_producer_id_accepts_every_allowed_byte();
+    test_sdk_producer_id_rejects_invalid();
+    test_sdk_producer_id_length_limit();
+    test_sdk_producer_id_transactional();
     test_sdk_setter_transactional();
     test_sdk_options();
     test_sdk_free_null_safe();
