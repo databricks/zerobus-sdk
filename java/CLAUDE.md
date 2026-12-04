@@ -62,6 +62,17 @@ Run from `java/`:
     toolchain** (enforced by `maven-enforcer`); the artifact still targets Java 8.
   - The JNI crate's `avro` cargo feature forwards to the SDK's; `make build-jni` passes it. Never
     enable it in a plain `--workspace` build, or unification turns Avro on for the FFI crate too.
+- **Persistent streams (in development)** — `ZerobusPersistentJsonStream` /
+  `ZerobusPersistentProtoStream`, via `persistentStreamBuilder()`, then `build()` or
+  `resume(streamId)`. The JNI crate always enables the SDK's `eos` feature
+  (`rust/jni/Cargo.toml`), so no build path needs a flag.
+  - They have their own native handle (`rust/jni/src/persistent_stream.rs`) and base class
+    (`BasePersistentStream`), because the core's `PersistentStream` is a separate type from
+    `ZerobusStream`. There are no unacked-record getters and no `recreateStream`; recovery is
+    `resume`.
+  - `PersistentStreamBuilder` keeps its shared settings in a `StreamBuilder`, so setter validation
+    and `StreamConfigurationOptions` are the same as for ephemeral streams. JSON and protobuf only,
+    with OAuth or a `HeadersProvider`; no federated auth.
 
 ## FFI boundary: JNI
 
