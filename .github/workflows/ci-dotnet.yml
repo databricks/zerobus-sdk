@@ -136,3 +136,7 @@ jobs:
       - name: Test Proto single example builds
         working-directory: dotnet/examples/ProtoSingle
         run: dotnet build
+
+      - name: Test JSON PAT example builds
+        working-directory: dotnet/examples/JsonPat
+        run: dotnet build

@@ -272,6 +272,29 @@ internal static partial class NativeMethods
         IntPtr userData,
         ref CResult result);
 
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream_with_pat")]
+    public static extern unsafe IntPtr SdkCreateStreamWithPersonalAccessToken(
+        IntPtr sdk,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
+        byte* descriptorProtoBytes,
+        nuint descriptorProtoLen,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string token,
+        ref CStreamConfigurationOptions options,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream_with_pat_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern unsafe bool SdkCreateStreamWithPersonalAccessTokenAsync(
+        IntPtr sdk,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
+        byte* descriptorProtoBytes,
+        nuint descriptorProtoLen,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string token,
+        ref CStreamConfigurationOptions options,
+        CreateStreamAsyncCallback callback,
+        IntPtr userData,
+        ref CResult result);
+
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_stream")]
     public static extern IntPtr SdkRecreateStream(
         IntPtr sdk,
