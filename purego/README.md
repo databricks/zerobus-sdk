@@ -70,10 +70,31 @@ Pass `WithConnectionPerStream(true)` to select dedicated connections explicitly.
 A stream keeps its assigned connection through recovery, so ordering within
 that stream is unchanged.
 
+## Producer id
+
+To send a producer id, the name of the application or component that writes
+the data, pass `WithProducerID`. Unlike `WithApplicationName`, which names the
+client software and its version (for example `my-app/1.0`), the producer id is
+a stable name for the writer, with no version:
+
+```go
+sdk, err := zerobus.New(serverEndpoint, workspaceURL,
+    zerobus.WithProducerID("<producer-id>"),
+    zerobus.WithApplicationName("my-app/1.0"))
+```
+
+The SDK sends it in the gRPC user-agent header, right after the SDK prefix:
+`zerobus-sdk-go-purego/<version> producer/<producer-id> my-app/1.0`. The id is
+trimmed; a blank id means no producer id, and the last `WithProducerID` wins.
+An id longer than 128 bytes after trimming, or with a byte other than an ASCII letter, digit
+or one of ``!#$%&'*+-.^_`|~/``, makes `New` return a non-retryable error. A
+`user-agent` value returned by a `HeadersProvider` is not sent.
+
 ## Authentication
 
 `CreateStream` uses Unity Catalog OAuth client-credentials.
-For custom auth, use `HeadersProvider` with `CreateStreamWithProvider`:
+For custom auth, use `HeadersProvider` with `CreateStreamWithProvider`. A
+`user-agent` value returned by a `HeadersProvider` is not sent:
 
 ```go
 stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",

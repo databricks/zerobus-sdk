@@ -2,6 +2,8 @@ package zerobus_test
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,7 +17,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
@@ -190,6 +194,227 @@ func TestNewRejectsInvalidApplicationName(t *testing.T) {
 	}
 }
 
+// newWithOptions calls New with the test endpoints and closes the SDK on
+// success, so callers only check the error.
+func newWithOptions(t *testing.T, opts ...zerobus.Option) error {
+	t.Helper()
+	sdk, err := zerobus.New(
+		"https://ws.zerobus.databricks.com",
+		"https://ws.databricks.com",
+		opts...,
+	)
+	if err == nil {
+		_ = sdk.Close()
+	}
+	return err
+}
+
+func TestUserAgentPutsProducerIDBeforeApplicationName(t *testing.T) {
+	p := zerobus.UserAgentPrefix
+	tests := []struct {
+		name       string
+		producerID string
+		app        string
+		want       string
+	}{
+		{name: "producer id only", producerID: "team/app-1", want: p + " producer/team/app-1"},
+		{name: "producer id and application name", producerID: "team/app-1", app: "my app/1.0", want: p + " producer/team/app-1 my app/1.0"},
+		{name: "application name only", app: "my app/1.0", want: p + " my app/1.0"},
+		{name: "neither", want: p},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Application name is set first: the wire order must not follow
+			// the call order.
+			var opts []zerobus.Option
+			if tc.app != "" {
+				opts = append(opts, zerobus.WithApplicationName(tc.app))
+			}
+			if tc.producerID != "" {
+				opts = append(opts, zerobus.WithProducerID(tc.producerID))
+			}
+			got, err := zerobus.UserAgent(opts...)
+			if err != nil {
+				t.Fatalf("UserAgent: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("UserAgent = %q, want %q", got, tc.want)
+			}
+			if err := newWithOptions(t, opts...); err != nil {
+				t.Errorf("New: %v", err)
+			}
+		})
+	}
+}
+
+func TestUserAgentTrimsProducerID(t *testing.T) {
+	p := zerobus.UserAgentPrefix
+	tests := []struct {
+		name       string
+		producerID string
+		want       string
+	}{
+		{name: "ASCII whitespace", producerID: "  \tteam/app-1\n ", want: p + " producer/team/app-1"},
+		{name: "Unicode whitespace", producerID: "\u00a0team/app-1\u2003", want: p + " producer/team/app-1"},
+		{name: "trailing no-break space", producerID: "team\u00a0", want: p + " producer/team"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := zerobus.UserAgent(zerobus.WithProducerID(tc.producerID))
+			if err != nil {
+				t.Fatalf("UserAgent: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("UserAgent = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUserAgentIgnoresBlankProducerID(t *testing.T) {
+	p := zerobus.UserAgentPrefix
+	for _, id := range []string{"", "   ", " \t\n", "\u00a0\u2003"} {
+		got, err := zerobus.UserAgent(zerobus.WithProducerID(id))
+		if err != nil {
+			t.Fatalf("UserAgent(%q): %v", id, err)
+		}
+		if got != p {
+			t.Errorf("UserAgent(%q) = %q, want %q", id, got, p)
+		}
+	}
+
+	got, err := zerobus.UserAgent(
+		zerobus.WithApplicationName("my app/1.0"),
+		zerobus.WithProducerID("   "),
+	)
+	if err != nil {
+		t.Fatalf("UserAgent with application name: %v", err)
+	}
+	if want := p + " my app/1.0"; got != want {
+		t.Errorf("UserAgent with application name = %q, want %q", got, want)
+	}
+}
+
+func TestUserAgentUsesLastWithProducerID(t *testing.T) {
+	p := zerobus.UserAgentPrefix
+	tests := []struct {
+		name  string
+		first string
+		last  string
+		want  string
+	}{
+		{name: "new id replaces old", first: "team/app-1", last: "team/app-2", want: p + " producer/team/app-2"},
+		{name: "blank clears", first: "team/app-1", last: "   ", want: p},
+		// New checks only the final value, so an invalid earlier id is not seen.
+		{name: "valid replaces invalid", first: "team a", last: "team/app-2", want: p + " producer/team/app-2"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []zerobus.Option{zerobus.WithProducerID(tc.first), zerobus.WithProducerID(tc.last)}
+			got, err := zerobus.UserAgent(opts...)
+			if err != nil {
+				t.Fatalf("UserAgent: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("UserAgent = %q, want %q", got, tc.want)
+			}
+			if err := newWithOptions(t, opts...); err != nil {
+				t.Errorf("New: %v", err)
+			}
+		})
+	}
+}
+
+func TestUserAgentAcceptsEveryAllowedProducerIDByte(t *testing.T) {
+	id := "AZaz09!#$%&'*+-.^_`|~/"
+	got, err := zerobus.UserAgent(zerobus.WithProducerID(id))
+	if err != nil {
+		t.Fatalf("UserAgent: %v", err)
+	}
+	if want := zerobus.UserAgentPrefix + " producer/" + id; got != want {
+		t.Errorf("UserAgent = %q, want %q", got, want)
+	}
+}
+
+func TestUserAgentAcceptsProducerIDOf128BytesAfterTrim(t *testing.T) {
+	id := strings.Repeat("a", 128)
+	want := zerobus.UserAgentPrefix + " producer/" + id
+	for _, in := range []string{id, "  " + id + "  "} {
+		got, err := zerobus.UserAgent(zerobus.WithProducerID(in))
+		if err != nil {
+			t.Fatalf("UserAgent(%d bytes): %v", len(in), err)
+		}
+		if got != want {
+			t.Errorf("UserAgent(%d bytes) = %q, want %q", len(in), got, want)
+		}
+	}
+}
+
+func TestNewRejectsInvalidProducerID(t *testing.T) {
+	const badByte = "producer_id contains the byte 0x"
+	const allowed = "; only ASCII letters, digits and !#$%&'*+-.^_`|~/ are allowed"
+	tests := []struct {
+		name       string
+		producerID string
+		// exact is the full cause text when set; otherwise the cause must
+		// contain badByte.
+		exact string
+	}{
+		{name: "space", producerID: "team a"},
+		{name: "tab", producerID: "team\ta"},
+		{name: "open paren", producerID: "team(a"},
+		{name: "close paren", producerID: "team)a"},
+		{name: "double quote", producerID: "team\"a"},
+		{name: "comma", producerID: "team,a"},
+		{name: "semicolon", producerID: "team;a"},
+		{name: "colon", producerID: "team:a"},
+		{name: "less than", producerID: "team<a"},
+		{name: "equals", producerID: "team=a"},
+		{name: "greater than", producerID: "team>a"},
+		{name: "question mark", producerID: "team?a"},
+		{name: "at sign", producerID: "team@a"},
+		{name: "open bracket", producerID: "team[a"},
+		{name: "backslash", producerID: "team\\a"},
+		{name: "close bracket", producerID: "team]a"},
+		{name: "open brace", producerID: "team{a"},
+		{name: "close brace", producerID: "team}a"},
+		{name: "newline", producerID: "team\na"},
+		{name: "carriage return", producerID: "team\ra"},
+		{name: "NUL", producerID: "team\x00a"},
+		{name: "control", producerID: "team\x01a", exact: badByte + "01" + allowed},
+		{name: "DEL", producerID: "team\x7fa"},
+		{name: "two-byte UTF-8", producerID: "teaméa", exact: badByte + "c3" + allowed},
+		{name: "three-byte UTF-8", producerID: "team日a"},
+		{name: "invalid UTF-8", producerID: "team\xffa"},
+		{name: "bad byte alone", producerID: "@"},
+		{name: "first bad byte is reported", producerID: "team;a b", exact: badByte + "3b" + allowed},
+		{name: "129 bytes", producerID: strings.Repeat("a", 129), exact: "producer_id is 129 bytes; the maximum is 128 bytes"},
+		{name: "length checked before bytes", producerID: strings.Repeat("é", 65), exact: "producer_id is 130 bytes; the maximum is 128 bytes"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := newWithOptions(t, zerobus.WithProducerID(tc.producerID))
+			if err == nil {
+				t.Fatal("New succeeded, want invalid producer-id error")
+			}
+			if zerobus.Retryable(err) {
+				t.Errorf("error %v is retryable, want permanent", err)
+			}
+			cause := errors.Unwrap(err)
+			if cause == nil {
+				t.Fatalf("error %v has no cause", err)
+			}
+			if tc.exact != "" {
+				if cause.Error() != tc.exact {
+					t.Errorf("cause = %q, want %q", cause.Error(), tc.exact)
+				}
+			} else if !strings.Contains(cause.Error(), badByte) {
+				t.Errorf("cause = %q, want it to contain %q", cause.Error(), badByte)
+			}
+		})
+	}
+}
+
 func TestErrorRetryable(t *testing.T) {
 	// A non-retryable underlying error stays non-retryable through the helper.
 	if zerobus.Retryable(context.Canceled) {
@@ -359,6 +584,75 @@ func TestConnectionPerStreamModes(t *testing.T) {
 				t.Fatalf("SDK.Close: %v", err)
 			}
 		})
+	}
+}
+
+func TestNewSendsComposedUserAgent(t *testing.T) {
+	// New always dials with TLS, so the gRPC server reuses the httptest
+	// certificate (valid for 127.0.0.1).
+	certSrv := httptest.NewTLSServer(http.NotFoundHandler())
+	cert := certSrv.TLS.Certificates[0]
+	roots := x509.NewCertPool()
+	roots.AddCert(certSrv.Certificate())
+	certSrv.Close()
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	userAgents := make(chan []string, 1)
+	gsrv := grpc.NewServer(
+		grpc.Creds(credentials.NewServerTLSFromCert(&cert)),
+		grpc.StreamInterceptor(func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+			md, _ := metadata.FromIncomingContext(ss.Context())
+			select {
+			case userAgents <- md.Get("user-agent"):
+			default:
+			}
+			return handler(srv, ss)
+		}),
+	)
+	zerobuspb.RegisterZerobusServer(gsrv, &echoServer{streamID: "user-agent-test"})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := gsrv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			t.Errorf("gRPC server: %v", err)
+		}
+	}()
+	t.Cleanup(func() {
+		gsrv.Stop()
+		<-done
+	})
+
+	sdk, err := zerobus.New("https://"+lis.Addr().String(), "https://uc",
+		zerobus.WithTLSConfig(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}),
+		zerobus.WithApplicationName("my-app/1.0"),
+		zerobus.WithProducerID("team/app-1"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sdk.Close() })
+	// The documented behavior: grpc-go drops a provider user-agent.
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{
+		"authorization": "Bearer test",
+		"user-agent":    "provider/1.0",
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider,
+		zerobus.WithJSON(), zerobus.WithWaitForReady())
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	got := <-userAgents
+	// grpc-go appends its own token after the value New sets.
+	want := zerobus.UserAgentPrefix + " producer/team/app-1 my-app/1.0 grpc-go/"
+	if len(got) != 1 || !strings.HasPrefix(got[0], want) {
+		t.Errorf("user-agent = %q, want one value starting with %q", got, want)
 	}
 }
 
