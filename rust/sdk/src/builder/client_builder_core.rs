@@ -153,6 +153,9 @@ pub(super) struct ClientBuilderCore<'a> {
     pub(super) format: Option<FormatConfig>,
     pub(super) recovery: bool,
     pub(super) recovery_retries: u32,
+    /// Retries of the first open only. `None` uses `recovery_retries` when
+    /// `recovery` is on and means no retries when it is off. Streams only.
+    pub(super) create_retries: Option<u32>,
     pub(super) recovery_backoff_ms: u64,
     pub(super) server_lack_of_ack_timeout_ms: u64,
     pub(super) max_ingest_payload_bytes: usize,
@@ -168,6 +171,7 @@ impl<'a> ClientBuilderCore<'a> {
             format: None,
             recovery: defaults::RECOVERY,
             recovery_retries: defaults::RECOVERY_RETRIES,
+            create_retries: None,
             recovery_backoff_ms: defaults::RECOVERY_BACKOFF_MS,
             server_lack_of_ack_timeout_ms: defaults::SERVER_LACK_OF_ACK_TIMEOUT_MS,
             max_ingest_payload_bytes: defaults::MAX_INGEST_PAYLOAD_BYTES,

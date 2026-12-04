@@ -860,3 +860,80 @@ async fn arrow_mux_rejects_stats_exporter() {
         Err(ZerobusError::InvalidArgument(message)) if message == expected
     ));
 }
+
+#[test]
+fn create_retries_unset_uses_recovery_retries_for_first_open() {
+    let sdk = test_sdk();
+    let options = sdk
+        .stream_builder()
+        .table("t")
+        .oauth("a", "b")
+        .json()
+        .recovery_retries(3)
+        .grpc_options(RecordType::Json);
+    assert_eq!(options.create_retries, None);
+    assert_eq!(options.recovery_retries, 3);
+    assert_eq!(options.effective_create_retries(), 3);
+}
+
+#[test]
+fn create_retries_setter_reaches_grpc_options() {
+    let sdk = test_sdk();
+    let options = sdk
+        .stream_builder()
+        .table("t")
+        .oauth("a", "b")
+        .json()
+        .recovery_retries(4)
+        .create_retries(0)
+        .grpc_options(RecordType::Json);
+    assert_eq!(options.create_retries, Some(0));
+    assert_eq!(options.recovery_retries, 4);
+    assert_eq!(options.effective_create_retries(), 0);
+}
+
+#[cfg(feature = "arrow-flight")]
+#[test]
+fn create_retries_setter_reaches_arrow_options() {
+    use arrow_schema::{DataType, Field, Schema as ArrowSchema};
+
+    let sdk = test_sdk();
+    let schema = Arc::new(ArrowSchema::new(vec![Field::new(
+        "id",
+        DataType::Int32,
+        false,
+    )]));
+    let options = sdk
+        .stream_builder()
+        .table("t")
+        .oauth("a", "b")
+        .arrow(schema)
+        .recovery_retries(0)
+        .create_retries(2)
+        .arrow_options();
+    assert_eq!(options.create_retries, Some(2));
+    assert_eq!(options.recovery_retries, 0);
+    assert_eq!(options.effective_create_retries(), 2);
+}
+
+#[cfg(feature = "arrow-flight")]
+#[test]
+fn create_retries_unset_arrow_options_use_recovery_retries() {
+    use arrow_schema::{DataType, Field, Schema as ArrowSchema};
+
+    let sdk = test_sdk();
+    let schema = Arc::new(ArrowSchema::new(vec![Field::new(
+        "id",
+        DataType::Int32,
+        false,
+    )]));
+    let options = sdk
+        .stream_builder()
+        .table("t")
+        .oauth("a", "b")
+        .arrow(schema)
+        .recovery_retries(5)
+        .arrow_options();
+    assert_eq!(options.create_retries, None);
+    assert_eq!(options.effective_create_retries(), 5);
+}

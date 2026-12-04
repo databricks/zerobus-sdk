@@ -1316,10 +1316,11 @@ shared multiplexing is recommended there to reduce connection overhead.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `max_inflight_requests` | `usize` | 1,000,000 | Maximum unacknowledged requests in flight. For a mux, this is divided evenly across sub-streams using integer division. |
-| `recovery` | `bool` | true | Enable automatic stream recovery on failure |
+| `recovery` | `bool` | true | Enable automatic stream recovery on failure. With `false`, a lost stream is not reconnected and `recovery_retries` is ignored, so the first open is not retried either unless `create_retries` is set |
 | `recovery_timeout_ms` | `u64` | 15,000 | Timeout for recovery operations (ms) |
 | `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
-| `recovery_retries` | `u32` | 4 | Maximum number of recovery attempts |
+| `recovery_retries` | `u32` | 4 | Maximum number of recovery attempts. Reconnects after a lost stream always use it. The first open uses it too while `create_retries` is unset and `recovery` is on |
+| `create_retries` | `Option<u32>` | `None` | Maximum number of retries of the first open (`build()`, `recreate_stream()`, or `resume()` on a persistent stream). `Some(n)` applies even with `recovery(false)`. `None` uses `recovery_retries` when `recovery` is on and no retries when it is off. Reconnects are not affected. See [fail fast on open](#fail-fast-on-open-keep-reconnects) |
 | `server_lack_of_ack_timeout_ms` | `u64` | 60,000 | Timeout waiting for server acks (ms) |
 | `flush_timeout_ms` | `u64` | 300,000 | Timeout for flush operations (ms) |
 | `record_type` | `RecordType` | `RecordType::Proto` | Record serialization format (`Proto`, `Json`, or `Avro` with the `avro` feature); set by the stream builder |
@@ -1332,10 +1333,11 @@ shared multiplexing is recommended there to reduce connection overhead.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `max_inflight_batches` | `usize` | 1,000 | Maximum accepted batches awaiting acknowledgment; bounds memory and applies backpressure |
-| `recovery` | `bool` | true | Reconnect and replay unacknowledged batch suffixes after retryable failures |
+| `recovery` | `bool` | true | Reconnect and replay unacknowledged batch suffixes after retryable failures. With `false`, a lost stream is not reconnected and `recovery_retries` is ignored, so the first open is not retried either unless `create_retries` is set |
 | `recovery_timeout_ms` | `u64` | 15,000 | Timeout for one recovery attempt (ms) |
 | `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); the first reconnect after a clean server rotation waits only a random 0 to 250 ms (at most this value) |
-| `recovery_retries` | `u32` | 4 | Maximum recovery attempts |
+| `recovery_retries` | `u32` | 4 | Maximum recovery attempts. Reconnects after a lost stream always use it. The first open (`build_arrow()`) uses it too while `create_retries` is unset and `recovery` is on |
+| `create_retries` | `Option<u32>` | `None` | Maximum number of retries of the first open (`build_arrow()` or `recreate_arrow_stream()`). `Some(n)` applies even with `recovery(false)`. `None` uses `recovery_retries` when `recovery` is on and no retries when it is off. Reconnects are not affected. See [fail fast on open](#fail-fast-on-open-keep-reconnects) |
 | `server_lack_of_ack_timeout_ms` | `u64` | 60,000 | Maximum pending lifetime for the oldest submitted batch on an active connection |
 | `flush_timeout_ms` | `u64` | 300,000 | Timeout for `flush()`, `wait_for_offset()`, and the explicit-close acknowledgment wait |
 | `connection_timeout_ms` | `u64` | 30,000 | Timeout for Flight connection establishment |
@@ -1449,11 +1451,14 @@ Require manual intervention:
 - `Code::PermissionDenied` - Insufficient table permissions
 
 `Code::Unauthenticated` and `Code::PermissionDenied` remain globally non-retryable and
-require manual intervention. During initial stream setup only, if recovery is enabled
-and at least one configured retry remains, the SDK may invalidate the rejected
-credentials and spend at most one recovery retry on another setup attempt. A second
+require manual intervention. The SDK invalidates the rejected credentials on every such
+rejection, whatever the retry settings. During initial stream setup only, if the first
+open has at least one retry (`create_retries` when set, even with `recovery(false)`;
+otherwise `recovery_retries` when recovery is enabled), the SDK may also spend at most
+one of those retries on another setup attempt with a refreshed credential. A second
 authentication rejection is terminal. This one-shot setup exception does not change
-reconnect behavior. A unary call applies the same rule to each call.
+reconnect behavior. A unary call applies the same rule to each call, with
+`recovery_retries` as its retry count when recovery is enabled.
 
 `SchemaFetchError`, from [fetching a schema from Unity Catalog](#dynamic-protobuf-stream), is never retried by the SDK. Its `retryable` flag marks a transient failure (a network error, 408, 429, or 5xx), but the caller owns retry and backoff. `status` holds the HTTP status when Unity Catalog responded, so a 401 (refresh the token) can be told apart from a 403 or a 404.
 
@@ -1604,6 +1609,25 @@ match stream.close().await {
     Ok(_) => println!("Closed successfully"),
 }
 ```
+
+### Fail fast on open, keep reconnects
+
+Opening a stream retries a retryable error up to the first-open retry count. `create_retries` sets that count separately from `recovery_retries`, which governs reconnects after a stream is lost. `recreate_stream()` and `recreate_arrow_stream()` open their replacement stream the same way, so the first-open retry count applies to them too. With `create_retries(0)`, a refused open fails `build()` at once, while a stream that has opened still reconnects under `recovery_retries`. The trade-off: with `create_retries(0)` an auth rejection on the first open is not retried either. The SDK still invalidates the rejected token, but `build()` fails with the authentication error instead of retrying once with a fresh token, so a build that would have recovered from a stale OAuth token fails. This is an opt-in setting for callers that prefer to fail fast on open; by default, the first open and reconnects both use `recovery_retries`, and `recovery(false)` turns off both.
+
+```rust
+let stream = sdk
+    .stream_builder()
+    .table("catalog.schema.table")
+    .oauth(client_id, client_secret)
+    .json()
+    .recovery(true)
+    .recovery_retries(4)  // reconnects after the stream is lost
+    .create_retries(0)    // the first open fails at once on a retryable error
+    .build()
+    .await?;
+```
+
+The opposite also works: `recovery(false).create_retries(n)` retries the first open up to `n` times but never reconnects a stream that was lost.
 
 ## Tests
 
