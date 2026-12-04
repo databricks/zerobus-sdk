@@ -9,6 +9,9 @@ import { describe, it, before } from 'node:test';
 import * as assert from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
+import * as http2 from 'node:http2';
+import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -20,6 +23,7 @@ import {
     RecordType,
     TableProperties,
     StreamConfigurationOptions,
+    ArrowStreamConfigurationOptions,
 } from '../index';
 import { HeadersProvider } from '../src/headers_provider';
 import { loadDescriptorProto } from '../utils/descriptor.js';
@@ -110,6 +114,144 @@ describe('ZerobusSdk', () => {
             };
             assert.strictEqual(options.streamPausedMaxWaitTimeMs, undefined);
         });
+    });
+
+    describe('createRetries first-open attempts', () => {
+        async function listen(server: net.Server): Promise<string> {
+            return new Promise((resolve, reject) => {
+                server.once('error', reject);
+                server.listen(0, '127.0.0.1', () => {
+                    server.removeListener('error', reject);
+                    const address = server.address();
+                    assert.ok(address && typeof address !== 'string');
+                    resolve(`http://127.0.0.1:${address.port}`);
+                });
+            });
+        }
+
+        async function close(server: net.Server): Promise<void> {
+            return new Promise((resolve, reject) => {
+                server.close((error) => error ? reject(error) : resolve());
+            });
+        }
+
+        async function firstOpenAttempts(
+            kind: 'json' | 'arrow',
+            options: StreamConfigurationOptions & ArrowStreamConfigurationOptions,
+            invalidValue = false,
+        ): Promise<number> {
+            let requests = 0;
+            const sessions = new Set<http2.ServerHttp2Session>();
+            const zerobus = http2.createServer();
+            zerobus.on('session', (session) => {
+                sessions.add(session);
+                session.on('close', () => sessions.delete(session));
+            });
+            zerobus.on('stream', (stream) => {
+                requests++;
+                // INVALID_ARGUMENT makes validation-test failures terminate even if a bad
+                // value accidentally becomes a huge retry count. Behavioral tests use UNAVAILABLE.
+                stream.respond({
+                    ':status': 200,
+                    'content-type': 'application/grpc',
+                    'grpc-status': invalidValue ? '3' : '14',
+                    'grpc-message': 'fixture unavailable',
+                }, { endStream: true });
+            });
+            const endpoint = await listen(zerobus);
+            let tokenRequests = 0;
+            let oauth: http.Server | undefined;
+
+            try {
+                // Arrow's TypeScript binding has no headers callback; supply a local
+                // OAuth token instead, using dummy credentials and no external service.
+                let workspace = 'http://127.0.0.1';
+                if (kind === 'arrow') {
+                    oauth = http.createServer((request, response) => {
+                        tokenRequests++;
+                        request.resume();
+                        response.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+                        response.end(JSON.stringify({ access_token: 'test-token', expires_in: 3600 }));
+                    });
+                    workspace = await listen(oauth);
+                }
+
+                const sdk = new ZerobusSdk(endpoint, workspace);
+                const streamOptions = { ...options, recoveryBackoffMs: 0 };
+                const creation = kind === 'json'
+                    ? sdk.createStream(
+                        { tableName: 'catalog.schema.table' }, '', '',
+                        { ...streamOptions, recordType: RecordType.Json },
+                        { getHeadersCallback: () => [
+                            ['authorization', 'Bearer test-token'],
+                            ['x-databricks-zerobus-table-name', 'catalog.schema.table'],
+                        ] },
+                    )
+                    : sdk.createArrowStream(
+                        { tableName: 'catalog.schema.table', schemaFields: [{ name: 'value', dataType: ArrowDataType.Int32 }] },
+                        'test-client', 'test-secret', streamOptions,
+                    );
+                await assert.rejects(
+                    creation,
+                    invalidValue
+                        ? /Invalid argument: createRetries must be an integer between 0 and 4294967295/
+                        : /Failed to create (arrow )?stream:.*code: 'The service is currently unavailable', message: "fixture unavailable"/,
+                );
+                if (kind === 'arrow') {
+                    if (invalidValue) assert.strictEqual(tokenRequests, 0, 'invalid options must not request a token');
+                    else assert.ok(tokenRequests > 0, 'Arrow must use the local OAuth server');
+                }
+                return requests;
+            } finally {
+                if (oauth?.listening) await close(oauth);
+                for (const session of sessions) session.destroy();
+                await close(zerobus);
+            }
+        }
+
+        const cases = [
+            { name: 'uses recoveryRetries when unset', options: { recovery: true, recoveryRetries: 2 }, attempts: 3 },
+            { name: 'uses recoveryRetries when undefined', options: { recovery: true, recoveryRetries: 2, createRetries: undefined }, attempts: 3 },
+            { name: 'zero overrides recoveryRetries', options: { recovery: true, recoveryRetries: 2, createRetries: 0 }, attempts: 1 },
+            { name: 'overrides recoveryRetries with a larger value', options: { recovery: true, recoveryRetries: 2, createRetries: 4 }, attempts: 5 },
+            { name: 'makes one attempt when recovery is off and unset', options: { recovery: false }, attempts: 1 },
+            { name: 'makes one attempt when recovery is off and undefined', options: { recovery: false, createRetries: undefined }, attempts: 1 },
+            { name: 'retries when recovery is off and explicitly set', options: { recovery: false, createRetries: 3 }, attempts: 4 },
+        ];
+        const invalidValues = [
+            { name: 'negative', value: -1 },
+            { name: 'NaN', value: NaN },
+            { name: 'Infinity', value: Infinity },
+            { name: 'negative Infinity', value: -Infinity },
+            { name: 'fractional', value: 1.9 },
+            { name: 'above u32 range', value: 2 ** 32 },
+            { name: 'above u32 range with low bits set', value: 2 ** 32 + 3 },
+        ];
+
+        for (const [kind, method] of [['json', 'createStream'], ['arrow', 'createArrowStream']] as const) {
+            for (const testCase of cases) {
+                it(`${method} ${testCase.name}`, { timeout: 30_000 }, async () => {
+                    assert.strictEqual(await firstOpenAttempts(kind, testCase.options), testCase.attempts);
+                });
+            }
+            for (const testCase of invalidValues) {
+                it(`${method} rejects ${testCase.name} createRetries before any requests`, { timeout: 30_000 }, async () => {
+                    assert.strictEqual(await firstOpenAttempts(kind, {
+                        recovery: true, recoveryRetries: 2, createRetries: testCase.value,
+                    }, true), 0);
+                });
+            }
+            for (const value of [null, '2']) {
+                it(`${method} rejects ${value === null ? 'null' : 'string'} createRetries at conversion`, { timeout: 30_000 }, () => {
+                    const sdk = new ZerobusSdk('http://127.0.0.1:1', 'http://127.0.0.1:1');
+                    const options = { recovery: false, createRetries: value as unknown as number };
+                    assert.throws(() => kind === 'json'
+                        ? sdk.createStream({ tableName: 'catalog.schema.table' }, '', '', { ...options, recordType: RecordType.Json })
+                        : sdk.createArrowStream({ tableName: 'catalog.schema.table', schemaFields: [{ name: 'value', dataType: ArrowDataType.Int32 }] }, '', '', options),
+                    /Failed to convert napi value.*createRetries/);
+                });
+            }
+        }
     });
 
     describe('TableProperties', () => {
