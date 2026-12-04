@@ -340,7 +340,7 @@ impl TokenCache {
                 // Distinguish a healthy hit from serving a token whose refresh is in
                 // post-fallback backoff, since they are operationally different states.
                 if cached.in_backoff_window() {
-                    trace!(table = %table_name, "serving cached token; proactive refresh in backoff after a recent fallback");
+                    debug!(table = %table_name, "serving cached token; proactive refresh in backoff after a recent fallback");
                 } else {
                     trace!(table = %table_name, "token cache hit, reusing cached token");
                 }
@@ -1543,6 +1543,103 @@ mod tests {
             .unwrap();
         assert_eq!(reused, "valid");
         assert_eq!(mints.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cache_hit_and_refresh_backoff_log_levels() {
+        use std::sync::Mutex as StdMutex;
+        use tracing::field::{Field, Visit};
+        use tracing::instrument::WithSubscriber;
+        use tracing::level_filters::LevelFilter;
+        use tracing::{Event, Level, Subscriber};
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+        #[derive(Default)]
+        struct Fields {
+            message: String,
+            table: String,
+        }
+        impl Visit for Fields {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                match field.name() {
+                    "message" => self.message = format!("{value:?}"),
+                    "table" => self.table = format!("{value:?}"),
+                    _ => {}
+                }
+            }
+        }
+        struct Capture(Arc<StdMutex<Vec<(Level, String, String)>>>);
+        impl<S: Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+                let mut fields = Fields::default();
+                event.record(&mut fields);
+                self.0.lock().unwrap().push((
+                    *event.metadata().level(),
+                    fields.message,
+                    fields.table,
+                ));
+            }
+        }
+
+        let cache = TokenCache::new(true, Duration::from_secs(60));
+        cache
+            .get_or_fetch("id", "secret", "c.s.t", |_| async {
+                Ok(fetched("valid", Some(30)))
+            })
+            .await
+            .unwrap();
+
+        for (filter, expected) in [(LevelFilter::DEBUG, 0), (LevelFilter::TRACE, 1)] {
+            let captured = Arc::new(StdMutex::new(Vec::new()));
+            let subscriber =
+                tracing_subscriber::registry().with(Capture(captured.clone()).with_filter(filter));
+            let (token, _) = cache
+                .get_or_fetch("id", "secret", "c.s.t", |_| async {
+                    Ok(fetched("unexpected", Some(3600)))
+                })
+                .with_subscriber(subscriber)
+                .await
+                .unwrap();
+            assert_eq!(token, "valid");
+            let captured = captured.lock().unwrap();
+            assert_eq!(captured.len(), expected);
+            if expected == 1 {
+                assert_eq!(captured[0].0, Level::TRACE);
+                assert_eq!(captured[0].1, "token cache hit, reusing cached token");
+                assert_eq!(captured[0].2, "c.s.t");
+            }
+        }
+
+        make_due_for_refresh(&cache, "id", "secret", "c.s.t", Duration::from_secs(30)).await;
+        cache
+            .get_or_fetch("id", "secret", "c.s.t", |_| async {
+                Err(ZerobusError::TokenFetchError("blip".into()))
+            })
+            .await
+            .unwrap();
+
+        for filter in [LevelFilter::DEBUG, LevelFilter::TRACE] {
+            let captured = Arc::new(StdMutex::new(Vec::new()));
+            let subscriber =
+                tracing_subscriber::registry().with(Capture(captured.clone()).with_filter(filter));
+            let (token, _) = cache
+                .get_or_fetch("id", "secret", "c.s.t", |_| async {
+                    Ok(fetched("unexpected", Some(3600)))
+                })
+                .with_subscriber(subscriber)
+                .await
+                .unwrap();
+            assert_eq!(token, "valid");
+            assert_eq!(
+                *captured.lock().unwrap(),
+                vec![(
+                    Level::DEBUG,
+                    "serving cached token; proactive refresh in backoff after a recent fallback"
+                        .to_string(),
+                    "c.s.t".to_string(),
+                )]
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
