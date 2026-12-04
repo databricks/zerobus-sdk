@@ -18,6 +18,16 @@
   wait 8–16 s in total instead of 8 s. To keep the total retry window close to the
   previous one, lower `recovery_retries`.
 
+- New `zerobus_stream_builder_set_create_retries` sets the retries of the first open, the
+  attempts before the stream is established for the first time, separately from
+  `recovery_retries`. Unset (the default), the first open keeps today's behavior:
+  up to `recovery_retries` retries with recovery on, none with recovery off. Set to 0, a
+  refused first open fails the build after one attempt, without the one credential retry
+  for an auth rejection. Set to n, the first open gets up to n retries of a retryable
+  failure even with recovery off. The one credential retry after an auth rejection counts
+  as one of them, so the first open makes at most n + 1 attempts. Reconnects after a lost
+  stream still follow recovery and `recovery_retries`.
+
 ### Bug Fixes
 
 ### Documentation
@@ -29,3 +39,6 @@
 ### Deprecations
 
 ### API Changes
+
+- Added `zerobus_stream_builder_set_create_retries(zerobus_stream_builder_t *, uint32_t,
+  zerobus_error_t **)`.
