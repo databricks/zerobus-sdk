@@ -4,6 +4,11 @@
 
 ### Major Changes
 
+- This version requires a `libzerobus_jni` built from the same release, even if you don't set
+  `createRetries`. If you load the library from `java.library.path`, rebuild it before
+  upgrading: the SDK tries that path first and fails with an ABI mismatch error instead of
+  falling back to the bundled library.
+
 ### New Features and Improvements
 
 - Behavior change (no API change): stream creation and recovery retries now wait
@@ -20,14 +25,34 @@
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `recoveryRetries`.
 
+- Added `createRetries` to `StreamConfigurationOptions`, `ArrowStreamConfigurationOptions`,
+  and `StreamBuilder` to set the retries for the first open of a stream on its own. The
+  first open is the connection made when the stream is created. Unset by default, so it still
+  uses `recoveryRetries` when `recovery` is on and makes one attempt when it is off. A value
+  that is set applies even when `recovery` is off: the first open is retried up to that many
+  times, and a lost stream is still not reconnected. `0` fails a refused open after one
+  attempt, and an authentication rejection without the one-time credential refresh, while
+  reconnects still follow `recovery` and `recoveryRetries`. Use it to fail fast without
+  turning off reconnects. A stream opened by `recreateStream` or
+  `recreateArrowStream` is a first open too. This release needs the matching
+  `libzerobus_jni` (see Major Changes).
+
 ### Bug Fixes
 
 ### Documentation
 
 ### Internal Changes
 
+- Bumped the native JNI ABI version to 4 for the `createRetries()` read on the stream option
+  objects. Release a `jni/v*` build from this source before the Java release, and rebuild any
+  laptop-built macOS dylibs that `release-java.yml` imports through `macos-binaries-release`.
+
 ### Breaking Changes
 
 ### Deprecations
 
 ### API Changes
+
+- New public API: `StreamBuilder.createRetries(int)`, `setCreateRetries(int)` on the stream
+  and Arrow options builders, and `createRetries()` returning `OptionalInt` on both option
+  classes. Unset is `OptionalInt.empty()`.

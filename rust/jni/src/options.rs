@@ -4,7 +4,7 @@
 //! then applied to a `StreamBuilder` inside the async task that builds the stream.
 
 use crate::callbacks::JavaAckCallback;
-use databricks_zerobus_ingest_sdk::{AckCallback, ArrowCompression, StreamBuilder};
+use databricks_zerobus_ingest_sdk::{AckCallback, ArrowCompression, StreamBuilder, ZerobusError};
 use jni::objects::JObject;
 use jni::JNIEnv;
 use std::sync::Arc;
@@ -16,6 +16,8 @@ pub struct ExtractedStreamOptions {
     pub recovery_timeout_ms: u64,
     pub recovery_backoff_ms: u64,
     pub recovery_retries: u32,
+    /// Raw Java `createRetries` value: `None` when unset. Decoded by [`decode_create_retries`].
+    pub create_retries: Option<i32>,
     pub server_lack_of_ack_timeout_ms: u64,
     pub flush_timeout_ms: u64,
     pub ack_callback: Option<Arc<dyn AckCallback>>,
@@ -28,6 +30,8 @@ pub struct ExtractedArrowStreamOptions {
     pub recovery_timeout_ms: u64,
     pub recovery_backoff_ms: u64,
     pub recovery_retries: u32,
+    /// Raw Java `createRetries` value: `None` when unset. Decoded by [`decode_create_retries`].
+    pub create_retries: Option<i32>,
     pub server_lack_of_ack_timeout_ms: u64,
     pub flush_timeout_ms: u64,
     pub connection_timeout_ms: u64,
@@ -54,6 +58,7 @@ pub fn extract_stream_options(
         recovery_retries: env
             .call_method(options, "recoveryRetries", "()I", &[])?
             .i()? as u32,
+        create_retries: extract_create_retries(env, options)?,
         flush_timeout_ms: env
             .call_method(options, "flushTimeoutMs", "()I", &[])?
             .i()? as u64,
@@ -65,10 +70,13 @@ pub fn extract_stream_options(
 }
 
 /// Apply extracted JSON/protobuf stream options to a builder.
+///
+/// Fails with `InvalidArgument` if `createRetries` is negative.
 pub fn apply_stream_options<'a>(
     builder: StreamBuilder<'a>,
     opts: ExtractedStreamOptions,
-) -> StreamBuilder<'a> {
+) -> Result<StreamBuilder<'a>, ZerobusError> {
+    let create_retries = decode_create_retries(opts.create_retries)?;
     let mut builder = builder
         .max_inflight_requests(opts.max_inflight_requests)
         .recovery(opts.recovery)
@@ -79,10 +87,51 @@ pub fn apply_stream_options<'a>(
         .flush_timeout_ms(opts.flush_timeout_ms)
         .stream_paused_max_wait_time_ms(None)
         .callback_max_wait_time_ms(Some(5000));
+    if let Some(n) = create_retries {
+        builder = builder.create_retries(n);
+    }
     if let Some(cb) = opts.ack_callback {
         builder = builder.ack_callback(cb);
     }
-    builder
+    Ok(builder)
+}
+
+/// Read the optional `createRetries` (`OptionalInt`) from a Java options object.
+///
+/// Returns the raw value; `None` means the Java side left it unset.
+fn extract_create_retries(
+    env: &mut JNIEnv,
+    options: &JObject,
+) -> Result<Option<i32>, jni::errors::Error> {
+    let optional = env
+        .call_method(options, "createRetries", "()Ljava/util/OptionalInt;", &[])?
+        .l()?;
+    if optional.is_null() {
+        return Ok(None);
+    }
+
+    let is_present = env.call_method(&optional, "isPresent", "()Z", &[])?.z()?;
+    if !is_present {
+        return Ok(None);
+    }
+
+    Ok(Some(
+        env.call_method(&optional, "getAsInt", "()I", &[])?.i()?,
+    ))
+}
+
+/// Decode the raw Java `createRetries` value into the core's `Option<u32>`.
+///
+/// `None` (unset) stays unset, so the core falls back to `recoveryRetries`. `Some(0)` stays `0`:
+/// the first open is not retried. Java rejects negative values, so a negative value here is a
+/// bug on the Java side. It is rejected rather than cast to a huge `u32`.
+pub fn decode_create_retries(raw: Option<i32>) -> Result<Option<u32>, ZerobusError> {
+    match raw {
+        None => Ok(None),
+        Some(n) => u32::try_from(n).map(Some).map_err(|_| {
+            ZerobusError::InvalidArgument(format!("createRetries must not be negative, got: {}", n))
+        }),
+    }
 }
 
 /// Extract the AckCallback from a Java StreamConfigurationOptions object.
@@ -164,6 +213,7 @@ pub fn extract_arrow_stream_options(
         recovery_retries: env
             .call_method(options, "recoveryRetries", "()I", &[])?
             .i()? as u32,
+        create_retries: extract_create_retries(env, options)?,
         server_lack_of_ack_timeout_ms: env
             .call_method(options, "serverLackOfAckTimeoutMs", "()J", &[])?
             .j()? as u64,
@@ -179,11 +229,14 @@ pub fn extract_arrow_stream_options(
 }
 
 /// Apply extracted Arrow Flight stream options to a builder.
+///
+/// Fails with `InvalidArgument` if `createRetries` is negative.
 pub fn apply_arrow_stream_options<'a>(
     builder: StreamBuilder<'a>,
     opts: ExtractedArrowStreamOptions,
-) -> StreamBuilder<'a> {
-    builder
+) -> Result<StreamBuilder<'a>, ZerobusError> {
+    let create_retries = decode_create_retries(opts.create_retries)?;
+    let mut builder = builder
         .max_inflight_batches(opts.max_inflight_batches)
         .recovery(opts.recovery)
         .recovery_timeout_ms(opts.recovery_timeout_ms)
@@ -193,5 +246,48 @@ pub fn apply_arrow_stream_options<'a>(
         .flush_timeout_ms(opts.flush_timeout_ms)
         .connection_timeout_ms(opts.connection_timeout_ms)
         .compression(opts.compression)
-        .stream_paused_max_wait_time_ms(opts.stream_paused_max_wait_time_ms)
+        .stream_paused_max_wait_time_ms(opts.stream_paused_max_wait_time_ms);
+    if let Some(n) = create_retries {
+        builder = builder.create_retries(n);
+    }
+    Ok(builder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_create_retries;
+    use databricks_zerobus_ingest_sdk::ZerobusError;
+
+    #[test]
+    fn unset_create_retries_stays_unset() {
+        assert_eq!(decode_create_retries(None).unwrap(), None);
+    }
+
+    #[test]
+    fn zero_create_retries_is_zero_not_unset() {
+        assert_eq!(decode_create_retries(Some(0)).unwrap(), Some(0));
+    }
+
+    #[test]
+    fn positive_create_retries_round_trip() {
+        assert_eq!(decode_create_retries(Some(1)).unwrap(), Some(1));
+        assert_eq!(decode_create_retries(Some(7)).unwrap(), Some(7));
+        assert_eq!(
+            decode_create_retries(Some(i32::MAX)).unwrap(),
+            Some(i32::MAX as u32)
+        );
+    }
+
+    #[test]
+    fn negative_create_retries_is_rejected() {
+        for raw in [-1, i32::MIN] {
+            assert!(
+                matches!(
+                    decode_create_retries(Some(raw)),
+                    Err(ZerobusError::InvalidArgument(_))
+                ),
+                "createRetries {raw} must be rejected, not cast to u32"
+            );
+        }
+    }
 }
