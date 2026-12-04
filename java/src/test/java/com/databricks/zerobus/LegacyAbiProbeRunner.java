@@ -34,7 +34,7 @@ public final class LegacyAbiProbeRunner {
       } catch (InvocationTargetException failure) {
         Throwable cause = failure.getCause();
         if (!(cause instanceof UnsatisfiedLinkError)
-            || !cause.getMessage().contains("ABI 4, expected 3")) {
+            || !cause.getMessage().contains("ABI 5, expected 4")) {
           throw new AssertionError("old ABI check did not receive a mismatch", cause);
         }
       }

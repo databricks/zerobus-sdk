@@ -49,16 +49,13 @@
 
 - Added a testing-only `nativeCreateNoTls` JNI export (plaintext, behind the JNI
   `testing` feature), reached only by the conformance harness via the
-  package-private `ZerobusSdk.forTestingNoTls`. The native ABI version is now 5;
-  release a `jni/v*` build from this source before the next Java release.
+  package-private `ZerobusSdk.forTestingNoTls`.
 - JNI native methods are registered at library load time for the package containing the Java SDK.
-  The ABI version is now 6; release a matching `jni/v*` build from this source before the next
-  Java release. The bundled library already matches. If you provide `libzerobus_jni` through
-  `java.library.path`, replace it with the matching JNI build, or remove it so the SDK loads the
-  bundled one.
-- Bumped the native JNI ABI version to 4 for the native logging methods. Release a `jni/v*`
-  build from this source before the Java release, and rebuild any macOS dylibs that
-  `release-java.yml` imports through `macos-binaries-release`.
+  The ABI version is now 7 for registration and native logging; release a matching `jni/v*` build
+  from this source before the next Java release. The bundled library already matches. If you provide
+  `libzerobus_jni` through `java.library.path`, replace it with the matching JNI build, or remove it
+  so the SDK loads the bundled one. Rebuild any macOS dylibs imported by `release-java.yml` through
+  `macos-binaries-release`.
 
 ### Breaking Changes
 
