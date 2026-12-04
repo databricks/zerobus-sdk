@@ -595,9 +595,13 @@ impl HeadersProvider for FederatedTokenProvider {
 /// or recovering a stream fails with an authentication error.
 ///
 /// Usually created for you by [`StreamBuilder::personal_access_token`]. The `Debug`
-/// output redacts the token.
+/// output redacts the token. Arrow Flight streams do not support PAT authentication
+/// yet: `build_arrow()` rejects [`StreamBuilder::personal_access_token`] before
+/// connecting, but cannot detect this provider passed through
+/// [`StreamBuilder::headers_provider`].
 ///
 /// [`StreamBuilder::personal_access_token`]: crate::StreamBuilder::personal_access_token
+/// [`StreamBuilder::headers_provider`]: crate::StreamBuilder::headers_provider
 ///
 /// # Examples
 ///

@@ -260,6 +260,19 @@ impl<'a> ClientBuilderCore<'a> {
         Ok(())
     }
 
+    /// Rejects a personal access token for an Arrow Flight stream, before any
+    /// connection is opened, because the Arrow Flight endpoint does not accept one.
+    #[cfg(all(feature = "arrow-flight", feature = "pat-auth"))]
+    pub(super) fn reject_pat_for_arrow(&self) -> ZerobusResult<()> {
+        if matches!(self.auth, Some(AuthConfig::PersonalAccessToken { .. })) {
+            return Err(ZerobusError::InvalidArgument(
+                "personal access token authentication is not supported for Arrow Flight streams: use .oauth(), .federated_auth(), or .headers_provider()"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Resolve the headers provider from the stored auth config. For OAuth and
     /// federation, a proactive token refresh is bounded by `refresh_timeout`.
     pub(super) fn resolve_headers_provider(
