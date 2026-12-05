@@ -21,53 +21,38 @@ using var sdk = ZerobusSdk.CreateBuilder()
 var tracker = new AckTracker();
 var options = StreamConfigurationOptions.Default with { AckCallback = tracker };
 
-var stream = sdk.CreateJsonStream(tableName, clientId, clientSecret, options);
-
-// Ingest in a loop: each call only queues the record.
-Console.WriteLine("Ingesting records...");
+// Dispose at the end of the using block waits for pending callbacks, so read
+// the tracker after the block. Flush can return before the last OnAck has run.
 int rejected = 0;
-for (int i = 0; i < 100; i++)
+using (var stream = sdk.CreateJsonStream(tableName, clientId, clientSecret, options))
 {
-    // Change this JSON to match the schema of your table.
-    var jsonRecord = """
+    // Ingest in a loop: each call only queues the record.
+    Console.WriteLine("Ingesting records...");
+    for (int i = 0; i < 100; i++)
+    {
+        // Change this JSON to match the schema of your table.
+        var jsonRecord = """
+            {
+                "device_name": "sensor-001",
+                "temp": 20,
+                "humidity": 60
+            }
+            """;
+
+        try
         {
-            "device_name": "sensor-001",
-            "temp": 20,
-            "humidity": 60
+            stream.IngestRecord(jsonRecord);
         }
-        """;
-
-    try
-    {
-        stream.IngestRecord(jsonRecord);
+        catch (ZerobusException ex)
+        {
+            rejected++;
+            Console.WriteLine($"Failed to ingest record {i}: {ex.RawMessage}");
+        }
     }
-    catch (ZerobusException ex)
-    {
-        rejected++;
-        Console.WriteLine($"Failed to ingest record {i}: {ex.RawMessage}");
-    }
-}
 
-// Flush once, then dispose: Dispose waits for pending callbacks, so read the
-// tracker after it. Flush can return before the last OnAck has run.
-try
-{
+    // Flush once after the loop.
     stream.Flush();
 }
-catch
-{
-    // Dispose, but rethrow the flush error: a Dispose error must not hide it.
-    try
-    {
-        stream.Dispose();
-    }
-    catch
-    {
-        // Ignored: the flush error is the one to report.
-    }
-    throw;
-}
-stream.Dispose();
 
 Console.WriteLine(
     $"Last acknowledged offset {tracker.LastAckedOffset}, {tracker.Failed} failed, {rejected} rejected at ingest.");
