@@ -554,12 +554,12 @@ impl DefaultTokenFactory {
 
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
-            let error_body = resp
-                .text()
-                .await
-                .unwrap_or_else(|_| "Failed to read error body".to_string());
+            let body = read_error_body(resp).await;
 
-            return Err(Self::classify_status_code(status_code, error_body));
+            return Err(Self::classify_status_code(
+                status_code,
+                oauth_error_details(body.as_deref()),
+            ));
         }
 
         // Read the body before parsing it, so a timeout or dropped connection
@@ -625,7 +625,7 @@ impl DefaultTokenFactory {
     /// # Arguments
     ///
     /// * `status_code` - HTTP status code (e.g., 404, 500)
-    /// * `message` - Error message or response body
+    /// * `message` - Sanitized error details, never a raw response body
     ///
     /// # Returns
     ///
@@ -720,6 +720,96 @@ impl DefaultTokenFactory {
 
         Ok((catalog.to_string(), schema.to_string(), table.to_string()))
     }
+}
+
+/// Longest value of any one reported error field, in characters.
+const MAX_OAUTH_ERROR_FIELD_CHARS: usize = 256;
+
+/// Largest error response body that is read and parsed, in bytes.
+const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
+
+/// Reads an error response body, stopping at [`MAX_ERROR_BODY_BYTES`]. A larger
+/// body comes back empty, which reports as omitted, and `None` means the read
+/// failed.
+async fn read_error_body(mut resp: reqwest::Response) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        if body.len() + chunk.len() > MAX_ERROR_BODY_BYTES {
+            return Some(Vec::new());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
+}
+
+/// Summarizes a token endpoint error body as the OAuth `error` and
+/// `error_description` fields, followed by the Databricks `error_code` and
+/// `message` fields when present. Everything else in the body is dropped,
+/// because the body is arbitrary server or gateway text and the error is
+/// logged and surfaced to users. `None` means the body could not be read.
+fn oauth_error_details(body: Option<&[u8]>) -> String {
+    let Some(body) = body else {
+        return "response body unreadable".to_string();
+    };
+    let parsed: Option<serde_json::Value> = serde_json::from_slice(body).ok();
+    let parts: Vec<String> = ["error", "error_description", "error_code", "message"]
+        .into_iter()
+        .filter_map(|name| {
+            let value = sanitize_error_field(parsed.as_ref()?.get(name)?.as_str()?);
+            (!value.is_empty()).then(|| format!("{name}: {value}"))
+        })
+        .collect();
+
+    if parts.is_empty() {
+        "response body omitted".to_string()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// Reports characters that render as nothing or reorder text: Unicode format
+/// characters such as bidi controls, zero-width and joiner characters, the BOM
+/// and tag characters.
+fn is_invisible_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+/// Flattens control, whitespace and invisible format characters into single
+/// spaces and stops at the field cap, without allocating for the rest of the
+/// input.
+fn sanitize_error_field(value: &str) -> String {
+    let mut out = String::new();
+    let mut chars = 0;
+    let mut pending_space = false;
+    for c in value.chars() {
+        if c.is_control() || c.is_whitespace() || is_invisible_format_char(c) {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        let needed = 1 + usize::from(pending_space);
+        if chars + needed > MAX_OAUTH_ERROR_FIELD_CHARS {
+            break;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(c);
+        chars += needed;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1104,5 +1194,292 @@ mod tests {
         let capped =
             DefaultTokenFactory::cap_ttl_to_subject_jwt(Some(Duration::from_secs(3600)), &subject);
         assert_eq!(capped, Some(Duration::ZERO));
+    }
+
+    const SENTINEL: &str = "sentinel-secret-9f3a";
+
+    /// Serves every request with `status` and `body` after reading the whole
+    /// request, and returns the base URL.
+    fn error_endpoint(status: u16, body: &[u8]) -> String {
+        error_endpoint_with_length(status, body, body.len())
+    }
+
+    /// Like [`error_endpoint`], but declares `declared_len` bytes of body, so a
+    /// shorter `body` is cut off mid-response.
+    fn error_endpoint_with_length(status: u16, body: &[u8], declared_len: usize) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let mut response = format!(
+            "HTTP/1.1 {status} Error\r\nContent-Type: application/json\r\nContent-Length: {declared_len}\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes();
+        response.extend_from_slice(body);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buf[..n]);
+                    let Some(head_len) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&request[..head_len]).to_ascii_lowercase();
+                    let body_len = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if request.len() >= head_len + 4 + body_len {
+                        break;
+                    }
+                }
+                let _ = stream.write_all(&response);
+            }
+        });
+        url
+    }
+
+    /// Runs the same failing response through every token request path.
+    async fn all_path_errors(status: u16, body: &[u8]) -> Vec<ZerobusError> {
+        errors_from(error_endpoint(status, body)).await
+    }
+
+    async fn errors_from(url: String) -> Vec<ZerobusError> {
+        let table = "main.default.events";
+        let client_credentials =
+            DefaultTokenFactory::fetch_token_inner(&url, table, "id", "secret", "123")
+                .await
+                .err()
+                .unwrap();
+        let exchange =
+            DefaultTokenFactory::fetch_exchanged_token_inner(&url, table, None, "subject", "123")
+                .await
+                .err()
+                .unwrap();
+        let read_token = crate::schema::fetch_uc_read_token(
+            &url,
+            table,
+            "id",
+            "secret",
+            &crate::schema::SchemaFetchOptions::default(),
+        )
+        .await
+        .err()
+        .unwrap();
+        vec![client_credentials, exchange, read_token]
+    }
+
+    #[tokio::test]
+    async fn token_error_reports_status_error_and_description() {
+        let body =
+            br#"{"error":"invalid_client","error_description":"Client authentication failed"}"#;
+        for err in all_path_errors(401, body).await {
+            assert!(matches!(err, ZerobusError::InvalidUCTokenError(_)));
+            assert_eq!(
+                err.to_string(),
+                "Specified UC token is in invalid format: Client error (401): error: invalid_client, error_description: Client authentication failed."
+            );
+        }
+        for err in all_path_errors(503, body).await {
+            assert!(matches!(err, ZerobusError::TokenFetchError(_)));
+            assert!(err.is_retryable());
+            assert!(err
+                .to_string()
+                .contains("Unity catalog server error (503): error: invalid_client"));
+        }
+    }
+
+    #[tokio::test]
+    async fn token_error_reports_databricks_error_shape() {
+        let body = br#"{"error_code":"403","message":"Source IP address is blocked","extra":"sentinel-secret-9f3a"}"#;
+        for err in all_path_errors(403, body).await {
+            let text = err.to_string();
+            assert!(
+                text.ends_with(
+                    "Client error (403): error_code: 403, message: Source IP address is blocked."
+                ),
+                "{text}"
+            );
+            assert!(!text.contains(SENTINEL));
+        }
+    }
+
+    #[tokio::test]
+    async fn token_error_never_includes_other_body_content() {
+        let bodies = [
+            format!("upstream said: Bearer {SENTINEL}"),
+            format!(
+                r#"{{"error":"invalid_grant","access_token":"{SENTINEL}","detail":"{SENTINEL}"}}"#
+            ),
+            format!(r#"{{"error":{{"nested":"{SENTINEL}"}},"error_description":["{SENTINEL}"]}}"#),
+            format!(r#"{{"error":"bad\u0000","error_description":"{SENTINEL}"#),
+        ];
+        for body in &bodies {
+            for status in [400, 502] {
+                for err in all_path_errors(status, body.as_bytes()).await {
+                    for text in [err.to_string(), format!("{err:?}")] {
+                        assert!(!text.contains(SENTINEL), "leaked in: {text}");
+                    }
+                }
+            }
+        }
+        for err in all_path_errors(400, bodies[0].as_bytes()).await {
+            assert!(err
+                .to_string()
+                .ends_with("Client error (400): response body omitted."));
+        }
+    }
+
+    #[tokio::test]
+    async fn token_error_omits_invalid_utf8_instead_of_repairing_it() {
+        let body = b"{\"error\":\"bad\xff\",\"error_description\":\"x\"}";
+        for err in all_path_errors(400, body).await {
+            assert!(err
+                .to_string()
+                .ends_with("Client error (400): response body omitted."));
+        }
+    }
+
+    #[tokio::test]
+    async fn token_error_caps_and_flattens_both_fields() {
+        let body = serde_json::json!({
+            "error": format!("a\r\nb\u{1b}c{}", "\u{e9}".repeat(300)),
+            "error_description": format!("\u{202e}x\ty\u{200b}z {}", "\u{1f600}".repeat(300)),
+        })
+        .to_string();
+        let expected_error: String = format!("a b c{}", "\u{e9}".repeat(300))
+            .chars()
+            .take(256)
+            .collect();
+        let expected_description: String = format!("x y z {}", "\u{1f600}".repeat(300))
+            .chars()
+            .take(256)
+            .collect();
+        let expected = format!(
+            "Client error (400): error: {expected_error}, error_description: {expected_description}."
+        );
+        for err in all_path_errors(400, body.as_bytes()).await {
+            assert!(err.to_string().ends_with(&expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn sanitize_error_field_flattens_every_invisible_class() {
+        let separators = [
+            ' ',
+            '\u{a0}',
+            '\u{2028}',
+            '\u{2029}',
+            '\n',
+            '\t',
+            '\u{85}',
+            '\u{ad}',
+            '\u{61c}',
+            '\u{180e}',
+            '\u{200b}',
+            '\u{200f}',
+            '\u{202a}',
+            '\u{202e}',
+            '\u{2060}',
+            '\u{2064}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{feff}',
+            '\u{fff9}',
+            '\u{fffb}',
+            '\u{e0000}',
+            '\u{e0069}',
+            '\u{e007f}',
+        ];
+        for c in separators {
+            assert_eq!(sanitize_error_field(&format!("a{c}b")), "a b", "{c:?}");
+            assert_eq!(
+                sanitize_error_field(&format!("{c}a{c}{c} {c}b{c}")),
+                "a b",
+                "{c:?}"
+            );
+        }
+        assert_eq!(sanitize_error_field("a   b"), "a b");
+        for c in ['\u{ac}', '\u{2065}', '\u{e0080}'] {
+            let kept = format!("a{c}b");
+            assert_eq!(sanitize_error_field(&kept), kept, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn sanitize_error_field_cap_never_ends_in_a_space() {
+        let cap = MAX_OAUTH_ERROR_FIELD_CHARS;
+        let exact = "a".repeat(cap);
+        assert_eq!(sanitize_error_field(&exact), exact);
+        assert_eq!(sanitize_error_field(&format!("{exact}b")), exact);
+        let spaced = format!("{} b", "a".repeat(cap - 1));
+        assert_eq!(sanitize_error_field(&spaced), "a".repeat(cap - 1));
+        let fits = format!("{} b", "a".repeat(cap - 2));
+        assert_eq!(
+            sanitize_error_field(&fits),
+            format!("{} b", "a".repeat(cap - 2))
+        );
+    }
+
+    #[tokio::test]
+    async fn token_error_omits_a_body_over_the_read_limit() {
+        let filler = "z".repeat(16 * 1024);
+        let body = format!(r#"{{"error":"invalid_client","detail":"{filler}"}}"#);
+        for err in all_path_errors(400, body.as_bytes()).await {
+            assert!(
+                err.to_string()
+                    .ends_with("Client error (400): response body omitted."),
+                "{err}"
+            );
+        }
+        let within = format!(
+            r#"{{"error":"invalid_client","detail":"{}"}}"#,
+            "z".repeat(1000)
+        );
+        for err in all_path_errors(400, within.as_bytes()).await {
+            assert!(err.to_string().ends_with("error: invalid_client."), "{err}");
+        }
+    }
+
+    #[test]
+    fn oauth_error_details_handles_partial_and_empty_fields() {
+        let details = |body: &str| oauth_error_details(Some(body.as_bytes()));
+        assert_eq!(
+            details(r#"{"error":"invalid_scope"}"#),
+            "error: invalid_scope"
+        );
+        assert_eq!(
+            details(r#"{"error_description":"nope"}"#),
+            "error_description: nope"
+        );
+        assert_eq!(
+            details(r#"{"message":"m","error":"e","error_code":"c"}"#),
+            "error: e, error_code: c, message: m"
+        );
+        assert_eq!(details(r#"{"error":""}"#), "response body omitted");
+        assert_eq!(details(r#"{"error":7}"#), "response body omitted");
+        assert_eq!(details(""), "response body omitted");
+        assert_eq!(oauth_error_details(None), "response body unreadable");
+    }
+
+    #[tokio::test]
+    async fn token_error_reports_unreadable_body() {
+        let url = error_endpoint_with_length(400, b"abc", 500);
+        for err in errors_from(url).await {
+            assert!(
+                err.to_string()
+                    .ends_with("Client error (400): response body unreadable."),
+                "{err}"
+            );
+        }
     }
 }
