@@ -359,6 +359,34 @@ mod tests {
     }
 
     #[test]
+    fn replay_batch_events_are_debug() {
+        use std::sync::Mutex;
+        use tracing::level_filters::LevelFilter;
+        use tracing::{Event, Level, Subscriber};
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+        struct Capture(Arc<Mutex<Vec<Level>>>);
+        impl<S: Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+                self.0.lock().unwrap().push(*event.metadata().level());
+            }
+        }
+
+        for (filter, expected) in [(LevelFilter::INFO, 0), (LevelFilter::DEBUG, 2)] {
+            let levels = Arc::new(Mutex::new(Vec::new()));
+            let subscriber =
+                tracing_subscriber::registry().with(Capture(levels.clone()).with_filter(filter));
+            tracing::subscriber::with_default(subscriber, || {
+                let mut pending = vec![pending_batch(2, 0, 2), pending_batch(2, 2, 4)];
+                let _ = rebuild_pending_for_replay(&mut pending, 3);
+            });
+            let levels = levels.lock().unwrap();
+            assert_eq!(levels.len(), expected);
+            assert!(levels.iter().all(|level| *level == Level::DEBUG));
+        }
+    }
+
+    #[test]
     fn recovery_slice_keeps_only_unacknowledged_suffix() {
         let batch = pending_batch(5, 10, 15);
         let suffix = batch

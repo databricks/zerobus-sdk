@@ -11,7 +11,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tracing::{debug, instrument, warn};
+use tracing::{instrument, trace, warn};
 
 use crate::backoff::retry_with_delays;
 use crate::builder::HeadersProviderFactory;
@@ -198,7 +198,7 @@ impl UnaryClient {
     /// # Ok(())
     /// # }
     /// ```
-    #[instrument(level = "debug", skip_all, fields(table_name = %self.table_name))]
+    #[instrument(level = "trace", skip_all, fields(table_name = %self.table_name))]
     pub async fn ingest_records<I, T>(&self, records: I) -> ZerobusResult<UnaryIngestResult>
     where
         I: IntoIterator<Item = T>,
@@ -209,7 +209,7 @@ impl UnaryClient {
         else {
             return Ok(UnaryIngestResult::default());
         };
-        debug!(body_bytes = records_json.len(), "Sending InsertRecords");
+        trace!(body_bytes = records_json.len(), "Sending InsertRecords");
         let request = InsertRecordsRequest {
             table_name: Some(self.table_name.clone()),
             records_json: Some(records_json.into()),
@@ -243,6 +243,7 @@ impl UnaryClient {
                 let result = self.send_attempt(request, headers_provider).await;
                 if let Err(e) = &result {
                     warn!(
+                        table_name = %self.table_name,
                         attempt = attempt_no,
                         max_attempts,
                         retryable = e.is_retryable(),
@@ -262,6 +263,7 @@ impl UnaryClient {
             options.recovery_retries,
             attempt,
             should_retry,
+            Some(&self.table_name),
         )
         .await
     }
@@ -298,6 +300,7 @@ impl UnaryClient {
                     .is_err()
             {
                 warn!(
+                    table_name = %self.table_name,
                     timeout_ms,
                     "Headers provider invalidation timed out; preserving auth rejection"
                 );
@@ -415,6 +418,146 @@ mod tests {
 
     fn body(records: Vec<PreparedInput>) -> ZerobusResult<Option<Vec<u8>>> {
         build_request_body(records, usize::MAX)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unary_ingest_event_and_span_are_trace() {
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+        use tracing::field::{Field, Visit};
+        use tracing::level_filters::LevelFilter;
+        use tracing::span::{Attributes, Id};
+        use tracing::{Event, Level, Subscriber};
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+        struct FailingHeaders;
+        #[async_trait::async_trait]
+        impl HeadersProvider for FailingHeaders {
+            async fn get_headers(&self) -> ZerobusResult<HashMap<&'static str, String>> {
+                Err(ZerobusError::TokenFetchError("test failure".into()))
+            }
+        }
+        #[derive(Default)]
+        struct EventFields {
+            message: String,
+            table_name: String,
+            backoff_ms: Option<u64>,
+        }
+        impl Visit for EventFields {
+            fn record_u64(&mut self, field: &Field, value: u64) {
+                if field.name() == "backoff_ms" {
+                    self.backoff_ms = Some(value);
+                }
+            }
+
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                match field.name() {
+                    "message" => self.message = format!("{value:?}"),
+                    "table_name" => self.table_name = format!("{value:?}"),
+                    _ => {}
+                }
+            }
+        }
+        struct RetryDelay {
+            level: Level,
+            table_name: String,
+            backoff_ms: Option<u64>,
+        }
+        struct Capture {
+            trace_items: Arc<Mutex<Vec<(&'static str, Level)>>>,
+            warnings: Arc<Mutex<Vec<(Level, String)>>>,
+            retry_delays: Arc<Mutex<Vec<RetryDelay>>>,
+        }
+        impl<S: Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+                let mut fields = EventFields::default();
+                event.record(&mut fields);
+                if fields.message.contains("Sending InsertRecords") {
+                    self.trace_items
+                        .lock()
+                        .unwrap()
+                        .push(("event", *event.metadata().level()));
+                } else if fields.message.contains("InsertRecords attempt failed") {
+                    self.warnings
+                        .lock()
+                        .unwrap()
+                        .push((*event.metadata().level(), fields.table_name));
+                } else if fields.message.contains("Retrying after a failed attempt") {
+                    self.retry_delays.lock().unwrap().push(RetryDelay {
+                        level: *event.metadata().level(),
+                        table_name: fields.table_name,
+                        backoff_ms: fields.backoff_ms,
+                    });
+                }
+            }
+            fn on_new_span(&self, span: &Attributes<'_>, _: &Id, _: Context<'_, S>) {
+                if span.metadata().name() == "ingest_records" {
+                    self.trace_items
+                        .lock()
+                        .unwrap()
+                        .push(("span", *span.metadata().level()));
+                }
+            }
+        }
+
+        let sdk = crate::ZerobusSdk::new_with_config(
+            "http://localhost:1234".into(),
+            "http://localhost:5678".into(),
+            "12345".into(),
+            Arc::new(crate::tls_config::SecureTlsConfig::new()),
+            None,
+            Arc::from(crate::DEFAULT_SDK_IDENTIFIER),
+            true,
+            crate::token_cache::DEFAULT_REFRESH_BUFFER,
+            true,
+        );
+        let client = sdk
+            .unary_client_builder()
+            .table("cat.sch.tbl")
+            .headers_provider(Arc::new(FailingHeaders))
+            .json()
+            .recovery(true)
+            .recovery_retries(1)
+            .recovery_backoff_ms(100)
+            .build()
+            .await
+            .unwrap();
+        for (filter, expected) in [(LevelFilter::DEBUG, 0), (LevelFilter::TRACE, 2)] {
+            let captured = Arc::new(Mutex::new(Vec::new()));
+            let warnings = Arc::new(Mutex::new(Vec::new()));
+            let retry_delays = Arc::new(Mutex::new(Vec::new()));
+            let subscriber = tracing_subscriber::registry().with(
+                Capture {
+                    trace_items: captured.clone(),
+                    warnings: warnings.clone(),
+                    retry_delays: retry_delays.clone(),
+                }
+                .with_filter(filter),
+            );
+            let guard = tracing::subscriber::set_default(subscriber);
+            let started = tokio::time::Instant::now();
+            assert!(client.ingest_record(JsonString("{}".into())).await.is_err());
+            let elapsed = started.elapsed();
+            drop(guard);
+            assert_eq!(
+                *warnings.lock().unwrap(),
+                vec![(Level::WARN, "cat.sch.tbl".to_string()); 2]
+            );
+            let retry_delays = retry_delays.lock().unwrap();
+            assert_eq!(retry_delays.len(), 1);
+            assert_eq!(retry_delays[0].level, Level::DEBUG);
+            assert_eq!(retry_delays[0].table_name, "cat.sch.tbl");
+            let backoff_ms = retry_delays[0].backoff_ms.unwrap();
+            assert!((100..200).contains(&backoff_ms));
+            assert_eq!(elapsed, Duration::from_millis(backoff_ms));
+            let captured = captured.lock().unwrap();
+            assert_eq!(captured.len(), expected);
+            assert!(captured.iter().all(|(_, level)| *level == Level::TRACE));
+            if expected == 2 {
+                assert!(captured.iter().any(|(kind, _)| *kind == "span"));
+                assert!(captured.iter().any(|(kind, _)| *kind == "event"));
+            }
+        }
     }
 
     #[test]
