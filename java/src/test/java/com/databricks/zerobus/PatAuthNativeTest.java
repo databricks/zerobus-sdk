@@ -1,0 +1,184 @@
+package com.databricks.zerobus;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import com.google.protobuf.DescriptorProtos.DescriptorProto;
+import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.net.ServerSocket;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Personal access token tests through the public API and JNI.
+ *
+ * <p>The SDK's Unity Catalog URL points at {@link MockTokenServer}, which must never be called: PAT
+ * authentication sends the token itself instead of fetching an OAuth token. The gRPC endpoint is a
+ * refused port with recovery off, so a stream whose token reached the Rust core fails with a
+ * retryable connection error rather than a non-retryable argument error. The core's own tests and
+ * {@code rust/jni/src/sdk.rs} check the {@code authorization} and table-name headers on the wire;
+ * the Java test suite has no gRPC server that records request metadata.
+ */
+class PatAuthNativeTest {
+
+  private static final String TABLE = "catalog.schema.table";
+  private static final String TOKEN = "dapi-native-test-secret";
+
+  private MockTokenServer tokens;
+  private ZerobusSdk sdk;
+
+  @BeforeEach
+  void setUp() throws Exception {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+    tokens = new MockTokenServer();
+    sdk = new ZerobusSdk("http://127.0.0.1:" + refusedPort(), tokens.url());
+  }
+
+  @AfterEach
+  void tearDown() {
+    if (sdk != null) {
+      sdk.close();
+      sdk = null;
+    }
+    if (tokens != null) {
+      tokens.close();
+      tokens = null;
+    }
+  }
+
+  @Test
+  void jsonStreamPassesTheTokenToTheCore() {
+    Throwable cause =
+        causeOf(
+            sdk.streamBuilder()
+                .table(TABLE)
+                .personalAccessToken(TOKEN)
+                .recovery(false)
+                .json()
+                .build());
+
+    assertConnectionFailure(cause);
+  }
+
+  @Test
+  void protoStreamPassesTheTokenToTheCore() {
+    Throwable cause =
+        causeOf(
+            sdk.streamBuilder()
+                .table(TABLE)
+                .personalAccessToken(TOKEN)
+                .recovery(false)
+                .compiledProto(descriptor())
+                .build());
+
+    assertConnectionFailure(cause);
+  }
+
+  @Test
+  void recreateStreamKeepsThePersonalAccessToken() {
+    ZerobusJsonStream closed =
+        new ZerobusJsonStream(
+            0,
+            TABLE,
+            StreamConfigurationOptions.builder().setRecovery(false).build(),
+            "",
+            "",
+            new PatAuthHeadersProvider(TOKEN));
+
+    // A dropped token would fall back to OAuth with empty credentials and call the token server.
+    assertConnectionFailure(causeOf(sdk.recreateStream(closed)));
+    // A retry after a failed recreate must still take the PAT path.
+    assertConnectionFailure(causeOf(sdk.recreateStream(closed)));
+  }
+
+  @Test
+  void emptyTokenReachingTheNativeLayerIsNonRetriable() {
+    // The builder rejects an empty token, so bypass it to check the native layer's own guard.
+    Throwable cause =
+        causeOf(
+            sdk.createJsonStreamInternal(
+                TABLE,
+                null,
+                null,
+                new PatAuthHeadersProvider(""),
+                StreamConfigurationOptions.builder().setRecovery(false).build()));
+
+    assertTrue(cause instanceof NonRetriableException, "expected non-retryable, got: " + cause);
+    assertEquals(0, tokens.count(), "PAT authentication must not call the token endpoint");
+  }
+
+  @Test
+  void nullTokenAtTheNativeBoundaryIsNonRetriable() throws Exception {
+    Field handleField = ZerobusSdk.class.getDeclaredField("nativeHandle");
+    handleField.setAccessible(true);
+    long handle = handleField.getLong(sdk);
+    Method createWithPat =
+        ZerobusSdk.class.getDeclaredMethod(
+            "nativeCreateStreamWithPat",
+            long.class,
+            String.class,
+            byte[].class,
+            String.class,
+            String.class,
+            Object.class,
+            int.class);
+    createWithPat.setAccessible(true);
+
+    InvocationTargetException ex =
+        assertThrows(
+            InvocationTargetException.class,
+            () ->
+                createWithPat.invoke(
+                    sdk, handle, TABLE, null, null, null, null, RecordFormat.JSON.code()));
+
+    assertTrue(
+        ex.getCause() instanceof NonRetriableException,
+        "expected non-retryable, got: " + ex.getCause());
+  }
+
+  private void assertConnectionFailure(Throwable cause) {
+    assertTrue(cause instanceof ZerobusException, "unexpected error: " + cause);
+    assertFalse(
+        cause instanceof NonRetriableException,
+        "expected a retryable connection failure after authentication, got: " + cause);
+    assertTokenAbsent(cause);
+    assertEquals(0, tokens.count(), "PAT authentication must not call the token endpoint");
+  }
+
+  private static void assertTokenAbsent(Throwable error) {
+    for (Throwable t = error; t != null; t = t.getCause()) {
+      assertFalse(String.valueOf(t).contains(TOKEN), "error exposes the token");
+    }
+  }
+
+  private static Throwable causeOf(CompletableFuture<?> future) {
+    ExecutionException ex =
+        assertThrows(ExecutionException.class, () -> future.get(60, TimeUnit.SECONDS));
+    assertNotNull(ex.getCause());
+    return ex.getCause();
+  }
+
+  private static DescriptorProto descriptor() {
+    return DescriptorProto.newBuilder()
+        .setName("Rec")
+        .addField(
+            FieldDescriptorProto.newBuilder()
+                .setName("id")
+                .setNumber(1)
+                .setType(FieldDescriptorProto.Type.TYPE_INT64))
+        .build();
+  }
+
+  private static int refusedPort() throws Exception {
+    try (ServerSocket s = new ServerSocket(0)) {
+      return s.getLocalPort();
+    }
+  }
+}

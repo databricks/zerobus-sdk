@@ -4,7 +4,10 @@
 
 use crate::arrow_stream::NativeArrowStreamHandle;
 use crate::async_bridge::{create_completable_future, spawn_and_complete};
-use crate::errors::{guard, guard_or, throw_from_zerobus_error, throw_zerobus_exception};
+use crate::errors::{
+    guard, guard_or, throw_from_zerobus_error, throw_non_retriable_exception,
+    throw_zerobus_exception,
+};
 use crate::federated_auth::java_idp_token_supplier;
 use crate::headers_provider::JavaHeadersProvider;
 use crate::options::{
@@ -83,6 +86,9 @@ pub(crate) enum JniStreamAuth {
         idp_token_supplier: IdpTokenSupplier,
         client_id: Option<String>,
     },
+    /// A Databricks personal access token (Private Preview). No `Debug`, so
+    /// the token can't end up in a formatted message.
+    PersonalAccessToken { token: String },
 }
 
 impl JniStreamAuth {
@@ -94,7 +100,9 @@ impl JniStreamAuth {
                 client_id,
                 client_secret,
             } => (client_id.clone(), client_secret.clone()),
-            Self::HeadersProvider(_) | Self::Federated { .. } => (String::new(), String::new()),
+            Self::HeadersProvider(_)
+            | Self::Federated { .. }
+            | Self::PersonalAccessToken { .. } => (String::new(), String::new()),
         }
     }
 
@@ -109,6 +117,7 @@ impl JniStreamAuth {
                 idp_token_supplier,
                 client_id,
             } => builder.federated_auth(idp_token_supplier, client_id),
+            Self::PersonalAccessToken { token } => builder.personal_access_token(token),
         }
     }
 }
@@ -177,6 +186,23 @@ fn extract_federated_auth(
         idp_token_supplier: java_idp_token_supplier(supplier_ref, cache_identity),
         client_id,
     })
+}
+
+/// Reads the personal access token passed by the Java builder. The errors
+/// never include the token or the underlying JNI error. An empty token is
+/// left to the SDK, which rejects it when the stream is built.
+fn extract_personal_access_token(
+    env: &mut JNIEnv<'_>,
+    token: &JString<'_>,
+) -> Result<JniStreamAuth, String> {
+    if token.is_null() {
+        return Err("Personal access token must not be null".to_string());
+    }
+    let token: String = env
+        .get_string(token)
+        .map_err(|_| "Failed to read the personal access token".to_string())?
+        .into();
+    Ok(JniStreamAuth::PersonalAccessToken { token })
 }
 
 fn create_sdk<'local>(
@@ -606,6 +632,80 @@ fn native_create_stream_with_federated_auth<'local>(
         Ok(auth) => auth,
         Err(message) => {
             throw_zerobus_exception(&mut env, &message);
+            return JObject::null();
+        }
+    };
+    create_stream(
+        env,
+        sdk_handle,
+        table_name,
+        descriptor_proto,
+        avro_schema,
+        auth,
+        options,
+        format_code,
+    )
+}
+
+/// Create a new stream authenticated with a Databricks personal access token
+/// (Private Preview). A `null` token throws `NonRetriableException`.
+///
+/// # JNI Signature
+/// ```java
+/// private native CompletableFuture<Long> nativeCreateStreamWithPat(
+///     long sdkHandle,
+///     String tableName,
+///     byte[] descriptorProto,
+///     String avroSchemaJson,
+///     String token,
+///     Object options,
+///     int formatCode
+/// );
+/// ```
+#[no_mangle]
+pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStreamWithPat<'local>(
+    env: JNIEnv<'local>,
+    _obj: JObject<'local>,
+    sdk_handle: jlong,
+    table_name: JString<'local>,
+    descriptor_proto: JByteArray<'local>,
+    avro_schema: JString<'local>,
+    token: JString<'local>,
+    options: JObject<'local>,
+    format_code: jint,
+) -> JObject<'local> {
+    guard(env, |env| {
+        native_create_stream_with_pat(
+            env,
+            _obj,
+            sdk_handle,
+            table_name,
+            descriptor_proto,
+            avro_schema,
+            token,
+            options,
+            format_code,
+        )
+    })
+}
+
+// The argument list mirrors the fixed JNI signature of nativeCreateStreamWithPat.
+#[allow(clippy::too_many_arguments)]
+fn native_create_stream_with_pat<'local>(
+    mut env: JNIEnv<'local>,
+    _obj: JObject<'local>,
+    sdk_handle: jlong,
+    table_name: JString<'local>,
+    descriptor_proto: JByteArray<'local>,
+    avro_schema: JString<'local>,
+    token: JString<'local>,
+    options: JObject<'local>,
+    format_code: jint,
+) -> JObject<'local> {
+    let auth = match extract_personal_access_token(&mut env, &token) {
+        Ok(auth) => auth,
+        Err(message) => {
+            throw_non_retriable_exception(&mut env, &message);
             return JObject::null();
         }
     };
@@ -1199,4 +1299,93 @@ fn native_recreate_arrow_stream<'local>(
     );
 
     future
+}
+
+#[cfg(test)]
+mod tests {
+    use super::JniStreamAuth;
+    use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusError, ZerobusSdk};
+    use std::sync::Arc;
+    use zerobus_test_support::mock_grpc::{
+        start_mock_server, CapturedAuthHeaders, MockResponse, MockZerobusServer,
+    };
+
+    const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
+    const TEST_PAT: &str = "dapi-jni-test-secret";
+
+    fn pat_auth(token: &str) -> JniStreamAuth {
+        JniStreamAuth::PersonalAccessToken {
+            token: token.to_string(),
+        }
+    }
+
+    async fn mock_sdk() -> Result<(MockZerobusServer, ZerobusSdk), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        // Unreachable on purpose: PAT authentication must not contact the workspace URL.
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("http://127.0.0.1:9")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+        Ok((mock_server, sdk))
+    }
+
+    #[test]
+    fn pat_auth_keeps_no_oauth_credentials_on_the_stream_handle() {
+        assert_eq!(
+            pat_auth(TEST_PAT).stored_credentials(),
+            (String::new(), String::new())
+        );
+    }
+
+    #[tokio::test]
+    async fn pat_auth_opens_the_stream_with_the_bearer_token(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, sdk) = mock_sdk().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockResponse::CreateStream {
+                    stream_id: "pat_stream".to_string(),
+                    delay_ms: 0,
+                }],
+            )
+            .await;
+
+        let mut stream = pat_auth(TEST_PAT)
+            .apply(sdk.stream_builder().table(TABLE_NAME))
+            .json()
+            .recovery(false)
+            .build()
+            .await?;
+        stream.close().await?;
+
+        assert_eq!(
+            mock_server.get_auth_headers().await,
+            vec![CapturedAuthHeaders {
+                authorization: Some(format!("Bearer {TEST_PAT}")),
+                table_name: Some(TABLE_NAME.to_string()),
+            }]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pat_auth_rejects_an_empty_token_as_non_retryable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, sdk) = mock_sdk().await?;
+
+        let result = pat_auth("")
+            .apply(sdk.stream_builder().table(TABLE_NAME))
+            .json()
+            .recovery(false)
+            .build()
+            .await;
+
+        let err = result.err().expect("an empty token must be rejected");
+        assert!(matches!(err, ZerobusError::InvalidArgument(_)), "{err}");
+        assert!(!err.is_retryable());
+        assert!(mock_server.get_auth_headers().await.is_empty());
+        Ok(())
+    }
 }

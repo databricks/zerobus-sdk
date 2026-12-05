@@ -36,6 +36,16 @@
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `recoveryRetries`.
+- Added personal access token (PAT) authentication (Private Preview). PAT
+  authentication for Zerobus requires server-side enablement. Call
+  `StreamBuilder.personalAccessToken(String)` with a PAT created with the
+  `zerobus` API scope in the workspace that the Zerobus endpoint belongs to. The
+  SDK sends it as a bearer token when it creates or recovers a stream and never
+  exchanges, caches, or refreshes it, so once it expires or is revoked, creating
+  or recovering a stream fails with `NonRetriableException`. Works with JSON,
+  protobuf, and Avro streams, and `recreateStream` reuses the stream's token.
+  Arrow Flight streams do not support it yet: `ArrowStreamBuilder.build()`
+  throws `IllegalStateException`. See `examples/json/PatAuthExample.java`.
 
 - `ZerobusSdk.getToken()` returns the table-scoped OAuth token the SDK uses for its
   streams, with its expiry, to authenticate Zerobus' other [API
@@ -54,6 +64,9 @@
   `jni/v*` build from this source before the Java release, and rebuild any
   laptop-built macOS dylibs that `release-java.yml` imports through
   `macos-binaries-release`.
+- The JNI crate now enables the Rust SDK's `pat-auth` feature (Private
+  Preview), so every `libzerobus_jni` build includes PAT authentication. Its
+  native method is part of native ABI version 4.
 
 ### Breaking Changes
 
@@ -64,3 +77,4 @@
 - Add static `ZerobusSdk.getToken(String workspaceUrl, String tableName, String clientId,
   String clientSecret, String workspaceId)` and the `OAuthToken` class
   (`getAccessToken()`, `getExpiresAt()`), whose `toString()` redacts the access token.
+- New public API (Private Preview): `StreamBuilder.personalAccessToken(String)`.
