@@ -89,12 +89,11 @@ Console.WriteLine($"last acknowledged offset: {tracker.LastAckedOffset}");
 ```
 
 Call `Dispose()` on every stream that has a callback: the SDK holds the callback strongly, so a
-callback that references its stream keeps it alive, and its finalizer never runs. After
-`Dispose()` returns, a callback that was about to start may still start, but no other callback
-runs. After the stream fails, `Close()` can
-return before pending callbacks run: they may still run until `Dispose()`, and `Dispose()`
-drops the rest. So some `OnError` calls may not arrive; use the error from `Flush()` and
-`GetUnackedRecords()` as the source of truth for which records failed. See
+callback that references its stream keeps it alive, and its finalizer never runs. After `Dispose()`
+returns, a callback that was about to start may still start, but no other callback runs. After the
+stream fails, `Close()` can return before pending callbacks run: they may still run until
+`Dispose()`, and `Dispose()` drops the rest. So some `OnError` calls may not arrive; use the error
+from `Flush()` and `GetUnackedRecords()` as the source of truth for which records failed. See
 [`examples/JsonAckCallback/`](examples/JsonAckCallback/).
 
 ## Installation
