@@ -78,6 +78,7 @@
     "version": "napi version",
     "example:json:single": "tsx examples/json/single.ts",
     "example:json:batch": "tsx examples/json/batch.ts",
+    "example:json:pat": "tsx examples/json/pat.ts",
     "example:proto:single": "tsx examples/proto/single.ts",
     "example:proto:batch": "tsx examples/proto/batch.ts",
     "example:arrow": "tsx examples/arrow/batch.ts",
