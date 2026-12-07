@@ -86,6 +86,13 @@ All pull requests must pass CI checks:
 
 You can view CI results in the GitHub Actions tab of the pull request.
 
+## Release Archives
+
+Go releases refresh the five committed FFI archives. Dispatch `release-go.yml` on
+its version-bump branch; it builds with `pat-auth` and checks the PAT and federated
+symbol names. Commit the five resulting `go-lib-*` artifacts under `go/lib/` before
+creating the release tag.
+
 ## Makefile Targets
 
 Available make targets:

@@ -194,14 +194,6 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
 
-      - name: Build OAuth example with committed archive
-        working-directory: go/examples/json/single
-        run: go build -o "$RUNNER_TEMP/zerobus-json-single" .
-
-      - name: Build PAT example with committed archive
-        working-directory: go/examples/json/pat
-        run: go build -o "$RUNNER_TEMP/zerobus-json-pat" .
-
       - name: Run go generate (user step 1)
         run: go generate -v
 

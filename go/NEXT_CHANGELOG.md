@@ -76,11 +76,13 @@
 
 ### Internal Changes
 
-- Added the cgo binding for the FFI's `zerobus_sdk_create_stream_with_pat`; the
-  bundled `lib/` archives are built with the FFI's `pat-auth` feature and export it.
+- Added the cgo binding for the FFI's `zerobus_sdk_create_stream_with_pat`. The Go
+  release process rebuilds all five bundled `lib/` archives with the FFI's `pat-auth`
+  feature and checks the PAT symbol names, alongside the federated symbols.
   From-source builders who link a separately built archive must enable `pat-auth` too:
-  without it, every Go program (including an OAuth-only program) fails to link. Run
-  `go generate` or build the archive with `cargo build --release --features pat-auth`.
+  without it, every Go program (including an OAuth-only program) fails to link. In a
+  full source checkout, run `go generate` or build the archive with
+  `cargo build --release --features pat-auth`.
 
 ### API Changes
 

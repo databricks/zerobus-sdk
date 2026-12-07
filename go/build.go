@@ -14,10 +14,9 @@ import (
 const ffiFeatures = "pat-auth"
 
 // This file provides utilities for rebuilding the Rust FFI library.
-// Tagged releases and checkouts that include go/lib/ archives do not need
-// `go generate`. Run it when rebuilding the FFI from source. Setting
-// ZEROBUS_BUILD_RUST enables the missing-library diagnostic at runtime; it does
-// not build the FFI before linking.
+// Tagged releases include matching archives; source checkouts can need
+// `go generate` to rebuild an archive. Setting ZEROBUS_BUILD_RUST enables the
+// missing-library diagnostic at runtime; it does not build the FFI before linking.
 
 func init() {
 	if _, exists := os.LookupEnv("ZEROBUS_BUILD_RUST"); !exists {
