@@ -70,11 +70,13 @@ is shared with other SDKs' builds that produce the same archive without
 `pat-auth`. To link a prebuilt/vendored library instead, configure with
 `-DZEROBUS_FFI_LIBRARY=<path-to-.a>` and `-DZEROBUS_FFI_HEADER_DIR=<dir>`. That
 archive must be built with `--features pat-auth`, as the C++ release bundle's
-is (the standalone FFI release libraries are not). Otherwise linking fails with
-an undefined reference to `zerobus_sdk_create_stream_with_pat`. The FFI
-feature list lives in three places that must agree: `_zb_ffi_features` in
+and `release-ffi.yml`'s are. `BuildRustFfi.cmake` reads it with `nm` and stops
+at configure time when it lacks `zerobus_sdk_create_stream_with_pat`; where
+`nm` cannot read it, linking fails with an undefined reference instead. The FFI
+feature list lives in four places that must agree: `_zb_ffi_features` in
 `cmake/BuildRustFfi.cmake`, `FFI_FEATURES` in the `Makefile`, and
-`FFI_FEATURES` in `.github/workflows/release-cpp.yml`.
+`FFI_FEATURES` in `.github/workflows/release-cpp.yml` and
+`.github/workflows/release-ffi.yml`.
 
 ## FFI boundary: RAII + static linking
 

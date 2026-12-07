@@ -48,7 +48,11 @@
 
 - The SDK builds the C FFI with its `pat-auth` Cargo feature, so a prebuilt FFI
   library passed with `-DZEROBUS_FFI_LIBRARY` must be built with
-  `--features pat-auth` too (the C++ release bundle's archive is).
+  `--features pat-auth` too. The C++ release bundle's archive is, and so are the
+  C FFI release libraries from the next FFI release on. CMake checks a prebuilt
+  library with `nm` and stops at configure time, naming the fix, when it lacks
+  `zerobus_sdk_create_stream_with_pat`; a library built without the feature,
+  including one from an earlier FFI release, no longer configures.
 
 ### Breaking Changes
 

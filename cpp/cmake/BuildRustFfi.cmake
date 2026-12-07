@@ -3,9 +3,9 @@
 #
 # Override the prebuilt library and header instead of building from source by
 # setting -DZEROBUS_FFI_LIBRARY=<path-to-.a> and -DZEROBUS_FFI_HEADER_DIR=<dir>.
-# A prebuilt library must be built with the FFI features below (the C++ release
-# bundle's is; the standalone FFI release libraries are not), or linking fails
-# with an undefined reference to zerobus_sdk_create_stream_with_pat.
+# A prebuilt library must be built with the FFI features below, as the C++
+# release bundle's and the FFI release libraries are; configure stops with the
+# fix when it can tell that the library lacks them.
 
 set(ZEROBUS_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." CACHE PATH
     "Path to the zerobus-sdk monorepo root")
@@ -26,6 +26,40 @@ else()
   set(_zb_ffi_lib_name "libzerobus_ffi.a")
 endif()
 
+# The SDK always calls zerobus_sdk_create_stream_with_pat, so a prebuilt library
+# without pat-auth cannot link even for OAuth-only consumers. Stop at configure
+# time with the fix rather than an undefined reference at link time. Only stop
+# when nm reads the library and finds the FFI's other exports but not this one;
+# a library nm cannot inspect (no nm, MSVC, stripped) is left to the linker.
+function(_zerobus_check_prebuilt_ffi library)
+  if(NOT CMAKE_NM)
+    message(STATUS "Zerobus: no nm available, not checking ${library} for pat-auth")
+    return()
+  endif()
+  execute_process(
+      COMMAND "${CMAKE_NM}" -g "${library}"
+      RESULT_VARIABLE _nm_result
+      OUTPUT_VARIABLE _symbols
+      ERROR_QUIET)
+  # Defined text symbols; Mach-O prefixes C names with an underscore.
+  set(_defined "[ \t][Tt][ \t]+_?")
+  set(_eol "\r?(\n|$)")
+  if(NOT _nm_result EQUAL 0
+     OR NOT _symbols MATCHES "${_defined}zerobus_sdk_create_stream${_eol}")
+    message(WARNING "Zerobus: could not read the FFI exports of ${library}, "
+        "so it was not checked for the pat-auth feature the C++ SDK needs.")
+    return()
+  endif()
+  if(NOT _symbols MATCHES "${_defined}zerobus_sdk_create_stream_with_pat${_eol}")
+    message(FATAL_ERROR "Zerobus: the prebuilt FFI library ${library} was built "
+        "without the pat-auth Cargo feature, so it lacks "
+        "zerobus_sdk_create_stream_with_pat, which the C++ SDK always links. "
+        "Use the FFI archive from the matching C++ release bundle, rebuild it "
+        "with `cargo build --release -p zerobus-ffi --features pat-auth`, or "
+        "leave ZEROBUS_FFI_LIBRARY unset to build the FFI from source.")
+  endif()
+endfunction()
+
 add_library(zerobus_ffi STATIC IMPORTED GLOBAL)
 add_library(zerobus::ffi ALIAS zerobus_ffi)
 
@@ -38,6 +72,7 @@ if(DEFINED ZEROBUS_FFI_LIBRARY)
       IMPORTED_LOCATION "${ZEROBUS_FFI_LIBRARY}"
       INTERFACE_INCLUDE_DIRECTORIES "${ZEROBUS_FFI_HEADER_DIR}")
   message(STATUS "Zerobus: using prebuilt FFI library ${ZEROBUS_FFI_LIBRARY}")
+  _zerobus_check_prebuilt_ffi("${ZEROBUS_FFI_LIBRARY}")
 else()
   # Build from local Rust source via cargo.
   find_program(CARGO_EXECUTABLE cargo REQUIRED

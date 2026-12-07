@@ -18,8 +18,8 @@ run-name: "Build C++ SDK ${{ github.ref_name }}"
 #     -DZEROBUS_FFI_HEADER_DIR=<artifact>/lib
 #
 # The FFI build steps mirror release-ffi.yml (cargo-zigbuild for the cross
-# targets), except that every one passes FFI_FEATURES; no C++ cross-compilation
-# is performed here.
+# targets, FFI_FEATURES on every build); no C++ cross-compilation is performed
+# here.
 
 on:
   workflow_dispatch:

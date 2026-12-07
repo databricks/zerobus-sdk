@@ -4,6 +4,12 @@ run-name: "Build FFI ${{ github.ref_name }}"
 on:
   workflow_dispatch:
 
+env:
+  # Released libraries carry the Private Preview PAT entry points, so the C++ SDK,
+  # which always calls them, links against them. The crate default stays off,
+  # and zerobus.h declares them only under ZEROBUS_PAT_AUTH.
+  FFI_FEATURES: pat-auth
+
 jobs:
   build-ffi:
     strategy:
@@ -124,19 +130,19 @@ jobs:
           
       - name: Build FFI library
         if: '!matrix.zigbuild'
-        run: cargo build --release -p zerobus-ffi --target ${{ matrix.target }}
+        run: cargo build --release -p zerobus-ffi --features ${{ env.FFI_FEATURES }} --target ${{ matrix.target }}
 
       - name: Build FFI library (zigbuild)
         if: matrix.zigbuild && !matrix.static_only
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
-        run: cargo zigbuild --release -p zerobus-ffi --target ${{ matrix.target }}
+        run: cargo zigbuild --release -p zerobus-ffi --features ${{ env.FFI_FEATURES }} --target ${{ matrix.target }}
 
       - name: Build FFI static library (zigbuild, static only)
         if: matrix.zigbuild && matrix.static_only
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
-        run: cargo-zigbuild rustc --release -p zerobus-ffi --target ${{ matrix.target }} --crate-type staticlib
+        run: cargo-zigbuild rustc --release -p zerobus-ffi --features ${{ env.FFI_FEATURES }} --target ${{ matrix.target }} --crate-type staticlib
 
       - name: Prepare artifacts
         shell: bash

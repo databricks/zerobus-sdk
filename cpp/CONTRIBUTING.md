@@ -38,8 +38,10 @@ This document covers C++-specific development setup and workflow.
 To link a prebuilt/vendored FFI library instead of building it from source,
 configure CMake with `-DZEROBUS_FFI_LIBRARY=<path-to-.a>` and
 `-DZEROBUS_FFI_HEADER_DIR=<dir containing zerobus.h>`. Build that library with
-`--features pat-auth` (for example `make build-ffi`); without it, linking fails
-with an undefined reference to `zerobus_sdk_create_stream_with_pat`.
+`--features pat-auth` (for example `make build-ffi`). Without it, configure
+stops with an error that names the fix, or, where CMake cannot inspect the
+library with `nm`, linking fails with an undefined reference to
+`zerobus_sdk_create_stream_with_pat`.
 
 ## Coding Style
 

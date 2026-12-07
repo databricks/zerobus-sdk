@@ -76,10 +76,12 @@ By default CMake builds the FFI static library from local Rust source
 library instead, use the `-DZEROBUS_FFI_LIBRARY=` / `-DZEROBUS_FFI_HEADER_DIR=`
 flags shown above. The library must be built with the FFI's `pat-auth` feature,
 which backs [personal access token](#personal-access-token-private-preview)
-authentication. The archive in a C++ release bundle is built with it; the
-standalone C FFI release libraries are not. Linking against a library built
-without it fails with an undefined reference to
-`zerobus_sdk_create_stream_with_pat`.
+authentication. The archive in a C++ release bundle is built with it, and so
+are the C FFI release libraries from the next FFI release on; earlier FFI
+releases are not. CMake checks a prebuilt library with `nm` and stops at
+configure time, naming the fix, when it lacks
+`zerobus_sdk_create_stream_with_pat`. Where it cannot check (for example with
+MSVC), linking fails with an undefined reference to that symbol instead.
 
 ### Running the tests
 
