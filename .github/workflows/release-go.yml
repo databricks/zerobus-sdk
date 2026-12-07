@@ -136,7 +136,7 @@ jobs:
             zerobus_sdk_create_stream_with_pat \
             zerobus_sdk_create_stream_with_pat_async
           do
-            if ! LC_ALL=C grep -aEq "_?${symbol}([^[:alnum:]_]|$)" "$archive"; then
+            if ! LC_ALL=C grep -aEq "(^|[^[:alnum:]_])_?${symbol}([^[:alnum:]_]|$)" "$archive"; then
               echo "Archive is missing required symbol: $symbol" >&2
               exit 1
             fi

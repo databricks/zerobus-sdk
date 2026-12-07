@@ -6,8 +6,9 @@
 //
 // # Installation
 //
-// This package is a CGO wrapper around a Rust core. Tagged releases and
-// checkouts that include lib/ archives do not need Rust. Consumers can install
+// This package is a CGO wrapper around a Rust core. Tagged releases carry
+// matching lib/ archives and do not need Rust. A source checkout can need an
+// FFI rebuild when its archives predate the Go bindings. Consumers can install
 // with:
 //
 //	go get github.com/databricks/zerobus-sdk/go@v1.4.0

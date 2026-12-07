@@ -44,7 +44,7 @@ if [ -f "$TARGET_LIB_PATH" ]; then
 
     # A newer archive may predate the PAT feature, so also check its exported symbol.
     if [ $NEEDS_REBUILD -eq 0 ]; then
-        if nm -g "$TARGET_LIB_PATH" 2>/dev/null | grep -Eq '[[:space:]]T[[:space:]]_?zerobus_sdk_create_stream_with_pat$'; then
+        if nm -g "$TARGET_LIB_PATH" 2>/dev/null | tr -d '\r' | grep -Eq '[[:space:]]T[[:space:]]_?zerobus_sdk_create_stream_with_pat$'; then
             echo "✓ Rust library up to date, skipping rebuild"
             exit 0
         fi

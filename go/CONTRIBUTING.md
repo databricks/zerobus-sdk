@@ -32,8 +32,10 @@ This document covers Go-specific development setup and workflow.
    - Create a self-contained static library
 
    The Go API always includes PAT support. A separately built FFI archive that omits
-   `pat-auth` makes every Go program fail to link, including OAuth-only programs. Run
-   `go generate` or rebuild it with `cargo build --release --features pat-auth`.
+   `pat-auth` makes every Go program fail to link, including OAuth-only programs, with
+   an undefined reference or Undefined symbols error for
+   `zerobus_sdk_create_stream_with_pat`. Run `go generate` or `make build-rust` from
+   `go/`; both copy the required archive into `go/lib/<os>_<arch>/`.
 
 3. **Run tests:**
    ```bash

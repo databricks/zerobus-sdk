@@ -17,14 +17,13 @@ import (
 func main() {
 	// Get configuration from environment.
 	serverEndpoint := os.Getenv("ZEROBUS_SERVER_ENDPOINT")
-	// Required only because NewZerobusSdkWithOptions takes a workspace URL;
-	// PAT authentication does not use it.
+	// Optional for PAT authentication; OAuth and federation use this workspace URL.
 	workspaceURL := os.Getenv("DATABRICKS_WORKSPACE_URL")
 	token := os.Getenv("DATABRICKS_TOKEN")
 	tableName := os.Getenv("ZEROBUS_TABLE_NAME")
 
 	// Never log the token.
-	if serverEndpoint == "" || workspaceURL == "" || token == "" || tableName == "" {
+	if serverEndpoint == "" || token == "" || tableName == "" {
 		log.Fatal("Missing required environment variables")
 	}
 

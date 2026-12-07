@@ -21,7 +21,7 @@ to the SDK's HTTP user-agent header.
 The JSON PAT example authenticates with a Databricks personal access token
 (Private Preview; requires server-side enablement). Set `DATABRICKS_TOKEN` to a
 PAT created with the `zerobus` API scope instead of `DATABRICKS_CLIENT_ID` and
-`DATABRICKS_CLIENT_SECRET`.
+`DATABRICKS_CLIENT_SECRET`. The example does not require `DATABRICKS_WORKSPACE_URL`.
 
 ## Prerequisites
 
@@ -48,7 +48,7 @@ for the endpoint and workspace URL formats on each cloud:
 
 ```bash
 export ZEROBUS_SERVER_ENDPOINT="<your-zerobus-server-endpoint>"
-export DATABRICKS_WORKSPACE_URL="<your-databricks-workspace-url>"
+export DATABRICKS_WORKSPACE_URL="<your-databricks-workspace-url>"  # Not required for JSON PAT
 export DATABRICKS_CLIENT_ID="your-client-id"
 export DATABRICKS_CLIENT_SECRET="your-client-secret"
 export ZEROBUS_TABLE_NAME="catalog.schema.air_quality"

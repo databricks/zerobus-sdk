@@ -16,6 +16,7 @@
   `CreateArrowStreamWithFederatedToken`. The SDK exchanges the IdP token for a
   Zerobus-scoped Databricks token (RFC 8693), caches it, and refreshes it before
   it expires ([#1069](https://github.com/databricks/zerobus-sdk/issues/1069)).
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `RecoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
   `RecoveryBackoffMs` interval. The wait is never shorter than `RecoveryBackoffMs`; with
@@ -80,9 +81,11 @@
   release process rebuilds all five bundled `lib/` archives with the FFI's `pat-auth`
   feature and checks the PAT symbol names, alongside the federated symbols.
   From-source builders who link a separately built archive must enable `pat-auth` too:
-  without it, every Go program (including an OAuth-only program) fails to link. In a
-  full source checkout, run `go generate` or build the archive with
-  `cargo build --release --features pat-auth`.
+  without it, every Go program (including an OAuth-only program) can fail to link with
+  an undefined reference or Undefined symbols error for
+  `zerobus_sdk_create_stream_with_pat`. From the root of a full source checkout, run
+  `cd go && go generate` or `cd go && make build-rust`; both place the archive in
+  `go/lib/<os>_<arch>/`.
 
 ### API Changes
 
