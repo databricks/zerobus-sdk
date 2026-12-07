@@ -82,9 +82,11 @@ stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
 
 `NewStaticHeadersProvider` returns fixed headers for tests or external credentials.
 
-With recovery enabled, when the server rejects the credentials on a stream's
-first open, the SDK calls the provider's `Invalidate` and retries that open
-once, so a refreshed credential can be sent.
+When the server rejects credentials, the SDK calls the provider's `Invalidate`.
+On the first open, the SDK retries once so a refreshed credential can be sent,
+provided the first-open retry budget has a retry left. The built-in PAT provider
+is an exception: its credential cannot be refreshed, so it is never retried
+after an authentication rejection.
 
 ### Personal access token (Private Preview)
 
@@ -114,9 +116,9 @@ token when it creates or recovers a stream. It does not exchange, cache, or
 refresh the token. Once the token expires or is revoked, creating or recovering
 a stream fails with a non-retryable error (`Retryable(err)` reports `false`).
 The SDK does not retry that failure, not even with the one-shot
-credential-refresh retry that other streams get at creation, because a PAT
-cannot be refreshed. Only the SDK's own PAT provider skips that retry; a
-provider you implement keeps it, with or without the tag. With
+credential-refresh retry available to other streams when their first-open budget
+permits it, because a PAT cannot be refreshed. Only the SDK's own PAT provider
+skips that retry; a provider you implement keeps it, with or without the tag. With
 `WithWaitForReady()`, the rejection at creation is returned by
 `CreateStreamWithPersonalAccessToken`; otherwise, and during recovery, it
 surfaces on `Flush`, `WaitForOffset`, or the ack callbacks.
@@ -347,10 +349,37 @@ For proto streams, records queued through `IngestJSON*` are returned as
 converted protobuf bytes. Replay them through `IngestRecordOffset` /
 `IngestRecordsOffset`, not through the `IngestJSON*` methods.
 
-Recovery and buffering can be tuned with `WithRecoveryRetries`,
-`WithRecoveryTimeout`, `WithRecoveryBackoff`, `WithLackOfAckTimeout`,
-`WithMaxInflight`, `WithMaxBufferedPayloadBytes`, `WithMaxBatchRecords`, and
-`WithStreamPausedMaxWait`.
+The first-open retry limit and reconnect limit can be set separately. By default
+both follow the recovery setting: a retryable first-open failure is retried up
+to `WithRecoveryRetries` times when recovery is enabled, and is not retried
+when it is disabled. `WithCreateRetries` sets the first-open budget explicitly,
+independently of recovery. The reconnect retry count still comes from the
+recovery settings; the one difference is that when `WithCreateRetries` is set,
+failed first-open attempts are not counted against the reconnect budget of a
+stream that pauses right after opening (as in the Rust core), while unset keeps
+the earlier accounting. Use it, for example, to fail fast on a refused first
+open (a connection pool growing under server pressure) while keeping reconnects
+for a stream that did open:
+
+```go
+stream, err := sdk.CreateStream(ctx, "catalog.schema.table",
+    clientID, clientSecret,
+    zerobus.WithJSON(),
+    zerobus.WithCreateRetries(0), // no first-open retries; reconnects unaffected
+    zerobus.WithWaitForReady(),   // return the first-open result from CreateStream
+)
+```
+
+Without `WithWaitForReady()`, the first open runs asynchronously and its
+failure is not returned by `CreateStream`. Once the stream has failed, it can
+surface through `IngestRecordOffset`, `Flush`, or `WaitForOffset`, or through
+the ack callback for queued records. A `Flush` with no queued records can
+return before the background open completes.
+
+Recovery and buffering can be tuned with `WithCreateRetries`,
+`WithRecoveryRetries`, `WithRecoveryTimeout`, `WithRecoveryBackoff`,
+`WithLackOfAckTimeout`, `WithMaxInflight`, `WithMaxBufferedPayloadBytes`,
+`WithMaxBatchRecords`, and `WithStreamPausedMaxWait`.
 
 ## Package layout
 
