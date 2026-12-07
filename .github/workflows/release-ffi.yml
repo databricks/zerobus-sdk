@@ -5,9 +5,11 @@ on:
   workflow_dispatch:
 
 env:
-  # Released libraries carry the Private Preview PAT entry points, so the C++ SDK,
-  # which always calls them, links against them. The crate default stays off,
-  # and zerobus.h declares them only under ZEROBUS_PAT_AUTH.
+  # Released libraries carry the Private Preview PAT entry points because the
+  # C++ SDK always links zerobus_sdk_create_stream_with_pat. The crate default
+  # stays off, and zerobus.h declares them only under ZEROBUS_PAT_AUTH. Keep in
+  # sync with _zb_ffi_features in cpp/cmake/BuildRustFfi.cmake, FFI_FEATURES in
+  # cpp/Makefile, and FFI_FEATURES in release-cpp.yml.
   FFI_FEATURES: pat-auth
 
 jobs:

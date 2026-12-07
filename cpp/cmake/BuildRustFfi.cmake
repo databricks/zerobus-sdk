@@ -4,8 +4,9 @@
 # Override the prebuilt library and header instead of building from source by
 # setting -DZEROBUS_FFI_LIBRARY=<path-to-.a> and -DZEROBUS_FFI_HEADER_DIR=<dir>.
 # A prebuilt library must be built with the FFI features below, as the C++
-# release bundle's and the FFI release libraries are; configure stops with the
-# fix when it can tell that the library lacks them.
+# release bundle's is and the FFI release libraries are from the next FFI
+# release on; configure stops with the fix when it can tell the library lacks
+# them.
 
 set(ZEROBUS_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." CACHE PATH
     "Path to the zerobus-sdk monorepo root")
@@ -17,7 +18,8 @@ set(ZEROBUS_RUST_TARGET_DIR "${ZEROBUS_REPO_ROOT}/rust/target")
 # Cargo features of rust/ffi the C++ SDK always needs: pat-auth exports the
 # zerobus_sdk_create_stream_with_pat entry point behind the PersonalAccessToken
 # create_stream overload (CMakeLists.txt defines ZEROBUS_PAT_AUTH to match).
-# Keep in sync with FFI_FEATURES in cpp/Makefile and release-cpp.yml.
+# Keep in sync with FFI_FEATURES in cpp/Makefile and in
+# .github/workflows/release-cpp.yml and release-ffi.yml.
 set(_zb_ffi_features "pat-auth")
 
 if(WIN32)
@@ -32,6 +34,13 @@ endif()
 # when nm reads the library and finds the FFI's other exports but not this one;
 # a library nm cannot inspect (no nm, MSVC, stripped) is left to the linker.
 function(_zerobus_check_prebuilt_ffi library)
+  if(NOT EXISTS "${library}")
+    message(WARNING "Zerobus: prebuilt FFI library ${library} does not exist "
+        "yet, so it was not checked for the pat-auth feature the C++ SDK needs.")
+    return()
+  endif()
+  # Re-run this check when the library is replaced.
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${library}")
   if(NOT CMAKE_NM)
     message(STATUS "Zerobus: no nm available, not checking ${library} for pat-auth")
     return()
@@ -40,14 +49,21 @@ function(_zerobus_check_prebuilt_ffi library)
       COMMAND "${CMAKE_NM}" -g "${library}"
       RESULT_VARIABLE _nm_result
       OUTPUT_VARIABLE _symbols
-      ERROR_QUIET)
+      ERROR_VARIABLE _nm_error)
   # Defined text symbols; Mach-O prefixes C names with an underscore.
   set(_defined "[ \t][Tt][ \t]+_?")
   set(_eol "\r?(\n|$)")
   if(NOT _nm_result EQUAL 0
      OR NOT _symbols MATCHES "${_defined}zerobus_sdk_create_stream${_eol}")
-    message(WARNING "Zerobus: could not read the FFI exports of ${library}, "
-        "so it was not checked for the pat-auth feature the C++ SDK needs.")
+    if(_nm_result EQUAL 0)
+      set(_why "${CMAKE_NM} lists no zerobus_sdk_create_stream")
+    else()
+      string(STRIP "${_nm_error}" _nm_error)
+      set(_why "${CMAKE_NM} exited ${_nm_result}: ${_nm_error}")
+    endif()
+    message(WARNING "Zerobus: could not read the FFI exports of ${library} "
+        "(${_why}), so it was not checked for the pat-auth feature the C++ SDK "
+        "needs.")
     return()
   endif()
   if(NOT _symbols MATCHES "${_defined}zerobus_sdk_create_stream_with_pat${_eol}")
@@ -124,9 +140,9 @@ else()
   endif()
 
   # Instrumented builds pass RUSTFLAGS via the environment so they don't leak
-  # into unrelated cargo invocations. MAKEFLAGS/MFLAGS are dropped because make
-  # does not hand its jobserver to this recipe, so cargo would warn on every
-  # build that it cannot connect to it (cargo uses its own job limit either way).
+  # into unrelated cargo invocations. MAKEFLAGS/MFLAGS are dropped so cargo
+  # uses its own job limit: make before 4.4 does not hand this recipe its
+  # jobserver, and cargo would warn on every build that it cannot connect.
   set(_zb_build_env --unset=MAKEFLAGS --unset=MFLAGS)
   if(_zb_ffi_instrumented)
     list(APPEND _zb_build_env "RUSTFLAGS=-Zsanitizer=${ZEROBUS_SANITIZE}")

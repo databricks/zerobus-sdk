@@ -66,8 +66,9 @@ synchronous and an asynchronous entry point:
 **Private Preview:** PAT authentication for Zerobus requires server-side
 enablement and is opt-in at build time. The two entry points are exported only
 when the library is built with `--features pat-auth`, and `zerobus.h` declares
-them only when `ZEROBUS_PAT_AUTH` is defined before it is included; the
-prebuilt release libraries do not include them. Create the PAT with the
+them only when `ZEROBUS_PAT_AUTH` is defined before it is included. The
+prebuilt release libraries include them from the next FFI release on
+(`release-ffi.yml` builds with `pat-auth`); earlier releases do not. Create the PAT with the
 `zerobus` API scope in the workspace the Zerobus endpoint belongs to. It is
 sent as a bearer token and cannot be refreshed, so once it expires or is
 revoked, creating or recovering the stream fails with a non-retryable

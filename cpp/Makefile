@@ -7,7 +7,8 @@ BUILD_TYPE ?= Release
 JOBS ?= 4
 
 # Cargo features of rust/ffi the C++ SDK always needs; keep in sync with
-# _zb_ffi_features in cmake/BuildRustFfi.cmake.
+# _zb_ffi_features in cmake/BuildRustFfi.cmake and FFI_FEATURES in
+# .github/workflows/release-cpp.yml and release-ffi.yml.
 FFI_FEATURES := pat-auth
 
 # Optional runtime sanitizer, e.g. `make test SANITIZE=address` (or thread,

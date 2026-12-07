@@ -27,7 +27,8 @@ on:
 env:
   # Cargo features of rust/ffi the C++ SDK always links against: pat-auth
   # exports the entry point behind the PersonalAccessToken create_stream
-  # overload. Keep in sync with _zb_ffi_features in cpp/cmake/BuildRustFfi.cmake.
+  # overload. Keep in sync with _zb_ffi_features in cpp/cmake/BuildRustFfi.cmake,
+  # FFI_FEATURES in cpp/Makefile, and FFI_FEATURES in release-ffi.yml.
   FFI_FEATURES: pat-auth
 
 jobs:

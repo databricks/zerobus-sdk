@@ -72,7 +72,10 @@ ctest --test-dir build --output-on-failure
 ```
 
 By default CMake builds the FFI static library from local Rust source
-(`cargo build --release --features pat-auth` in `rust/ffi`). To link a prebuilt
+(`cargo build --release --features pat-auth` in `rust/ffi`). It runs cargo on
+every build and lets cargo decide what is stale, so cargo and its downloaded
+crates must stay available; when nothing changed the step takes about a second.
+To link a prebuilt
 library instead, use the `-DZEROBUS_FFI_LIBRARY=` / `-DZEROBUS_FFI_HEADER_DIR=`
 flags shown above. The library must be built with the FFI's `pat-auth` feature,
 which backs [personal access token](#personal-access-token-private-preview)

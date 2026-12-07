@@ -4,8 +4,9 @@
 // personal access token cases, a token with an embedded NUL is caught by the
 // wrapper's string guard before the FFI; an empty token and one that is not a
 // valid HTTP header value are rejected by the core without any I/O. Only the
-// valid-token case dials, and it dials the closed port 127.0.0.1:1; it is
-// skipped under ThreadSanitizer (see kThreadSanitizer).
+// valid-token case dials, and it dials the closed port 127.0.0.1:1 directly
+// (main() exempts it from any proxy in the environment); it is skipped under
+// ThreadSanitizer (see kThreadSanitizer).
 //
 // Runtime ingest/ack paths need a live endpoint and are out of scope (cf.
 // #469).
@@ -14,6 +15,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <type_traits>
@@ -43,6 +45,17 @@ constexpr bool kThreadSanitizer = false;
 #else
 constexpr bool kThreadSanitizer = false;
 #endif
+
+// The core routes connections through grpc_proxy/https_proxy/http_proxy
+// unless the host is in no_grpc_proxy (checked first), so a proxy configured
+// in the environment would otherwise intercept the loopback dial.
+void bypass_proxy_for_loopback() {
+#if defined(_WIN32)
+  _putenv_s("no_grpc_proxy", "127.0.0.1");
+#else
+  setenv("no_grpc_proxy", "127.0.0.1", 1);
+#endif
+}
 
 void fail(const char* msg) {
   std::fprintf(stderr, "FAIL: %s\n", msg);
@@ -137,6 +150,7 @@ static_assert(AcceptsBracedToken<zerobus::PersonalAccessToken>::value,
 }  // namespace
 
 int main() {
+  bypass_proxy_for_loopback();
   using zerobus::HeadersProvider;
   using zerobus::PersonalAccessToken;
   using zerobus::Sdk;
