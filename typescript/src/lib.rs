@@ -1014,8 +1014,8 @@ impl ZerobusSdk {
     ///
     /// This method opens a JSON or Protocol Buffer stream to the Zerobus service
     /// and prepares it for data ingestion. By default, it uses OAuth 2.0 Client Credentials
-    /// authentication. For other authentication, provide a custom headers_provider; for a
-    /// personal access token, use `createStreamWithPersonalAccessToken` instead.
+    /// authentication. For other authentication, provide a custom headers_provider; with the
+    /// `pat-auth` feature, use `createStreamWithPersonalAccessToken` for a personal access token.
     ///
     /// # Arguments
     ///
@@ -1114,11 +1114,84 @@ impl ZerobusSdk {
         )
     }
 
+    /// Recreates a stream with the same configuration and re-ingests unacknowledged batches.
+    ///
+    /// This method is the recommended approach for recovering from stream failures. It:
+    /// 1. Retrieves all unacknowledged batches from the failed stream
+    /// 2. Creates a new stream with identical configuration
+    /// 3. Re-ingests all unacknowledged batches in order
+    /// 4. Returns the new stream ready for continued ingestion
+    ///
+    /// # Arguments
+    ///
+    /// * `stream` - The terminally failed stream to recreate. The TypeScript wrapper
+    ///   must not have been closed because `close()` releases its native handle.
+    ///
+    /// # Returns
+    ///
+    /// A Promise that resolves to a new ZerobusStream with all unacknowledged batches re-ingested.
+    ///
+    /// # Errors
+    ///
+    /// - Failed to retrieve unacknowledged batches from the original stream
+    /// - Authentication failures when creating the new stream
+    /// - Network connectivity issues during re-ingestion
+    ///
+    /// # Examples
+    ///
+    /// ```typescript
+    /// try {
+    ///   await stream.ingestRecordsOffset(batch);
+    ///   await stream.flush();
+    /// } catch (error) {
+    ///   try {
+    ///     const newStream = await sdk.recreateStream(stream);
+    ///     try {
+    ///       await newStream.flush();
+    ///     } finally {
+    ///       await newStream.close();
+    ///     }
+    ///   } finally {
+    ///     try {
+    ///       await stream.close();
+    ///     } catch (closeError) {
+    ///       console.error("Failed stream released:", closeError);
+    ///     }
+    ///   }
+    /// }
+    /// ```
+    #[napi]
+    pub async fn recreate_stream(&self, stream: &ZerobusStream) -> Result<ZerobusStream> {
+        let inner_guard = stream.inner.lock().await;
+        let rust_stream = inner_guard
+            .as_ref()
+            .ok_or_else(|| Error::from_reason("Stream has been closed"))?;
+
+        let new_rust_stream = self
+            .inner
+            .recreate_stream(rust_stream)
+            .await
+            .map_err(|e| Error::from_reason(format!("Failed to recreate stream: {}", e)))?;
+
+        Ok(ZerobusStream {
+            inner: Arc::new(Mutex::new(Some(new_rust_stream))),
+            record_type: stream.record_type,
+        })
+    }
+}
+
+// Each PAT variant sits in its own cfg-gated impl block: napi generates TypeScript
+// declarations from everything inside an `#[napi] impl`, including methods whose own
+// `#[cfg]` is false, so a per-method cfg would declare both variants in every build.
+#[cfg(feature = "pat-auth")]
+#[napi]
+impl ZerobusSdk {
     /// Creates a new ingestion stream authenticated with a Databricks personal access
     /// token (PAT).
     ///
     /// **Private Preview:** PAT authentication for Zerobus requires server-side
-    /// enablement.
+    /// enablement and the `pat-auth` Cargo feature. Published packages and
+    /// `npm run build:all` include it; source builds can pass `--features pat-auth`.
     ///
     /// Takes the same table properties and options as `createStream`. The PAT must be
     /// created with the `zerobus` API scope in the workspace that the Zerobus endpoint
@@ -1201,70 +1274,24 @@ impl ZerobusSdk {
             |_env, stream| Ok(stream),
         )
     }
+}
 
-    /// Recreates a stream with the same configuration and re-ingests unacknowledged batches.
-    ///
-    /// This method is the recommended approach for recovering from stream failures. It:
-    /// 1. Retrieves all unacknowledged batches from the failed stream
-    /// 2. Creates a new stream with identical configuration
-    /// 3. Re-ingests all unacknowledged batches in order
-    /// 4. Returns the new stream ready for continued ingestion
-    ///
-    /// # Arguments
-    ///
-    /// * `stream` - The terminally failed stream to recreate. The TypeScript wrapper
-    ///   must not have been closed because `close()` releases its native handle.
-    ///
-    /// # Returns
-    ///
-    /// A Promise that resolves to a new ZerobusStream with all unacknowledged batches re-ingested.
-    ///
-    /// # Errors
-    ///
-    /// - Failed to retrieve unacknowledged batches from the original stream
-    /// - Authentication failures when creating the new stream
-    /// - Network connectivity issues during re-ingestion
-    ///
-    /// # Examples
-    ///
-    /// ```typescript
-    /// try {
-    ///   await stream.ingestRecordsOffset(batch);
-    ///   await stream.flush();
-    /// } catch (error) {
-    ///   try {
-    ///     const newStream = await sdk.recreateStream(stream);
-    ///     try {
-    ///       await newStream.flush();
-    ///     } finally {
-    ///       await newStream.close();
-    ///     }
-    ///   } finally {
-    ///     try {
-    ///       await stream.close();
-    ///     } catch (closeError) {
-    ///       console.error("Failed stream released:", closeError);
-    ///     }
-    ///   }
-    /// }
-    /// ```
-    #[napi]
-    pub async fn recreate_stream(&self, stream: &ZerobusStream) -> Result<ZerobusStream> {
-        let inner_guard = stream.inner.lock().await;
-        let rust_stream = inner_guard
-            .as_ref()
-            .ok_or_else(|| Error::from_reason("Stream has been closed"))?;
-
-        let new_rust_stream = self
-            .inner
-            .recreate_stream(rust_stream)
-            .await
-            .map_err(|e| Error::from_reason(format!("Failed to recreate stream: {}", e)))?;
-
-        Ok(ZerobusStream {
-            inner: Arc::new(Mutex::new(Some(new_rust_stream))),
-            record_type: stream.record_type,
-        })
+#[cfg(not(feature = "pat-auth"))]
+#[napi]
+impl ZerobusSdk {
+    /// Personal access token authentication (Private Preview) is not compiled in this
+    /// build, so this method always throws. Rebuild with the `pat-auth` Cargo feature
+    /// (`npm run build:all` includes it) to use it.
+    #[napi(ts_return_type = "Promise<ZerobusStream>")]
+    pub fn create_stream_with_personal_access_token(
+        &self,
+        _table_properties: TableProperties,
+        #[napi(ts_arg_type = "string")] _token: Unknown,
+        _options: Option<StreamConfigurationOptions>,
+    ) -> Result<JsObject> {
+        Err(Error::from_reason(
+            "Personal access token authentication is not compiled in this build: rebuild with the `pat-auth` Cargo feature",
+        ))
     }
 }
 
@@ -1414,6 +1441,7 @@ impl StreamRequest {
 /// Reads the token argument of `createStreamWithPersonalAccessToken`. napi's own `String`
 /// conversion echoes a non-string value in its error, so the type is checked here to keep a
 /// mistyped token out of the message.
+#[cfg(feature = "pat-auth")]
 fn personal_access_token_from_js(token: Unknown) -> Result<String> {
     if token.get_type()? != ValueType::String {
         return Err(Error::new(

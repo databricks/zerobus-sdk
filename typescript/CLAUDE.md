@@ -36,14 +36,12 @@ typescript/
 The native addon compiles to a platform-specific `.node` binary. NAPI-RS generates TypeScript
 type definitions automatically. The package entry point is `wrapper.js` (not the generated
 `index.js`): it encodes Avro record objects to bytes and forwards everything else unchanged.
-The `avro` and `arrow-flight` Cargo features are off by default for a from-source `npm run build`,
-but CI and release builds enable both (`npm run build:all`), so published binaries include them.
+The `avro`, `arrow-flight`, and `pat-auth` Cargo features are off by default for a from-source
+`npm run build`, but CI and release builds enable all three (`npm run build:all`).
 
-Personal access token (PAT) authentication (Private Preview; needs server-side enablement) is
-compiled in unconditionally: `typescript/Cargo.toml` enables the SDK's `pat-auth` feature on the
-`databricks-zerobus-ingest-sdk` dependency, with no forwarding Cargo feature, so every build
-(including a plain `npm run build`) ships `createStreamWithPersonalAccessToken()`. Arrow Flight
-streams do not support PAT yet.
+Personal access token (PAT) authentication is in Private Preview and needs server-side enablement.
+The `pat-auth` feature enables `createStreamWithPersonalAccessToken()`; without it the method
+reports that the feature is required. Arrow Flight streams do not support PAT yet.
 
 ## Build commands
 
@@ -53,7 +51,8 @@ Run from `typescript/`:
 - `npm run build` — Release build
 - `npm run build:debug` — Debug build (faster iteration)
 - `npm run build:arrow` / `npm run build:avro` — Same builds with Arrow Flight / Avro
-- `npm run build:all` — Release build with both Arrow Flight and Avro (what CI and release use)
+- `npm run build -- --features pat-auth` — Release build with PAT authentication
+- `npm run build:all` — Release build with Arrow Flight, Avro, and PAT (what CI and release use)
 - `npm test` — Run all tests
 - `npm run test:unit` / `npm run test:integration` — Targeted test runs
 - `cargo fmt --all` and `cargo clippy --all-targets --all-features` — Lint/format Rust code
@@ -97,8 +96,8 @@ The public API is what TypeScript consumers see — the generated `.d.ts` types 
 ## Release
 
 - Version source: `typescript/package.json` (`"version": "x.y.z"`).
-- Tag: `typescript/v<semver>` → triggers `release-typescript.yml` → builds Linux and Windows `.node` binaries with Arrow Flight and Avro (`npm run build:all`) → publishes to npm.
-- macOS `.node` binaries are supplied via the `macos-binaries-release` workflow input. They must be built with `npm run build:all`; `npm run build` omits both features.
+- Tag: `typescript/v<semver>` → triggers `release-typescript.yml` → builds Linux and Windows `.node` binaries with Arrow Flight, Avro, and PAT (`npm run build:all`) → publishes to npm.
+- macOS `.node` binaries are supplied via the `macos-binaries-release` workflow input. They must be built with `npm run build:all`; `npm run build` omits all three features.
 - On version bump PR: update version in `package.json`, move `NEXT_CHANGELOG.md` contents to `CHANGELOG.md`, reset `NEXT_CHANGELOG.md`.
 
 ## Platform targets

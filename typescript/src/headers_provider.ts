@@ -6,8 +6,8 @@
  * passing a class with async `getHeaders()`, is not supported and can terminate
  * the process. Token refresh is not currently wired through this callback.
  *
- * A personal access token (Private Preview) does not need a custom provider: pass it to
- * `createStreamWithPersonalAccessToken()`, which keeps the token in the native layer.
+ * With the `pat-auth` Cargo feature, a personal access token (Private Preview) does not
+ * need a custom provider: `createStreamWithPersonalAccessToken()` keeps it in the native layer.
  */
 export interface HeadersProvider {
     /**
@@ -38,7 +38,7 @@ export interface HeadersProvider {
  * );
  * ```
  *
- * How to use a personal access token (Private Preview):
+ * How to use a personal access token (Private Preview, requires the `pat-auth` feature):
  * ```typescript
  * const stream = await sdk.createStreamWithPersonalAccessToken(
  *     tableProperties,
