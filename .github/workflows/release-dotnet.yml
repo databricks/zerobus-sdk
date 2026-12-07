@@ -200,7 +200,14 @@ jobs:
           for lib in src/Zerobus/runtimes/*/native/*; do
             case "$lib" in
               *.so) exports=$(readelf -W --dyn-syms "$lib") ;;
-              *.dll) exports=$(objdump -p "$lib") ;;
+              *.dll)
+                formats=$(objdump -i)
+                if ! grep -Fq 'pei-x86-64' <<< "$formats"; then
+                  echo "objdump cannot inspect Windows PE files; cannot verify $lib"
+                  exit 1
+                fi
+                exports=$(objdump -p "$lib")
+                ;;
               *.a|*.lib) continue ;;
               *) echo "Cannot verify native exports in $lib"; exit 1 ;;
             esac

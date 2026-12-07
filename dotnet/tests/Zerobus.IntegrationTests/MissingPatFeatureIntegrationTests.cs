@@ -14,7 +14,13 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
         if (Environment.GetEnvironmentVariable("ZEROBUS_TEST_FFI_NO_PAT") != "1")
             Assert.Ignore("This test requires a native library built without pat-auth.");
 
-        var library = NativeLibrary.Load("zerobus_ffi", typeof(ZerobusSdk).Assembly, null);
+        var fileName = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+            ? "zerobus_ffi.dll"
+            : RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+                ? "libzerobus_ffi.dylib"
+                : "libzerobus_ffi.so";
+        var path = Path.Combine(AppContext.BaseDirectory, "runtimes", RuntimeInformation.RuntimeIdentifier, "native", fileName);
+        var library = NativeLibrary.Load(path);
         try
         {
             Assert.That(NativeLibrary.TryGetExport(library, "zerobus_sdk_create_stream_with_pat", out _), Is.False);
