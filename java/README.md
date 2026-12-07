@@ -16,6 +16,8 @@ The Databricks Zerobus Ingest SDK for Java provides a high-performance client fo
   - [Arrow Flight Examples](#arrow-flight-examples)
 - [Persistent Streams (In Development)](#persistent-streams-in-development)
 - [Authentication](#authentication)
+  - [External-IdP federation (e.g. Entra ID)](#external-idp-federation-eg-entra-id)
+  - [Personal access token (Private Preview)](#personal-access-token-private-preview)
   - [TLS Configuration](#tls-configuration)
   - [Binary Headers](#binary-headers)
 - [API Styles](#api-styles)
@@ -44,6 +46,7 @@ The Databricks Zerobus Ingest SDK for Java provides a high-performance client fo
 - **OAuth 2.0 authentication**: Secure authentication with client credentials
 - **Custom authentication**: Supply request headers with `HeadersProvider`
 - **External-IdP federation**: Authenticate with a token from an external identity provider such as Microsoft Entra ID, with no Databricks OAuth secret
+- **Personal access token authentication** *(Private Preview)*: Authenticate with a Databricks personal access token (see [Personal access token](#personal-access-token-private-preview))
 - **Framework compatible**: Works inside Spring Boot and other frameworks with isolated classloaders
 
 ## Architecture
@@ -868,8 +871,10 @@ reads the optional `ZEROBUS_PERSISTENT_STREAM_ID` environment variable.
 
 ## Authentication
 
-OAuth client credentials are the default authentication mechanism. For personal access tokens,
-custom identity providers, or externally managed credentials, implement `HeadersProvider`:
+OAuth client credentials are the default authentication mechanism. To authenticate with a
+personal access token, use `personalAccessToken(...)` (see
+[Personal access token](#personal-access-token-private-preview)). For custom identity providers or
+externally managed credentials, implement `HeadersProvider`:
 
 ```java
 HeadersProvider provider = () -> {
@@ -947,6 +952,45 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
 See [`examples/json/FederatedAuthExample.java`](examples/json/FederatedAuthExample.java) for a
 complete example.
 
+### Personal access token (Private Preview)
+
+> **Private Preview.** PAT authentication for Zerobus requires server-side enablement.
+
+Use `personalAccessToken(String)` to authenticate with a Databricks personal access token (PAT).
+Create the PAT with the `zerobus` API scope in the workspace that the Zerobus endpoint belongs to.
+The SDK sends it as a bearer token when it creates or recovers a stream. It does not exchange,
+cache, or refresh the token. Once the token expires or is revoked, creating or recovering a stream
+fails with `NonRetriableException`.
+
+```java
+String token = System.getenv("DATABRICKS_TOKEN");
+
+try (ZerobusJsonStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .personalAccessToken(token)
+        .json()
+        .build()
+        .join()) {
+    for (String record : records) {
+        stream.ingestRecordOffset(record); // queue only; do not wait per record
+    }
+    stream.flush(); // wait once for all pending acknowledgments
+}
+```
+
+`personalAccessToken` works with the `json()`, `compiledProto()`, and `avro()` format selectors,
+and `recreateStream` reuses the stream's token. Arrow Flight streams do not support PAT
+authentication yet: `arrow(...).build()` throws `IllegalStateException`, so use `oauth(...)`,
+`federatedAuth(...)`, or a `HeadersProvider` for them. The `ZerobusSdk` constructor still needs the
+workspace URL, but PAT authentication does not use it.
+
+`personalAccessToken` throws `NullPointerException` for a `null` token and
+`IllegalArgumentException` for a blank one. Of `oauth(...)`, `headersProvider(...)`,
+`federatedAuth(...)`, and `personalAccessToken(...)`, the last call wins. The SDK never logs the
+token.
+
+See [`examples/json/PatAuthExample.java`](examples/json/PatAuthExample.java) for a complete example.
+
 ### TLS Configuration
 
 By default the SDK trusts the operating system's CA certificates. To trust a private CA, present a
@@ -1021,6 +1065,50 @@ HeadersProvider provider = () -> {
 
 Any other header value is sent as ASCII text. Names beginning with `grpc-` and ending in `-bin` are
 reserved for gRPC and are rejected.
+
+### OAuth tokens for other clients
+
+`ZerobusSdk.getToken()` mints the same table-scoped OAuth token the SDK uses for its streams
+and returns an `OAuthToken` with `getAccessToken()` and `getExpiresAt()` (empty if the server
+reported no lifetime). Use it to authenticate clients of Zerobus' other
+[API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols), such as
+REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new token, so call it
+from the client's refresh hook.
+
+For example, a `kafka-clients` producer writing to Zerobus'
+[Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka) can
+authenticate with SASL/OAUTHBEARER through a login callback handler:
+
+```java
+// Producer config: sasl.mechanism=OAUTHBEARER, sasl.login.callback.handler.class=ZerobusLoginCallbackHandler.
+// configure() reads the getToken arguments; close() is a no-op.
+public class ZerobusLoginCallbackHandler implements AuthenticateCallbackHandler {
+    @Override
+    public void handle(Callback[] callbacks) throws IOException, UnsupportedCallbackException {
+        for (Callback callback : callbacks) {
+            if (!(callback instanceof OAuthBearerTokenCallback)) throw new UnsupportedCallbackException(callback);
+            OAuthToken token;
+            try {
+                token = ZerobusSdk.getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
+            } catch (ZerobusException e) {
+                throw new IOException(e);
+            }
+            long lifetimeMs = token.getExpiresAt().orElseThrow(() -> new IOException("no expiry")).toEpochMilli();
+            ((OAuthBearerTokenCallback) callback).token(new OAuthBearerToken() {
+                public String value() { return token.getAccessToken(); }
+                public long lifetimeMs() { return lifetimeMs; }
+                public String principalName() { return clientId; }
+                public Set<String> scope() { return Collections.emptySet(); }
+                public Long startTimeMs() { return null; }
+            });
+        }
+    }
+}
+```
+
+See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for the workspace URL and workspace ID, and the Zerobus Kafka documentation linked above for the
+rest of the producer setup.
 
 ---
 
@@ -1460,6 +1548,17 @@ CompletableFuture<ZerobusArrowStream> recreateArrowStream(ZerobusArrowStream clo
 ```
 Recreates an Arrow stream from a closed stream, re-ingesting unacknowledged batches and flushing.
 
+```java
+static OAuthToken getToken(
+    String workspaceUrl,
+    String tableName,
+    String clientId,
+    String clientSecret,
+    String workspaceId
+) throws ZerobusException
+```
+Mints a table-scoped OAuth token and its expiry. See [OAuth tokens for other clients](#oauth-tokens-for-other-clients).
+
 ---
 
 ### ZerobusSdkBuilder
@@ -1501,6 +1600,7 @@ StreamBuilder table(String tableName)
 StreamBuilder oauth(String clientId, String clientSecret)
 StreamBuilder headersProvider(HeadersProvider headersProvider)
 StreamBuilder federatedAuth(FederatedToken federatedToken)
+StreamBuilder personalAccessToken(String token)  // Private Preview; JSON/proto/Avro (not Arrow)
 StreamBuilder recovery(boolean recovery)
 StreamBuilder recoveryTimeoutMs(int ms)
 StreamBuilder recoveryBackoffMs(int ms)
@@ -1528,7 +1628,7 @@ CompletableFuture<ZerobusArrowStream> StreamBuilder.ArrowStreamBuilder.build()
 
 `ArrowStreamBuilder` additionally supports `maxInflightBatches(int)`, `connectionTimeoutMs(long)`, `ipcCompression(IPCCompressionType)`, and `streamPausedMaxWaitTimeMs(long)`.
 
-Configuring `ackCallback` before calling `ArrowStreamBuilder.build()` throws `IllegalStateException` because Arrow Flight streams do not support ACK callbacks.
+Configuring `ackCallback` before calling `ArrowStreamBuilder.build()` throws `IllegalStateException` because Arrow Flight streams do not support ACK callbacks. Authenticating with `personalAccessToken` (Private Preview) also makes `ArrowStreamBuilder.build()` throw `IllegalStateException`, because Arrow Flight streams do not support PAT authentication yet.
 
 ---
 

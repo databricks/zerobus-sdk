@@ -23,6 +23,7 @@ javac -d . -cp "$SDK_JAR" \
   json/SingleRecordExample.java \
   json/BatchIngestionExample.java \
   json/FederatedAuthExample.java \
+  json/PatAuthExample.java \
   json/PersistentStreamExample.java
 
 # Set environment variables
@@ -50,6 +51,11 @@ export DATABRICKS_SP_CLIENT_ID="your-databricks-sp-client-id"
 java -cp ".:$SDK_JAR" \
   com.databricks.zerobus.examples.json.FederatedAuthExample
 
+# Run the personal access token example (Private Preview; needs server-side enablement)
+export DATABRICKS_TOKEN="your-personal-access-token"
+java -cp ".:$SDK_JAR" \
+  com.databricks.zerobus.examples.json.PatAuthExample
+
 # Run the persistent stream example. The first run creates a stream and prints its ID.
 java -cp ".:$SDK_JAR" \
   com.databricks.zerobus.examples.json.PersistentStreamExample
@@ -74,12 +80,25 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
 }
 ```
 
+With a personal access token (Private Preview; requires server-side enablement):
+
+```java
+try (ZerobusJsonStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .personalAccessToken(System.getenv("DATABRICKS_TOKEN"))
+        .json()
+        .build()
+        .join()) {
+    // ingest...
+}
+```
+
 For custom authentication, provide the authorization and table name headers:
 
 ```java
 HeadersProvider provider = () -> {
     Map<String, String> headers = new HashMap<>();
-    headers.put("authorization", "Bearer " + System.getenv("DATABRICKS_TOKEN"));
+    headers.put("authorization", "Bearer " + fetchToken());
     headers.put("x-databricks-zerobus-table-name", tableName);
     return headers;
 };
@@ -164,6 +183,12 @@ Authenticates with an Entra ID token instead of a Databricks OAuth secret, then 
 2. **Mode selection** - `FederatedToken.accountLevel(...)`, or `FederatedToken.workloadIdentity(..., spClientId)` when `DATABRICKS_SP_CLIENT_ID` is set.
 
 See [External-IdP federation](../../README.md#external-idp-federation-eg-entra-id) in the SDK README.
+
+### PatAuthExample
+
+Authenticates with a Databricks personal access token (Private Preview; requires server-side enablement) read from `DATABRICKS_TOKEN`, then ingests 100 records and flushes once. The PAT must have the `zerobus` API scope in the workspace that the Zerobus endpoint belongs to. The SDK never refreshes it, so an expired or revoked token makes stream creation and recovery fail with `NonRetriableException`.
+
+See [Personal access token](../../README.md#personal-access-token-private-preview) in the SDK README.
 
 ### PersistentStreamExample
 

@@ -21,6 +21,14 @@
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `recovery_retries`.
 
+- `DefaultTokenFactory::get_token_with_expiry` returns the table-scoped OAuth token
+  the SDK uses for its streams, with its expiry, to authenticate Zerobus' other [API
+  protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
+  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token. Like
+  `schema::fetch_uc_read_token`, it takes a `SchemaFetchOptions` (a 30-second
+  timeout by default), requires an `https` workspace URL, doesn't follow redirects,
+  and rejects invalid input before sending anything.
+
 ### Bug Fixes
 
 - Reconnect Arrow Flight streams within a random 0–250 ms (at most
@@ -29,6 +37,17 @@
   longer stalls for the backoff on every routine rotation, and streams rotated
   together still don't reconnect together. A failed reconnect and every real
   failure still back off.
+- `build_arrow()` now rejects a token set with `.personal_access_token(...)`
+  (`pat-auth`, Private Preview) with `ZerobusError::InvalidArgument` before
+  connecting. PAT authentication is not available for Arrow Flight streams yet;
+  in 3.3.0 the failure only came back from the server after connecting.
+- `DefaultTokenFactory::get_token` now fails with a retryable `TokenFetchError` if the
+  token endpoint doesn't respond within 30 seconds; it could previously wait forever.
+  Rust streams are unaffected, since their recovery timeout already bounds the mint.
+- OAuth token requests now fail with a retryable `TokenFetchError` when the connection
+  drops or times out while the token response is being read, or drops before any response
+  arrives. They previously failed with a non-retryable `InvalidUCTokenError`. This applies
+  to stream creation, `DefaultTokenFactory::get_token`, and `schema::fetch_uc_read_token`.
 
 ### Documentation
 
@@ -43,3 +62,8 @@
 ### Deprecations
 
 ### API Changes
+
+- Add `DefaultTokenFactory::get_token_with_expiry(workspace_url, table_name,
+  client_id, client_secret, workspace_id, options: &SchemaFetchOptions)` and the
+  `OAuthToken` struct (`access_token`, `expires_at`), whose `Debug` output redacts
+  the access token.

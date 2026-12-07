@@ -860,3 +860,64 @@ async fn arrow_mux_rejects_stats_exporter() {
         Err(ZerobusError::InvalidArgument(message)) if message == expected
     ));
 }
+
+#[cfg(all(feature = "arrow-flight", feature = "pat-auth"))]
+#[tokio::test]
+async fn arrow_build_rejects_personal_access_token() {
+    let sdk = test_sdk();
+    let pat_builder = || arrow_test_builder(&sdk).personal_access_token(TEST_PAT);
+    let expected = "personal access token authentication is not supported for Arrow Flight streams: use .oauth(), .federated_auth(), or .headers_provider()";
+
+    assert!(matches!(
+        pat_builder().core.reject_pat_for_arrow(),
+        Err(ZerobusError::InvalidArgument(message)) if message == expected
+    ));
+    // The guard runs before any connection, so no server is needed.
+    assert!(matches!(
+        pat_builder().build_arrow().await,
+        Err(ZerobusError::InvalidArgument(message)) if message == expected
+    ));
+    assert!(matches!(
+        pat_builder().multiplexed(2).validate(),
+        Err(ZerobusError::InvalidArgument(message)) if message == expected
+    ));
+    assert!(matches!(
+        pat_builder().multiplexed(2).build_arrow().await,
+        Err(ZerobusError::InvalidArgument(message)) if message == expected
+    ));
+}
+
+#[cfg(all(feature = "arrow-flight", feature = "pat-auth"))]
+#[test]
+fn arrow_pat_guard_ignores_non_pat_auth_and_grpc_streams() {
+    struct StubProvider;
+    #[async_trait::async_trait]
+    impl HeadersProvider for StubProvider {
+        async fn get_headers(&self) -> crate::ZerobusResult<HashMap<&'static str, String>> {
+            Ok(HashMap::new())
+        }
+    }
+
+    let sdk = test_sdk();
+    for builder in [
+        arrow_test_builder(&sdk),
+        arrow_test_builder(&sdk).headers_provider(Arc::new(StubProvider)),
+        // A later auth call replaces the PAT.
+        arrow_test_builder(&sdk)
+            .personal_access_token(TEST_PAT)
+            .oauth("a", "b"),
+    ] {
+        assert!(builder.core.reject_pat_for_arrow().is_ok());
+        assert!(builder.validate_arrow().is_ok());
+        assert!(builder.multiplexed(2).validate().is_ok());
+    }
+
+    // The guard is Arrow-only: a PAT on a gRPC stream still validates.
+    let grpc = sdk
+        .stream_builder()
+        .table("t")
+        .personal_access_token(TEST_PAT)
+        .json();
+    assert!(grpc.validate().is_ok());
+    assert!(grpc.multiplexed(2).validate().is_ok());
+}

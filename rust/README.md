@@ -509,6 +509,40 @@ async fn example(sdk: ZerobusSdk) -> ZerobusResult<()> {
 }
 ```
 
+### OAuth Tokens for Other Clients
+
+`DefaultTokenFactory::get_token_with_expiry` mints the same table-scoped OAuth token the SDK uses for its streams and returns it with its expiry. Use it to authenticate clients of Zerobus' other [API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols), such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new token, so call it from the client's refresh hook. The workspace URL must use `https`, and `schema::SchemaFetchOptions` sets the request timeout (30 seconds by default).
+
+For example, an [rdkafka](https://crates.io/crates/rdkafka) producer writing to Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka) can authenticate with SASL/OAUTHBEARER:
+
+```rust
+use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
+use databricks_zerobus_ingest_sdk::DefaultTokenFactory;
+use rdkafka::client::{ClientContext, OAuthToken};
+use std::time::UNIX_EPOCH;
+
+// ZerobusAuth holds a tokio runtime handle and the get_token arguments. Create the
+// producer with it as its context and sasl.mechanism=OAUTHBEARER.
+impl ClientContext for ZerobusAuth {
+    const ENABLE_REFRESH_OAUTH_TOKEN: bool = true;
+
+    fn generate_oauth_token(&self, _: Option<&str>) -> Result<OAuthToken, Box<dyn std::error::Error>> {
+        let token = self.runtime.block_on(DefaultTokenFactory::get_token_with_expiry(
+            &self.workspace_url, &self.table_name, &self.client_id, &self.client_secret, &self.workspace_id,
+            &SchemaFetchOptions::default(),
+        ))?;
+        let expires_at = token.expires_at.ok_or("token has no expiry")?;
+        Ok(OAuthToken {
+            token: token.access_token,
+            principal_name: self.client_id.clone(),
+            lifetime_ms: expires_at.duration_since(UNIX_EPOCH)?.as_millis() as i64,
+        })
+    }
+}
+```
+
+See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id) for the workspace URL and workspace ID, and the Zerobus Kafka documentation linked above for the rest of the producer setup.
+
 ## Usage Guide
 
 The SDK supports these approaches for data serialization:
@@ -707,9 +741,10 @@ when it creates or recovers a stream. It does not exchange, cache, or refresh th
 so this mode does not need `unity_catalog_url`. Once the token expires or is revoked,
 creating or recovering a stream fails with a non-retryable authentication error. That
 failure is immediate: the one-shot credential-refresh retry that OAuth streams get at
-creation is skipped, because a PAT cannot be refreshed. Arrow Flight streams
-(`build_arrow()`) do not support PAT authentication yet; use OAuth or a custom headers
-provider for them.
+creation is skipped, because a PAT cannot be refreshed. Arrow Flight streams do not
+support PAT authentication yet: `build_arrow()` rejects a PAT with
+`ZerobusError::InvalidArgument` before connecting, so use OAuth, federated
+authentication, or a custom headers provider for them.
 
 ```rust,ignore
 let token = std::env::var("DATABRICKS_TOKEN").expect("DATABRICKS_TOKEN must be set");
@@ -731,7 +766,8 @@ An empty token is rejected with `ZerobusError::InvalidArgument`. Of `.oauth(...)
 `.federated_auth(...)`, `.personal_access_token(...)`, and `.headers_provider(...)`, the
 last call wins. The token never appears in `Debug` output. `PersistentStreamBuilder` has
 the same method (with the `eos` feature too), and `PatHeadersProvider` is available for use
-with `.headers_provider(...)`.
+with `.headers_provider(...)`. Arrow Flight streams do not accept a PAT passed that way
+either; the `build_arrow()` check covers only `.personal_access_token(...)`.
 
 ### 4. Create a Stream
 
@@ -1382,7 +1418,9 @@ Arrow stream construction rejects `recovery_timeout_ms` and
 the platform monotonic clock. Server-advertised graceful-rotation periods are
 capped at one year. If `ack_callback` or `multiplexed_ack_callback` was
 configured on the builder, `build_arrow()` returns
-`ZerobusError::InvalidArgument` instead of silently ignoring the callback.
+`ZerobusError::InvalidArgument` instead of silently ignoring the callback. With
+the `pat-auth` feature, it also returns `ZerobusError::InvalidArgument` before
+connecting if the builder authenticates with `.personal_access_token(...)`.
 
 For internal lifecycle, offset, recovery, and concurrency details, see the
 [Arrow Flight maintainer architecture guide](https://github.com/databricks/zerobus-sdk/blob/main/rust/sdk/src/stream/arrow/README.md).
