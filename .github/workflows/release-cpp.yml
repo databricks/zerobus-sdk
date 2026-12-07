@@ -18,10 +18,17 @@ run-name: "Build C++ SDK ${{ github.ref_name }}"
 #     -DZEROBUS_FFI_HEADER_DIR=<artifact>/lib
 #
 # The FFI build steps mirror release-ffi.yml (cargo-zigbuild for the cross
-# targets); no C++ cross-compilation is performed here.
+# targets), except that every one passes FFI_FEATURES; no C++ cross-compilation
+# is performed here.
 
 on:
   workflow_dispatch:
+
+env:
+  # Cargo features of rust/ffi the C++ SDK always links against: pat-auth
+  # exports the entry point behind the PersonalAccessToken create_stream
+  # overload. Keep in sync with _zb_ffi_features in cpp/cmake/BuildRustFfi.cmake.
+  FFI_FEATURES: pat-auth
 
 jobs:
   build-cpp:
@@ -125,13 +132,13 @@ jobs:
 
       - name: Build FFI library
         if: '!matrix.zigbuild'
-        run: cargo build --release -p zerobus-ffi --target ${{ matrix.target }}
+        run: cargo build --release -p zerobus-ffi --features ${{ env.FFI_FEATURES }} --target ${{ matrix.target }}
 
       - name: Build FFI library (zigbuild)
         if: matrix.zigbuild && !matrix.static_only
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
-        run: cargo zigbuild --release -p zerobus-ffi --target ${{ matrix.target }}
+        run: cargo zigbuild --release -p zerobus-ffi --features ${{ env.FFI_FEATURES }} --target ${{ matrix.target }}
 
       # Darwin: a plain zigbuild also links the manifest's cdylib, whose link
       # needs the macOS Security/CoreFoundation frameworks (absent when
@@ -142,7 +149,7 @@ jobs:
         if: matrix.zigbuild && matrix.static_only
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
-        run: cargo-zigbuild rustc --release -p zerobus-ffi --target ${{ matrix.target }} --crate-type staticlib
+        run: cargo-zigbuild rustc --release -p zerobus-ffi --features ${{ env.FFI_FEATURES }} --target ${{ matrix.target }} --crate-type staticlib
 
       - name: Assemble C++ SDK bundle
         shell: bash

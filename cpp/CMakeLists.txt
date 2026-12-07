@@ -86,6 +86,11 @@ target_include_directories(zerobus_cpp
 # and the platform system libraries the Rust static library needs.
 target_link_libraries(zerobus_cpp PUBLIC zerobus::ffi)
 
+# zerobus.h declares the PAT entry points only under this macro, matching the
+# FFI's pat-auth feature that BuildRustFfi.cmake always enables. PRIVATE: only
+# src/ includes zerobus.h, so consumers never need it.
+target_compile_definitions(zerobus_cpp PRIVATE ZEROBUS_PAT_AUTH)
+
 if(DEFINED ZEROBUS_FFI_BUILD_TARGET)
   add_dependencies(zerobus_cpp ${ZEROBUS_FFI_BUILD_TARGET})
 endif()

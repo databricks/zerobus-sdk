@@ -42,6 +42,10 @@
 
 ### Internal Changes
 
+- The SDK builds the C FFI with its `pat-auth` Cargo feature, so a prebuilt FFI
+  library passed with `-DZEROBUS_FFI_LIBRARY` must be built with
+  `--features pat-auth` too (the C++ release bundle's archive is).
+
 ### Breaking Changes
 
 ### Deprecations

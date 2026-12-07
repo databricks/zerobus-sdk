@@ -72,8 +72,14 @@ ctest --test-dir build --output-on-failure
 ```
 
 By default CMake builds the FFI static library from local Rust source
-(`cargo build --release` in `rust/ffi`). To link a prebuilt library instead, use
-the `-DZEROBUS_FFI_LIBRARY=` / `-DZEROBUS_FFI_HEADER_DIR=` flags shown above.
+(`cargo build --release --features pat-auth` in `rust/ffi`). To link a prebuilt
+library instead, use the `-DZEROBUS_FFI_LIBRARY=` / `-DZEROBUS_FFI_HEADER_DIR=`
+flags shown above. The library must be built with the FFI's `pat-auth` feature,
+which backs [personal access token](#personal-access-token-private-preview)
+authentication. The archive in a C++ release bundle is built with it; the
+standalone C FFI release libraries are not. Linking against a library built
+without it fails with an undefined reference to
+`zerobus_sdk_create_stream_with_pat`.
 
 ### Running the tests
 

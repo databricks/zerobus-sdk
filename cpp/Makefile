@@ -6,6 +6,10 @@
 BUILD_TYPE ?= Release
 JOBS ?= 4
 
+# Cargo features of rust/ffi the C++ SDK always needs; keep in sync with
+# _zb_ffi_features in cmake/BuildRustFfi.cmake.
+FFI_FEATURES := pat-auth
+
 # Optional runtime sanitizer, e.g. `make test SANITIZE=address` (or thread,
 # undefined). Empty by default, so normal builds are unaffected.
 SANITIZE ?=
@@ -54,9 +58,9 @@ configure:
 build: configure
 	cmake --build $(BUILD_DIR) -j $(JOBS)
 
-# Build just the Rust FFI static library (cargo build --release in rust/ffi).
+# Build just the Rust FFI static library, with the features the SDK links against.
 build-ffi:
-	cd ../rust/ffi && cargo build --release
+	cd ../rust/ffi && cargo build --release --features $(FFI_FEATURES)
 
 test: build
 	cd $(BUILD_DIR) && ctest --output-on-failure

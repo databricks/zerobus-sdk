@@ -3,6 +3,9 @@
 #
 # Override the prebuilt library and header instead of building from source by
 # setting -DZEROBUS_FFI_LIBRARY=<path-to-.a> and -DZEROBUS_FFI_HEADER_DIR=<dir>.
+# A prebuilt library must be built with the FFI features below (the C++ release
+# bundle's is; the standalone FFI release libraries are not), or linking fails
+# with an undefined reference to zerobus_sdk_create_stream_with_pat.
 
 set(ZEROBUS_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." CACHE PATH
     "Path to the zerobus-sdk monorepo root")
@@ -10,6 +13,12 @@ set(ZEROBUS_RUST_NIGHTLY_TOOLCHAIN "nightly" CACHE STRING
     "Rust nightly toolchain used for sanitizer builds")
 set(ZEROBUS_FFI_CRATE_DIR "${ZEROBUS_REPO_ROOT}/rust/ffi")
 set(ZEROBUS_RUST_TARGET_DIR "${ZEROBUS_REPO_ROOT}/rust/target")
+
+# Cargo features of rust/ffi the C++ SDK always needs: pat-auth exports the
+# zerobus_sdk_create_stream_with_pat entry point behind the PersonalAccessToken
+# create_stream overload (CMakeLists.txt defines ZEROBUS_PAT_AUTH to match).
+# Keep in sync with FFI_FEATURES in cpp/Makefile and release-cpp.yml.
+set(_zb_ffi_features "pat-auth")
 
 if(WIN32)
   set(_zb_ffi_lib_name "zerobus_ffi.lib")
@@ -79,37 +88,31 @@ else()
         "(${ZEROBUS_RUST_NIGHTLY_TOOLCHAIN}, build-std)")
   endif()
 
-  # Track the Rust sources the archive is built from so editing rust/ffi or
-  # rust/sdk re-invokes cargo. Without DEPENDS, CMake treats the archive as
-  # up-to-date once it exists and links stale Rust. CONFIGURE_DEPENDS re-globs
-  # at build time so newly added .rs files are picked up too. (cargo itself is
-  # incremental, so the rebuild is cheap when nothing changed.)
-  file(GLOB_RECURSE _zb_ffi_rust_sources CONFIGURE_DEPENDS
-      "${ZEROBUS_FFI_CRATE_DIR}/src/*.rs"
-      "${ZEROBUS_REPO_ROOT}/rust/sdk/src/*.rs")
-  list(APPEND _zb_ffi_rust_sources
-      "${ZEROBUS_FFI_CRATE_DIR}/Cargo.toml"
-      "${ZEROBUS_REPO_ROOT}/rust/sdk/Cargo.toml"
-      "${ZEROBUS_REPO_ROOT}/rust/Cargo.toml")
-
   # Instrumented builds pass RUSTFLAGS via the environment so they don't leak
-  # into unrelated cargo invocations.
+  # into unrelated cargo invocations. MAKEFLAGS/MFLAGS are dropped because make
+  # does not hand its jobserver to this recipe, so cargo would warn on every
+  # build that it cannot connect to it (cargo uses its own job limit either way).
+  set(_zb_build_env --unset=MAKEFLAGS --unset=MFLAGS)
   if(_zb_ffi_instrumented)
-    set(_zb_build_cmd ${CMAKE_COMMAND} -E env
-        "RUSTFLAGS=-Zsanitizer=${ZEROBUS_SANITIZE}"
-        ${_zb_cargo} build ${_zb_cargo_flags} --release)
-  else()
-    set(_zb_build_cmd ${_zb_cargo} build --release)
+    list(APPEND _zb_build_env "RUSTFLAGS=-Zsanitizer=${ZEROBUS_SANITIZE}")
   endif()
+  set(_zb_build_cmd ${CMAKE_COMMAND} -E env ${_zb_build_env}
+      ${_zb_cargo} build ${_zb_cargo_flags} --release
+      --features ${_zb_ffi_features})
 
-  add_custom_command(
-      OUTPUT "${_zb_ffi_lib}"
+  # Run cargo on every build and let its fingerprints (sources, Cargo.lock,
+  # feature set) decide what is stale; when nothing changed it is a ~1 s no-op
+  # that leaves the archive untouched, so nothing relinks. Timestamps can't
+  # decide this: rust/target/release is shared with other FFI builds (go/,
+  # rust/Makefile, a plain cargo build), which leave out pat-auth, so a newer
+  # archive there can still lack the symbols this SDK calls. BYPRODUCTS
+  # tells Ninja that this target produces the archive.
+  add_custom_target(zerobus_ffi_build
       COMMAND ${_zb_build_cmd}
-      DEPENDS ${_zb_ffi_rust_sources}
+      BYPRODUCTS "${_zb_ffi_lib}"
       WORKING_DIRECTORY "${ZEROBUS_FFI_CRATE_DIR}"
       COMMENT "Building Zerobus C FFI"
       VERBATIM)
-  add_custom_target(zerobus_ffi_build DEPENDS "${_zb_ffi_lib}")
 
   set_target_properties(zerobus_ffi PROPERTIES
       IMPORTED_LOCATION "${_zb_ffi_lib}"
