@@ -7596,6 +7596,582 @@ mod arrow_flight_tests {
             Ok(())
         }
     }
+
+    /// `create_retries` bounds only the first open of an Arrow Flight stream.
+    mod create_retries_tests {
+        use tonic::Status;
+
+        use super::*;
+
+        #[tokio::test]
+        async fn test_create_retries_zero_fails_first_open_after_one_attempt(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::FailSetup {
+                        status: Status::unavailable("Retriable open failure"),
+                    }],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            // recovery_retries stays at its default of 4: only create_retries(0) limits the open.
+            let result = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema)
+                .recovery(true)
+                .recovery_backoff_ms(10)
+                .create_retries(0)
+                .build_arrow()
+                .await;
+            let error = match result {
+                Ok(_) => panic!("create_retries(0) must not retry a retryable first open"),
+                Err(error) => error,
+            };
+            assert!(
+                error.to_string().contains("Retriable open failure"),
+                "unexpected error: {error}"
+            );
+            assert_eq!(
+                mock_server.connection_count(),
+                1,
+                "create_retries(0) must allow exactly one connection attempt"
+            );
+
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_create_retries_zero_keeps_reconnect_on_recovery_retries(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            // conn1 opens, then fails mid-stream. conn2 has no scripted response and succeeds.
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::Error {
+                        status: Status::unavailable("Connection lost"),
+                        delay_ms: 0,
+                    }],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema.clone())
+                .recovery(true)
+                .recovery_backoff_ms(10)
+                .create_retries(0)
+                .flush_timeout_ms(5000)
+                .build_arrow()
+                .await?;
+
+            let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
+            stream.ingest_batch(batch).await?;
+            stream.flush().await?;
+
+            assert_eq!(
+                mock_server.connection_count(),
+                2,
+                "a mid-stream failure must still reconnect under recovery_retries"
+            );
+            assert!(!stream.is_closed());
+
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_create_retries_larger_than_recovery_retries_retries_first_open(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            // Two setups fail; the third has no scripted response and succeeds.
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockFlightResponse::FailSetup {
+                            status: Status::unavailable("Service unavailable"),
+                        },
+                        MockFlightResponse::FailSetup {
+                            status: Status::unavailable("Service unavailable"),
+                        },
+                    ],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            // recovery_retries(0) would fail the open at once; create_retries(2) allows two retries.
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema)
+                .recovery(true)
+                .recovery_retries(0)
+                .recovery_backoff_ms(10)
+                .create_retries(2)
+                .build_arrow()
+                .await?;
+
+            assert_eq!(
+                mock_server.connection_count(),
+                3,
+                "create_retries(2) must allow one attempt plus two retries"
+            );
+            assert!(!stream.is_closed());
+
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_create_retries_zero_fails_initial_auth_rejection_without_refresh(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::FailSetup {
+                        status: Status::unauthenticated("stale credential"),
+                    }],
+                )
+                .await;
+
+            let get_headers_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let invalidations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let provider = Arc::new(CountingHeadersProvider {
+                get_headers_calls: Arc::clone(&get_headers_calls),
+                invalidations: Arc::clone(&invalidations),
+            });
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            // The provider can refresh and recovery_retries is 3, but create_retries(0) leaves
+            // no retry for the one-shot refresh.
+            let result = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(provider)
+                .arrow(schema)
+                .recovery(true)
+                .recovery_backoff_ms(0)
+                .recovery_retries(3)
+                .create_retries(0)
+                .build_arrow()
+                .await;
+            let error = match result {
+                Ok(_) => panic!("create_retries(0) must fail an initial auth rejection at once"),
+                Err(error) => error,
+            };
+            assert!(error.to_string().contains("stale credential"));
+            assert_eq!(
+                get_headers_calls.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "no refresh may follow the rejection when create_retries is 0"
+            );
+            assert_eq!(
+                mock_server.connection_count(),
+                1,
+                "only the rejected connection may reach the server"
+            );
+
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_create_retries_allows_one_refresh_with_zero_recovery_retries(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            // conn1 is rejected; conn2 has no scripted response and succeeds after the refresh.
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::FailSetup {
+                        status: Status::unauthenticated("stale credential"),
+                    }],
+                )
+                .await;
+
+            let get_headers_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let invalidations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let provider = Arc::new(CountingHeadersProvider {
+                get_headers_calls: Arc::clone(&get_headers_calls),
+                invalidations: Arc::clone(&invalidations),
+            });
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            // The first open has two retries of its own, so the one-shot refresh is available
+            // even though recovery_retries is 0.
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(provider)
+                .arrow(schema)
+                .recovery(true)
+                .recovery_backoff_ms(0)
+                .recovery_retries(0)
+                .create_retries(2)
+                .build_arrow()
+                .await?;
+
+            assert_eq!(
+                get_headers_calls.load(std::sync::atomic::Ordering::SeqCst),
+                2,
+                "the initial fetch and one refresh after the rejection"
+            );
+            assert_eq!(
+                invalidations.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "the rejected credential is invalidated once"
+            );
+            assert_eq!(mock_server.connection_count(), 2);
+            assert!(!stream.is_closed());
+
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_recovery_disabled_create_retries_retries_first_open_n_times(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            // Three refused setups; a fourth connection would succeed. create_retries(2) must
+            // stop at the third, and a policy that retried more (for example
+            // recovery_retries) would reach the fourth and build a stream.
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockFlightResponse::FailSetup {
+                            status: Status::unavailable("open failure 1"),
+                        },
+                        MockFlightResponse::FailSetup {
+                            status: Status::unavailable("open failure 2"),
+                        },
+                        MockFlightResponse::FailSetup {
+                            status: Status::unavailable("open failure 3"),
+                        },
+                    ],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            // An explicit create_retries retries the first open even with recovery(false).
+            let result = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema)
+                .recovery(false)
+                .recovery_retries(5)
+                .recovery_backoff_ms(10)
+                .create_retries(2)
+                .build_arrow()
+                .await;
+            let error = match result {
+                Ok(_) => panic!("create_retries(2) must stop after the third refused setup"),
+                Err(error) => error,
+            };
+            assert!(
+                error.to_string().contains("open failure 3"),
+                "the last refused setup must surface, got: {error}"
+            );
+            assert_eq!(
+                mock_server.connection_count(),
+                3,
+                "create_retries(2) must allow one attempt plus two retries"
+            );
+
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_recovery_disabled_create_retries_does_not_reconnect(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            // conn1 is refused and retried under create_retries. conn2 opens, then fails
+            // mid-stream with a retryable error. Only a reconnect, which recovery(false)
+            // forbids, would open conn3, which has no scripted response and would ack.
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockFlightResponse::FailSetup {
+                            status: Status::unavailable("Retriable open failure"),
+                        },
+                        MockFlightResponse::Error {
+                            status: Status::unavailable("Connection lost"),
+                            delay_ms: 0,
+                        },
+                    ],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema.clone())
+                .recovery(false)
+                .recovery_backoff_ms(10)
+                .create_retries(2)
+                .flush_timeout_ms(5000)
+                .build_arrow()
+                .await?;
+            assert_eq!(mock_server.connection_count(), 2);
+
+            let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
+            stream.ingest_batch(batch).await?;
+            let error = stream
+                .flush()
+                .await
+                .expect_err("recovery(false) must not reconnect a lost stream");
+            assert!(
+                error.to_string().contains("Connection lost"),
+                "the mid-stream failure must surface, got: {error}"
+            );
+            assert!(stream.is_closed());
+            assert_eq!(
+                mock_server.connection_count(),
+                2,
+                "create_retries must not enable a reconnect with recovery(false)"
+            );
+
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_recovery_disabled_unset_create_retries_makes_one_attempt(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            // A second connection would succeed: it has no scripted response.
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::FailSetup {
+                        status: Status::unavailable("Retriable open failure"),
+                    }],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            // Unset, create_retries follows recovery: no first-open retry, whatever
+            // recovery_retries is.
+            let result = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema)
+                .recovery(false)
+                .recovery_retries(3)
+                .recovery_backoff_ms(10)
+                .build_arrow()
+                .await;
+            let error = match result {
+                Ok(_) => panic!("recovery(false) without create_retries must not retry the open"),
+                Err(error) => error,
+            };
+            assert!(
+                error.to_string().contains("Retriable open failure"),
+                "unexpected error: {error}"
+            );
+            assert_eq!(mock_server.connection_count(), 1);
+
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_recovery_disabled_create_retries_allows_one_refresh(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            // conn1 is rejected; conn2 has no scripted response and succeeds after the refresh.
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::FailSetup {
+                        status: Status::unauthenticated("stale credential"),
+                    }],
+                )
+                .await;
+
+            let get_headers_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let invalidations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let provider = Arc::new(CountingHeadersProvider {
+                get_headers_calls: Arc::clone(&get_headers_calls),
+                invalidations: Arc::clone(&invalidations),
+            });
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            // The first open has retries of its own, so the one-shot refresh is available
+            // even though recovery is off.
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(provider)
+                .arrow(schema)
+                .recovery(false)
+                .recovery_backoff_ms(0)
+                .create_retries(2)
+                .build_arrow()
+                .await?;
+
+            assert_eq!(
+                get_headers_calls.load(std::sync::atomic::Ordering::SeqCst),
+                2,
+                "the initial fetch and one refresh after the rejection"
+            );
+            assert_eq!(
+                invalidations.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "the rejected credential is invalidated once"
+            );
+            assert_eq!(mock_server.connection_count(), 2);
+            assert!(!stream.is_closed());
+
+            Ok(())
+        }
+
+        /// `recreate_arrow_stream` opens its new stream as a first open, so
+        /// `create_retries`, not `recovery_retries`, bounds its retries.
+        #[tokio::test]
+        async fn test_recreate_arrow_stream_retries_under_create_retries(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            // No scripted responses yet, so the first open is accepted.
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let mut stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema)
+                .recovery(true)
+                .recovery_retries(2)
+                .recovery_backoff_ms(0)
+                .create_retries(0)
+                .build_arrow()
+                .await?;
+            // recreate_arrow_stream needs a closed stream.
+            stream.close().await?;
+            assert_eq!(mock_server.get_do_put_times().await.len(), 1);
+
+            // Refuse every setup from here on with a retryable status: three refusals
+            // cover a recreate that wrongly retried under recovery_retries(2).
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockFlightResponse::FailSetup {
+                            status: Status::unavailable("recreate refused 1"),
+                        },
+                        MockFlightResponse::FailSetup {
+                            status: Status::unavailable("recreate refused 2"),
+                        },
+                        MockFlightResponse::FailSetup {
+                            status: Status::unavailable("recreate refused 3"),
+                        },
+                    ],
+                )
+                .await;
+
+            let error = match sdk.recreate_arrow_stream(&stream).await {
+                Ok(_) => panic!("create_retries(0) must not retry a refused recreate"),
+                Err(error) => error,
+            };
+            assert!(
+                error.to_string().contains("recreate refused 1"),
+                "the first refusal must surface, got: {error}"
+            );
+            assert_eq!(
+                mock_server.get_do_put_times().await.len(),
+                2,
+                "the recreate must make exactly one DoPut, not 1 + recovery_retries"
+            );
+
+            Ok(())
+        }
+    }
 }
 
 mod multiplexed_arrow_tests;

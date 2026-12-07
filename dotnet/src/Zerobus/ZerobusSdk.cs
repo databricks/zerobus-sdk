@@ -65,6 +65,29 @@ public sealed class ZerobusSdk : IDisposable
     public static ZerobusSdkBuilder CreateBuilder() => new();
 
     /// <summary>
+    /// Fetches the table-scoped OAuth token the SDK uses for its streams, e.g. for a Kafka
+    /// client's SASL/OAUTHBEARER. Every call mints a new token. Blocks for at most 30 seconds.
+    /// </summary>
+    /// <exception cref="ZerobusException">
+    /// Non-retryable for invalid input or a rejected request.
+    /// </exception>
+    public static OAuthToken GetToken(
+        string workspaceUrl,
+        string tableName,
+        string clientId,
+        string clientSecret,
+        string workspaceId)
+    {
+        ArgumentNullException.ThrowIfNull(workspaceUrl);
+        ArgumentNullException.ThrowIfNull(tableName);
+        ArgumentNullException.ThrowIfNull(clientId);
+        ArgumentNullException.ThrowIfNull(clientSecret);
+        ArgumentNullException.ThrowIfNull(workspaceId);
+
+        return NativeInterop.GetToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
+    }
+
+    /// <summary>
     /// Creates a new JSON or Protocol Buffer stream for ingesting records into a Databricks table.
     /// Uses OAuth 2.0 client credentials flow for authentication.
     /// </summary>

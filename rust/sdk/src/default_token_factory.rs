@@ -5,6 +5,7 @@ use base64::Engine as _;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
+use crate::schema::{request_workspace_token, SchemaFetchOptions};
 use crate::{ZerobusError, ZerobusResult};
 
 /// An access token together with its time-to-live as reported by the OAuth
@@ -28,7 +29,8 @@ pub(crate) enum MintReason {
     Refresh,
     /// Token caching is disabled, so every stream creation mints.
     CacheDisabled,
-    /// Minted outside the cache via the public `get_token`.
+    /// Minted outside the cache via the public `get_token` /
+    /// `get_token_with_expiry`.
     Direct,
 }
 
@@ -40,6 +42,29 @@ impl MintReason {
             MintReason::CacheDisabled => "cache_disabled",
             MintReason::Direct => "direct",
         }
+    }
+}
+
+/// Bounds `get_token`; stream creation is bounded by its recovery timeout.
+const DIRECT_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Returned by [`DefaultTokenFactory::get_token_with_expiry`]. `Debug` redacts
+/// the token.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OAuthToken {
+    pub access_token: String,
+    /// `None` if the server reported no lifetime. Measured from when the
+    /// request was sent.
+    pub expires_at: Option<SystemTime>,
+}
+
+impl std::fmt::Debug for OAuthToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthToken")
+            .field("access_token", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .finish()
     }
 }
 
@@ -66,7 +91,10 @@ impl DefaultTokenFactory {
     ///
     /// # Errors
     ///
-    /// * `InvalidUCTokenError` - If the token request fails or returns invalid data
+    /// * `InvalidTableName` - If the table name is not "catalog.schema.table"
+    /// * `InvalidUCTokenError` - If the token request is rejected or returns invalid data
+    /// * `TokenFetchError` - If the token endpoint is unreachable or drops the
+    ///   connection, returns a 5xx, or doesn't respond within 30 seconds (retryable)
     pub async fn get_token(
         uc_endpoint: &str,
         table_name: &str,
@@ -74,16 +102,84 @@ impl DefaultTokenFactory {
         client_secret: &str,
         workspace_id: &str,
     ) -> ZerobusResult<String> {
-        Self::fetch_token(
+        let fetch = Self::fetch_token(
             uc_endpoint,
             table_name,
             client_id,
             client_secret,
             workspace_id,
             MintReason::Direct,
-        )
-        .await
-        .map(|fetched| fetched.token)
+        );
+        let fetched = tokio::time::timeout(DIRECT_TOKEN_TIMEOUT, fetch)
+            .await
+            .map_err(|_| {
+                ZerobusError::TokenFetchError(format!(
+                    "Token request timed out after {}s",
+                    DIRECT_TOKEN_TIMEOUT.as_secs()
+                ))
+            })??;
+        Ok(fetched.token)
+    }
+
+    /// Mints the table-scoped OAuth token the SDK uses for its streams and
+    /// returns it with its expiry. Use it to authenticate clients of Zerobus'
+    /// other API protocols, e.g. Kafka's SASL/OAUTHBEARER. Every call mints a
+    /// new token.
+    ///
+    /// Unlike [`get_token`](Self::get_token), `workspace_url` must use `https`
+    /// (`http` is accepted only for a loopback IP address, for local testing),
+    /// the request doesn't follow redirects, and `options.timeout` bounds it.
+    ///
+    /// # Arguments
+    ///
+    /// * `workspace_url` - Databricks workspace URL
+    /// * `table_name` - Full table name in format "catalog.schema.table"
+    /// * `client_id` - OAuth client ID
+    /// * `client_secret` - OAuth client secret
+    /// * `workspace_id` - Databricks workspace ID
+    /// * `options` - Request options; `SchemaFetchOptions::default()` gives a
+    ///   30-second timeout
+    ///
+    /// # Errors
+    ///
+    /// Invalid input fails before anything is sent: `InvalidTableName` unless
+    /// the table name is "catalog.schema.table", `InvalidUCEndpointError` for a
+    /// malformed or non-`https` `workspace_url`, and `InvalidArgument` for a zero
+    /// timeout. Otherwise:
+    ///
+    /// * `InvalidUCTokenError` - If the token request is rejected or returns invalid data
+    /// * `TokenFetchError` - If the token endpoint is unreachable or drops the
+    ///   connection, returns a 5xx, or doesn't respond within `options.timeout` (retryable)
+    pub async fn get_token_with_expiry(
+        workspace_url: &str,
+        table_name: &str,
+        client_id: &str,
+        client_secret: &str,
+        workspace_id: &str,
+        options: &SchemaFetchOptions,
+    ) -> ZerobusResult<OAuthToken> {
+        debug!(table = %table_name, "requesting Zerobus token (client_credentials)");
+        let requested_at = SystemTime::now();
+        let started = Instant::now();
+        let result = async {
+            let params = Self::client_credentials_form_params(table_name, workspace_id)?;
+            request_workspace_token(workspace_url, &params, client_id, client_secret, options).await
+        }
+        .await;
+        Self::log_mint_outcome(
+            table_name,
+            MintReason::Direct,
+            started.elapsed().as_millis() as u64,
+            &result,
+            "client_credentials",
+        );
+        let fetched = result?;
+        Ok(OAuthToken {
+            access_token: fetched.token,
+            expires_at: fetched
+                .expires_in
+                .and_then(|ttl| requested_at.checked_add(ttl)),
+        })
     }
 
     /// Obtains an OAuth 2.0 access token along with its reported lifetime.
@@ -466,7 +562,16 @@ impl DefaultTokenFactory {
             return Err(Self::classify_status_code(status_code, error_body));
         }
 
-        let body: serde_json::Value = resp.json().await.map_err(|e| {
+        // Read the body before parsing it, so a timeout or dropped connection
+        // while reading stays retryable and only malformed JSON is permanent.
+        let body = resp.bytes().await.map_err(|e| {
+            if e.is_timeout() {
+                Self::handle_http_error(e)
+            } else {
+                ZerobusError::TokenFetchError(format!("Failed to read token response: {e}"))
+            }
+        })?;
+        let body: serde_json::Value = serde_json::from_slice(&body).map_err(|e| {
             ZerobusError::InvalidUCTokenError(format!("Parse failed with error: {}", e))
         })?;
 
@@ -543,19 +648,28 @@ impl DefaultTokenFactory {
     /// Helper to classify HTTP errors as retryable (TokenFetchError) or non-retryable.
     ///
     /// Retryable:
-    /// - Network errors (timeout, connection failure)
+    /// - Network errors (timeout, connection failure, dropped connection)
     /// - Server errors (5xx status codes)
     ///
     /// Non-retryable:
     /// - Client errors (4xx status codes - bad credentials, invalid request, etc.)
+    /// - Builder errors (bad URL) and redirect loops, which retrying can't fix
     fn handle_http_error(error: reqwest::Error) -> ZerobusError {
-        if error.is_timeout() || error.is_connect() {
+        if error.is_timeout() {
+            return ZerobusError::TokenFetchError(format!("Token request timed out: {}", error));
+        }
+        if error.is_connect() {
             return ZerobusError::TokenFetchError(format!("Network error: {}", error));
         }
         if let Some(status) = error.status() {
             return Self::classify_status_code(status.as_u16(), error.to_string());
         }
-        ZerobusError::InvalidUCTokenError(format!("Request failed: {}", error))
+        if error.is_builder() || error.is_redirect() {
+            return ZerobusError::InvalidUCTokenError(format!("Request failed: {}", error));
+        }
+        // A dropped connection, a reset mid-exchange, or any other send
+        // failure without a status: transient, so let the caller retry.
+        ZerobusError::TokenFetchError(format!("Network error: {}", error))
     }
 
     /// Parses a fully qualified table name into its components.
@@ -611,6 +725,17 @@ impl DefaultTokenFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oauth_token_debug_redacts_access_token() {
+        let token = OAuthToken {
+            access_token: "secret-token-value".to_string(),
+            expires_at: None,
+        };
+        let debug = format!("{token:?}");
+        assert!(!debug.contains("secret-token-value"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
+    }
 
     #[test]
     fn test_parse_table_name_valid() {
