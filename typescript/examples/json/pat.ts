@@ -1,5 +1,6 @@
 /**
- * JSON Ingestion Example - Personal Access Token Authentication (Private Preview)
+ * Simple example: JSON ingestion with personal access token authentication (Private Preview).
+ * Optimized for readability, not throughput.
  *
  * This example demonstrates streaming to Zerobus with a Databricks personal access
  * token (PAT) instead of an OAuth client ID and secret. Create the PAT with the
@@ -8,7 +9,7 @@
  * refresh it, so creating or recovering a stream fails once the token expires or
  * is revoked.
  *
- * PAT authentication is in Private Preview and requires server-side enablement.
+ * PAT authentication requires server-side enablement and the `pat-auth` Cargo feature.
  */
 
 import { ZerobusSdk, StreamConfigurationOptions, TableProperties, RecordType } from '../../index';
@@ -46,9 +47,7 @@ async function main() {
     };
 
     const options: StreamConfigurationOptions = {
-        recordType: RecordType.Json,
-        maxInflightRequests: 100,
-        recovery: true
+        recordType: RecordType.Json
     };
 
     const stream = await sdk.createStreamWithPersonalAccessToken(
