@@ -380,12 +380,12 @@ void *zb_supervisor_main(void *arg)
     const zb_stream_config_t *config = &stream->config;
     zb_transport_t *transport = NULL;
     bool opened = false;
-    bool auth_retry = config->recovery && config->recovery_retries > 0;
+    bool auth_retry = zb_first_open_retries(config) > 0;
     uint32_t failures = 0;
-    /* Whether the failures being retried began with an open stream failing.
-     * As in the Rust core (rust/sdk/src/stream/grpc/supervisor.rs), losing an
-     * open stream doesn't spend a retry: recovery gets recovery_retries + 1
-     * reconnects. A failed first open gets recovery_retries retries. */
+    /* Whether an earlier open succeeded. Only the successful open that sets it
+     * reads it, to discard the failures of the first opens. It is set right
+     * after that check, so it equals opened everywhere else. The retry
+     * decision below uses opened, not this. */
     bool after_lost_stream = false;
     for (;;) {
         if (stopping(stream)) {
@@ -406,10 +406,10 @@ void *zb_supervisor_main(void *arg)
             } else {
                 ZB_INFO("stream to %s recovered", stream->table);
             }
-            /* Failed opens before the first established stream don't count
-             * against its budget, as in PureGo. From here on every run of
-             * failures starts with a lost stream, so after_lost_stream stays
-             * set. */
+            /* First-open failures don't count against reconnection retries,
+             * as in PureGo. The first successful open discards them, so the
+             * check reads after_lost_stream, which is still false only for
+             * that open. Later opens must not reset the budget. */
             if (!after_lost_stream && failures > 0) {
                 failures = 0;
             }
@@ -445,13 +445,25 @@ void *zb_supervisor_main(void *arg)
         if (auth) {
             zb_headers_provider_invalidate(stream->headers_provider);
         }
-        /* The first open may spend one retry on a stale credential. */
-        bool budget_left = after_lost_stream
-                               ? failures <= config->recovery_retries
-                               : failures < config->recovery_retries;
-        bool retry =
-            config->recovery && budget_left &&
-            (zb_status_is_retryable(status) || (!opened && auth && auth_retry));
+        /* Before the stream is established, the first open's own count
+         * applies, with or without recovery (zb_first_open_retries, which
+         * mirrors effective_create_retries in
+         * rust/sdk/src/stream_configuration.rs). The first open may spend one
+         * retry on a stale credential. A reconnect after a lost stream follows
+         * recovery; as in the Rust core
+         * (rust/sdk/src/stream/grpc/supervisor.rs), losing an open stream
+         * doesn't spend a retry, so recovery gets recovery_retries + 1
+         * reconnects, hence <= below where the first open uses <. */
+        bool retry;
+        if (opened) {
+            bool budget_left = failures <= config->recovery_retries;
+            retry = config->recovery && budget_left &&
+                    zb_status_is_retryable(status);
+        } else {
+            bool budget_left = failures < zb_first_open_retries(config);
+            retry = budget_left &&
+                    (zb_status_is_retryable(status) || (auth && auth_retry));
+        }
         if (!opened && auth) {
             auth_retry = false;
         }
