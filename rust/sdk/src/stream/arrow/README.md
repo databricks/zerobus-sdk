@@ -227,6 +227,12 @@ retries; the client buffers everything while it waits.
 
 ## Recovery and replay
 
+The first open, in `ZerobusArrowStream::new` (`build_arrow()`), is not recovery: it
+runs before the supervisor starts. It retries up to `create_retries` times when that
+is set, even with `recovery` off. Unset, it retries up to `recovery_retries` times
+when `recovery` is on and not at all when it is off. Reconnects after that always
+follow `recovery` and `recovery_retries`.
+
 Only the supervisor reconnects or publishes a replacement sender.
 
 On a retryable active failure:

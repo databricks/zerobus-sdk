@@ -1735,6 +1735,47 @@ func TestCoreStreamSecondInitialAuthRejectionIsTerminal(t *testing.T) {
 	}
 }
 
+// The one-shot refresh retry does not depend on methods a provider has beyond
+// HeadersProvider: a provider with a CanRefresh method gets the retry whatever
+// the method returns, and the method is never called.
+func TestCoreStreamInitialAuthRefreshIgnoresCanRefreshMethod(t *testing.T) {
+	for _, canRefresh := range []bool{false, true} {
+		for _, code := range []codes.Code{codes.Unauthenticated, codes.PermissionDenied} {
+			t.Run(fmt.Sprintf("CanRefresh=%v/%v", canRefresh, code), func(t *testing.T) {
+				provider := &canRefreshMethodProvider{canRefresh: canRefresh}
+				params := testParams()
+				params.HeadersProvider = provider
+				opener := &authRefreshOpener{
+					rpc:        newFakeRPC(),
+					rejections: 1,
+					code:       code,
+				}
+				cfg := testConfig()
+				cfg.Recovery = RecoveryEnabled
+				cfg.RecoveryRetries = 3
+				cfg.RecoveryBackoff = time.Millisecond
+				cs := newCoreForTest(params, cfg, opener, nil)
+				t.Cleanup(func() { cs.Close() })
+
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				if err := cs.WaitReady(ctx); err != nil {
+					t.Fatalf("WaitReady: %v, want the refreshed open to succeed", err)
+				}
+				if got := opener.openCount(); got != 2 {
+					t.Fatalf("Open attempts = %d, want 2", got)
+				}
+				if got := provider.invalidations.Load(); got != 1 {
+					t.Fatalf("Invalidate calls = %d, want 1", got)
+				}
+				if got := provider.canRefreshCalls.Load(); got != 0 {
+					t.Fatalf("CanRefresh calls = %d, want 0", got)
+				}
+			})
+		}
+	}
+}
+
 func TestCoreStreamInitialAuthRefreshAfterTransientOpenFailure(t *testing.T) {
 	provider := &countingHeadersProvider{}
 	params := testParams()

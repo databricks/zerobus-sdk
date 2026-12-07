@@ -81,7 +81,8 @@ const (
 // Stream methods, including Close, may be called from a callback.
 type AckCallback = stream.AckCallback
 
-// StreamOption configures a stream created with CreateStream or
+// StreamOption configures a stream created with CreateStream,
+// CreateStreamWithPersonalAccessToken (zerobus_pat build tag), or
 // CreateStreamWithProvider. Record type, recovery behavior, buffering limits,
 // and the ack callback are all set through these options; unset options take
 // their defaults.
@@ -126,11 +127,12 @@ func WithAckCallback(cb AckCallback) StreamOption {
 	return func(c *streamConfig) { c.callback = cb }
 }
 
-// WithWaitForReady makes CreateStream / CreateStreamWithProvider wait for the
-// first stream open to succeed (or fail terminally) before returning. The
-// creation context directly bounds token resolution, handshake, retry backoff,
-// and every attempt before first-open succeeds. Its cancellation is detached
-// after success, so it does not own the live stream.
+// WithWaitForReady makes CreateStream, CreateStreamWithPersonalAccessToken
+// (zerobus_pat build tag), or CreateStreamWithProvider wait for the first
+// stream open to succeed (or fail terminally) before returning. The creation
+// context directly bounds token resolution, handshake, retry backoff, and every
+// attempt before first-open succeeds. Its cancellation is detached after
+// success, so it does not own the live stream.
 //
 // Without this option, stream open remains asynchronous: context values
 // propagate to the stream, but cancellation and deadlines are detached because

@@ -18,11 +18,12 @@ use napi::{Env, JsFunction, JsGlobal, JsObject, JsString, JsUnknown, ValueType};
 use napi_derive::napi;
 
 use async_trait::async_trait;
+use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
 use databricks_zerobus_ingest_sdk::{
     DefaultTokenFactory, EncodedRecord as RustRecordPayload,
-    HeadersProvider as RustHeadersProvider, ZerobusError as RustZerobusError,
-    ZerobusResult as RustZerobusResult, ZerobusSdk as RustZerobusSdk,
-    ZerobusStream as RustZerobusStream,
+    HeadersProvider as RustHeadersProvider, StreamBuilder as RustStreamBuilder,
+    ZerobusError as RustZerobusError, ZerobusResult as RustZerobusResult,
+    ZerobusSdk as RustZerobusSdk, ZerobusStream as RustZerobusStream,
 };
 use prost_types;
 use std::collections::HashMap;
@@ -50,6 +51,7 @@ pub enum RecordType {
 ///
 /// These options control stream behavior including recovery, timeouts, and inflight limits.
 #[napi(object)]
+#[derive(Default)]
 pub struct StreamConfigurationOptions {
     /// Maximum number of unacknowledged requests that can be in flight.
     /// Default: 1,000,000
@@ -676,9 +678,9 @@ impl ZerobusStream {
 
     /// Gets the list of unacknowledged records.
     ///
-    /// This method should only be called after a stream failure to retrieve records
-    /// that were sent but not acknowledged by the server. These records can be
-    /// re-ingested into a new stream.
+    /// Call after a terminal stream failure and before `close()` releases the native handle.
+    /// To replay JSON records, convert the returned Buffers to UTF-8 strings; protobuf and
+    /// Avro Buffers can be replayed directly.
     ///
     /// # Returns
     ///
@@ -704,8 +706,10 @@ impl ZerobusStream {
     /// - Each ingestRecord() call → 1-element batch
     /// - Each ingestRecords() call → N-element batch
     ///
-    /// Should only be called after stream failure. All records returned as Buffers
-    /// (JSON strings are converted to UTF-8 bytes).
+    /// Should only be called after terminal stream failure and before `close()` releases the
+    /// native handle. All records are returned as Buffers (JSON strings become UTF-8 bytes).
+    /// To replay JSON records, convert the Buffers to UTF-8 strings; protobuf and Avro Buffers
+    /// can be replayed directly.
     ///
     /// # Returns
     ///
@@ -872,6 +876,43 @@ impl RustHeadersProvider for TsOAuthHeadersProvider {
     }
 }
 
+/// Native result of `getToken`; `wrapper.js` exposes it as the `OAuthToken` class.
+#[napi(object, js_name = "OAuthToken")]
+pub struct NativeOAuthToken {
+    pub access_token: String,
+    /// Milliseconds since the Unix epoch; absent if the server reported no lifetime.
+    pub expires_at_ms: Option<f64>,
+}
+
+/// Native `getToken`; `wrapper.js` wraps it to return an `OAuthToken`.
+#[napi]
+pub async fn get_token(
+    workspace_url: String,
+    table_name: String,
+    client_id: String,
+    client_secret: String,
+    workspace_id: String,
+) -> Result<NativeOAuthToken> {
+    let token = DefaultTokenFactory::get_token_with_expiry(
+        &workspace_url,
+        &table_name,
+        &client_id,
+        &client_secret,
+        &workspace_id,
+        &SchemaFetchOptions::default(),
+    )
+    .await
+    .map_err(|e| Error::from_reason(format!("Failed to get token: {}", e)))?;
+    let expires_at_ms = token
+        .expires_at
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as f64);
+    Ok(NativeOAuthToken {
+        access_token: token.access_token,
+        expires_at_ms,
+    })
+}
+
 #[napi(object)]
 #[derive(Default)]
 pub struct ZerobusSdkOptions {
@@ -973,8 +1014,8 @@ impl ZerobusSdk {
     ///
     /// This method opens a JSON or Protocol Buffer stream to the Zerobus service
     /// and prepares it for data ingestion. By default, it uses OAuth 2.0 Client Credentials
-    /// authentication. For custom authentication (e.g., Personal Access Tokens), provide
-    /// a custom headers_provider.
+    /// authentication. For other authentication, provide a custom headers_provider; with the
+    /// `pat-auth` feature, use `createStreamWithPersonalAccessToken` for a personal access token.
     ///
     /// # Arguments
     ///
@@ -1030,65 +1071,7 @@ impl ZerobusSdk {
         options: Option<StreamConfigurationOptions>,
         headers_provider: Option<JsHeadersProvider>,
     ) -> Result<JsObject> {
-        // Decode the optional protobuf descriptor up-front so we can hand it
-        // to the builder's `.compiled_proto()` setter; the builder constructs
-        // the (now-private) `TableProperties` itself.
-        let descriptor_proto: Option<prost_types::DescriptorProto> = if let Some(ref desc_str) =
-            table_properties.descriptor_proto
-        {
-            let bytes = base64_decode(desc_str)
-                .map_err(|e| Error::from_reason(format!("Failed to decode descriptor: {}", e)))?;
-            let dp: prost_types::DescriptorProto =
-                prost::Message::decode(&bytes[..]).map_err(|e| {
-                    Error::from_reason(format!("Failed to parse descriptor proto: {}", e))
-                })?;
-            Some(dp)
-        } else {
-            None
-        };
-
-        let opts = options.unwrap_or(StreamConfigurationOptions {
-            max_inflight_requests: None,
-            recovery: None,
-            recovery_timeout_ms: None,
-            recovery_backoff_ms: None,
-            recovery_retries: None,
-            flush_timeout_ms: None,
-            server_lack_of_ack_timeout_ms: None,
-            record_type: None,
-            stream_paused_max_wait_time_ms: None,
-        });
-
-        // The schema selects the format (descriptor -> Proto, avro_schema -> Avro,
-        // neither -> JSON/Proto); an explicit record_type must agree with it.
-        let has_descriptor = descriptor_proto.is_some();
-        let avro_schema = table_properties.avro_schema.clone();
-
-        let record_type = if avro_schema.is_some() {
-            if has_descriptor {
-                return Err(Error::from_reason(
-                    "TableProperties.descriptorProto and avroSchema are mutually exclusive",
-                ));
-            }
-            match opts.record_type {
-                None | Some(2) => RecordType::Avro,
-                _ => {
-                    return Err(Error::from_reason(
-                        "avroSchema is set but recordType is not RecordType.Avro",
-                    ))
-                }
-            }
-        } else {
-            match opts.record_type {
-                Some(0) => RecordType::Json,
-                Some(2) => {
-                    return Err(Error::from_reason(
-                        "recordType is RecordType.Avro but no avroSchema was provided on TableProperties",
-                    ))
-                }
-                _ => RecordType::Proto,
-            }
-        };
+        let request = StreamRequest::new(table_properties, options)?;
 
         let headers_tsfn = match headers_provider {
             Some(JsHeadersProvider {
@@ -1100,7 +1083,7 @@ impl ZerobusSdk {
         let sdk = self.inner.clone();
         let workspace_id = self.workspace_id.clone();
         let unity_catalog_url = self.unity_catalog_url.clone();
-        let table_name = table_properties.table_name.clone();
+        let table_name = request.table_name.clone();
 
         env.execute_tokio_future(
             async move {
@@ -1117,77 +1100,15 @@ impl ZerobusSdk {
                     Arc::new(TsOAuthHeadersProvider::new(
                         client_id,
                         client_secret,
-                        table_name.clone(),
+                        table_name,
                         workspace_id,
                         unity_catalog_url,
                     ))
                 };
 
-                let mut builder = sdk
-                    .stream_builder()
-                    .table(table_name)
-                    .headers_provider(headers_provider_arc);
-
-                if let Some(v) = opts.max_inflight_requests {
-                    builder = builder.max_inflight_requests(v as usize);
-                }
-                if let Some(v) = opts.recovery {
-                    builder = builder.recovery(v);
-                }
-                if let Some(v) = opts.recovery_timeout_ms {
-                    builder = builder.recovery_timeout_ms(v as u64);
-                }
-                if let Some(v) = opts.recovery_backoff_ms {
-                    builder = builder.recovery_backoff_ms(v as u64);
-                }
-                if let Some(v) = opts.recovery_retries {
-                    builder = builder.recovery_retries(v);
-                }
-                if let Some(v) = opts.flush_timeout_ms {
-                    builder = builder.flush_timeout_ms(v as u64);
-                }
-                if let Some(v) = opts.server_lack_of_ack_timeout_ms {
-                    builder = builder.server_lack_of_ack_timeout_ms(v as u64);
-                }
-                if let Some(v) = opts.stream_paused_max_wait_time_ms {
-                    builder = builder.stream_paused_max_wait_time_ms(Some(v as u64));
-                }
-
-                let builder = match record_type {
-                    RecordType::Json => builder.json(),
-                    #[cfg(feature = "avro")]
-                    RecordType::Avro => {
-                        let schema = avro_schema.ok_or_else(|| {
-                            napi::Error::from_reason(
-                                "Avro record type requires avroSchema on TableProperties",
-                            )
-                        })?;
-                        builder.avro(schema)
-                    }
-                    #[cfg(not(feature = "avro"))]
-                    RecordType::Avro => {
-                        return Err(napi::Error::from_reason(
-                            "Avro support is not compiled in this build",
-                        ))
-                    }
-                    RecordType::Proto => {
-                        let desc = descriptor_proto.ok_or_else(|| {
-                            napi::Error::from_reason(
-                                "Proto record type requires descriptor_proto on TableProperties",
-                            )
-                        })?;
-                        builder.compiled_proto(desc)
-                    }
-                };
-
-                let stream = builder.build().await.map_err(|e| {
-                    napi::Error::from_reason(format!("Failed to create stream: {}", e))
-                })?;
-
-                Ok(ZerobusStream {
-                    inner: Arc::new(Mutex::new(Some(stream))),
-                    record_type,
-                })
+                request
+                    .open(sdk.stream_builder().headers_provider(headers_provider_arc))
+                    .await
             },
             |_env, stream| Ok(stream),
         )
@@ -1257,6 +1178,278 @@ impl ZerobusSdk {
             record_type: stream.record_type,
         })
     }
+}
+
+// Each PAT variant sits in its own cfg-gated impl block: napi generates TypeScript
+// declarations from everything inside an `#[napi] impl`, including methods whose own
+// `#[cfg]` is false, so a per-method cfg would declare both variants in every build.
+#[cfg(feature = "pat-auth")]
+#[napi]
+impl ZerobusSdk {
+    /// Creates a new ingestion stream authenticated with a Databricks personal access
+    /// token (PAT).
+    ///
+    /// **Private Preview:** PAT authentication for Zerobus requires server-side
+    /// enablement and the `pat-auth` Cargo feature. Published packages and
+    /// `npm run build:all` include it; source builds can pass `--features pat-auth`.
+    ///
+    /// Takes the same table properties and options as `createStream`. The PAT must be
+    /// created with the `zerobus` API scope in the workspace that the Zerobus endpoint
+    /// belongs to. The SDK sends it as a bearer token when it creates or recovers a
+    /// stream, and never exchanges, caches, or refreshes it. Once the token expires or
+    /// is revoked, the SDK does not retry the authentication failure: stream creation
+    /// rejects, or the stream fails during recovery.
+    /// The SDK's workspace URL (Unity Catalog endpoint) is not used in this mode.
+    /// Arrow Flight streams (`createArrowStream`) do not support PAT authentication yet.
+    ///
+    /// For token rotation after an authentication failure, `recreateStream()` reuses the
+    /// original token. Instead, replay a terminally failed JSON stream using a new PAT. Here
+    /// `failed` is the failed stream, `tableProperties` and `options` are the values used to
+    /// create it (including `recordType: RecordType.Json`), and `newToken` is the replacement
+    /// PAT. Read batches before `failed.close()` releases the native handle.
+    ///
+    /// ```typescript
+    /// const batches = await failed.getUnackedBatches();
+    /// const next = await sdk.createStreamWithPersonalAccessToken(tableProperties, newToken, options);
+    /// for (const batch of batches) {
+    ///   await next.ingestRecordsOffset(batch.map((record) => record.toString('utf8')));
+    /// }
+    /// await next.flush();
+    /// await failed.close();
+    /// ```
+    ///
+    /// JSON records are returned as UTF-8 Buffers and must be converted back to strings for replay.
+    /// For protobuf and Avro, pass each batch of Buffers directly to `ingestRecordsOffset()` instead.
+    /// Keep `next` open for further ingestion and close it when done. Unacknowledged records may
+    /// already have reached the server, so replay can duplicate them.
+    ///
+    /// # Arguments
+    ///
+    /// * `table_properties` - Properties of the target table including name and optional schema
+    /// * `token` - The personal access token. Must not be empty.
+    /// * `options` - Optional stream configuration (timeouts, recovery settings, etc.)
+    ///
+    /// # Returns
+    ///
+    /// A Promise that resolves to a ZerobusStream ready for data ingestion.
+    ///
+    /// # Errors
+    ///
+    /// - An empty token, rejected before connecting
+    /// - A token that is not a valid HTTP header value (for example, one containing CR
+    ///   or LF), rejected before connecting with a fixed message that omits the token
+    /// - The token is expired, revoked, lacks the `zerobus` scope, or PAT
+    ///   authentication is not enabled for the workspace
+    /// - Invalid table name or insufficient permissions
+    /// - Network connectivity issues
+    ///
+    /// # Example
+    ///
+    /// ```typescript
+    /// const stream = await sdk.createStreamWithPersonalAccessToken(
+    ///   { tableName: "catalog.schema.table" },
+    ///   process.env.DATABRICKS_TOKEN!,
+    ///   { recordType: RecordType.Json }
+    /// );
+    /// ```
+    #[napi(ts_return_type = "Promise<ZerobusStream>")]
+    pub fn create_stream_with_personal_access_token(
+        &self,
+        env: Env,
+        table_properties: TableProperties,
+        #[napi(ts_arg_type = "string")] token: Unknown,
+        options: Option<StreamConfigurationOptions>,
+    ) -> Result<JsObject> {
+        let token = personal_access_token_from_js(token)?;
+        let request = StreamRequest::new(table_properties, options)?;
+        let sdk = self.inner.clone();
+
+        // The core rejects an empty token when the stream is built, before connecting.
+        env.execute_tokio_future(
+            async move {
+                request
+                    .open(sdk.stream_builder().personal_access_token(token))
+                    .await
+            },
+            |_env, stream| Ok(stream),
+        )
+    }
+}
+
+#[cfg(not(feature = "pat-auth"))]
+#[napi]
+impl ZerobusSdk {
+    /// Personal access token authentication (Private Preview) is not compiled in this
+    /// build, so this method always throws. Rebuild with the `pat-auth` Cargo feature
+    /// (`npm run build:all` includes it) to use it.
+    #[napi(ts_return_type = "Promise<ZerobusStream>")]
+    pub fn create_stream_with_personal_access_token(
+        &self,
+        _table_properties: TableProperties,
+        #[napi(ts_arg_type = "string")] _token: Unknown,
+        _options: Option<StreamConfigurationOptions>,
+    ) -> Result<JsObject> {
+        Err(Error::from_reason(
+            "Personal access token authentication is not compiled in this build: rebuild with the `pat-auth` Cargo feature",
+        ))
+    }
+}
+
+/// The table, record format, and options of a `createStream*` call, checked before any
+/// async work so that every authentication variant opens its stream the same way.
+struct StreamRequest {
+    table_name: String,
+    record_type: RecordType,
+    descriptor_proto: Option<prost_types::DescriptorProto>,
+    #[cfg(feature = "avro")]
+    avro_schema: Option<String>,
+    options: StreamConfigurationOptions,
+}
+
+impl StreamRequest {
+    fn new(
+        table_properties: TableProperties,
+        options: Option<StreamConfigurationOptions>,
+    ) -> Result<Self> {
+        // Decode the optional protobuf descriptor up-front so we can hand it
+        // to the builder's `.compiled_proto()` setter; the builder constructs
+        // the (now-private) `TableProperties` itself.
+        let descriptor_proto: Option<prost_types::DescriptorProto> = if let Some(ref desc_str) =
+            table_properties.descriptor_proto
+        {
+            let bytes = base64_decode(desc_str)
+                .map_err(|e| Error::from_reason(format!("Failed to decode descriptor: {}", e)))?;
+            let dp: prost_types::DescriptorProto =
+                prost::Message::decode(&bytes[..]).map_err(|e| {
+                    Error::from_reason(format!("Failed to parse descriptor proto: {}", e))
+                })?;
+            Some(dp)
+        } else {
+            None
+        };
+
+        let options = options.unwrap_or_default();
+
+        // The schema selects the format (descriptor -> Proto, avro_schema -> Avro,
+        // neither -> JSON/Proto); an explicit record_type must agree with it.
+        let record_type = if table_properties.avro_schema.is_some() {
+            if descriptor_proto.is_some() {
+                return Err(Error::from_reason(
+                    "TableProperties.descriptorProto and avroSchema are mutually exclusive",
+                ));
+            }
+            match options.record_type {
+                None | Some(2) => RecordType::Avro,
+                _ => {
+                    return Err(Error::from_reason(
+                        "avroSchema is set but recordType is not RecordType.Avro",
+                    ))
+                }
+            }
+        } else {
+            match options.record_type {
+                Some(0) => RecordType::Json,
+                Some(2) => {
+                    return Err(Error::from_reason(
+                        "recordType is RecordType.Avro but no avroSchema was provided on TableProperties",
+                    ))
+                }
+                _ => RecordType::Proto,
+            }
+        };
+
+        Ok(Self {
+            table_name: table_properties.table_name,
+            record_type,
+            descriptor_proto,
+            #[cfg(feature = "avro")]
+            avro_schema: table_properties.avro_schema,
+            options,
+        })
+    }
+
+    /// Applies the table, options, and record format to `builder`, which already carries
+    /// the authentication, and opens the stream.
+    async fn open(self, builder: RustStreamBuilder<'_>) -> Result<ZerobusStream> {
+        let opts = self.options;
+        let mut builder = builder.table(self.table_name);
+
+        if let Some(v) = opts.max_inflight_requests {
+            builder = builder.max_inflight_requests(v as usize);
+        }
+        if let Some(v) = opts.recovery {
+            builder = builder.recovery(v);
+        }
+        if let Some(v) = opts.recovery_timeout_ms {
+            builder = builder.recovery_timeout_ms(v as u64);
+        }
+        if let Some(v) = opts.recovery_backoff_ms {
+            builder = builder.recovery_backoff_ms(v as u64);
+        }
+        if let Some(v) = opts.recovery_retries {
+            builder = builder.recovery_retries(v);
+        }
+        if let Some(v) = opts.flush_timeout_ms {
+            builder = builder.flush_timeout_ms(v as u64);
+        }
+        if let Some(v) = opts.server_lack_of_ack_timeout_ms {
+            builder = builder.server_lack_of_ack_timeout_ms(v as u64);
+        }
+        if let Some(v) = opts.stream_paused_max_wait_time_ms {
+            builder = builder.stream_paused_max_wait_time_ms(Some(v as u64));
+        }
+
+        let builder = match self.record_type {
+            RecordType::Json => builder.json(),
+            #[cfg(feature = "avro")]
+            RecordType::Avro => {
+                let schema = self.avro_schema.ok_or_else(|| {
+                    napi::Error::from_reason(
+                        "Avro record type requires avroSchema on TableProperties",
+                    )
+                })?;
+                builder.avro(schema)
+            }
+            #[cfg(not(feature = "avro"))]
+            RecordType::Avro => {
+                return Err(napi::Error::from_reason(
+                    "Avro support is not compiled in this build",
+                ))
+            }
+            RecordType::Proto => {
+                let desc = self.descriptor_proto.ok_or_else(|| {
+                    napi::Error::from_reason(
+                        "Proto record type requires descriptor_proto on TableProperties",
+                    )
+                })?;
+                builder.compiled_proto(desc)
+            }
+        };
+
+        let stream = builder
+            .build()
+            .await
+            .map_err(|e| napi::Error::from_reason(format!("Failed to create stream: {}", e)))?;
+
+        Ok(ZerobusStream {
+            inner: Arc::new(Mutex::new(Some(stream))),
+            record_type: self.record_type,
+        })
+    }
+}
+
+/// Reads the token argument of `createStreamWithPersonalAccessToken`. napi's own `String`
+/// conversion echoes a non-string value in its error, so the type is checked here to keep a
+/// mistyped token out of the message.
+#[cfg(feature = "pat-auth")]
+fn personal_access_token_from_js(token: Unknown) -> Result<String> {
+    if token.get_type()? != ValueType::String {
+        return Err(Error::new(
+            Status::StringExpected,
+            "token must be a string".to_string(),
+        ));
+    }
+    JsString::from_unknown(token)?.into_utf8()?.into_owned()
 }
 
 /// Helper function to decode base64 strings.
@@ -1702,7 +1895,8 @@ impl ZerobusSdk {
     /// Creates a new Arrow Flight stream to a Delta table.
     ///
     /// This method establishes an Arrow Flight connection to the Zerobus service
-    /// for high-performance columnar data ingestion.
+    /// for high-performance columnar data ingestion. It authenticates with OAuth only;
+    /// personal access tokens are not supported for Arrow Flight streams yet.
     ///
     /// # Arguments
     ///
