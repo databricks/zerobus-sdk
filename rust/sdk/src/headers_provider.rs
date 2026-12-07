@@ -70,12 +70,16 @@ pub trait HeadersProvider: Send + Sync {
 
     /// Whether a rejected credential can be replaced by a fresh one.
     ///
-    /// When the server rejects the credentials while a stream is being created, or
-    /// during a unary call, and recovery is on, the SDK calls
-    /// [`invalidate`](Self::invalidate) and retries once so a refreshed credential
-    /// can be sent. A provider whose credential is fixed, such as a personal access
-    /// token, returns `false` to skip that retry and surface the rejection
-    /// immediately. The default is `true`.
+    /// The SDK calls [`invalidate`](Self::invalidate) whenever the server rejects the
+    /// credentials while a stream is being created or during a unary call, whatever
+    /// the retry settings. Whether it then retries once, so a refreshed credential can
+    /// be sent, depends on this method and on the retry budget: the first open of a
+    /// stream needs an explicit `create_retries` above zero, or `recovery_retries`
+    /// above zero when `create_retries` is unset and recovery is on; a unary call needs
+    /// recovery on and `recovery_retries` above zero. Without that retry, the
+    /// rejection fails the attempt at once. A provider whose credential is fixed, such
+    /// as a personal access token, returns `false` to skip the retry and surface the
+    /// rejection immediately. The default is `true`.
     fn can_refresh(&self) -> bool {
         true
     }
