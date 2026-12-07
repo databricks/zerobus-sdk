@@ -35,6 +35,8 @@ jobs:
 
     name: Build FFI - ${{ matrix.lib_dir }}
     runs-on: ${{ matrix.runner }}
+    env:
+      FFI_FEATURES: pat-auth
     permissions:
       contents: read
       id-token: write
@@ -91,7 +93,7 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: thin
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
           CARGO_PROFILE_RELEASE_STRIP: debuginfo
-        run: cargo rustc --release -p zerobus-ffi --target ${{ matrix.target }} --crate-type cdylib --crate-type staticlib
+        run: cargo rustc --release -p zerobus-ffi --features ${{ env.FFI_FEATURES }} --target ${{ matrix.target }} --crate-type cdylib --crate-type staticlib
 
       - name: Build FFI static library (macOS cross-builds)
         if: matrix.zigbuild
@@ -99,7 +101,7 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: thin
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
           CARGO_PROFILE_RELEASE_STRIP: debuginfo
-        run: cargo-zigbuild rustc --release -p zerobus-ffi --target ${{ matrix.target }} --crate-type staticlib
+        run: cargo-zigbuild rustc --release -p zerobus-ffi --features ${{ env.FFI_FEATURES }} --target ${{ matrix.target }} --crate-type staticlib
 
       - name: Prepare artifact
         shell: bash
@@ -122,14 +124,19 @@ jobs:
             exit 1
           fi
 
+          # Match complete symbol names so the async name cannot satisfy the sync check.
           for symbol in \
             zerobus_sdk_builder_new \
             zerobus_sdk_builder_sdk_identifier \
             zerobus_sdk_builder_application_name \
             zerobus_sdk_builder_connection_per_stream \
-            zerobus_sdk_builder_build
+            zerobus_sdk_builder_build \
+            zerobus_sdk_create_stream_with_federated_token \
+            zerobus_sdk_create_arrow_stream_with_federated_token \
+            zerobus_sdk_create_stream_with_pat \
+            zerobus_sdk_create_stream_with_pat_async
           do
-            if ! LC_ALL=C grep -aFq "$symbol" "$archive"; then
+            if ! LC_ALL=C grep -aEq "_?${symbol}([^[:alnum:]_]|$)" "$archive"; then
               echo "Archive is missing required symbol: $symbol" >&2
               exit 1
             fi

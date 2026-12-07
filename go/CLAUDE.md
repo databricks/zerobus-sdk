@@ -54,6 +54,9 @@ Run from `go/`:
 - `make lint` — go vet + cargo clippy
 - `make fmt` — gofmt + cargo fmt
 
+Go builds, lints, and tests the FFI with the `pat-auth` Cargo feature. The Go API
+is always available, so any separately built FFI archive must enable `pat-auth` too.
+
 ## FFI boundary: cgo + static linking
 
 This is the most memory-management-sensitive wrapper. Key considerations:
@@ -138,8 +141,8 @@ Go SDK is safe for concurrent use from multiple goroutines. Internal synchroniza
 ## Release
 
 - Version source: git tag only (no version file in Go).
-- Dispatch `release-go.yml` (`workflow_dispatch`) on the version-bump branch. It builds FFI archives from `rust/` and uploads `go-lib-*` artifacts; it does not create a tag, and pushing `go/v*` does not start it. Commit the `.a` files into `go/lib/` on that branch, merge, then create the signed `go/v<semver>` tag once on the merge commit.
-- Go modules resolve via git (pkg.go.dev needs no registry upload). The tagged commit is the module, so `go/lib/` must already be in git before the tag. Never move a `go/v*` tag (Go checksum database).
+- Dispatch `release-go.yml` (`workflow_dispatch`) on the version-bump branch. It builds FFI archives from `rust/` with `pat-auth` and uploads `go-lib-*` artifacts; it does not create a tag, and pushing `go/v*` does not start it. Commit the `.a` files into `go/lib/` on that branch, merge, then create the signed `go/v<semver>` tag once on the merge commit.
+- Go modules resolve via git (pkg.go.dev needs no registry upload). Before merging any Go change that needs new FFI symbols, dispatch the workflow on that branch and commit the refreshed archives there, even outside a version-bump PR. The tagged commit is the module, so `go/lib/` must already be in git before the tag. Never move a `go/v*` tag (Go checksum database).
 - The publisher Go job scans and uploads `go-libs-scanned`. It is not the source of the tagged libs and does not cut a GitHub Release.
 - Do not wait on an `ffi/v*` GitHub Release. That release is for C++/FFI consumers; Go rebuilds FFI from `rust/` on the version-bump branch.
 - On version bump PR: move `NEXT_CHANGELOG.md` contents to `CHANGELOG.md`, reset `NEXT_CHANGELOG.md`.

@@ -27,9 +27,13 @@ This document covers Go-specific development setup and workflow.
    ```
 
    This will:
-   - Build the Rust FFI layer
+   - Build the Rust FFI layer with its required `pat-auth` feature
    - Compile the Go SDK
    - Create a self-contained static library
+
+   The Go API always includes PAT support. A separately built FFI archive that omits
+   `pat-auth` makes every Go program fail to link, including OAuth-only programs. Run
+   `go generate` or rebuild it with `cargo build --release --features pat-auth`.
 
 3. **Run tests:**
    ```bash
@@ -62,7 +66,7 @@ make lint
 
 This runs:
 - `go vet ./...` to catch common Go mistakes
-- `cargo clippy` to catch common Rust issues
+- `cargo clippy --features pat-auth` to catch common Rust issues in the FFI configuration shipped by Go
 
 ## Testing
 

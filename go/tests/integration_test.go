@@ -111,10 +111,14 @@ func TestSuccessfulStreamCreationWithPersonalAccessToken(t *testing.T) {
 	}
 	defer stream.Close()
 
-	if got, want := mockServer.GetLastAuthorization(), "Bearer "+testPersonalAccessToken; got != want {
+	auths := mockServer.GetStreamAuths()
+	if len(auths) != 1 {
+		t.Fatalf("got %d stream attempts, want 1", len(auths))
+	}
+	if got, want := auths[0].Authorization, "Bearer "+testPersonalAccessToken; got != want {
 		t.Errorf("authorization metadata = %q, want %q", got, want)
 	}
-	if got := mockServer.GetLastTableNameHeader(); got != testTableName {
+	if got := auths[0].TableName; got != testTableName {
 		t.Errorf("x-databricks-zerobus-table-name metadata = %q, want %q", got, testTableName)
 	}
 
@@ -356,7 +360,11 @@ func TestPersonalAccessTokenAuthRejectionIsTerminal(t *testing.T) {
 	if strings.Contains(err.Error(), testPersonalAccessToken) {
 		t.Errorf("error message must not contain the token: %v", err)
 	}
-	if got, want := mockServer.GetLastAuthorization(), "Bearer "+testPersonalAccessToken; got != want {
+	auths := mockServer.GetStreamAuths()
+	if len(auths) != 1 {
+		t.Fatalf("got %d stream attempts, want 1", len(auths))
+	}
+	if got, want := auths[0].Authorization, "Bearer "+testPersonalAccessToken; got != want {
 		t.Errorf("authorization metadata = %q, want %q", got, want)
 	}
 }

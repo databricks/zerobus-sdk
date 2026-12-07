@@ -373,6 +373,12 @@ The Go SDK consists of three layers:
 
 > **Private Preview.** PAT authentication for Zerobus requires server-side enablement.
 
+The Go SDK builds its bundled FFI archives with the FFI's `pat-auth` feature. The Go
+API is always available, so a separately built archive that omits the feature causes
+every Go program, including OAuth-only programs that never call the PAT API, to fail to
+link with `undefined reference to zerobus_sdk_create_stream_with_pat`. Run `go generate`
+or rebuild the archive with `cargo build --release --features pat-auth` before linking it.
+
 Use `CreateStreamWithPersonalAccessToken` to authenticate with a Databricks personal
 access token (PAT). Create the PAT with the `zerobus` API scope in the workspace that
 the Zerobus endpoint belongs to. The SDK sends it as a bearer token when it creates or
@@ -1667,6 +1673,13 @@ git clone https://github.com/databricks/zerobus-sdk.git
 cd zerobus-sdk/go
 make build
 ```
+
+The Go build and `go generate` enable the FFI's `pat-auth` Cargo feature. If you
+build and link your own FFI archive, pass `--features pat-auth` to Cargo. An archive
+without that feature is incompatible with this Go module and makes every program fail to
+link with `undefined reference to zerobus_sdk_create_stream_with_pat`, even if it uses
+only OAuth. `go generate` detects the missing symbol and rebuilds the archive with the
+required feature.
 
 ### Build Specific Components
 

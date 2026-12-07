@@ -16,14 +16,6 @@
   `CreateArrowStreamWithFederatedToken`. The SDK exchanges the IdP token for a
   Zerobus-scoped Databricks token (RFC 8693), caches it, and refreshes it before
   it expires ([#1069](https://github.com/databricks/zerobus-sdk/issues/1069)).
-- Added personal access token (PAT) authentication for JSON and protobuf streams
-  (Private Preview). PAT authentication for Zerobus requires server-side enablement.
-  Call `CreateStreamWithPersonalAccessToken` with a Databricks PAT created with the
-  `zerobus` API scope. The SDK sends the token as given, never refreshes or logs it,
-  and fails stream creation or recovery with a non-retryable error once the token is
-  rejected, expired, or revoked. Not available for Arrow Flight streams. See
-  `examples/json/pat/`.
-
 - Behavior change (no API change): stream creation and recovery retries now wait
   `RecoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
   `RecoveryBackoffMs` interval. The wait is never shorter than `RecoveryBackoffMs`; with
@@ -37,6 +29,14 @@
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `RecoveryRetries`.
+
+- Added personal access token (PAT) authentication for JSON and protobuf streams
+  (Private Preview). PAT authentication for Zerobus requires server-side enablement.
+  Call `CreateStreamWithPersonalAccessToken` with a Databricks PAT created with the
+  `zerobus` API scope. The SDK sends the token as given, never refreshes or logs it,
+  and fails stream creation or recovery with a non-retryable error once the token is
+  rejected, expired, or revoked. Not available for Arrow Flight streams. See
+  `examples/json/pat/`.
 
 ### Deprecations
 
@@ -77,7 +77,10 @@
 ### Internal Changes
 
 - Added the cgo binding for the FFI's `zerobus_sdk_create_stream_with_pat`; the
-  bundled `lib/` archives export it from this release.
+  bundled `lib/` archives are built with the FFI's `pat-auth` feature and export it.
+  From-source builders who link a separately built archive must enable `pat-auth` too:
+  without it, every Go program (including an OAuth-only program) fails to link. Run
+  `go generate` or build the archive with `cargo build --release --features pat-auth`.
 
 ### API Changes
 

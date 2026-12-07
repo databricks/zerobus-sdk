@@ -338,7 +338,14 @@ func (s *ZerobusSdk) CreateStream(
 		return nil, err
 	}
 
-	return newZerobusStream(ptr), nil
+	stream := &ZerobusStream{ptr: ptr}
+
+	// Set up finalizer for automatic cleanup
+	runtime.SetFinalizer(stream, func(st *ZerobusStream) {
+		st.Close()
+	})
+
+	return stream, nil
 }
 
 // CreateStreamWithPersonalAccessToken creates a new JSON or Protocol Buffer stream
@@ -409,11 +416,20 @@ func (s *ZerobusSdk) CreateStreamWithPersonalAccessToken(
 		token,
 		options,
 	)
+	// The FFI borrows the SDK until the call returns.
+	runtime.KeepAlive(s)
 	if err != nil {
 		return nil, err
 	}
 
-	return newZerobusStream(ptr), nil
+	stream := &ZerobusStream{ptr: ptr}
+
+	// Set up finalizer for automatic cleanup
+	runtime.SetFinalizer(stream, func(st *ZerobusStream) {
+		st.Close()
+	})
+
+	return stream, nil
 }
 
 // HeadersProvider is an interface for providing custom authentication headers.
@@ -547,17 +563,14 @@ func (s *ZerobusSdk) CreateStreamWithFederatedToken(
 		return nil, err
 	}
 
-	return newZerobusStream(ptr), nil
-}
-
-// newZerobusStream wraps an FFI stream handle and closes it when the stream is
-// garbage collected without an explicit Close.
-func newZerobusStream(ptr unsafe.Pointer) *ZerobusStream {
 	stream := &ZerobusStream{ptr: ptr}
+
+	// Set up finalizer for automatic cleanup
 	runtime.SetFinalizer(stream, func(st *ZerobusStream) {
 		st.Close()
 	})
-	return stream
+
+	return stream, nil
 }
 
 // IngestRecord ingests a record into the stream and returns an acknowledgment.
