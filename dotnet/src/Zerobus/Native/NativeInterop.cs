@@ -14,6 +14,7 @@ namespace Databricks.Zerobus.Native;
 internal static class NativeInterop
 {
     private const int StackAllocThresholdBytes = 4096;
+    private const string MissingPatFeatureMessage = "The native Zerobus library was built without the 'pat-auth' feature. Rebuild it with --features pat-auth to use personal access token authentication.";
 
     private static readonly ulong MaxUnixTimeMs = (ulong)DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
 
@@ -168,36 +169,25 @@ internal static class NativeInterop
 
         var handle = GCHandle.Alloc(callbackDelegate);
 
-        try
+        fixed (byte* descPtr = descriptorProto)
         {
-            fixed (byte* descPtr = descriptorProto)
+            var result = new CResult();
+            if (!NativeMethods.SdkCreateStreamAsync(
+                    sdkPtr,
+                    tableName,
+                    descPtr,
+                    (nuint)descriptorProto.Length,
+                    clientId,
+                    clientSecret,
+                    ref options,
+                    callbackDelegate,
+                    IntPtr.Zero,
+                    ref result))
             {
-                var result = new CResult();
-                if (!NativeMethods.SdkCreateStreamAsync(
-                        sdkPtr,
-                        tableName,
-                        descPtr,
-                        (nuint)descriptorProto.Length,
-                        clientId,
-                        clientSecret,
-                        ref options,
-                        callbackDelegate,
-                        IntPtr.Zero,
-                        ref result))
-                {
-                    var ex = ToException(ref result)
-                             ?? new ZerobusException("Failed to schedule async stream creation", isRetryable: false);
-                    tcs.TrySetException(ex);
-                }
+                var ex = ToException(ref result)
+                         ?? new ZerobusException("Failed to schedule async stream creation", isRetryable: false);
+                tcs.TrySetException(ex);
             }
-        }
-        catch
-        {
-            // The continuation that frees the handle is registered only after the call
-            // returns, so a managed exception here (for example EntryPointNotFoundException
-            // from a stale native library) would otherwise leak it.
-            handle.Free();
-            throw;
         }
 
         _ = tcs.Task.ContinueWith(
@@ -210,6 +200,7 @@ internal static class NativeInterop
 
         return tcs.Task;
     }
+
 
     /// <summary>
     /// Creates a stream with a personal access token.
@@ -224,16 +215,23 @@ internal static class NativeInterop
         var result = new CResult();
         IntPtr ptr;
 
-        fixed (byte* descPtr = descriptorProto)
+        try
         {
-            ptr = NativeMethods.SdkCreateStreamWithPersonalAccessToken(
-                sdkPtr,
-                tableName,
-                descPtr,
-                (nuint)descriptorProto.Length,
-                token,
-                ref options,
-                ref result);
+            fixed (byte* descPtr = descriptorProto)
+            {
+                ptr = NativeMethods.SdkCreateStreamWithPersonalAccessToken(
+                    sdkPtr,
+                    tableName,
+                    descPtr,
+                    (nuint)descriptorProto.Length,
+                    token,
+                    ref options,
+                    ref result);
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false);
         }
 
         if (ptr == IntPtr.Zero)
@@ -275,7 +273,10 @@ internal static class NativeInterop
             fixed (byte* descPtr = descriptorProto)
             {
                 var result = new CResult();
-                if (!NativeMethods.SdkCreateStreamWithPersonalAccessTokenAsync(
+                bool scheduled;
+                try
+                {
+                    scheduled = NativeMethods.SdkCreateStreamWithPersonalAccessTokenAsync(
                         sdkPtr,
                         tableName,
                         descPtr,
@@ -284,7 +285,14 @@ internal static class NativeInterop
                         ref options,
                         callbackDelegate,
                         IntPtr.Zero,
-                        ref result))
+                        ref result);
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false);
+                }
+
+                if (!scheduled)
                 {
                     var ex = ToException(ref result)
                              ?? new ZerobusException("Failed to schedule async stream creation with personal access token", isRetryable: false);
@@ -294,9 +302,7 @@ internal static class NativeInterop
         }
         catch
         {
-            // The continuation that frees the handle is registered only after the call
-            // returns, so a managed exception here (for example EntryPointNotFoundException
-            // from a stale native library) would otherwise leak it.
+            // The completion continuation has not been registered yet.
             handle.Free();
             throw;
         }
@@ -371,39 +377,26 @@ internal static class NativeInterop
 
         var callbackHandle = GCHandle.Alloc(completionCallback);
 
-        try
+        fixed (byte* descPtr = descriptorProto)
         {
-            fixed (byte* descPtr = descriptorProto)
+            var result = new CResult();
+            if (!NativeMethods.SdkCreateStreamWithHeadersProviderAsync(
+                    sdkPtr,
+                    tableName,
+                    descPtr,
+                    (nuint)descriptorProto.Length,
+                    headersCallback,
+                    userData,
+                    freeUserData,
+                    ref options,
+                    completionCallback,
+                    IntPtr.Zero,
+                    ref result))
             {
-                var result = new CResult();
-                if (!NativeMethods.SdkCreateStreamWithHeadersProviderAsync(
-                        sdkPtr,
-                        tableName,
-                        descPtr,
-                        (nuint)descriptorProto.Length,
-                        headersCallback,
-                        userData,
-                        freeUserData,
-                        ref options,
-                        completionCallback,
-                        IntPtr.Zero,
-                        ref result))
-                {
-                    var ex = ToException(ref result)
-                             ?? new ZerobusException("Failed to schedule async stream creation with headers provider", isRetryable: false);
-                    tcs.TrySetException(ex);
-                }
+                var ex = ToException(ref result)
+                         ?? new ZerobusException("Failed to schedule async stream creation with headers provider", isRetryable: false);
+                tcs.TrySetException(ex);
             }
-        }
-        catch
-        {
-            // The continuation that frees the completion-callback handle is registered
-            // only after the call returns, so a managed exception here (for example
-            // EntryPointNotFoundException from a stale native library) would otherwise
-            // leak it. The bridge handle is owned by the caller until the native call
-            // is entered and is not touched here.
-            callbackHandle.Free();
-            throw;
         }
 
         _ = tcs.Task.ContinueWith(

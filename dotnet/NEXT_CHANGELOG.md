@@ -14,9 +14,8 @@
 - Added personal access token (PAT) authentication (Private Preview). PAT
   authentication for Zerobus requires server-side enablement. Pass a Databricks
   PAT created with the `zerobus` API scope to the new `*WithPersonalAccessToken`
-  stream factories. The token is sent as a bearer token and is never logged or
-  included in error messages. It cannot be refreshed, so an expired or revoked
-  token fails stream creation or recovery with a non-retryable
+  stream factories. The token is sent as a bearer token and cannot be refreshed,
+  so an expired or revoked token fails stream creation or recovery with a non-retryable
   `ZerobusException`. Uses the FFI's new `zerobus_sdk_create_stream_with_pat` and
   `zerobus_sdk_create_stream_with_pat_async` entry points. See the new
   `examples/JsonPat` example.
@@ -49,11 +48,6 @@
   (`CreateStreamWithHeadersProviderAsync`) creation paths. Tracks the FFI
   signature change to `zerobus_sdk_create_stream_with_headers_provider` and
   `zerobus_sdk_create_stream_with_headers_provider_async`. No public API change.
-- Asynchronous stream creation (`CreateStreamAsync`,
-  `CreateStreamWithHeadersProviderAsync` and the new
-  `CreateStreamWithPersonalAccessTokenAsync`) no longer leaks the completion
-  callback's `GCHandle` when the native call throws before scheduling, for
-  example `EntryPointNotFoundException` from a stale native library.
 
 ### Documentation
 
@@ -76,6 +70,7 @@
 
 - Made the .NET release workflow build-only, consistent with the other SDKs. It now packs the NuGet package and uploads it as an artifact; publishing and the GitHub Release happen downstream.
 - Pin the full NuGet restore graph with `packages.lock.json` and fail CI restore when the lock files are stale (`RestoreLockedMode`).
+- The bundled native libraries are built with the FFI's `pat-auth` feature, which exports the personal access token entry points.
 
 ### API Changes
 

@@ -51,8 +51,6 @@
   -->
   <!--
     Only run for the first TFM to avoid duplicate cargo builds.
-    The script also has its own up-to-date check, so the second TFM invocation
-    would be a no-op anyway, but this keeps the build log cleaner.
   -->
   <Target Name="BuildNativeLibrary"
     BeforeTargets="Build"

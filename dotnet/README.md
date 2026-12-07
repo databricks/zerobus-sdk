@@ -76,6 +76,9 @@ To skip the automatic native build (e.g. when the library is pre-built):
 dotnet build -p:SkipNativeBuild=true
 ```
 
+To use PAT authentication with a pre-built library, build it with the FFI's
+`pat-auth` feature; see [Native Library Setup](#native-library-setup).
+
 ## API Reference
 
 ### `ZerobusSdk`
@@ -178,9 +181,8 @@ using var stream = sdk.CreateStreamWithHeadersProvider(
 The `*WithPersonalAccessToken` factories authenticate with a Databricks personal access
 token (PAT). Create the PAT with the `zerobus` API scope in the workspace that the Zerobus
 endpoint belongs to. The SDK sends it as a bearer token when it creates or recovers a
-stream. It does not exchange, cache, or refresh the token, and it never logs the token or
-includes it in error messages. Once the token expires or is revoked, creating or recovering
-a stream fails with a non-retryable `ZerobusException` (`IsRetryable` is `false`); create a
+stream. It does not exchange or refresh the token. Once the token expires or is revoked,
+creating or recovering a stream fails with a non-retryable `ZerobusException` (`IsRetryable` is `false`); create a
 new stream with a new token. A `null` token throws `ArgumentNullException`, and an empty
 token throws a non-retryable `ZerobusException`.
 
@@ -515,9 +517,17 @@ rest of the producer setup.
 The native `zerobus_ffi` shared library is built automatically when you run `dotnet build`. The MSBuild target invokes `build_native.sh`, which:
 
 1. Detects your OS and architecture
-2. Runs `cargo build --release` in the `zerobus-ffi` crate
+2. Runs `cargo build --release --features pat-auth` in the `zerobus-ffi` crate
 3. Copies the shared library (`.dylib` / `.so` / `.dll`) to `src/Zerobus/runtimes/<RID>/native/`
-4. Skips the rebuild if the library is already up to date
+4. Uses Cargo's incremental build to avoid recompiling unchanged dependencies
+
+The FFI's `pat-auth` feature exports the personal access token entry points that the
+`*WithPersonalAccessToken` methods call. The SDK's build and its NuGet package always
+include it. If you supply your own `libzerobus_ffi` (for example with
+`-p:SkipNativeBuild=true`), build it with
+`cargo build -p zerobus-ffi --release --features pat-auth`; otherwise the PAT methods
+throw a non-retryable `ZerobusException` that names the required feature. OAuth and
+custom-headers stream factories do not require `pat-auth`.
 
 ### Manual Build
 
@@ -526,7 +536,7 @@ You can also run the script directly:
 ```bash
 cd dotnet
 ./build_native.sh           # Build for current platform
-./build_native.sh --force   # Force rebuild
+./build_native.sh --force   # Compatibility alias for a normal build
 ```
 
 ### Runtime Directories

@@ -533,8 +533,8 @@ public sealed class ZerobusSdk : IDisposable
     /// <para>
     /// Create the PAT with the <c>zerobus</c> API scope in the workspace that the Zerobus
     /// endpoint belongs to. The SDK sends it as a bearer token when it creates or recovers
-    /// the stream, and never logs it or includes it in error messages. The SDK cannot
-    /// refresh a PAT: once it expires or is revoked, creating or recovering the stream fails
+    /// the stream. The SDK cannot refresh a PAT: once it expires or is revoked, creating or
+    /// recovering the stream fails
     /// with a non-retryable <see cref="ZerobusException"/>
     /// (<see cref="ZerobusException.IsRetryable"/> is <c>false</c>).
     /// </para>

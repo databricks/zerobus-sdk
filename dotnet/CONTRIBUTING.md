@@ -61,7 +61,7 @@ make lint
 ```
 
 This runs:
-- Rust linting via `cargo clippy --all -- -D warnings`
+- Rust linting via `cargo clippy --all --features pat-auth -- -D warnings`
 - .NET lint target currently prints a message and does not run standalone analyzers
 
 ## Testing
@@ -73,7 +73,7 @@ make test
 ```
 
 This runs:
-- Rust FFI tests via `cargo test`
+- Rust FFI tests via `cargo test --features pat-auth`
 - .NET tests via `dotnet test -p:SkipNativeBuild=true`
 
 ### Running Tests Individually
@@ -111,14 +111,17 @@ When making FFI-related changes:
 ### Native Build Notes
 
 - `dotnet build` automatically invokes `build_native.sh` from MSBuild.
-- To skip automatic native build (for example, when a prebuilt library is already present):
+- `build_native.sh`, the release workflow, and `make lint` / `make test` build the FFI
+  with its `pat-auth` feature, which exports the PAT entry points that
+  `src/Zerobus/Native/` binds. A new cargo invocation for the .NET SDK needs it too.
+- To skip automatic native build when a prebuilt library is already present, use the
+  command below. PAT factories require the library to be built with `--features pat-auth`;
+  OAuth and custom-headers factories work without it.
   ```bash
   dotnet build -p:SkipNativeBuild=true
   ```
-- To force a native rebuild:
-  ```bash
-  ./build_native.sh --force
-  ```
+- The script invokes Cargo on every build so that Cargo can detect changes to any
+  dependency and apply the correct features. `--force` remains a compatibility alias.
 
 ## NuGet lock files
 
@@ -150,7 +153,7 @@ Available make targets:
 
 - `make build` - Build both Rust FFI and .NET SDK
 - `make build-rust` - Build only the Rust FFI layer
-- `make build-rust-force` - Force rebuild Rust FFI artifacts
+- `make build-rust-force` - Compatibility alias for `make build-rust`
 - `make build-dotnet` - Build only the .NET SDK
 - `make clean` - Remove build artifacts
 - `make fmt` - Format all code (Rust and .NET)
