@@ -67,10 +67,19 @@ type MockZerobusServer struct {
 	lastUserAgent      string
 	lastUserAgentMutex sync.RWMutex
 
+	// Authentication headers observed on each incoming stream, in order.
+	streamAuths      []StreamAuth
+	streamAuthsMutex sync.Mutex
 	// Last authentication metadata observed on an incoming stream.
 	lastAuthorization   string
 	lastTableNameHeader string
 	lastAuthMutex       sync.RWMutex
+}
+
+// StreamAuth is the authentication metadata one incoming stream carried.
+type StreamAuth struct {
+	Authorization string
+	TableName     string
 }
 
 // NewMockZerobusServer creates a new mock server
@@ -106,6 +115,13 @@ func (m *MockZerobusServer) GetWriteCount() uint64 {
 	m.writeCountMutex.Lock()
 	defer m.writeCountMutex.Unlock()
 	return m.writeCount
+}
+
+// GetStreamAuths returns the authentication headers of every stream received so far.
+func (m *MockZerobusServer) GetStreamAuths() []StreamAuth {
+	m.streamAuthsMutex.Lock()
+	defer m.streamAuthsMutex.Unlock()
+	return append([]StreamAuth(nil), m.streamAuths...)
 }
 
 // GetLastUserAgent returns the most recent user-agent observed on a stream.
@@ -157,6 +173,9 @@ func (m *MockZerobusServer) Reset() {
 	m.lastUserAgent = ""
 	m.lastUserAgentMutex.Unlock()
 
+	m.streamAuthsMutex.Lock()
+	m.streamAuths = nil
+	m.streamAuthsMutex.Unlock()
 	m.lastAuthMutex.Lock()
 	m.lastAuthorization = ""
 	m.lastTableNameHeader = ""
@@ -171,6 +190,18 @@ func (m *MockZerobusServer) EphemeralStream(stream pb.Zerobus_EphemeralStreamSer
 			m.lastUserAgent = values[0]
 			m.lastUserAgentMutex.Unlock()
 		}
+		first := func(key string) string {
+			if values := incoming.Get(key); len(values) > 0 {
+				return values[0]
+			}
+			return ""
+		}
+		m.streamAuthsMutex.Lock()
+		m.streamAuths = append(m.streamAuths, StreamAuth{
+			Authorization: first("authorization"),
+			TableName:     first("x-databricks-zerobus-table-name"),
+		})
+		m.streamAuthsMutex.Unlock()
 		m.lastAuthMutex.Lock()
 		m.lastAuthorization = firstMetadataValue(incoming, "authorization")
 		m.lastTableNameHeader = firstMetadataValue(incoming, "x-databricks-zerobus-table-name")

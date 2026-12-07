@@ -10,6 +10,18 @@
   `ArrowStreamConfigurationOptions.ipcCompression` unset now means `IpcCompressionType.Zstd`
   instead of no compression. To keep sending uncompressed payloads, set it to the new
   `IpcCompressionType.None`.
+- `getToken()` returns the table-scoped OAuth token the SDK uses for its streams,
+  with its expiry, to authenticate Zerobus' other [API
+  protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
+  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
+- Added personal access token (PAT) authentication (Private Preview). PAT
+  authentication for Zerobus requires server-side enablement.
+  Call `createStreamWithPersonalAccessToken(tableProperties, token, options)` to
+  authenticate a JSON, protobuf, or Avro stream with a Databricks PAT created with the
+  `zerobus` API scope. The token stays in the native layer, never passing through a
+  JavaScript callback, and the SDK never exchanges, caches, or refreshes it. Every build
+  includes it; no extra build feature is needed. Arrow Flight streams do not support PAT
+  authentication yet. See `examples/json/pat.ts`.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
@@ -26,6 +38,11 @@
   window close to the previous one, lower `recoveryRetries`.
 
 ### Bug Fixes
+
+- A stream that authenticates with OAuth now gives up on a token request after 30
+  seconds with a retryable error, even when `recoveryTimeoutMs` is longer. A token
+  endpoint that never answered previously held the attempt until `recoveryTimeoutMs`
+  (15 seconds by default, so the default is unaffected).
 
 ### Documentation
 
@@ -46,3 +63,9 @@
 ### API Changes
 
 - `IpcCompressionType` gains `None` (`-1`), which disables IPC compression.
+- Add `getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId)` and
+  the `OAuthToken` class (`accessToken`, `expiresAt`), which `util.inspect` prints
+  with the access token redacted.
+- Added `ZerobusSdk.createStreamWithPersonalAccessToken(tableProperties, token, options?)`,
+  returning a `ZerobusStream`. It rejects an empty token before connecting (Private
+  Preview).

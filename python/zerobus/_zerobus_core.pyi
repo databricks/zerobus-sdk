@@ -268,6 +268,16 @@ class IdpSupplier:
         cache_identity: str,
     ) -> None: ...
 
+def get_token(
+    workspace_url: str,
+    table_name: str,
+    client_id: str,
+    client_secret: str,
+    workspace_id: str,
+) -> Tuple[str, Optional[int]]:
+    """Backs ``zerobus.get_token``; returns ``(access_token, expires_at_unix_ms)``."""
+    ...
+
 # =============================================================================
 # SYNC SDK
 # =============================================================================
@@ -834,6 +844,17 @@ class aio:
                 A new ZerobusStream
             """
             ...
+
+    @staticmethod
+    async def get_token(
+        workspace_url: str,
+        table_name: str,
+        client_id: str,
+        client_secret: str,
+        workspace_id: str,
+    ) -> Tuple[str, Optional[int]]:
+        """Backs ``zerobus.sdk.aio.get_token``; returns ``(access_token, expires_at_unix_ms)``."""
+        ...
 
 # Arrow Flight
 

@@ -39,6 +39,12 @@ type definitions automatically. The package entry point is `wrapper.js` (not the
 The `avro` and `arrow-flight` Cargo features are off by default for a from-source `npm run build`,
 but CI and release builds enable both (`npm run build:all`), so published binaries include them.
 
+Personal access token (PAT) authentication (Private Preview; needs server-side enablement) is
+compiled in unconditionally: `typescript/Cargo.toml` enables the SDK's `pat-auth` feature on the
+`databricks-zerobus-ingest-sdk` dependency, with no forwarding Cargo feature, so every build
+(including a plain `npm run build`) ships `createStreamWithPersonalAccessToken()`. Arrow Flight
+streams do not support PAT yet.
+
 ## Build commands
 
 Run from `typescript/`:

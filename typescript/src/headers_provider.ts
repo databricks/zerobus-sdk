@@ -5,6 +5,9 @@
  * stream creation and stores the returned tuples. Returning a Promise, or
  * passing a class with async `getHeaders()`, is not supported and can terminate
  * the process. Token refresh is not currently wired through this callback.
+ *
+ * A personal access token (Private Preview) does not need a custom provider: pass it to
+ * `createStreamWithPersonalAccessToken()`, which keeps the token in the native layer.
  */
 export interface HeadersProvider {
     /**
@@ -35,7 +38,16 @@ export interface HeadersProvider {
  * );
  * ```
  *
- * How to use custom authentication (PAT or a static token):
+ * How to use a personal access token (Private Preview):
+ * ```typescript
+ * const stream = await sdk.createStreamWithPersonalAccessToken(
+ *     tableProperties,
+ *     process.env.DATABRICKS_TOKEN!,
+ *     options
+ * );
+ * ```
+ *
+ * How to use other custom authentication (e.g. a static token):
  * ```typescript
  * const stream = await sdk.createStream(
  *     tableProperties,
