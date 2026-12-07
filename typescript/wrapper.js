@@ -45,17 +45,6 @@ class ZerobusSdk {
     );
     return new ZerobusStream(nativeStream, encoder);
   }
-  /**
-   * Private Preview: creates a stream authenticated with a personal access token.
-   * See wrapper.d.ts for the full contract.
-   */
-  async createStreamWithPersonalAccessToken(tableProperties, token, options) {
-    const encoder = makeEncoder(tableProperties && tableProperties.avroSchema);
-    const nativeStream = await this._native.createStreamWithPersonalAccessToken(
-      tableProperties, token, options
-    );
-    return new ZerobusStream(nativeStream, encoder);
-  }
   async recreateStream(stream) {
     const nativeStream = await this._native.recreateStream(stream._native);
     return new ZerobusStream(nativeStream, stream._avro);
@@ -77,6 +66,19 @@ async function getToken(workspaceUrl, tableName, clientId, clientSecret, workspa
   const raw = await native.getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
   const expiresAt = raw.expiresAtMs == null ? undefined : new Date(raw.expiresAtMs);
   return new OAuthToken(raw.accessToken, expiresAt);
+}
+
+// Personal access token streams (Private Preview; contract in wrapper.d.ts) are forwarded
+// only when the native binding defines the method. A binding built without the `pat-auth`
+// Cargo feature defines one that throws an error naming the feature.
+if (typeof native.ZerobusSdk.prototype.createStreamWithPersonalAccessToken === 'function') {
+  ZerobusSdk.prototype.createStreamWithPersonalAccessToken = async function (tableProperties, token, options) {
+    const encoder = makeEncoder(tableProperties && tableProperties.avroSchema);
+    const nativeStream = await this._native.createStreamWithPersonalAccessToken(
+      tableProperties, token, options
+    );
+    return new ZerobusStream(nativeStream, encoder);
+  };
 }
 
 // Forward Arrow Flight only when the native binding was built with it, so feature

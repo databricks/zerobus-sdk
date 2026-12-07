@@ -644,7 +644,10 @@ The SDK automatically fetches access tokens and includes these headers:
 ### Personal access token (Private Preview)
 
 > **Private Preview.** PAT authentication for Zerobus requires server-side
-> enablement. It is compiled into every build, so no extra build feature is needed.
+> enablement and the `pat-auth` Cargo feature. Published npm binaries and
+> `npm run build:all` include it. A source build can enable it with
+> `npm run build -- --features pat-auth`; the default `npm run build` leaves it off
+> and the method reports that the feature is required.
 
 Use `createStreamWithPersonalAccessToken()` to authenticate with a Databricks personal
 access token (PAT). Create the PAT with the `zerobus` API scope in the workspace that the

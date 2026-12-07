@@ -34,7 +34,9 @@ export declare class ZerobusSdk extends NativeZerobusSdk {
   /**
    * Creates a stream authenticated with a Databricks personal access token (PAT).
    *
-   * **Private Preview:** PAT authentication for Zerobus requires server-side enablement.
+   * **Private Preview:** PAT authentication requires server-side enablement and the
+   * `pat-auth` Cargo feature. Published packages and `npm run build:all` include it;
+   * for a source build, use `npm run build -- --features pat-auth`.
    *
    * Create the PAT with the `zerobus` API scope in the workspace that the Zerobus endpoint
    * belongs to. The SDK sends it as a bearer token when it creates or recovers a stream; it
