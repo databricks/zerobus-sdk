@@ -173,8 +173,10 @@ impl GrpcStatus {
         }
     }
 
-    /// The delay the server asked for before a retry, from its `RetryInfo`.
-    pub(crate) fn retry_delay(&self) -> Option<Duration> {
+    /// Returns the delay the server asked for before a retry, from the
+    /// `google.rpc.RetryInfo` detail of the status, or `None` when the server
+    /// sent none. The status code does not matter: any status can carry it.
+    pub fn retry_delay(&self) -> Option<Duration> {
         self.retry_delay
     }
 

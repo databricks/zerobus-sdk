@@ -170,6 +170,17 @@ const UNRETRIABLE_STATUS_CODES: &[GrpcCode] = &[
 ];
 
 impl ZerobusError {
+    /// Returns the gRPC status behind this error, or `None` for errors that do
+    /// not come from a gRPC status, such as local validation or token errors.
+    pub fn grpc_status(&self) -> Option<&GrpcStatus> {
+        match self {
+            ZerobusError::CreateStreamError(status)
+            | ZerobusError::StreamClosedError(status)
+            | ZerobusError::UnaryIngestError(status) => Some(status),
+            _ => None,
+        }
+    }
+
     /// The delay the server asked for before a retry, when this is a
     /// `ResourceExhausted` status that carried a `RetryInfo`.
     pub(crate) fn server_retry_delay(&self) -> Option<std::time::Duration> {

@@ -49,7 +49,6 @@ impl ZerobusStream {
         callback_tx: Option<tokio::sync::mpsc::UnboundedSender<CallbackMessage>>,
         initial_last_acked_offset: OffsetId,
         stream_stats: Arc<StreamStatsState>,
-        expected_close: Arc<AtomicBool>,
         request_half_closed: Arc<AtomicBool>,
         #[cfg_attr(not(feature = "test-hooks"), allow(unused_variables))] hooks: TeardownHooks,
     ) -> tokio::task::JoinHandle<ZerobusResult<()>> {
@@ -200,13 +199,12 @@ impl ZerobusStream {
                         ));
                         if close_announced {
                             // An announced end is a rotation: it recovers like the rotation
-                            // deadline does, and without recovery the supervisor fails the stream
-                            // without recording it.
+                            // deadline does. Without recovery it fails the stream, and the
+                            // supervisor records that failure.
                             info!("Server closed the stream after its close signal.");
                             if options.recovery {
                                 break 'recv_loop;
                             }
-                            expected_close.store(true, Ordering::Relaxed);
                             return Err(error);
                         }
                         info!("Server closed the stream without errors.");

@@ -1284,13 +1284,15 @@ println!("last acked offset: {:?}", stats.last_acked_offset);
 println!("reconnects: {}", stats.reconnects);
 if let Some(err) = &stats.last_error {
     println!("last error ({}): {}", if err.is_retryable { "retryable" } else { "terminal" }, err.message);
+    println!("status code: {:?}, server retry delay: {:?}", err.grpc_code(), err.retry_delay());
 }
 ```
 
 - `records_in_flight` counts records accepted by ingest and not yet acknowledged. It counts records, not batches, and counting starts when a batch is admitted, not when it reaches the wire. A record whose ingest call returned an error is not counted, unless its batch was already retained for replay or terminal handling. Records retained after a terminal failure, or left unacknowledged at close, stay counted. A partially acknowledged Arrow batch counts only its unacknowledged rows.
 - `last_acked_offset` is the offset of the most recent batch the server fully acknowledged. It is `None` until the first acknowledgment and never decreases.
 - `reconnects` counts automatic recoveries that completed successfully. The initial stream creation is not counted.
-- `last_error` is the most recent error the stream recorded, including errors that were recovered from. It is kept after a successful recovery. Some server closes are expected and not recorded: the end of a graceful gRPC rotation (a close signal followed by end of stream) with recovery on or off, a graceful Arrow rotation, the rotation error returned when the caller closes during an Arrow rotation, and the end of stream that answers the caller's own close when the request was half-closed and every record was acknowledged. An end of stream the server sends on its own during `close()` is recorded if it arrives before the request is half-closed. After the half-close, with every record acknowledged, it cannot be told apart from the answer to the caller's close, so it is not recorded. Any other server close, including one with OK status, is recorded. `last_error.error` holds the typed `ZerobusError`; `message` is its display text, so match on `error` rather than parsing `message`.
+- `last_error` is the most recent error the stream recorded, including errors that were recovered from. It is kept after a successful recovery. Some server closes are expected and not recorded: the end of a graceful gRPC rotation (a close signal followed by end of stream) while recovery is on, a graceful Arrow rotation that recovery handles, the rotation error returned when the caller closes during an Arrow rotation, and the end of stream that answers the caller's own close when the request was half-closed and every record was acknowledged. A close that ends the stream is always recorded, so with recovery off every server close is recorded, rotations included. An end of stream the server sends on its own during `close()` is recorded if it arrives before the request is half-closed. After the half-close, with every record acknowledged, it cannot be told apart from the answer to the caller's close, so it is not recorded. Any other server close, including one with OK status, is recorded. `last_error.error` holds the typed `ZerobusError`; `message` is its display text, so match on `error` rather than parsing `message`.
+- `last_error.grpc_code()` returns the gRPC status code of the error as a `GrpcCode`, and `last_error.retry_delay()` returns the delay the server sent in a `RetryInfo` detail. Both return `None` for an error without a gRPC status, such as a local validation error, and `retry_delay()` also returns `None` when the server sent no delay. `ZerobusError::grpc_status()` and `GrpcStatus::retry_delay()` give the same values for any error you hold.
 
 `stats_reader()` returns a cloneable `StreamStatsReader` that reads the same counters without borrowing the stream. Use it when the stream is held behind a lock or owned by another component.
 
@@ -2043,8 +2045,11 @@ impl GrpcStatus {
     pub fn new(code: GrpcCode, message: impl Into<String>) -> Self
     pub fn code(&self) -> GrpcCode
     pub fn message(&self) -> &str
+    pub fn retry_delay(&self) -> Option<std::time::Duration>
 }
 ```
+
+`retry_delay()` returns the delay the server sent in a `RetryInfo` detail, or `None`. `ZerobusError::grpc_status()` returns the `GrpcStatus` of an error, or `None` for an error that does not come from a gRPC status.
 
 ## Language Bindings
 
