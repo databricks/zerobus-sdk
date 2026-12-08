@@ -10,12 +10,14 @@
 //! returned token and `mock_oauth`'s mint counter (how many times the SDK hit
 //! the endpoint rather than serving from cache).
 
+#[allow(dead_code)]
+mod mock_arrow_flight;
 mod mock_oauth;
 mod utils;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use databricks_zerobus_ingest_sdk::{
     HeadersProvider, NoTlsConfig, OAuthHeadersProvider, ZerobusError, ZerobusSdk,
@@ -404,10 +406,15 @@ mod direct_token_tests {
     async fn classifies_http_errors() {
         setup_tracing();
         let (oauth, uc_url) = start_mock_oauth_server().await;
+        // Every reply carries a `Retry-After` header, so the classification is
+        // seen to come from the status alone: only 408 and 429 pick the hint up.
         oauth
             .set_responses(vec![
-                MockTokenResponse::error(401, "unauthorized"),
-                MockTokenResponse::error(503, "unavailable"),
+                MockTokenResponse::error(400, "bad request").with_header("Retry-After", "1"),
+                MockTokenResponse::error(401, "unauthorized").with_header("Retry-After", "1"),
+                MockTokenResponse::error(408, "request timeout").with_header("Retry-After", "1"),
+                MockTokenResponse::error(429, "too many requests").with_header("Retry-After", "1"),
+                MockTokenResponse::error(503, "unavailable").with_header("Retry-After", "1"),
             ])
             .await;
 
@@ -418,12 +425,68 @@ mod direct_token_tests {
         );
         assert!(!client_err.is_retryable());
 
+        let auth_err = get_token(&uc_url, TABLE_NAME).await.unwrap_err();
+        assert!(
+            matches!(auth_err, ZerobusError::InvalidUCTokenError(_)),
+            "got {auth_err:?}"
+        );
+        assert!(!auth_err.is_retryable());
+
+        // A 408 with a `Retry-After` must surface the hint and come back at
+        // once: the standalone call makes a single attempt and must not sleep
+        // for the hint (or read the error body) before returning.
+        let started = Instant::now();
+        let timeout_err = get_token(&uc_url, TABLE_NAME).await.unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "a standalone 408 must return without waiting, took {:?}",
+            started.elapsed()
+        );
+        match &timeout_err {
+            ZerobusError::TokenTemporarilyUnavailable {
+                status,
+                retry_after,
+                ..
+            } => {
+                assert_eq!(*status, 408);
+                assert_eq!(*retry_after, Some(Duration::from_secs(1)));
+            }
+            other => panic!("expected TokenTemporarilyUnavailable, got {other:?}"),
+        }
+        assert!(timeout_err.is_retryable());
+
+        let started = Instant::now();
+        let throttled_err = get_token(&uc_url, TABLE_NAME).await.unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "a standalone 429 must return without waiting, took {:?}",
+            started.elapsed()
+        );
+        match &throttled_err {
+            ZerobusError::TokenTemporarilyUnavailable {
+                status,
+                retry_after,
+                ..
+            } => {
+                assert_eq!(*status, 429);
+                assert_eq!(*retry_after, Some(Duration::from_secs(1)));
+            }
+            other => panic!("expected TokenTemporarilyUnavailable, got {other:?}"),
+        }
+        assert!(throttled_err.is_retryable());
+
         let server_err = get_token(&uc_url, TABLE_NAME).await.unwrap_err();
         assert!(
             matches!(server_err, ZerobusError::TokenFetchError(_)),
             "got {server_err:?}"
         );
         assert!(server_err.is_retryable());
+
+        assert_eq!(
+            oauth.mint_count(),
+            5,
+            "each classification must come from its own real HTTP response"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -483,6 +546,48 @@ mod direct_token_tests {
             matches!(err, ZerobusError::TokenFetchError(_)),
             "got {err:?}"
         );
+        assert!(err.is_retryable());
+    }
+
+    // Real (not virtual) time: the point is that the attempt does not wait for
+    // the stalled body in wall-clock terms, up to the 10s attempt timeout.
+    #[tokio::test]
+    async fn throttled_response_with_stalled_body_returns_without_reading_it() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        // The mock sends the 429 status, the `Retry-After` header, and a
+        // `Content-Length` of 100, then holds the socket open and never sends
+        // the body. Reading the body would burn the whole attempt timeout.
+        oauth
+            .set_responses(vec![MockTokenResponse::error(429, "unused")
+                .with_header("Retry-After", "1")
+                .with_stalled_body()])
+            .await;
+
+        let options = SchemaFetchOptions::default().with_timeout(Duration::from_secs(10));
+        let started = Instant::now();
+        let err = get_token_with(&uc_url, TABLE_NAME, &options)
+            .await
+            .unwrap_err();
+        let elapsed = started.elapsed();
+
+        // The status and hint arrive with the headers, so the error must come
+        // back long before the 10s timeout, which a body read would hit.
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "a 429 must not wait for its error body, took {elapsed:?}"
+        );
+        match &err {
+            ZerobusError::TokenTemporarilyUnavailable {
+                status,
+                retry_after,
+                ..
+            } => {
+                assert_eq!(*status, 429);
+                assert_eq!(*retry_after, Some(Duration::from_secs(1)));
+            }
+            other => panic!("expected TokenTemporarilyUnavailable, got {other:?}"),
+        }
         assert!(err.is_retryable());
     }
 
@@ -802,6 +907,123 @@ mod stream_creation_tests {
         );
     }
 
+    // Real (not virtual) time: the Retry-After wait is measured across a real
+    // mint, and a paused clock would fire the stream-creation timeout before
+    // the real mint could complete.
+    #[tokio::test]
+    async fn throttled_token_error_is_retried_after_the_server_hint() {
+        setup_tracing();
+        let (grpc, grpc_url) = start_mock_server().await.unwrap();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        // The first mint is throttled with a 1s `Retry-After`; the retry mints
+        // successfully. An explicit `create_retries(1)` budgets exactly one
+        // retry, even with recovery off.
+        oauth
+            .set_responses(vec![
+                MockTokenResponse::error(429, "too many requests").with_header("Retry-After", "1"),
+                MockTokenResponse::ok("token-1"),
+            ])
+            .await;
+        grpc.inject_responses(
+            TABLE_NAME,
+            vec![MockResponse::CreateStream {
+                stream_id: "s1".to_string(),
+                delay_ms: 0,
+            }],
+        )
+        .await;
+        let sdk = build_sdk(grpc_url, uc_url);
+
+        let stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .oauth(CLIENT_ID, CLIENT_SECRET)
+            .json()
+            .recovery(false)
+            .create_retries(1)
+            .recovery_backoff_ms(100)
+            .build()
+            .await;
+
+        assert!(
+            stream.is_ok(),
+            "the throttled mint should be retried into a successful one: {:?}",
+            stream.err()
+        );
+        assert_eq!(
+            oauth.mint_count(),
+            2,
+            "the throttled mint and its retry are both hits on the endpoint"
+        );
+        let requests = oauth.requests().await;
+        let gap = requests[1]
+            .received_at
+            .duration_since(requests[0].received_at);
+        // The retry must wait at least the server's 1s hint: a 100ms base
+        // alone would gap in well under 1s. The 5s upper bound only guards
+        // against a wrong unit, which would make the test crawl.
+        assert!(
+            gap >= Duration::from_secs(1) && gap < Duration::from_secs(5),
+            "the retry must wait the 1s Retry-After hint, waited {gap:?}"
+        );
+    }
+
+    // Real (not virtual) time: the point is that no retry also means no wait
+    // for the hint, in wall-clock terms.
+    #[tokio::test]
+    async fn throttled_token_error_without_retries_fails_immediately() {
+        setup_tracing();
+        // The mint fails before any connection is attempted, so the gRPC
+        // endpoint is never contacted (the server is kept only to give the SDK
+        // a valid endpoint).
+        let (_grpc, grpc_url) = start_mock_server().await.unwrap();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        oauth
+            .set_responses(vec![
+                MockTokenResponse::error(429, "too many requests").with_header("Retry-After", "1")
+            ])
+            .await;
+        let sdk = build_sdk(grpc_url, uc_url);
+
+        let started = Instant::now();
+        let err = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .oauth(CLIENT_ID, CLIENT_SECRET)
+            .json()
+            .recovery(false)
+            .create_retries(0)
+            .recovery_backoff_ms(100)
+            .build()
+            .await
+            .err()
+            .expect("a throttled mint with no retry budget must fail stream creation");
+        let elapsed = started.elapsed();
+
+        // The typed error must carry the status and the hint the server sent.
+        match &err {
+            ZerobusError::TokenTemporarilyUnavailable {
+                status,
+                retry_after,
+                ..
+            } => {
+                assert_eq!(*status, 429);
+                assert_eq!(*retry_after, Some(Duration::from_secs(1)));
+            }
+            other => panic!("expected TokenTemporarilyUnavailable, got {other:?}"),
+        }
+        assert!(err.is_retryable());
+        assert_eq!(
+            oauth.mint_count(),
+            1,
+            "a zero retry budget must make a single attempt"
+        );
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "with no retry budget the error must surface without waiting the 1s hint, took {elapsed:?}"
+        );
+    }
+
     #[tokio::test]
     async fn non_retryable_token_error_fails_without_retry() {
         setup_tracing();
@@ -839,6 +1061,98 @@ mod stream_creation_tests {
             oauth.mint_count(),
             1,
             "a non-retryable token error must not be retried"
+        );
+    }
+
+    // Real (not virtual) time: the recovery wait spans a real mint, so a
+    // paused clock would fire the recovery timeout before it could complete.
+    #[tokio::test]
+    async fn recovery_retries_wait_the_token_retry_after_hint() {
+        setup_tracing();
+        let (grpc, grpc_url) = start_mock_server().await.unwrap();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        // The cache is off, so every open mints: mint 1 opens the stream,
+        // mint 2 hits the throttled reply during recovery, mint 3 succeeds.
+        // The live stream fails with a retryable status, so recovery reconnects
+        // (a live auth rejection would end the stream instead), and the
+        // reconnected stream acks the replayed records.
+        oauth
+            .set_responses(vec![
+                MockTokenResponse::ok("token-1"),
+                MockTokenResponse::error(429, "too many requests").with_header("Retry-After", "1"),
+                MockTokenResponse::ok("token-2"),
+            ])
+            .await;
+        grpc.inject_responses(
+            TABLE_NAME,
+            vec![
+                MockResponse::CreateStream {
+                    stream_id: "s1".to_string(),
+                    delay_ms: 0,
+                },
+                MockResponse::Error {
+                    status: tonic::Status::unavailable("Temporary network issue"),
+                    delay_ms: 0,
+                },
+                MockResponse::CreateStream {
+                    stream_id: "s2".to_string(),
+                    delay_ms: 0,
+                },
+                MockResponse::RecordAck {
+                    ack_up_to_offset: 4,
+                    delay_ms: 0,
+                },
+            ],
+        )
+        .await;
+        let sdk = ZerobusSdk::builder()
+            .endpoint(grpc_url)
+            .unity_catalog_url(uc_url)
+            .tls_config(Arc::new(NoTlsConfig))
+            .token_cache_enabled(false)
+            .build()
+            .expect("SDK should build");
+
+        let stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .oauth(CLIENT_ID, CLIENT_SECRET)
+            .json()
+            .recovery(true)
+            .recovery_retries(1)
+            .recovery_backoff_ms(100)
+            .recovery_timeout_ms(5000)
+            .build()
+            .await
+            .expect("initial stream creation should succeed");
+
+        for i in 0..5 {
+            let payload = format!(r#"{{"id": {i}, "name": "record-{i}"}}"#);
+            stream
+                .ingest_record_offset(payload)
+                .await
+                .expect("ingest should queue the record");
+        }
+        stream
+            .flush()
+            .await
+            .expect("the recovered stream should ack the replayed records on flush");
+
+        assert_eq!(
+            oauth.mint_count(),
+            3,
+            "the initial mint, the throttled recovery mint, and its retry are all hits"
+        );
+        let requests = oauth.requests().await;
+        let gap = requests[2]
+            .received_at
+            .duration_since(requests[1].received_at);
+        // The recovery retry must wait at least the server's 1s hint: a 100ms
+        // base alone would gap in well under 1s. The 5s upper bound only
+        // guards against a wrong unit, which would make the test crawl.
+        assert!(
+            gap >= Duration::from_secs(1) && gap < Duration::from_secs(5),
+            "the recovery retry must wait the 1s Retry-After hint, waited {gap:?}"
         );
     }
 
@@ -1193,6 +1507,103 @@ mod stream_creation_tests {
             oauth.mint_count(),
             2,
             "table B must not re-mint: a rejection on table A is scoped to A's cache entry"
+        );
+    }
+}
+
+/// Arrow Flight recovery has its own retry loop, so a throttled mint during
+/// recovery is checked on an Arrow stream (`arrow/supervisor.rs` computes the
+/// reconnect wait from the error's server hint itself).
+mod arrow_recovery_token_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tonic::Status;
+
+    use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusSdk};
+
+    use crate::mock_arrow_flight::{start_mock_flight_server, MockFlightResponse};
+    use crate::mock_oauth::{start_mock_oauth_server, MockTokenResponse};
+    use crate::utils::{create_test_arrow_schema, create_test_record_batch, setup_tracing};
+    use crate::{CLIENT_ID, CLIENT_SECRET, TABLE_NAME};
+
+    // Real (not virtual) time: the recovery wait spans a real mint, so a
+    // paused clock would fire the recovery timeout before it could complete.
+    #[tokio::test]
+    async fn arrow_recovery_retries_wait_the_token_retry_after_hint() {
+        setup_tracing();
+        let (mock_server, server_url) = start_mock_flight_server().await.unwrap();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        // The cache is off, so every connection mints: mint 1 opens conn1,
+        // whose live send fails; mint 2 hits the throttled reply on the first
+        // reconnect; mint 3 succeeds, and the unscripted connection accepts
+        // the setup and replays the batch.
+        oauth
+            .set_responses(vec![
+                MockTokenResponse::ok("token-1"),
+                MockTokenResponse::error(429, "too many requests").with_header("Retry-After", "1"),
+                MockTokenResponse::ok("token-2"),
+            ])
+            .await;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockFlightResponse::Error {
+                    status: Status::unavailable("Connection lost"),
+                    delay_ms: 0,
+                }],
+            )
+            .await;
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url(uc_url)
+            .tls_config(Arc::new(NoTlsConfig))
+            .token_cache_enabled(false)
+            .build()
+            .expect("SDK should build");
+
+        let schema = create_test_arrow_schema();
+        // Arrow recovery counts every reconnect, so two retries cover the
+        // throttled reconnect and the successful one.
+        let stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .oauth(CLIENT_ID, CLIENT_SECRET)
+            .arrow(schema.clone())
+            .recovery(true)
+            .recovery_retries(2)
+            .recovery_backoff_ms(100)
+            .flush_timeout_ms(5000)
+            .build_arrow()
+            .await
+            .expect("initial stream creation should succeed");
+
+        let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
+        stream
+            .ingest_batch(batch)
+            .await
+            .expect("ingest should queue the batch");
+        stream
+            .flush()
+            .await
+            .expect("the recovered stream should ack the replayed batch on flush");
+
+        assert_eq!(
+            oauth.mint_count(),
+            3,
+            "the initial mint, the throttled reconnect mint, and its retry are all hits"
+        );
+        let requests = oauth.requests().await;
+        let gap = requests[2]
+            .received_at
+            .duration_since(requests[1].received_at);
+        // The reconnect retry must wait at least the server's 1s hint: a 100ms
+        // base alone would gap in well under 1s. The 5s upper bound only
+        // guards against a wrong unit, which would make the test crawl.
+        assert!(
+            gap >= Duration::from_secs(1) && gap < Duration::from_secs(5),
+            "the recovery retry must wait the 1s Retry-After hint, waited {gap:?}"
         );
     }
 }

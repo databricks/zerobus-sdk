@@ -354,6 +354,7 @@ pub(crate) fn should_retry_initial_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn initial_connection_auth_retry_is_one_shot() {
@@ -671,5 +672,42 @@ mod tests {
             }
             other => panic!("expected InvalidSchema, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn server_retry_delay_returns_token_hint() {
+        let err = ZerobusError::TokenTemporarilyUnavailable {
+            status: 429,
+            retry_after: Some(Duration::from_secs(45)),
+        };
+        assert_eq!(err.server_retry_delay(), Some(Duration::from_secs(45)));
+
+        // A missing hint yields None, so the normal backoff applies.
+        let err = ZerobusError::TokenTemporarilyUnavailable {
+            status: 408,
+            retry_after: None,
+        };
+        assert_eq!(err.server_retry_delay(), None);
+    }
+
+    #[test]
+    fn token_temporarily_unavailable_display_is_pinned() {
+        let err = ZerobusError::TokenTemporarilyUnavailable {
+            status: 429,
+            retry_after: Some(Duration::from_secs(5)),
+        };
+        assert_eq!(
+            err.to_string(),
+            "Token endpoint returned 429 Too Many Requests; retry later"
+        );
+
+        let err = ZerobusError::TokenTemporarilyUnavailable {
+            status: 408,
+            retry_after: None,
+        };
+        assert_eq!(
+            err.to_string(),
+            "Token endpoint returned 408 Request Timeout; retry later"
+        );
     }
 }

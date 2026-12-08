@@ -221,12 +221,18 @@ mod tests {
 
     /// The unary client retries through this loop, so a throttled unary call
     /// waits at least the server's delay, like a throttled stream creation.
+    /// A token endpoint 408/429 goes through the same loop, so its
+    /// `Retry-After` hint waits the same way.
     #[tokio::test(start_paused = true)]
     async fn loop_waits_the_server_retry_info_delay_for_each_failure_kind() {
         let hint = Duration::from_secs(60);
         for failure in [
             ZerobusError::UnaryIngestError(throttled(hint)),
             ZerobusError::CreateStreamError(throttled(hint)),
+            ZerobusError::TokenTemporarilyUnavailable {
+                status: 429,
+                retry_after: Some(hint),
+            },
         ] {
             let (result, attempts, waited) = run_loop(10, 1, vec![Err(failure), Ok(())]).await;
             assert!(result.is_ok());

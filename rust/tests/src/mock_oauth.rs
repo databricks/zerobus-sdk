@@ -19,7 +19,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -43,9 +43,20 @@ pub enum MockTokenResponse {
         /// (start-anchored) token has already expired by the time it arrives.
         delay: Duration,
     },
-    /// Reply with the given HTTP status code and body. 5xx classifies as a
-    /// retryable `TokenFetchError`, 4xx as a non-retryable `InvalidUCTokenError`.
-    Error { status: u16, body: String },
+    /// Reply with the given HTTP status code, optional extra headers, and body.
+    /// 5xx classifies as a retryable `TokenFetchError`, 4xx as a non-retryable
+    /// `InvalidUCTokenError`, and 408/429 as a retryable
+    /// `TokenTemporarilyUnavailable` carrying the `Retry-After` header.
+    Error {
+        status: u16,
+        body: String,
+        /// Extra headers written verbatim before the body (e.g. `Retry-After`).
+        headers: Vec<(String, String)>,
+        /// Send the status line and headers (with a declared but unsent body),
+        /// then hold the socket open: models a server that stalls the error
+        /// body, which a client reading the body would wait on.
+        stall_body: bool,
+    },
     /// Accept the connection but never reply, so the caller's own timeout fires.
     Hang,
     /// Read the full request, then close the connection without replying — a
@@ -87,7 +98,26 @@ impl MockTokenResponse {
         MockTokenResponse::Error {
             status,
             body: body.into(),
+            headers: Vec::new(),
+            stall_body: false,
         }
+    }
+
+    /// Adds a header to an error reply (e.g. `Retry-After`).
+    pub fn with_header(mut self, name: &str, value: &str) -> Self {
+        if let MockTokenResponse::Error { headers, .. } = &mut self {
+            headers.push((name.to_string(), value.to_string()));
+        }
+        self
+    }
+
+    /// Sends an error reply's status and headers, then holds the connection
+    /// open with the declared body never arriving.
+    pub fn with_stalled_body(mut self) -> Self {
+        if let MockTokenResponse::Error { stall_body, .. } = &mut self {
+            *stall_body = true;
+        }
+        self
     }
 }
 
@@ -96,6 +126,9 @@ impl MockTokenResponse {
 pub struct RecordedRequest {
     pub method: String,
     pub path: String,
+    /// When the mock finished reading the request, so tests can measure the
+    /// real gap between two mints (e.g. an honored `Retry-After` wait).
+    pub received_at: Instant,
     /// Header names lower-cased; a repeated header keeps its last value.
     pub headers: HashMap<String, String>,
     /// The `application/x-www-form-urlencoded` body, decoded. A repeated key
@@ -244,10 +277,34 @@ async fn handle_connection(
                 tokio::time::sleep(delay).await;
             }
             let body = token_body(&access_token, expires_in.as_deref());
-            let _ = write_response(&mut socket, 200, "OK", &body).await;
+            let _ = write_response(&mut socket, 200, "OK", &[], &body).await;
         }
-        MockTokenResponse::Error { status, body } => {
-            let _ = write_response(&mut socket, status, reason_phrase(status), &body).await;
+        MockTokenResponse::Error {
+            status,
+            body,
+            headers,
+            stall_body,
+        } => {
+            if stall_body {
+                // Send the head with a declared but unsent body and hold the
+                // socket open, so a client that waits for the body hangs.
+                let head = format!(
+                    "HTTP/1.1 {status} {reason}\r\n\
+                     Content-Type: application/json\r\n\
+                     Content-Length: 100\r\n\
+                     Connection: close\r\n\
+                     {extra}\
+                     \r\n",
+                    reason = reason_phrase(status),
+                    extra = format_headers(&headers),
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.flush().await;
+                std::future::pending::<()>().await;
+            } else {
+                let _ = write_response(&mut socket, status, reason_phrase(status), &headers, &body)
+                    .await;
+            }
         }
     }
 }
@@ -290,6 +347,7 @@ async fn read_request(socket: &mut TcpStream) -> Option<RecordedRequest> {
     Some(RecordedRequest {
         method,
         path,
+        received_at: Instant::now(),
         headers,
         form: parse_form(body),
     })
@@ -347,6 +405,7 @@ async fn write_response(
     socket: &mut TcpStream,
     status: u16,
     reason: &str,
+    extra_headers: &[(String, String)],
     body: &str,
 ) -> std::io::Result<()> {
     let response = format!(
@@ -354,9 +413,11 @@ async fn write_response(
          Content-Type: application/json\r\n\
          Content-Length: {}\r\n\
          Connection: close\r\n\
+         {extra}\
          \r\n\
          {body}",
-        body.len()
+        body.len(),
+        extra = format_headers(extra_headers),
     );
     socket.write_all(response.as_bytes()).await?;
     socket.flush().await?;
@@ -364,11 +425,21 @@ async fn write_response(
     Ok(())
 }
 
+/// Formats extra headers as `Name: value` lines, each terminated with CRLF.
+fn format_headers(headers: &[(String, String)]) -> String {
+    headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect()
+}
+
 fn reason_phrase(status: u16) -> &'static str {
     match status {
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
+        408 => "Request Timeout",
+        429 => "Too Many Requests",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
         _ => "Status",

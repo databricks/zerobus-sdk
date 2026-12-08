@@ -805,15 +805,6 @@ impl DefaultTokenFactory {
 mod tests {
     use super::*;
 
-    /// An instant `offset_secs` from now, for injecting a test clock.
-    fn now_plus(offset_secs: i64) -> SystemTime {
-        if offset_secs >= 0 {
-            SystemTime::now() + Duration::from_secs(offset_secs as u64)
-        } else {
-            SystemTime::now() - Duration::from_secs((-offset_secs) as u64)
-        }
-    }
-
     #[test]
     fn parse_retry_after_seconds() {
         let now = SystemTime::now();
@@ -835,6 +826,17 @@ mod tests {
             DefaultTokenFactory::parse_retry_after("999999999", SystemTime::now()),
             Some(MAX_TOKEN_RETRY_AFTER)
         );
+        // The largest u64 still parses and clamps.
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after("18446744073709551615", SystemTime::now()),
+            Some(MAX_TOKEN_RETRY_AFTER)
+        );
+        // One past the largest u64 is an overflow, but it is still a digit
+        // string, so it clamps to the cap like any other too-large hint.
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after("18446744073709551616", SystemTime::now()),
+            Some(MAX_TOKEN_RETRY_AFTER)
+        );
     }
 
     #[test]
@@ -844,6 +846,8 @@ mod tests {
         assert_eq!(DefaultTokenFactory::parse_retry_after("0", now), None);
         // Negative is not a digit string and not a date.
         assert_eq!(DefaultTokenFactory::parse_retry_after("-1", now), None);
+        // A sign is not part of the `1*DIGIT` form, so it is not a delta.
+        assert_eq!(DefaultTokenFactory::parse_retry_after("+30", now), None);
         // Junk and empty fall back to the normal backoff.
         assert_eq!(DefaultTokenFactory::parse_retry_after("abc", now), None);
         assert_eq!(DefaultTokenFactory::parse_retry_after("  ", now), None);
@@ -852,10 +856,11 @@ mod tests {
 
     #[test]
     fn parse_retry_after_http_date_future() {
-        let now = now_plus(0);
+        let now = SystemTime::now();
         let date = httpdate::fmt_http_date(now + Duration::from_secs(30));
         let parsed = DefaultTokenFactory::parse_retry_after(&date, now);
-        // `duration_since` truncates sub-second leftovers, so allow 29s.
+        // `fmt_http_date` drops sub-seconds (HTTP-date resolution is 1s), so
+        // the parsed date can sit a whole second below the requested instant.
         assert!(
             parsed >= Some(Duration::from_secs(29)) && parsed <= Some(Duration::from_secs(30)),
             "expected ~30s, got {parsed:?}"
@@ -863,15 +868,25 @@ mod tests {
     }
 
     #[test]
+    fn parse_retry_after_http_date_at_now_is_none() {
+        // A whole-second instant, so the formatted date round-trips exactly and
+        // the "date equal to now" edge is deterministic. A date already reached
+        // means "retry now", which sets no floor beyond the caller's backoff.
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let date = httpdate::fmt_http_date(now);
+        assert_eq!(DefaultTokenFactory::parse_retry_after(&date, now), None);
+    }
+
+    #[test]
     fn parse_retry_after_http_date_past_is_none() {
-        let now = now_plus(0);
+        let now = SystemTime::now();
         let date = httpdate::fmt_http_date(now - Duration::from_secs(60));
         assert_eq!(DefaultTokenFactory::parse_retry_after(&date, now), None);
     }
 
     #[test]
     fn parse_retry_after_http_date_over_cap_is_clamped() {
-        let now = now_plus(0);
+        let now = SystemTime::now();
         let date = httpdate::fmt_http_date(now + Duration::from_secs(3600));
         assert_eq!(
             DefaultTokenFactory::parse_retry_after(&date, now),
@@ -881,7 +896,9 @@ mod tests {
 
     #[test]
     fn classify_4xx_client_errors_are_not_retryable() {
-        for status in [400, 401, 403] {
+        // 408 and 429 are the only 4xx statuses treated as temporary; the other
+        // 4xx statuses, including near neighbors of 408/429, stay non-retryable.
+        for status in [400, 401, 403, 407, 409, 428, 430] {
             let err = DefaultTokenFactory::classify_status_code(status, "body".to_string(), None);
             assert!(
                 matches!(err, ZerobusError::InvalidUCTokenError(_)),
@@ -925,43 +942,6 @@ mod tests {
             );
             assert!(err.is_retryable(), "status {status}");
         }
-    }
-
-    #[test]
-    fn server_retry_delay_returns_token_hint() {
-        let err = ZerobusError::TokenTemporarilyUnavailable {
-            status: 429,
-            retry_after: Some(Duration::from_secs(45)),
-        };
-        assert_eq!(err.server_retry_delay(), Some(Duration::from_secs(45)));
-
-        // A missing hint yields None, so the normal backoff applies.
-        let err = ZerobusError::TokenTemporarilyUnavailable {
-            status: 408,
-            retry_after: None,
-        };
-        assert_eq!(err.server_retry_delay(), None);
-    }
-
-    #[test]
-    fn token_temporarily_unavailable_display_is_pinned() {
-        let err = ZerobusError::TokenTemporarilyUnavailable {
-            status: 429,
-            retry_after: Some(Duration::from_secs(5)),
-        };
-        assert_eq!(
-            err.to_string(),
-            "Token endpoint returned 429 Too Many Requests; retry later"
-        );
-
-        let err = ZerobusError::TokenTemporarilyUnavailable {
-            status: 408,
-            retry_after: None,
-        };
-        assert_eq!(
-            err.to_string(),
-            "Token endpoint returned 408 Request Timeout; retry later"
-        );
     }
 
     #[test]
