@@ -6801,6 +6801,16 @@ mod create_retries_tests {
             "first open, one refused reconnect, and one successful reconnect"
         );
         assert!(!stream.is_closed());
+        // A failed open inside a reconnect that then succeeds is not recorded; the drop that
+        // started the recovery is.
+        let stats = stream.stats();
+        assert_eq!(stats.reconnects, 1);
+        let last = stats.last_error.expect("the drop must be recorded");
+        assert!(
+            last.message.contains("Temporary network issue"),
+            "recorded {}",
+            last.message
+        );
 
         Ok(())
     }

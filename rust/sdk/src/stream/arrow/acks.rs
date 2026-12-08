@@ -443,7 +443,8 @@ impl AckProcessor {
         ZerobusError::StreamClosedError(GrpcStatus::unavailable(ROTATION_MESSAGE))
     }
 
-    /// Whether `error` is the rotation sentinel. It is routine, so it is never recorded.
+    /// Whether `error` is the rotation sentinel. It is routine, and unrecorded, when the caller closed
+    /// during the rotation; a rotation that ends the stream without a caller close is recorded.
     pub(super) fn is_rotation_error(error: &ZerobusError) -> bool {
         matches!(
             error,

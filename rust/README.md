@@ -1292,7 +1292,9 @@ if let Some(err) = &stats.last_error {
 - `last_acked_offset` is the offset of the most recent batch the server fully acknowledged. It is `None` until the first acknowledgment and never decreases.
 - `reconnects` counts automatic recoveries that completed successfully. The initial stream creation is not counted.
 - `last_error` is the most recent error the stream recorded, including errors that were recovered from. It is kept after a successful recovery. Some server closes are expected and not recorded: the end of a graceful gRPC rotation (a close signal followed by end of stream) while recovery is on, a graceful Arrow rotation that recovery handles, the rotation error returned when the caller closes during an Arrow rotation, and the end of stream that answers the caller's own close when the request was half-closed and every record was acknowledged. A close that ends the stream is always recorded, so with recovery off every server close is recorded, rotations included. An end of stream the server sends on its own during `close()` is recorded if it arrives before the request is half-closed. After the half-close, with every record acknowledged, it cannot be told apart from the answer to the caller's close, so it is not recorded. Any other server close, including one with OK status, is recorded. `last_error.error` holds the typed `ZerobusError`; `message` is its display text, so match on `error` rather than parsing `message`.
-- `last_error.grpc_code()` returns the gRPC status code of the error as a `GrpcCode`, and `last_error.retry_delay()` returns the delay the server sent in a `RetryInfo` detail. Both return `None` for an error without a gRPC status, such as a local validation error, and `retry_delay()` also returns `None` when the server sent no delay. `ZerobusError::grpc_status()` and `GrpcStatus::retry_delay()` give the same values for any error you hold.
+- `last_error.grpc_code()` returns the gRPC status code of the error as a `GrpcCode`, and `last_error.retry_delay()` returns the delay the server sent in a `RetryInfo` detail. Both return `None` for an error whose variant keeps no gRPC status, such as a local validation error, and `retry_delay()` also returns `None` when the server sent no delay. The delay is the server's hint. It does not authorize a retry and does not report how long the SDK waited: the SDK honors it only for `ResourceExhausted`, and its configured backoff and jitter can make the actual wait longer. `ZerobusError::grpc_status()` and `GrpcStatus::retry_delay()` give the same values for any error you hold.
+- When a server `InvalidArgument` status ends a gRPC stream, `flush()` and `wait_for_offset()` return `ZerobusError::InvalidArgument` with the message, but `last_error.error` is the original `StreamClosedError`, so `grpc_code()` and `retry_delay()` still work. A schema rejection that ends an Arrow reconnect is returned and recorded as `ZerobusError::InvalidSchema`, which keeps no gRPC status.
+- A gRPC reconnect that fails to open and is retried is not recorded when a later attempt succeeds; `last_error` keeps the failure that started the recovery. Arrow records the failed attempt that triggers the next retry.
 
 `stats_reader()` returns a cloneable `StreamStatsReader` that reads the same counters without borrowing the stream. Use it when the stream is held behind a lock or owned by another component.
 
@@ -2023,6 +2025,11 @@ pub fn is_retryable(&self) -> bool
 ```
 Returns `true` if the error can be automatically recovered by the SDK.
 
+```rust
+pub fn grpc_status(&self) -> Option<&GrpcStatus>
+```
+Returns the gRPC status that the error variant keeps, or `None`.
+
 `ZerobusError::CreateStreamError`, `ZerobusError::StreamClosedError`, and `ZerobusError::UnaryIngestError` carry a `GrpcStatus`. Use `code()` to read the gRPC status code as a `GrpcCode`, and `message()` to read the message:
 
 ```rust
@@ -2049,7 +2056,7 @@ impl GrpcStatus {
 }
 ```
 
-`retry_delay()` returns the delay the server sent in a `RetryInfo` detail, or `None`. `ZerobusError::grpc_status()` returns the `GrpcStatus` of an error, or `None` for an error that does not come from a gRPC status.
+`retry_delay()` returns the delay the server sent in a `RetryInfo` detail, or `None`. It is the server's hint, not the SDK's wait. `ZerobusError::grpc_status()` returns the `GrpcStatus` that the error variant keeps, or `None`; `None` does not prove the error was local.
 
 ## Language Bindings
 

@@ -51,7 +51,9 @@
   expose these counters. `LastStreamError::grpc_code()` and `retry_delay()` return the gRPC status
   code and the server's `RetryInfo` delay of the last error, as `None` when the error has none.
   `ZerobusError::grpc_status()` and `GrpcStatus::retry_delay()` are new public accessors. A
-  server close that ends a stream with recovery off is recorded, rotations included. `stats_reader()` returns a `StreamStatsReader`, a cloneable handle that
+  server close that ends a stream with recovery off is recorded, rotations included. The retry
+  delay is the server's hint, not the SDK's wait. For a server `InvalidArgument` that ends a gRPC
+  stream, `last_error.error` keeps the original status while `flush` returns `InvalidArgument`. `stats_reader()` returns a `StreamStatsReader`, a cloneable handle that
   reads the same counters without borrowing the stream, for callers that cannot hold the stream.
   `LastStreamError` carries the typed `ZerobusError` in its `error` field, alongside the message.
 

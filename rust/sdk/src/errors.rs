@@ -170,8 +170,9 @@ const UNRETRIABLE_STATUS_CODES: &[GrpcCode] = &[
 ];
 
 impl ZerobusError {
-    /// Returns the gRPC status behind this error, or `None` for errors that do
-    /// not come from a gRPC status, such as local validation or token errors.
+    /// Returns the gRPC status that this error keeps, or `None`. A `None` does
+    /// not prove the error was local: some variants, such as `InvalidArgument`
+    /// and `InvalidSchema`, are built from a status and keep no copy of it.
     pub fn grpc_status(&self) -> Option<&GrpcStatus> {
         match self {
             ZerobusError::CreateStreamError(status)

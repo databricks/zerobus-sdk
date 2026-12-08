@@ -757,6 +757,66 @@ mod grpc_stream_stats {
         assert_eq!(stream.stats().records_in_flight, 1);
         Ok(())
     }
+
+    // A server InvalidArgument is returned to callers as `InvalidArgument(String)`, but the stats
+    // keep the status it came with.
+    #[tokio::test]
+    async fn invalid_argument_keeps_status_in_last_error_and_maps_for_callers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use tonic_types::{ErrorDetails, StatusExt};
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "stats_invalid_argument".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::Error {
+                        status: tonic::Status::with_error_details(
+                            tonic::Code::InvalidArgument,
+                            "bad record",
+                            ErrorDetails::with_retry_info(Some(Duration::from_secs(3))),
+                        ),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        let stream = sdk_for(&server_url)?
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(false)
+            .build()
+            .await?;
+
+        let offset = stream.ingest_record_offset(b"bad".to_vec()).await?;
+        let waiter_error = stream.wait_for_offset(offset).await.expect_err("must fail");
+        assert!(
+            matches!(&waiter_error, ZerobusError::InvalidArgument(message) if message == "bad record"),
+            "waiter got {waiter_error:?}"
+        );
+        let flush_error = stream.flush().await.expect_err("must fail");
+        assert!(
+            matches!(&flush_error, ZerobusError::InvalidArgument(message) if message == "bad record"),
+            "flush got {flush_error:?}"
+        );
+
+        let last = stream
+            .stats()
+            .last_error
+            .expect("terminal failure must be recorded");
+        assert!(matches!(last.error, ZerobusError::StreamClosedError(_)));
+        assert_eq!(last.grpc_code(), Some(GrpcCode::InvalidArgument));
+        assert_eq!(last.retry_delay(), Some(Duration::from_secs(3)));
+        Ok(())
+    }
 }
 
 mod arrow_stream_stats {
@@ -887,10 +947,16 @@ mod arrow_stream_stats {
 
         let batch = create_test_record_batch(schema.clone(), vec![1], vec![Some("a")]);
         let offset = stream.ingest_batch(batch).await?;
-        stream
+        let waiter_error = stream
             .wait_for_offset(offset)
             .await
             .expect_err("the rotation ends the stream without recovery");
+        assert!(
+            waiter_error
+                .to_string()
+                .contains("graceful stream rotation"),
+            "waiter got {waiter_error}"
+        );
 
         let stats = stream.stats();
         assert_eq!(stats.reconnects, 0);
@@ -898,6 +964,11 @@ mod arrow_stream_stats {
             .last_error
             .expect("the terminal rotation must be recorded");
         assert_eq!(last.grpc_code(), Some(GrpcCode::Unavailable));
+        assert!(
+            last.message.contains("graceful stream rotation"),
+            "recorded {}",
+            last.message
+        );
         Ok(())
     }
 

@@ -193,10 +193,13 @@ impl CloseFinalizer {
         }
     }
 
-    fn publish_outcome(&self, outcome: &ZerobusResult<()>, close_requested: bool) {
+    /// `record` is true only for the first publication, so a failure is recorded once.
+    fn publish_outcome(&self, outcome: &ZerobusResult<()>, record: bool, close_requested: bool) {
         let error = outcome.as_ref().err().cloned();
         // A rotation that ends the stream without a caller close is a failure, so it is recorded.
-        if close_requested && error.as_ref().is_some_and(AckProcessor::is_rotation_error) {
+        let routine =
+            close_requested && error.as_ref().is_some_and(AckProcessor::is_rotation_error);
+        if routine || !record {
             let _ = self.server_error_tx.send_unrecorded(error);
         } else {
             let _ = self.server_error_tx.send(error);
@@ -218,7 +221,7 @@ impl CloseFinalizer {
             *self.batch_tx.lock().await = None;
         }
 
-        self.publish_outcome(&outcome, close_requested);
+        self.publish_outcome(&outcome, true, close_requested);
 
         #[cfg(feature = "test-hooks")]
         {
@@ -238,7 +241,7 @@ impl CloseFinalizer {
         )
         .await;
         self.close.publish_finalized(outcome.clone());
-        self.publish_outcome(&outcome, close_requested);
+        self.publish_outcome(&outcome, false, close_requested);
         outcome
     }
 
