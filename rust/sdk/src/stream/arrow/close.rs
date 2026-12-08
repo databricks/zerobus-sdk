@@ -193,9 +193,10 @@ impl CloseFinalizer {
         }
     }
 
-    fn publish_outcome(&self, outcome: &ZerobusResult<()>) {
+    fn publish_outcome(&self, outcome: &ZerobusResult<()>, close_requested: bool) {
         let error = outcome.as_ref().err().cloned();
-        if error.as_ref().is_some_and(AckProcessor::is_rotation_error) {
+        // A rotation that ends the stream without a caller close is a failure, so it is recorded.
+        if close_requested && error.as_ref().is_some_and(AckProcessor::is_rotation_error) {
             let _ = self.server_error_tx.send_unrecorded(error);
         } else {
             let _ = self.server_error_tx.send(error);
@@ -203,11 +204,13 @@ impl CloseFinalizer {
     }
 
     pub(super) async fn finish(&self, outcome: ZerobusResult<()>) -> ZerobusResult<()> {
+        let close_requested;
         {
             let _guard = self.ingest_mutex.lock().await;
             if let CloseState::Finalized(existing) = self.close.state() {
                 return existing;
             }
+            close_requested = self.close.has_started();
             // `is_closed` remains false until the retained-batch snapshot is complete.
             // Release: empty flush loads this flag without ingest_mutex.
             self.admission_closed.store(true, Ordering::Release);
@@ -215,7 +218,7 @@ impl CloseFinalizer {
             *self.batch_tx.lock().await = None;
         }
 
-        self.publish_outcome(&outcome);
+        self.publish_outcome(&outcome, close_requested);
 
         #[cfg(feature = "test-hooks")]
         {
@@ -235,7 +238,7 @@ impl CloseFinalizer {
         )
         .await;
         self.close.publish_finalized(outcome.clone());
-        self.publish_outcome(&outcome);
+        self.publish_outcome(&outcome, close_requested);
         outcome
     }
 

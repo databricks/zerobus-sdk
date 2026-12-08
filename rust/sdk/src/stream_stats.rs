@@ -8,12 +8,12 @@
 
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use tokio::sync::watch;
 
 use crate::offset_generator::OffsetId;
-use crate::ZerobusError;
+use crate::{GrpcCode, GrpcStatus, ZerobusError};
 
 /// Point-in-time view of a stream's counters.
 ///
@@ -33,7 +33,7 @@ pub struct StreamStats {
     /// created. Initial stream creation is not counted.
     pub reconnects: u64,
     /// Most recent error the stream published, kept after a successful recovery. Server closes
-    /// the SDK expects are not recorded; see the crate README's Stream Statistics section.
+    /// the SDK recovers from as routine are not recorded, and one that ends the stream is; see the crate README's Stream Statistics section.
     pub last_error: Option<LastStreamError>,
 }
 
@@ -50,6 +50,20 @@ pub struct LastStreamError {
     pub timestamp: SystemTime,
     /// The typed error the stream published.
     pub error: ZerobusError,
+}
+
+impl LastStreamError {
+    /// Returns the gRPC status code of the error, or `None` when the error does
+    /// not come from a gRPC status, such as a local validation error.
+    pub fn grpc_code(&self) -> Option<GrpcCode> {
+        self.error.grpc_status().map(GrpcStatus::code)
+    }
+
+    /// Returns the retry delay the server sent with the error in a `RetryInfo`
+    /// detail, or `None` when the error has no gRPC status or the server sent none.
+    pub fn retry_delay(&self) -> Option<Duration> {
+        self.error.grpc_status().and_then(GrpcStatus::retry_delay)
+    }
 }
 
 /// Thread-safe handle that reads a stream's counters without a reference to the
@@ -193,6 +207,7 @@ impl ServerErrorSender {
     }
 
     /// Publishes a routine stop without recording it.
+    #[cfg_attr(not(feature = "arrow-flight"), allow(dead_code))]
     pub(crate) fn send_unrecorded(
         &self,
         value: Option<ZerobusError>,
@@ -326,5 +341,40 @@ mod tests {
         assert!(rx.borrow().is_none());
         // Clearing the watch value keeps the recorded error.
         assert!(stats.snapshot().last_error.is_some());
+    }
+    fn last_error_of(error: &ZerobusError) -> LastStreamError {
+        let state = StreamStatsState::default();
+        state.record_error(error);
+        state.snapshot().last_error.expect("error recorded")
+    }
+
+    #[test]
+    fn last_error_exposes_status_code_and_server_retry_delay() {
+        use tonic_types::{ErrorDetails, StatusExt};
+        for code in [tonic::Code::ResourceExhausted, tonic::Code::Unavailable] {
+            let status = tonic::Status::with_error_details(
+                code,
+                "slow down",
+                ErrorDetails::with_retry_info(Some(Duration::from_secs(7))),
+            );
+            let error = ZerobusError::StreamClosedError(GrpcStatus::from_tonic(&status));
+            let last = last_error_of(&error);
+            assert_eq!(last.grpc_code(), Some(GrpcCode::from_tonic(code)));
+            assert_eq!(last.retry_delay(), Some(Duration::from_secs(7)));
+        }
+    }
+
+    #[test]
+    fn last_error_without_retry_info_has_code_and_no_delay() {
+        let last = last_error_of(&retryable());
+        assert_eq!(last.grpc_code(), Some(GrpcCode::Unavailable));
+        assert_eq!(last.retry_delay(), None);
+    }
+
+    #[test]
+    fn local_last_error_has_no_status_code_or_delay() {
+        let last = last_error_of(&ZerobusError::InvalidStateError("closed".to_string()));
+        assert_eq!(last.grpc_code(), None);
+        assert_eq!(last.retry_delay(), None);
     }
 }

@@ -355,9 +355,9 @@ mod grpc_stream_stats {
         Ok(())
     }
 
-    // The same announced end with recovery off fails the waiter without recording it.
+    // The same announced end with recovery off ends the stream, so it is recorded.
     #[tokio::test]
-    async fn announced_server_close_without_recovery_is_not_recorded(
+    async fn announced_server_close_without_recovery_is_recorded(
     ) -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
         let (stream, _first, _second, second_result) = end_after_first_ack(true, false).await?;
@@ -372,11 +372,11 @@ mod grpc_stream_stats {
         let stats = stream.stats();
         assert_eq!(stats.reconnects, 0);
         assert_eq!(stats.records_in_flight, 1);
-        assert!(
-            stats.last_error.is_none(),
-            "announced close recorded {:?}",
-            stats.last_error
-        );
+        let last = stats
+            .last_error
+            .expect("the terminal close must be recorded");
+        assert_eq!(last.grpc_code(), Some(GrpcCode::Ok));
+        assert_eq!(last.retry_delay(), None);
         Ok(())
     }
 
@@ -854,6 +854,50 @@ mod arrow_stream_stats {
             stats.last_error
         );
         assert_eq!(stats.records_in_flight, 0);
+        Ok(())
+    }
+
+    // A rotation with recovery off ends the stream, so it is recorded, unlike a routine rotation.
+    #[tokio::test]
+    async fn server_rotation_without_recovery_is_recorded() -> Result<(), Box<dyn std::error::Error>>
+    {
+        setup_tracing();
+        let (mock_server, server_url) = start_mock_flight_server().await?;
+        let schema = create_test_arrow_schema();
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockFlightResponse::GracefulClose {
+                    duration_ms: 100,
+                    delay_ms: 0,
+                    ack_up_to_offset: None,
+                    ack_up_to_records: None,
+                }],
+            )
+            .await;
+
+        let stream = sdk_for(&server_url)?
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .arrow(schema.clone())
+            .recovery(false)
+            .build_arrow()
+            .await?;
+
+        let batch = create_test_record_batch(schema.clone(), vec![1], vec![Some("a")]);
+        let offset = stream.ingest_batch(batch).await?;
+        stream
+            .wait_for_offset(offset)
+            .await
+            .expect_err("the rotation ends the stream without recovery");
+
+        let stats = stream.stats();
+        assert_eq!(stats.reconnects, 0);
+        let last = stats
+            .last_error
+            .expect("the terminal rotation must be recorded");
+        assert_eq!(last.grpc_code(), Some(GrpcCode::Unavailable));
         Ok(())
     }
 
