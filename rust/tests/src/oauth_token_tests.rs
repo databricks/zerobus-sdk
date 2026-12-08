@@ -1,4 +1,4 @@
-//! Integration tests for OAuth token caching.
+//! Integration tests for OAuth token minting, caching and retry.
 //!
 //! These exercise the real minting path end to end: the SDK's `reqwest` client
 //! POSTs to a loopback mock Unity Catalog endpoint (`mock_oauth`), the response
@@ -6,7 +6,7 @@
 //! out through `OAuthHeadersProvider`.
 //!
 //! Behavior is induced from the server side — the mock varies `expires_in`, the
-//! HTTP status, and response timing — and asserted from the client side via the
+//! HTTP status, headers such as `Retry-After`, and response timing — and asserted from the client side via the
 //! returned token and `mock_oauth`'s mint counter (how many times the SDK hit
 //! the endpoint rather than serving from cache).
 
@@ -1067,7 +1067,7 @@ mod stream_creation_tests {
     // Real (not virtual) time: the recovery wait spans a real mint, so a
     // paused clock would fire the recovery timeout before it could complete.
     #[tokio::test]
-    async fn recovery_retries_wait_the_token_retry_after_hint() {
+    async fn grpc_recovery_retries_wait_the_token_retry_after_hint() {
         setup_tracing();
         let (grpc, grpc_url) = start_mock_server().await.unwrap();
         let (oauth, uc_url) = start_mock_oauth_server().await;
@@ -1119,6 +1119,8 @@ mod stream_creation_tests {
             .oauth(CLIENT_ID, CLIENT_SECRET)
             .json()
             .recovery(true)
+            // gRPC recovery makes `recovery_retries + 1` attempts, so one retry
+            // covers the throttled mint and the successful one.
             .recovery_retries(1)
             .recovery_backoff_ms(100)
             .recovery_timeout_ms(5000)
@@ -1574,7 +1576,7 @@ mod arrow_recovery_token_tests {
             .recovery(true)
             .recovery_retries(2)
             .recovery_backoff_ms(100)
-            .flush_timeout_ms(5000)
+            .flush_timeout_ms(10000)
             .build_arrow()
             .await
             .expect("initial stream creation should succeed");

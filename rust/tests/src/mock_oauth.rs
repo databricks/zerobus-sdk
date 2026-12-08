@@ -103,19 +103,24 @@ impl MockTokenResponse {
         }
     }
 
-    /// Adds a header to an error reply (e.g. `Retry-After`).
+    /// Adds a header to an error reply (e.g. `Retry-After`). Panics on any
+    /// other variant, so a misused builder fails the test instead of being ignored.
     pub fn with_header(mut self, name: &str, value: &str) -> Self {
-        if let MockTokenResponse::Error { headers, .. } = &mut self {
-            headers.push((name.to_string(), value.to_string()));
+        match &mut self {
+            MockTokenResponse::Error { headers, .. } => {
+                headers.push((name.to_string(), value.to_string()))
+            }
+            _ => panic!("with_header applies only to error replies"),
         }
         self
     }
 
     /// Sends an error reply's status and headers, then holds the connection
-    /// open with the declared body never arriving.
+    /// open with the declared body never arriving. Panics on any other variant.
     pub fn with_stalled_body(mut self) -> Self {
-        if let MockTokenResponse::Error { stall_body, .. } = &mut self {
-            *stall_body = true;
+        match &mut self {
+            MockTokenResponse::Error { stall_body, .. } => *stall_body = true,
+            _ => panic!("with_stalled_body applies only to error replies"),
         }
         self
     }
@@ -288,16 +293,7 @@ async fn handle_connection(
             if stall_body {
                 // Send the head with a declared but unsent body and hold the
                 // socket open, so a client that waits for the body hangs.
-                let head = format!(
-                    "HTTP/1.1 {status} {reason}\r\n\
-                     Content-Type: application/json\r\n\
-                     Content-Length: 100\r\n\
-                     Connection: close\r\n\
-                     {extra}\
-                     \r\n",
-                    reason = reason_phrase(status),
-                    extra = format_headers(&headers),
-                );
+                let head = response_head(status, reason_phrase(status), 100, &headers);
                 let _ = socket.write_all(head.as_bytes()).await;
                 let _ = socket.flush().await;
                 std::future::pending::<()>().await;
@@ -409,15 +405,8 @@ async fn write_response(
     body: &str,
 ) -> std::io::Result<()> {
     let response = format!(
-        "HTTP/1.1 {status} {reason}\r\n\
-         Content-Type: application/json\r\n\
-         Content-Length: {}\r\n\
-         Connection: close\r\n\
-         {extra}\
-         \r\n\
-         {body}",
-        body.len(),
-        extra = format_headers(extra_headers),
+        "{}{body}",
+        response_head(status, reason, body.len(), extra_headers)
     );
     socket.write_all(response.as_bytes()).await?;
     socket.flush().await?;
@@ -425,12 +414,26 @@ async fn write_response(
     Ok(())
 }
 
-/// Formats extra headers as `Name: value` lines, each terminated with CRLF.
-fn format_headers(headers: &[(String, String)]) -> String {
-    headers
+/// Builds the status line and headers of a JSON response, up to and including
+/// the blank line that ends the head.
+fn response_head(
+    status: u16,
+    reason: &str,
+    content_length: usize,
+    extra_headers: &[(String, String)],
+) -> String {
+    let extra: String = extra_headers
         .iter()
         .map(|(name, value)| format!("{name}: {value}\r\n"))
-        .collect()
+        .collect();
+    format!(
+        "HTTP/1.1 {status} {reason}\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {content_length}\r\n\
+         Connection: close\r\n\
+         {extra}\
+         \r\n"
+    )
 }
 
 fn reason_phrase(status: u16) -> &'static str {
