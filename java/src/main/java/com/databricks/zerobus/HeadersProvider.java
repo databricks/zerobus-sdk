@@ -10,9 +10,10 @@ import java.util.Map;
  * use {@link StreamBuilder#personalAccessToken(String)} instead. The SDK uses the returned headers
  * and adds no {@code authorization} header of its own, so return the headers your endpoint needs to
  * authenticate the request, usually {@code authorization}. Headers must be valid gRPC metadata; a
- * {@code -bin} name is decoded from its standard base64 value and sent as binary metadata. JSON,
- * protobuf, and Avro streams (gRPC) also need {@code x-databricks-zerobus-table-name} from the
- * provider; on Arrow Flight streams the SDK sets that header itself and ignores the provider's
+ * {@code -bin} name is decoded from its standard base64 value and sent as binary metadata. On gRPC
+ * streams (JSON, protobuf, and Avro) the SDK does not add {@code x-databricks-zerobus-table-name}
+ * either, so include it when the endpoint needs it, as the built-in providers do for the Databricks
+ * endpoint. On Arrow Flight streams the SDK sets that header itself and ignores the provider's
  * value.
  *
  * <pre>{@code

@@ -477,10 +477,12 @@ For advanced use cases, you can implement the `HeadersProvider` trait to supply 
 > **Note:** The SDK uses the headers the provider returns and adds no `authorization` header
 > of its own, so return the headers your endpoint needs to authenticate the request, usually
 > `authorization`. Headers must pass gRPC metadata validation, and a `-bin` name is decoded
-> from its standard base64 value and sent as binary metadata. JSON, Protobuf, and Avro streams
-> (gRPC) also need `x-databricks-zerobus-table-name` from the provider; Arrow Flight streams
-> ignore a provider value for it because the SDK sets that header itself. The default
-> implementation, `OAuthHeadersProvider`, is the reference for the built-in OAuth flow.
+> from its standard base64 value and sent as binary metadata. On gRPC streams (JSON,
+> Protobuf, and Avro) the SDK does not add `x-databricks-zerobus-table-name` either, so
+> include it when the endpoint needs it, as the built-in providers do for the Databricks
+> endpoint. On Arrow Flight streams the SDK sets that header itself and ignores the
+> provider's value. The default implementation, `OAuthHeadersProvider`, is the reference for
+> the built-in OAuth flow.
 
 **Example:**
 

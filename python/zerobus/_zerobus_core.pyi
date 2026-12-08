@@ -237,12 +237,13 @@ class HeadersProvider:
 
         The SDK uses the returned headers and adds no "authorization" header of its
         own; include the headers your endpoint needs to authenticate the request,
-        usually ("authorization", "Bearer <token>"), plus
-        ("x-databricks-zerobus-table-name", "<table_name>"). Headers must be valid
-        gRPC metadata; a "-bin" name is decoded from its standard base64 value and
-        sent as binary metadata. On Arrow Flight streams, created with
-        create_arrow_stream_with_headers_provider(), the SDK sets the table-name
-        header itself and ignores the provider's value.
+        usually ("authorization", "Bearer <token>"). The SDK also does not add
+        "x-databricks-zerobus-table-name" on gRPC streams, so include it when the
+        endpoint needs it, as the built-in providers do for the Databricks endpoint.
+        Headers must be valid gRPC metadata; a "-bin" name is decoded from its
+        standard base64 value and sent as binary metadata. On Arrow Flight streams,
+        created with create_arrow_stream_with_headers_provider(), the SDK sets the
+        table-name header itself and ignores the provider's value.
         """
         ...
 

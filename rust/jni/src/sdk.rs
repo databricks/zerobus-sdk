@@ -1363,6 +1363,7 @@ mod tests {
         assert_eq!(
             mock_server.get_auth_headers().await,
             vec![CapturedAuthHeaders {
+                has_authorization: true,
                 authorization: Some(format!("Bearer {TEST_PAT}")),
                 table_name: Some(TABLE_NAME.to_string()),
             }]
