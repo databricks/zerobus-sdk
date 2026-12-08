@@ -48,7 +48,9 @@ pub struct LastStreamError {
     pub is_retryable: bool,
     /// When the stream recorded the error.
     pub timestamp: SystemTime,
-    /// The typed error the stream published.
+    /// The typed error the stream recorded. For a server `InvalidArgument` that ends a gRPC
+    /// stream this is the original `StreamClosedError`, while `flush` and `wait_for_offset`
+    /// return `ZerobusError::InvalidArgument`.
     pub error: ZerobusError,
 }
 
@@ -61,6 +63,7 @@ impl LastStreamError {
 
     /// Returns the retry delay the server sent with the error in a `RetryInfo`
     /// detail, or `None` when the error has no gRPC status or the server sent none.
+    /// It is the server's hint, not the SDK's actual wait.
     pub fn retry_delay(&self) -> Option<Duration> {
         self.error.grpc_status().and_then(GrpcStatus::retry_delay)
     }
@@ -206,8 +209,12 @@ impl ServerErrorSender {
         self.tx.send(value)
     }
 
-    /// Publishes a routine stop without recording it.
-    #[cfg_attr(not(feature = "arrow-flight"), allow(dead_code))]
+    /// Records an error without publishing it.
+    pub(crate) fn record(&self, error: &ZerobusError) {
+        self.stats.record_error(error);
+    }
+
+    /// Publishes a value without recording it: a routine stop, or an error already recorded.
     pub(crate) fn send_unrecorded(
         &self,
         value: Option<ZerobusError>,
