@@ -808,22 +808,25 @@ mod tests {
     }
 
     #[test]
-    fn parse_retry_after_seconds_over_cap_is_clamped() {
+    fn parse_retry_after_seconds_are_capped_at_sixty_seconds() {
+        let now = SystemTime::now();
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after("59", now),
+            Some(Duration::from_secs(59))
+        );
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after("60", now),
+            Some(Duration::from_secs(60))
+        );
         // A hint above the cap is clamped to it, not dropped.
         assert_eq!(
-            DefaultTokenFactory::parse_retry_after("999999999", SystemTime::now()),
-            Some(MAX_TOKEN_RETRY_AFTER)
+            DefaultTokenFactory::parse_retry_after("61", now),
+            Some(Duration::from_secs(60))
         );
-        // The largest u64 still parses and clamps.
+        // One past the largest u64 is still a digit string, so it clamps too.
         assert_eq!(
-            DefaultTokenFactory::parse_retry_after("18446744073709551615", SystemTime::now()),
-            Some(MAX_TOKEN_RETRY_AFTER)
-        );
-        // One past the largest u64 is an overflow, but it is still a digit
-        // string, so it clamps to the cap like any other too-large hint.
-        assert_eq!(
-            DefaultTokenFactory::parse_retry_after("18446744073709551616", SystemTime::now()),
-            Some(MAX_TOKEN_RETRY_AFTER)
+            DefaultTokenFactory::parse_retry_after("18446744073709551616", now),
+            Some(Duration::from_secs(60))
         );
     }
 
@@ -873,12 +876,12 @@ mod tests {
     }
 
     #[test]
-    fn parse_retry_after_http_date_over_cap_is_clamped() {
-        let now = SystemTime::now();
+    fn parse_retry_after_http_date_is_capped_at_sixty_seconds() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let date = httpdate::fmt_http_date(now + Duration::from_secs(3600));
         assert_eq!(
             DefaultTokenFactory::parse_retry_after(&date, now),
-            Some(MAX_TOKEN_RETRY_AFTER)
+            Some(Duration::from_secs(60))
         );
     }
 

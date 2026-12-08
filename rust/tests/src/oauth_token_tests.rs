@@ -413,8 +413,8 @@ mod direct_token_tests {
             .set_responses(vec![
                 MockTokenResponse::error(400, "bad request").with_header("Retry-After", "1"),
                 MockTokenResponse::error(401, "unauthorized").with_header("Retry-After", "1"),
-                MockTokenResponse::error(408, "request timeout").with_header("Retry-After", "1"),
-                MockTokenResponse::error(429, "too many requests").with_header("Retry-After", "1"),
+                MockTokenResponse::error(408, "request timeout").with_header("Retry-After", "30"),
+                MockTokenResponse::error(429, "too many requests").with_header("Retry-After", "30"),
                 MockTokenResponse::error(503, "unavailable").with_header("Retry-After", "1"),
             ])
             .await;
@@ -433,16 +433,15 @@ mod direct_token_tests {
         );
         assert!(!auth_err.is_retryable());
 
-        // A 408 with a `Retry-After` must surface the hint and come back at
-        // once: the standalone call makes a single attempt and must not sleep
-        // for the hint (or read the error body) before returning.
+        // A 408 must surface the hint without sleeping for it or reading the body.
         let started = Instant::now();
         let timeout_err = get_token(&uc_url, TABLE_NAME).await.unwrap_err();
         assert!(
-            started.elapsed() < Duration::from_secs(1),
+            started.elapsed() < Duration::from_secs(10),
             "a standalone 408 must return without waiting, took {:?}",
             started.elapsed()
         );
+        assert_eq!(oauth.mint_count(), 3, "the 408 must make one request");
         match &timeout_err {
             ZerobusError::TokenTemporarilyUnavailable {
                 status,
@@ -450,7 +449,7 @@ mod direct_token_tests {
                 ..
             } => {
                 assert_eq!(*status, 408);
-                assert_eq!(*retry_after, Some(Duration::from_secs(1)));
+                assert_eq!(*retry_after, Some(Duration::from_secs(30)));
             }
             other => panic!("expected TokenTemporarilyUnavailable, got {other:?}"),
         }
@@ -459,10 +458,11 @@ mod direct_token_tests {
         let started = Instant::now();
         let throttled_err = get_token(&uc_url, TABLE_NAME).await.unwrap_err();
         assert!(
-            started.elapsed() < Duration::from_secs(1),
+            started.elapsed() < Duration::from_secs(10),
             "a standalone 429 must return without waiting, took {:?}",
             started.elapsed()
         );
+        assert_eq!(oauth.mint_count(), 4, "the 429 must make one request");
         match &throttled_err {
             ZerobusError::TokenTemporarilyUnavailable {
                 status,
@@ -470,7 +470,7 @@ mod direct_token_tests {
                 ..
             } => {
                 assert_eq!(*status, 429);
-                assert_eq!(*retry_after, Some(Duration::from_secs(1)));
+                assert_eq!(*retry_after, Some(Duration::from_secs(30)));
             }
             other => panic!("expected TokenTemporarilyUnavailable, got {other:?}"),
         }
@@ -488,6 +488,37 @@ mod direct_token_tests {
             5,
             "each classification must come from its own real HTTP response"
         );
+    }
+
+    #[tokio::test]
+    async fn temporary_http_errors_without_retry_after_stay_retryable() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        oauth
+            .set_responses(vec![
+                MockTokenResponse::error(408, "request timeout"),
+                MockTokenResponse::error(429, "too many requests"),
+            ])
+            .await;
+
+        for (index, status) in [408, 429].into_iter().enumerate() {
+            let err = get_token(&uc_url, TABLE_NAME)
+                .await
+                .expect_err("a temporary HTTP error must fail the token mint");
+            match &err {
+                ZerobusError::TokenTemporarilyUnavailable {
+                    status: actual,
+                    retry_after,
+                    ..
+                } => {
+                    assert_eq!(*actual, status);
+                    assert_eq!(*retry_after, None);
+                }
+                other => panic!("expected TokenTemporarilyUnavailable, got {other:?}"),
+            }
+            assert!(err.is_retryable());
+            assert_eq!(oauth.mint_count(), index + 1);
+        }
     }
 
     #[tokio::test(start_paused = true)]
