@@ -1415,36 +1415,19 @@ The SDK throws two types of exceptions:
 An operation that requires an open stream throws `NonRetriableException` if the stream is closed. The SDK also closes the stream itself after an unrecoverable failure; the original error goes to pending `waitForOffset()` and `flush()` calls and to `AckCallback.onError()` (not Arrow). To recover, use `recreateStream(...)` (Arrow: `recreateArrowStream(...)`). For a persistent stream, follow [Recovering after a failure](#recovering-after-a-failure).
 
 ```java
-ZerobusJsonStream stream = sdk.streamBuilder() /* ... */ .json().build().join();
 try {
-    for (String record : records) {
-        try {
-            stream.ingestRecordOffset(record);
-        } catch (NonRetriableException e) {
-            if (!stream.isClosed()) {
-                // Fatal error - do not retry
-                logger.error("Non-retriable error: " + e.getMessage());
-                throw e;
-            }
-            // Closed stream: replace it with the recreated stream. This re-ingests its
-            // unacknowledged records. join() throws CompletionException if recreation
-            // fails (cause: the create error, or a RuntimeException that wraps the
-            // replay error); then the close cause was fatal, so do not recreate again.
-            stream = sdk.recreateStream(stream).join();
-            stream.ingestRecordOffset(record); // ingest this record again
-        } catch (ZerobusException e) {
-            // Retriable error - can retry with backoff
-            logger.warn("Retriable error: " + e.getMessage());
-            // Implement retry logic
-        }
-    }
-    stream.flush();
-} finally {
-    stream.close();
+    stream.ingestRecordOffset(record);
+} catch (NonRetriableException e) {
+    // Fatal error - do not retry this call. If stream.isClosed(), the stream is closed for good:
+    // recover with recreateStream(...) (Arrow: recreateArrowStream(...)), or for a persistent stream see "Recovering after a failure".
+    logger.error("Non-retriable error: " + e.getMessage());
+    throw e;
+} catch (ZerobusException e) {
+    // Retriable error - can retry with backoff
+    logger.warn("Retriable error: " + e.getMessage());
+    // Implement retry logic
 }
 ```
-
-Recreate a closed stream only once: a second recreate replays its records again. Keep one stream variable and replace it with the recreated stream, as above.
 
 ## API Reference
 
