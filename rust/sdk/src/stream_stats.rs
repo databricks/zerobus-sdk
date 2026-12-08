@@ -4,7 +4,9 @@
 //! The stream owns one [`StreamStatsState`]. Ingest, acknowledgment, recovery and
 //! error paths update it with atomics; the accessor copies it into a
 //! [`StreamStats`] snapshot without waiting on any task. Error writes go through
-//! [`ServerErrorSender`], so every error the stream publishes is also recorded.
+//! [`ServerErrorSender`], which records the errors it publishes except routine stops and
+//! errors already recorded. A terminal failure can be recorded more than once, so its timestamp
+//! is the latest write.
 
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
@@ -208,6 +210,11 @@ impl ServerErrorSender {
             self.stats.record_error(error);
         }
         self.tx.send(value)
+    }
+
+    /// Records an error without publishing it.
+    pub(crate) fn record(&self, error: &ZerobusError) {
+        self.stats.record_error(error);
     }
 
     /// Publishes a value without recording it: a routine stop, or an error already recorded.

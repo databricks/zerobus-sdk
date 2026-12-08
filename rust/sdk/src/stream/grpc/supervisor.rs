@@ -246,7 +246,7 @@ impl ZerobusStream {
                             failed_records.clone(),
                             &e,
                             &callback_tx,
-                            false,
+                            None,
                         )
                         .await;
                     }
@@ -412,10 +412,8 @@ impl ZerobusStream {
             reconnect_server_delay = result.as_ref().err().and_then(|e| e.server_retry_delay());
             if let Err(error) = result {
                 error!(stream_id = %stream_id, "Stream failure detected: {}", error);
-                // The receiver already recorded the original status-carrying error for the stats;
-                // callers get the mapped one, which is published without recording it again.
-                let mapped = matches!(&error, ZerobusError::StreamClosedError(status)
-                    if status.code() == GrpcCode::InvalidArgument);
+                // The stats keep the original status-carrying error; callers get the mapped one.
+                let recorded = error.clone();
                 let error = match &error {
                     // Mapping this to pass certain e2e tests.
                     // TODO: Remove this once we fix tests.
@@ -437,7 +435,7 @@ impl ZerobusStream {
                         failed_records.clone(),
                         &error,
                         &callback_tx,
-                        mapped,
+                        Some(&recorded),
                     )
                     .await;
                     // A mid-stream auth rejection means the cached token is no
@@ -526,7 +524,7 @@ impl ZerobusStream {
         failed_records: Arc<RwLock<Vec<EncodedBatch>>>,
         error: &ZerobusError,
         callback_tx: &Option<tokio::sync::mpsc::UnboundedSender<CallbackMessage>>,
-        already_recorded: bool,
+        recorded: Option<&ZerobusError>,
     ) {
         // Acquire every async lock before publishing the terminal state. This
         // prevents `get_unacked_batches` from observing `is_closed` and
@@ -538,10 +536,15 @@ impl ZerobusStream {
         let mut map = oneshot_map.lock().await;
 
         is_closed.store(true, Ordering::Relaxed);
-        if already_recorded {
-            let _ = server_error_tx.send_unrecorded(Some(error.clone()));
-        } else {
-            let _ = server_error_tx.send(Some(error.clone()));
+        match recorded {
+            // Overwrites any teardown error a losing task recorded meanwhile.
+            Some(recorded) => {
+                server_error_tx.record(recorded);
+                let _ = server_error_tx.send_unrecorded(Some(error.clone()));
+            }
+            None => {
+                let _ = server_error_tx.send(Some(error.clone()));
+            }
         }
         terminal_token.cancel();
         Self::drain_pending_records(landing_zone, &mut map, &mut failed, error, callback_tx);
@@ -634,7 +637,7 @@ mod tests {
             Arc::clone(&failed_records),
             &error,
             &callback_tx,
-            false,
+            None,
         ));
         let waker = Waker::from(Arc::new(NoopWake));
         let mut context = Context::from_waker(&waker);
@@ -687,7 +690,7 @@ mod tests {
             Arc::clone(&failed_records),
             &error,
             &callback_tx,
-            false,
+            None,
         ));
         let waker = Waker::from(Arc::new(NoopWake));
         let mut context = Context::from_waker(&waker);

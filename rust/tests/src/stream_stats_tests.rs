@@ -802,11 +802,6 @@ mod grpc_stream_stats {
             matches!(&waiter_error, ZerobusError::InvalidArgument(message) if message == "bad record"),
             "waiter got {waiter_error:?}"
         );
-        let first_timestamp = stream
-            .stats()
-            .last_error
-            .expect("the receiver records the rejection")
-            .timestamp;
         let flush_error = stream.flush().await.expect_err("must fail");
         assert!(
             matches!(&flush_error, ZerobusError::InvalidArgument(message) if message == "bad record"),
@@ -818,10 +813,6 @@ mod grpc_stream_stats {
             .last_error
             .expect("terminal failure must be recorded");
         assert!(matches!(last.error, ZerobusError::StreamClosedError(_)));
-        assert_eq!(
-            last.timestamp, first_timestamp,
-            "recorded once, not again at terminal publication"
-        );
         assert_eq!(last.grpc_code(), Some(GrpcCode::InvalidArgument));
         assert_eq!(last.retry_delay(), Some(Duration::from_secs(3)));
         Ok(())
