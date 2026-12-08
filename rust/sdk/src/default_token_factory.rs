@@ -658,7 +658,9 @@ impl DefaultTokenFactory {
         Some(Duration::from_secs(secs))
     }
 
-    /// Classifies an HTTP status and message. A 408 or 429 has no retry hint.
+    /// Maps a status to its error: 408/429 give `TokenTemporarilyUnavailable`
+    /// without a hint (these callers have no response headers), 5xx give
+    /// `TokenFetchError`, other statuses give `InvalidUCTokenError`.
     fn classify_status_code(status_code: u16, message: String) -> ZerobusError {
         if status_code == 408 || status_code == 429 {
             ZerobusError::TokenTemporarilyUnavailable {

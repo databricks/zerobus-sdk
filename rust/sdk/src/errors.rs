@@ -148,8 +148,9 @@ pub enum ZerobusError {
     /// The default four retries of a first stream open or unary call can add up
     /// to 8 minutes of backoff, excluding attempt time. A lost gRPC stream can
     /// also wait once before its first reconnect. Lower `create_retries` for a
-    /// first open or `recovery_retries` for recovery and unary calls to fail sooner.
-    /// A caller of a standalone token function must wait the hint itself, when present.
+    /// first open or `recovery_retries` for recovery and unary calls to fail
+    /// sooner. A caller of a standalone token function must wait the hint
+    /// itself, when present.
     #[error(
         "Token endpoint returned {status} {reason}; {retry}",
         reason = status_reason(*status),
@@ -200,6 +201,8 @@ fn status_reason(status: u16) -> &'static str {
     }
 }
 
+/// The retry part of the error text: "retry after N s" for a hint, else
+/// "retry later".
 fn token_retry_description(retry_after: Option<std::time::Duration>) -> String {
     match retry_after {
         Some(delay) if delay.subsec_nanos() == 0 => {

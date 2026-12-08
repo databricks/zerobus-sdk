@@ -59,8 +59,9 @@
   return the retryable variant
   ([#1126](https://github.com/databricks/zerobus-sdk/issues/1126)). Migration:
   update code that matched `InvalidUCTokenError` or relied on `!is_retryable()` for
-  a token 408 or 429 to handle the retryable `TokenTemporarilyUnavailable`;
-  `build()`, stream creation, and unary calls now retry instead of failing immediately.
+  a token 408 or 429 to handle the retryable `TokenTemporarilyUnavailable`; stream
+  creation (`build()`, `build_arrow()`) and unary calls now retry instead of failing
+  immediately.
 - Reconnect Arrow Flight streams within a random 0–250 ms (at most
   `recovery_backoff_ms`) after a server-requested graceful rotation, instead of
   waiting about `recovery_backoff_ms` (2 seconds by default) first. Ingestion no

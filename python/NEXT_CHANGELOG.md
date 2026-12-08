@@ -30,6 +30,9 @@
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.
+  Migration: the error is now `ZerobusException` instead of
+  `NonRetriableException`; update code that caught `NonRetriableException` for a
+  token 408 or 429.
 
 - A `FederatedToken` whose `idp_token_supplier` returns an empty or
   whitespace-only string now fails `create_stream` with `NonRetriableException`.

@@ -43,6 +43,8 @@
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.
+  Migration: the error is now reported as retryable; update code that treated a
+  token 408 or 429 as non-retryable.
 
 - A stream that authenticates with OAuth now gives up on a token request after 30
   seconds with a retryable error, even when `recoveryTimeoutMs` is longer. A token
