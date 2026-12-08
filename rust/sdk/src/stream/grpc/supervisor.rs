@@ -369,15 +369,24 @@ impl ZerobusStream {
                     // Draining the recv_task prevents RST_STREAM(CANCEL) from being sent alongside END_STREAM.
                     // The receiver also cancels `per_stream_token` to half-close. Let it apply the
                     // final acks before it is aborted and `reset_observe` runs.
+                    let mut drained_error = None;
                     if matches!(send_result, Ok(Ok(()))) {
                         if cancellation_token.is_cancelled() {
                             recv_drain_token.cancel();
                         }
-                        let _ = tokio::time::timeout(
+                        // The drain can still end with a terminal status (an error
+                        // trailer after the final acks); that failure outranks the
+                        // sender's clean end, or the stream would be treated as
+                        // cleanly rotated and reconnected.
+                        // Levels: no timeout, no join error, receiver failed.
+                        if let Ok(Ok(Err(receiver_error))) = tokio::time::timeout(
                             Duration::from_millis(STREAM_TEARDOWN_DRAIN_TIMEOUT_MS),
                             &mut recv_task,
                         )
-                        .await;
+                        .await
+                        {
+                            drained_error = Some(receiver_error);
+                        }
                     }
                     recv_task.abort();
                     match send_result {
@@ -385,7 +394,12 @@ impl ZerobusStream {
                         Err(e) => Err(ZerobusError::UnexpectedStreamResponseError(
                             format!("Sender task panicked: {}", e)
                         )),
-                        Ok(Ok(())) => Ok(()) // This only happens when the sender task receives a cancellation signal.
+                        Ok(Ok(())) => match drained_error {
+                            Some(receiver_error) => Err(receiver_error),
+                            // The sender received a cancellation signal, or the
+                            // receiver drained a clean end without a failure.
+                            None => Ok(()),
+                        },
                     }
                 }
             };

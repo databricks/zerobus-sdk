@@ -29,7 +29,8 @@
   the rejection now reports `ZerobusException.IsRetryable == false`.
 
   Callers who relied on the automatic retries for this status now get the error
-  at once and must decide themselves whether and when to retry.
+  at once. Correct the failed condition before reopening the stream or calling
+  again.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `RecoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
