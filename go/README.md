@@ -369,7 +369,12 @@ The SDK uses OAuth 2.0 client credentials flow:
 
 For advanced use cases, you can implement the `HeadersProvider` interface to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms.
 
-> **Note:** The headers you provide must still conform to the authentication protocol expected by the Zerobus service. The default OAuth implementation serves as the reference for the required headers (`authorization` and `x-databricks-zerobus-table-name`). This feature provides flexibility in *how* you source your credentials, not in changing the authentication protocol itself.
+> **Note:** The SDK sends the headers the provider returns as they are and adds no
+> `authorization` header itself, so return the headers your endpoint needs to authenticate the
+> request, usually `authorization`. JSON and Protobuf streams (gRPC) also need
+> `x-databricks-zerobus-table-name` from the provider; Arrow Flight streams ignore a provider
+> value for it because the SDK sets that header itself. The default OAuth implementation is the
+> reference for the built-in OAuth flow.
 
 **Example:**
 

@@ -1188,6 +1188,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn headers_without_authorization_are_accepted_and_sent() {
+        let headers = HashMap::from([
+            ("x-databricks-zerobus-table-name", "c.s.t".to_string()),
+            ("x-custom", "value".to_string()),
+        ]);
+        let metadata = grpc_metadata_from_headers(headers, "c.s.t").unwrap();
+
+        assert!(metadata.get("authorization").is_none());
+        assert_eq!(
+            metadata.get("x-databricks-zerobus-table-name").unwrap(),
+            "c.s.t"
+        );
+        assert_eq!(metadata.get("x-custom").unwrap(), "value");
+    }
+
+    #[test]
     fn rejects_invalid_header_values_with_the_matching_error() {
         let invalid = "bad\nvalue".to_string();
         let error = |key: &'static str| {

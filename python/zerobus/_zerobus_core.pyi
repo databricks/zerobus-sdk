@@ -235,9 +235,11 @@ class HeadersProvider:
         """
         Return authentication headers as a list of (key, value) tuples.
 
-        Must include:
-        - ("authorization", "Bearer <token>")
-        - ("x-databricks-zerobus-table-name", "<table_name>")
+        The SDK sends them as they are and adds no "authorization" header itself;
+        include the headers your endpoint needs to authenticate the request, usually
+        ("authorization", "Bearer <token>"), plus
+        ("x-databricks-zerobus-table-name", "<table_name>"). On Arrow Flight streams
+        the SDK sets the table-name header itself and ignores the provider's value.
         """
         ...
 

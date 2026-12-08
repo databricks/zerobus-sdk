@@ -76,6 +76,12 @@
 
 ### Documentation
 
+- Clarified the custom `HeadersProvider` docs: the SDK sends the returned headers
+  as they are and does not require an `authorization` header. JSON, Protobuf, and
+  Avro streams need `x-databricks-zerobus-table-name` from the provider, while
+  Arrow Flight streams set that header themselves and ignore the provider's
+  value.
+
 ### Internal Changes
 
 - The SDK no longer depends on `tokio-retry`, and `tonic-types` is now a required
