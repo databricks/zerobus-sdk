@@ -1477,7 +1477,7 @@ Auto-recovered if `recovery` is enabled:
 - Temporary server errors
 - Stream closed by server
 - `ChannelCreationError` - The SDK couldn't open a channel, for example while TLS certificate files are being replaced
-- `TokenTemporarilyUnavailable` - The OAuth token endpoint returned a 408 or 429. The SDK honors the response's `Retry-After` header, capped at 60 s, so such a retry waits between the hint and twice the hint (60 to 120 s at the cap): the hint sets the floor, and jitter of up to the same amount is added. Without a usable `Retry-After`, the normal backoff applies
+- `TokenTemporarilyUnavailable` - The OAuth token endpoint returned a 408 or 429. The SDK honors the response's `Retry-After` header, capped at 60 s, so such a retry waits between the larger of the hint and `recovery_backoff_ms`, and twice that (60 to 120 s at the cap with the default 2 s backoff): that larger value sets the floor, and jitter of up to the same amount is added. Without a usable `Retry-After`, the normal backoff applies
 
 ### Non-Retryable Errors
 Require manual intervention:

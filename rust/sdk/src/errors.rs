@@ -140,8 +140,9 @@ pub enum ZerobusError {
     /// header of the response, honored up to a 60-second cap; `None` when the
     /// header was missing or unusable, in which case the retry waits the
     /// normal backoff instead. Stream creation, stream recovery and unary
-    /// retries wait at least `retry_after`; with jitter, one such retry waits
-    /// between the hint and twice the hint (at most 120 s). A caller of a
+    /// retries wait at least `retry_after`: one such retry waits between the
+    /// larger of the hint and `recovery_backoff_ms`, and twice that (60 to
+    /// 120 s at the cap with the default 2 s backoff). A caller of a
     /// standalone token function (such as `DefaultTokenFactory::get_token`)
     /// must wait `retry_after` itself before it retries.
     ///

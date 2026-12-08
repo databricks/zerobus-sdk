@@ -121,7 +121,8 @@ pub struct StreamConfigurationOptions {
     ///
     /// Each retry waits between `recovery_backoff_ms` and twice that (a random jitter of up
     /// to the backoff); when the server sends a longer `RetryInfo` delay or token endpoint
-    /// `Retry-After`, it waits between that delay and twice it. Each attempt is bounded by `recovery_timeout_ms`.
+    /// `Retry-After`, it waits between that delay and twice it. Each attempt is bounded by
+    /// `recovery_timeout_ms`.
     ///
     /// An auth rejection on the first open always invalidates the rejected credential, and
     /// may spend one of these retries on another attempt with a refreshed one, when the

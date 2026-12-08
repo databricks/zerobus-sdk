@@ -51,7 +51,7 @@ const DIRECT_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 /// Largest wait the SDK honors from a token endpoint `Retry-After` header
 /// (on an HTTP 408 or 429). A larger value is clamped to this cap, not
 /// dropped, so a server asking for hours still limits one retry to at most
-/// 2 minutes. The backoff waits `max(base, hint)` plus random jitter of up to
+/// 2 minutes (unless `recovery_backoff_ms` is above 60 s). The backoff waits `max(base, hint)` plus random jitter of up to
 /// that floor (`backoff::retry_delay`), so a capped hint makes one retry wait
 /// 60–120 s with the default 2 s `recovery_backoff_ms`.
 const MAX_TOKEN_RETRY_AFTER: Duration = Duration::from_secs(60);

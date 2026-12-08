@@ -52,8 +52,8 @@
   non-retryable `InvalidUCTokenError`. They now return the new, retryable
   `ZerobusError::TokenTemporarilyUnavailable`. The response's `Retry-After` header
   (delta-seconds or HTTP-date) is honored as the retry's minimum wait, capped at 60
-  seconds: a retry waits between the hint and twice the hint (60–120 seconds at the
-  cap). The SDK's standalone `DefaultTokenFactory::get_token`,
+  seconds: a retry waits between the larger of the hint and `recovery_backoff_ms`, and
+  twice that (60–120 seconds at the cap with the default 2-second backoff). The SDK's standalone `DefaultTokenFactory::get_token`,
   `get_token_with_expiry`, and `schema::fetch_uc_read_token` still make one attempt
   and don't retry; they now return the retryable variant
   ([#1126](https://github.com/databricks/zerobus-sdk/issues/1126)).
