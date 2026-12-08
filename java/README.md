@@ -2069,7 +2069,7 @@ ZerobusException(String message, Throwable cause)
 
 ### NonRetriableException
 
-Exception for non-retriable errors (extends `ZerobusException`).
+Exception for non-retriable errors (extends `ZerobusException`). Also thrown by any call on a closed stream.
 
 **Constructors:**
 ```java
