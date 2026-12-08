@@ -21,6 +21,30 @@
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `recovery_retries`.
 
+- Add `create_retries`, a retry count for the first open of a stream (`build()`,
+  `build_arrow()`, `recreate_stream`, `recreate_arrow_stream`, or a persistent
+  stream's `resume()`) that is separate from `recovery_retries`. Reconnects after a
+  lost stream still follow `recovery` and `recovery_retries`. When unset, which is
+  the default, nothing changes: the first open uses `recovery_retries` with
+  `recovery(true)` and makes one attempt with `recovery(false)`. A value that is set
+  applies even with `recovery(false)`, so `recovery(false).create_retries(3)` retries
+  the first open up to 3 times but never reconnects. With `create_retries(0)`, a
+  retryable error or an auth rejection on the first open fails at once, while a
+  stream that has opened still reconnects under `recovery_retries`. An auth rejection
+  on the first open always invalidates the rejected credential; the one-shot retry
+  with a refreshed credential needs at least one first-open retry and a headers
+  provider that can refresh.
+  Applies to gRPC, Arrow Flight, multiplexed, and persistent streams (the persistent
+  builder is part of the `eos` feature, which is in development). The unary client
+  is unchanged.
+- `DefaultTokenFactory::get_token_with_expiry` returns the table-scoped OAuth token
+  the SDK uses for its streams, with its expiry, to authenticate Zerobus' other [API
+  protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
+  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token. Like
+  `schema::fetch_uc_read_token`, it takes a `SchemaFetchOptions` (a 30-second
+  timeout by default), requires an `https` workspace URL, doesn't follow redirects,
+  and rejects invalid input before sending anything.
+
 ### Bug Fixes
 
 - Reconnect Arrow Flight streams within a random 0–250 ms (at most
@@ -33,6 +57,26 @@
   non-retryable `ZerobusError::InvalidArgument` when the IdP token supplier
   returns an empty or whitespace-only token. Before, the SDK sent an empty
   `subject_token` to the token endpoint.
+- `build_arrow()` now rejects a token set with `.personal_access_token(...)`
+  (`pat-auth`, Private Preview) with `ZerobusError::InvalidArgument` before
+  connecting. PAT authentication is not available for Arrow Flight streams yet;
+  in 3.3.0 the failure only came back from the server after connecting.
+- `DefaultTokenFactory::get_token` now fails with a retryable `TokenFetchError` if the
+  token endpoint doesn't respond within 30 seconds; it could previously wait forever.
+  Rust streams are unaffected, since their recovery timeout already bounds the mint.
+- OAuth token requests now fail with a retryable `TokenFetchError` when the connection
+  drops or times out while the token response is being read, or drops before any response
+  arrives. They previously failed with a non-retryable `InvalidUCTokenError`. This applies
+  to stream creation, `DefaultTokenFactory::get_token`, and `schema::fetch_uc_read_token`.
+
+- Fix gRPC streams built with `recovery_retries(u32::MAX)` (or the new
+  `create_retries(u32::MAX)`) in debug builds. Logging the attempt limit overflowed
+  and panicked the stream's supervisor task on the first failed creation attempt:
+  a refused first open made `build()` fail with `UnexpectedStreamResponseError`
+  ("Supervisor task died before stream creation") instead of retrying, and after a
+  failed reconnect attempt the stream was neither recovered nor failed, so `flush()`
+  waited out `flush_timeout_ms`. Release builds logged `max_attempts=0`. The logged
+  limit now saturates at `u32::MAX`.
 
 ### Documentation
 
@@ -52,3 +96,13 @@
 ### Deprecations
 
 ### API Changes
+
+- Added `StreamBuilder::create_retries(u32)`,
+  `PersistentStreamBuilder::create_retries(u32)` (`eos` feature), and the
+  `create_retries: Option<u32>` field on `StreamConfigurationOptions` and
+  `ArrowStreamConfigurationOptions`. Both option structs are `#[non_exhaustive]`, so
+  the field is additive.
+- Add `DefaultTokenFactory::get_token_with_expiry(workspace_url, table_name,
+  client_id, client_secret, workspace_id, options: &SchemaFetchOptions)` and the
+  `OAuthToken` struct (`access_token`, `expires_at`), whose `Debug` output redacts
+  the access token.

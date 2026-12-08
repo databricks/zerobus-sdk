@@ -500,6 +500,20 @@ func (p *countingHeadersProvider) Invalidate(_ context.Context, tableName string
 	p.lastInvalidate.Store(tableName)
 }
 
+// canRefreshMethodProvider is a countingHeadersProvider that also has a
+// CanRefresh method, as a caller's own provider might. It counts the calls, to
+// check that the stream lifecycle never consults the method.
+type canRefreshMethodProvider struct {
+	countingHeadersProvider
+	canRefresh      bool
+	canRefreshCalls atomic.Int64
+}
+
+func (p *canRefreshMethodProvider) CanRefresh() bool {
+	p.canRefreshCalls.Add(1)
+	return p.canRefresh
+}
+
 type authRejectingOpener struct{}
 
 func (*authRejectingOpener) Open(context.Context, transport.StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {

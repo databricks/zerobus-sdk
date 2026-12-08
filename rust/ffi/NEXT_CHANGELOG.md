@@ -19,9 +19,40 @@
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `recovery_retries`.
+- Added `zerobus_sdk_create_stream_with_pat` and
+  `zerobus_sdk_create_stream_with_pat_async` (Private Preview) to create JSON and
+  protobuf streams authenticated with a personal access token. PAT
+  authentication requires server-side enablement and a PAT created with the
+  `zerobus` API scope. Not available for Arrow Flight streams yet. Both are
+  behind the new off-by-default `pat-auth` Cargo feature
+  (`cargo build -p zerobus-ffi --features pat-auth`), and `zerobus.h` declares
+  them only when `ZEROBUS_PAT_AUTH` is defined. Default builds and the released
+  libraries do not include them.
+- `zerobus_get_token` returns the table-scoped OAuth token the SDK uses for its
+  streams, with its expiry, to authenticate Zerobus' other [API
+  protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
+  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
+- Added external-IdP token federation, for example with Microsoft Entra ID.
+  `zerobus_sdk_create_stream_with_federated_token` and
+  `zerobus_sdk_create_arrow_stream_with_federated_token` take an
+  `IdpTokenSupplierCallback` that returns the current IdP token (or an error and
+  whether it is retryable) as a `CIdpToken`, with both strings allocated by
+  `zerobus_alloc_cstring`. The SDK exchanges the token for a
+  Zerobus-scoped Databricks token (RFC 8693), caches it, and refreshes it before
+  it expires. A null `client_id` selects account-level federation; a non-null
+  one selects workload identity federation as that service principal.
+  For account-level federation, `cache_identity` partitions the token cache per
+  logical identity; workload identity federation caches by `client_id`. Ownership of
+  `user_data` and `free_user_data` follows the headers-provider entry points
+  ([#1069](https://github.com/databricks/zerobus-sdk/issues/1069)).
 
 ### Bug Fixes
 
+- `zerobus_sdk_create_stream_async` and
+  `zerobus_sdk_create_stream_with_headers_provider_async` now write the
+  scheduling `CResult` before queuing the work. The callback could previously
+  run first, so a caller that released `result` in the callback had it written
+  to afterwards.
 - The library is now built with `rustls-webpki` 0.103.16 and `webpki-roots`
   1.0.11, which stop trusting the compromised eMudhra (emSign) CAs.
 - The `CRecordArray` returned by `encoded_records_to_c_array` is now allocated at
@@ -55,3 +86,14 @@
 ### Deprecations
 
 ### API Changes
+
+- Added the additive `zerobus_sdk_create_stream_with_pat` and
+  `zerobus_sdk_create_stream_with_pat_async` (Private Preview) behind the
+  off-by-default `pat-auth` feature; `zerobus.h` gains two prototypes under
+  `#if defined(ZEROBUS_PAT_AUTH)` and no existing signature changes.
+- Add `zerobus_get_token`, `zerobus_free_token`, and the `CZerobusToken` struct
+  (`access_token`, `expires_at_unix_ms`). The `zerobus.h` change is additive.
+- Added `CIdpToken`, `IdpTokenSupplierCallback`,
+  `zerobus_sdk_create_stream_with_federated_token`, and
+  `zerobus_sdk_create_arrow_stream_with_federated_token`. The change to
+  `zerobus.h` is additive.

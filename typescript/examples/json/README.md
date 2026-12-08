@@ -14,6 +14,7 @@ JSON examples are recommended for getting started - they're simpler and don't re
 **Available examples:**
 - **`single.ts`** - Ingest records one at a time using `ingestRecordOffset()` / `ingestRecord()`
 - **`batch.ts`** - Ingest multiple records at once using `ingestRecordsOffset()` / `ingestRecords()`
+- **`pat.ts`** *(Private Preview)* - Authenticate with a personal access token using `createStreamWithPersonalAccessToken()`
 
 ## Two Ways to Pass Data
 
@@ -151,6 +152,53 @@ await stream.flush();
 - **All-or-nothing**: The entire batch succeeds or fails as a unit
 - **Single acknowledgment**: One offset ID for the whole batch
 - **Empty batches**: Returns `null` (no-op)
+
+## Personal Access Token Example (Private Preview)
+
+PAT authentication for Zerobus requires server-side enablement and the `pat-auth` Cargo
+feature. Published packages include it; for source builds, see the
+[PAT build instructions](../../README.md#personal-access-token-private-preview).
+
+### Running the Example
+
+1. Set `ZEROBUS_SERVER_ENDPOINT`, `DATABRICKS_WORKSPACE_URL`, and `ZEROBUS_TABLE_NAME`
+   (see [Prerequisites](../README.md#prerequisites)), plus `DATABRICKS_TOKEN`: a personal
+   access token created with the `zerobus` API scope in the workspace that the Zerobus
+   endpoint belongs to. The client ID and secret are not needed. The user who owns the PAT
+   needs the same Unity Catalog grants on the table as the service principal
+   (`USE CATALOG`, `USE SCHEMA`, `SELECT`, `MODIFY`).
+
+2. Run the example:
+   ```bash
+   npm run example:json:pat
+   ```
+
+**Expected output:**
+```
+JSON Ingestion Example (personal access token)
+============================================================
+Stream created for catalog.schema.air_quality
+Ingested and acknowledged 100 records
+Stream closed
+```
+
+### Code Highlights
+
+```typescript
+const stream = await sdk.createStreamWithPersonalAccessToken(
+    tableProperties,
+    process.env.DATABRICKS_TOKEN!,
+    options
+);
+for (const record of records) {
+    await stream.ingestRecordOffset(record);
+}
+await stream.flush();
+```
+
+The SDK sends the token as a bearer token and does not refresh it: once it expires or is
+revoked, creating or recovering a stream fails. Arrow Flight streams do not support PAT
+authentication yet.
 
 ## Adapting for Your Custom Table
 

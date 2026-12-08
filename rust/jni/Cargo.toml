@@ -1,6 +1,6 @@
 [package]
 name = "zerobus-jni"
-version = "1.9.0"
+version = "1.10.0"
 authors = ["Databricks"]
 edition = "2021"
 rust-version = "1.70"
@@ -14,7 +14,8 @@ crate-type = ["cdylib"]
 name = "zerobus_jni"
 
 [dependencies]
-databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.3.0", features = ["arrow-flight"] }
+# PAT auth (Private Preview) is always on, so every Java release ships it.
+databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.3.0", features = ["arrow-flight", "eos", "pat-auth"] }
 async-trait.workspace = true
 jni.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
