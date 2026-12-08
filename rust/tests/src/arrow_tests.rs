@@ -657,7 +657,9 @@ mod arrow_flight_tests {
                 .expect("a FailedPrecondition rejection must fail stream creation");
 
             assert!(
-                matches!(&error, ZerobusError::CreateStreamError(status) if status.code() == GrpcCode::FailedPrecondition),
+                matches!(&error, ZerobusError::CreateStreamError(status)
+                    if status.code() == GrpcCode::FailedPrecondition
+                        && status.message() == "workspace ingestion blocked"),
                 "expected the server's FailedPrecondition rejection, got {error:?}"
             );
             assert!(!error.is_retryable(), "{error:?}");
@@ -729,7 +731,9 @@ mod arrow_flight_tests {
             .expect_err("the un-acked batch must fail with the terminal error");
 
             assert!(
-                matches!(&error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::FailedPrecondition),
+                matches!(&error, ZerobusError::StreamClosedError(status)
+                    if status.code() == GrpcCode::FailedPrecondition
+                        && status.message() == "workspace ingestion blocked"),
                 "expected the FailedPrecondition rejection, got {error:?}"
             );
             assert!(!error.is_retryable(), "{error:?}");

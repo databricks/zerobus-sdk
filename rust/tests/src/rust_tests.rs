@@ -2135,7 +2135,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
             .expect("a FailedPrecondition rejection must fail stream creation");
 
         assert!(
-            matches!(&error, ZerobusError::CreateStreamError(status) if status.code() == GrpcCode::FailedPrecondition),
+            matches!(&error, ZerobusError::CreateStreamError(status)
+                if status.code() == GrpcCode::FailedPrecondition
+                    && status.message() == "workspace ingestion blocked"),
             "expected the server's FailedPrecondition rejection, got {error:?}"
         );
         assert!(!error.is_retryable(), "{error:?}");
@@ -5437,9 +5439,11 @@ mod failure_scenarios_tests {
                 .map_err(|_| "the stream recovered from a FailedPrecondition")?
                 .expect_err("a mid-stream FailedPrecondition must fail the stream");
 
+            // flush() normalizes the terminal cause to StreamClosedError.
             assert!(
-                matches!(&error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::FailedPrecondition)
-                    || matches!(&error, ZerobusError::CreateStreamError(status) if status.code() == GrpcCode::FailedPrecondition),
+                matches!(&error, ZerobusError::StreamClosedError(status)
+                    if status.code() == GrpcCode::FailedPrecondition
+                        && status.message() == "workspace ingestion blocked"),
                 "expected the FailedPrecondition rejection, got {error:?}"
             );
             assert!(!error.is_retryable(), "{error:?}");
@@ -5493,7 +5497,9 @@ mod failure_scenarios_tests {
             let error = ingest.expect_err("the rejection must fail the call");
 
             assert!(
-                matches!(&error, ZerobusError::UnaryIngestError(status) if status.code() == GrpcCode::FailedPrecondition),
+                matches!(&error, ZerobusError::UnaryIngestError(status)
+                    if status.code() == GrpcCode::FailedPrecondition
+                        && status.message() == "workspace ingestion blocked"),
                 "expected the server's FailedPrecondition rejection, got {error:?}"
             );
             assert!(!error.is_retryable(), "{error:?}");
