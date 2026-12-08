@@ -53,6 +53,10 @@
   longer stalls for the backoff on every routine rotation, and streams rotated
   together still don't reconnect together. A failed reconnect and every real
   failure still back off.
+- `FederatedTokenProvider` (and `StreamBuilder::federated_auth`) now fails with a
+  non-retryable `ZerobusError::InvalidArgument` when the IdP token supplier
+  returns an empty or whitespace-only token. Before, the SDK sent an empty
+  `subject_token` to the token endpoint.
 - `build_arrow()` now rejects a token set with `.personal_access_token(...)`
   (`pat-auth`, Private Preview) with `ZerobusError::InvalidArgument` before
   connecting. PAT authentication is not available for Arrow Flight streams yet;
@@ -81,6 +85,11 @@
 - The SDK no longer depends on `tokio-retry`, and `tonic-types` is now a required
   dependency instead of one pulled in by the `arrow-flight` feature. Stream and unary
   retries share one retry loop that reads the server's `RetryInfo` delay.
+- Added end-to-end tests for external-IdP token federation through
+  `StreamBuilder::federated_auth`. They run against the mock token endpoint and
+  mock gRPC server and cover the exchange request in both modes, token caching
+  and isolation, refresh, auth rejection, and token-endpoint errors. The mock
+  token endpoint now records each request.
 
 ### Breaking Changes
 
