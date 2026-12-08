@@ -1410,7 +1410,7 @@ At the **ERROR** level, the SDK logs:
 The SDK throws two types of exceptions:
 
 - `ZerobusException`: Retriable errors (e.g., network issues, temporary server errors)
-- `NonRetriableException`: Non-retriable errors (e.g., invalid credentials, missing table)
+- `NonRetriableException`: Non-retriable errors (e.g., invalid credentials, missing table, closed stream)
 
 An operation that requires an open stream throws `NonRetriableException` if the stream is closed. The SDK also closes the stream itself after an unrecoverable failure; the original error goes to pending `waitForOffset()` and `flush()` calls and to `AckCallback.onError()` (not Arrow). To recover, use `recreateStream(...)` (Arrow: `recreateArrowStream(...)`). For a persistent stream, follow [Recovering after a failure](#recovering-after-a-failure).
 
@@ -1420,10 +1420,13 @@ try {
 } catch (NonRetriableException e) {
     if (stream.isClosed()) {
         // Closed stream: recreate it. This re-ingests its unacknowledged
-        // records; then ingest this record again. A recreate failure
-        // propagates. For a persistent stream, see "Recovering after a failure".
-        stream = sdk.recreateStream(stream).join();
-        stream.ingestRecordOffset(record);
+        // records. join() throws CompletionException (cause: the recreate
+        // error) if recreation fails. For a persistent stream, see
+        // "Recovering after a failure".
+        try (ZerobusJsonStream recovered = sdk.recreateStream(stream).join()) {
+            recovered.ingestRecordOffset(record); // ingest this record again
+            // ... continue ingesting on the recovered stream
+        }
     } else {
         // Fatal error - do not retry
         logger.error("Non-retriable error: " + e.getMessage());
