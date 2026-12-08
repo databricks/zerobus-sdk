@@ -1199,9 +1199,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn headers_without_authorization_are_accepted_and_sent() {
+    fn metadata_construction_accepts_headers_without_authorization() {
         let headers = HashMap::from([
-            ("x-databricks-zerobus-table-name", "c.s.t".to_string()),
+            (
+                "x-databricks-zerobus-table-name",
+                "provider.table".to_string(),
+            ),
             ("x-custom", "value".to_string()),
         ]);
         let metadata = grpc_metadata_from_headers(headers, "c.s.t").unwrap();
@@ -1209,7 +1212,7 @@ pub(crate) mod tests {
         assert!(metadata.get("authorization").is_none());
         assert_eq!(
             metadata.get("x-databricks-zerobus-table-name").unwrap(),
-            "c.s.t"
+            "provider.table"
         );
         assert_eq!(metadata.get("x-custom").unwrap(), "value");
     }

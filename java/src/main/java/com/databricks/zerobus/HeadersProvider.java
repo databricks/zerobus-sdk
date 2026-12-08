@@ -7,11 +7,13 @@ import java.util.Map;
  *
  * <p>Implement this interface to use authentication other than the built-in OAuth client
  * credentials flow, such as a token from a custom identity provider. For a personal access token,
- * use {@link StreamBuilder#personalAccessToken(String)} instead. The SDK sends the returned headers
- * as they are and adds no {@code authorization} header itself, so return the headers your endpoint
- * needs to authenticate the request, usually {@code authorization}. JSON, protobuf, and Avro
- * streams (gRPC) also need {@code x-databricks-zerobus-table-name} from the provider; on Arrow
- * Flight streams the SDK sets that header itself and ignores the provider's value.
+ * use {@link StreamBuilder#personalAccessToken(String)} instead. The SDK uses the returned headers
+ * and adds no {@code authorization} header of its own, so return the headers your endpoint needs to
+ * authenticate the request, usually {@code authorization}. Headers must be valid gRPC metadata; a
+ * {@code -bin} name is decoded from its standard base64 value and sent as binary metadata. JSON,
+ * protobuf, and Avro streams (gRPC) also need {@code x-databricks-zerobus-table-name} from the
+ * provider; on Arrow Flight streams the SDK sets that header itself and ignores the provider's
+ * value.
  *
  * <pre>{@code
  * HeadersProvider provider = () -> {
