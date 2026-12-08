@@ -1477,7 +1477,7 @@ Auto-recovered if `recovery` is enabled:
 - Temporary server errors
 - Stream closed by server
 - `ChannelCreationError` - The SDK couldn't open a channel, for example while TLS certificate files are being replaced
-- `TokenTemporarilyUnavailable` - The OAuth token endpoint returned a 408 or 429. The SDK honors the response's `Retry-After` header, capped at 60 s, so such a retry waits between the larger of the hint and `recovery_backoff_ms`, and twice that (60 to 120 s at the cap with the default 2 s backoff): that larger value sets the floor, and jitter of up to the same amount is added. Without a usable `Retry-After`, the normal backoff applies
+- `TokenTemporarilyUnavailable` - The OAuth token endpoint returned a 408 or 429. The SDK honors the response's `Retry-After` header, capped at 60 s. A retry waits between the larger of the hint and `recovery_backoff_ms` and twice that value (60 to 120 s at the cap with the default 2 s backoff). Without a usable hint, the normal backoff applies. With the defaults, four retries of a first stream open or unary call can add up to 8 minutes of backoff, excluding attempt time. A lost gRPC stream can also wait once before its first reconnect. Lower `create_retries` for a first open or `recovery_retries` for recovery and unary calls to fail sooner.
 
 ### Non-Retryable Errors
 Require manual intervention:

@@ -136,19 +136,25 @@ pub enum ZerobusError {
     /// Timeout) or 429 (Too Many Requests): a temporary condition, so the SDK
     /// treats this as retryable (see [`is_retryable`](Self::is_retryable)).
     ///
-    /// `retry_after` is the wait the server asked for in the `Retry-After`
-    /// header of the response, honored up to a 60-second cap; `None` when the
-    /// header was missing or unusable, in which case the retry waits the
-    /// normal backoff instead. Stream creation, stream recovery and unary
-    /// retries wait at least `retry_after`: one such retry waits between the
-    /// larger of the hint and `recovery_backoff_ms`, and twice that (60 to
-    /// 120 s at the cap with the default 2 s backoff). A caller of a
-    /// standalone token function (such as `DefaultTokenFactory::get_token`)
-    /// must wait `retry_after` itself before it retries.
+    /// Only the SDK's token fetch produces this variant. A custom
+    /// `HeadersProvider` cannot construct it because it is `#[non_exhaustive]`.
     ///
-    /// `#[non_exhaustive]` so additional detail can be added later without a
-    /// breaking change.
-    #[error("Token endpoint returned {status} {reason}; retry later", reason = status_reason(*status))]
+    /// `retry_after` is the wait requested by the `Retry-After` header, capped
+    /// at 60 s. If the header is missing or unusable, it is `None` and the
+    /// normal backoff applies. A retry waits between the larger of the hint and
+    /// `recovery_backoff_ms` and twice that value. At the cap, the default
+    /// 2 s backoff gives a wait of 60 to 120 s per retry.
+    ///
+    /// The default four retries of a first stream open or unary call can add up
+    /// to 8 minutes of backoff, excluding attempt time. A lost gRPC stream can
+    /// also wait once before its first reconnect. Lower `create_retries` for a
+    /// first open or `recovery_retries` for recovery and unary calls to fail sooner.
+    /// A caller of a standalone token function must wait the hint itself, when present.
+    #[error(
+        "Token endpoint returned {status} {reason}; {retry}",
+        reason = status_reason(*status),
+        retry = token_retry_description(*retry_after)
+    )]
     #[non_exhaustive]
     TokenTemporarilyUnavailable {
         /// The HTTP status of the token response (408 or 429).
@@ -191,6 +197,19 @@ fn status_reason(status: u16) -> &'static str {
         408 => "Request Timeout",
         429 => "Too Many Requests",
         _ => "Error",
+    }
+}
+
+fn token_retry_description(retry_after: Option<std::time::Duration>) -> String {
+    match retry_after {
+        Some(delay) if delay.subsec_nanos() == 0 => {
+            format!("retry after {} s", delay.as_secs())
+        }
+        Some(delay) => {
+            let seconds = format!("{}.{:09}", delay.as_secs(), delay.subsec_nanos());
+            format!("retry after {} s", seconds.trim_end_matches('0'))
+        }
+        None => "retry later".to_string(),
     }
 }
 
@@ -701,7 +720,16 @@ mod tests {
         };
         assert_eq!(
             err.to_string(),
-            "Token endpoint returned 429 Too Many Requests; retry later"
+            "Token endpoint returned 429 Too Many Requests; retry after 5 s"
+        );
+
+        let err = ZerobusError::TokenTemporarilyUnavailable {
+            status: 429,
+            retry_after: Some(Duration::from_millis(1500)),
+        };
+        assert_eq!(
+            err.to_string(),
+            "Token endpoint returned 429 Too Many Requests; retry after 1.5 s"
         );
 
         let err = ZerobusError::TokenTemporarilyUnavailable {

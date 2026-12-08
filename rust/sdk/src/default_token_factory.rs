@@ -587,18 +587,17 @@ impl DefaultTokenFactory {
                     .get(reqwest::header::RETRY_AFTER)
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| Self::parse_retry_after(v, SystemTime::now()));
-                return Err(Self::classify_status_code(
-                    status_code,
-                    String::new(),
+                return Err(ZerobusError::TokenTemporarilyUnavailable {
+                    status: status_code,
                     retry_after,
-                ));
+                });
             }
             let error_body = resp
                 .text()
                 .await
                 .unwrap_or_else(|_| "Failed to read error body".to_string());
 
-            return Err(Self::classify_status_code(status_code, error_body, None));
+            return Err(Self::classify_status_code(status_code, error_body));
         }
 
         // Read the body before parsing it, so a timeout or dropped connection
@@ -659,30 +658,12 @@ impl DefaultTokenFactory {
         Some(Duration::from_secs(secs))
     }
 
-    /// Classifies HTTP status codes as retryable or non-retryable errors.
-    ///
-    /// # Arguments
-    ///
-    /// * `status_code` - HTTP status code (e.g., 404, 500)
-    /// * `message` - Error message or response body (unused for 408 and 429)
-    /// * `retry_after` - Parsed `Retry-After` hint of a 408 or 429 response,
-    ///   when it carried one
-    ///
-    /// # Returns
-    ///
-    /// * `TokenTemporarilyUnavailable` for 408 and 429 (retryable, carries
-    ///   `retry_after`)
-    /// * `TokenFetchError` for 5xx server errors (retryable)
-    /// * `InvalidUCTokenError` for other 4xx client errors (non-retryable)
-    fn classify_status_code(
-        status_code: u16,
-        message: String,
-        retry_after: Option<Duration>,
-    ) -> ZerobusError {
+    /// Classifies an HTTP status and message. A 408 or 429 has no retry hint.
+    fn classify_status_code(status_code: u16, message: String) -> ZerobusError {
         if status_code == 408 || status_code == 429 {
             ZerobusError::TokenTemporarilyUnavailable {
                 status: status_code,
-                retry_after,
+                retry_after: None,
             }
         } else if status_code >= 500 {
             ZerobusError::TokenFetchError(format!(
@@ -748,7 +729,7 @@ impl DefaultTokenFactory {
         if let Some(status) = error.status() {
             // A reqwest send error carries a status but no response headers,
             // so a 408/429 here has no Retry-After hint.
-            return Self::classify_status_code(status.as_u16(), error.to_string(), None);
+            return Self::classify_status_code(status.as_u16(), error.to_string());
         }
         if error.is_builder() || error.is_redirect() {
             return ZerobusError::InvalidUCTokenError(format!("Request failed: {}", error));
@@ -906,7 +887,7 @@ mod tests {
         // 408 and 429 are the only 4xx statuses treated as temporary; the other
         // 4xx statuses, including near neighbors of 408/429, stay non-retryable.
         for status in [400, 401, 403, 407, 409, 428, 430] {
-            let err = DefaultTokenFactory::classify_status_code(status, "body".to_string(), None);
+            let err = DefaultTokenFactory::classify_status_code(status, "body".to_string());
             assert!(
                 matches!(err, ZerobusError::InvalidUCTokenError(_)),
                 "status {status}: {err:?}"
@@ -916,21 +897,19 @@ mod tests {
     }
 
     #[test]
-    fn classify_408_and_429_are_retryable_with_hint() {
+    fn classify_408_and_429_are_retryable_without_hint() {
         for status in [408, 429] {
-            let err = DefaultTokenFactory::classify_status_code(
-                status,
-                "body".to_string(),
-                Some(Duration::from_secs(10)),
+            let err = DefaultTokenFactory::classify_status_code(status, "body".to_string());
+            assert!(
+                matches!(
+                    err,
+                    ZerobusError::TokenTemporarilyUnavailable {
+                        status: actual,
+                        retry_after: None,
+                    } if actual == status
+                ),
+                "status {status}: {err:?}"
             );
-            match &err {
-                ZerobusError::TokenTemporarilyUnavailable { retry_after, .. } => {
-                    assert_eq!(*retry_after, Some(Duration::from_secs(10)));
-                }
-                other => {
-                    panic!("status {status}: expected TokenTemporarilyUnavailable, got {other:?}")
-                }
-            }
             assert!(err.is_retryable(), "status {status}");
         }
     }
@@ -938,11 +917,7 @@ mod tests {
     #[test]
     fn classify_5xx_are_retryable_token_fetch_errors() {
         for status in [500, 501, 503] {
-            let err = DefaultTokenFactory::classify_status_code(
-                status,
-                "body".to_string(),
-                Some(Duration::from_secs(10)),
-            );
+            let err = DefaultTokenFactory::classify_status_code(status, "body".to_string());
             assert!(
                 matches!(err, ZerobusError::TokenFetchError(_)),
                 "status {status}: {err:?}"
