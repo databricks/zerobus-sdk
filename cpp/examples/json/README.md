@@ -189,8 +189,9 @@ contract.
 `HeadersProvider` and pass it to the `create_stream()` overload that takes one
 (shown commented out in `batch.cpp`). `get_headers()` returns the headers your
 endpoint needs to authenticate the request, usually an `authorization` bearer
-token, plus `x-databricks-zerobus-table-name` on these gRPC streams — the SDK
-adds no `authorization` header of its own. On Arrow Flight streams
+token. On these gRPC streams the SDK adds no header of its own, so also return
+`x-databricks-zerobus-table-name` when the endpoint needs it, as the built-in
+providers do for the Databricks endpoint. On Arrow Flight streams
 (`create_arrow_stream`) the SDK sets the table-name header itself and ignores
 the provider's value. When a provider supplies auth,
 `unity_catalog_url()` is optional on the builder. See

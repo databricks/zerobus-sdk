@@ -133,7 +133,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
         let auth = mock_server.get_auth_headers().await;
         assert_eq!(auth.len(), 1);
         assert!(
-            auth[0].authorization.is_none(),
+            !auth[0].has_authorization,
             "the SDK must not add an authorization header of its own"
         );
         assert_eq!(
