@@ -132,6 +132,28 @@ pub enum ZerobusError {
     /// Returned when OAuth token fetching fails due to network or server errors.
     #[error("Token fetch failed: {0}")]
     TokenFetchError(String),
+    /// Returned when the OAuth token endpoint responded with HTTP 408 (Request
+    /// Timeout) or 429 (Too Many Requests): a temporary condition, so the SDK
+    /// treats this as retryable (see [`is_retryable`](Self::is_retryable)).
+    ///
+    /// `retry_after` is the wait the server asked for in the `Retry-After`
+    /// header of the response, honored up to a 60-second cap; `None` when the
+    /// header was missing or unusable, in which case the retry waits the
+    /// normal backoff instead. The SDK does not add this wait itself; it
+    /// surfaces it through [`server_retry_delay`](Self::server_retry_delay) to
+    /// the retry loop of stream creation.
+    ///
+    /// `#[non_exhaustive]` so additional detail can be added later without a
+    /// breaking change.
+    #[error("Token endpoint returned {status} {reason}; retry later", reason = status_reason(*status))]
+    #[non_exhaustive]
+    TokenTemporarilyUnavailable {
+        /// The HTTP status of the token response (408 or 429).
+        status: u16,
+        /// The `Retry-After` wait from the response, capped at 60 seconds;
+        /// `None` when the header was missing or unusable.
+        retry_after: Option<std::time::Duration>,
+    },
     /// Returned when fetching a table's schema from the Unity Catalog REST API
     /// fails: a network error, a non-success HTTP status, or an unusable
     /// response body. `status` is the HTTP status of a non-success response
@@ -159,6 +181,16 @@ pub enum ZerobusError {
     UnaryIngestError(GrpcStatus),
 }
 
+/// The HTTP reason phrase for the statuses the token endpoint can return with
+/// a retryable temporary error. Unknown statuses fall back to a generic phrase.
+fn status_reason(status: u16) -> &'static str {
+    match status {
+        408 => "Request Timeout",
+        429 => "Too Many Requests",
+        _ => "Error",
+    }
+}
+
 /// List of gRPC status codes that indicate unretriable errors.
 const UNRETRIABLE_STATUS_CODES: &[GrpcCode] = &[
     GrpcCode::InvalidArgument,
@@ -170,8 +202,10 @@ const UNRETRIABLE_STATUS_CODES: &[GrpcCode] = &[
 ];
 
 impl ZerobusError {
-    /// The delay the server asked for before a retry, when this is a
-    /// `ResourceExhausted` status that carried a `RetryInfo`.
+    /// The delay the server asked for before a retry: the `RetryInfo` of a
+    /// `ResourceExhausted` status, or the `Retry-After` header of a token
+    /// endpoint 408/429 response (see
+    /// [`TokenTemporarilyUnavailable`](Self::TokenTemporarilyUnavailable)).
     pub(crate) fn server_retry_delay(&self) -> Option<std::time::Duration> {
         match self {
             ZerobusError::CreateStreamError(status)
@@ -181,6 +215,7 @@ impl ZerobusError {
             {
                 status.retry_delay()
             }
+            ZerobusError::TokenTemporarilyUnavailable { retry_after, .. } => *retry_after,
             _ => None,
         }
     }
@@ -251,6 +286,7 @@ impl ZerobusError {
             ZerobusError::InvalidStateError(_) => false,
             ZerobusError::ConnectionTimeout(_) => true,
             ZerobusError::TokenFetchError(_) => true,
+            ZerobusError::TokenTemporarilyUnavailable { .. } => true,
             ZerobusError::SchemaFetchError { retryable, .. } => *retryable,
             #[cfg(feature = "avro")]
             ZerobusError::AvroSchemaParseError(_) => false,
