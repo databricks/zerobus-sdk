@@ -89,12 +89,6 @@
   a token 408 or 429 to handle the retryable `TokenTemporarilyUnavailable`; stream
   creation (`build()`, `build_arrow()`) and unary calls now retry instead of failing
   immediately.
-- A terminal status in the error trailer that answers a gRPC rotation's graceful
-  close now fails the stream with that status. It was read as a clean end of
-  stream, so recovery opened a replacement and replayed the pending records even
-  though the server had rejected the stream with a non-retryable status. This
-  applies to every non-retryable status, not only `FailedPrecondition`. Final
-  acknowledgements and clean rotations behave as before.
 - Reconnect Arrow Flight streams within a random 0–250 ms (at most
   `recovery_backoff_ms`) after a server-requested graceful rotation, instead of
   waiting about `recovery_backoff_ms` (2 seconds by default) first. Ingestion no
