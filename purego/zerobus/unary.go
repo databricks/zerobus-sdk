@@ -94,8 +94,12 @@ func WithUnaryRecoveryRetries(n int) UnaryOption {
 	return func(c *unaryConfig) { c.retries = n }
 }
 
-// WithUnaryRecoveryBackoff sets the fixed delay between attempts. A non-positive
-// value uses the default (2 seconds).
+// WithUnaryRecoveryBackoff sets the base delay between attempts. Without a
+// server hint, the wait is in [base, 2*base), including random jitter. With
+// the default base of 2 seconds, it is in [2 seconds, 4 seconds). For a
+// ResourceExhausted rejection with a RetryInfo delay, the wait is in
+// [floor, 2*floor), where floor is the larger of the hint and base. A
+// non-positive value uses the default.
 func WithUnaryRecoveryBackoff(d time.Duration) UnaryOption {
 	return func(c *unaryConfig) { c.backoff = d }
 }
@@ -256,8 +260,9 @@ func (c *UnaryClient) IngestRecord(ctx context.Context, record []byte) (*UnaryIn
 //   - the server's gRPC status, a connection failure, or an attempt timeout:
 //     at once if not retryable, else after retries are exhausted. One
 //     Unauthenticated or PermissionDenied rejection invalidates the credential
-//     and uses one retry; a second one is final. Retryable reports the
-//     classification.
+//     and uses one retry; a second one is final. A personal access token
+//     provider (zerobus_pat build tag) gets no retry: its rejection is final.
+//     Retryable reports the classification.
 //   - errors from the headers provider, such as a failed token mint. An
 //     error that implements IsRetryable() bool is retried if it returns true.
 //     Other errors are retried unless they carry a terminal gRPC status or
@@ -308,9 +313,12 @@ func deniesRetry(err error) bool {
 	return errors.As(err, &re) && !re.IsRetryable()
 }
 
-// sendWithRetries sends the body, retrying retryable errors backoff apart up to
-// retries times. One auth rejection may spend a retry so the invalidated
-// credential is re-minted; a second one is terminal.
+// sendWithRetries sends the body, retrying retryable errors up to retries times
+// with a jittered backoff, or at least the server's RetryInfo delay after a
+// ResourceExhausted rejection. One auth rejection may spend a retry so the
+// invalidated credential is re-minted; a second one is terminal. A personal
+// access token provider (zerobus_pat build tag) gets no such retry, because a
+// PAT cannot be refreshed, so its rejection is terminal.
 func (c *UnaryClient) sendWithRetries(ctx context.Context, op string, body []byte) error {
 	maxAttempts := 1
 	if c.cfg.recovery == RecoveryEnabled {
@@ -319,7 +327,7 @@ func (c *UnaryClient) sendWithRetries(ctx context.Context, op string, body []byt
 			maxAttempts = c.cfg.retries + 1
 		}
 	}
-	authRetryAvailable := c.cfg.retries > 0
+	authRetryAvailable := c.cfg.retries > 0 && stream.CanRefreshCredentials(c.provider)
 	for attempt := 1; ; attempt++ {
 		err := c.sendAttempt(ctx, body)
 		if err == nil {
@@ -345,7 +353,7 @@ func (c *UnaryClient) sendWithRetries(ctx context.Context, op string, body []byt
 		if !retry {
 			return &Error{Op: op, cause: err, retryable: retryable}
 		}
-		timer := time.NewTimer(c.cfg.backoff)
+		timer := time.NewTimer(stream.RetryDelay(c.cfg.backoff, err))
 		select {
 		case <-timer.C:
 		case <-ctx.Done():

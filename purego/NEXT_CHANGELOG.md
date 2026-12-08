@@ -75,8 +75,9 @@
   With the default 2 s base, 4 retries wait 8–16 s in total.
 - Add a unary ingestion client for sparse traffic: `SDK.NewUnaryClient` creates
   a `UnaryClient` whose `IngestRecords` sends one batch per `InsertRecords` call
-  and returns once it is durable. JSON only. Retries are on by default, so a
-  batch can be written twice after a timeout;
+  and returns once it is durable. JSON only. Retries use jitter and honor a
+  server `RetryInfo` delay on `ResourceExhausted`. Retries are on by default,
+  so a batch can be written twice after a timeout;
   `WithUnaryRecovery(RecoveryDisabled)` sends each batch at most once. All
   unary clients of an SDK share one connection, separate from stream
   connections.

@@ -436,12 +436,17 @@ How a call behaves:
   service limit) applies to the whole request body, including the JSON array
   brackets and commas. A larger batch fails before any network I/O.
 - **Retries:** a retryable error is retried `WithUnaryRecoveryRetries` times
-  (default 4), `WithUnaryRecoveryBackoff` apart (default 2 seconds). A retried
-  batch can be written twice if an earlier attempt reached the server
+  (default 4). Each wait includes random jitter and is in [base, 2 × base),
+  where base is `WithUnaryRecoveryBackoff` (default 2 seconds, so [2 s, 4 s)).
+  If a `ResourceExhausted` rejection has a server `RetryInfo` delay, the wait
+  is in [floor, 2 × floor), where floor is the larger of the hint and base.
+  A retried batch can be written twice if an earlier attempt reached the server
   (at-least-once). With `WithUnaryRecovery(zerobus.RecoveryDisabled)`, nothing
   is retried, so the SDK never writes a batch twice. One authentication
   rejection (`Unauthenticated` or `PermissionDenied`) invalidates the
-  credential and uses one retry; a second one is final.
+  credential and uses one retry; a second one is final. The SDK's personal
+  access token provider (`zerobus_pat` build tag) gets no such retry, because
+  a PAT cannot be refreshed.
 - **Timeout:** `WithUnaryLackOfAckTimeout` (default 60 seconds) bounds each
   attempt, from getting the headers (at most half of it) until the server
   confirms the batch. `ctx` bounds the whole call, including retries and

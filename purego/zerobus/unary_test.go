@@ -13,12 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/authctx"
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
@@ -121,13 +123,27 @@ func TestResolveUnaryConfigOptions(t *testing.T) {
 
 // --- fake server ---
 
-// unaryServer answers InsertRecords with the scripted codes in order (OK once
+// unaryStep is one scripted reply: the code to return.
+type unaryStep struct {
+	code       codes.Code
+	retryAfter time.Duration // Optional RetryInfo hint sent with the status.
+}
+
+func steps(codes ...codes.Code) []unaryStep {
+	out := make([]unaryStep, len(codes))
+	for i, c := range codes {
+		out[i].code = c
+	}
+	return out
+}
+
+// unaryServer answers InsertRecords with the scripted steps in order (OK once
 // the script runs out), records every call, and optionally blocks.
 type unaryServer struct {
 	echoServer
 
 	mu     sync.Mutex
-	script []codes.Code
+	script []unaryStep
 	calls  []unaryCall
 	block  bool
 	peers  chan string
@@ -136,6 +152,7 @@ type unaryServer struct {
 type unaryCall struct {
 	reqTable, table, auth string
 	body                  []byte
+	at                    time.Time
 }
 
 func (s *unaryServer) InsertRecords(ctx context.Context, req *zerobuspb.InsertRecordsRequest) (*zerobuspb.InsertRecordsResponse, error) {
@@ -148,10 +165,11 @@ func (s *unaryServer) InsertRecords(ctx context.Context, req *zerobuspb.InsertRe
 		call.auth = v[0]
 	}
 	s.mu.Lock()
+	call.at = time.Now()
 	s.calls = append(s.calls, call)
-	code := codes.OK
+	var step unaryStep
 	if len(s.script) > 0 {
-		code, s.script = s.script[0], s.script[1:]
+		step, s.script = s.script[0], s.script[1:]
 	}
 	block := s.block
 	s.mu.Unlock()
@@ -165,8 +183,17 @@ func (s *unaryServer) InsertRecords(ctx context.Context, req *zerobuspb.InsertRe
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	if code != codes.OK {
-		return nil, status.Error(code, "scripted "+code.String())
+	if step.code != codes.OK {
+		st := status.New(step.code, "scripted "+step.code.String())
+		if step.retryAfter > 0 {
+			// Like the server's ResourceExhausted rejections, carry the hint.
+			var err error
+			if st, err = st.WithDetails(
+				&errdetails.RetryInfo{RetryDelay: durationpb.New(step.retryAfter)}); err != nil {
+				return nil, err
+			}
+		}
+		return nil, st.Err()
 	}
 	return &zerobuspb.InsertRecordsResponse{}, nil
 }
@@ -403,7 +430,7 @@ func TestUnaryClientRetriesRetryableErrors(t *testing.T) {
 		{"default retries", nil},
 		{"math.MaxInt retries", []zerobus.UnaryOption{zerobus.WithUnaryRecoveryRetries(math.MaxInt)}},
 	} {
-		srv := &unaryServer{script: []codes.Code{codes.Unavailable, codes.Internal}}
+		srv := &unaryServer{script: steps(codes.Unavailable, codes.Internal)}
 		client, _, _ := newUnary(t, srv, tc.opts...)
 		if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
 			t.Errorf("%s: %v", tc.name, err)
@@ -414,30 +441,88 @@ func TestUnaryClientRetriesRetryableErrors(t *testing.T) {
 	}
 }
 
+// A ResourceExhausted rejection with a RetryInfo hint is waited out for the
+// hinted delay, not just the configured base backoff.
+func TestUnaryClientWaitsTheRetryInfoDelayOnResourceExhausted(t *testing.T) {
+	const hint = 300 * time.Millisecond
+	srv := &unaryServer{script: []unaryStep{
+		{code: codes.ResourceExhausted, retryAfter: hint},
+		{code: codes.OK},
+	}}
+	client, _, _ := newUnary(t, srv, zerobus.WithUnaryRecoveryRetries(1))
+	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if n := srv.callCount(); n != 2 {
+		t.Fatalf("calls = %d, want 2", n)
+	}
+	calls := srv.recordedCalls()
+	gap := calls[1].at.Sub(calls[0].at)
+	if gap < hint {
+		t.Fatalf("second call came %v after the first, want at least the %v RetryInfo delay", gap, hint)
+	}
+	if gap >= 5*time.Second {
+		t.Fatalf("second call came %v after the first, want under 5 s", gap)
+	}
+}
+
+// A RetryInfo hint on a code other than ResourceExhausted is ignored: the wait
+// is the jittered base backoff (10 ms here), not the hinted delay.
+func TestUnaryClientIgnoresRetryInfoOnOtherCodes(t *testing.T) {
+	srv := &unaryServer{script: []unaryStep{
+		{code: codes.Unavailable, retryAfter: time.Hour},
+		{code: codes.OK},
+	}}
+	client, _, _ := newUnary(t, srv, zerobus.WithUnaryRecoveryRetries(1))
+	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if n := srv.callCount(); n != 2 {
+		t.Fatalf("calls = %d, want 2", n)
+	}
+	calls := srv.recordedCalls()
+	gap := calls[1].at.Sub(calls[0].at)
+	if gap >= time.Second {
+		t.Fatalf("second call came %v after the first, want the 10 ms base backoff, under 1 s", gap)
+	}
+}
+
 func TestUnaryClientStopsWhenNoRetryIsLeft(t *testing.T) {
 	recoveryOff := zerobus.WithUnaryRecovery(zerobus.RecoveryDisabled)
 	retries := zerobus.WithUnaryRecoveryRetries
 	for _, tc := range []struct {
 		name            string
 		opt             zerobus.UnaryOption
-		script          []codes.Code // One call per code; the last one is returned.
+		script          []unaryStep // One call per step; the last one is returned.
 		wantRetryable   bool
 		wantInvalidates int64
 	}{
-		{"2 retries", retries(2), []codes.Code{codes.Unavailable, codes.Unavailable, codes.Unavailable}, true, 0},
-		{"auth retry spends the budget", retries(1), []codes.Code{codes.Unauthenticated, codes.Unavailable}, true, 1},
-		{"terminal status", nil, []codes.Code{codes.InvalidArgument}, false, 0},
-		{"recovery off", recoveryOff, []codes.Code{codes.Unavailable}, true, 0},
-		{"recovery off, auth rejected", recoveryOff, []codes.Code{codes.Unauthenticated}, false, 1},
-		{"0 retries, auth rejected", retries(0), []codes.Code{codes.Unauthenticated}, false, 1},
+		{"2 retries", retries(2), steps(codes.Unavailable, codes.Unavailable, codes.Unavailable), true, 0},
+		{"auth retry spends the budget", retries(1), steps(codes.Unauthenticated, codes.Unavailable), true, 1},
+		{"terminal status", nil, steps(codes.InvalidArgument), false, 0},
+		{"recovery off", recoveryOff, steps(codes.Unavailable), true, 0},
+		{"recovery off, auth rejected", recoveryOff, steps(codes.Unauthenticated), false, 1},
+		{"0 retries, auth rejected", retries(0), steps(codes.Unauthenticated), false, 1},
 		// Server statuses before the attempt deadline are not attempt timeouts.
-		{"0 retries, server DeadlineExceeded", retries(0), []codes.Code{codes.DeadlineExceeded}, true, 0},
-		{"0 retries, server Canceled", retries(0), []codes.Code{codes.Canceled}, true, 0},
+		{"0 retries, server DeadlineExceeded", retries(0), steps(codes.DeadlineExceeded), true, 0},
+		{"0 retries, server Canceled", retries(0), steps(codes.Canceled), true, 0},
+		// With no retry left, the hint must not be waited out.
+		{"0 retries, RetryInfo hint", retries(0),
+			[]unaryStep{{code: codes.ResourceExhausted, retryAfter: time.Hour}}, true, 0},
 	} {
 		srv := &unaryServer{script: tc.script}
-		client, _, provider := newUnary(t, srv, tc.opt)
+		opts := []zerobus.UnaryOption{tc.opt}
+		if !tc.wantRetryable {
+			opts = append(opts, zerobus.WithUnaryRecoveryBackoff(time.Hour))
+		}
+		client, _, provider := newUnary(t, srv, opts...)
+		start := time.Now()
 		res, err := client.IngestRecords(ctxT(t), recs(`{}`))
-		want := tc.script[len(tc.script)-1]
+		// A wrongful retry waits out the 1 h backoff until ctxT ends (10 s), so this bound catches it.
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Errorf("%s: waited %v, want no backoff", tc.name, elapsed)
+		}
+		want := tc.script[len(tc.script)-1].code
 		if res != nil || status.Code(err) != want || zerobus.Retryable(err) != tc.wantRetryable ||
 			strings.Contains(err.Error(), "attempt timed out") {
 			t.Errorf("%s: got (%v, %v), want a nil result and %v (retryable=%v)", tc.name, res, err, want, tc.wantRetryable)
@@ -449,7 +534,7 @@ func TestUnaryClientStopsWhenNoRetryIsLeft(t *testing.T) {
 }
 
 func TestUnaryClientAuthRejectionInvalidatesAndRetriesOnce(t *testing.T) {
-	srv := &unaryServer{script: []codes.Code{codes.Unauthenticated}}
+	srv := &unaryServer{script: steps(codes.Unauthenticated)}
 	client, _, provider := newUnary(t, srv)
 	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
 		t.Fatal(err)
@@ -462,7 +547,7 @@ func TestUnaryClientAuthRejectionInvalidatesAndRetriesOnce(t *testing.T) {
 	}
 
 	// A second auth rejection in the same call is terminal.
-	srv2 := &unaryServer{script: []codes.Code{codes.Unauthenticated, codes.PermissionDenied}}
+	srv2 := &unaryServer{script: steps(codes.Unauthenticated, codes.PermissionDenied)}
 	client2, _, provider2 := newUnary(t, srv2)
 	_, err := client2.IngestRecords(ctxT(t), recs(`{}`))
 	if status.Code(err) != codes.PermissionDenied || zerobus.Retryable(err) {
@@ -543,7 +628,7 @@ func TestUnaryClientCallerDeadlineStopsTheCall(t *testing.T) {
 		srv      *unaryServer
 		lastCode codes.Code
 	}{
-		{"in backoff", &unaryServer{script: []codes.Code{codes.Unavailable}}, codes.Unavailable},
+		{"in backoff", &unaryServer{script: steps(codes.Unavailable)}, codes.Unavailable},
 		{"in an attempt", &unaryServer{block: true}, codes.DeadlineExceeded},
 	} {
 		client, _, _ := newUnary(t, tc.srv,
