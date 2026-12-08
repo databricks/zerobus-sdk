@@ -369,12 +369,13 @@ The SDK uses OAuth 2.0 client credentials flow:
 
 For advanced use cases, you can implement the `HeadersProvider` interface to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms.
 
-> **Note:** The SDK sends the headers the provider returns as they are and adds no
-> `authorization` header itself, so return the headers your endpoint needs to authenticate the
-> request, usually `authorization`. JSON and Protobuf streams (gRPC) also need
-> `x-databricks-zerobus-table-name` from the provider; Arrow Flight streams ignore a provider
-> value for it because the SDK sets that header itself. The default OAuth implementation is the
-> reference for the built-in OAuth flow.
+> **Note:** The SDK uses the headers the provider returns and adds no `authorization` header
+> of its own, so return the headers your endpoint needs to authenticate the request, usually
+> `authorization`. Headers must pass gRPC metadata validation, and a `-bin` name is decoded
+> from its standard base64 value and sent as binary metadata. JSON and Protobuf streams
+> (gRPC) also need `x-databricks-zerobus-table-name` from the provider; Arrow Flight streams
+> ignore a provider value for it because the SDK sets that header itself. The default OAuth
+> implementation is the reference for the built-in OAuth flow.
 
 **Example:**
 

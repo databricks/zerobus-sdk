@@ -31,6 +31,10 @@
 
 ### Documentation
 
+- Corrected the custom `HeadersProvider` example docs: the SDK uses the returned
+  headers and does not require an `authorization` header. gRPC streams need
+  `x-databricks-zerobus-table-name` from the provider, while Arrow Flight streams
+  set that header themselves and ignore the provider's value.
 - Documented the GCP workspace URL and Zerobus endpoint formats. The formats for
   AWS, Azure, and GCP now live in one [connection URL
   table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id),
