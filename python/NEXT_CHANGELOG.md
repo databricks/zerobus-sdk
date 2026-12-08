@@ -12,10 +12,12 @@
   system is not in a state required for the operation's execution"), for
   example when ingestion is blocked for the workspace. Reconnecting cannot
   change that state, so retrying only delayed the same failure while records
-  stayed unacknowledged.
+  stayed unacknowledged; the rejection now surfaces as a
+  `NonRetriableException`.
 
   Callers who relied on the automatic retries for this status now get the error
-  at once and must decide themselves whether and when to retry.
+  at once. Correct the failed condition before reopening the stream or calling
+  again.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed

@@ -5556,13 +5556,14 @@ mod failure_scenarios_tests {
                             ),
                             delay_ms: 0,
                         },
-                        // Only a reconnect would reach these.
+                        // Only a reconnect would reach these; its first replayed
+                        // record goes out at wire offset 0.
                         MockResponse::CreateStream {
                             stream_id: "test_stream_reconnected".to_string(),
                             delay_ms: 0,
                         },
                         MockResponse::RecordAck {
-                            ack_up_to_offset: 1,
+                            ack_up_to_offset: 0,
                             delay_ms: 0,
                         },
                     ],
@@ -5588,9 +5589,11 @@ mod failure_scenarios_tests {
             stream.ingest_record_offset(b"accepted".to_vec()).await?;
             stream.flush().await?;
             stream.ingest_record_offset(b"rejected".to_vec()).await?;
-            let error = stream
-                .flush()
+            // Bounded so a regression that reconnects fails the test instead of
+            // waiting out the flush timeout.
+            let error = tokio::time::timeout(std::time::Duration::from_secs(10), stream.flush())
                 .await
+                .map_err(|_| "the stream recovered from a FailedPrecondition")?
                 .expect_err("a mid-stream FailedPrecondition must fail the stream");
 
             assert!(
@@ -5618,13 +5621,10 @@ mod failure_scenarios_tests {
 
             let (mock_server, server_url) = start_mock_server().await?;
             mock_server
-                .inject_responses(
-                    TABLE_NAME,
-                    vec![MockResponse::Error {
-                        status: tonic::Status::failed_precondition("workspace ingestion blocked"),
-                        delay_ms: 0,
-                    }],
-                )
+                .inject_unary_responses(vec![MockResponse::Error {
+                    status: tonic::Status::failed_precondition("workspace ingestion blocked"),
+                    delay_ms: 0,
+                }])
                 .await;
 
             let sdk = ZerobusSdk::builder()
@@ -5656,10 +5656,17 @@ mod failure_scenarios_tests {
                 "expected the server's FailedPrecondition rejection, got {error:?}"
             );
             assert!(!error.is_retryable(), "{error:?}");
+            let requests = mock_server.get_insert_records_requests().await;
             assert_eq!(
-                mock_server.get_insert_records_requests().await.len(),
+                requests.len(),
                 1,
                 "a FailedPrecondition rejection must not be retried"
+            );
+            assert_eq!(requests[0].table_name.as_deref(), Some(TABLE_NAME));
+            assert_eq!(
+                requests[0].records_json.as_deref(),
+                Some(br#"[{"id":1}]"#.as_slice()),
+                "the call must send the records as the request's JSON body"
             );
 
             Ok(())
@@ -6050,6 +6057,98 @@ mod failure_scenarios_tests {
                 "a clean server close must reconnect without the failure backoff, took {elapsed:?}"
             );
             assert_eq!(mock_server.get_write_count().await, 2);
+
+            Ok(())
+        }
+
+        /// A terminal status in the error trailer that answers the rotation
+        /// half-close must surface instead of being read as a clean end of
+        /// stream: the stream fails and no replacement is opened.
+        #[tokio::test]
+        async fn test_failed_precondition_in_rotation_drain_fails_without_reconnecting(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_server().await?;
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockResponse::CreateStream {
+                            stream_id: "test_stream_rotating".to_string(),
+                            delay_ms: 0,
+                        },
+                        MockResponse::RecordAck {
+                            ack_up_to_offset: 0,
+                            delay_ms: 0,
+                        },
+                        // Rotation requested with no grace: the client
+                        // half-closes at once, and the server answers the close
+                        // with the rejection.
+                        MockResponse::CloseStreamSignalThenError {
+                            duration_seconds: 0,
+                            delay_ms: 0,
+                            status: tonic::Status::failed_precondition(
+                                "workspace ingestion blocked",
+                            ),
+                        },
+                    ],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                .recovery(true)
+                .recovery_retries(3)
+                .recovery_timeout_ms(5000)
+                .recovery_backoff_ms(60_000)
+                .build()
+                .await?;
+
+            let acked = stream.ingest_record_offset(b"acked".to_vec()).await?;
+            stream.wait_for_offset(acked).await?;
+            let pending = stream.ingest_record_offset(b"pending".to_vec()).await?;
+
+            // Bounded so a regression that reconnects fails the test instead of
+            // waiting out the ack timeout.
+            let error = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                stream.wait_for_offset(pending),
+            )
+            .await
+            .map_err(|_| "the stream reconnected on a FailedPrecondition in the rotation drain")?
+            .expect_err("the unacknowledged record must fail with the drained status");
+
+            assert!(
+                matches!(&error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::FailedPrecondition),
+                "expected the drained FailedPrecondition, got {error:?}"
+            );
+            assert!(!error.is_retryable(), "{error:?}");
+            assert_eq!(
+                mock_server.get_create_requests().await.len(),
+                1,
+                "a FailedPrecondition in the rotation drain must not open a replacement stream"
+            );
+            let unacked = stream.get_unacked_records().await?.collect::<Vec<_>>();
+            assert_eq!(
+                unacked.len(),
+                1,
+                "only the unacknowledged suffix must be retained"
+            );
+            match &unacked[0] {
+                databricks_zerobus_ingest_sdk::EncodedRecord::Proto(payload) => {
+                    assert_eq!(payload, b"pending");
+                }
+                other => panic!("expected the retained proto record, got {other:?}"),
+            }
 
             Ok(())
         }
