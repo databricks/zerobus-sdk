@@ -155,7 +155,9 @@ await stream.flush();
 
 ## Personal Access Token Example (Private Preview)
 
-PAT authentication for Zerobus requires server-side enablement.
+PAT authentication for Zerobus requires server-side enablement and the `pat-auth` Cargo
+feature. Published packages include it; for source builds, see the
+[PAT build instructions](../../README.md#personal-access-token-private-preview).
 
 ### Running the Example
 

@@ -76,6 +76,10 @@
 
 ### Bug Fixes
 
+- Preserve a terminal partial-submission error when a later, retryable receiver
+  error arrives while draining acknowledgments, rather than reconnecting and
+  replaying the request. This fixes the internal record-count protocol support;
+  it is not exposed by the current public proto and JSON streams.
 - A dropped connection or an interrupted response body on an OAuth token or UC
   schema request (`FetchProtoDescriptorFromUC`) is now retryable. A proactive token
   refresh that hits one now serves the still-valid cached token instead of failing.
