@@ -99,6 +99,7 @@ public class ZerobusAvroStream extends BaseZerobusStream {
    * @param record the record to ingest
    * @return the offset ID assigned to this record
    * @throws ZerobusException if the record cannot be encoded or the stream is not in a valid state
+   * @throws NonRetriableException if the stream is closed
    */
   public long ingestRecordOffset(GenericRecord record) throws ZerobusException {
     ensureOpen();
@@ -115,6 +116,7 @@ public class ZerobusAvroStream extends BaseZerobusStream {
    * @param encodedBytes a bare Avro binary datum encoded against the stream's writer schema
    * @return the offset ID assigned to this record
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
+   * @throws NonRetriableException if the stream is closed
    */
   public long ingestRecordOffset(byte[] encodedBytes) throws ZerobusException {
     return ingestEncoded(encodedBytes);
@@ -128,6 +130,7 @@ public class ZerobusAvroStream extends BaseZerobusStream {
    * @param records the records to ingest
    * @return the batch offset ID, or empty if there are no records
    * @throws ZerobusException if a record cannot be encoded or the stream is not in a valid state
+   * @throws NonRetriableException if the stream is closed
    */
   public Optional<Long> ingestRecordsOffset(Iterable<? extends GenericRecord> records)
       throws ZerobusException {
@@ -144,6 +147,7 @@ public class ZerobusAvroStream extends BaseZerobusStream {
    * @param encodedRecords bare Avro binary datums encoded against the stream's writer schema
    * @return the batch offset ID, or empty if the list is empty
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
+   * @throws NonRetriableException if the stream is closed
    */
   public Optional<Long> ingestRecordsOffset(List<byte[]> encodedRecords) throws ZerobusException {
     return ingestEncoded(encodedRecords);

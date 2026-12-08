@@ -64,6 +64,7 @@ public class ZerobusPersistentJsonStream extends BasePersistentStream {
    * @param <T> the type of the object
    * @return the offset ID assigned to this record
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
+   * @throws NonRetriableException if the stream is closed
    */
   public <T> long ingestRecordOffset(T object, ZerobusJsonStream.JsonSerializer<T> serializer)
       throws ZerobusException {
@@ -79,6 +80,7 @@ public class ZerobusPersistentJsonStream extends BasePersistentStream {
    * @param json the JSON string to ingest
    * @return the offset ID assigned to this record
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
+   * @throws NonRetriableException if the stream is closed
    */
   public long ingestRecordOffset(String json) throws ZerobusException {
     return ingestEncoded(json.getBytes(StandardCharsets.UTF_8));
@@ -101,6 +103,7 @@ public class ZerobusPersistentJsonStream extends BasePersistentStream {
    * @param <T> the type of the objects
    * @return the offset ID for the batch, or empty if the iterable is empty
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
+   * @throws NonRetriableException if the stream is closed
    */
   public <T> Optional<Long> ingestRecordsOffset(
       Iterable<T> objects, ZerobusJsonStream.JsonSerializer<T> serializer) throws ZerobusException {
@@ -120,6 +123,7 @@ public class ZerobusPersistentJsonStream extends BasePersistentStream {
    * @param jsonStrings the JSON strings to ingest
    * @return the offset ID for the batch, or empty if the iterable is empty
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
+   * @throws NonRetriableException if the stream is closed
    */
   public Optional<Long> ingestRecordsOffset(Iterable<String> jsonStrings) throws ZerobusException {
     List<byte[]> payloads = new ArrayList<>();
