@@ -1,8 +1,8 @@
 //! Conversion of `StreamStats` snapshots into `com.databricks.zerobus.StreamStats`.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use databricks_zerobus_ingest_sdk::StreamStats;
+use databricks_zerobus_ingest_sdk::{GrpcCode, StreamStats};
 use jni::objects::{JObject, JValue};
 use jni::JNIEnv;
 
@@ -21,6 +21,13 @@ pub fn stats_to_java<'local>(env: &mut JNIEnv<'local>, stats: &StreamStats) -> J
         Some(error) => (error.is_retryable, epoch_millis(error.timestamp)),
         None => (false, 0),
     };
+    let (grpc_code, retry_delay_nanos) = match stats.last_error.as_ref() {
+        Some(error) => (
+            error.grpc_code().map_or(ABSENT_CODE, grpc_code_number),
+            error.retry_delay().map_or(ABSENT_DELAY, delay_nanos),
+        ),
+        None => (ABSENT_CODE, ABSENT_DELAY),
+    };
     let class = as_jclass(&get_class_cache().stream_stats_class);
     let args = [
         JValue::Long(stats.records_in_flight as i64),
@@ -29,9 +36,43 @@ pub fn stats_to_java<'local>(env: &mut JNIEnv<'local>, stats: &StreamStats) -> J
         JValue::Object(&message),
         JValue::Bool(u8::from(retryable)),
         JValue::Long(timestamp_millis),
+        JValue::Int(grpc_code),
+        JValue::Long(retry_delay_nanos),
     ];
-    env.new_object(class, "(JJJLjava/lang/String;ZJ)V", &args)
+    env.new_object(class, "(JJJLjava/lang/String;ZJIJ)V", &args)
         .unwrap_or_else(|_| JObject::null())
+}
+
+/// Stand for a missing gRPC code or retry delay; real values are never negative.
+const ABSENT_CODE: i32 = -1;
+const ABSENT_DELAY: i64 = -1;
+
+/// The numeric gRPC status code. A code this build does not know maps to `Unknown`.
+fn grpc_code_number(code: GrpcCode) -> i32 {
+    match code {
+        GrpcCode::Ok => 0,
+        GrpcCode::Cancelled => 1,
+        GrpcCode::Unknown => 2,
+        GrpcCode::InvalidArgument => 3,
+        GrpcCode::DeadlineExceeded => 4,
+        GrpcCode::NotFound => 5,
+        GrpcCode::AlreadyExists => 6,
+        GrpcCode::PermissionDenied => 7,
+        GrpcCode::ResourceExhausted => 8,
+        GrpcCode::FailedPrecondition => 9,
+        GrpcCode::Aborted => 10,
+        GrpcCode::OutOfRange => 11,
+        GrpcCode::Unimplemented => 12,
+        GrpcCode::Internal => 13,
+        GrpcCode::Unavailable => 14,
+        GrpcCode::DataLoss => 15,
+        GrpcCode::Unauthenticated => 16,
+        _ => 2,
+    }
+}
+
+fn delay_nanos(delay: Duration) -> i64 {
+    i64::try_from(delay.as_nanos()).unwrap_or(i64::MAX)
 }
 
 fn epoch_millis(time: SystemTime) -> i64 {
@@ -42,6 +83,21 @@ fn epoch_millis(time: SystemTime) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grpc_codes_map_to_their_wire_numbers() {
+        assert_eq!(grpc_code_number(GrpcCode::Ok), 0);
+        assert_eq!(grpc_code_number(GrpcCode::ResourceExhausted), 8);
+        assert_eq!(grpc_code_number(GrpcCode::Unavailable), 14);
+        assert_eq!(grpc_code_number(GrpcCode::Unauthenticated), 16);
+    }
+
+    #[test]
+    fn delay_nanos_saturates() {
+        assert_eq!(delay_nanos(Duration::from_millis(1500)), 1_500_000_000);
+        assert_eq!(delay_nanos(Duration::ZERO), 0);
+        assert_eq!(delay_nanos(Duration::MAX), i64::MAX);
+    }
 
     #[test]
     fn epoch_millis_converts_and_clamps_pre_epoch_times() {

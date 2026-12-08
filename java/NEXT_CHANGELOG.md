@@ -12,7 +12,7 @@
   JVM. Native loading prefers the library beside `NativeLoader`, then searches classloader resources
   when it is absent, allowing classes and native resources to live in separate JARs. See the README's
   Shading section.
-- Added `getStats()` to the stream classes (`ZerobusProtoStream`, `ZerobusJsonStream`, `ZerobusAvroStream`, `ZerobusArrowStream` and the deprecated `ZerobusStream`). It returns an immutable `StreamStats` snapshot with the records in flight, the last acknowledged offset, the number of successful reconnects, and the most recent error. It reads in-memory counters and does not wait for ingest or acknowledgment work. See the Stream Statistics section of the README.
+- Added `getStats()` to the stream classes (`ZerobusProtoStream`, `ZerobusJsonStream`, `ZerobusAvroStream`, `ZerobusArrowStream` and the deprecated `ZerobusStream`). It returns an immutable `StreamStats` snapshot with the records in flight, the last acknowledged offset, the number of successful reconnects, and the most recent error. It reads in-memory counters and does not wait for ingest or acknowledgment work. See the Stream Statistics section of the README. The last error also exposes the numeric gRPC status code (`getGrpcStatusCode()`, an `OptionalInt`) and the server's `RetryInfo` delay (`getRetryDelay()`, an `Optional<Duration>`), both empty when the error has none, so callers can handle errors without parsing messages. A server close that ends a stream with recovery off is now recorded as the last error.
 
 ### Bug Fixes
 

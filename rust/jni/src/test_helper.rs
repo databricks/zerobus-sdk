@@ -17,7 +17,7 @@ use databricks_zerobus_ingest_sdk::{
     AckCallback, FederatedTokenProvider, HeadersProvider, ZerobusError,
 };
 use jni::objects::{JClass, JObject, JString};
-use jni::sys::jint;
+use jni::sys::{jint, jlong};
 use jni::JNIEnv;
 use std::sync::Arc;
 use std::time::Duration;
@@ -609,6 +609,8 @@ fn native_test_federated_provider_supplier_error<'local>(
     });
 
     test_result(&mut env, result)
+}
+
 struct StatsMockServer {
     server: zerobus_test_support::mock_grpc::MockZerobusServer,
     url: String,
@@ -637,11 +639,13 @@ fn stats_mock_server() -> &'static StatsMockServer {
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestStartStatsMockServer<
     'local,
 >(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> JObject<'local> {
-    let url = stats_mock_server().url.clone();
-    test_result(&mut env, url)
+    guard(env, |mut env| {
+        let url = stats_mock_server().url.clone();
+        test_result(&mut env, url)
+    })
 }
 
 /// Scripts the mock server for one stream on `table`: create the stream, then withhold the
@@ -655,28 +659,81 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestSt
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestInjectStatsScript<
     'local,
 >(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     table: JString<'local>,
 ) {
-    let table: String = match env.get_string(&table) {
-        Ok(s) => s.into(),
-        Err(_) => return,
-    };
-    let server = &stats_mock_server().server;
-    crate::runtime::block_on(server.inject_responses(
-        &table,
-        vec![
-            zerobus_test_support::mock_grpc::MockResponse::CreateStream {
-                stream_id: "stats_java_stream".to_string(),
-                delay_ms: 0,
-            },
-            zerobus_test_support::mock_grpc::MockResponse::RecordAck {
-                ack_up_to_offset: 2,
-                delay_ms: 500,
-            },
-        ],
-    ));
+    guard(env, |mut env| {
+        let table: String = match env.get_string(&table) {
+            Ok(s) => s.into(),
+            Err(_) => return,
+        };
+        let server = &stats_mock_server().server;
+        crate::runtime::block_on(server.inject_responses(
+            &table,
+            vec![
+                zerobus_test_support::mock_grpc::MockResponse::CreateStream {
+                    stream_id: "stats_java_stream".to_string(),
+                    delay_ms: 0,
+                },
+                zerobus_test_support::mock_grpc::MockResponse::RecordAck {
+                    ack_up_to_offset: 2,
+                    delay_ms: 500,
+                },
+            ],
+        ));
+    })
+}
+
+/// Scripts the mock server for one stream on `table`: create the stream, then fail it with
+/// the gRPC status `code`, carrying a `RetryInfo` of `retry_delay_millis` when it is not negative.
+///
+/// # JNI Signature
+/// ```java
+/// public static native void nativeTestInjectStatsErrorScript(
+///     String table, int code, long retryDelayMillis);
+/// ```
+#[no_mangle]
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestInjectStatsErrorScript<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    table: JString<'local>,
+    code: jint,
+    retry_delay_millis: jlong,
+) {
+    guard(env, |mut env| {
+        use tonic_types::{ErrorDetails, StatusExt};
+
+        let table: String = match env.get_string(&table) {
+            Ok(s) => s.into(),
+            Err(_) => return,
+        };
+        let code = tonic::Code::from_i32(code);
+        let status = match u64::try_from(retry_delay_millis) {
+            Ok(millis) => tonic::Status::with_error_details(
+                code,
+                "scripted failure",
+                ErrorDetails::with_retry_info(Some(Duration::from_millis(millis))),
+            ),
+            Err(_) => tonic::Status::new(code, "scripted failure"),
+        };
+        let server = &stats_mock_server().server;
+        crate::runtime::block_on(server.inject_responses(
+            &table,
+            vec![
+                zerobus_test_support::mock_grpc::MockResponse::CreateStream {
+                    stream_id: "stats_java_error_stream".to_string(),
+                    delay_ms: 0,
+                },
+                zerobus_test_support::mock_grpc::MockResponse::Error {
+                    status,
+                    delay_ms: 0,
+                },
+            ],
+        ));
+    })
 }
 
 /// Return the method names and descriptors registered by this library instance.

@@ -1,8 +1,10 @@
 package com.databricks.zerobus;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.OptionalLong;
 
 /**
@@ -29,7 +31,9 @@ public final class StreamStats {
       long reconnects,
       String lastErrorMessage,
       boolean lastErrorRetryable,
-      long lastErrorTimestampMillis) {
+      long lastErrorTimestampMillis,
+      int lastErrorGrpcStatusCode,
+      long lastErrorRetryDelayNanos) {
     this.recordsInFlight = recordsInFlight;
     this.lastAckedOffset = lastAckedOffset;
     this.reconnects = reconnects;
@@ -39,11 +43,13 @@ public final class StreamStats {
             : new LastError(
                 lastErrorMessage,
                 lastErrorRetryable,
-                Instant.ofEpochMilli(lastErrorTimestampMillis));
+                Instant.ofEpochMilli(lastErrorTimestampMillis),
+                lastErrorGrpcStatusCode,
+                lastErrorRetryDelayNanos);
   }
 
   static StreamStats empty() {
-    return new StreamStats(0, -1, 0, null, false, 0);
+    return new StreamStats(0, -1, 0, null, false, 0, -1, -1);
   }
 
   /**
@@ -128,11 +134,20 @@ public final class StreamStats {
     private final String message;
     private final boolean retryable;
     private final Instant timestamp;
+    private final int grpcStatusCode;
+    private final long retryDelayNanos;
 
-    LastError(String message, boolean retryable, Instant timestamp) {
+    LastError(
+        String message,
+        boolean retryable,
+        Instant timestamp,
+        int grpcStatusCode,
+        long retryDelayNanos) {
       this.message = message;
       this.retryable = retryable;
       this.timestamp = timestamp;
+      this.grpcStatusCode = grpcStatusCode;
+      this.retryDelayNanos = retryDelayNanos;
     }
 
     /**
@@ -162,6 +177,33 @@ public final class StreamStats {
       return timestamp;
     }
 
+    /**
+     * Returns the numeric gRPC status code of the error, such as 8 for {@code RESOURCE_EXHAUSTED}
+     * or 14 for {@code UNAVAILABLE}. See the <a
+     * href="https://grpc.github.io/grpc/core/md_doc_statuscodes.html">gRPC status codes</a>.
+     *
+     * <p>Use this instead of parsing {@link #getMessage()}.
+     *
+     * @return the gRPC status code, or an empty value when the error did not come from a gRPC
+     *     status, such as a local validation error
+     */
+    public OptionalInt getGrpcStatusCode() {
+      return grpcStatusCode < 0 ? OptionalInt.empty() : OptionalInt.of(grpcStatusCode);
+    }
+
+    /**
+     * Returns the delay the server asked for before a retry, from the {@code RetryInfo} detail of
+     * the error's gRPC status.
+     *
+     * @return the server's retry delay, or an empty value when the error has no gRPC status or the
+     *     server sent no delay
+     */
+    public Optional<Duration> getRetryDelay() {
+      return retryDelayNanos < 0
+          ? Optional.empty()
+          : Optional.of(Duration.ofNanos(retryDelayNanos));
+    }
+
     @Override
     public boolean equals(Object o) {
       if (this == o) {
@@ -172,13 +214,15 @@ public final class StreamStats {
       }
       LastError other = (LastError) o;
       return retryable == other.retryable
+          && grpcStatusCode == other.grpcStatusCode
+          && retryDelayNanos == other.retryDelayNanos
           && message.equals(other.message)
           && timestamp.equals(other.timestamp);
     }
 
     @Override
     public int hashCode() {
-      return Objects.hash(message, retryable, timestamp);
+      return Objects.hash(message, retryable, timestamp, grpcStatusCode, retryDelayNanos);
     }
 
     @Override
@@ -189,6 +233,10 @@ public final class StreamStats {
           + retryable
           + ", timestamp="
           + timestamp
+          + ", grpcStatusCode="
+          + getGrpcStatusCode()
+          + ", retryDelay="
+          + getRetryDelay()
           + "}";
     }
   }

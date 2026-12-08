@@ -1334,14 +1334,19 @@ StreamStats stats = stream.getStats();
 System.out.println("in flight: " + stats.getRecordsInFlight());
 stats.getLastAckedOffset().ifPresent(o -> System.out.println("last acked offset: " + o));
 System.out.println("reconnects: " + stats.getReconnects());
-stats.getLastError().ifPresent(e ->
-    System.out.println("last error (retryable=" + e.isRetryable() + "): " + e.getMessage()));
+stats.getLastError().ifPresent(e -> {
+    System.out.println("last error (retryable=" + e.isRetryable() + "): " + e.getMessage());
+    e.getGrpcStatusCode().ifPresent(code -> System.out.println("gRPC status code: " + code));
+    e.getRetryDelay().ifPresent(delay -> System.out.println("server retry delay: " + delay));
+});
 ```
 
 - `getRecordsInFlight()` counts records accepted by ingest that the server has not yet acknowledged. It counts records, not batches. A batch of N records adds N.
 - `getLastAckedOffset()` is empty until the first acknowledgment. It is the offset of the most recent batch the server fully acknowledged, and it never decreases.
 - `getReconnects()` counts automatic recoveries that completed successfully. The initial stream creation is not counted.
-- `getLastError()` is the most recent error the stream recorded, including errors it recovered from. It is kept after a successful recovery.
+- `getLastError()` is the most recent error the stream recorded, including errors it recovered from. It is kept after a successful recovery. A server close that ends the stream is recorded, including one with recovery turned off.
+- `getLastError().getGrpcStatusCode()` is the numeric gRPC status code of the last error, such as 8 for `RESOURCE_EXHAUSTED` or 14 for `UNAVAILABLE`. It is empty when the error did not come from a gRPC status, such as a local validation error, so branch on it instead of parsing the message. A status that the SDK reports as an invalid argument, such as a server `INVALID_ARGUMENT`, is reported without a code.
+- `getLastError().getRetryDelay()` is the delay the server sent in the `RetryInfo` detail of the status. It is empty when the error has no gRPC status or the server sent no delay.
 
 `getStats()` reads in-memory counters. It never waits for the stream's ingest or acknowledgment work, so it can be called from another thread while the ingest thread is blocked, for example waiting for capacity. After `close()`, it returns the snapshot taken when the stream closed.
 

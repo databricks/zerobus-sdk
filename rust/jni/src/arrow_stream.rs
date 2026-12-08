@@ -482,17 +482,19 @@ mod tests;
 /// ```
 #[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusArrowStream_nativeGetStats<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _obj: JObject<'local>,
     handle: jlong,
 ) -> JObject<'local> {
-    if handle == 0 {
-        throw_zerobus_exception(&mut env, "Arrow stream handle is closed");
-        return JObject::null();
-    }
-    // Safety: the Java side only passes a non-zero handle while it is not destroyed; stats
-    // reads and destruction are serialized there.
-    let stream_handle = unsafe { NativeArrowStreamHandle::borrow_from_raw(handle) };
-    let snapshot = stream_handle.stats.snapshot();
-    crate::stream_stats::stats_to_java(&mut env, &snapshot)
+    guard_or(env, JObject::null(), |mut env| {
+        if handle == 0 {
+            throw_zerobus_exception(&mut env, "Arrow stream handle is closed");
+            return JObject::null();
+        }
+        // Safety: the Java side only passes a non-zero handle while it is not destroyed; stats
+        // reads and destruction are serialized there.
+        let stream_handle = unsafe { NativeArrowStreamHandle::borrow_from_raw(handle) };
+        let snapshot = stream_handle.stats.stats();
+        crate::stream_stats::stats_to_java(&mut env, &snapshot)
+    })
 }
