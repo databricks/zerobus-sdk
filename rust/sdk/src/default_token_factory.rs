@@ -575,28 +575,27 @@ impl DefaultTokenFactory {
 
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
-            // Read the Retry-After hint before consuming the body, so a slow
-            // or failing body read cannot lose it.
-            let retry_after = if matches!(status_code, 408 | 429) {
-                resp.headers()
+            // A 408/429 error doesn't use the body, so don't read it: a body
+            // that stalls would wait for the outer timeout and lose the
+            // Retry-After hint.
+            if matches!(status_code, 408 | 429) {
+                let retry_after = resp
+                    .headers()
                     .get(reqwest::header::RETRY_AFTER)
                     .and_then(|v| v.to_str().ok())
-                    .and_then(|v| Self::parse_retry_after(v, SystemTime::now()))
-            } else {
-                None
-            };
+                    .and_then(|v| Self::parse_retry_after(v, SystemTime::now()));
+                return Err(Self::classify_status_code(
+                    status_code,
+                    String::new(),
+                    retry_after,
+                ));
+            }
             let error_body = resp
                 .text()
                 .await
                 .unwrap_or_else(|_| "Failed to read error body".to_string());
 
-            // A failed body read still classifies, so a 408/429 keeps its
-            // retryable error and Retry-After hint.
-            return Err(Self::classify_status_code(
-                status_code,
-                error_body,
-                retry_after,
-            ));
+            return Err(Self::classify_status_code(status_code, error_body, None));
         }
 
         // Read the body before parsing it, so a timeout or dropped connection
@@ -662,9 +661,9 @@ impl DefaultTokenFactory {
     /// # Arguments
     ///
     /// * `status_code` - HTTP status code (e.g., 404, 500)
-    /// * `message` - Error message or response body
-    /// * `retry_after` - Parsed `Retry-After` hint, when the response carried
-    ///   one and it was read before the body was consumed
+    /// * `message` - Error message or response body (unused for 408 and 429)
+    /// * `retry_after` - Parsed `Retry-After` hint of a 408 or 429 response,
+    ///   when it carried one
     ///
     /// # Returns
     ///
