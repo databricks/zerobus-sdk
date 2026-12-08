@@ -1412,15 +1412,20 @@ The SDK throws two types of exceptions:
 - `ZerobusException`: Retriable errors (e.g., network issues, temporary server errors)
 - `NonRetriableException`: Non-retriable errors (e.g., invalid credentials, missing table)
 
-An operation that requires an open stream throws `NonRetriableException` if the stream is closed; to recover, use `recreateStream(...)` (Arrow: `recreateArrowStream(...)`), or call `close()` then `resume(streamId)` for a persistent stream.
+An operation that requires an open stream throws `NonRetriableException` if the stream is closed. The SDK also closes the stream itself after an unrecoverable failure; the original error goes to pending `waitForOffset()` and `flush()` calls and to `AckCallback.onError()`. To recover, use `recreateStream(...)` (Arrow: `recreateArrowStream(...)`). For a persistent stream, follow [Recovering after a failure](#recovering-after-a-failure).
 
 ```java
 try {
     stream.ingestRecordOffset(record);
 } catch (NonRetriableException e) {
-    // Fatal error - do not retry
-    logger.error("Non-retriable error: " + e.getMessage());
-    throw e;
+    if (stream.isClosed()) {
+        // Closed stream - recover: recreateStream(stream), or for a
+        // persistent stream see "Recovering after a failure"
+    } else {
+        // Fatal error - do not retry
+        logger.error("Non-retriable error: " + e.getMessage());
+        throw e;
+    }
 } catch (ZerobusException e) {
     // Retriable error - can retry with backoff
     logger.warn("Retriable error: " + e.getMessage());
