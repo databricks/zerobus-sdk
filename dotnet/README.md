@@ -100,9 +100,9 @@ multiplexing is recommended there to reduce connection overhead.
 
 #### User agent
 
-The SDK sends `zerobus-sdk-dotnet/<version>` as the HTTP `user-agent` header on
-every Zerobus request. To append an application identifier for server-side
-attribution, call `ApplicationName`:
+Every Zerobus request carries `zerobus-sdk-dotnet/<version>` in its `user-agent`
+header. To append an application identifier for server-side attribution, call
+`ApplicationName`:
 
 ```csharp
 using var sdk = ZerobusSdk.CreateBuilder()
