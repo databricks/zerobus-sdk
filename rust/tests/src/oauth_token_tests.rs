@@ -6,9 +6,10 @@
 //! out through `OAuthHeadersProvider`.
 //!
 //! Behavior is induced from the server side — the mock varies `expires_in`, the
-//! HTTP status, headers such as `Retry-After`, and response timing — and asserted from the client side via the
-//! returned token and `mock_oauth`'s mint counter (how many times the SDK hit
-//! the endpoint rather than serving from cache).
+//! HTTP status, headers such as `Retry-After`, and response timing — and
+//! asserted from the client side via the returned token and `mock_oauth`'s
+//! mint counter (how many times the SDK hit the endpoint rather than serving
+//! from cache).
 
 #[allow(dead_code)]
 mod mock_arrow_flight;
