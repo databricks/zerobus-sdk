@@ -139,9 +139,11 @@ pub enum ZerobusError {
     /// `retry_after` is the wait the server asked for in the `Retry-After`
     /// header of the response, honored up to a 60-second cap; `None` when the
     /// header was missing or unusable, in which case the retry waits the
-    /// normal backoff instead. The SDK does not add this wait itself; it
-    /// surfaces it through [`server_retry_delay`](Self::server_retry_delay) to
-    /// the retry loop of stream creation.
+    /// normal backoff instead. Stream creation, stream recovery and unary
+    /// retries wait at least `retry_after`; with jitter, one such retry waits
+    /// between the hint and twice the hint (at most 120 s). A caller of a
+    /// standalone token function (such as `DefaultTokenFactory::get_token`)
+    /// must wait `retry_after` itself before it retries.
     ///
     /// `#[non_exhaustive]` so additional detail can be added later without a
     /// breaking change.

@@ -86,8 +86,9 @@ pub struct StreamConfigurationOptions {
     ///
     /// The SDK waits at least this long before retrying. Each wait is this value plus random jitter
     /// of up to the same amount, so it lies between this value and twice this value. A longer
-    /// server RetryInfo delay takes the place of this value in both, so a 60 s delay waits 60 to
-    /// 120 s. A value of 0 retries immediately unless the server sends a RetryInfo delay.
+    /// server RetryInfo delay, or a token endpoint's `Retry-After` after a 408 or 429 (honored up
+    /// to 60 s), takes the place of this value in both, so a 60 s delay waits 60 to 120 s. A
+    /// value of 0 retries immediately unless the server sends such a delay.
     ///
     /// Default: 2,000 (2 seconds)
     pub recovery_backoff_ms: u64,
@@ -119,8 +120,8 @@ pub struct StreamConfigurationOptions {
     /// `recovery` set to `false` a lost stream is never reconnected, whatever this is set to.
     ///
     /// Each retry waits between `recovery_backoff_ms` and twice that (a random jitter of up
-    /// to the backoff); when the server sends a longer `RetryInfo` delay, it waits between
-    /// that delay and twice it. Each attempt is bounded by `recovery_timeout_ms`.
+    /// to the backoff); when the server sends a longer `RetryInfo` delay or token endpoint
+    /// `Retry-After`, it waits between that delay and twice it. Each attempt is bounded by `recovery_timeout_ms`.
     ///
     /// An auth rejection on the first open always invalidates the rejected credential, and
     /// may spend one of these retries on another attempt with a refreshed one, when the

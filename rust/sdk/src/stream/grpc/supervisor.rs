@@ -70,7 +70,7 @@ impl ZerobusStream {
         let mut initial_stream_creation = true;
         // Whether the previous connection ended in a (retryable) failure rather
         // than a clean server-initiated close, and the server's RetryInfo delay
-        // for that failure, if any.
+        // (or token endpoint Retry-After) for that failure, if any.
         let mut reconnect_after_failure = false;
         let mut reconnect_server_delay: Option<Duration> = None;
         let mut stream_init_result_tx = Some(stream_init_result_tx);
@@ -107,7 +107,8 @@ impl ZerobusStream {
             // 1. Create a stream. After a failure, wait before the first reconnect so
             // that streams the server drops together don't all reconnect together. A
             // clean server-initiated close still reconnects immediately, as before.
-            // The wait honors the server's RetryInfo delay when it sent one.
+            // The wait honors the server's RetryInfo delay (or token endpoint
+            // Retry-After) when it sent one.
             if reconnect_after_failure {
                 let delay = retry_delay(options.recovery_backoff_ms, reconnect_server_delay);
                 info!(

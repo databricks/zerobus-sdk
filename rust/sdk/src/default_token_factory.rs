@@ -50,8 +50,8 @@ const DIRECT_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Largest wait the SDK honors from a token endpoint `Retry-After` header
 /// (on an HTTP 408 or 429). A larger value is clamped to this cap, not
-/// dropped, so a server asking for hours still limits one retry to about a
-/// minute. The backoff waits `max(base, hint)` plus random jitter of up to
+/// dropped, so a server asking for hours still limits one retry to at most
+/// 2 minutes. The backoff waits `max(base, hint)` plus random jitter of up to
 /// that floor (`backoff::retry_delay`), so a capped hint makes one retry wait
 /// 60–120 s with the default 2 s `recovery_backoff_ms`.
 const MAX_TOKEN_RETRY_AFTER: Duration = Duration::from_secs(60);
@@ -104,7 +104,8 @@ impl DefaultTokenFactory {
     /// * `TokenFetchError` - If the token endpoint is unreachable or drops the
     ///   connection, returns a 5xx, or doesn't respond within 30 seconds (retryable)
     /// * `TokenTemporarilyUnavailable` - If the token endpoint returns 408 or
-    ///   429 (retryable; carries the `Retry-After` hint when present)
+    ///   429 (retryable; carries the `Retry-After` hint when usable,
+    ///   capped at 60 s)
     ///
     /// This function performs one attempt: it never retries, but the
     /// `TokenFetchError` and `TokenTemporarilyUnavailable` failures report
@@ -165,7 +166,8 @@ impl DefaultTokenFactory {
     /// * `TokenFetchError` - If the token endpoint is unreachable or drops the
     ///   connection, returns a 5xx, or doesn't respond within `options.timeout` (retryable)
     /// * `TokenTemporarilyUnavailable` - If the token endpoint returns 408 or
-    ///   429 (retryable; carries the `Retry-After` hint when present)
+    ///   429 (retryable; carries the `Retry-After` hint when usable,
+    ///   capped at 60 s)
     ///
     /// Like [`get_token`](Self::get_token), this function performs one attempt:
     /// it never retries, but the `TokenFetchError` and
@@ -699,29 +701,33 @@ impl DefaultTokenFactory {
     /// HTTP-date, measured from `now` (injected so tests need no clock).
     ///
     /// Returns `None` — so the caller falls back to its normal backoff — when
-    /// the value is empty, junk, negative (a `-1` fails the digit parse), a
+    /// the value is empty, junk, signed (`+30` or `-1` is not `1*DIGIT`), a
     /// past date (already expired, meaning "retry now"), zero, or
     /// unrepresentable. A wait above [`MAX_TOKEN_RETRY_AFTER`] is clamped to
-    /// the cap rather than dropped.
+    /// the cap rather than dropped; this includes a digit string too large
+    /// for `u64`.
     fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
         let value = value.trim();
         if value.is_empty() {
             return None;
         }
-        let delay = if let Ok(secs) = value.parse::<u64>() {
-            // A zero hint sets no floor beyond the caller's own backoff.
-            if secs == 0 {
-                return None;
-            }
-            Duration::from_secs(secs)
+        let delay = if value.bytes().all(|b| b.is_ascii_digit()) {
+            // Only digits remain, so a parse failure is an overflow: a wait
+            // far above the cap.
+            value
+                .parse::<u64>()
+                .map_or(MAX_TOKEN_RETRY_AFTER, Duration::from_secs)
         } else {
             let date = httpdate::parse_http_date(value).ok()?;
             date.duration_since(now).ok()?
         };
-        Some(delay.min(MAX_TOKEN_RETRY_AFTER))
+        // A zero wait (a `0` hint, or a date equal to `now`) sets no floor
+        // beyond the caller's own backoff.
+        Some(delay.min(MAX_TOKEN_RETRY_AFTER)).filter(|d| !d.is_zero())
     }
 
-    /// Helper to classify HTTP errors as retryable (TokenFetchError) or non-retryable.
+    /// Helper to classify HTTP errors as retryable (`TokenFetchError` or
+    /// `TokenTemporarilyUnavailable`) or non-retryable.
     ///
     /// Retryable:
     /// - Network errors (timeout, connection failure, dropped connection)
@@ -729,7 +735,7 @@ impl DefaultTokenFactory {
     /// - Token endpoint 408 and 429 (`TokenTemporarilyUnavailable`)
     ///
     /// Non-retryable:
-    /// - Client errors (4xx status codes - bad credentials, invalid request, etc.)
+    /// - Other client errors (other 4xx status codes - bad credentials, invalid request, etc.)
     /// - Builder errors (bad URL) and redirect loops, which retrying can't fix
     fn handle_http_error(error: reqwest::Error) -> ZerobusError {
         if error.is_timeout() {

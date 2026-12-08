@@ -56,6 +56,8 @@ hyper-http-proxy = { version = "1.1", default-features = false }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "ring", "tls12"] }
 http-body = "1"
 hyper-util = { version = "0.1", features = ["client-legacy", "tokio"] }
+# Parses the HTTP-date form of a token endpoint `Retry-After` header.
+httpdate = "1.0"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # Minimum versions that distrust the compromised eMudhra (emSign) CAs. The SDK
 # does not import these crates; declaring them makes upgrading the SDK enough

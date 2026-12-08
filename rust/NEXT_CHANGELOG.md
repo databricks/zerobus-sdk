@@ -50,12 +50,12 @@
 - OAuth token endpoint responses with HTTP 408 (Request Timeout) or 429 (Too Many
   Requests) are now retried as transient failures instead of failing immediately as a
   non-retryable `InvalidUCTokenError`. They now return the new, retryable
-  `ZerobusError::TokenTemporarilyUnavailable` (a 408/429 is not
-  `InvalidUCTokenError` anymore). The response's `Retry-After` header (delta-seconds
-  or HTTP-date) is honored as the retry's minimum wait, capped at 60 seconds — a
-  capped hint waits 60–120 seconds with the default backoff and jitter. The SDK's
-  standalone `DefaultTokenFactory::get_token` and `get_token_with_expiry` still make
-  one attempt and don't retry; they now return the retryable variant
+  `ZerobusError::TokenTemporarilyUnavailable`. The response's `Retry-After` header
+  (delta-seconds or HTTP-date) is honored as the retry's minimum wait, capped at 60
+  seconds: a retry waits between the hint and twice the hint (60–120 seconds at the
+  cap). The SDK's standalone `DefaultTokenFactory::get_token`,
+  `get_token_with_expiry`, and `schema::fetch_uc_read_token` still make one attempt
+  and don't retry; they now return the retryable variant
   ([#1126](https://github.com/databricks/zerobus-sdk/issues/1126)).
 - Reconnect Arrow Flight streams within a random 0–250 ms (at most
   `recovery_backoff_ms`) after a server-requested graceful rotation, instead of
@@ -107,6 +107,9 @@
 
 ### API Changes
 
+- Added `ZerobusError::TokenTemporarilyUnavailable { status, retry_after }`
+  (`#[non_exhaustive]`), returned for a token endpoint 408 or 429. It is retryable,
+  and `retry_after` holds the `Retry-After` wait, capped at 60 seconds.
 - Added `StreamBuilder::create_retries(u32)`,
   `PersistentStreamBuilder::create_retries(u32)` (`eos` feature), and the
   `create_retries: Option<u32>` field on `StreamConfigurationOptions` and

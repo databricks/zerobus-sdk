@@ -511,7 +511,7 @@ async fn example(sdk: ZerobusSdk) -> ZerobusResult<()> {
 
 ### OAuth Tokens for Other Clients
 
-`DefaultTokenFactory::get_token_with_expiry` mints the same table-scoped OAuth token the SDK uses for its streams and returns it with its expiry. Use it to authenticate clients of Zerobus' other [API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols), such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new token, so call it from the client's refresh hook. The workspace URL must use `https`, and `schema::SchemaFetchOptions` sets the request timeout (30 seconds by default). Neither `get_token` nor `get_token_with_expiry` retries: a token endpoint 408 or 429 returns a retryable `TokenTemporarilyUnavailable` (with the server's `Retry-After` hint, capped at 60 s), which your caller can retry on.
+`DefaultTokenFactory::get_token_with_expiry` mints the same table-scoped OAuth token the SDK uses for its streams and returns it with its expiry. Use it to authenticate clients of Zerobus' other [API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols), such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new token, so call it from the client's refresh hook. The workspace URL must use `https`, and `schema::SchemaFetchOptions` sets the request timeout (30 seconds by default). Neither `get_token`, `get_token_with_expiry` nor `schema::fetch_uc_read_token` retries: a token endpoint 408 or 429 returns a retryable `TokenTemporarilyUnavailable` (with the server's `Retry-After` hint, capped at 60 s), which you can retry after that wait.
 
 For example, an [rdkafka](https://crates.io/crates/rdkafka) producer writing to Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka) can authenticate with SASL/OAUTHBEARER:
 
@@ -1477,7 +1477,7 @@ Auto-recovered if `recovery` is enabled:
 - Temporary server errors
 - Stream closed by server
 - `ChannelCreationError` - The SDK couldn't open a channel, for example while TLS certificate files are being replaced
-- `TokenTemporarilyUnavailable` - The OAuth token endpoint returned a 408 or 429. The SDK honors the response's `Retry-After` header, capped at 60 s, so such a retry waits 60 to 120 s with the default backoff (the hint sets the floor, and jitter of up to the same amount is added). Without a usable `Retry-After`, the normal backoff applies
+- `TokenTemporarilyUnavailable` - The OAuth token endpoint returned a 408 or 429. The SDK honors the response's `Retry-After` header, capped at 60 s, so such a retry waits between the hint and twice the hint (60 to 120 s at the cap): the hint sets the floor, and jitter of up to the same amount is added. Without a usable `Retry-After`, the normal backoff applies
 
 ### Non-Retryable Errors
 Require manual intervention:

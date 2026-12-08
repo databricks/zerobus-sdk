@@ -3,8 +3,9 @@
 //! Clients that fail together, for example when the server rate-limits stream
 //! creation, retry together if they all wait the same fixed interval. Adding a
 //! random amount to each wait spreads those retries out. When the server says
-//! how long to wait (`google.rpc.RetryInfo` on a `ResourceExhausted` status),
-//! the wait is at least that long.
+//! how long to wait (`google.rpc.RetryInfo` on a `ResourceExhausted` status, or
+//! a token endpoint `Retry-After` on a 408 or 429), the wait is at least that
+//! long.
 
 use std::time::Duration;
 
