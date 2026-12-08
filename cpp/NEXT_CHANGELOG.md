@@ -26,6 +26,17 @@
   non-retryable `ZerobusException`. Not yet available for Arrow Flight streams.
   See `examples/json/pat.cpp`.
 
+- Behavior change (no API change): a gRPC `FailedPrecondition` rejection is now
+  non-retryable. Stream creation fails after one attempt and a lost stream is not
+  reconnected when the server answers with `FailedPrecondition` ("the system is
+  not in a state required for the operation's execution"), for example when
+  ingestion is blocked for the workspace. Reconnecting cannot change that state,
+  so retrying only delayed the same failure while records stayed unacknowledged;
+  the rejection now reports `is_retryable() == false`.
+
+  Callers who relied on the automatic retries for this status now get the error
+  at once and must decide themselves whether and when to retry.
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
   `recovery_backoff_ms` interval. The wait is never shorter than `recovery_backoff_ms`;

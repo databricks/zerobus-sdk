@@ -214,6 +214,11 @@ fn token_retry_description(retry_after: Option<std::time::Duration>) -> String {
 }
 
 /// List of gRPC status codes that indicate unretriable errors.
+///
+/// `FailedPrecondition` means the server is not in the state the operation
+/// requires, for example when ingestion is blocked for the workspace. A
+/// reconnect cannot change that state, so retrying only delays the same
+/// failure.
 const UNRETRIABLE_STATUS_CODES: &[GrpcCode] = &[
     GrpcCode::InvalidArgument,
     GrpcCode::Unauthenticated,
@@ -221,6 +226,7 @@ const UNRETRIABLE_STATUS_CODES: &[GrpcCode] = &[
     GrpcCode::OutOfRange,
     GrpcCode::Unimplemented,
     GrpcCode::NotFound,
+    GrpcCode::FailedPrecondition,
 ];
 
 impl ZerobusError {
@@ -459,6 +465,23 @@ mod tests {
         assert!(!ZerobusError::CreateStreamError(GrpcStatus::unavailable("x")).is_auth_rejection());
         // Other variants are never auth rejections.
         assert!(!ZerobusError::TokenFetchError("x".to_string()).is_auth_rejection());
+    }
+
+    /// `FailedPrecondition` says the system is not in the state the operation
+    /// requires, so no retry path — stream setup, a lost stream, or a unary
+    /// call — may retry it. It is also not an auth rejection, so the one-shot
+    /// credential refresh must not spend a retry on it either.
+    #[test]
+    fn failed_precondition_is_not_retryable() {
+        let status = GrpcStatus::new(GrpcCode::FailedPrecondition, "workspace blocked");
+        for err in [
+            ZerobusError::CreateStreamError(status.clone()),
+            ZerobusError::StreamClosedError(status.clone()),
+            ZerobusError::UnaryIngestError(status),
+        ] {
+            assert!(!err.is_retryable(), "{err:?}");
+            assert!(!err.is_auth_rejection(), "{err:?}");
+        }
     }
 
     #[test]
