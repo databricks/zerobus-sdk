@@ -93,7 +93,8 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
 }
 ```
 
-For custom authentication, provide the authorization and table name headers:
+For custom authentication, supply a `HeadersProvider` that returns the headers your endpoint
+needs, such as the authorization and table name headers:
 
 ```java
 HeadersProvider provider = () -> {
