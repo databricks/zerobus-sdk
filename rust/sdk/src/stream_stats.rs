@@ -49,8 +49,9 @@ pub struct LastStreamError {
     /// When the stream recorded the error.
     pub timestamp: SystemTime,
     /// The typed error the stream recorded. For a server `InvalidArgument` that ends a gRPC
-    /// stream this is the original `StreamClosedError`, while `flush` and `wait_for_offset`
-    /// return `ZerobusError::InvalidArgument`.
+    /// stream this is the original `StreamClosedError`, while the terminal error that `flush` and
+    /// `wait_for_offset` return is `ZerobusError::InvalidArgument`. A waiter that wakes before
+    /// the terminal error is published can still see the original variant.
     pub error: ZerobusError,
 }
 
@@ -207,11 +208,6 @@ impl ServerErrorSender {
             self.stats.record_error(error);
         }
         self.tx.send(value)
-    }
-
-    /// Records an error without publishing it.
-    pub(crate) fn record(&self, error: &ZerobusError) {
-        self.stats.record_error(error);
     }
 
     /// Publishes a value without recording it: a routine stop, or an error already recorded.

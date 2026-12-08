@@ -193,7 +193,7 @@ impl CloseFinalizer {
         }
     }
 
-    /// `record` is true only for the first publication, so a failure is recorded once.
+    /// `record` is true only for the first publication, so `finish` records its outcome once.
     fn publish_outcome(&self, outcome: &ZerobusResult<()>, record: bool, close_requested: bool) {
         let error = outcome.as_ref().err().cloned();
         // A rotation that ends the stream without a caller close is a failure, so it is recorded.
