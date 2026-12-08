@@ -156,8 +156,12 @@ impl UnaryClient {
     ///
     /// * `InvalidArgument` - A record that is not JSON (e.g. `ProtoMessage`), a
     ///   record that is not exactly one valid JSON object, or a batch whose
-    ///   request body is larger than `max_ingest_payload_bytes`. For a bad record,
-    ///   the message names its 0-based index. It is also returned for settings
+    ///   request body is larger than `max_ingest_payload_bytes`. The body check
+    ///   counts the whole request body (brackets and commas included) and stops
+    ///   at the first record that exceeds the limit; the message names the
+    ///   0-based index of that record and the total size up to it, so don't
+    ///   resend only the records from that index on. For a bad record, the
+    ///   message names its 0-based index. It is also returned for settings
     ///   the SDK can't use: on the first call, a TLS file that is missing or
     ///   can't be read, TLS material passed as PEM data that the SDK can't use, or
     ///   a proxy URL that can't be parsed; on any call, a custom header from the
@@ -326,31 +330,37 @@ impl UnaryClient {
 
 /// Builds the `records_json` body: the records joined into one JSON array.
 /// Returns `None` for an empty batch, which is not sent.
+///
+/// The server limits the whole body, so the commas and brackets count, and a
+/// body exactly at the limit passes. The size is added up while the records are
+/// converted, and the build stops at the first record that takes the body over
+/// `max_payload_bytes`, so the rest of the iterator is never pulled. Validation,
+/// which parses every record, runs only after the whole body is within the
+/// limit.
 #[allow(clippy::result_large_err)]
 fn build_request_body<I, T>(records: I, max_payload_bytes: usize) -> ZerobusResult<Option<Vec<u8>>>
 where
     I: IntoIterator<Item = T>,
     T: Into<PreparedInput>,
 {
-    let records = records
-        .into_iter()
-        .enumerate()
-        .map(|(index, record)| json_record(index, record.into()))
-        .collect::<ZerobusResult<Vec<String>>>()?;
-    if records.is_empty() {
+    let mut texts = Vec::new();
+    // Starts at 2 for the brackets; each record after the first adds a comma.
+    let mut body_len = 2usize;
+    for (index, record) in records.into_iter().enumerate() {
+        let record = json_record(index, record.into())?;
+        body_len += record.len() + usize::from(index > 0);
+        if body_len > max_payload_bytes {
+            return Err(ZerobusError::InvalidArgument(format!(
+                "Ingest payload too large: {body_len} bytes (the records joined into a JSON array) after record {index} exceeds the configured limit of {max_payload_bytes} bytes"
+            )));
+        }
+        texts.push(record);
+    }
+    if texts.is_empty() {
         return Ok(None);
     }
 
-    // The server limits the whole body, so the commas and brackets count.
-    // Checked before validation, which parses every record.
-    let body_len = records.iter().map(String::len).sum::<usize>() + records.len() + 1;
-    if body_len > max_payload_bytes {
-        return Err(ZerobusError::InvalidArgument(format!(
-            "Ingest payload too large: {body_len} bytes (the records joined into a JSON array) exceeds the configured limit of {max_payload_bytes} bytes"
-        )));
-    }
-
-    records.iter().enumerate().try_for_each(|(index, record)| {
+    texts.iter().enumerate().try_for_each(|(index, record)| {
         validate_json_object(record).map_err(|problem| {
             ZerobusError::InvalidArgument(format!(
                 "record {index} is not a single JSON object: {problem}"
@@ -360,7 +370,7 @@ where
 
     let mut body = Vec::with_capacity(body_len);
     body.push(b'[');
-    records.iter().enumerate().for_each(|(index, record)| {
+    texts.iter().enumerate().for_each(|(index, record)| {
         if index > 0 {
             body.push(b',');
         }
@@ -486,7 +496,28 @@ mod tests {
         assert!(build_request_body(records(), 7).unwrap().is_some());
         let msg = invalid_argument(build_request_body(records(), 6));
         assert!(
-            msg.contains("7 bytes") && msg.contains("limit of 6 bytes"),
+            msg.contains("7 bytes")
+                && msg.contains("after record 1")
+                && msg.contains("limit of 6 bytes"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn an_iterator_over_the_limit_is_not_read_past_the_failing_record() {
+        let pulled = std::cell::Cell::new(0);
+        let records = (0..1000).map(|_| {
+            pulled.set(pulled.get() + 1);
+            JsonString("x".repeat(10))
+        });
+
+        let msg = invalid_argument(build_request_body(records, 25));
+
+        assert_eq!(pulled.get(), 3, "records 0 and 1 fit, record 2 exceeds");
+        assert!(
+            msg.contains("34 bytes")
+                && msg.contains("after record 2")
+                && msg.contains("limit of 25 bytes"),
             "{msg}"
         );
     }
