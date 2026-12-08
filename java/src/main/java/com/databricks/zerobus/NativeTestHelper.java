@@ -127,4 +127,15 @@ public class NativeTestHelper {
    * @param table the table name the stream will be created for
    */
   public static native void nativeTestInjectStatsScript(String table);
+
+  /**
+   * Scripts the mock server for one stream on the given table: it opens, then fails with a gRPC
+   * status.
+   *
+   * @param table the table name the stream will be created for
+   * @param code the numeric gRPC status code of the failure
+   * @param retryDelayMillis the {@code RetryInfo} delay to attach, or a negative value for none
+   */
+  public static native void nativeTestInjectStatsErrorScript(
+      String table, int code, long retryDelayMillis);
 }
