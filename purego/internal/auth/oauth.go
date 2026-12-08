@@ -392,13 +392,20 @@ func (c *clientCredentials) fetchToken(ctx context.Context, tableName string) (f
 	}
 
 	// Read before decoding so a body read failure is distinct from malformed JSON.
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponseBytes))
+	// Read one byte past the cap to tell an over-cap body from one that ends
+	// exactly at the cap. Decode only the first maxTokenResponseBytes, so the
+	// decoder runs out of input at the cap.
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponseBytes+1))
 	if err != nil {
 		return fetchedToken{}, &TokenError{
 			msg:       fmt.Sprintf("read token response: %v", err),
 			retryable: !isCallerCancellation(ctx),
 			cause:     err,
 		}
+	}
+	overCap := len(raw) > maxTokenResponseBytes
+	if overCap {
+		raw = raw[:maxTokenResponseBytes]
 	}
 	var body struct {
 		AccessToken string `json:"access_token"`
@@ -408,9 +415,10 @@ func (c *clientCredentials) fetchToken(ctx context.Context, tableName string) (f
 		ExpiresIn json.RawMessage `json:"expires_in"`
 	}
 	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&body); err != nil {
-		if len(raw) == maxTokenResponseBytes {
-			// The read hit the cap, so the error would only say "unexpected
-			// EOF". Name the limit instead. Retrying gets the same response.
+		if overCap && errors.Is(err, io.ErrUnexpectedEOF) {
+			// The body is cut off at the cap, so the decoder's "unexpected EOF"
+			// would hide the cause. Name the limit instead. A non-JSON body over
+			// the cap keeps the parse error. Retrying gets the same response.
 			return fetchedToken{}, &TokenError{
 				msg:       fmt.Sprintf("token response exceeds %d bytes", maxTokenResponseBytes),
 				retryable: false,
