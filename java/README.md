@@ -1444,7 +1444,7 @@ try {
 }
 ```
 
-Recreate a closed stream only once: recreating it again replays its records again. Keep one stream variable and replace it with the recreated stream, as above.
+Recreate a closed stream only once: a second recreate replays its records again. Keep one stream variable and replace it with the recreated stream, as above.
 
 ## API Reference
 
