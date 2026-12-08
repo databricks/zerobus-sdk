@@ -218,10 +218,7 @@ impl ZerobusStream {
                 // Half-close so the server sends its final acks, then apply them before the
                 // supervisor resends the rest. On close the sender has already stopped.
                 half_close_token.cancel();
-                // A terminal status in the drain's error trailer must win over the
-                // clean end this path otherwise reports, or recovery would treat
-                // the stream as rotated and reconnect.
-                if let Some(error) = drain_applying_acks(
+                drain_applying_acks(
                     &mut inbound,
                     drain_window,
                     &landing_zone,
@@ -230,11 +227,7 @@ impl ZerobusStream {
                     &callback_tx,
                     &mut last_acked_offset,
                 )
-                .await
-                {
-                    let _ = server_error_tx.send(Some(error.clone()));
-                    return Err(error);
-                }
+                .await;
             } else if close_initiated {
                 // Drain remaining server messages so the server sees END_STREAM instead of
                 // the client RST_STREAM-ing the response.
@@ -280,10 +273,6 @@ impl ZerobusStream {
 
 /// Reads responses until the server ends the stream or `window` elapses, and applies the
 /// acks it delivers, so those records are not sent again.
-///
-/// Returns the terminal status the drain saw, if any: an error trailer, or the
-/// failure of an invalid final ack. The caller must surface it instead of
-/// treating the drain as a clean end of stream.
 async fn drain_applying_acks(
     inbound: &mut InboundStream,
     window: Duration,
@@ -292,7 +281,7 @@ async fn drain_applying_acks(
     last_received_offset_id_tx: &tokio::sync::watch::Sender<Option<OffsetId>>,
     callback_tx: &Option<tokio::sync::mpsc::UnboundedSender<CallbackMessage>>,
     last_acked_offset: &mut OffsetId,
-) -> Option<ZerobusError> {
+) {
     let deadline = tokio::time::Instant::now() + window;
     loop {
         match tokio::time::timeout_at(deadline, inbound.message()).await {
@@ -313,18 +302,13 @@ async fn drain_applying_acks(
                 {
                     // An invalid ack ends the read. The rest is sent again.
                     warn!("Stopped reading final acks after an invalid ack: {error}");
-                    return Some(error);
+                    return;
                 }
             }
             // Nothing to apply.
             Ok(Ok(Some(_))) => {}
-            Ok(Err(status)) => {
-                return Some(ZerobusError::StreamClosedError(GrpcStatus::from_tonic(
-                    &status,
-                )));
-            }
-            // Stream ended cleanly, or the window elapsed.
-            Ok(Ok(None)) | Err(_) => return None,
+            // Stream ended, transport failed, or the window elapsed.
+            Ok(Ok(None)) | Ok(Err(_)) | Err(_) => return,
         }
     }
 }
