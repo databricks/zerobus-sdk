@@ -98,6 +98,25 @@ aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, call `ConnectionPerStream(false)`; shared
 multiplexing is recommended there to reduce connection overhead.
 
+#### User agent
+
+Every Zerobus request carries `zerobus-sdk-dotnet/<version>` in its `user-agent`
+header. To append an application identifier for server-side attribution, call
+`ApplicationName`:
+
+```csharp
+using var sdk = ZerobusSdk.CreateBuilder()
+    .Endpoint(serverEndpoint)
+    .UnityCatalogUrl(workspaceUrl)
+    .ApplicationName("my-app/1.0")
+    .Build();
+```
+
+The wire value starts with `zerobus-sdk-dotnet/<version> my-app/1.0`. By convention,
+application names use `<product>/<version>`. `SdkIdentifier` replaces the
+`zerobus-sdk-dotnet/<version>` part; it is meant for SDKs that wrap this one. An
+empty or whitespace-only `SdkIdentifier` keeps the default.
+
 #### `CreateJsonStream`
 
 Creates a JSON-only stream with OAuth 2.0 client credentials authentication.

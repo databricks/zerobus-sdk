@@ -44,6 +44,11 @@
   (`CreateStreamWithHeadersProviderAsync`) creation paths. Tracks the FFI
   signature change to `zerobus_sdk_create_stream_with_headers_provider` and
   `zerobus_sdk_create_stream_with_headers_provider_async`. No public API change.
+- Fixed the `user-agent` header: the SDK now sends `zerobus-sdk-dotnet/<version>`
+  by default instead of the core's identifier, so server-side usage stats
+  attribute traffic to the .NET SDK. An empty or whitespace-only
+  `SdkIdentifier(...)` also uses this default. `ApplicationName(...)` is still
+  appended after it.
 
 ### Documentation
 
