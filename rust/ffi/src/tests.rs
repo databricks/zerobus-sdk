@@ -9,10 +9,11 @@ use crate::{
     zerobus_sdk_create_stream, zerobus_sdk_create_stream_async,
     zerobus_sdk_create_stream_with_headers_provider_async, zerobus_sdk_free,
     zerobus_sdk_recreate_stream_async, zerobus_stream_close_async, zerobus_stream_flush_async,
-    zerobus_stream_get_unacked_records_async, zerobus_stream_ingest_json_record_async,
-    zerobus_stream_ingest_json_records_async, zerobus_stream_ingest_proto_record_async,
-    zerobus_stream_ingest_proto_records_async, zerobus_stream_wait_for_offset_async, CHeaders,
-    CRecordArray, CRecordType, CResult, CallbackHeadersProvider, ZerobusError,
+    zerobus_stream_free, zerobus_stream_get_unacked_records_async,
+    zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
+    zerobus_stream_ingest_proto_record_async, zerobus_stream_ingest_proto_records_async,
+    zerobus_stream_wait_for_offset_async, CHeaders, CRecordArray, CRecordType, CResult,
+    CallbackHeadersProvider, ZerobusError,
 };
 use databricks_zerobus_ingest_sdk::{EncodedRecord, HeadersProvider};
 use std::ffi::{CStr, CString};
