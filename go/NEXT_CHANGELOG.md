@@ -32,8 +32,9 @@
   window close to the previous one, lower `RecoveryRetries`.
 - Added an ack callback for streams (Beta). Set `StreamConfigurationOptions.AckCallback` to an
   `AckCallback` to receive `OnAck` calls in the background, in offset order, and an `OnError`
-  call with a `*ZerobusError` for each pending record if the stream fails. A panic in a callback
-  is recovered and logged. `Close` waits for pending callbacks, so read callback state after it.
+  call with a `*ZerobusError` for each pending record or batch if the stream fails. A panic in a
+  callback is recovered and logged. `Close` waits for pending callbacks, so read callback state
+  after it; after a failure, `Close` does not wait, and some callbacks may not arrive.
   `StreamConfigurationOptions.CallbackMaxWaitTimeMs` sets how long `Close` waits for pending
   callbacks: nil uses the SDK default of 5000 ms, and `CallbackWaitForever` waits without a limit.
   Without an `AckCallback`, the new default changes nothing: before, non-nil options waited

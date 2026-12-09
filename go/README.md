@@ -754,14 +754,24 @@ from `Flush()` has the real classification). The stream is then closed, so
 create a new one and send the records from `GetUnackedRecords()` again.
 
 Callbacks run on the SDK's shared background threads. One stream's callbacks
-run one at a time; a callback shared by several streams can run concurrently.
-Keep them short and safe for concurrent use with your code, and hand longer
-work to a goroutine: a slow or blocking callback can delay `Flush()`, `Close()`
-and other streams. Do not call a blocking method of any stream from a callback.
+run one at a time; a callback shared by several streams can run concurrently,
+and offsets are per stream, so use one callback value per stream to tell them
+apart. Keep them short and safe for concurrent use with your code, and hand
+longer work to a goroutine: a slow callback can delay `Flush()`, `Close()` and
+other streams.
+
+From a callback, call only `IngestRecordNowait()` or `IngestRecordsNowait()`.
+Every other stream or SDK method, including `CreateStream()`, returns an error,
+because it blocks on the SDK's thread. `Close()` from a callback frees the
+stream without a flush, so its unacked records are lost; with a concurrent
+`Close()` it deadlocks. Hand recovery work, such as a resend or a new stream, to
+another goroutine.
+
 A panic in a callback is recovered and logged with its offset.
 
 `Flush()` can return before the last `OnAck` has run. `Close()` waits for
-pending callbacks, so read the state they update after `Close()`:
+pending callbacks, so read the state they update after `Close()` (after a
+failure, `Close()` does not wait; see below):
 
 ```go
 type ackCounter struct{ acked atomic.Int64 }
@@ -797,9 +807,9 @@ log.Printf("acknowledged %d records", counter.acked.Load())
 default (nil) is 5000 ms. To wait without a limit, take the address of a
 variable: `forever := zerobus.CallbackWaitForever; options.CallbackMaxWaitTimeMs = &forever`.
 Once `Close` returns, no new callback starts. Call `Close` explicitly when you
-use a callback; do not rely on the finalizer. After the stream fails, some
-`OnError` calls may not arrive, because a `Close` that runs before they are
-delivered drops them. Use the error from `Flush()` and `GetUnackedRecords()` as
+use a callback; do not rely on the finalizer. After the stream fails, `Close`
+does not wait, whatever `CallbackMaxWaitTimeMs` is: some `OnAck` and `OnError`
+calls may not arrive. Use the error from `Flush()` and `GetUnackedRecords()` as
 the source of truth for which records failed. See
 [`examples/json/ack_callback/`](examples/json/ack_callback/).
 
