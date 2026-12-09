@@ -28,6 +28,7 @@ class ClosedStreamTest {
       byte[] bytes = {1};
       assertClosed(() -> stream.ingestRecordOffset(bytes), "Stream is closed");
       assertClosed(() -> stream.ingestRecordsOffset(List.of(bytes)), "Stream is closed");
+      assertClosed(() -> stream.ingestRecordsOffset(List.<byte[]>of()), "Stream is closed");
       assertClosed(() -> stream.waitForOffset(0), "Stream is closed");
       assertClosed(stream::flush, "Stream is closed");
     }
@@ -80,6 +81,7 @@ class ClosedStreamTest {
       ((IntVector) batch.getVector("id")).setSafe(0, 1);
       batch.setRowCount(1);
       assertClosed(() -> stream.ingestBatch(batch), "Arrow stream is closed");
+      assertClosed(() -> stream.ingestBatch(null), "Arrow stream is closed");
       assertClosed(() -> stream.waitForOffset(0), "Arrow stream is closed");
       assertClosed(stream::flush, "Arrow stream is closed");
     }
