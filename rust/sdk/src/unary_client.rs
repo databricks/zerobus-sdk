@@ -17,7 +17,7 @@ use crate::backoff::retry_with_delays;
 use crate::builder::HeadersProviderFactory;
 use crate::databricks::zerobus::InsertRecordsRequest;
 use crate::errors::should_retry_initial_connection;
-use crate::grpc_channel::{AttemptProgress, GrpcChannelSource, GrpcClient};
+use crate::grpc_channel::{AttemptProgress, GrpcChannelSource};
 use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::grpc_metadata_from_headers;
 use crate::{EncodedRecord, HeadersProvider, PreparedInput, ZerobusError, ZerobusResult};
@@ -271,8 +271,8 @@ impl UnaryClient {
         .await
     }
 
-    /// One attempt, bounded by `server_lack_of_ack_timeout_ms`. The channel lookup,
-    /// headers and call share that deadline. After an auth rejection the credential
+    /// One attempt, bounded by `server_lack_of_ack_timeout_ms`. Headers, channel
+    /// lookup and the call share that deadline. After an auth rejection the credential
     /// is invalidated within the rest of it, so a stalled provider cannot turn the
     /// rejection into a retryable timeout.
     async fn send_attempt(
@@ -282,32 +282,9 @@ impl UnaryClient {
     ) -> ZerobusResult<()> {
         let deadline = tokio::time::Instant::now()
             + Duration::from_millis(self.options.server_lack_of_ack_timeout_ms);
-        let progress = Arc::new(AttemptProgress::default());
-        // Asking the source on every attempt picks up rotated TLS certificates.
-        let result = match tokio::time::timeout_at(deadline, self.channel_source.client()).await {
-            Err(_) => Err(self.attempt_timed_out()),
-            Ok(Err(err)) => Err(err),
-            Ok(Ok((channel, channel_timeout))) => {
-                match tokio::time::timeout_at(
-                    deadline,
-                    self.send_once(
-                        channel,
-                        request.clone(),
-                        headers_provider,
-                        &progress,
-                        deadline,
-                    ),
-                )
-                .await
-                {
-                    Ok(result) => result,
-                    Err(_) => {
-                        channel_timeout.record_timeout(&progress);
-                        Err(self.attempt_timed_out())
-                    }
-                }
-            }
-        };
+        let result = self
+            .send_once(request.clone(), headers_provider, deadline)
+            .await;
 
         if let Err(err) = &result {
             if err.is_auth_rejection()
@@ -331,31 +308,42 @@ impl UnaryClient {
         )))
     }
 
-    /// Checks the deadline before the headers and before the call, so a lookup
-    /// that finishes after the deadline does not start the next phase.
     async fn send_once(
         &self,
-        mut channel: GrpcClient,
         request: InsertRecordsRequest,
         headers_provider: &dyn HeadersProvider,
-        progress: &Arc<AttemptProgress>,
         deadline: tokio::time::Instant,
     ) -> ZerobusResult<()> {
         if tokio::time::Instant::now() >= deadline {
             return Err(self.attempt_timed_out());
         }
-        let headers = headers_provider.get_headers().await?;
+        let headers = tokio::time::timeout_at(deadline, headers_provider.get_headers())
+            .await
+            .map_err(|_| self.attempt_timed_out())??;
         let mut request = tonic::Request::new(request);
         *request.metadata_mut() = grpc_metadata_from_headers(headers, &self.table_name)?;
         if tokio::time::Instant::now() >= deadline {
             return Err(self.attempt_timed_out());
         }
-        request.extensions_mut().insert(Arc::clone(progress));
-        channel
-            .insert_records(request)
-            .await
-            .map_err(|status| ZerobusError::UnaryIngestError(GrpcStatus::from_tonic(&status)))?;
-        Ok(())
+        // Asking the source on every attempt picks up rotated TLS certificates.
+        let (mut channel, channel_timeout) =
+            tokio::time::timeout_at(deadline, self.channel_source.client())
+                .await
+                .map_err(|_| self.attempt_timed_out())??;
+        if tokio::time::Instant::now() >= deadline {
+            return Err(self.attempt_timed_out());
+        }
+        let progress = Arc::new(AttemptProgress::default());
+        request.extensions_mut().insert(Arc::clone(&progress));
+        match tokio::time::timeout_at(deadline, channel.insert_records(request)).await {
+            Ok(result) => result
+                .map(|_| ())
+                .map_err(|status| ZerobusError::UnaryIngestError(GrpcStatus::from_tonic(&status))),
+            Err(_) => {
+                channel_timeout.record_timeout(&progress);
+                Err(self.attempt_timed_out())
+            }
+        }
     }
 }
 
