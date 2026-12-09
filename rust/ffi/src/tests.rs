@@ -2,8 +2,8 @@ use crate::{
     c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key, validate_sdk_ptr,
     validate_stream_ptr, write_error_result, write_success_result, zerobus_alloc_cstring,
     zerobus_alloc_retryable_error_message, zerobus_arrow_get_default_config,
-    zerobus_free_error_message, zerobus_free_record_array,
-    zerobus_get_default_config, zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
+    zerobus_free_error_message, zerobus_free_record_array, zerobus_get_default_config,
+    zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
     zerobus_sdk_builder_connection_per_stream, zerobus_sdk_builder_disable_tls,
     zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free, zerobus_sdk_builder_new,
     zerobus_sdk_builder_sdk_identifier, zerobus_sdk_builder_unity_catalog_url,
@@ -512,10 +512,10 @@ fn test_async_creates_call_back_after_sdk_free() {
     }
 }
 
-// The blocking Arrow create runs on the SDK it cloned and returns its error
-// as non-retryable, as the Arrow OAuth path always does.
+// The blocking Arrow create runs on the SDK it cloned and reports the
+// network failure as retryable.
 #[test]
-fn test_create_arrow_stream_unreachable_reports_non_retryable_error() {
+fn test_create_arrow_stream_unreachable_reports_retryable_error() {
     let sdk = build_unreachable_sdk();
     let table = CString::new("main.default.events").unwrap();
     let client_id = CString::new("client-id").unwrap();
@@ -549,8 +549,8 @@ fn test_create_arrow_stream_unreachable_reports_non_retryable_error() {
     assert!(stream.is_null(), "create_arrow_stream should fail");
     assert!(!create_result.success, "result should indicate failure");
     assert!(
-        !create_result.is_retryable,
-        "Arrow OAuth create errors are reported as non-retryable"
+        create_result.is_retryable,
+        "retryable create failures must set is_retryable=true"
     );
     assert_eq!(
         std::sync::Arc::strong_count(&probe),
