@@ -370,6 +370,13 @@ public class CustomHeadersProvider : IHeadersProvider
 }
 ```
 
+An exception from `GetHeaders()` is permanent by default and fails the stream.
+To report a temporary failure, throw `ZerobusException` with
+`isRetryable: true`. The SDK retries it when `Recovery` is enabled and retry
+attempts remain (`RecoveryRetries`). When recovery is off or retries are spent,
+`RawMessage` is `Token fetch failed: Headers provider error: <msg>`
+(retryable), not `Invalid argument: Headers provider error: <msg>.`.
+
 ### `StreamConfigurationOptions`
 
 Use C# record `with` expressions to customise:

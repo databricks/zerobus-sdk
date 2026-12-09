@@ -185,17 +185,22 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
         };
 
         let res = RUNTIME.block_on(async {
-            let table_name_str = unsafe { c_str_to_string(table_name).map_err(|e| e.to_string())? };
-            let client_id_str = unsafe { c_str_to_string(client_id).map_err(|e| e.to_string())? };
+            let table_name_str =
+                unsafe { c_str_to_string(table_name).map_err(|e| (e.to_string(), false))? };
+            let client_id_str =
+                unsafe { c_str_to_string(client_id).map_err(|e| (e.to_string(), false))? };
             let client_secret_str =
-                unsafe { c_str_to_string(client_secret).map_err(|e| e.to_string())? };
+                unsafe { c_str_to_string(client_secret).map_err(|e| (e.to_string(), false))? };
 
             if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
-                return Err("Schema IPC bytes are required for Arrow stream".to_string());
+                return Err((
+                    "Schema IPC bytes are required for Arrow stream".to_string(),
+                    false,
+                ));
             }
             let schema_bytes =
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
-            let schema = ipc_bytes_to_schema(schema_bytes).map_err(|e| e.to_string())?;
+            let schema = ipc_bytes_to_schema(schema_bytes).map_err(|e| (e.to_string(), false))?;
 
             let mut builder = sdk_ref
                 .stream_builder()
@@ -206,10 +211,13 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
                 builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
             }
 
-            let stream = builder.build_arrow().await.map_err(|e| e.to_string())?;
+            let stream = builder
+                .build_arrow()
+                .await
+                .map_err(|e| (e.to_string(), e.is_retryable()))?;
 
             let boxed = Box::new(stream);
-            Ok::<*mut CArrowStream, String>(Box::into_raw(boxed) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, (String, bool)>(Box::into_raw(boxed) as *mut CArrowStream)
         });
 
         match res {
@@ -217,8 +225,8 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
                 write_success_result(result);
                 ptr
             }
-            Err(err) => {
-                write_error_result(result, &err, false);
+            Err((msg, retryable)) => {
+                write_error_result(result, &msg, retryable);
                 ptr::null_mut()
             }
         }
@@ -269,14 +277,18 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
         };
 
         let res = RUNTIME.block_on(async {
-            let table_name_str = unsafe { c_str_to_string(table_name).map_err(|e| e.to_string())? };
+            let table_name_str =
+                unsafe { c_str_to_string(table_name).map_err(|e| (e.to_string(), false))? };
 
             if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
-                return Err("Schema IPC bytes are required for Arrow stream".to_string());
+                return Err((
+                    "Schema IPC bytes are required for Arrow stream".to_string(),
+                    false,
+                ));
             }
             let schema_bytes =
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
-            let schema = ipc_bytes_to_schema(schema_bytes).map_err(|e| e.to_string())?;
+            let schema = ipc_bytes_to_schema(schema_bytes).map_err(|e| (e.to_string(), false))?;
 
             let mut builder = sdk_ref
                 .stream_builder()
@@ -287,10 +299,13 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
                 builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
             }
 
-            let stream = builder.build_arrow().await.map_err(|e| e.to_string())?;
+            let stream = builder
+                .build_arrow()
+                .await
+                .map_err(|e| (e.to_string(), e.is_retryable()))?;
 
             let boxed = Box::new(stream);
-            Ok::<*mut CArrowStream, String>(Box::into_raw(boxed) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, (String, bool)>(Box::into_raw(boxed) as *mut CArrowStream)
         });
 
         match res {
@@ -298,8 +313,8 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
                 write_success_result(result);
                 ptr
             }
-            Err(err) => {
-                write_error_result(result, &err, false);
+            Err((msg, retryable)) => {
+                write_error_result(result, &msg, retryable);
                 ptr::null_mut()
             }
         }

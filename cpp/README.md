@@ -268,6 +268,13 @@ auto provider = std::make_shared<MyProvider>();
 zerobus::Stream stream = sdk.create_stream(table, provider, options);
 ```
 
+An exception from `get_headers()` is permanent by default and fails the stream.
+To report a temporary failure, throw `ZerobusException` with `is_retryable` set
+to true. The SDK retries it when `recovery` is enabled and retry attempts remain
+(`recovery_retries`). When recovery is off or retries are spent, the caller
+gets the retryable error `Token fetch failed: Headers provider error: <msg>`,
+not `Invalid argument: Headers provider error: <msg>.`.
+
 ### OAuth tokens for other clients
 
 `zerobus::get_token()` mints the same table-scoped OAuth token the SDK uses for
