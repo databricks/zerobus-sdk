@@ -39,6 +39,9 @@
   mock token endpoint, covering the exchange request in both modes, token caching
   and isolation, refresh, supplier errors, and token-endpoint errors, on the sync
   and async SDKs.
+- Added testing-only private `_no_tls` and `_no_auth` hooks to the sync `ZerobusSdk`
+  for the Layer-1 conformance test harness. They work only in a wheel built with
+  `--features testing`; otherwise they raise `ValueError`.
 
 ### Breaking Changes
 

@@ -452,6 +452,7 @@ class sync:
             unity_catalog_url: str,
             application_name: Optional[str] = None,
             connection_per_stream: bool = True,
+            no_tls: bool = False,  # TESTING ONLY; requires the `testing` build feature
         ) -> None:
             """
             Create a synchronous Zerobus SDK instance.
@@ -534,6 +535,27 @@ class sync:
                 table_properties: Table properties
                 token: Personal access token created with the ``zerobus`` API scope
                     in the workspace the Zerobus endpoint belongs to; must be non-empty
+                options: Optional configuration options
+
+            Returns:
+                A new ZerobusStream
+            """
+            ...
+
+        def create_stream_no_auth(
+            self,
+            table_properties: TableProperties,
+            options: Optional[StreamConfigurationOptions] = None,
+        ) -> "ZerobusStream":
+            """
+            TESTING ONLY: create a new stream that sends no authentication headers.
+
+            For the conformance harness against a local mock; never use it against a
+            real endpoint. Raises ``ValueError`` unless the wheel was built with
+            ``--features testing``.
+
+            Args:
+                table_properties: Table properties
                 options: Optional configuration options
 
             Returns:
