@@ -83,12 +83,13 @@ func (a *RecordAck) Offset() (int64, error) {
 //
 // From a callback, call only IngestRecordNowait or IngestRecordsNowait. Every
 // other stream or SDK method, including CreateStream, returns an error, because
-// it blocks on the SDK's thread. Close from a callback also frees the stream
-// without a flush, so its unacked records are lost. If another goroutine is in
-// Close at the same time, the callback's Close waits until that Close stops
-// waiting for callbacks (CallbackMaxWaitTimeMs; forever with
-// CallbackWaitForever). Hand recovery work, such as a resend or a new stream,
-// to another goroutine.
+// it blocks on the SDK's thread. Do not call Close from a callback: it frees
+// the stream without a flush, so its unacked records are lost, and it can free
+// the stream while another goroutine's Flush or ingest still uses it. If
+// another goroutine is in Close at the same time, the callback's Close waits
+// until that Close stops waiting for callbacks (CallbackMaxWaitTimeMs; forever
+// with CallbackWaitForever). Hand recovery work, such as a resend or a new
+// stream, to another goroutine.
 //
 // A panic in a callback is recovered and logged with its offset; later
 // callbacks still run.
