@@ -81,5 +81,4 @@
   `NewFederatedToken`, `WithClientID`,
   `ZerobusSdk.CreateStreamWithFederatedToken`, and
   `ZerobusSdk.CreateArrowStreamWithFederatedToken`.
-
 - Added `WithProducerID`.
