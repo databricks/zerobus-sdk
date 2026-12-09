@@ -30,6 +30,12 @@
 
 ### Bug Fixes
 
+- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
+  attempt.
+  Migration: `ZerobusException.IsRetryable` is now `true` for this error; update
+  code that treated a token 408 or 429 as non-retryable.
+
 - Fixed `IsClosed()` reporting an open stream as closed. `Close()`,
   `CloseAsync()`, `Dispose()` and `DisposeAsync()` then skipped the flush and
   close, so queued records could be dropped. The native `bool` result is now

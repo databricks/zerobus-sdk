@@ -53,6 +53,12 @@
 
 ### Bug Fixes
 
+- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
+  attempt.
+  Migration: `CResult.is_retryable` is now `true` for this error; update code that
+  treated a token 408 or 429 as non-retryable.
+
 - `zerobus_sdk_create_stream_async` and
   `zerobus_sdk_create_stream_with_headers_provider_async` now write the
   scheduling `CResult` before queuing the work. The callback could previously

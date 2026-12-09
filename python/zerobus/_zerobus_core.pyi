@@ -116,9 +116,10 @@ class StreamConfigurationOptions:
     """Base backoff in milliseconds between stream creation and recovery retries (default: 2000).
 
     Each wait is this value plus random jitter of up to the same amount, so it lies
-    between this value and twice this value. A longer server RetryInfo delay takes the
-    place of this value in both, so a 60 s delay waits 60 to 120 s. A value of 0 retries
-    immediately unless the server sends a RetryInfo delay.
+    between this value and twice this value. A longer server RetryInfo delay, or a token
+    endpoint's Retry-After after a 408 or 429 (honored up to 60 s), takes the place of
+    this value in both, so a 60 s delay waits 60 to 120 s. A value of 0 retries
+    immediately unless the server sends such a delay.
     """
 
     recovery_retries: int
@@ -164,8 +165,9 @@ class StreamConfigurationOptions:
             recovery: Enable automatic stream recovery (default: True)
             recovery_timeout_ms: Recovery operation timeout in ms (default: 15000)
             recovery_backoff_ms: Base delay between retry attempts in ms; plus random
-            jitter of up to the same amount; a server RetryInfo delay, when sent, is a
-            minimum. (default: 2000)
+            jitter of up to the same amount; a server RetryInfo delay or a token
+            endpoint's Retry-After after a 408 or 429 (honored up to 60 s), when sent, is
+            a minimum. (default: 2000)
             recovery_retries: Maximum number of recovery attempts (default: 4)
             server_lack_of_ack_timeout_ms: Server acknowledgment timeout in ms (default: 60000)
             flush_timeout_ms: Flush operation timeout in ms (default: 300000)
@@ -911,9 +913,10 @@ class arrow:
         """Base backoff between stream creation and recovery retries in milliseconds.
 
         Each wait is this value plus random jitter of up to the same amount, so it lies
-        between this value and twice this value. A longer server RetryInfo delay takes
-        the place of this value in both, so a 60 s delay waits 60 to 120 s. A value of 0
-        retries immediately unless the server sends a RetryInfo delay. A
+        between this value and twice this value. A longer server RetryInfo delay, or a
+        token endpoint's Retry-After after a 408 or 429 (honored up to 60 s), takes the
+        place of this value in both, so a 60 s delay waits 60 to 120 s. A value of 0
+        retries immediately unless the server sends such a delay. A
         server-initiated stream rotation is not a failure: its reconnect waits only a
         random 0 to 250 ms, at most this value.
         Default: 2000

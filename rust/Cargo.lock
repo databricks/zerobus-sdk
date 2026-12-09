@@ -919,6 +919,7 @@ dependencies = [
  "criterion",
  "futures",
  "http-body",
+ "httpdate",
  "hyper-http-proxy",
  "hyper-rustls",
  "hyper-util",
