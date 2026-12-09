@@ -56,6 +56,20 @@ const (
 // enabled reports whether recovery should be attempted.
 func (r RecoverySetting) enabled() bool { return r == RecoveryEnabled }
 
+// createRetryBudget returns how many retries the first open of a stream gets:
+// the explicit CreateRetries when set, RecoveryRetries when unset and recovery
+// is enabled, and none when unset and recovery is disabled. Reconnects use the
+// recovery limit, with the unset-pause accounting described in supervise.
+func (c Config) createRetryBudget() int {
+	if c.CreateRetries != nil {
+		return *c.CreateRetries
+	}
+	if c.Recovery.enabled() {
+		return c.RecoveryRetries
+	}
+	return 0
+}
+
 // Config holds per-stream configuration. All fields have sane defaults via
 // DefaultConfig(); override individual fields before passing to NewCoreStream.
 type Config struct {
@@ -72,6 +86,13 @@ type Config struct {
 	// lost stream gets RecoveryRetries+1 reconnect attempts (see afterLostStream
 	// in supervise).
 	RecoveryRetries int
+	// CreateRetries limits retries of a retryable first-open failure independently
+	// of Recovery. An explicit value applies whether recovery is enabled or not;
+	// nil leaves first-open retries following the recovery setting. Reconnects
+	// use the recovery limit, but an explicit value clears first-open failures
+	// from the budget on an initial pause; nil retains the earlier accounting.
+	// A negative value is treated as unset.
+	CreateRetries *int
 	// RecoveryBackoff is the base wait between reconnect attempts. Each wait is
 	// this value plus random jitter of up to the same amount. A longer server
 	// RetryInfo delay takes the place of this value in both; see retryDelay.
@@ -134,6 +155,11 @@ func sanitizeConfig(c Config) Config {
 	}
 	if c.RecoveryRetries <= 0 {
 		c.RecoveryRetries = DefaultRecoveryRetries
+	}
+	// An explicit 0 is meaningful: no retries on the first open. Only a
+	// negative value counts as unset, never a set zero.
+	if c.CreateRetries != nil && *c.CreateRetries < 0 {
+		c.CreateRetries = nil
 	}
 	if c.RecoveryBackoff <= 0 {
 		c.RecoveryBackoff = DefaultRecoveryBackoff
@@ -350,6 +376,10 @@ func NewCoreStream[Req, Resp any](
 	if cfg.StreamPausedMaxWait != nil {
 		pauseCap := *cfg.StreamPausedMaxWait
 		cfg.StreamPausedMaxWait = &pauseCap
+	}
+	if cfg.CreateRetries != nil {
+		createRetries := *cfg.CreateRetries
+		cfg.CreateRetries = &createRetries
 	}
 	params.TableName = strings.TrimSpace(params.TableName)
 	if len(params.DescriptorProto) > 0 {
