@@ -31,6 +31,14 @@
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `RecoveryRetries`.
 
+- Added personal access token (PAT) authentication for JSON and protobuf streams
+  (Private Preview). PAT authentication for Zerobus requires server-side enablement.
+  Call `CreateStreamWithPersonalAccessToken` with a Databricks PAT created with the
+  `zerobus` API scope. The SDK sends the token as given, never refreshes or logs it,
+  and fails stream creation or recovery with a non-retryable error once the token is
+  rejected, expired, or revoked. Not available for Arrow Flight streams. See
+  `examples/json/pat/`.
+
 ### Deprecations
 
 ### Bug Fixes
@@ -69,9 +77,20 @@
 
 ### Internal Changes
 
+- Added the cgo binding for the FFI's `zerobus_sdk_create_stream_with_pat`. The Go
+  release process rebuilds all five bundled `lib/` archives with the FFI's `pat-auth`
+  feature and checks the PAT symbol names, alongside the federated symbols.
+  From-source builders who link a separately built archive must enable `pat-auth` too:
+  without it, every Go program (including an OAuth-only program) can fail to link with
+  an undefined reference or Undefined symbols error for
+  `zerobus_sdk_create_stream_with_pat`. From the root of a full source checkout, run
+  `cd go && go generate` or `cd go && make build-rust`; both place the archive in
+  `go/lib/<os>_<arch>/`.
+
 ### API Changes
 
 - Added `IdpTokenSupplier`, `FederatedToken`, `FederatedTokenOption`,
   `NewFederatedToken`, `WithClientID`,
   `ZerobusSdk.CreateStreamWithFederatedToken`, and
   `ZerobusSdk.CreateArrowStreamWithFederatedToken`.
+- Added `ZerobusSdk.CreateStreamWithPersonalAccessToken` (Private Preview).

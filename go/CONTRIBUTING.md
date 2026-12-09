@@ -27,9 +27,15 @@ This document covers Go-specific development setup and workflow.
    ```
 
    This will:
-   - Build the Rust FFI layer
+   - Build the Rust FFI layer with its required `pat-auth` feature
    - Compile the Go SDK
    - Create a self-contained static library
+
+   The Go API always includes PAT support. A separately built FFI archive that omits
+   `pat-auth` makes every Go program fail to link, including OAuth-only programs, with
+   an undefined reference or Undefined symbols error for
+   `zerobus_sdk_create_stream_with_pat`. Run `go generate` or `make build-rust` from
+   `go/`; both copy the required archive into `go/lib/<os>_<arch>/`.
 
 3. **Run tests:**
    ```bash
@@ -62,7 +68,7 @@ make lint
 
 This runs:
 - `go vet ./...` to catch common Go mistakes
-- `cargo clippy` to catch common Rust issues
+- `cargo clippy --features pat-auth` to catch common Rust issues in the FFI configuration shipped by Go
 
 ## Testing
 
@@ -81,6 +87,13 @@ All pull requests must pass CI checks:
 - **test**: Runs unit tests for both Go and Rust components on Linux and Windows
 
 You can view CI results in the GitHub Actions tab of the pull request.
+
+## Release Archives
+
+Go releases refresh the five committed FFI archives. Dispatch `release-go.yml` on
+its version-bump branch; it builds with `pat-auth` and checks the PAT and federated
+symbol names. Commit the five resulting `go-lib-*` artifacts under `go/lib/` before
+creating the release tag.
 
 ## Makefile Targets
 

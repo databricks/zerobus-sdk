@@ -10,12 +10,18 @@ Examples are organized by data format and ingestion pattern:
 | ------------ | ---------------- | ------------------- | ------------------------------- |
 | JSON Single  | JSON             | Single-record       | `examples/json/single/main.go`  |
 | JSON Batch   | JSON             | Batch               | `examples/json/batch/main.go`   |
+| JSON PAT     | JSON             | Single-record       | `examples/json/pat/main.go`     |
 | Proto Single | Protocol Buffers | Single-record       | `examples/proto/single/main.go` |
 | Proto Batch  | Protocol Buffers | Batch               | `examples/proto/batch/main.go`  |
 | Arrow Flight | Arrow IPC        | Batch (RecordBatch) | `examples/arrow/main.go`        |
 
 Every example uses `WithApplicationName` to append an application identifier
 to the SDK's HTTP user-agent header.
+
+The JSON PAT example authenticates with a Databricks personal access token
+(Private Preview; requires server-side enablement). Set `DATABRICKS_TOKEN` to a
+PAT created with the `zerobus` API scope instead of `DATABRICKS_CLIENT_ID` and
+`DATABRICKS_CLIENT_SECRET`. The example does not require `DATABRICKS_WORKSPACE_URL`.
 
 ## Prerequisites
 
@@ -33,6 +39,8 @@ CREATE TABLE catalog.schema.air_quality (
 
 Create a service principal with `SELECT` and `MODIFY` permissions on the table. See the [monorepo prerequisites](https://github.com/databricks/zerobus-sdk/blob/main/README.md#prerequisites) for detailed setup instructions.
 
+For the JSON PAT example, the user who owns the PAT needs the same table permissions as the service principal.
+
 ### 3. Set Environment Variables
 
 See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
@@ -40,10 +48,11 @@ for the endpoint and workspace URL formats on each cloud:
 
 ```bash
 export ZEROBUS_SERVER_ENDPOINT="<your-zerobus-server-endpoint>"
-export DATABRICKS_WORKSPACE_URL="<your-databricks-workspace-url>"
+export DATABRICKS_WORKSPACE_URL="<your-databricks-workspace-url>"  # Not required for JSON PAT
 export DATABRICKS_CLIENT_ID="your-client-id"
 export DATABRICKS_CLIENT_SECRET="your-client-secret"
 export ZEROBUS_TABLE_NAME="catalog.schema.air_quality"
+# export DATABRICKS_TOKEN="<pat-with-zerobus-scope>"  # JSON PAT example only
 ```
 
 ## Running JSON Examples
@@ -57,6 +66,10 @@ go run main.go
 
 # Batch
 cd examples/json/batch
+go run main.go
+
+# Personal access token (Private Preview; needs DATABRICKS_TOKEN)
+cd examples/json/pat
 go run main.go
 ```
 

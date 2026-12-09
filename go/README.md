@@ -21,6 +21,7 @@ We are keen to hear feedback from you on this SDK. Please [file issues](https://
   - [Architecture Overview](#architecture-overview)
   - [Data Flow](#data-flow)
   - [Authentication Flow](#authentication-flow)
+  - [Personal Access Token Authentication (Private Preview)](#personal-access-token-authentication-private-preview)
   - [Custom Authentication](#custom-authentication)
   - [External-IdP Federation (e.g. Entra ID)](#external-idp-federation-eg-entra-id)
 - [Usage Guide](#usage-guide)
@@ -83,7 +84,7 @@ The Zerobus Go SDK is a CGO-based wrapper around a high-performance Rust core. F
 
 **Prerequisites:**
 
-Before using the SDK, you need a Databricks workspace URL, a Delta table, and a service principal. See the [monorepo prerequisites](https://github.com/databricks/zerobus-sdk/blob/main/README.md#prerequisites) for detailed setup instructions.
+Before using the SDK, you need a Databricks workspace URL, a Delta table, and a service principal (or a PAT with the `zerobus` scope for the PAT example). See the [monorepo prerequisites](https://github.com/databricks/zerobus-sdk/blob/main/README.md#prerequisites) for detailed setup instructions.
 
 - **Go 1.21+**
 - **CGO enabled** (enabled by default)
@@ -96,7 +97,7 @@ Before using the SDK, you need a Databricks workspace URL, a Delta table, and a 
 go get github.com/databricks/zerobus-sdk/go@latest
 ```
 
-> Tagged releases and checkouts that include `go/lib/` archives (including `@main` and commit hashes) do not need Rust or `go generate`. Rebuild the FFI only when you change `rust/ffi` or the archive for your platform is missing.
+> Tagged releases include matching FFI archives and do not need Rust or `go generate`. Archives are refreshed at release time, so a source checkout, `@main`, or a commit hash may have older archives missing symbols required by newer Go code. Use a tagged release, or build the FFI from a full source checkout and use that checkout as a Go module replacement.
 
 **In your code:**
 
@@ -134,7 +135,7 @@ func main() {
 # Clone the repository
 git clone https://github.com/databricks/zerobus-sdk.git
 cd zerobus-sdk/go
-# Archives under lib/ are committed. Rebuild the FFI only if you change rust/ffi:
+# Rebuild the FFI if the committed archives are older than the Go bindings:
 # go generate
 make build
 ```
@@ -288,7 +289,10 @@ go/
 │   │   ├── single/                 # Single record ingestion
 │   │   │   ├── main.go
 │   │   │   └── go.mod
-│   │   └── batch/                  # Batch ingestion
+│   │   ├── batch/                  # Batch ingestion
+│   │   │   ├── main.go
+│   │   │   └── go.mod
+│   │   └── pat/                    # Personal access token auth (Private Preview)
 │   │       ├── main.go
 │   │       └── go.mod
 │   └── proto/                      # Protocol Buffer examples
@@ -357,13 +361,60 @@ The Go SDK consists of three layers:
 
 ### Authentication Flow
 
-The SDK uses OAuth 2.0 client credentials flow:
+`CreateStream` and `CreateArrowStream` use the OAuth 2.0 client credentials flow:
 
 1. SDK constructs authorization request with Unity Catalog privileges
 2. Sends request to `{workspace_url}/oidc/v1/token` with client credentials
 3. Token includes scoped permissions for the specific table
 4. Token is attached to gRPC metadata as Bearer token
 5. Fresh tokens are fetched automatically on each connection
+
+### Personal Access Token Authentication (Private Preview)
+
+> **Private Preview.** PAT authentication for Zerobus requires server-side enablement.
+
+Go releases bundle PAT-enabled FFI archives; for source builds, see [Building from Source](#building-from-source).
+
+Use `CreateStreamWithPersonalAccessToken` to authenticate with a Databricks personal
+access token (PAT). Create the PAT with the `zerobus` API scope in the workspace that
+the Zerobus endpoint belongs to. The SDK sends it as a bearer token when it creates or
+recovers a stream. It does not exchange, cache, or refresh the token, and never logs
+it. Once the token expires or is revoked, creating or recovering the stream fails with
+a non-retryable `ZerobusError`. An empty token, or one that contains a NUL byte or
+is not valid UTF-8, also fails with a non-retryable `ZerobusError`. `NewZerobusSdk` still takes a
+workspace URL argument; PAT authentication does not use it.
+
+PAT authentication works with JSON and Protocol Buffer streams only. Arrow Flight
+streams do not support it; use `CreateArrowStream` (OAuth) or
+`CreateArrowStreamWithHeadersProvider` for them.
+
+```go
+options := zerobus.DefaultStreamConfigurationOptions()
+options.RecordType = zerobus.RecordTypeJson
+
+stream, err := sdk.CreateStreamWithPersonalAccessToken(
+    zerobus.TableProperties{TableName: "catalog.schema.table"},
+    os.Getenv("DATABRICKS_TOKEN"),
+    options,
+)
+if err != nil {
+    log.Fatal(err)
+}
+defer stream.Close()
+
+for _, record := range records {
+    // Queue only; do not wait for each record.
+    if _, err := stream.IngestRecordOffset(record); err != nil {
+        log.Fatal(err)
+    }
+}
+// Wait once for all pending acknowledgments.
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
+```
+
+See [`examples/json/pat/`](examples/json/pat/) for a complete working example.
 
 ### Custom Authentication
 
@@ -539,6 +590,9 @@ clientSecret := os.Getenv("DATABRICKS_CLIENT_SECRET")
 ```
 
 See the examples directory for how to obtain OAuth credentials.
+
+To authenticate with a Databricks personal access token instead, see
+[Personal Access Token Authentication (Private Preview)](#personal-access-token-authentication-private-preview).
 
 ### 3. Create a Stream
 
@@ -862,6 +916,7 @@ The `examples/` directory contains complete, runnable examples organized by form
 - **`examples/json/single/`** - Single record ingestion with JSON
 - **`examples/json/batch/`** - Batch ingestion with JSON
 - **`examples/json/federated/`** - JSON ingestion authenticated with external-IdP federation (Microsoft Entra ID)
+- **`examples/json/pat/`** - JSON ingestion authenticated with a personal access token (Private Preview; set `DATABRICKS_TOKEN` instead of the OAuth client credentials)
 
 **Protocol Buffer Examples:**
 - **`examples/proto/single/`** - Single record ingestion with protobuf
@@ -941,7 +996,9 @@ The schema must match the target Delta table's column names and types.
 
 ### Custom Authentication
 
-Same pattern as `CreateStreamWithHeadersProvider`:
+Arrow Flight streams authenticate with OAuth (`CreateArrowStream`) or a custom headers
+provider; personal access token authentication is not available for them. The headers
+provider follows the same pattern as `CreateStreamWithHeadersProvider`:
 
 ```go
 stream, err := sdk.CreateArrowStreamWithHeadersProvider(
@@ -1185,6 +1242,22 @@ func (sdk *ZerobusSdk) CreateStreamWithFederatedToken(
 ```
 
 Creates a new ingestion stream authenticated by external-IdP token federation (for example Microsoft Entra ID). See [External-IdP Federation](#external-idp-federation-eg-entra-id).
+
+```go
+func (sdk *ZerobusSdk) CreateStreamWithPersonalAccessToken(
+    tableProps TableProperties,
+    token string,
+    options *StreamConfigurationOptions,
+) (*ZerobusStream, error)
+```
+
+**Private Preview** (requires server-side enablement). Creates a new JSON or Protocol
+Buffer ingestion stream authenticated with a Databricks personal access token created
+with the `zerobus` API scope. The SDK cannot refresh the token. An empty token, or one
+containing a NUL byte or invalid UTF-8, fails stream creation; a rejected, expired, or
+revoked token fails stream creation or recovery. All of these are non-retryable
+`ZerobusError`s. Not available for Arrow Flight streams. See
+[Personal Access Token Authentication](#personal-access-token-authentication-private-preview).
 
 ```go
 func (sdk *ZerobusSdk) Free()
@@ -1596,6 +1669,20 @@ git clone https://github.com/databricks/zerobus-sdk.git
 cd zerobus-sdk/go
 make build
 ```
+
+`make build`, `make build-rust`, and `go generate` build and copy a PAT-enabled FFI
+archive into `go/lib/<os>_<arch>/`. If you build the archive manually, run the supported
+command from the repository root instead:
+
+```bash
+cd go
+make build-rust
+```
+
+An archive without `pat-auth` is incompatible with this Go module: every program,
+including OAuth-only programs, can fail to link with an undefined reference or Undefined
+symbols error for `zerobus_sdk_create_stream_with_pat`. `go generate` detects the missing
+symbol and rebuilds the archive with the required feature.
 
 ### Build Specific Components
 

@@ -6,8 +6,9 @@
 //
 // # Installation
 //
-// This package is a CGO wrapper around a Rust core. Tagged releases and
-// checkouts that include lib/ archives do not need Rust. Consumers can install
+// This package is a CGO wrapper around a Rust core. Tagged releases carry
+// matching lib/ archives and do not need Rust. A source checkout can need an
+// FFI rebuild when its archives predate the Go bindings. Consumers can install
 // with:
 //
 //	go get github.com/databricks/zerobus-sdk/go@v1.4.0
@@ -79,6 +80,16 @@
 //	    tableProps,
 //	    os.Getenv("DATABRICKS_CLIENT_ID"),
 //	    os.Getenv("DATABRICKS_CLIENT_SECRET"),
+//	    options,
+//	)
+//
+// To authenticate with a Databricks personal access token instead (Private
+// Preview; requires server-side enablement and a PAT with the `zerobus` API
+// scope; not available for Arrow Flight streams):
+//
+//	stream, err := sdk.CreateStreamWithPersonalAccessToken(
+//	    tableProps,
+//	    os.Getenv("DATABRICKS_TOKEN"),
 //	    options,
 //	)
 //
@@ -323,6 +334,90 @@ func (s *ZerobusSdk) CreateStream(
 		options,
 	)
 	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
+	runtime.KeepAlive(s)
+	if err != nil {
+		return nil, err
+	}
+
+	stream := &ZerobusStream{ptr: ptr}
+
+	// Set up finalizer for automatic cleanup
+	runtime.SetFinalizer(stream, func(st *ZerobusStream) {
+		st.Close()
+	})
+
+	return stream, nil
+}
+
+// CreateStreamWithPersonalAccessToken creates a new JSON or Protocol Buffer stream
+// authenticated with a Databricks personal access token (PAT).
+//
+// Private Preview: PAT authentication for Zerobus requires server-side
+// enablement.
+//
+// Create the PAT with the `zerobus` API scope in the workspace that the Zerobus
+// endpoint belongs to. The SDK sends it as a bearer token when it creates or
+// recovers the stream, and never logs it. The SDK cannot refresh a PAT: once it
+// expires or is revoked, creating or recovering the stream fails with a
+// non-retryable error. NewZerobusSdk still takes a workspace URL argument; PAT
+// authentication does not use it.
+//
+// PAT authentication is not available for Arrow Flight streams; use
+// CreateArrowStream (OAuth) or CreateArrowStreamWithHeadersProvider for those.
+//
+// Parameters:
+//   - tableProps: Table properties including name and optional protobuf descriptor
+//   - token: Databricks personal access token
+//   - options: Stream configuration options (nil for defaults)
+//
+// Returns an error if:
+//   - The token is empty, contains a NUL byte, or is not valid UTF-8 (non-retryable)
+//   - Invalid table name format
+//   - The token is rejected, expired, or revoked (non-retryable)
+//   - Insufficient permissions
+//   - Network connectivity issues
+//
+// Example:
+//
+//	stream, err := sdk.CreateStreamWithPersonalAccessToken(
+//	    TableProperties{
+//	        TableName: "catalog.schema.table",
+//	        DescriptorProto: descriptorBytes,
+//	    },
+//	    os.Getenv("DATABRICKS_TOKEN"),
+//	    nil, // use default options
+//	)
+func (s *ZerobusSdk) CreateStreamWithPersonalAccessToken(
+	tableProps TableProperties,
+	token string,
+	options *StreamConfigurationOptions,
+) (*ZerobusStream, error) {
+	if s.ptr == nil {
+		return nil, &ZerobusError{Message: "SDK has been freed", IsRetryable: false}
+	}
+	// C strings end at the first NUL, so the FFI would otherwise send a
+	// truncated token.
+	if strings.IndexByte(token, 0) >= 0 {
+		return nil, &ZerobusError{
+			Message:     "personal access token must not contain a NUL byte",
+			IsRetryable: false,
+		}
+	}
+	if !utf8.ValidString(token) {
+		return nil, &ZerobusError{
+			Message:     "personal access token must be valid UTF-8",
+			IsRetryable: false,
+		}
+	}
+
+	ptr, err := sdkCreateStreamWithPersonalAccessToken(
+		s.ptr,
+		tableProps.TableName,
+		tableProps.DescriptorProto,
+		token,
+		options,
+	)
+	// The FFI borrows the SDK until the call returns.
 	runtime.KeepAlive(s)
 	if err != nil {
 		return nil, err
