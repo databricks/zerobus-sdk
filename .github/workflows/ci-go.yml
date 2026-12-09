@@ -211,6 +211,10 @@ jobs:
         working-directory: go/examples/json/batch
         run: go build -v
 
+      - name: Test JSON persistent example builds
+        working-directory: go/examples/json/persistent
+        run: go build -v
+
       - name: Test Proto single example builds
         working-directory: go/examples/proto/single
         run: go build -v

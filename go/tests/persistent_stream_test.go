@@ -1,0 +1,340 @@
+package tests
+
+import (
+	"strings"
+	"testing"
+
+	zerobus "github.com/databricks/zerobus-sdk/go"
+)
+
+// persistentEnv is a mock persistent-stream server, a token endpoint, and an SDK
+// that points at both.
+type persistentEnv struct {
+	grpc  *MockZerobusServer
+	sdk   *zerobus.ZerobusSdk
+	token *MockTokenServer
+}
+
+func newPersistentEnv(t *testing.T) *persistentEnv {
+	t.Helper()
+	mockServer, serverURL, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatalf("start mock server: %v", err)
+	}
+	t.Cleanup(grpcServer.Stop)
+
+	tokenMock := NewMockTokenServer()
+	t.Cleanup(tokenMock.Close)
+
+	sdk, err := zerobus.NewZerobusSdk(serverURL, tokenMock.URL)
+	if err != nil {
+		t.Fatalf("create SDK: %v", err)
+	}
+	t.Cleanup(sdk.Free)
+	return &persistentEnv{grpc: mockServer, sdk: sdk, token: tokenMock}
+}
+
+// persistentJSONOpts returns JSON options with recovery off. A failed open then
+// makes a single attempt, so the tests see the first error.
+func persistentJSONOpts() *zerobus.StreamConfigurationOptions {
+	opts := zerobus.DefaultStreamConfigurationOptions()
+	opts.RecordType = zerobus.RecordTypeJson
+	opts.Recovery = false
+	return opts
+}
+
+func persistentTableProps() zerobus.TableProperties {
+	return zerobus.TableProperties{TableName: testTableName}
+}
+
+// createPersistent opens a stream with a headers provider, the path that needs
+// no OAuth exchange.
+func createPersistent(t *testing.T, env *persistentEnv, opts *zerobus.StreamConfigurationOptions) *zerobus.ZerobusPersistentStream {
+	t.Helper()
+	stream, err := env.sdk.CreatePersistentStreamWithHeadersProvider(
+		persistentTableProps(), &TestHeadersProvider{}, opts,
+	)
+	if err != nil {
+		t.Fatalf("create persistent stream: %v", err)
+	}
+	return stream
+}
+
+func TestPersistentCreateIngestFlushClose(t *testing.T) {
+	env := newPersistentEnv(t)
+	stream := createPersistent(t, env, persistentJSONOpts())
+
+	if stream.StreamID() == "" {
+		t.Fatal("StreamID is empty after create")
+	}
+	if _, ok := stream.ResumeWatermark(); ok {
+		t.Fatal("a new stream must have no resume watermark")
+	}
+	if stream.IsClosed() {
+		t.Fatal("a new stream must not be closed")
+	}
+
+	offset, err := stream.IngestRecordOffset(`{"id":1}`)
+	if err != nil || offset != 0 {
+		t.Fatalf("single ingest: offset=%d err=%v; want 0", offset, err)
+	}
+	batchOffset, err := stream.IngestRecordsOffset([]interface{}{`{"id":2}`, `{"id":3}`})
+	if err != nil || batchOffset != 1 {
+		t.Fatalf("batch ingest: offset=%d err=%v; want 1 (one offset per batch)", batchOffset, err)
+	}
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	if got, ok := env.grpc.PersistentCommittedOffset(stream.StreamID()); !ok || got != 1 {
+		t.Fatalf("committed offset = %d (ok=%v); want 1", got, ok)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if !stream.IsClosed() {
+		t.Fatal("stream must report closed after Close")
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatalf("second Close must return nil, got %v", err)
+	}
+}
+
+func TestPersistentResumeContinuesAtWatermark(t *testing.T) {
+	env := newPersistentEnv(t)
+	opts := persistentJSONOpts()
+	stream := createPersistent(t, env, opts)
+	id := stream.StreamID()
+
+	if _, err := stream.IngestRecordOffset(`{"id":1}`); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	resumed, err := env.sdk.ResumePersistentStreamWithHeadersProvider(
+		persistentTableProps(), id, &TestHeadersProvider{}, opts,
+	)
+	if err != nil {
+		t.Fatalf("resume: %v", err)
+	}
+	defer resumed.Close()
+
+	if resumed.StreamID() != id {
+		t.Fatalf("resumed StreamID = %q; want %q", resumed.StreamID(), id)
+	}
+	watermark, ok := resumed.ResumeWatermark()
+	if !ok || watermark != 0 {
+		t.Fatalf("ResumeWatermark = %d (ok=%v); want 0", watermark, ok)
+	}
+
+	offset, err := resumed.IngestRecordOffset(`{"id":2}`)
+	if err != nil || offset != watermark+1 {
+		t.Fatalf("resumed ingest: offset=%d err=%v; want %d", offset, err, watermark+1)
+	}
+	if err := resumed.Flush(); err != nil {
+		t.Fatalf("flush resumed: %v", err)
+	}
+	if got, _ := env.grpc.PersistentCommittedOffset(id); got != 1 {
+		t.Fatalf("committed offset after resume = %d; want 1", got)
+	}
+}
+
+func TestPersistentOAuthCreateAndResume(t *testing.T) {
+	env := newPersistentEnv(t)
+	opts := persistentJSONOpts()
+
+	stream, err := env.sdk.CreatePersistentStream(persistentTableProps(), "client-id", "client-secret", opts)
+	if err != nil {
+		t.Fatalf("create with OAuth: %v", err)
+	}
+	id := stream.StreamID()
+	if err := stream.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if got := env.token.Count(); got == 0 {
+		t.Fatal("OAuth create did not call the token endpoint")
+	}
+
+	resumed, err := env.sdk.ResumePersistentStream(persistentTableProps(), id, "client-id", "client-secret", opts)
+	if err != nil {
+		t.Fatalf("resume with OAuth: %v", err)
+	}
+	defer resumed.Close()
+	if resumed.StreamID() != id {
+		t.Fatalf("resumed StreamID = %q; want %q", resumed.StreamID(), id)
+	}
+}
+
+func TestPersistentProtoRecordsAndBatch(t *testing.T) {
+	env := newPersistentEnv(t)
+	opts := zerobus.DefaultStreamConfigurationOptions()
+	opts.Recovery = false
+	stream, err := env.sdk.CreatePersistentStreamWithHeadersProvider(
+		zerobus.TableProperties{TableName: testTableName, DescriptorProto: CreateTestDescriptorProto()},
+		&TestHeadersProvider{},
+		opts,
+	)
+	if err != nil {
+		t.Fatalf("create proto persistent stream: %v", err)
+	}
+	defer stream.Close()
+
+	offset, err := stream.IngestRecordOffset([]byte{0x08, 0x01})
+	if err != nil || offset != 0 {
+		t.Fatalf("proto ingest: offset=%d err=%v", offset, err)
+	}
+	batchOffset, err := stream.IngestRecordsOffset([]interface{}{[]byte{0x08, 0x02}, []byte{0x08, 0x03}})
+	if err != nil || batchOffset != 1 {
+		t.Fatalf("proto batch: offset=%d err=%v; want 1", batchOffset, err)
+	}
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	if got, _ := env.grpc.PersistentCommittedOffset(stream.StreamID()); got != 1 {
+		t.Fatalf("committed offset = %d; want 1", got)
+	}
+}
+
+func TestPersistentEmptyBatchReturnsNoOffset(t *testing.T) {
+	env := newPersistentEnv(t)
+	stream := createPersistent(t, env, persistentJSONOpts())
+	defer stream.Close()
+
+	offset, err := stream.IngestRecordsOffset(nil)
+	if err != nil || offset != -1 {
+		t.Fatalf("empty batch: offset=%d err=%v; want -1, nil", offset, err)
+	}
+}
+
+func TestPersistentInvalidPayloadsAreRejected(t *testing.T) {
+	env := newPersistentEnv(t)
+	stream := createPersistent(t, env, persistentJSONOpts())
+	defer stream.Close()
+
+	if _, err := stream.IngestRecordOffset(42); err == nil {
+		t.Fatal("an int payload must be rejected")
+	}
+	if _, err := stream.IngestRecordsOffset([]interface{}{`{"a":1}`, []byte{0x01}}); err == nil {
+		t.Fatal("a mixed-type batch must be rejected")
+	}
+}
+
+func TestPersistentOperationsAfterCloseFail(t *testing.T) {
+	env := newPersistentEnv(t)
+	stream := createPersistent(t, env, persistentJSONOpts())
+	if err := stream.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	if _, err := stream.IngestRecordOffset(`{"id":9}`); err == nil {
+		t.Error("ingest after close must fail")
+	}
+	if _, err := stream.IngestRecordsOffset([]interface{}{`{"id":9}`}); err == nil {
+		t.Error("batch ingest after close must fail")
+	}
+	if err := stream.Flush(); err == nil {
+		t.Error("Flush after close must fail")
+	}
+	if err := stream.WaitForOffset(0); err == nil {
+		t.Error("WaitForOffset after close must fail")
+	}
+	if !stream.IsClosed() {
+		t.Error("IsClosed must be true after close")
+	}
+}
+
+func TestPersistentMissingStreamIDFailsOpen(t *testing.T) {
+	env := newPersistentEnv(t)
+	env.grpc.OmitNextPersistentStreamID()
+
+	stream, err := env.sdk.CreatePersistentStreamWithHeadersProvider(
+		persistentTableProps(), &TestHeadersProvider{}, persistentJSONOpts(),
+	)
+	if err == nil {
+		stream.Close()
+		t.Fatal("create must fail when the server returns no stream ID")
+	}
+	if stream != nil {
+		t.Fatal("a failed create must return a nil stream")
+	}
+}
+
+func TestPersistentResumeErrors(t *testing.T) {
+	env := newPersistentEnv(t)
+	opts := persistentJSONOpts()
+
+	t.Run("empty stream ID", func(t *testing.T) {
+		_, err := env.sdk.ResumePersistentStreamWithHeadersProvider(
+			persistentTableProps(), "", &TestHeadersProvider{}, opts,
+		)
+		if err == nil || !strings.Contains(err.Error(), "must not be empty") {
+			t.Fatalf("err = %v; want an empty-ID error", err)
+		}
+	})
+
+	t.Run("unknown stream ID", func(t *testing.T) {
+		_, err := env.sdk.ResumePersistentStreamWithHeadersProvider(
+			persistentTableProps(), "no-such-stream", &TestHeadersProvider{}, opts,
+		)
+		if err == nil {
+			t.Fatal("resume of an unknown stream must fail")
+		}
+	})
+}
+
+func TestPersistentRecordTypeAndOptionErrors(t *testing.T) {
+	env := newPersistentEnv(t)
+
+	t.Run("proto without descriptor", func(t *testing.T) {
+		opts := zerobus.DefaultStreamConfigurationOptions()
+		opts.RecordType = zerobus.RecordTypeProto
+		_, err := env.sdk.CreatePersistentStreamWithHeadersProvider(
+			persistentTableProps(), &TestHeadersProvider{}, opts,
+		)
+		if err == nil || !strings.Contains(err.Error(), "Proto descriptor is required") {
+			t.Fatalf("err = %v; want a missing-descriptor error", err)
+		}
+	})
+
+	t.Run("avro is rejected", func(t *testing.T) {
+		opts := persistentJSONOpts()
+		opts.RecordType = zerobus.RecordType(4)
+		_, err := env.sdk.CreatePersistentStreamWithHeadersProvider(
+			persistentTableProps(), &TestHeadersProvider{}, opts,
+		)
+		if err == nil || !strings.Contains(err.Error(), "Avro") {
+			t.Fatalf("err = %v; want an Avro error", err)
+		}
+	})
+
+	t.Run("stream paused wait is ignored", func(t *testing.T) {
+		opts := persistentJSONOpts()
+		paused := uint64(1000)
+		opts.StreamPausedMaxWaitTimeMs = &paused
+		stream, err := env.sdk.CreatePersistentStreamWithHeadersProvider(
+			persistentTableProps(), &TestHeadersProvider{}, opts,
+		)
+		if err != nil {
+			t.Fatalf("err = %v; want the option to be ignored", err)
+		}
+		if err := stream.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+	})
+}
+
+func TestPersistentFreedSDKFails(t *testing.T) {
+	env := newPersistentEnv(t)
+	sdk, err := zerobus.NewZerobusSdk(env.token.URL, env.token.URL)
+	if err != nil {
+		t.Fatalf("create SDK: %v", err)
+	}
+	sdk.Free()
+	if _, err := sdk.CreatePersistentStream(persistentTableProps(), "a", "b", persistentJSONOpts()); err == nil {
+		t.Fatal("create on a freed SDK must fail")
+	}
+}

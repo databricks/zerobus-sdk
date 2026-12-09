@@ -286,6 +286,14 @@ typedef struct CZerobusToken {
   uint64_t expires_at_unix_ms;
 } CZerobusToken;
 
+/**
+ * Opaque handle to a persistent stream. Rust owns the memory; free it with
+ * `zerobus_persistent_stream_free`.
+ */
+typedef struct CZerobusPersistentStream {
+  uint8_t _private[0];
+} CZerobusPersistentStream;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -1130,6 +1138,138 @@ bool zerobus_get_token(const char *workspace_url,
  * Free a token and zero it. Accepts null and an already-freed token.
  */
 void zerobus_free_token(struct CZerobusToken *token);
+
+/**
+ * Creates a persistent stream with OAuth client credentials, or resumes one.
+ *
+ * Blocks until the stream opens. A NULL `resume_stream_id` creates a new stream
+ * with `build()`. A non-NULL one resumes that stream with `resume()`; an empty
+ * string is rejected. Creating a stream fails if the server returns no stream
+ * ID.
+ *
+ * `descriptor_proto_bytes` is a protobuf-encoded `DescriptorProto`. It is
+ * required for protobuf records and may be NULL for JSON. `options` may be NULL
+ * for defaults. `stream_paused_max_wait_time_ms` has no effect on a persistent
+ * stream. A set value is ignored, and the SDK logs a warning.
+ *
+ * Returns NULL on error; see `result`. Free the handle with
+ * `zerobus_persistent_stream_free`.
+ */
+struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream(struct CZerobusSdk *sdk,
+                                                                      const char *table_name,
+                                                                      const uint8_t *descriptor_proto_bytes,
+                                                                      uintptr_t descriptor_proto_len,
+                                                                      const char *client_id,
+                                                                      const char *client_secret,
+                                                                      const char *resume_stream_id,
+                                                                      const struct CStreamConfigurationOptions *options,
+                                                                      struct CResult *result);
+
+/**
+ * Creates a persistent stream with a custom headers provider callback, or resumes one.
+ *
+ * Blocks until the stream opens. Parameters and errors match
+ * `zerobus_sdk_create_persistent_stream`.
+ *
+ * Ownership of `user_data` follows `zerobus_sdk_create_stream_with_headers_provider`:
+ * once this function is called, the FFI owns `user_data`. When `free_user_data`
+ * is set it runs exactly once, on every path, including failure. The caller
+ * must not free `user_data` itself.
+ */
+struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream_with_headers_provider(struct CZerobusSdk *sdk,
+                                                                                            const char *table_name,
+                                                                                            const uint8_t *descriptor_proto_bytes,
+                                                                                            uintptr_t descriptor_proto_len,
+                                                                                            HeadersProviderCallback headers_callback,
+                                                                                            void *user_data,
+                                                                                            void (*free_user_data)(void *user_data),
+                                                                                            const char *resume_stream_id,
+                                                                                            const struct CStreamConfigurationOptions *options,
+                                                                                            struct CResult *result);
+
+/**
+ * Ingest a protobuf record. Returns the offset once queued, or -1 on error.
+ */
+int64_t zerobus_persistent_stream_ingest_proto_record(struct CZerobusPersistentStream *stream,
+                                                      const uint8_t *data,
+                                                      uintptr_t data_len,
+                                                      struct CResult *result);
+
+/**
+ * Ingest a JSON record. Returns the offset once queued, or -1 on error.
+ */
+int64_t zerobus_persistent_stream_ingest_json_record(struct CZerobusPersistentStream *stream,
+                                                     const char *json_data,
+                                                     struct CResult *result);
+
+/**
+ * Ingest a batch of protobuf records. The core assigns one offset to the whole
+ * batch. Returns that offset, -2 for an empty batch, or -1 on error.
+ */
+int64_t zerobus_persistent_stream_ingest_proto_records(struct CZerobusPersistentStream *stream,
+                                                       const uint8_t *const *records,
+                                                       const uintptr_t *record_lens,
+                                                       uintptr_t num_records,
+                                                       struct CResult *result);
+
+/**
+ * Ingest a batch of JSON records. The core assigns one offset to the whole
+ * batch. Returns that offset, -2 for an empty batch, or -1 on error.
+ */
+int64_t zerobus_persistent_stream_ingest_json_records(struct CZerobusPersistentStream *stream,
+                                                      const char *const *json_records,
+                                                      uintptr_t num_records,
+                                                      struct CResult *result);
+
+/**
+ * Waits until the server acknowledges `offset`. Returns true once acknowledged.
+ */
+bool zerobus_persistent_stream_wait_for_offset(struct CZerobusPersistentStream *stream,
+                                               int64_t offset,
+                                               struct CResult *result);
+
+/**
+ * Flushes all pending records and waits for their acknowledgments.
+ */
+bool zerobus_persistent_stream_flush(struct CZerobusPersistentStream *stream,
+                                     struct CResult *result);
+
+/**
+ * Closes the stream after flushing all pending records. The handle stays valid
+ * until `zerobus_persistent_stream_free`. Returns true on success.
+ */
+bool zerobus_persistent_stream_close(struct CZerobusPersistentStream *stream,
+                                     struct CResult *result);
+
+/**
+ * Returns whether the stream is closed. A close that has started counts as
+ * closed. An invalid handle counts as closed.
+ */
+bool zerobus_persistent_stream_is_closed(struct CZerobusPersistentStream *stream);
+
+/**
+ * Returns the durable stream ID, or NULL for an invalid handle.
+ *
+ * The string is owned by the handle. It stays valid until
+ * `zerobus_persistent_stream_free`, and the caller must not free it.
+ */
+const char *zerobus_persistent_stream_id(struct CZerobusPersistentStream *stream);
+
+/**
+ * Writes the resume watermark to `out` and returns true when one exists.
+ *
+ * The watermark is the committed offset when the stream opened. A new stream
+ * has none, so the function returns false. A resumed stream numbers its next
+ * offsets from watermark + 1. Returns false if `stream` or `out` is NULL.
+ */
+bool zerobus_persistent_stream_resume_watermark(struct CZerobusPersistentStream *stream,
+                                                int64_t *out);
+
+/**
+ * Frees a persistent stream handle. Close the stream first, so that pending
+ * records are flushed.
+ */
+void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 
 #ifdef __cplusplus
 }  // extern "C"

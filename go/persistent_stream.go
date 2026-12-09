@@ -1,0 +1,386 @@
+package zerobus
+
+import (
+	"runtime"
+	"unsafe"
+)
+
+// ZerobusPersistentStream is a durable ingestion stream (Eos). The server records
+// the stream's identity and committed offset, so a stream survives a process
+// restart.
+//
+// In development: this API can change in a minor release. The Rust core
+// persistent API it wraps is also in development.
+//
+// Save StreamID() and reconnect with ResumePersistentStream, even from a new
+// process. The resumed stream numbers its offsets from ResumeWatermark()+1.
+// Replay only the records above the watermark. Ingesting a record that the
+// server already committed writes it again.
+//
+// Ingest in a loop, then call Flush() once to confirm the batch. Calling
+// WaitForOffset() after every record limits throughput to one record per
+// round-trip.
+//
+// Only JSON and Protocol Buffer records are supported. Avro is not.
+type ZerobusPersistentStream struct {
+	ptr unsafe.Pointer
+
+	streamID           string
+	resumeWatermark    int64
+	hasResumeWatermark bool
+}
+
+// newPersistentStream wraps an open native persistent stream. It captures the
+// stream ID and resume watermark, and sets the finalizer that closes the stream.
+func newPersistentStream(ptr unsafe.Pointer) *ZerobusPersistentStream {
+	stream := &ZerobusPersistentStream{ptr: ptr, streamID: persistentStreamID(ptr)}
+	stream.resumeWatermark, stream.hasResumeWatermark = persistentResumeWatermark(ptr)
+
+	runtime.SetFinalizer(stream, func(st *ZerobusPersistentStream) {
+		st.Close()
+	})
+	return stream
+}
+
+// CreatePersistentStream opens a new persistent stream with OAuth client credentials.
+//
+// The server assigns the stream ID. Read it with StreamID() and save it to
+// resume the stream later. Creating a stream fails if the server returns no
+// stream ID.
+//
+// Parameters:
+//   - tableProps: Table properties, including the protobuf descriptor for Protocol Buffer records
+//   - clientID: OAuth client ID
+//   - clientSecret: OAuth client secret
+//   - options: Stream configuration options (nil for defaults). Set RecordType to
+//     RecordTypeJson for JSON records. StreamPausedMaxWaitTimeMs has no effect on a
+//     persistent stream: the SDK ignores it and logs a warning.
+//
+// Example:
+//
+//	opts := zerobus.DefaultStreamConfigurationOptions()
+//	opts.RecordType = zerobus.RecordTypeJson
+//	stream, err := sdk.CreatePersistentStream(
+//	    zerobus.TableProperties{TableName: "catalog.schema.table"},
+//	    clientID,
+//	    clientSecret,
+//	    opts,
+//	)
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	id := stream.StreamID() // save this to resume later
+func (s *ZerobusSdk) CreatePersistentStream(
+	tableProps TableProperties,
+	clientID string,
+	clientSecret string,
+	options *StreamConfigurationOptions,
+) (*ZerobusPersistentStream, error) {
+	if s.ptr == nil {
+		return nil, &ZerobusError{Message: "SDK has been freed", IsRetryable: false}
+	}
+
+	ptr, err := sdkCreatePersistentStream(
+		s.ptr,
+		tableProps.TableName,
+		tableProps.DescriptorProto,
+		clientID,
+		clientSecret,
+		nil,
+		options,
+	)
+	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
+	runtime.KeepAlive(s)
+	if err != nil {
+		return nil, err
+	}
+	return newPersistentStream(ptr), nil
+}
+
+// ResumePersistentStream reconnects to a persistent stream created earlier.
+//
+// The resumed stream continues at the committed offset plus one. See
+// ZerobusPersistentStream.ResumeWatermark. The table and record format must
+// match the original stream.
+//
+// Parameters:
+//   - tableProps: Table properties, as used when the stream was created
+//   - streamID: The stream ID from ZerobusPersistentStream.StreamID; must not be empty
+//   - clientID: OAuth client ID
+//   - clientSecret: OAuth client secret
+//   - options: Stream configuration options (nil for defaults)
+//
+// Example:
+//
+//	stream, err := sdk.ResumePersistentStream(
+//	    zerobus.TableProperties{TableName: "catalog.schema.table"},
+//	    savedID,
+//	    clientID,
+//	    clientSecret,
+//	    opts,
+//	)
+//	// Replay only the records above stream.ResumeWatermark().
+func (s *ZerobusSdk) ResumePersistentStream(
+	tableProps TableProperties,
+	streamID string,
+	clientID string,
+	clientSecret string,
+	options *StreamConfigurationOptions,
+) (*ZerobusPersistentStream, error) {
+	if s.ptr == nil {
+		return nil, &ZerobusError{Message: "SDK has been freed", IsRetryable: false}
+	}
+
+	ptr, err := sdkCreatePersistentStream(
+		s.ptr,
+		tableProps.TableName,
+		tableProps.DescriptorProto,
+		clientID,
+		clientSecret,
+		&streamID,
+		options,
+	)
+	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
+	runtime.KeepAlive(s)
+	if err != nil {
+		return nil, err
+	}
+	return newPersistentStream(ptr), nil
+}
+
+// CreatePersistentStreamWithHeadersProvider opens a new persistent stream with a
+// custom headers provider. See CreatePersistentStream for the parameters and the
+// stream ID.
+//
+// The SDK owns the provider for the stream's lifetime, as described on
+// HeadersProvider.
+func (s *ZerobusSdk) CreatePersistentStreamWithHeadersProvider(
+	tableProps TableProperties,
+	headersProvider HeadersProvider,
+	options *StreamConfigurationOptions,
+) (*ZerobusPersistentStream, error) {
+	if s.ptr == nil {
+		return nil, &ZerobusError{Message: "SDK has been freed", IsRetryable: false}
+	}
+
+	ptr, err := sdkCreatePersistentStreamWithHeadersProvider(
+		s.ptr,
+		tableProps.TableName,
+		tableProps.DescriptorProto,
+		headersProvider,
+		nil,
+		options,
+	)
+	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
+	runtime.KeepAlive(s)
+	if err != nil {
+		return nil, err
+	}
+	return newPersistentStream(ptr), nil
+}
+
+// ResumePersistentStreamWithHeadersProvider reconnects to a persistent stream
+// with a custom headers provider. See ResumePersistentStream for the parameters
+// and the resume behavior.
+func (s *ZerobusSdk) ResumePersistentStreamWithHeadersProvider(
+	tableProps TableProperties,
+	streamID string,
+	headersProvider HeadersProvider,
+	options *StreamConfigurationOptions,
+) (*ZerobusPersistentStream, error) {
+	if s.ptr == nil {
+		return nil, &ZerobusError{Message: "SDK has been freed", IsRetryable: false}
+	}
+
+	ptr, err := sdkCreatePersistentStreamWithHeadersProvider(
+		s.ptr,
+		tableProps.TableName,
+		tableProps.DescriptorProto,
+		headersProvider,
+		&streamID,
+		options,
+	)
+	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
+	runtime.KeepAlive(s)
+	if err != nil {
+		return nil, err
+	}
+	return newPersistentStream(ptr), nil
+}
+
+// StreamID returns the durable stream ID. Save it to resume the stream with
+// ResumePersistentStream. The value is captured when the stream opens.
+func (st *ZerobusPersistentStream) StreamID() string {
+	return st.streamID
+}
+
+// ResumeWatermark returns the offset the server had committed when this stream
+// opened, and whether one exists. A new stream has no watermark, so the bool is
+// false. A stream resumed from watermark W assigns offsets starting at W+1.
+// The value does not change as records are acknowledged.
+func (st *ZerobusPersistentStream) ResumeWatermark() (int64, bool) {
+	return st.resumeWatermark, st.hasResumeWatermark
+}
+
+// IngestRecordOffset ingests a record and returns its logical offset once queued.
+// It does not wait for the server acknowledgment. Call Flush or WaitForOffset to
+// confirm durability.
+//
+// The payload is a []byte for a Protocol Buffer record, or a string for a JSON
+// record. A record that the server already committed is written again.
+//
+// Example:
+//
+//	for _, r := range records {
+//	    if _, err := stream.IngestRecordOffset(r); err != nil {
+//	        log.Fatal(err)
+//	    }
+//	}
+//	if err := stream.Flush(); err != nil {
+//	    log.Fatal(err)
+//	}
+func (st *ZerobusPersistentStream) IngestRecordOffset(payload interface{}) (int64, error) {
+	if st.ptr == nil {
+		return -1, &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
+	}
+
+	var offset int64
+	var err error
+
+	switch v := payload.(type) {
+	case []byte:
+		offset, err = persistentIngestProtoRecord(st.ptr, v)
+	case string:
+		offset, err = persistentIngestJSONRecord(st.ptr, v)
+	default:
+		return -1, &ZerobusError{
+			Message:     "Invalid payload type: must be []byte or string",
+			IsRetryable: false,
+		}
+	}
+	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	runtime.KeepAlive(st)
+
+	if err != nil {
+		return -1, err
+	}
+	return offset, nil
+}
+
+// IngestRecordsOffset ingests a batch of records and returns the batch's logical
+// offset. The server assigns one offset to the whole batch. All records must
+// have the same type: all []byte, or all string. An empty batch returns -1 and no
+// error.
+func (st *ZerobusPersistentStream) IngestRecordsOffset(records []interface{}) (int64, error) {
+	if st.ptr == nil {
+		return -1, &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
+	}
+
+	if len(records) == 0 {
+		return -1, nil
+	}
+
+	switch records[0].(type) {
+	case []byte:
+		byteRecords := make([][]byte, len(records))
+		for i, r := range records {
+			b, ok := r.([]byte)
+			if !ok {
+				return -1, &ZerobusError{
+					Message:     "All records in batch must be of the same type ([]byte)",
+					IsRetryable: false,
+				}
+			}
+			byteRecords[i] = b
+		}
+		offset, err := persistentIngestProtoRecords(st.ptr, byteRecords)
+		runtime.KeepAlive(st)
+		return offset, err
+
+	case string:
+		stringRecords := make([]string, len(records))
+		for i, r := range records {
+			s, ok := r.(string)
+			if !ok {
+				return -1, &ZerobusError{
+					Message:     "All records in batch must be of the same type (string)",
+					IsRetryable: false,
+				}
+			}
+			stringRecords[i] = s
+		}
+		offset, err := persistentIngestJSONRecords(st.ptr, stringRecords)
+		runtime.KeepAlive(st)
+		return offset, err
+
+	default:
+		return -1, &ZerobusError{
+			Message:     "Invalid payload type: must be []byte or string",
+			IsRetryable: false,
+		}
+	}
+}
+
+// WaitForOffset blocks until the server acknowledges the record at offset.
+// Acks are ordered, so waiting on the last offset confirms all earlier offsets too.
+// Prefer Flush for bulk durability.
+func (st *ZerobusPersistentStream) WaitForOffset(offset int64) error {
+	if st.ptr == nil {
+		return &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
+	}
+
+	err := persistentWaitForOffset(st.ptr, offset)
+	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	runtime.KeepAlive(st)
+	return err
+}
+
+// Flush blocks until every pending record is acknowledged by the server.
+//
+// Example:
+//
+//	if err := stream.Flush(); err != nil {
+//	    log.Printf("Flush failed: %v", err)
+//	}
+func (st *ZerobusPersistentStream) Flush() error {
+	if st.ptr == nil {
+		return &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
+	}
+
+	err := persistentFlush(st.ptr)
+	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	runtime.KeepAlive(st)
+	return err
+}
+
+// IsClosed reports whether the stream is closed. A close that has started also
+// counts as closed.
+func (st *ZerobusPersistentStream) IsClosed() bool {
+	if st.ptr == nil {
+		return true
+	}
+	closed := persistentIsClosed(st.ptr)
+	runtime.KeepAlive(st)
+	return closed
+}
+
+// Close flushes all pending records and closes the stream. The stream cannot be
+// used after Close. The native handle is freed even if the flush fails, so the
+// returned error reports the flush result. Calling Close again returns nil.
+//
+// Example:
+//
+//	defer stream.Close()
+func (st *ZerobusPersistentStream) Close() error {
+	if st.ptr == nil {
+		return nil // Already closed
+	}
+
+	ptr := st.ptr
+	st.ptr = nil // Mark as closed immediately to prevent double-close
+
+	err := persistentClose(ptr)
+	persistentFree(ptr) // Always free, even if close failed
+
+	return err
+}

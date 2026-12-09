@@ -40,6 +40,10 @@ path = "src/arrow_tests.rs"
 name = "arrow_c_data_ffi_tests"
 path = "src/arrow_c_data_ffi_tests.rs"
 
+[[test]]
+name = "persistent_ffi_tests"
+path = "src/persistent_ffi_tests.rs"
+
 [dependencies]
 async-trait.workspace = true
 prost.workspace = true

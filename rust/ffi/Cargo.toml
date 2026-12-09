@@ -19,13 +19,13 @@ default = []
 pat-auth = ["databricks-zerobus-ingest-sdk/pat-auth"]
 
 [dependencies]
-databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.0.0", features = ["arrow-flight", "internal-arrow-c-data", "testing"] }
+databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.0.0", features = ["arrow-flight", "internal-arrow-c-data", "testing", "eos"] }
 
 # Arrow IPC fallback plus schema and unacknowledged-batch serialization.
 arrow-ipc.workspace = true
 
 # FFI helpers
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
 once_cell.workspace = true
 prost.workspace = true
 prost-types.workspace = true

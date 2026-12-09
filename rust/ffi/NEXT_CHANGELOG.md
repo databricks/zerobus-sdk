@@ -45,6 +45,14 @@
   logical identity; workload identity federation caches by `client_id`. Ownership of
   `user_data` and `free_user_data` follows the headers-provider entry points
   ([#1069](https://github.com/databricks/zerobus-sdk/issues/1069)).
+- Added persistent (Eos) streams in development: `zerobus_sdk_create_persistent_stream`
+  and `zerobus_sdk_create_persistent_stream_with_headers_provider` open a stream. A
+  non-NULL `resume_stream_id` resumes the stream with that ID. The `zerobus_persistent_stream_*`
+  functions ingest (single and batch), flush, wait for an offset, close, free, and read
+  the stream ID and resume watermark. Only JSON and compiled protobuf records are
+  supported. Avro and unknown record types return a non-retryable error. The
+  `stream_paused_max_wait_time_ms` option has no effect on a persistent stream, which
+  reconnects at once after a server close signal. A set value is ignored with a warning. The persistent API can change in a minor release.
 
 ### Bug Fixes
 
@@ -97,3 +105,6 @@
   `zerobus_sdk_create_stream_with_federated_token`, and
   `zerobus_sdk_create_arrow_stream_with_federated_token`. The change to
   `zerobus.h` is additive.
+- Added the opaque `CZerobusPersistentStream` type and the persistent stream functions
+  listed above. The change to `zerobus.h` is additive. The `eos` feature of the SDK
+  is always on in this crate, so no Cargo feature is needed.
