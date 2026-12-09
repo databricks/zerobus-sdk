@@ -1024,9 +1024,9 @@ try (ZerobusSdk sdk = ZerobusSdk.builder()
 - `domainName(...)` checks the server certificate against a name other than the endpoint host. Pass
   a DNS name or an IP address, for example `zerobus.example.com`, not a URL. A value with a scheme,
   a port, a path or query, brackets, whitespace, or a control character fails with
-  `IllegalArgumentException` when the builder is called. Another malformed name passes this check
-  and fails when the SDK sets up TLS for the connection. Whether recovery retries that failure
-  depends on the rest of the TLS configuration.
+  `IllegalArgumentException` when the builder is called. Another malformed name can pass this check
+  but fail with a `NonRetriableException` that names the value when the SDK sets up TLS for a new
+  connection.
 
 Certificate files are read each time the SDK opens a connection, so a rotated certificate takes
 effect without restarting the process. Replace the certificate and its key together, for example by
