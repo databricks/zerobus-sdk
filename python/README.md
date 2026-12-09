@@ -522,8 +522,9 @@ In the async SDK, `build()` and `resume()` are coroutines, and the stream method
 Save the `stream_id` as soon as `build()` returns, before you ingest any record. If the
 process stops before you save it, you cannot resume the stream.
 
-A persistent stream has no `get_unacked_records()` and no `recreate_stream()`. To recover,
-follow these steps:
+A persistent stream has no `get_unacked_records()` and no `recreate_stream()`. If the stream
+failed while records were unacknowledged, `close()` raises that failure, so you know to resume
+and replay. To recover, follow these steps:
 
 1. Call `resume(stream_id)` with the same table and record format.
 2. Read `resume_watermark`. This is the last offset the server committed, or `None` if it

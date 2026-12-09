@@ -113,6 +113,11 @@ impl PersistentStream {
 
     /// Closes the stream gracefully after flushing all pending records.
     ///
+    /// If a stream failure already closed the stream while records were unacknowledged, the
+    /// first `close()` returns that failure. Then [`resume`](crate::PersistentStreamBuilder::resume)
+    /// the stream and replay your records above its [`resume_watermark`](Self::resume_watermark),
+    /// or all of them if it is `None`.
+    ///
     /// See [`ZerobusStream::close`].
     pub async fn close(&mut self) -> ZerobusResult<()> {
         self.inner.close().await

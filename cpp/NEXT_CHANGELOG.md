@@ -29,6 +29,16 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `Stream::close()` now throws `ZerobusException` with
+  the stream's terminal error when a stream failure, such as a dropped connection with
+  `recovery = false`, closed the stream while records were still unacknowledged. It
+  returned normally and freed the handle, so a caller that relied on `close()` to flush
+  got no sign that the records were lost. As after any failed `close()`, the handle stays
+  alive for `get_unacked_records()`, and a retried `close()` succeeds and frees it.
+  `ArrowStream::close()` already threw. If your code calls `close()` after handling the
+  stream's failure, expect `close()` to throw that failure once, and make sure other
+  cleanup still runs when it throws
+  ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.

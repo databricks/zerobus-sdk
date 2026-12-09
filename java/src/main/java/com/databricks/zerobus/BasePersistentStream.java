@@ -191,7 +191,8 @@ abstract class BasePersistentStream implements AutoCloseable {
    *
    * <p>Closing ends this connection only; the stream stays available to resume with its stream ID.
    * A persistent stream does not keep unacknowledged records: to recover after a failure, resume
-   * the stream and send again the records after {@link #getResumeWatermark()}.
+   * the stream and send again the records after {@link #getResumeWatermark()}. If a failure already
+   * closed the stream while records were unacknowledged, {@code close()} throws that failure.
    *
    * @throws ZerobusException if an error occurs during close
    */

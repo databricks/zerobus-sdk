@@ -62,6 +62,16 @@
   value containing a NUL byte now fails the request instead of being cut at the
   NUL, and a NUL byte in an error message is escaped. A panic in `GetHeaders` now
   fails the request instead of crashing the program.
+- Behavior change (no API change): `ZerobusStream.Close()` now returns the stream's
+  terminal error when a stream failure, such as a dropped connection with
+  `Recovery: false`, closed the stream while records were still unacknowledged. It
+  returned `nil`, so a caller that relied on `Close()` to flush got no sign that the
+  records were lost. `Close()` still frees the stream either way, so call
+  `GetUnackedRecords()` before it. `ZerobusArrowStream.Close()` already returned the
+  error. If your code calls `Close()` after handling the stream's failure, expect that
+  failure from `Close()` once. A deferred `Close()` drops its error, so call `Flush()` and
+  check its error before the stream is closed
+  ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
 
 ### Documentation
 

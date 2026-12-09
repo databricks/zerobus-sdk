@@ -96,6 +96,18 @@
   failed reconnect attempt the stream was neither recovered nor failed, so `flush()`
   waited out `flush_timeout_ms`. Release builds logged `max_attempts=0`. The logged
   limit now saturates at `u32::MAX`.
+- Behavior change (no API change): `ZerobusStream::close()` and
+  `PersistentStream::close()` (`eos` feature) now return the terminal error when a stream
+  failure, such as a dropped connection with `recovery(false)`, closed the stream while
+  records were still unacknowledged. They returned `Ok(())`, so a caller that relied on
+  `close()` to flush got no sign that the records were lost, and a persistent stream has
+  no `get_unacked_records()` to find them. The first `close()` after the failure reports
+  it; a repeated `close()` returns `Ok(())` as before. `get_unacked_records()`,
+  `get_unacked_batches()` and `recreate_stream()` still work after the error. Arrow Flight
+  and multiplexed streams already reported the failure. If your code calls `close()` after
+  handling the stream's failure, expect that failure from `close()` once, and make sure
+  other cleanup still runs when `close()` returns an error
+  ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
 - Batch ingest (`ingest_records_offset()`, and `ingest_records()` on multiplexed
   streams and the unary client) now checks `max_ingest_payload_bytes` while it
   builds the batch and stops at the first record that exceeds the limit, instead
