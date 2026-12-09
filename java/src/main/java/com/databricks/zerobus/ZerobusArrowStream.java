@@ -126,16 +126,16 @@ public class ZerobusArrowStream implements AutoCloseable {
    *
    * <p>The batch schema must match the schema used to create this stream.
    *
-   * @param batch the Arrow record batch to ingest, or null for a no-op
+   * @param batch the Arrow record batch to ingest, or null for a no-op on an open stream
    * @return the offset ID assigned to this batch, or empty if batch is null
    * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if the schema doesn't match or an error occurs
    */
   public Optional<Long> ingestBatch(VectorSchemaRoot batch) throws ZerobusException {
+    ensureOpen();
     if (batch == null || batch.getRowCount() == 0) {
       return Optional.empty();
     }
-    ensureOpen();
     byte[] ipcBytes = serializeBatchToIpc(batch);
     return Optional.of(nativeIngestBatch(nativeHandle, ipcBytes));
   }

@@ -149,10 +149,10 @@ abstract class BasePersistentStream implements AutoCloseable {
    * @throws ZerobusException if an error occurs
    */
   protected final Optional<Long> ingestEncoded(List<byte[]> payloads) throws ZerobusException {
+    ensureOpen();
     if (payloads.isEmpty()) {
       return Optional.empty();
     }
-    ensureOpen();
     return Optional.of(nativeIngestRecordsOffset(nativeHandle, payloads));
   }
 

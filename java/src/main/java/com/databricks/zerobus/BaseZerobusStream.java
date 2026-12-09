@@ -97,10 +97,10 @@ abstract class BaseZerobusStream implements AutoCloseable {
    */
   protected final java.util.Optional<Long> ingestEncoded(List<byte[]> payloads)
       throws ZerobusException {
+    ensureOpen();
     if (payloads.isEmpty()) {
       return java.util.Optional.empty();
     }
-    ensureOpen();
     return java.util.Optional.of(nativeIngestRecordsOffset(nativeHandle, payloads));
   }
 
