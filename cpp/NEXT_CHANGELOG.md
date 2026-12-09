@@ -71,5 +71,4 @@
 
 - Add `zerobus::get_token` and the `zerobus::OAuthToken` struct (`access_token`,
   `expires_at`) in `zerobus/token.hpp`, included by `zerobus/zerobus.hpp`.
-
 - Added `SdkBuilder::producer_id`.
