@@ -4,7 +4,19 @@
 
 ### Major Changes
 
+- This version requires a `libzerobus_jni` built from the same release. If you
+  load the library from `java.library.path`, rebuild it before you upgrade. The
+  SDK rejects an older library when it loads.
+
 ### New Features and Improvements
+
+- Added `ZerobusSdkBuilder.producerId(String)`, which sets a producer id: the
+  name of the application or component that writes the data. The SDK sends it
+  as a `producer/<id>` token in the `user-agent` header, after the SDK prefix
+  and before the application name. `null` or a blank value means no producer
+  id, and the last call wins. A value longer than 128 bytes after trimming or
+  with a character outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/`` makes
+  `build()` throw `NonRetriableException`. The default `user-agent` is unchanged.
 
 ### Bug Fixes
 
@@ -12,8 +24,14 @@
 
 ### Internal Changes
 
+- Bumped the native JNI ABI version to 5 for the producer id option. Release a
+  `jni/v*` build from this source before the Java release, and rebuild any
+  local macOS dylibs used by the release build.
+
 ### Breaking Changes
 
 ### Deprecations
 
 ### API Changes
+
+- New public API: `ZerobusSdkBuilder.producerId(String)`.

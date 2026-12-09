@@ -109,6 +109,40 @@ class ZerobusSdkBuilderTest {
   }
 
   @Test
+  void producerIdAndApplicationNameUseSeparateNativeSlots() {
+    assumeNativeLibrary();
+    // "my app" is a valid application name but an invalid producer id, so a slot swap fails.
+    try (ZerobusSdk withBoth =
+            ZerobusSdk.builder()
+                .serverEndpoint(SERVER_ENDPOINT)
+                .applicationName("my app")
+                .producerId("team/app-1")
+                .build();
+        ZerobusSdk nullClearsEarlierId =
+            ZerobusSdk.builder()
+                .serverEndpoint(SERVER_ENDPOINT)
+                .producerId("team a")
+                .producerId(null)
+                .build();
+        ZerobusSdk fromConstructor =
+            new ZerobusSdk(SERVER_ENDPOINT, UNITY_CATALOG_ENDPOINT, "my app", false)) {
+      assertNotNull(withBoth);
+      assertNotNull(nullClearsEarlierId);
+      assertNotNull(fromConstructor);
+    }
+  }
+
+  @Test
+  void invalidProducerIdFailsBuildWithNonRetriableException() {
+    assumeNativeLibrary();
+    ZerobusSdkBuilder builder =
+        ZerobusSdk.builder().serverEndpoint(SERVER_ENDPOINT).producerId("team a");
+
+    NonRetriableException error = assertThrows(NonRetriableException.class, builder::build);
+    assertTrue(error.getMessage().contains("producer_id"), error.getMessage());
+  }
+
+  @Test
   void rejectsNullTlsOptions() {
     ZerobusSdkBuilder builder = new ZerobusSdkBuilder();
 
