@@ -49,6 +49,7 @@ func (c *TestCallback) OnError(offsetID int64, err error) {
 	c.errors = append(c.errors, ErrorRecord{
 		OffsetID:     offsetID,
 		ErrorMessage: err.Error(),
+		Err:          err,
 	})
 }
 
