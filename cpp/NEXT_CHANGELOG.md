@@ -12,6 +12,13 @@
   streams, with its expiry, to authenticate Zerobus' other [API
   protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
   (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
+- Added personal access token (PAT) authentication for JSON and protobuf streams
+  (Private Preview). PAT authentication for Zerobus requires server-side
+  enablement. Pass a `zerobus::PersonalAccessToken` to `Sdk::create_stream()` to
+  authenticate with a Databricks PAT created with the `zerobus` API scope; the
+  builder's `unity_catalog_url()` is then optional. The SDK cannot refresh a PAT,
+  so an expired or revoked token fails stream creation or recovery with a
+  non-retryable `ZerobusException`. Not yet available for Arrow Flight streams.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
@@ -41,9 +48,20 @@
 
 ### Breaking Changes
 
+- Build-time only: the SDK builds the C FFI with its `pat-auth` Cargo feature, so
+  a prebuilt FFI library passed with `-DZEROBUS_FFI_LIBRARY` must be built with
+  `--features pat-auth` too. The C++ release bundle's archive is, and so are the
+  C FFI release libraries from the next FFI release on. CMake checks a prebuilt
+  library with `nm` and stops at configure time, naming the fix, when it lacks
+  `zerobus_sdk_create_stream_with_pat`; a library built without the feature,
+  including one from an earlier FFI release, no longer configures.
+
 ### Deprecations
 
 ### API Changes
 
 - Add `zerobus::get_token` and the `zerobus::OAuthToken` struct (`access_token`,
   `expires_at`) in `zerobus/token.hpp`, included by `zerobus/zerobus.hpp`.
+- Added `zerobus::PersonalAccessToken` and the
+  `Sdk::create_stream(const TableProperties&, const PersonalAccessToken&, const StreamOptions& = {})`
+  overload (Private Preview).

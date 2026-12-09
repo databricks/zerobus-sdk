@@ -26,8 +26,9 @@
   `zerobus` API scope. Not available for Arrow Flight streams yet. Both are
   behind the new off-by-default `pat-auth` Cargo feature
   (`cargo build -p zerobus-ffi --features pat-auth`), and `zerobus.h` declares
-  them only when `ZEROBUS_PAT_AUTH` is defined. Default builds and the released
-  libraries do not include them.
+  them only when `ZEROBUS_PAT_AUTH` is defined. Default builds do not include
+  them. The released libraries do: `release-ffi.yml` builds with `pat-auth`,
+  because the C++ SDK always links `zerobus_sdk_create_stream_with_pat`.
 - `zerobus_get_token` returns the table-scoped OAuth token the SDK uses for its
   streams, with its expiry, to authenticate Zerobus' other [API
   protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)

@@ -9,11 +9,13 @@
 // The batch call returns a single logical offset assigned to the whole batch.
 // Waiting on that one offset confirms the entire batch.
 //
-// It also demonstrates two optional features:
+// It also demonstrates three optional features:
 //   - An async ack callback (StreamOptions::ack_callback) that observes
 //     acknowledgements on a background task without blocking the ingest loop.
 //   - A custom HeadersProvider for authentication (shown commented out at
-//     stream creation), the alternative to OAuth client credentials.
+//     stream creation), an alternative to OAuth client credentials.
+//   - A personal access token (Private Preview) for authentication, also shown
+//     commented out at stream creation.
 //
 // Configuration — every connection setting is read from the environment. Export
 // these before running (see ../README.md for what each one is and the full
@@ -70,14 +72,15 @@ std::string make_order_json(int id, const std::string& customer,
          ", \"updated_at\": " + std::to_string(ts) + "}";
 }
 
-// A custom HeadersProvider is the alternative to OAuth client credentials: the
+// A custom HeadersProvider is an alternative to OAuth client credentials: the
 // core calls get_headers() whenever it needs fresh headers (possibly from
 // another thread), and you return whatever the endpoint expects — at minimum an
 // "authorization" bearer token and "x-databricks-zerobus-table-name". Throwing
 // surfaces the message to the core as a headers-provider error. Provider
 // ownership is handed to the FFI, so the caller does not need to retain its own
 // shared_ptr after stream creation. See include/zerobus/headers_provider.hpp
-// for the full contract. Used in the commented-out create_stream() call below.
+// for the full contract. Used in the commented-out HeadersProvider
+// create_stream() call below.
 class BearerTokenProvider : public zerobus::HeadersProvider {
  public:
   BearerTokenProvider(std::string table_name, std::string token)
@@ -150,6 +153,13 @@ int main() {
     //   auto provider =
     //       std::make_shared<BearerTokenProvider>(table_name, my_token);
     //   zerobus::Stream stream = sdk.create_stream(props, provider, options);
+
+    // Alternative (Private Preview): authenticate with a personal access
+    // token created with the `zerobus` API scope instead of OAuth client
+    // credentials (replaces the create_stream() call above).
+    // unity_catalog_url() is optional here.
+    //   zerobus::Stream stream = sdk.create_stream(
+    //       props, zerobus::PersonalAccessToken{my_pat}, options);
 
     const std::int64_t now = now_micros();
 

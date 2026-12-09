@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "zerobus/arrow_stream.hpp"
@@ -24,14 +25,33 @@ struct TableProperties {
   std::vector<std::uint8_t> descriptor_proto;
 };
 
+/// A Databricks personal access token (PAT) for `Sdk::create_stream`.
+///
+/// **Private Preview:** PAT authentication for Zerobus requires server-side
+/// enablement.
+///
+/// Create the PAT with the `zerobus` API scope in the workspace the Zerobus
+/// endpoint belongs to. The type exists so a PAT can never be passed as a bare
+/// string: its constructor is explicit, so neither a string nor a braced
+/// `{token}` argument converts to it, and the PAT overload of
+/// `Sdk::create_stream` cannot be confused with the OAuth or `HeadersProvider`
+/// ones. Write `PersonalAccessToken{token}`. The SDK never logs the token or
+/// includes it in error messages.
+struct PersonalAccessToken {
+  explicit PersonalAccessToken(std::string value) : token(std::move(value)) {}
+
+  /// The token value, sent as a bearer credential.
+  std::string token;
+};
+
 class Sdk;
 
 /// Fluent builder for `Sdk`. Obtain one from `Sdk::builder()`.
 ///
 /// At minimum, set `endpoint()`. The workspace URL is required for the
 /// OAuth client-credentials path but optional when a custom `HeadersProvider`
-/// supplies authentication. For the endpoint and workspace URL formats on each
-/// cloud, see
+/// or a `PersonalAccessToken` supplies authentication. For the endpoint and
+/// workspace URL formats on each cloud, see
 /// https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id
 class SdkBuilder {
  public:
@@ -46,7 +66,7 @@ class SdkBuilder {
   /// Zerobus gRPC endpoint URL (required).
   SdkBuilder& endpoint(const std::string& value);
   /// Databricks workspace URL, used for Unity Catalog and OAuth. Optional
-  /// when using a custom headers provider.
+  /// when using a custom headers provider or a personal access token.
   SdkBuilder& unity_catalog_url(const std::string& value);
   /// Override the SDK prefix of the `user-agent` header. Defaults to
   /// `zerobus-sdk-cpp/<version>`.
@@ -98,6 +118,25 @@ class Sdk {
   /// Create a proto/JSON stream authenticated with a custom headers provider.
   Stream create_stream(const TableProperties& table,
                        std::shared_ptr<HeadersProvider> headers_provider,
+                       const StreamOptions& options = {});
+
+  /// Create a proto/JSON stream authenticated with a personal access token.
+  ///
+  /// **Private Preview:** PAT authentication for Zerobus requires server-side
+  /// enablement.
+  ///
+  /// The PAT must be created with the `zerobus` API scope in the workspace the
+  /// Zerobus endpoint belongs to; the workspace URL is not used. The SDK sends
+  /// the token as given and cannot refresh it, so once it expires or is
+  /// revoked, creating or recovering the stream fails with a non-retryable
+  /// `ZerobusException`. An empty token is rejected the same way. The token is
+  /// never logged or included in error messages.
+  ///
+  /// Not yet available for Arrow Flight streams: `create_arrow_stream` has no
+  /// PAT overload; use OAuth client credentials or a `HeadersProvider` that
+  /// supplies an OAuth token there.
+  Stream create_stream(const TableProperties& table,
+                       const PersonalAccessToken& pat,
                        const StreamOptions& options = {});
 
   /// Create an Arrow Flight stream authenticated with OAuth client

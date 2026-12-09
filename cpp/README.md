@@ -16,6 +16,8 @@ every other Zerobus SDK.
 - **Async ack callback** — register an `AckCallback` to be notified of durable
   acks and terminal errors on a background task, without blocking in
   `wait_for_offset()` / `flush()`.
+- **Personal access token auth** *(Private Preview)* — JSON/proto streams; see
+  [Personal access token](#personal-access-token-private-preview).
 
 > Status: `0.1.1` — initial development. The API may change before `1.0.0`.
 
@@ -70,15 +72,27 @@ ctest --test-dir build --output-on-failure
 ```
 
 By default CMake builds the FFI static library from local Rust source
-(`cargo build --release` in `rust/ffi`). To link a prebuilt library instead, use
-the `-DZEROBUS_FFI_LIBRARY=` / `-DZEROBUS_FFI_HEADER_DIR=` flags shown above.
+(`cargo build --release --features pat-auth` in `rust/ffi`). It runs cargo on
+every build and lets cargo decide what is stale, so cargo and its downloaded
+crates must stay available; when nothing changed the step takes about a second.
+To link a prebuilt
+library instead, use the `-DZEROBUS_FFI_LIBRARY=` / `-DZEROBUS_FFI_HEADER_DIR=`
+flags shown above. The library must be built with the FFI's `pat-auth` feature,
+which backs [personal access token](#personal-access-token-private-preview)
+authentication. The archive in a C++ release bundle is built with it, and so
+are the C FFI release libraries from the next FFI release on; earlier FFI
+releases are not. CMake checks a prebuilt library with `nm` and stops at
+configure time, naming the fix, when it lacks
+`zerobus_sdk_create_stream_with_pat`. Where it cannot check (for example with
+MSVC), linking fails with an undefined reference to that symbol instead.
 
 ### Running the tests
 
 > The test suite ships only in a source checkout, not in a release bundle.
 
-`make test` runs the full suite (`ctest`). Every test is a dependency-free,
-network-free executable — the suite is hermetic and safe to run anywhere.
+`make test` runs the full suite (`ctest`). Every test is a dependency-free
+executable with no network access beyond a refused loopback connection — the
+suite is hermetic and safe to run anywhere.
 
 ```bash
 make test                        # full suite
@@ -253,6 +267,40 @@ stream.close();
 
 Arrow IPC payloads are compressed with ZSTD by default. To use LZ4 or send uncompressed payloads, set `ArrowStreamOptions::ipc_compression`.
 
+### Personal access token (Private Preview)
+
+> **Private Preview.** PAT authentication for Zerobus requires server-side
+> enablement.
+
+To authenticate a JSON or protobuf stream with a Databricks personal access
+token (PAT), pass a `zerobus::PersonalAccessToken` to `create_stream()`. Create
+the PAT with the `zerobus` API scope in the workspace that the Zerobus endpoint
+belongs to. The SDK sends it as a bearer token when it creates or recovers the
+stream. It does not exchange, cache, or refresh the token, so
+`unity_catalog_url()` is optional on the builder. Once the token expires or is
+revoked, creating or recovering the stream fails with a non-retryable
+`ZerobusException`; an empty token is rejected the same way. The SDK never logs
+the token or puts it in an error message.
+
+```cpp
+// token = a PAT with the `zerobus` API scope, e.g. read from DATABRICKS_TOKEN
+// (not the OAuth token from the examples' curl setup).
+zerobus::Sdk sdk = zerobus::Sdk::builder().endpoint(server_endpoint).build();
+
+zerobus::StreamOptions options;
+options.record_type = zerobus::RecordType::Json;
+
+zerobus::Stream stream =
+    sdk.create_stream(table, zerobus::PersonalAccessToken{token}, options);
+stream.ingest_json_records(batch);   // queue the batch — no per-record wait
+stream.flush();                      // wait once for all acks
+stream.close();
+```
+
+PATs are not yet available for Arrow Flight streams: `create_arrow_stream()` has
+no PAT overload, so use OAuth client credentials or a `HeadersProvider` that
+supplies an OAuth token there.
+
 ### Custom authentication
 
 ```cpp
@@ -371,6 +419,7 @@ canonical version):
 | `zerobus::ProtoSchema` | UC table metadata → descriptor + JSON encoder |
 | `zerobus::HeadersProvider` | Custom authentication headers |
 | `zerobus::get_token` / `zerobus::OAuthToken` | Table-scoped OAuth token for other clients |
+| `zerobus::PersonalAccessToken` | Personal access token for `create_stream()` (Private Preview) |
 | `zerobus::AckCallback` | Async ack/error notifications (`AckCallback::from` adapts lambdas) |
 | `zerobus::StreamOptions` / `zerobus::ArrowStreamOptions` | Stream configuration |
 | `zerobus::ZerobusException` | Thrown on any failure; `is_retryable()` |
@@ -453,17 +502,22 @@ per-format guides.
 
 ## A note on credentials
 
-Two different credentials appear in these flows; conflating them causes most
+Three different credentials appear in these flows; conflating them causes most
 setup confusion:
 
 - **OAuth client id/secret** — a service principal's credentials. The SDK uses
   them to mint short-lived, table-scoped Unity Catalog tokens for the stream. It
-  is the only credential the SDK itself needs.
-- **A workspace token (PAT)** — a user token for the Unity Catalog REST API. It
-  is *not* required by the SDK. It only appears in the dynamic-proto example when
-  the table metadata is fetched with a raw `curl`. That same fetch can instead be
-  authorized by doing the OAuth client-credentials exchange first (which is what
-  the schema-generation tooling does), needing no PAT.
+  is the only credential the examples need.
+- **A Unity Catalog PAT** — a user token for the Unity Catalog REST API (not the
+  `zerobus`-scoped PAT below). The SDK never uses it, and the dynamic-proto
+  example does not need one
+  either: its raw `curl` fetch of the table metadata is authorized with an OAuth
+  access token from the client-credentials exchange (which is what the
+  schema-generation tooling does too). A PAT is only an alternative for that
+  fetch.
+- **A Zerobus personal access token (Private Preview)** — a PAT created with the
+  `zerobus` API scope, passed as `PersonalAccessToken` to `create_stream()`; see
+  the [Personal access token](#personal-access-token-private-preview) section.
 
 ## Generating a `.proto` for the static path
 
