@@ -682,7 +682,9 @@ impl DefaultTokenFactory {
 
     /// Parses a token endpoint `Retry-After` header value: either
     /// delta-seconds (`1*DIGIT`, surrounding whitespace trimmed) or an
-    /// HTTP-date, measured from `now` (injected so tests need no clock).
+    /// HTTP-date, measured from `now` (injected so tests need no clock). A
+    /// date-based wait is rounded up to whole seconds, the header's precision,
+    /// so it is never shorter than the server asked.
     ///
     /// Returns `None` — so the caller falls back to its normal backoff — when
     /// the value is empty, junk, signed (`+30` or `-1` is not `1*DIGIT`), a
@@ -703,7 +705,12 @@ impl DefaultTokenFactory {
                 .map_or(MAX_TOKEN_RETRY_AFTER, Duration::from_secs)
         } else {
             let date = httpdate::parse_http_date(value).ok()?;
-            date.duration_since(now).ok()?
+            let delay = date.duration_since(now).ok()?;
+            if delay.subsec_nanos() == 0 {
+                delay
+            } else {
+                Duration::from_secs(delay.as_secs().saturating_add(1))
+            }
         };
         // A zero wait (a `0` hint, or a date equal to `now`) sets no floor
         // beyond the caller's own backoff.
@@ -851,12 +858,46 @@ mod tests {
     fn parse_retry_after_http_date_future() {
         let now = SystemTime::now();
         let date = httpdate::fmt_http_date(now + Duration::from_secs(30));
-        let parsed = DefaultTokenFactory::parse_retry_after(&date, now);
-        // `fmt_http_date` drops sub-seconds (HTTP-date resolution is 1s), so
-        // the parsed date can sit a whole second below the requested instant.
-        assert!(
-            parsed >= Some(Duration::from_secs(29)) && parsed <= Some(Duration::from_secs(30)),
-            "expected ~30s, got {parsed:?}"
+        // `fmt_http_date` drops sub-seconds, so the date can sit up to 1 s
+        // below `now + 30 s`; rounding up gives back exactly 30 s.
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after(&date, now),
+            Some(Duration::from_secs(30))
+        );
+    }
+
+    #[test]
+    fn parse_retry_after_http_date_rounds_up_to_whole_seconds() {
+        // `now` has a sub-second part, so each date is a fractional wait away.
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let now = base + Duration::from_millis(250);
+        let at = |secs| httpdate::fmt_http_date(base + Duration::from_secs(secs));
+
+        // 29.75 s -> 30 s, and the error text shows whole seconds.
+        let hint = DefaultTokenFactory::parse_retry_after(&at(30), now);
+        assert_eq!(hint, Some(Duration::from_secs(30)));
+        let err = ZerobusError::TokenTemporarilyUnavailable {
+            status: 429,
+            retry_after: hint,
+        };
+        assert_eq!(
+            err.to_string(),
+            "Token endpoint returned 429 Too Many Requests; retry after 30 s"
+        );
+
+        // 0.75 s -> 1 s: a near date still sets a floor.
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after(&at(1), now),
+            Some(Duration::from_secs(1))
+        );
+        // The cap applies after rounding: 59.75 s -> 60 s, 60.75 s -> 61 s -> 60 s.
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after(&at(60), now),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after(&at(61), now),
+            Some(Duration::from_secs(60))
         );
     }
 

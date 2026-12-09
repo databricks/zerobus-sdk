@@ -205,13 +205,8 @@ fn status_reason(status: u16) -> &'static str {
 /// "retry later".
 fn token_retry_description(retry_after: Option<std::time::Duration>) -> String {
     match retry_after {
-        Some(delay) if delay.subsec_nanos() == 0 => {
-            format!("retry after {} s", delay.as_secs())
-        }
-        Some(delay) => {
-            let seconds = format!("{}.{:09}", delay.as_secs(), delay.subsec_nanos());
-            format!("retry after {} s", seconds.trim_end_matches('0'))
-        }
+        // The SDK only builds whole-second hints (see `parse_retry_after`).
+        Some(delay) => format!("retry after {} s", delay.as_secs()),
         None => "retry later".to_string(),
     }
 }
@@ -724,15 +719,6 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "Token endpoint returned 429 Too Many Requests; retry after 5 s"
-        );
-
-        let err = ZerobusError::TokenTemporarilyUnavailable {
-            status: 429,
-            retry_after: Some(Duration::from_millis(1500)),
-        };
-        assert_eq!(
-            err.to_string(),
-            "Token endpoint returned 429 Too Many Requests; retry after 1.5 s"
         );
 
         let err = ZerobusError::TokenTemporarilyUnavailable {
