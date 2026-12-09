@@ -62,22 +62,31 @@ func (a *RecordAck) Offset() (int64, error) {
 // message. Its IsRetryable is always false, because the callback carries no
 // classification; the error from Flush has the real one. The stream is then
 // closed; create a new stream and send the records from GetUnackedRecords
-// again. After a failure, some OnError calls may not arrive if Close runs
-// before they are delivered, so use the error from Flush and
-// GetUnackedRecords as the source of truth for which records failed.
+// again. After a failure, some OnError calls may not arrive, so use the error
+// from Flush and GetUnackedRecords as the source of truth for which records
+// failed.
 //
 // Flush can return before the last OnAck has run. Close waits for pending
 // callbacks, for up to StreamConfigurationOptions.CallbackMaxWaitTimeMs, so read
-// state that your callbacks update after Close returns. Once Close returns, no
-// new callback starts; one already running may still finish.
+// state that your callbacks update after Close returns. After a failure, Close
+// does not wait: some OnAck and OnError calls may not arrive, whatever
+// CallbackMaxWaitTimeMs is. Once Close returns, no new callback starts; one
+// already running may still finish.
 //
 // Callbacks run on the SDK's shared background threads, not on the goroutine
 // that created the stream, so the implementation must be safe for concurrent
 // use with your own code. One stream's callbacks run one at a time; a callback
-// shared by several streams can run concurrently. Keep them short and hand
-// longer work to a goroutine: a slow or blocking callback holds a shared thread
-// and can delay Flush, Close and other streams' work. Do not call a blocking
-// method of any stream from a callback: it fails or deadlocks.
+// shared by several streams can run concurrently, and offsets are per stream,
+// so use one callback value per stream to tell them apart. Keep them short and
+// hand longer work to a goroutine: a slow callback holds a shared thread and
+// can delay Flush, Close and other streams' work.
+//
+// From a callback, call only IngestRecordNowait or IngestRecordsNowait. Every
+// other stream or SDK method, including CreateStream, returns an error, because
+// it blocks on the SDK's thread. Close from a callback also frees the stream
+// without a flush, so its unacked records are lost; with a concurrent Close it
+// deadlocks. Hand recovery work, such as a resend or a new stream, to another
+// goroutine.
 //
 // A panic in a callback is recovered and logged with its offset; later
 // callbacks still run.

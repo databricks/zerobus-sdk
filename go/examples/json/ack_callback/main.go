@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"sync/atomic"
@@ -85,17 +86,22 @@ func main() {
 		}
 	}
 
-	// Flush once: it returns after every queued record is acknowledged.
+	// Flush once: it returns after every queued record is acknowledged. Keep the
+	// first error, so Close still runs and the counts still print.
+	var firstErr error
 	if err := stream.Flush(); err != nil {
-		log.Printf("Failed to flush stream: %v", err)
+		firstErr = fmt.Errorf("flush failed: %w", err)
 	}
 
 	// Close waits for pending callbacks, so read the tracker after it. Flush can
 	// return before the last OnAck has run.
-	if err := stream.Close(); err != nil {
-		log.Printf("Failed to close stream: %v", err)
+	if err := stream.Close(); err != nil && firstErr == nil {
+		firstErr = fmt.Errorf("close failed: %w", err)
 	}
 
 	log.Printf("Acknowledged %d records, %d failed, %d rejected at ingest",
 		tracker.acked.Load(), tracker.failed.Load(), rejected)
+	if firstErr != nil {
+		log.Fatalf("Stream error: %v", firstErr)
+	}
 }
