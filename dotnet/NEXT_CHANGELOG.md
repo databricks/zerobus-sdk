@@ -35,6 +35,7 @@
   attempt.
   Migration: `ZerobusException.IsRetryable` is now `true` for this error; update
   code that treated a token 408 or 429 as non-retryable.
+- Keep the SDK alive during stream creation to prevent a finalizer use-after-free ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
 
 - Fixed `IsClosed()` reporting an open stream as closed. `Close()`,
   `CloseAsync()`, `Dispose()` and `DisposeAsync()` then skipped the flush and

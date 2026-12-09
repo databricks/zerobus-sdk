@@ -66,6 +66,7 @@
   attempt.
   Migration: `CResult.is_retryable` is now `true` for this error; update code that
   treated a token 408 or 429 as non-retryable.
+- Keep the SDK alive during pending stream creates after its handle is freed ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
 
 - `zerobus_sdk_create_stream_async` and
   `zerobus_sdk_create_stream_with_headers_provider_async` now write the

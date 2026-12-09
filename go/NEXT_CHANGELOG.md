@@ -45,6 +45,7 @@
   recovery honor `Retry-After` up to 60 s.
   Migration: `ZerobusError.IsRetryable` is now `true` for this error; update code
   that treated a token 408 or 429 as non-retryable.
+- Prevent a native SDK use-after-free if it is freed during stream creation ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
 - A custom `HeadersProvider`'s `cgo.Handle` now stays an integer on the Go side
   and is converted to the FFI's `user_data` pointer only in C. Holding a handle in
   a pointer-typed Go variable isn't allowed by `runtime/cgo`, and the runtime
