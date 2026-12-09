@@ -107,6 +107,8 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// <summary>
     /// Appends an application name to the <c>User-Agent</c> header.
     /// Useful for identifying which application is sending data in server-side logs.
+    /// With the default SDK prefix, the SDK value has the form
+    /// <c>zerobus-sdk-dotnet/&lt;version&gt;[ producer/&lt;id&gt;][ &lt;application name&gt;]</c>.
     /// </summary>
     /// <param name="applicationName">The application name.</param>
     /// <returns>This builder, for chaining.</returns>
@@ -127,7 +129,9 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// id is a stable name for the writer, with no version. It is sent as a
     /// <c>producer/&lt;id&gt;</c> token in the
     /// <c>User-Agent</c> header, right after the SDK prefix and before the
-    /// application name. The value is trimmed; a blank value means no
+    /// application name. With the default SDK prefix, the SDK value has the form
+    /// <c>zerobus-sdk-dotnet/&lt;version&gt;[ producer/&lt;id&gt;][ &lt;application name&gt;]</c>.
+    /// The value is trimmed; a blank value means no
     /// producer id, and the last call wins.
     /// A <c>User-Agent</c> returned by a headers provider is sent before the
     /// SDK value in the same header.

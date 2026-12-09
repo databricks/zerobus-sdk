@@ -18,6 +18,17 @@ public class UserAgentIntegrationTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task Build_WithProducerId_SendsProducerBeforeApplicationName()
+    {
+        var userAgent = await CaptureUserAgentAsync(
+            "test_stream_user_agent_producer_id",
+            builder => builder.ProducerId("writer").ApplicationName("my-app/1.0"));
+
+        Assert.That(userAgent, Does.StartWith($"{SdkVersion.DefaultSdkIdentifier} producer/writer my-app/1.0 "));
+        Assert.That(userAgent, Does.Not.Contain("zerobus-sdk-rs/"));
+    }
+
+    [Test]
     public async Task Build_WithCustomSdkIdentifier_SendsCustomUserAgent()
     {
         var userAgent = await CaptureUserAgentAsync(
