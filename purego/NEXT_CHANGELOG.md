@@ -66,6 +66,10 @@
   schema request (`FetchProtoDescriptorFromUC`) is now retryable. A proactive token
   refresh that hits one now serves the still-valid cached token instead of failing.
   Malformed JSON and caller cancellation stay non-retryable.
+- Raise the OAuth token response limit from 4 KiB to 1 MiB. A larger
+  table-scoped token failed with `parse token response: unexpected EOF` and the
+  SDK could not authenticate. A JSON response that the limit cuts off now
+  fails with an error that names the limit.
 
 ### Documentation
 
