@@ -5,13 +5,16 @@
  * Integration tests that require a Databricks workspace are in integration.test.ts
  */
 
-import { describe, it, before } from 'node:test';
+import { describe, it, before, after, beforeEach } from 'node:test';
 import * as assert from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import * as util from 'node:util';
 import {
     ArrowDataType,
     IpcCompressionType,
@@ -21,6 +24,7 @@ import {
     TableProperties,
     StreamConfigurationOptions,
 } from '../index';
+import { OAuthToken, getToken, ZerobusSdk as WrappedZerobusSdk } from '../wrapper';
 import { HeadersProvider } from '../src/headers_provider';
 import { loadDescriptorProto } from '../utils/descriptor.js';
 // AvroEncoder lives in the internal avro.js module; require it directly for tests.
@@ -540,13 +544,56 @@ describe('Package entry (ESM interop)', () => {
             [
                 '--input-type=module',
                 '-e',
-                `import { ZerobusSdk, ZerobusStream, RecordType } from ${JSON.stringify(entry)};
+                `import { ZerobusSdk, ZerobusStream, RecordType, getToken } from ${JSON.stringify(entry)};
                  if (typeof ZerobusSdk !== 'function') process.exit(1);
                  if (typeof ZerobusStream !== 'function') process.exit(1);
+                 if (typeof getToken !== 'function') process.exit(1);
                  if (RecordType.Avro !== 2) process.exit(1);`,
             ],
             { stdio: 'pipe' }
         );
+    });
+});
+
+describe('getToken', () => {
+    const SECRET_TOKEN = 'secret-token-value';
+    let server: http.Server;
+    let url: string;
+    let status: number;
+
+    before(async () => {
+        server = http.createServer((req, res) => {
+            req.resume().on('end', () => {
+                const body = status === 200 ? { access_token: SECRET_TOKEN, expires_in: 3600 } : { error: 'denied' };
+                res.writeHead(status, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(body));
+            });
+        });
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    });
+
+    after(() => server.close());
+
+    beforeEach(() => (status = 200));
+
+    const fetchToken = () => getToken(url, 'c.s.t', 'id', 'secret', 'ws');
+
+    it('returns the token and its expiry', async () => {
+        const start = Date.now();
+        const token = await fetchToken();
+        const end = Date.now();
+
+        assert.ok(token instanceof OAuthToken);
+        assert.strictEqual(token.accessToken, SECRET_TOKEN);
+        assert.ok(token.expiresAt!.getTime() >= start + 3600_000);
+        assert.ok(token.expiresAt!.getTime() <= end + 3600_000);
+        assert.ok(!util.inspect(token).includes(SECRET_TOKEN));
+    });
+
+    it('rejects when the token endpoint rejects the request', async () => {
+        status = 401;
+        await assert.rejects(fetchToken(), /401/);
     });
 });
 
@@ -675,4 +722,127 @@ describe('New v0.4.0 API types', () => {
         // ZerobusStream.prototype.waitForOffset exists
         assert.ok(true, 'waitForOffset is defined in type definitions');
     });
+});
+
+describe('Personal access token authentication (Private Preview)', () => {
+    // Connections target a refused loopback port, so a call that gets past argument
+    // validation fails fast on the connection.
+    const REFUSED_ENDPOINT = 'http://127.0.0.1:1';
+    const TOKEN = 'dapi-unit-test-token-0123456789';
+    const tableProperties: TableProperties = { tableName: 'main.default.pat_unit_test' };
+    // Recovery off, so the refused connection fails on the first attempt.
+    const options: StreamConfigurationOptions = { recordType: RecordType.Json, recovery: false };
+
+    // A developer shell's HTTP_PROXY would otherwise send the OAuth sub-test's token request to the proxy.
+    let previousNoProxy: string | undefined;
+    before(() => {
+        previousNoProxy = process.env.NO_PROXY;
+        process.env.NO_PROXY = '127.0.0.1,localhost';
+    });
+    after(() => {
+        if (previousNoProxy === undefined) {
+            delete process.env.NO_PROXY;
+        } else {
+            process.env.NO_PROXY = previousNoProxy;
+        }
+    });
+
+    async function rejectionOf(call: () => Promise<unknown>): Promise<Error & { code?: string }> {
+        try {
+            await call();
+        } catch (err) {
+            assert.ok(err instanceof Error, 'expected an Error');
+            return err;
+        }
+        assert.fail('expected the call to reject');
+    }
+
+    for (const [entry, Sdk] of [
+        ['native binding', ZerobusSdk],
+        ['wrapper', WrappedZerobusSdk],
+    ] as const) {
+        describe(`via the ${entry}`, () => {
+            const newSdk = () => new Sdk(REFUSED_ENDPOINT, REFUSED_ENDPOINT);
+
+            it('exposes createStreamWithPersonalAccessToken', () => {
+                assert.strictEqual(typeof Sdk.prototype.createStreamWithPersonalAccessToken, 'function');
+            });
+
+            it('rejects an empty token before connecting', async () => {
+                const err = await rejectionOf(() =>
+                    newSdk().createStreamWithPersonalAccessToken(tableProperties, '', options)
+                );
+                assert.match(err.message, /personal access token must not be empty/);
+            });
+
+            it('passes a non-empty token on to stream creation without exposing it', async () => {
+                const err = await rejectionOf(() =>
+                    newSdk().createStreamWithPersonalAccessToken(tableProperties, TOKEN, options)
+                );
+                // Past token validation, so this is the refused connection.
+                assert.doesNotMatch(err.message, /must not be empty/);
+                // PAT mode never calls the workspace's OAuth token endpoint.
+                assert.doesNotMatch(err.message, /Token fetch failed/);
+                assert.ok(!err.message.includes(TOKEN), 'error message must not contain the token');
+                assert.ok(!String(err.stack).includes(TOKEN), 'error stack must not contain the token');
+            });
+
+            // Each entry pairs a non-string token with the text that must not leak into the error.
+            for (const [kind, value, secret] of [
+                ['a number token', 987654321, '987654321'],
+                ['an object holding the token', { token: TOKEN }, TOKEN],
+                ['an undefined token', undefined, TOKEN],
+                ['a null token', null, TOKEN],
+                ['a Buffer of the token', Buffer.from(TOKEN), TOKEN],
+                ['a String object wrapping the token', new String(TOKEN), TOKEN],
+            ] as const) {
+                it(`rejects ${kind} without echoing its value`, async () => {
+                    const err = await rejectionOf(() =>
+                        newSdk().createStreamWithPersonalAccessToken(
+                            tableProperties,
+                            value as unknown as string,
+                            options
+                        )
+                    );
+                    assert.strictEqual(err.code, 'StringExpected');
+                    assert.ok(!err.message.includes(secret), 'error message must not contain the value');
+                    assert.ok(!String(err.stack).includes(secret), 'error stack must not contain the value');
+                });
+            }
+
+            it('rejects a token that is not a valid header value without exposing it', async () => {
+                const err = await rejectionOf(() =>
+                    newSdk().createStreamWithPersonalAccessToken(tableProperties, TOKEN + '\n', options)
+                );
+                // The header check runs before the connection, so this is not the refused port.
+                assert.match(err.message, /not a valid HTTP header value/);
+                assert.ok(!err.message.includes(TOKEN), 'error message must not contain the token');
+                assert.ok(!String(err.stack).includes(TOKEN), 'error stack must not contain the token');
+            });
+
+            it('validates table properties the same way as createStream', async () => {
+                const conflicting: TableProperties = {
+                    tableName: 'main.default.pat_unit_test',
+                    descriptorProto: Buffer.from(
+                        descriptor.DescriptorProto.encode(descriptor.DescriptorProto.create({ name: 'R' })).finish()
+                    ).toString('base64'),
+                    avroSchema: JSON.stringify({ type: 'record', name: 'R', fields: [] }),
+                };
+                const sdk = newSdk();
+                const viaPat = await rejectionOf(() =>
+                    sdk.createStreamWithPersonalAccessToken(conflicting, TOKEN, undefined)
+                );
+                const viaOauth = await rejectionOf(() => sdk.createStream(conflicting, 'id', 'secret', undefined));
+                assert.match(viaPat.message, /mutually exclusive/);
+                assert.strictEqual(viaPat.message, viaOauth.message);
+            });
+
+            it('leaves createStream on OAuth, fetching a token first', async () => {
+                const err = await rejectionOf(() =>
+                    newSdk().createStream(tableProperties, 'client-id', 'client-secret', options)
+                );
+                assert.match(err.message, /Token fetch failed/);
+            });
+        });
+    }
 });

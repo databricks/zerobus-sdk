@@ -322,6 +322,223 @@ mod token_minting_and_caching_tests {
     }
 }
 
+/// `DefaultTokenFactory::get_token_with_expiry`, the standalone token utility.
+mod direct_token_tests {
+    use super::*;
+    use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
+    use databricks_zerobus_ingest_sdk::{DefaultTokenFactory, OAuthToken};
+    use std::time::SystemTime;
+
+    async fn get_token(workspace_url: &str, table_name: &str) -> Result<OAuthToken, ZerobusError> {
+        get_token_with(workspace_url, table_name, &SchemaFetchOptions::default()).await
+    }
+
+    async fn get_token_with(
+        workspace_url: &str,
+        table_name: &str,
+        options: &SchemaFetchOptions,
+    ) -> Result<OAuthToken, ZerobusError> {
+        DefaultTokenFactory::get_token_with_expiry(
+            workspace_url,
+            table_name,
+            CLIENT_ID,
+            CLIENT_SECRET,
+            WORKSPACE_ID,
+            options,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn returns_token_and_expiry() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        oauth
+            .set_responses(vec![MockTokenResponse::ok("token-1")])
+            .await;
+
+        let before = SystemTime::now();
+        let token = get_token(&uc_url, TABLE_NAME).await.unwrap();
+        let after = SystemTime::now();
+
+        assert_eq!(token.access_token, "token-1");
+        let expires_at = token.expires_at.expect("expires_in was reported");
+        let ttl = Duration::from_secs(3600);
+        assert!(expires_at >= before + ttl && expires_at <= after + ttl);
+    }
+
+    #[tokio::test]
+    async fn missing_expires_in_yields_no_expiry() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        oauth
+            .set_responses(vec![MockTokenResponse::ok("token-1").with_expires_in(None)])
+            .await;
+
+        let token = get_token(&uc_url, TABLE_NAME).await.unwrap();
+
+        assert_eq!(token.access_token, "token-1");
+        assert_eq!(token.expires_at, None);
+    }
+
+    #[tokio::test]
+    async fn every_call_mints() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        oauth
+            .set_responses(vec![
+                MockTokenResponse::ok("token-1"),
+                MockTokenResponse::ok("token-2"),
+            ])
+            .await;
+
+        let first = get_token(&uc_url, TABLE_NAME).await.unwrap();
+        let second = get_token(&uc_url, TABLE_NAME).await.unwrap();
+
+        assert_eq!(first.access_token, "token-1");
+        assert_eq!(second.access_token, "token-2");
+        assert_eq!(oauth.mint_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn classifies_http_errors() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        oauth
+            .set_responses(vec![
+                MockTokenResponse::error(401, "unauthorized"),
+                MockTokenResponse::error(503, "unavailable"),
+            ])
+            .await;
+
+        let client_err = get_token(&uc_url, TABLE_NAME).await.unwrap_err();
+        assert!(
+            matches!(client_err, ZerobusError::InvalidUCTokenError(_)),
+            "got {client_err:?}"
+        );
+        assert!(!client_err.is_retryable());
+
+        let server_err = get_token(&uc_url, TABLE_NAME).await.unwrap_err();
+        assert!(
+            matches!(server_err, ZerobusError::TokenFetchError(_)),
+            "got {server_err:?}"
+        );
+        assert!(server_err.is_retryable());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unresponsive_endpoint_times_out_as_retryable() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        oauth
+            .set_responses(vec![MockTokenResponse::Hang, MockTokenResponse::Hang])
+            .await;
+
+        let started = tokio::time::Instant::now();
+        let err = get_token(&uc_url, TABLE_NAME).await.unwrap_err();
+        assert_eq!(started.elapsed().as_secs(), 30, "default timeout");
+        assert!(
+            matches!(err, ZerobusError::TokenFetchError(ref msg) if msg.contains("timed out")),
+            "got {err:?}"
+        );
+        assert!(err.is_retryable());
+
+        let started = tokio::time::Instant::now();
+        let options = SchemaFetchOptions::default().with_timeout(Duration::from_secs(5));
+        let err = get_token_with(&uc_url, TABLE_NAME, &options)
+            .await
+            .unwrap_err();
+        assert_eq!(started.elapsed().as_secs(), 5, "custom timeout");
+        assert!(err.is_retryable(), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn dropped_response_is_retryable() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        oauth
+            .set_responses(vec![MockTokenResponse::CloseWithoutResponse])
+            .await;
+
+        let err = get_token(&uc_url, TABLE_NAME).await.unwrap_err();
+
+        assert!(
+            matches!(err, ZerobusError::TokenFetchError(_)),
+            "got {err:?}"
+        );
+        assert!(err.is_retryable());
+    }
+
+    #[tokio::test]
+    async fn dropped_response_body_is_retryable() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        oauth
+            .set_responses(vec![MockTokenResponse::TruncatedBody])
+            .await;
+
+        let err = get_token(&uc_url, TABLE_NAME).await.unwrap_err();
+
+        assert!(
+            matches!(err, ZerobusError::TokenFetchError(_)),
+            "got {err:?}"
+        );
+        assert!(err.is_retryable());
+    }
+
+    #[tokio::test]
+    async fn trailing_slash_in_workspace_url_is_accepted() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        oauth
+            .set_responses(vec![MockTokenResponse::ok("token-1")])
+            .await;
+
+        let token = get_token(&format!("{uc_url}/"), TABLE_NAME).await.unwrap();
+
+        assert_eq!(token.access_token, "token-1");
+    }
+
+    #[tokio::test]
+    async fn invalid_table_name_fails_without_a_request() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+
+        let err = get_token(&uc_url, "not-a-table").await.unwrap_err();
+
+        assert!(
+            matches!(err, ZerobusError::InvalidTableName(_)),
+            "got {err:?}"
+        );
+        assert_eq!(oauth.mint_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn invalid_url_or_options_fail_without_a_request() {
+        setup_tracing();
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+
+        for url in ["http://example.com", "not a url"] {
+            let err = get_token(url, TABLE_NAME).await.unwrap_err();
+            assert!(
+                matches!(err, ZerobusError::InvalidUCEndpointError(_)),
+                "{url}: got {err:?}"
+            );
+            assert!(!err.is_retryable());
+        }
+
+        let zero_timeout = SchemaFetchOptions::default().with_timeout(Duration::ZERO);
+        let err = get_token_with(&uc_url, TABLE_NAME, &zero_timeout)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ZerobusError::InvalidArgument(_)),
+            "got {err:?}"
+        );
+        assert_eq!(oauth.mint_count(), 0);
+    }
+}
+
 /// The whole chain: SDK stream creation minting from mock UC and connecting to
 /// the mock gRPC data plane.
 mod stream_creation_tests {
@@ -496,21 +713,25 @@ mod stream_creation_tests {
             .build()
             .expect("SDK should build");
 
-        // First stream: a cold mint of the short-lived token.
+        // First stream: a cold mint of the short-lived token. It keeps the default
+        // timeout, because a cold mint can take over a second on a loaded CI
+        // runner; only the second stream, which never mints, needs the tight
+        // budget.
+        let started = tokio::time::Instant::now();
         let first = sdk
             .stream_builder()
             .table(TABLE_NAME)
             .oauth(CLIENT_ID, CLIENT_SECRET)
             .json()
             .recovery(false)
-            .recovery_timeout_ms(1000)
             .build()
             .await;
         assert!(first.is_ok(), "first stream: {:?}", first.err());
         assert_eq!(oauth.mint_count(), 1);
 
         // Let the cached token age into its refresh window (without expiring).
-        tokio::time::sleep(Duration::from_secs(4)).await;
+        // Age it from its mint start, so a slow first build can't use up its life.
+        tokio::time::sleep_until(started + Duration::from_secs(4)).await;
 
         // Second stream: the cached token is in its refresh window, so a
         // proactive refresh fires and hangs. The 500ms cap must make the SDK

@@ -10,6 +10,20 @@
   `ArrowStreamConfigurationOptions.ipcCompression` unset now means `IpcCompressionType.Zstd`
   instead of no compression. To keep sending uncompressed payloads, set it to the new
   `IpcCompressionType.None`.
+- `getToken()` returns the table-scoped OAuth token the SDK uses for its streams,
+  with its expiry, to authenticate Zerobus' other [API
+  protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
+  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
+- Added personal access token (PAT) authentication (Private Preview). PAT
+  authentication for Zerobus requires server-side enablement.
+  Call `createStreamWithPersonalAccessToken(tableProperties, token, options)` to
+  authenticate a JSON, protobuf, or Avro stream with a Databricks PAT created with the
+  `zerobus` API scope. The token stays in the native layer, never passing through a
+  JavaScript callback, and the SDK never exchanges, caches, or refreshes it. Published
+  binaries and `npm run build:all` include the `pat-auth` Cargo feature; enable it in a
+  source build with `npm run build -- --features pat-auth`. Arrow Flight streams do not
+  support PAT authentication yet. See `examples/json/pat.ts`.
+
 - Added `ZerobusSdkOptions.producerId`, which sets a producer id: the name of
   the application or component that writes the data. The SDK sends it as a
   `producer/<id>` token in the `user-agent` header, after the SDK prefix and
@@ -26,13 +40,18 @@
   plus jitter. Recovery of a gRPC stream after a failure also waits once before its
   first reconnect (2–4 s by default), so streams the server drops together don't
   reconnect together. A gRPC stream that ends cleanly from the server reconnects
-  immediately; an Arrow Flight rotation waits 0.5–1.5× the base.
+  immediately; an Arrow Flight rotation that winds down cleanly waits only 0–250 ms.
 
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `recoveryRetries`.
 
 ### Bug Fixes
+
+- A stream that authenticates with OAuth now gives up on a token request after 30
+  seconds with a retryable error, even when `recoveryTimeoutMs` is longer. A token
+  endpoint that never answered previously held the attempt until `recoveryTimeoutMs`
+  (15 seconds by default, so the default is unaffected).
 
 ### Documentation
 
@@ -53,4 +72,11 @@
 ### API Changes
 
 - `IpcCompressionType` gains `None` (`-1`), which disables IPC compression.
+- Add `getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId)` and
+  the `OAuthToken` class (`accessToken`, `expiresAt`), which `util.inspect` prints
+  with the access token redacted.
+- Added `ZerobusSdk.createStreamWithPersonalAccessToken(tableProperties, token, options?)`,
+  returning a `ZerobusStream`. It rejects an empty token before connecting (Private
+  Preview, requires the `pat-auth` Cargo feature).
+
 - `ZerobusSdkOptions` gains `producerId`.

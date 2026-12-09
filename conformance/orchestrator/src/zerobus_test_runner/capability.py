@@ -47,10 +47,13 @@ CAPABILITIES = {
 
 # Tuples whose harness is actually implemented; a tuple that passes gates 1-3 but is not here is
 # reported NOT_WIRED (distinct from UNSUPPORTED, which means the SDK does not ship it at all).
-# grpc+proto is wired for every harnessed SDK (cgo go has no harness, so it is absent here); the
-# rest are partial.
+# grpc+proto is wired for every harnessed SDK except .NET (cgo go has no harness, so it is absent
+# here); the rest are partial.
 WIRED = frozenset(
-    {(sdk, "grpc", "proto") for sdk in ("rust", "python", "typescript", "java", "cpp", "dotnet", "purego")}
+    {(sdk, "grpc", "proto") for sdk in ("rust", "python", "typescript", "java", "cpp", "purego")}
+    # .NET proto is NOT_WIRED: the .NET SDK ingests only pre-encoded proto bytes and the harness
+    # must not encode them; pending orchestrator-supplied bytes (issue #1329). Its JSON path is wired.
+    | {("dotnet", "grpc", "json")}
     # avro wired only where supported (rust, python)
     | {("rust", "grpc", "avro"), ("python", "grpc", "avro")}
     # arrow_flight wired for rust/python/java/typescript (cpp excluded; purego/dotnet unsupported)

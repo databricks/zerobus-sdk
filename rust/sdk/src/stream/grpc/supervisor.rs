@@ -74,12 +74,15 @@ impl ZerobusStream {
         let mut reconnect_after_failure = false;
         let mut reconnect_server_delay: Option<Duration> = None;
         let mut stream_init_result_tx = Some(stream_init_result_tx);
-        // One-shot budget: initial setup may spend a single recovery retry to refresh a
+        // Whether the first open may retry at all. An explicit `create_retries` applies even
+        // when `recovery` is off; reconnects never consult this.
+        let first_open_retries_enabled = options.effective_create_retries() > 0;
+        // One-shot budget: the first open may spend a single one of its retries to refresh a
         // stale credential after an auth rejection. Reconnect iterations never consume it,
         // so mid-stream auth behavior is unchanged. Auth errors stay globally non-retryable.
         // A provider that cannot refresh its credential opts out, so its rejection surfaces at once.
         let mut initial_auth_retry_available =
-            options.recovery_retries > 0 && headers_provider.can_refresh();
+            first_open_retries_enabled && headers_provider.can_refresh();
 
         loop {
             debug!("Supervisor task loop");
@@ -130,6 +133,13 @@ impl ZerobusStream {
             // stream but its response is lost, retrying can create an orphaned stream. Resumes
             // are idempotent because they use the already-minted stream id.
             let is_initial = initial_stream_creation;
+            // The first open uses `create_retries` (or `recovery_retries` when unset); a
+            // reconnect always uses `recovery_retries`.
+            let max_retries = if is_initial {
+                options.effective_create_retries()
+            } else {
+                options.recovery_retries
+            };
             let attempt = AtomicUsize::new(0);
             let create_attempt = || {
                 let channel_source = Arc::clone(&channel_source);
@@ -177,7 +187,8 @@ impl ZerobusStream {
                     if let Err(ref e) = result {
                         warn!(
                             attempt = attempt_no,
-                            max_attempts = options.recovery_retries + 1,
+                            // Saturating: `u32::MAX` is a natural "retry forever" value.
+                            max_attempts = max_retries.saturating_add(1),
                             retryable = e.is_retryable(),
                             backoff_ms = options.recovery_backoff_ms,
                             "Stream creation attempt failed: {}",
@@ -191,7 +202,7 @@ impl ZerobusStream {
                 if is_initial {
                     should_retry_initial_connection(
                         e,
-                        options.recovery,
+                        first_open_retries_enabled,
                         &mut initial_auth_retry_available,
                     )
                 } else {
@@ -200,7 +211,7 @@ impl ZerobusStream {
             };
             let creation = retry_with_delays(
                 options.recovery_backoff_ms,
-                options.recovery_retries,
+                max_retries,
                 create_attempt,
                 should_retry,
             )
@@ -216,7 +227,7 @@ impl ZerobusStream {
                     } else {
                         error!(
                             attempts = attempt.load(Ordering::Relaxed),
-                            max_attempts = options.recovery_retries + 1,
+                            max_attempts = options.recovery_retries.saturating_add(1),
                             table_name = %table_properties.table_name,
                             "Recovery failed; giving up stream re-creation: {}",
                             e
