@@ -39,7 +39,7 @@ use crate::builder::stream_builder::GrpcStreamParts;
 use crate::builder::StreamBuilder;
 use crate::callbacks::AckCallback;
 use crate::client_warnings::record_stream_creation;
-use crate::headers_provider::HeadersProvider;
+use crate::headers_provider::{HeadersProvider, IdpTokenSupplier};
 use crate::{PersistentStream, ZerobusResult, ZerobusStream};
 
 /// A fluent builder for creating or resuming persistent (Eos) streams.
@@ -51,8 +51,7 @@ use crate::{PersistentStream, ZerobusResult, ZerobusStream};
 /// formats, recovery, timeouts, backpressure, and callbacks delegate to
 /// [`StreamBuilder`]. The terminals [`build`](Self::build) and
 /// [`resume`](Self::resume) open the stream. Arrow, Avro, dynamic protobuf,
-/// multiplexing, and federated authentication are not available on persistent
-/// streams.
+/// and multiplexing are not available on persistent streams.
 #[must_use = "a PersistentStreamBuilder does nothing until `.build()` or `.resume()` is called"]
 pub struct PersistentStreamBuilder<'a> {
     inner: StreamBuilder<'a>,
@@ -76,6 +75,22 @@ impl<'a> PersistentStreamBuilder<'a> {
         self
     }
 
+    /// Authenticate with external-IdP federation (RFC 8693).
+    ///
+    /// Same as [`StreamBuilder::federated_auth`]: `client_id` is `None` for
+    /// account-level federation and a Databricks service principal id for workload
+    /// identity federation, and the SDK's token cache is shared with ephemeral
+    /// streams under the same partitioning. Recovery and [`resume`](Self::resume)
+    /// reuse the cached token and exchange a new one only when it nears expiry.
+    pub fn federated_auth(
+        mut self,
+        idp_token_supplier: IdpTokenSupplier,
+        client_id: impl Into<Option<String>>,
+    ) -> Self {
+        self.inner = self.inner.federated_auth(idp_token_supplier, client_id);
+        self
+    }
+
     /// Authenticate with a Databricks personal access token (PAT).
     ///
     /// **Private Preview:** PAT authentication for Zerobus requires server-side
@@ -83,8 +98,8 @@ impl<'a> PersistentStreamBuilder<'a> {
     ///
     /// Same as [`StreamBuilder::personal_access_token`]: the PAT needs the
     /// `zerobus` API scope, an empty token is rejected, and of this,
-    /// [`oauth`](Self::oauth), and [`headers_provider`](Self::headers_provider),
-    /// the last call wins.
+    /// [`oauth`](Self::oauth), [`federated_auth`](Self::federated_auth), and
+    /// [`headers_provider`](Self::headers_provider), the last call wins.
     #[cfg(feature = "pat-auth")]
     pub fn personal_access_token(mut self, token: impl Into<String>) -> Self {
         self.inner = self.inner.personal_access_token(token);
@@ -321,5 +336,57 @@ mod tests {
             .build()
             .await;
         assert!(matches!(result, Err(ZerobusError::InvalidArgument(_))));
+    }
+}
+
+#[cfg(all(test, feature = "eos"))]
+mod federated_auth_tests {
+    use std::sync::Arc;
+
+    use crate::builder::stream_builder::tests::test_sdk;
+    use crate::headers_provider::{IdpTokenCallback, IdpTokenSupplier};
+
+    fn supplier() -> IdpTokenSupplier {
+        let call: IdpTokenCallback = Arc::new(|| Box::pin(async { Ok("idp-jwt".to_string()) }));
+        IdpTokenSupplier::new(call)
+    }
+
+    // The setter only forwards to `StreamBuilder`, whose tests and the
+    // `federated_token_tests` suite cover the exchange and the cache; this pins
+    // that the forwarded config reaches the open path, for both federation modes.
+    #[tokio::test]
+    async fn federated_auth_reaches_persistent_open() {
+        let sdk = test_sdk();
+        for client_id in [None, Some("sp-client-id".to_string())] {
+            let builder = sdk
+                .persistent_stream_builder()
+                .table("t")
+                .federated_auth(supplier(), client_id)
+                .json();
+            builder
+                .validate()
+                .expect("federated auth satisfies validate()");
+            assert!(format!("{:?}", builder.inner).contains("FederatedAuth"));
+            builder
+                .inner
+                .prepare_grpc()
+                .await
+                .expect("federated auth resolves a headers provider");
+        }
+    }
+
+    #[test]
+    fn last_auth_setter_wins() {
+        let sdk = test_sdk();
+        let federated_last = sdk
+            .persistent_stream_builder()
+            .oauth("id", "secret")
+            .federated_auth(supplier(), None);
+        assert!(format!("{:?}", federated_last.inner).contains("FederatedAuth"));
+        let oauth_last = sdk
+            .persistent_stream_builder()
+            .federated_auth(supplier(), None)
+            .oauth("id", "secret");
+        assert!(!format!("{:?}", oauth_last.inner).contains("FederatedAuth"));
     }
 }

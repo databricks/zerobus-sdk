@@ -223,6 +223,8 @@ pub struct MockZerobusServer {
     fail_persistent_ack_once: Arc<AtomicBool>,
     /// `InsertRecords` script and received calls.
     inserts: Arc<Mutex<InsertState>>,
+    /// One-shot `Unauthenticated` rejection of the next persistent open (create or resume).
+    reject_persistent_open_once: Arc<AtomicBool>,
 }
 
 impl Default for MockZerobusServer {
@@ -251,6 +253,7 @@ impl MockZerobusServer {
             persistent_open_fault: Arc::new(Mutex::new(None)),
             fail_persistent_ack_once: Arc::new(AtomicBool::new(false)),
             inserts: Arc::new(Mutex::new(InsertState::default())),
+            reject_persistent_open_once: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -391,6 +394,15 @@ impl MockZerobusServer {
         peers.len()
     }
 
+    /// Reject the next persistent open (create or resume) with `Unauthenticated`, as the
+    /// server does for an expired or revoked token. The rejected attempt's auth headers are
+    /// still captured.
+    #[allow(dead_code)]
+    pub fn reject_next_persistent_open_unauthenticated(&self) {
+        self.reject_persistent_open_once
+            .store(true, Ordering::SeqCst);
+    }
+
     /// Reset the server state
     #[allow(dead_code)]
     pub async fn reset(&self) {
@@ -411,6 +423,8 @@ impl MockZerobusServer {
         *self.persistent_open_fault.lock().await = None;
         self.fail_persistent_ack_once.store(false, Ordering::SeqCst);
         *self.inserts.lock().await = InsertState::default();
+        self.reject_persistent_open_once
+            .store(false, Ordering::SeqCst);
     }
 }
 
@@ -746,6 +760,12 @@ impl Zerobus for MockZerobusServer {
             .lock()
             .await
             .push(capture_auth_headers(request.metadata()));
+        if self
+            .reject_persistent_open_once
+            .swap(false, Ordering::SeqCst)
+        {
+            return Err(Status::unauthenticated("stale token"));
+        }
         let mut inbound = request.into_inner();
         let (tx, rx) = mpsc::channel(100);
         let offsets = Arc::clone(&self.persistent_offsets);
@@ -1014,6 +1034,7 @@ async fn start_mock_server_inner(
         persistent_open_fault: Arc::clone(&mock_server.persistent_open_fault),
         fail_persistent_ack_once: Arc::clone(&mock_server.fail_persistent_ack_once),
         inserts: Arc::clone(&mock_server.inserts),
+        reject_persistent_open_once: Arc::clone(&mock_server.reject_persistent_open_once),
     };
 
     let addr: std::net::SocketAddr = "127.0.0.1:0".parse()?;

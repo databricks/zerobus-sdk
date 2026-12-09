@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from zerobus import PersonalAccessToken
+from zerobus import FederatedToken, PersonalAccessToken
 from zerobus import _zerobus_core as core
 from zerobus.sdk import aio, sync
 
@@ -65,9 +65,63 @@ class TestBuilderValidation:
         assert builder._personal_access_token == PAT
         builder._native_args()
 
-        builder.oauth("id", "secret")
-        assert builder._personal_access_token is None
+        builder.federated_auth(FederatedToken(idp_token_supplier=lambda: "jwt"))
+        assert builder._personal_access_token is None and builder._federated is not None
         builder._native_args()
+
+        builder.headers_provider(_Headers())
+        assert builder._federated is None
+        builder.federated_auth(FederatedToken(idp_token_supplier=lambda: "jwt"))
+        assert builder._headers_provider is None
+        builder._native_args()
+
+        builder.oauth("id", "secret")
+        assert builder._federated is None
+        builder._native_args()
+
+    @pytest.mark.parametrize("bad", [None, lambda: "jwt", PersonalAccessToken(PAT), "jwt"])
+    def test_federated_auth_requires_a_federated_token(self, sdk, bad):
+        builder = sdk.persistent_stream_builder().table("c.s.t").json().oauth("id", "secret")
+        with pytest.raises(ValueError, match="FederatedToken"):
+            builder.federated_auth(bad)
+        # A rejected call leaves the earlier authentication in place.
+        assert builder._client_id == "id" and builder._federated is None
+        builder._native_args()
+
+    @pytest.mark.parametrize("client_id", [None, "sp-client-id"])
+    def test_federated_auth_builds_a_fresh_supplier_per_open(self, sdk, mode, client_id, monkeypatch):
+        # Like create_stream(auth=...): one native handle per build()/resume(), with the
+        # SDK's sync/async policy and the token's stable cache identity.
+        built = []
+        real = core.IdpSupplier
+
+        def recording(callback, allow_async, cache_identity):
+            handle = real(callback, allow_async, cache_identity)
+            built.append((handle, callback, allow_async, cache_identity))
+            return handle
+
+        settings_kwargs = []
+        real_settings = core.PersistentStreamSettings
+
+        def recording_settings(**kwargs):
+            settings_kwargs.append(kwargs)
+            return real_settings(**kwargs)
+
+        monkeypatch.setattr(core, "IdpSupplier", recording)
+        monkeypatch.setattr(core, "PersistentStreamSettings", recording_settings)
+        token = FederatedToken(idp_token_supplier=lambda: "jwt", databricks_client_id=client_id)
+        builder = sdk.persistent_stream_builder().table("c.s.t").federated_auth(token).json()
+        builder._native_args()
+        builder._native_args()
+
+        assert [k["databricks_client_id"] for k in settings_kwargs] == [client_id, client_id]
+        assert [k["idp_supplier"] for k in settings_kwargs] == [b[0] for b in built]
+
+        assert len(built) == 2 and built[0][0] is not built[1][0]
+        for _, callback, allow_async, cache_identity in built:
+            assert callback is token.idp_token_supplier
+            assert allow_async is (mode == "aio")
+            assert cache_identity == token._cache_identity
 
     @pytest.mark.parametrize("token", [PAT, PersonalAccessToken(PAT)])
     def test_personal_access_token_accepts_str_or_wrapper(self, sdk, token):
@@ -143,6 +197,7 @@ class TestBuilderValidation:
         chained = (
             builder.table("c.s.t")
             .oauth("id", "secret")
+            .federated_auth(FederatedToken(idp_token_supplier=lambda: "jwt"))
             .json()
             .recovery(True)
             .recovery_timeout_ms(1)
@@ -175,6 +230,7 @@ class TestValidConfiguration:
     AUTH_SETTERS = {
         "headers_provider": lambda builder: builder.headers_provider(_Headers()),
         "personal_access_token": lambda builder: builder.personal_access_token(PAT),
+        "federated_auth": lambda builder: builder.federated_auth(FederatedToken(idp_token_supplier=lambda: "jwt")),
     }
 
     @classmethod
@@ -253,9 +309,30 @@ class TestNativeValidation:
             core.PersistentStreamSettings(client_id="id", client_secret="s", headers_provider=_Headers()),
             core.PersistentStreamSettings(personal_access_token=PAT, client_id="id", client_secret="s"),
             core.PersistentStreamSettings(personal_access_token=PAT, headers_provider=_Headers()),
+            core.PersistentStreamSettings(idp_supplier=self._supplier(), client_id="id", client_secret="s"),
+            core.PersistentStreamSettings(idp_supplier=self._supplier(), personal_access_token=PAT),
+            core.PersistentStreamSettings(idp_supplier=self._supplier(), headers_provider=_Headers()),
         ):
             with pytest.raises(ValueError, match="exactly one authentication method"):
                 sdk.open_persistent_stream(props, settings)
+
+    @staticmethod
+    def _supplier():
+        return core.IdpSupplier(lambda: "jwt", False, "cache-id")
+
+    @pytest.mark.parametrize("native", ["sync", "aio"])
+    def test_federated_conflicts_rejected_by_both_native_sdks(self, native):
+        # The async open resolves its settings before creating the future, so the check
+        # raises synchronously on both native SDKs.
+        sdk = getattr(core, native).ZerobusSdk(*SDK_ARGS)
+        settings = core.PersistentStreamSettings(idp_supplier=self._supplier(), client_id="id", client_secret="s")
+        with pytest.raises(ValueError, match="exactly one authentication method"):
+            sdk.open_persistent_stream(core.TableProperties("c.s.t"), settings)
+
+    def test_databricks_client_id_requires_federation(self):
+        settings = core.PersistentStreamSettings(client_id="id", client_secret="s", databricks_client_id="sp")
+        with pytest.raises(ValueError, match="databricks_client_id is only valid with federated"):
+            core.sync.ZerobusSdk(*SDK_ARGS).open_persistent_stream(core.TableProperties("c.s.t"), settings)
 
 
 class TestPublicSurface:

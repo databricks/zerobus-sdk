@@ -330,3 +330,202 @@ async def test_async_sdk_with_async_supplier(endpoint, client_id):
     assert len(calls) == 1, "the second create must hit the cache"
     assert len(endpoint.requests) == 1
     assert_exchange(endpoint.requests[0], idp_jwt("async"), client_id)
+
+
+# --- Persistent streams -------------------------------------------------------
+# The persistent builder's federated_auth() reaches the same token exchange and
+# token cache as create_stream(auth=...). build() and resume() exchange first and
+# then fail to connect, like create().
+
+
+def open_persistent(sdk, auth, resume_id=None, table=TABLE):
+    """Builds or resumes a persistent stream; returns the error expected after the exchange."""
+    builder = sdk.persistent_stream_builder().table(table).federated_auth(auth).json().recovery(False)
+    try:
+        builder.build() if resume_id is None else builder.resume(resume_id)
+    except ZerobusException as exc:
+        return exc
+    pytest.fail("the gRPC endpoint refuses connections, so the persistent open must fail")
+
+
+@pytest.mark.parametrize("client_id", [None, SP_CLIENT_ID], ids=["account_level", "workload_identity"])
+@pytest.mark.parametrize("resume_id", [None, "stream-1"], ids=["build", "resume"])
+def test_persistent_exchange_request(sdk, endpoint, client_id, resume_id):
+    supplier = CountingSupplier("persistent")
+    err = open_persistent(sdk, FederatedToken(idp_token_supplier=supplier, databricks_client_id=client_id), resume_id)
+
+    assert type(err) is ZerobusException, f"the refused connect is retryable: {err!r}"
+    assert supplier.calls == 1
+    assert len(endpoint.requests) == 1
+    assert_exchange(endpoint.requests[0], idp_jwt("persistent"), client_id)
+
+
+def test_persistent_shares_the_token_cache_with_create_stream(sdk, endpoint):
+    supplier = CountingSupplier("shared")
+    auth = FederatedToken(idp_token_supplier=supplier)
+
+    create(sdk, auth)
+    errors = [open_persistent(sdk, auth), open_persistent(sdk, auth, resume_id="stream-1")]
+
+    # Each open got past the exchange and failed only on the refused connect.
+    assert [type(e) for e in errors] == [ZerobusException, ZerobusException], errors
+    assert supplier.calls == 1, "build() and resume() must hit the cache create_stream filled"
+    assert len(endpoint.requests) == 1
+
+
+def test_persistent_distinct_tokens_never_share(sdk, endpoint):
+    alice, bob = CountingSupplier("alice"), CountingSupplier("bob")
+
+    open_persistent(sdk, FederatedToken(idp_token_supplier=alice))
+    open_persistent(sdk, FederatedToken(idp_token_supplier=bob))
+
+    assert (alice.calls, bob.calls) == (1, 1)
+    assert [r["form"]["subject_token"] for r in endpoint.requests] == [idp_jwt("alice"), idp_jwt("bob")]
+
+
+@pytest.mark.parametrize("under_running_loop", [False, True], ids=["no_loop", "running_loop"])
+def test_persistent_sync_rejects_async_supplier(sdk, endpoint, under_running_loop):
+    # Under a running loop (a notebook, asyncio.run) the sync builder must still reject the
+    # async supplier rather than schedule it on a loop its blocking open never drives, and
+    # must close the coroutine it got back.
+    import gc
+    import warnings
+
+    async def supplier():
+        return idp_jwt("async")
+
+    def attempt():
+        return open_persistent(sdk, FederatedToken(idp_token_supplier=supplier))
+
+    async def in_loop():
+        return attempt()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        err = asyncio.run(in_loop()) if under_running_loop else attempt()
+        gc.collect()
+
+    assert isinstance(err, NonRetriableException), f"an async supplier on the sync SDK is misuse: {err!r}"
+    assert endpoint.requests == []
+    assert not [w for w in caught if "never awaited" in str(w.message)]
+
+
+@pytest.mark.parametrize("client_id", [None, SP_CLIENT_ID], ids=["account_level", "workload_identity"])
+@pytest.mark.asyncio
+async def test_persistent_async_sdk_with_async_supplier(endpoint, client_id):
+    sdk = AsyncZerobusSdk(host=refused_url(), unity_catalog_url=endpoint.url)
+    calls = []
+
+    async def supplier():
+        calls.append(None)
+        await asyncio.sleep(0)
+        return idp_jwt("async")
+
+    auth = FederatedToken(idp_token_supplier=supplier, databricks_client_id=client_id)
+    for resume_id in (None, "stream-1"):
+        builder = sdk.persistent_stream_builder().table(TABLE).federated_auth(auth).json().recovery(False)
+        with pytest.raises(ZerobusException) as info:
+            await (builder.build() if resume_id is None else builder.resume(resume_id))
+        assert type(info.value) is ZerobusException, f"only the refused connect may fail: {info.value!r}"
+
+    assert len(calls) == 1, "resume() must hit the cache build() filled"
+    assert len(endpoint.requests) == 1
+    assert_exchange(endpoint.requests[0], idp_jwt("async"), client_id)
+
+
+def test_failed_persistent_open_does_not_leak_the_supplier_owner(sdk, endpoint):
+    # A failed build() keeps its frame on the traceback, and the frame keeps the native
+    # settings, which hold the IdpSupplier handle. Saving that exception on the
+    # callback's owner closes a cycle the GC must be able to see:
+    #     owner -> exc -> traceback -> settings -> IdpSupplier -> holder -> callback -> owner
+    import gc
+    import weakref
+
+    class Owner:
+        def get_token(self):
+            return idp_jwt("owner")
+
+    owner = Owner()
+    owner.err = open_persistent(sdk, FederatedToken(idp_token_supplier=owner.get_token))
+    assert owner.err is not None and len(endpoint.requests) == 1
+
+    ref = weakref.ref(owner)
+    del owner
+    gc.collect()
+    assert ref() is None, "a failed persistent open must not leak the callback owner"
+
+
+def _collected(ref, deadline_s=2.0):
+    """Whether ``ref`` dies within ``deadline_s``.
+
+    pyo3-async-runtimes drops its own clone of the asyncio future (which holds the
+    exception, and through its traceback the callback) on a Tokio worker, after it has
+    already woken Python. That decref can land in PyO3's deferred pool a moment later, so
+    poll: a cheap native call drains the pool, then collect. A real leak never dies.
+    """
+    import gc
+
+    import zerobus._zerobus_core as _core
+
+    end = time.monotonic() + deadline_s
+    while True:
+        _core.TableProperties("c.s.t")  # any PyO3 entry point drains the deferred-decref pool
+        gc.collect()
+        if ref() is None or time.monotonic() > end:
+            return ref() is None
+        time.sleep(0.005)
+
+
+@pytest.mark.parametrize("open_kind", ["persistent", "create_stream"])
+def test_failed_async_federated_open_does_not_leak_the_supplier_owner(endpoint, open_kind):
+    # A failed async open must release the callback holder, so an
+    # owner -> exc -> ... -> callback -> owner cycle stays collectable.
+    import weakref
+
+    class Owner:
+        async def get_token(self):
+            return idp_jwt("owner")
+
+    async def run():
+        sdk = AsyncZerobusSdk(host=refused_url(), unity_catalog_url=endpoint.url)
+        owner = Owner()
+        auth = FederatedToken(idp_token_supplier=owner.get_token)
+        try:
+            if open_kind == "persistent":
+                await sdk.persistent_stream_builder().table(TABLE).federated_auth(auth).json().recovery(False).build()
+            else:
+                await sdk.create_stream(table_properties=TableProperties(TABLE), auth=auth, options=options())
+        except ZerobusException as exc:
+            owner.err = exc
+        return weakref.ref(owner)
+
+    ref = asyncio.run(run())
+    assert len(endpoint.requests) == 1
+    assert _collected(ref), f"a failed async {open_kind} open must not leak the callback owner"
+
+
+def test_persistent_reuses_one_token_across_event_loops(endpoint):
+    # One FederatedToken shared by two asyncio.run() calls: each open binds a fresh supplier
+    # to the loop that is running, so the second loop's supplier still runs (it would talk
+    # to the closed first loop if the handle were memoized).
+    calls = []
+
+    async def supplier():
+        calls.append(None)
+        await asyncio.sleep(0)
+        return idp_jwt("loops", len(calls))
+
+    auth = FederatedToken(idp_token_supplier=supplier)
+
+    async def open_once(table):
+        sdk = AsyncZerobusSdk(host=refused_url(), unity_catalog_url=endpoint.url)
+        builder = sdk.persistent_stream_builder().table(table).federated_auth(auth).json().recovery(False)
+        with pytest.raises(ZerobusException) as info:
+            await builder.build()
+        assert type(info.value) is ZerobusException, info.value
+
+    # Distinct tables are distinct cache slots, so each loop must call its supplier.
+    asyncio.run(open_once(TABLE))
+    asyncio.run(open_once(OTHER_TABLE))
+    assert len(calls) == 2
+    assert len(endpoint.requests) == 2

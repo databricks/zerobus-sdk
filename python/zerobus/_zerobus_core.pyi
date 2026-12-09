@@ -187,6 +187,8 @@ class PersistentStreamSettings:
         client_secret: Optional[str] = None,
         headers_provider: Optional[Any] = None,
         personal_access_token: Optional[str] = None,
+        idp_supplier: Optional["IdpSupplier"] = None,
+        databricks_client_id: Optional[str] = None,
         recovery: Optional[bool] = None,
         recovery_timeout_ms: Optional[int] = None,
         recovery_backoff_ms: Optional[int] = None,
@@ -253,7 +255,8 @@ class IdpSupplier:
     """
     Opaque, short-lived handle wrapping one external-IdP token supplier.
 
-    Rebuilt per create_stream from a FederatedToken's idp_token_supplier callback
+    Rebuilt per create_stream (and per persistent build() / resume()) from a
+    FederatedToken's idp_token_supplier callback
     and bound to that SDK's event loop and sync/async policy (via allow_async).
     Cross-stream cache sharing is preserved by cache_identity, the owning
     FederatedToken's stable per-instance id, which partitions the account-level

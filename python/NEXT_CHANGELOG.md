@@ -6,6 +6,14 @@
 
 ### New Features and Improvements
 
+- Persistent stream builders (sync and async) accept external-IdP federation with
+  `federated_auth(FederatedToken(...))`, the same `FederatedToken` that
+  `create_stream(auth=...)` takes. `build()` and `resume()` use the same token exchange
+  and token cache as `create_stream()`, so reusing one `FederatedToken` shares its
+  exchanged token across them. As with `create_stream()`, each open builds its own
+  native supplier, an `async def` supplier needs the async SDK, and the last
+  authentication setter wins.
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
   `recovery_backoff_ms` interval. The wait is never shorter than `recovery_backoff_ms`;

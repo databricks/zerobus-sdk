@@ -315,10 +315,28 @@ pub struct PersistentStream {
     /// Captured when the stream opens; neither value changes afterwards.
     stream_id: Option<String>,
     resume_watermark: Option<i64>,
+    /// For a federated stream, a strong reference to the IdP callback holder (the native
+    /// supplier holds only a weak one), so recovery can still mint a token. Exposed to the
+    /// cyclic GC so an `owner -> stream -> holder -> callback -> owner` cycle is
+    /// collectable. `None` for the other authentication methods.
+    idp_holder: Option<Py<IdpCallbackHolder>>,
 }
 
 #[pymethods]
 impl PersistentStream {
+    /// Let the cyclic GC see the strong reference to the IdP callback holder.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Some(holder) = &self.idp_holder {
+            visit.call(holder)?;
+        }
+        Ok(())
+    }
+
+    /// Drop the strong reference when the GC breaks a cycle (the stream is being torn down).
+    fn __clear__(&mut self) {
+        self.idp_holder = None;
+    }
+
     /// The durable stream identity. Persist it to resume the stream later.
     #[getter]
     fn stream_id(&self) -> Option<String> {
@@ -411,6 +429,14 @@ impl PersistentStream {
             Ok(())
         })
     }
+}
+
+/// Drop a Python reference with the interpreter attached. A failed open runs on a Tokio
+/// worker; dropped there without the interpreter, the IdP callback holder's decref would
+/// wait in PyO3's deferred pool, so a saved failure would keep the callback's owner
+/// uncollectable until some later call drained that pool.
+fn release_attached<T>(value: T) {
+    Python::attach(|_| drop(value));
 }
 
 // =============================================================================
@@ -587,12 +613,22 @@ impl ZerobusSdk {
             .clone_ref(py);
 
         future_into_py(py, async move {
-            let sdk_guard = sdk.read().await;
-            let builder = sdk_guard.stream_builder();
-            let builder = builder.federated_auth(supplier, databricks_client_id);
-            let builder = apply_table_and_format(builder, &table_properties);
-            let builder = apply_grpc_options(builder, &opts)?;
-            let stream = builder.build().await.map_err(map_error)?;
+            let opened: PyResult<_> = async {
+                let sdk_guard = sdk.read().await;
+                let builder = sdk_guard.stream_builder();
+                let builder = builder.federated_auth(supplier, databricks_client_id);
+                let builder = apply_table_and_format(builder, &table_properties);
+                let builder = apply_grpc_options(builder, &opts)?;
+                builder.build().await.map_err(map_error)
+            }
+            .await;
+            let stream = match opened {
+                Ok(stream) => stream,
+                Err(err) => {
+                    release_attached(idp_holder);
+                    return Err(err);
+                }
+            };
             Ok(ZerobusStream {
                 inner: Arc::new(RwLock::new(stream)),
                 format,
@@ -611,20 +647,25 @@ impl ZerobusSdk {
         resume_stream_id: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let sdk = self.inner.clone();
-        let config = PersistentConfig::resolve(py, settings, table_properties)?;
+        let mut config = PersistentConfig::resolve(py, settings, table_properties)?;
         let format = config.format();
+        let idp_holder = config.take_idp_holder();
 
         future_into_py(py, async move {
             let sdk_guard = sdk.read().await;
-            let stream = config
-                .open(&sdk_guard, resume_stream_id)
-                .await
-                .map_err(map_error)?;
+            let stream = match config.open(&sdk_guard, resume_stream_id).await {
+                Ok(stream) => stream,
+                Err(err) => {
+                    release_attached(idp_holder);
+                    return Err(map_error(err));
+                }
+            };
             Ok(PersistentStream {
                 stream_id: stream.stream_id().map(str::to_owned),
                 resume_watermark: stream.resume_watermark(),
                 inner: Arc::new(RwLock::new(stream)),
                 format,
+                idp_holder,
             })
         })
     }
@@ -696,10 +737,13 @@ impl ZerobusSdk {
         future_into_py(py, async move {
             let guard = old_stream_inner.read().await;
             let sdk_guard = sdk.read().await;
-            let new_stream = sdk_guard
-                .recreate_stream(&*guard)
-                .await
-                .map_err(map_error)?;
+            let new_stream = match sdk_guard.recreate_stream(&*guard).await {
+                Ok(stream) => stream,
+                Err(err) => {
+                    release_attached(idp_holder);
+                    return Err(map_error(err));
+                }
+            };
 
             Ok(ZerobusStream {
                 inner: Arc::new(RwLock::new(new_stream)),
