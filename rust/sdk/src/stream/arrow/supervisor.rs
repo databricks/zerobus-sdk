@@ -319,7 +319,8 @@ impl Supervisor {
                     // routine: the old connection is already closed and anything unacknowledged
                     // is replayed, so it waits only a short jitter. If that reconnect fails it
                     // becomes a transient failure and backs off normally. A failure waits at
-                    // least the server's RetryInfo delay, when it sent one.
+                    // least the server's RetryInfo delay (or token endpoint Retry-After),
+                    // when it sent one.
                     let backoff = if matches!(reconnect_reason, ReconnectReason::ServerRotation) {
                         rotation_backoff_delay(self.options.recovery_backoff_ms)
                     } else {

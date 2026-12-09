@@ -27,6 +27,13 @@
 
 ### Bug Fixes
 
+- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
+  attempt.
+  Migration: the error is now `ZerobusException` instead of
+  `NonRetriableException`; update code that caught `NonRetriableException` for a
+  token 408 or 429.
+
 - A `FederatedToken` whose `idp_token_supplier` returns an empty or
   whitespace-only string now fails `create_stream` with `NonRetriableException`.
   Before, the SDK sent an empty `subject_token` to the token endpoint.
@@ -39,6 +46,9 @@
   mock token endpoint, covering the exchange request in both modes, token caching
   and isolation, refresh, supplier errors, and token-endpoint errors, on the sync
   and async SDKs.
+- Added testing-only private `_no_tls` and `_no_auth` hooks to the sync `ZerobusSdk`
+  for the Layer-1 conformance test harness. They work only in a wheel built with
+  `--features testing`; otherwise they raise `ValueError`.
 
 ### Breaking Changes
 

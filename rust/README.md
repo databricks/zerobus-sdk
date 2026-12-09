@@ -234,6 +234,8 @@ zerobus_rust_sdk/
 │   │   ├── proxy_tests.rs              # HTTP proxy tests
 │   │   ├── arrow_tests.rs              # Arrow Flight test suite
 │   │   ├── multiplexed_stream_tests.rs # Multiplexed stream test suite
+│   │   ├── unary_tests.rs              # Unary client test suite
+│   │   ├── unary_live_tests.rs         # Unary client against a real server
 │   │   └── utils.rs                    # Shared test utilities
 │   └── Cargo.toml
 │
@@ -511,7 +513,7 @@ async fn example(sdk: ZerobusSdk) -> ZerobusResult<()> {
 
 ### OAuth Tokens for Other Clients
 
-`DefaultTokenFactory::get_token_with_expiry` mints the same table-scoped OAuth token the SDK uses for its streams and returns it with its expiry. Use it to authenticate clients of Zerobus' other [API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols), such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new token, so call it from the client's refresh hook. The workspace URL must use `https`, and `schema::SchemaFetchOptions` sets the request timeout (30 seconds by default).
+`DefaultTokenFactory::get_token_with_expiry` mints the same table-scoped OAuth token the SDK uses for its streams and returns it with its expiry. Use it to authenticate clients of Zerobus' other [API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols), such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new token, so call it from the client's refresh hook. The workspace URL must use `https`, and `schema::SchemaFetchOptions` sets the request timeout (30 seconds by default). Neither `get_token`, `get_token_with_expiry` nor `schema::fetch_uc_read_token` retries: a token endpoint 408 or 429 returns a retryable `TokenTemporarilyUnavailable` (with the server's `Retry-After` hint, capped at 60 s), which you can retry after that wait.
 
 For example, an [rdkafka](https://crates.io/crates/rdkafka) producer writing to Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka) can authenticate with SASL/OAUTHBEARER:
 
@@ -1303,7 +1305,7 @@ How a call behaves:
 - **All-or-nothing:** one invalid record rejects the whole batch.
 - **Validation:** every record must be exactly one JSON object. Otherwise the call fails with `InvalidArgument`, names the 0-based index of a bad record, and sends nothing. Field names and types are checked by the server.
 - **Size limit:** `max_ingest_payload_bytes` applies to the whole request body, including the brackets and commas. A larger batch fails with `InvalidArgument` before any network I/O.
-- **Retries:** a retryable error is retried `recovery_retries` times. Each retry waits `recovery_backoff_ms` plus random jitter of up to the same amount, or at least the server's `RetryInfo` delay after a `ResourceExhausted` rejection. A retried batch can be written twice if an earlier attempt reached the server (at-least-once). With `recovery(false)`, nothing is retried, so the SDK never writes a batch twice.
+- **Retries:** a retryable error is retried `recovery_retries` times. Each retry waits `recovery_backoff_ms` plus random jitter of up to the same amount, or at least the server's `RetryInfo` delay after a `ResourceExhausted` rejection, or at least a token endpoint's `Retry-After` after a 408 or 429 (honored up to 60 s; at the cap, with the default 2 s backoff, a retry waits 60 to 120 s). A retried batch can be written twice if an earlier attempt reached the server (at-least-once). With `recovery(false)`, nothing is retried, so the SDK never writes a batch twice.
 - **Timeout:** `server_lack_of_ack_timeout_ms` bounds each attempt, from getting the headers until the server confirms the batch.
 - **Errors:** a failed call returns `ZerobusError::UnaryIngestError` with the gRPC status. An attempt that timed out has `GrpcCode::DeadlineExceeded`. If getting the headers fails, the call returns the headers provider's error instead, such as `TokenFetchError`, after retrying it if it is retryable. A server that can't be reached, for example after a DNS, connection or TLS handshake failure, returns `UnaryIngestError` with `GrpcCode::Unavailable`, which is retried. TLS file content that the SDK can't use, such as a certificate that doesn't match the key during a rotation, or a proxy connector that can't be set up returns `ChannelCreationError`, which is retried. Settings the SDK can't use return `InvalidArgument`, are not retried and send nothing: a missing or unreadable TLS file, unusable TLS material passed as PEM data, or an unparsable proxy URL (on the first call), or a custom header with an invalid name or value. A table name or `authorization` value from the headers provider that isn't a valid HTTP header value returns `InvalidTableName` or `InvalidUCTokenError`, which is not retried.
 - **Records:** the same JSON record types as streams: `JsonValue`, `JsonString`, or `String`.
@@ -1354,7 +1356,7 @@ shared multiplexing is recommended there to reduce connection overhead.
 | `max_inflight_requests` | `usize` | 1,000,000 | Maximum unacknowledged requests in flight. For a mux, this is divided evenly across sub-streams using integer division. |
 | `recovery` | `bool` | true | Enable automatic stream recovery on failure. With `false`, a lost stream is not reconnected and `recovery_retries` is ignored, so the first open is not retried either unless `create_retries` is set |
 | `recovery_timeout_ms` | `u64` | 15,000 | Timeout for recovery operations (ms) |
-| `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
+| `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `recovery_retries` | `u32` | 4 | Maximum number of recovery attempts. Reconnects after a lost stream always use it. The first open uses it too while `create_retries` is unset and `recovery` is on |
 | `create_retries` | `Option<u32>` | `None` | Maximum number of retries of the first open (`build()`, `recreate_stream()`, or `resume()` on a persistent stream). `Some(n)` applies even with `recovery(false)`. `None` uses `recovery_retries` when `recovery` is on and no retries when it is off. Reconnects are not affected. See [fail fast on open](#fail-fast-on-open-keep-reconnects) |
 | `server_lack_of_ack_timeout_ms` | `u64` | 60,000 | Timeout waiting for server acks (ms) |
@@ -1371,7 +1373,7 @@ shared multiplexing is recommended there to reduce connection overhead.
 | `max_inflight_batches` | `usize` | 1,000 | Maximum accepted batches awaiting acknowledgment; bounds memory and applies backpressure |
 | `recovery` | `bool` | true | Reconnect and replay unacknowledged batch suffixes after retryable failures. With `false`, a lost stream is not reconnected and `recovery_retries` is ignored, so the first open is not retried either unless `create_retries` is set |
 | `recovery_timeout_ms` | `u64` | 15,000 | Timeout for one recovery attempt (ms) |
-| `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); the first reconnect after a clean server rotation waits only a random 0 to 250 ms (at most this value) |
+| `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; the first reconnect after a clean server rotation waits only a random 0 to 250 ms (at most this value) |
 | `recovery_retries` | `u32` | 4 | Maximum recovery attempts. Reconnects after a lost stream always use it. The first open (`build_arrow()`) uses it too while `create_retries` is unset and `recovery` is on |
 | `create_retries` | `Option<u32>` | `None` | Maximum number of retries of the first open (`build_arrow()` or `recreate_arrow_stream()`). `Some(n)` applies even with `recovery(false)`. `None` uses `recovery_retries` when `recovery` is on and no retries when it is off. Reconnects are not affected. See [fail fast on open](#fail-fast-on-open-keep-reconnects) |
 | `server_lack_of_ack_timeout_ms` | `u64` | 60,000 | Maximum pending lifetime for the oldest submitted batch on an active connection |
@@ -1477,10 +1479,11 @@ Auto-recovered if `recovery` is enabled:
 - Temporary server errors
 - Stream closed by server
 - `ChannelCreationError` - The SDK couldn't open a channel, for example while TLS certificate files are being replaced
+- `TokenTemporarilyUnavailable` - The OAuth token endpoint returned a 408 or 429. The SDK honors the response's `Retry-After` header, capped at 60 s. A retry waits between the larger of the hint and `recovery_backoff_ms` and twice that value (60 to 120 s at the cap with the default 2 s backoff). Without a usable hint, the normal backoff applies. With the defaults, four retries of a first stream open or unary call can add up to 8 minutes of backoff, excluding attempt time. A lost gRPC stream can also wait once before its first reconnect. Lower `create_retries` for a first open or `recovery_retries` for recovery and unary calls to fail sooner.
 
 ### Non-Retryable Errors
 Require manual intervention:
-- `InvalidUCTokenError` - Invalid OAuth credentials
+- `InvalidUCTokenError` - Invalid OAuth credentials; a token endpoint 408 or 429 is not this error — it returns the retryable `TokenTemporarilyUnavailable` instead
 - `InvalidTableName` - Table doesn't exist or invalid format
 - `InvalidZerobusEndpointError` - The Zerobus endpoint isn't a valid URI
 - `InvalidArgument` - Invalid parameters, schema mismatch, or payload too large (see [Payload Size Limit](#payload-size-limit))
@@ -1678,6 +1681,12 @@ Run tests with logs:
 
 ```bash
 cargo test -p tests -- --nocapture
+```
+
+`tests/src/unary_live_tests.rs` tests the unary client against a real Zerobus server instead. Like the Java and TypeScript integration tests, it runs only when `ZEROBUS_SERVER_ENDPOINT`, `DATABRICKS_WORKSPACE_URL`, `ZEROBUS_TABLE_NAME`, `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET` are set, and otherwise passes without doing anything. `make test` also runs it whenever these variables are set. The table needs the columns `device_name STRING, temp INT, humidity BIGINT`, and the service principal needs `USE CATALOG` on the catalog, `USE SCHEMA` on the schema, and `MODIFY` and `SELECT` on the table:
+
+```bash
+cargo test -p tests --test unary_live_tests -- --nocapture
 ```
 
 ## Best Practices

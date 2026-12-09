@@ -29,6 +29,12 @@
 
 ### Bug Fixes
 
+- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
+  attempt.
+  Migration: `ZerobusException::is_retryable()` is now `true` for this error;
+  update code that treated a token 408 or 429 as non-retryable.
+
 ### Documentation
 
 - Documented the GCP workspace URL and Zerobus endpoint formats. The formats for
@@ -40,6 +46,22 @@
 ### Internal Changes
 
 ### Breaking Changes
+
+- A custom `HeadersProvider` can now report a temporary failure. Throw
+  `ZerobusException` with `is_retryable` set to true from `get_headers()` and
+  the SDK retries it when `recovery` is enabled and retry attempts remain
+  (`recovery_retries`). Other exceptions stay permanent. Migration: a provider
+  that already throws a retryable `ZerobusException` was failing the stream at
+  once; it now retries. Throw a non-retryable `ZerobusException` or another
+  exception type to keep the old behavior. When recovery is off or retries are
+  spent, the caller gets the retryable error `Token fetch failed: Headers
+  provider error: <msg>`, not `Invalid argument: Headers provider error:
+  <msg>.`. A prebuilt `ZEROBUS_FFI_LIBRARY` must match the C++ SDK version;
+  replace it with the matching library when upgrading.
+- Arrow stream creation errors report the right `is_retryable()` value. A
+  temporary failure, such as a retryable headers provider error, throws
+  `ZerobusException` with `is_retryable()` true. Bad input stays non-retryable.
+  Migration: check `is_retryable()` and retry temporary creation errors.
 
 ### Deprecations
 

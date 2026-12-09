@@ -1,0 +1,122 @@
+"""Tests for the testing-only ``_no_tls`` / ``_no_auth`` knobs of the sync SDK.
+
+The dispatch tests use a fake native ``_inner`` so no network or server is needed.
+"""
+
+import pytest
+
+from zerobus import (
+    FederatedToken,
+    NonRetriableException,
+    StreamConfigurationOptions,
+    TableProperties,
+    ZerobusException,
+    ZerobusSdk,
+)
+from zerobus import _zerobus_core as core
+
+
+class _FakeInner:
+    """Records which native create_stream_* method the wrapper dispatched to."""
+
+    def __init__(self):
+        self.calls = []
+
+    def create_stream_no_auth(self, table_properties, options):
+        self.calls.append(("no_auth", table_properties, options))
+        return object()
+
+    def __getattr__(self, name):
+        # Any other native call is a test failure: record it so the test can assert none.
+        def _native(*args, **kwargs):
+            self.calls.append((name, args, kwargs))
+            return object()
+
+        return _native
+
+
+class _Headers(core.HeadersProvider):
+    def get_headers(self):
+        return []
+
+
+def _props():
+    return TableProperties("cat.sch.tbl")
+
+
+def _sync_sdk_with_fake():
+    sdk = ZerobusSdk(host="https://example", unity_catalog_url="https://example")
+    fake = _FakeInner()
+    sdk._inner = fake
+    return sdk, fake
+
+
+class TestNoAuth:
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"client_id": "id"},
+            {"client_secret": "secret"},
+            {"client_id": "id", "client_secret": "secret"},
+            {"auth": FederatedToken(lambda: "t")},
+            {"headers_provider": _Headers()},
+        ],
+    )
+    def test_rejects_other_auth_without_native_call(self, kwargs):
+        sdk, fake = _sync_sdk_with_fake()
+        with pytest.raises(ValueError, match="_no_auth=True cannot be combined"):
+            sdk.create_stream(table_properties=_props(), _no_auth=True, **kwargs)
+        assert fake.calls == []
+
+    def test_requires_table_properties(self):
+        sdk, fake = _sync_sdk_with_fake()
+        with pytest.raises(ValueError, match="table_properties is required"):
+            sdk.create_stream(_no_auth=True)
+        assert fake.calls == []
+
+    def test_dispatches_to_create_stream_no_auth(self):
+        sdk, fake = _sync_sdk_with_fake()
+        props = _props()
+        opts = StreamConfigurationOptions(recovery=False)
+        sdk.create_stream(table_properties=props, options=opts, _no_auth=True)
+        assert fake.calls == [("no_auth", props, opts)]
+
+    def test_native_always_has_create_stream_no_auth(self):
+        # Present in every wheel, so a default wheel raises a clear error, not AttributeError.
+        assert hasattr(core.sync.ZerobusSdk, "create_stream_no_auth")
+
+
+def _is_testing_build():
+    try:
+        ZerobusSdk("http://127.0.0.1:1", "", _no_tls=True)
+    except ValueError:
+        return False
+    return True
+
+
+class TestNoTls:
+    @pytest.mark.skipif(_is_testing_build(), reason="wheel built with --features testing")
+    def test_rejected_without_testing_feature(self):
+        with pytest.raises(ValueError, match="testing-only"):
+            ZerobusSdk("http://127.0.0.1:1", "", _no_tls=True)
+
+    @pytest.mark.skipif(_is_testing_build(), reason="wheel built with --features testing")
+    def test_no_auth_native_rejected_without_testing_feature(self):
+        sdk = ZerobusSdk("https://example", "https://example")
+        with pytest.raises(ValueError, match="testing-only"):
+            sdk.create_stream(table_properties=_props(), _no_auth=True)
+
+    @pytest.mark.skipif(not _is_testing_build(), reason="needs a wheel built with --features testing")
+    def test_no_auth_reaches_network_in_testing_build(self):
+        # Runs the real `testing` body of the native create_stream_no_auth: on a working
+        # build the refused port yields a plain retryable ZerobusException; if the
+        # harness's .no_auth() hook were lost, stream creation would fail first with a
+        # non-retryable missing-auth error, which the assert below catches.
+        sdk = ZerobusSdk("http://127.0.0.1:1", "", _no_tls=True)
+        with pytest.raises(ZerobusException) as info:
+            sdk.create_stream(
+                table_properties=_props(),
+                options=StreamConfigurationOptions(recovery=False),
+                _no_auth=True,
+            )
+        assert not isinstance(info.value, NonRetriableException)

@@ -47,6 +47,21 @@
 
 ### Bug Fixes
 
+- OAuth token endpoint responses with HTTP 408 (Request Timeout) or 429 (Too Many
+  Requests) are now retried as transient failures instead of failing immediately as a
+  non-retryable `InvalidUCTokenError`. They now return the new, retryable
+  `ZerobusError::TokenTemporarilyUnavailable`. The response's `Retry-After` header
+  (delta-seconds or HTTP-date) is honored as the retry's minimum wait, capped at 60
+  seconds: a retry waits between the larger of the hint and `recovery_backoff_ms`, and
+  twice that (60–120 seconds at the cap with the default 2-second backoff). The SDK's
+  standalone `DefaultTokenFactory::get_token`, `get_token_with_expiry`, and
+  `schema::fetch_uc_read_token` still make one attempt and don't retry; they now
+  return the retryable variant
+  ([#1126](https://github.com/databricks/zerobus-sdk/issues/1126)). Migration:
+  update code that matched `InvalidUCTokenError` or relied on `!is_retryable()` for
+  a token 408 or 429 to handle the retryable `TokenTemporarilyUnavailable`; stream
+  creation (`build()`, `build_arrow()`) and unary calls now retry instead of failing
+  immediately.
 - Reconnect Arrow Flight streams within a random 0–250 ms (at most
   `recovery_backoff_ms`) after a server-requested graceful rotation, instead of
   waiting about `recovery_backoff_ms` (2 seconds by default) first. Ingestion no
@@ -90,6 +105,15 @@
   mock gRPC server and cover the exchange request in both modes, token caching
   and isolation, refresh, auth rejection, and token-endpoint errors. The mock
   token endpoint now records each request.
+- Added integration tests for the unary client against the mock server, which
+  now scripts `InsertRecords` replies and records each call. They cover the
+  request body and headers, client-side validation, retries and their backoff,
+  authentication and headers provider failures, timeouts, connection sharing,
+  reconnects, HTTP/2 keepalive through a black-holing proxy, and concurrent
+  calls from many tasks and OS threads.
+- Added live tests for the unary client against a real Zerobus server. Like
+  the Java and TypeScript integration tests, they run only when the
+  connection environment variables are set, including under `make test`.
 
 ### Breaking Changes
 
@@ -97,6 +121,9 @@
 
 ### API Changes
 
+- Added `ZerobusError::TokenTemporarilyUnavailable { status, retry_after }`
+  (`#[non_exhaustive]`), returned for a token endpoint 408 or 429. It is retryable,
+  and `retry_after` holds the `Retry-After` wait, capped at 60 seconds.
 - Added `StreamBuilder::create_retries(u32)`,
   `PersistentStreamBuilder::create_retries(u32)` (`eos` feature), and the
   `create_retries: Option<u32>` field on `StreamConfigurationOptions` and
@@ -106,3 +133,6 @@
   client_id, client_secret, workspace_id, options: &SchemaFetchOptions)` and the
   `OAuthToken` struct (`access_token`, `expires_at`), whose `Debug` output redacts
   the access token.
+- Added `ZerobusSdkBuilder::unary_keepalive()` behind the `testing` feature, for
+  tests that need a dead unary connection detected quickly. Production unary
+  clients always use a 30 s keepalive interval and a 10 s timeout.
