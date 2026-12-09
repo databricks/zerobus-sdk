@@ -196,6 +196,11 @@ func WithRecoveryRetries(n int) StreamOption {
 // is available only while a first-open retry remains. The built-in PAT provider
 // cannot refresh, so its auth rejections are never retried.
 //
+// Each retry waits as WithRecoveryBackoff sets: between the base and twice it,
+// or between a longer server RetryInfo delay and twice that. Each attempt is
+// bounded by WithRecoveryTimeout. Both apply with recovery disabled too. With
+// the defaults, a retry waits 2 to 4 s and an attempt can run for up to 15 s.
+//
 // With WithWaitForReady, CreateStream returns a terminal first-open error.
 // Otherwise first-open runs asynchronously; after a failure it can surface on
 // an ingest call, Flush, or WaitForOffset, or via the ack callback for queued
