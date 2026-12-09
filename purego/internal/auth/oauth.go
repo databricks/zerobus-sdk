@@ -325,6 +325,12 @@ func (p *OAuthTokenProvider) Invalidate(_ context.Context, tableName string) {
 	p.cache.invalidate(p.clientID, p.clientSecret, strings.TrimSpace(tableName), p.cacheScope())
 }
 
+// invalidateToken drops the cached token for tableName only while the cached
+// token equals token. It is the per-attempt counterpart of Invalidate.
+func (p *OAuthTokenProvider) invalidateToken(tableName, token string) {
+	p.cache.invalidateToken(p.clientID, p.clientSecret, strings.TrimSpace(tableName), p.cacheScope(), token)
+}
+
 // maxTokenResponseBytes bounds how much of an OAuth success response body is
 // decoded, so a misbehaving server can't force an unbounded read or allocation.
 // A table-scoped token carries its authorization details and can be several

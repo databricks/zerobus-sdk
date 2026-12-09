@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -138,7 +139,8 @@ func steps(codes ...codes.Code) []unaryStep {
 }
 
 // unaryServer answers InsertRecords with the scripted steps in order (OK once
-// the script runs out), records every call, and optionally blocks.
+// the script runs out), records every call, and optionally blocks. hold, if
+// set, runs for call n (1-based) before the reply and may block.
 type unaryServer struct {
 	echoServer
 
@@ -147,6 +149,7 @@ type unaryServer struct {
 	calls  []unaryCall
 	block  bool
 	peers  chan string
+	hold   func(n int)
 }
 
 type unaryCall struct {
@@ -172,12 +175,16 @@ func (s *unaryServer) InsertRecords(ctx context.Context, req *zerobuspb.InsertRe
 		step, s.script = s.script[0], s.script[1:]
 	}
 	block := s.block
+	n, hold := len(s.calls), s.hold
 	s.mu.Unlock()
 	// Sent after the call is recorded, so a test woken by it sees the call.
 	if s.peers != nil {
 		if p, ok := peer.FromContext(ctx); ok {
 			s.peers <- p.Addr.String()
 		}
+	}
+	if hold != nil {
+		hold(n)
 	}
 	if block {
 		<-ctx.Done()
@@ -566,6 +573,73 @@ func TestUnaryClientAuthRejectionInvalidatesAndRetriesOnce(t *testing.T) {
 	}
 	if n := provider2.invalidates.Load(); n != 2 {
 		t.Fatalf("invalidates = %d, want 2", n)
+	}
+}
+
+// An older attempt's auth rejection arrives after a newer call has re-minted
+// the token. Only the token the older attempt sent may be dropped.
+func TestUnaryClientLateAuthRejectionKeepsNewerToken(t *testing.T) {
+	uc, mints := newTokenEndpoint(t, http.StatusOK, 3600)
+	arrived := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseCall := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseCall)
+	// Call 1 (older attempt) is held, then rejected. Call 2 (newer call) is
+	// rejected, its retry (call 3) succeeds, and the older call's retry (call 4)
+	// succeeds.
+	srv := &unaryServer{
+		script: steps(codes.Unauthenticated, codes.Unauthenticated),
+		hold: func(n int) {
+			if n == 1 {
+				close(arrived)
+				<-release
+			}
+		},
+	}
+	dial, _ := startUnaryServer(t, srv)
+	sdk, err := zerobus.NewWithDial(dial, "https://ws.zerobus.databricks.com", uc.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sdk.Close() })
+	client, err := sdk.NewUnaryClient("main.sales.orders", "client-id", "client-secret",
+		zerobus.WithUnaryJSON(), zerobus.WithUnaryRecoveryBackoff(10*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	older := make(chan error, 1)
+	go func() {
+		_, err := client.IngestRecords(ctxT(t), recs(`{}`))
+		older <- err
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("older attempt never reached the server")
+	}
+
+	if _, err := client.IngestRecords(ctxT(t), recs(`{}`)); err != nil {
+		t.Fatalf("newer call: %v", err)
+	}
+	releaseCall()
+	if err := <-older; err != nil {
+		t.Fatalf("older call: %v", err)
+	}
+
+	if n := mints.Load(); n != 2 {
+		t.Fatalf("token mints = %d, want 2", n)
+	}
+	want := []string{"Bearer tok-1", "Bearer tok-1", "Bearer tok-2", "Bearer tok-2"}
+	calls := srv.recordedCalls()
+	if len(calls) != len(want) {
+		t.Fatalf("calls = %d, want %d", len(calls), len(want))
+	}
+	for i, c := range calls {
+		if c.auth != want[i] {
+			t.Errorf("call %d authorization = %q, want %q", i+1, c.auth, want[i])
+		}
 	}
 }
 

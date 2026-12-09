@@ -382,10 +382,21 @@ func (c *UnaryClient) closedError(attemptErr error) error {
 	return fmt.Errorf("%w (last attempt: %w)", errUnarySDKClosed, attemptErr)
 }
 
+// attemptProvider returns the provider for one attempt. An OAuth provider is
+// shared by concurrent calls, so each attempt gets its own view that
+// invalidates only the token it sent. A custom provider is used as is, and its
+// Invalidate is called as before.
+func (c *UnaryClient) attemptProvider() HeadersProvider {
+	if oauth, ok := c.provider.(*auth.OAuthHeadersProvider); ok {
+		return oauth.ForAttempt()
+	}
+	return c.provider
+}
+
 // sendAttempt makes one attempt, bounded by the per-attempt timeout and ended
 // early by SDK.Close. Getting the headers has half of the timeout, so a stalled
 // token refresh leaves time for the call. After an auth rejection it
-// invalidates the cached credential.
+// invalidates the credential it sent.
 func (c *UnaryClient) sendAttempt(ctx context.Context, body []byte) error {
 	if c.sdk.isClosed() {
 		return errUnarySDKClosed
@@ -395,7 +406,8 @@ func (c *UnaryClient) sendAttempt(ctx context.Context, body []byte) error {
 	stopOnClose := context.AfterFunc(c.sdk.closeCtx, cancel)
 	defer stopOnClose()
 	attemptDeadline, _ := attemptCtx.Deadline()
-	err := c.conn.InsertRecords(attemptCtx, c.tableName, c.provider, body, c.cfg.attemptTimeout/2)
+	provider := c.attemptProvider()
+	err := c.conn.InsertRecords(attemptCtx, c.tableName, provider, body, c.cfg.attemptTimeout/2)
 	if err == nil {
 		return nil
 	}
@@ -403,7 +415,7 @@ func (c *UnaryClient) sendAttempt(ctx context.Context, body []byte) error {
 		(errors.Is(err, authctx.ErrHeadersBudgetExceeded) || !time.Now().Before(attemptDeadline))
 	if transport.IsAuthRejection(err) {
 		// The provider contract requires Invalidate not to block.
-		c.provider.Invalidate(context.WithoutCancel(ctx), c.tableName)
+		provider.Invalidate(context.WithoutCancel(ctx), c.tableName)
 	}
 	if timedOut {
 		return fmt.Errorf("%w: %w", &unaryAttemptTimeout{timeout: c.cfg.attemptTimeout}, err)
