@@ -4,6 +4,10 @@
 
 ### Major Changes
 
+- This version requires a `libzerobus_jni` built from the same release. If you
+  load the library from `java.library.path`, rebuild it before you upgrade. The
+  SDK rejects an older library when it loads.
+
 ### New Features and Improvements
 
 - Added `ZerobusSdkBuilder.producerId(String)`, which sets a producer id: the
