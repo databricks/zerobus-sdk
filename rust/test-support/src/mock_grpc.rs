@@ -106,6 +106,8 @@ pub enum MockResponse {
 /// so a failing assertion never prints a token.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CapturedAuthHeaders {
+    /// Whether an `authorization` header was present, whatever its value's encoding.
+    pub has_authorization: bool,
     pub authorization: Option<String>,
     pub table_name: Option<String>,
 }
@@ -113,6 +115,7 @@ pub struct CapturedAuthHeaders {
 impl std::fmt::Debug for CapturedAuthHeaders {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CapturedAuthHeaders")
+            .field("has_authorization", &self.has_authorization)
             .field(
                 "authorization",
                 &self.authorization.as_ref().map(|_| "<redacted>"),
@@ -130,6 +133,7 @@ fn capture_auth_headers(metadata: &tonic::metadata::MetadataMap) -> CapturedAuth
             .map(str::to_owned)
     };
     CapturedAuthHeaders {
+        has_authorization: metadata.contains_key("authorization"),
         authorization: ascii("authorization"),
         table_name: ascii("x-databricks-zerobus-table-name"),
     }

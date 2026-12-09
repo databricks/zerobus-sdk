@@ -72,8 +72,9 @@ std::string make_order_json(int id, const std::string& customer,
 
 // A custom HeadersProvider is the alternative to OAuth client credentials: the
 // core calls get_headers() whenever it needs fresh headers (possibly from
-// another thread), and you return whatever the endpoint expects — at minimum an
-// "authorization" bearer token and "x-databricks-zerobus-table-name". Throwing
+// another thread), and you return the headers your endpoint needs to
+// authenticate the request, usually an "authorization" bearer token, plus
+// "x-databricks-zerobus-table-name" when the endpoint needs it. Throwing
 // surfaces the message to the core as a headers-provider error. Provider
 // ownership is handed to the FFI, so the caller does not need to retain its own
 // shared_ptr after stream creation. See include/zerobus/headers_provider.hpp

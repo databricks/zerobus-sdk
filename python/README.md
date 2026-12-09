@@ -852,7 +852,7 @@ budget expires.
 
 ### `HeadersProvider`
 
-For custom authentication (e.g. custom token providers), implement `HeadersProvider` and pass it to `create_stream()`. Must include both `authorization` and `x-databricks-zerobus-table-name` headers. You may also override the optional `invalidate(self)` hook to drop cached auth state after the server rejects a token; the SDK calls it so a fresh token is fetched on the next `get_headers()`. See [`examples/`](examples/) for implementation details.
+For custom authentication (e.g. custom token providers), implement `HeadersProvider` and pass it to the SDK. JSON, Protobuf, and Avro streams (gRPC) take the provider via `create_stream()`; the SDK uses the returned headers and adds no `authorization` header of its own, so return the headers your endpoint needs to authenticate the request, usually `authorization`. The SDK also does not add `x-databricks-zerobus-table-name` on gRPC streams, so include it when the endpoint needs it, as the built-in providers do for the Databricks endpoint. Arrow Flight streams take the provider via `create_arrow_stream_with_headers_provider()`; the SDK sets the table-name header itself there and ignores the provider's value. Headers must be valid gRPC metadata; a `-bin` name is decoded from its standard base64 value and sent as binary metadata. You may also override the optional `invalidate(self)` hook to drop cached auth state after the server rejects a token; the SDK calls it so a fresh token is fetched on the next `get_headers()`. See [`examples/`](examples/) for implementation details.
 
 ### `RecordAcknowledgment` (Sync only, deprecated)
 

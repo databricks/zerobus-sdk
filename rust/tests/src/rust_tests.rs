@@ -9,7 +9,8 @@ use tracing::info;
 use utils::{
     advance_tokio_time_near_instant_limit, create_test_descriptor_proto,
     run_with_paused_time_watchdog, setup_tracing, BinaryHeadersProvider, CountingHeadersProvider,
-    HangingInvalidationHeadersProvider, TestCallback, TestHeadersProvider,
+    HangingInvalidationHeadersProvider, TableNameOnlyHeadersProvider, TestCallback,
+    TestHeadersProvider,
 };
 use zerobus_test_support::databricks::zerobus::RecordType as WireRecordType;
 use zerobus_test_support::mock_grpc::{self, start_mock_server, MockResponse};
@@ -95,6 +96,50 @@ mod stream_initialization_and_basic_lifecycle_tests {
         assert_eq!(
             mock_server.get_test_bin_headers().await,
             vec![Some(b"\0\xff\r\n".to_vec())]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_stream_open_without_authorization_header_sends_provider_headers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockResponse::CreateStream {
+                    stream_id: "test_stream_1".to_string(),
+                    delay_ms: 0,
+                }],
+            )
+            .await;
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+        let mut stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TableNameOnlyHeadersProvider(
+                "provider_table_header",
+            )))
+            .json()
+            .recovery(false)
+            .build()
+            .await?;
+        stream.close().await?;
+
+        let auth = mock_server.get_auth_headers().await;
+        assert_eq!(auth.len(), 1);
+        assert!(
+            !auth[0].has_authorization,
+            "the SDK must not add an authorization header of its own"
+        );
+        assert_eq!(
+            auth[0].table_name.as_deref(),
+            Some("provider_table_header"),
+            "the provider's table-name value must reach the wire, not the builder's table"
         );
         Ok(())
     }

@@ -37,6 +37,9 @@ class HeadersProviderNativeTest {
                 return Collections.singletonMap("invalid header", "value");
               case 6:
                 return Collections.singletonMap(oversizedHeaderName(), "value");
+              case 7:
+                return Collections.singletonMap(
+                    "x-databricks-zerobus-table-name", "catalog.schema.table");
               default:
                 return Collections.singletonMap("x-context-bin", "AAE=");
             }

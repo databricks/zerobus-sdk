@@ -263,8 +263,17 @@ fn native_test_headers_provider_callbacks<'local>(
                 return "oversized header name was not rejected clearly".to_string();
             }
 
-            let eighth = get_headers_blocking(provider_ref);
+            let eighth = get_headers_blocking(provider_ref.clone());
             if !eighth.is_ok_and(|headers| {
+                headers.len() == 1
+                    && headers.get("x-databricks-zerobus-table-name").map(String::as_str)
+                        == Some("catalog.schema.table")
+            }) {
+                return "headers without an authorization header were not accepted".to_string();
+            }
+
+            let ninth = get_headers_blocking(provider_ref);
+            if !ninth.is_ok_and(|headers| {
                 headers.get("x-context-bin").map(String::as_str) == Some("AAE=")
             }) {
                 return "binary header name or base64 value did not reach Rust unchanged".to_string();

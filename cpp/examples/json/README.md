@@ -187,9 +187,14 @@ contract.
 
 **Custom authentication.** Instead of OAuth client credentials, implement
 `HeadersProvider` and pass it to the `create_stream()` overload that takes one
-(shown commented out in `batch.cpp`). `get_headers()` returns the headers the
-endpoint expects — at minimum an `authorization` bearer token and
-`x-databricks-zerobus-table-name`. When a provider supplies auth,
+(shown commented out in `batch.cpp`). `get_headers()` returns the headers your
+endpoint needs to authenticate the request, usually an `authorization` bearer
+token. With a custom provider the SDK adds neither `authorization` nor
+`x-databricks-zerobus-table-name` on these gRPC streams, so return the
+table-name header too when the endpoint needs it, as the built-in providers do
+for the Databricks endpoint. On Arrow Flight streams (`create_arrow_stream`)
+the SDK sets the table-name header itself and ignores the provider's value.
+When a provider supplies auth,
 `unity_catalog_url()` is optional on the builder. See
 [`headers_provider.hpp`](../../include/zerobus/headers_provider.hpp).
 
