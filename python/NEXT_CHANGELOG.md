@@ -61,5 +61,4 @@
   to `zerobus` and `zerobus.sdk.sync`, its async counterpart `zerobus.sdk.aio.get_token`,
   and the `OAuthToken` dataclass (`access_token`, `expires_at`), whose `repr` omits
   the access token.
-
 - Added the `producer_id` keyword argument to `ZerobusSdk` (sync and async).
