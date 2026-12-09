@@ -13,11 +13,10 @@ namespace zerobus {
 /// invokes `get_headers()` whenever it needs fresh headers, possibly from an
 /// internal worker thread.
 ///
-/// Thread safety: the core guards against *concurrent* invocations and will
-/// surface an error if two calls overlap, but `get_headers()` may still be
-/// called from a different thread than the one that created the stream.
-/// Implementations should therefore be thread-safe with respect to their own
-/// state.
+/// Thread safety: `get_headers()` may run on an internal worker thread. The SDK
+/// rejects an overlapping call for one stream with a permanent error. A
+/// provider shared by multiple streams can receive concurrent calls, so
+/// implementations must protect their shared state.
 ///
 /// Lifetime: you pass the provider as a `shared_ptr` and its ownership is
 /// handed to the SDK, which keeps it alive until the Rust core is done with it
@@ -38,8 +37,10 @@ class HeadersProvider {
 
   /// Return the headers to attach to stream requests.
   ///
-  /// Throwing from this method propagates the exception message back to the
-  /// Rust core as a headers-provider error, which fails the pending operation.
+  /// To report a temporary failure, throw `ZerobusException` with
+  /// `is_retryable` set to true. The SDK retries it when `recovery` is enabled
+  /// and retry attempts remain (`recovery_retries`). Other exceptions are
+  /// permanent failures.
   virtual std::map<std::string, std::string> get_headers() = 0;
 };
 

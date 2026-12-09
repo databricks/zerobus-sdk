@@ -11,3 +11,8 @@ cpp_compat = true
 include = ["CZerobusSdk", "CZerobusStream", "CResult", "CStreamConfigurationOptions", "CRecord", "CRecordArray", "CHeader", "CHeaders", "CArrowStream", "CArrowStreamConfigurationOptions", "CArrowBatchArray", "CArrowArray", "CArrowSchema", "CZerobusProtoSchema"]
 
 [export.rename]
+
+# Declarations behind an off-by-default Cargo feature are emitted under the
+# matching macro, so the header is the same whichever features are enabled.
+[defines]
+"feature = pat-auth" = "ZEROBUS_PAT_AUTH"

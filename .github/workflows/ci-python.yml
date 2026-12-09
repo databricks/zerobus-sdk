@@ -68,6 +68,17 @@ jobs:
         if: runner.os != 'Windows'
         run: make dev test
 
+      # The conformance harness needs the `testing` feature (_no_tls / _no_auth); its
+      # deps (grpcio, grpcio-tools, protobuf) come from requirements-dev.lock via `make dev`.
+      # Its contract stubs are not committed, so generate them before importing.
+      - name: Build with testing feature and test conformance harness
+        if: runner.os == 'Linux' && matrix.pyVersion == '3.12'
+        run: |
+          .venv/bin/python -m maturin develop --features testing
+          ../conformance/harness/python/scripts/gen_stubs.sh
+          PYTHONPATH=../conformance/harness/python/src .venv/bin/python -c "import zerobus_harness.harness"
+          PYTHONPATH=../conformance/harness/python/src .venv/bin/python -m pytest ../conformance/harness/python/tests tests/test_testing_knobs.py
+
       - name: Run tests (Windows)
         if: runner.os == 'Windows'
         shell: bash

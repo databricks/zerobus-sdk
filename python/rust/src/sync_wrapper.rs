@@ -468,12 +468,14 @@ pub struct ZerobusSdk {
 #[pymethods]
 impl ZerobusSdk {
     #[new]
-    #[pyo3(signature = (host, unity_catalog_url, application_name = None, connection_per_stream = true, producer_id = None))]
+    // `no_tls` is TESTING ONLY (conformance harness); see `testing` feature in Cargo.toml.
+    #[pyo3(signature = (host, unity_catalog_url, application_name = None, connection_per_stream = true, no_tls = false, producer_id = None))]
     fn new(
         host: String,
         unity_catalog_url: String,
         application_name: Option<String>,
         connection_per_stream: bool,
+        no_tls: bool,
         producer_id: Option<String>,
     ) -> PyResult<Self> {
         let runtime = Arc::new(
@@ -503,6 +505,21 @@ impl ZerobusSdk {
         let builder = match producer_id {
             Some(producer_id) => builder.producer_id(producer_id),
             None => builder,
+        };
+        let builder = if no_tls {
+            // TESTING ONLY: plaintext http:// to a local mock. Requires the `testing` feature.
+            #[cfg(feature = "testing")]
+            {
+                builder.no_tls()
+            }
+            #[cfg(not(feature = "testing"))]
+            {
+                return Err(pyo3::exceptions::PyValueError::new_err(
+                    "no_tls is testing-only; build the wheel with --features testing",
+                ));
+            }
+        } else {
+            builder
         };
         let inner = builder.build().map_err(map_error)?;
 
@@ -659,6 +676,51 @@ impl ZerobusSdk {
             format,
             idp_holder: None,
         })
+    }
+
+    /// TESTING ONLY: create a stream with no authentication headers (`no_auth`).
+    /// Always present; without the `testing` feature it raises `ValueError`.
+    #[pyo3(signature = (table_properties, options = None))]
+    fn create_stream_no_auth(
+        &self,
+        py: Python,
+        table_properties: TableProperties,
+        options: Option<StreamConfigurationOptions>,
+    ) -> PyResult<ZerobusStream> {
+        #[cfg(feature = "testing")]
+        {
+            let opts = options.unwrap_or_default();
+            opts.validate()?;
+
+            let format = table_properties.resolve_format(opts.record_type)?;
+            let sdk = self.inner.clone();
+            let runtime = self.runtime.clone();
+            let runtime_for_stream = self.runtime.clone();
+
+            let stream = py.detach(|| {
+                runtime.block_on(async move {
+                    let sdk_guard = sdk.read().await;
+                    let builder = sdk_guard.stream_builder().no_auth();
+                    let builder = apply_table_and_format(builder, &table_properties);
+                    let builder = apply_grpc_options(builder, &opts)?;
+                    builder.build().await.map_err(map_error)
+                })
+            })?;
+
+            Ok(ZerobusStream {
+                inner: Arc::new(RwLock::new(stream)),
+                runtime: runtime_for_stream,
+                format,
+                idp_holder: None,
+            })
+        }
+        #[cfg(not(feature = "testing"))]
+        {
+            let _ = (py, table_properties, options);
+            Err(pyo3::exceptions::PyValueError::new_err(
+                "no_auth is testing-only; build the wheel with --features testing",
+            ))
+        }
     }
 
     /// Create a new stream with external-IdP federation (RFC 8693 token

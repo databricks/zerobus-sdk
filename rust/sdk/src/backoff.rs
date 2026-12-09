@@ -67,15 +67,19 @@ where
     }
 }
 
-/// Returns how long to wait before reconnecting after a server-initiated stream
-/// rotation. A rotation is routine, not a failure, so this keeps the average wait
-/// at `base_ms`, as before jitter was added, and only spreads it uniformly over
-/// `[base_ms / 2, 1.5 * base_ms]` so that streams rotated together don't all
-/// reconnect together. A `base_ms` of 0 gives zero.
+/// Upper bound of the reconnect wait after a clean server-initiated rotation.
+#[cfg(feature = "arrow-flight")]
+pub(crate) const MAX_ROTATION_RECONNECT_JITTER_MS: u64 = 250;
+
+/// Returns how long to wait before reconnecting after a clean server-initiated
+/// stream rotation. A rotation is routine, not a failure, and the client buffers
+/// everything while it waits, so this is only a short random spread, uniform over
+/// `[0, min(base_ms, MAX_ROTATION_RECONNECT_JITTER_MS)]`, so that streams rotated
+/// together don't all reconnect together. A `base_ms` of 0 gives zero.
 #[cfg(feature = "arrow-flight")]
 pub(crate) fn rotation_backoff_delay(base_ms: u64) -> Duration {
-    let jitter_ms = rand::rng().random_range(0..=base_ms);
-    Duration::from_millis((base_ms / 2).saturating_add(jitter_ms))
+    let max_ms = base_ms.min(MAX_ROTATION_RECONNECT_JITTER_MS);
+    Duration::from_millis(rand::rng().random_range(0..=max_ms))
 }
 
 #[cfg(test)]
@@ -251,15 +255,18 @@ mod tests {
 
     #[cfg(feature = "arrow-flight")]
     #[test]
-    fn rotation_delay_averages_base_and_is_jittered() {
+    fn rotation_delay_is_short_and_jittered() {
         let delays: Vec<_> = (0..SAMPLES)
             .map(|_| rotation_backoff_delay(2_000))
             .collect();
         for delay in &delays {
             assert!(
-                *delay >= Duration::from_millis(1_000) && *delay <= Duration::from_millis(3_000),
-                "rotation waited {delay:?}, expected [1000ms, 3000ms]"
+                *delay <= Duration::from_millis(MAX_ROTATION_RECONNECT_JITTER_MS),
+                "rotation waited {delay:?}, expected at most {MAX_ROTATION_RECONNECT_JITTER_MS}ms"
             );
+        }
+        for _ in 0..SAMPLES {
+            assert!(rotation_backoff_delay(100) <= Duration::from_millis(100));
         }
         let distinct: std::collections::HashSet<_> = delays.iter().collect();
         assert!(

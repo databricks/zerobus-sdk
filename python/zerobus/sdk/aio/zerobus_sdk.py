@@ -47,6 +47,7 @@ from typing import Any, Optional
 # Import Rust-backed implementations
 import zerobus._zerobus_core as _core
 from zerobus.sdk.shared.auth import FederatedToken, PersonalAccessToken
+from zerobus.sdk.shared.oauth import OAuthToken, _from_native
 from zerobus.sdk.shared.persistent import _PersistentStreamBuilderBase
 
 # Import base Rust stream class
@@ -540,6 +541,24 @@ class ZerobusSdk:
         return ZerobusStream(rust_stream, avro_encoder=old_stream._avro)
 
 
+async def get_token(
+    workspace_url: str,
+    table_name: str,
+    client_id: str,
+    client_secret: str,
+    workspace_id: str,
+) -> OAuthToken:
+    """
+    Async variant of ``zerobus.get_token``.
+
+    Raises:
+        NonRetriableException: Invalid input, or the request was rejected.
+        ZerobusException: The token endpoint failed or timed out (retryable).
+    """
+    raw = await _core.aio.get_token(workspace_url, table_name, client_id, client_secret, workspace_id)
+    return _from_native(raw)
+
+
 # Re-export common types for convenience
 HeadersProvider = _core.HeadersProvider
 RecordType = _core.RecordType
@@ -560,6 +579,8 @@ __all__ = [
     "RecordType",
     "AckCallback",
     "HeadersProvider",
+    "OAuthToken",
+    "get_token",
     "ZerobusException",
     "NonRetriableException",
 ]
