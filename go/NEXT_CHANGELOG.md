@@ -17,6 +17,12 @@
   Zerobus-scoped Databricks token (RFC 8693), caches it, and refreshes it before
   it expires ([#1069](https://github.com/databricks/zerobus-sdk/issues/1069)).
 
+- Added `WithProducerID`, which sets a producer id: the name of the application or component that
+  writes the data. The SDK sends it as a `producer/<id>` token in the user-agent header, after the
+  SDK prefix and before the application name. `NewZerobusSdkWithOptions` returns a non-retryable
+  error if the id is longer than 128 bytes or holds a byte outside ASCII letters, digits and
+  ``!#$%&'*+-.^_`|~/``. A blank id means no producer id, and the last `WithProducerID` wins.
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `RecoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
   `RecoveryBackoffMs` interval. The wait is never shorter than `RecoveryBackoffMs`; with
@@ -75,3 +81,4 @@
   `NewFederatedToken`, `WithClientID`,
   `ZerobusSdk.CreateStreamWithFederatedToken`, and
   `ZerobusSdk.CreateArrowStreamWithFederatedToken`.
+- Added `WithProducerID`.

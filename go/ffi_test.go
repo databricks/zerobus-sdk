@@ -1,7 +1,9 @@
 package zerobus
 
 import (
+	"errors"
 	"runtime/cgo"
+	"strings"
 	"testing"
 )
 
@@ -164,6 +166,66 @@ func TestNewZerobusSdkWithOptionsRejectsInvalidUTF8ApplicationName(t *testing.T)
 	if err == nil {
 		sdk.Free()
 		t.Fatal("expected an invalid UTF-8 error")
+	}
+}
+
+func TestWithProducerID(t *testing.T) {
+	var options sdkOptions
+	WithProducerID("  team/app-1  ")(&options)
+	if options.producerID != "team/app-1" {
+		t.Errorf("WithProducerID did not normalize producer id, got %q", options.producerID)
+	}
+	WithProducerID("team/app-2")(&options)
+	if options.producerID != "team/app-2" {
+		t.Errorf("last WithProducerID did not replace producer id, got %q", options.producerID)
+	}
+	WithProducerID(" \t ")(&options)
+	if options.producerID != "" {
+		t.Errorf("blank WithProducerID did not clear producer id, got %q", options.producerID)
+	}
+}
+
+// producerIDBuildError builds an SDK with the given producer id and returns the
+// non-retryable *ZerobusError the build must fail with.
+func producerIDBuildError(t *testing.T, id string) *ZerobusError {
+	t.Helper()
+	sdk, err := NewZerobusSdkWithOptions(
+		"https://workspace.zerobus.databricks.com",
+		"https://workspace.cloud.databricks.com",
+		WithProducerID(id),
+	)
+	if err == nil {
+		sdk.Free()
+		t.Fatalf("expected an error for producer id %q", id)
+	}
+	var zerr *ZerobusError
+	if !errors.As(err, &zerr) {
+		t.Fatalf("expected *ZerobusError, got %T: %v", err, err)
+	}
+	if zerr.IsRetryable {
+		t.Errorf("expected a non-retryable error, got %v", zerr)
+	}
+	return zerr
+}
+
+func TestNewZerobusSdkWithOptionsRejectsNULProducerID(t *testing.T) {
+	zerr := producerIDBuildError(t, "team\x00x")
+	if zerr.Message != "producer id must not contain a NUL byte" {
+		t.Errorf("unexpected message: %q", zerr.Message)
+	}
+}
+
+func TestNewZerobusSdkWithOptionsRejectsInvalidUTF8ProducerID(t *testing.T) {
+	zerr := producerIDBuildError(t, string([]byte{0xff}))
+	if zerr.Message != "producer id must be valid UTF-8" {
+		t.Errorf("unexpected message: %q", zerr.Message)
+	}
+}
+
+func TestNewZerobusSdkWithOptionsRejectsInvalidProducerID(t *testing.T) {
+	zerr := producerIDBuildError(t, "team a")
+	if !strings.Contains(zerr.Message, "producer_id") {
+		t.Errorf("unexpected message: %q", zerr.Message)
 	}
 }
 
