@@ -5,7 +5,6 @@ import (
 	"runtime/cgo"
 	"strings"
 	"testing"
-	"unsafe"
 )
 
 // TestGoFreeHeadersProviderReleasesHandle verifies the FFI-owned destroy path:
@@ -13,8 +12,8 @@ import (
 // Go provider. This is the Go side of the ownership transfer that closes the
 // recovery-vs-teardown use-after-free.
 func TestGoFreeHeadersProviderReleasesHandle(t *testing.T) {
-	handle := cgo.NewHandle(&mockHeadersProvider{})
-	handlePtr := *(*unsafe.Pointer)(unsafe.Pointer(&handle))
+	raw := newHeadersProviderHandle(&mockHeadersProvider{})
+	handle := cgo.Handle(raw)
 
 	// The handle resolves to the provider while live.
 	if _, ok := handle.Value().(HeadersProvider); !ok {
@@ -22,7 +21,8 @@ func TestGoFreeHeadersProviderReleasesHandle(t *testing.T) {
 	}
 
 	// The destroy callback releases it; the handle must no longer be valid.
-	goFreeHeadersProvider(handlePtr)
+	goFreeHeadersProvider(raw)
+	goFreeHeadersProvider(0) // a zero handle is ignored
 
 	defer func() {
 		if r := recover(); r == nil {

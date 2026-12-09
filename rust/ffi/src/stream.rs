@@ -1,6 +1,9 @@
 //! Stream creation and record ingestion FFI surface.
 
 use crate::common::*;
+use crate::federated::{
+    federated_auth, CallbackIdpTokenSupplier, FederatedAuth, IdpTokenSupplierCallback,
+};
 use databricks_zerobus_ingest_sdk::{
     EncodedRecord, HeadersProvider, StreamBuilder, ZerobusError, ZerobusResult, ZerobusStream,
 };
@@ -70,6 +73,10 @@ enum StreamCreateAuth {
         client_id: String,
         client_secret: String,
     },
+    #[cfg(feature = "pat-auth")]
+    PersonalAccessToken {
+        token: String,
+    },
     HeadersProvider {
         // A fully-constructed provider. It is built by the FFI entry point
         // *before* any fallible work so that it owns `user_data`/`free_user_data`
@@ -78,6 +85,10 @@ enum StreamCreateAuth {
         // guarantee while still routing through the shared builder below.
         headers_provider: Arc<dyn HeadersProvider>,
     },
+    // External-IdP token federation. The supplier owns the C callback's
+    // `user_data`, so, like the headers provider, it is built before any
+    // fallible work.
+    Federated(FederatedAuth),
 }
 
 async fn build_stream_from_parts(
@@ -100,10 +111,22 @@ async fn build_stream_from_parts(
             .stream_builder()
             .table(table_name)
             .oauth(client_id, client_secret),
+        #[cfg(feature = "pat-auth")]
+        StreamCreateAuth::PersonalAccessToken { token } => sdk_ref
+            .stream_builder()
+            .table(table_name)
+            .personal_access_token(token),
         StreamCreateAuth::HeadersProvider { headers_provider } => sdk_ref
             .stream_builder()
             .table(table_name)
             .headers_provider(headers_provider),
+        StreamCreateAuth::Federated(FederatedAuth {
+            idp_token_supplier,
+            client_id,
+        }) => sdk_ref
+            .stream_builder()
+            .table(table_name)
+            .federated_auth(idp_token_supplier, client_id),
     };
 
     let mut builder = match record_type {
@@ -437,6 +460,9 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
 
         let sdk_ptr = SendPtr::new(sdk);
         let callback_user_data = SendPtr::new(user_data);
+        // Written before the spawn: the callback can run on a runtime thread
+        // before this function returns, and the caller may release `result` in it.
+        write_success_result(result);
         RUNTIME.spawn(async move {
             let callback_result = match validate_sdk_ptr(sdk_ptr.get()) {
                 Ok(sdk_ref) => match build_stream_from_parts(
@@ -478,8 +504,247 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
                 callback_user_data.get(),
             );
         });
+        true
+    })
+}
 
+/// Create a stream with personal access token (PAT) authentication
+/// descriptor_proto_bytes: protobuf-encoded DescriptorProto (can be NULL for JSON streams)
+///
+/// Private Preview: PAT authentication for Zerobus requires server-side
+/// enablement. The PAT must be created with the `zerobus` API scope in the
+/// workspace the Zerobus endpoint belongs to. It is sent as a bearer token and
+/// cannot be refreshed, so once it expires or is revoked, creating or recovering
+/// the stream fails with a non-retryable authentication error
+/// (`is_retryable == false`). That failure is immediate: the one-shot
+/// credential-refresh retry that OAuth streams get at creation is skipped,
+/// because a PAT cannot be refreshed. The workspace URL is not used for PAT
+/// streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
+/// passed as `zerobus_sdk_new`'s `unity_catalog_url`). Not available for Arrow
+/// Flight streams yet; use `zerobus_sdk_create_arrow_stream` or
+/// `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+///
+/// Exported only when the library is built with the `pat-auth` Cargo feature;
+/// define `ZEROBUS_PAT_AUTH` before including `zerobus.h` to declare it.
+///
+/// `token` is copied before this function returns; the caller keeps ownership
+/// of it. An empty token fails with a non-retryable error.
+///
+/// # Safety
+/// `sdk` must be a valid, unfreed SDK handle. `table_name` and `token` must be
+/// NUL-terminated UTF-8 strings (null is rejected with an error). When non-null,
+/// `descriptor_proto_bytes` must point to `descriptor_proto_len` readable bytes,
+/// `options` to a valid `CStreamConfigurationOptions`, and `result` to a
+/// writable `CResult` whose `error_message` is NULL (for example
+/// `CResult r = {0};`).
+#[cfg(feature = "pat-auth")]
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_create_stream_with_pat(
+    sdk: *mut CZerobusSdk,
+    table_name: *const c_char,
+    descriptor_proto_bytes: *const u8,
+    descriptor_proto_len: usize,
+    token: *const c_char,
+    options: *const CStreamConfigurationOptions,
+    result: *mut CResult,
+) -> *mut CZerobusStream {
+    ffi_guard(result, ptr::null_mut(), move || {
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(s) => s,
+            Err(msg) => {
+                write_error_result(result, msg, false);
+                return ptr::null_mut();
+            }
+        };
+
+        let res = RUNTIME.block_on(async {
+            let table_name_str = unsafe {
+                c_str_to_string(table_name)
+                    .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?
+            };
+            let token_str = unsafe {
+                c_str_to_string(token).map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?
+            };
+
+            let descriptor_proto = if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0
+            {
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len)
+                };
+                Some(
+                    prost_types::DescriptorProto::decode(bytes)
+                        .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?,
+                )
+            } else {
+                None
+            };
+
+            let c_opts = if !options.is_null() {
+                Some(unsafe { *options })
+            } else {
+                None
+            };
+
+            build_stream_from_parts(
+                sdk_ref,
+                table_name_str,
+                descriptor_proto,
+                StreamCreateAuth::PersonalAccessToken { token: token_str },
+                c_opts,
+            )
+            .await
+        });
+
+        match res {
+            Ok(stream_ptr) => {
+                write_success_result(result);
+                stream_ptr
+            }
+            Err(err) => {
+                if !result.is_null() {
+                    unsafe {
+                        *result = CResult::error(err);
+                    }
+                }
+                ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Create a stream with personal access token (PAT) authentication on a
+/// background task.
+///
+/// Returns `true` once the request has been validated and scheduled. The
+/// callback is invoked exactly once with either a non-null stream pointer and a
+/// success result, or a null stream pointer and a failure result. The SDK
+/// handle must remain valid until the callback runs.
+///
+/// Private Preview: PAT authentication for Zerobus requires server-side
+/// enablement. The PAT must be created with the `zerobus` API scope in the
+/// workspace the Zerobus endpoint belongs to. It is sent as a bearer token and
+/// cannot be refreshed, so once it expires or is revoked, creating or recovering
+/// the stream fails with a non-retryable authentication error
+/// (`is_retryable == false`). That failure is immediate: the one-shot
+/// credential-refresh retry that OAuth streams get at creation is skipped,
+/// because a PAT cannot be refreshed. The workspace URL is not used for PAT
+/// streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
+/// passed as `zerobus_sdk_new`'s `unity_catalog_url`). Not available for Arrow
+/// Flight streams yet; use `zerobus_sdk_create_arrow_stream` or
+/// `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+///
+/// Exported only when the library is built with the `pat-auth` Cargo feature;
+/// define `ZEROBUS_PAT_AUTH` before including `zerobus.h` to declare it.
+///
+/// `token` is copied before this function returns; the caller keeps ownership
+/// of it. An empty token is reported through the callback as a non-retryable
+/// error.
+///
+/// # Safety
+/// `sdk` must be a valid, unfreed SDK handle until the callback runs.
+/// `table_name` and `token` must be NUL-terminated UTF-8 strings (null is
+/// rejected with an error). When non-null, `descriptor_proto_bytes` must point
+/// to `descriptor_proto_len` readable bytes, `options` to a valid
+/// `CStreamConfigurationOptions`, and `result` to a writable `CResult` whose
+/// `error_message` is NULL (for example `CResult r = {0};`). `user_data` is
+/// passed to `callback` unchanged; keeping it valid is the caller's
+/// responsibility.
+#[cfg(feature = "pat-auth")]
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
+    sdk: *mut CZerobusSdk,
+    table_name: *const c_char,
+    descriptor_proto_bytes: *const u8,
+    descriptor_proto_len: usize,
+    token: *const c_char,
+    options: *const CStreamConfigurationOptions,
+    callback: CreateStreamAsyncCallback,
+    user_data: *mut std::ffi::c_void,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        if let Err(msg) = validate_sdk_ptr(sdk) {
+            write_error_result(result, msg, false);
+            return false;
+        }
+
+        let table_name_str = match unsafe { c_str_to_string(table_name) } {
+            Ok(s) => s,
+            Err(e) => {
+                write_error_result(result, e, false);
+                return false;
+            }
+        };
+        let token_str = match unsafe { c_str_to_string(token) } {
+            Ok(s) => s,
+            Err(e) => {
+                write_error_result(result, e, false);
+                return false;
+            }
+        };
+
+        let descriptor_proto = if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0 {
+            let bytes =
+                unsafe { std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len) };
+            match prost_types::DescriptorProto::decode(bytes) {
+                Ok(desc) => Some(desc),
+                Err(e) => {
+                    write_error_result(result, &e.to_string(), false);
+                    return false;
+                }
+            }
+        } else {
+            None
+        };
+
+        let c_opts = if !options.is_null() {
+            Some(unsafe { *options })
+        } else {
+            None
+        };
+
+        let sdk_ptr = SendPtr::new(sdk);
+        let callback_user_data = SendPtr::new(user_data);
+        // Before the spawn; see `zerobus_sdk_create_stream_async`.
         write_success_result(result);
+        RUNTIME.spawn(async move {
+            let callback_result = match validate_sdk_ptr(sdk_ptr.get()) {
+                Ok(sdk_ref) => match build_stream_from_parts(
+                    sdk_ref,
+                    table_name_str,
+                    descriptor_proto,
+                    StreamCreateAuth::PersonalAccessToken { token: token_str },
+                    c_opts,
+                )
+                .await
+                {
+                    Ok(stream_ptr) => {
+                        invoke_create_stream_async_callback(
+                            callback,
+                            stream_ptr,
+                            CResult::success(),
+                            callback_user_data.get(),
+                        );
+                        return;
+                    }
+                    Err(err) => CResult::error(err),
+                },
+                Err(msg) => CResult {
+                    success: false,
+                    error_message: CString::new(msg)
+                        .unwrap_or_else(|_| CString::new("SDK pointer is invalid").unwrap())
+                        .into_raw(),
+                    is_retryable: false,
+                },
+            };
+
+            invoke_create_stream_async_callback(
+                callback,
+                ptr::null_mut(),
+                callback_result,
+                callback_user_data.get(),
+            );
+        });
         true
     })
 }
@@ -681,6 +946,8 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
 
         let sdk_ptr = SendPtr::new(sdk);
         let callback_user_data = SendPtr::new(callback_user_data);
+        // Before the spawn; see `zerobus_sdk_create_stream_async`.
+        write_success_result(result);
         RUNTIME.spawn(async move {
             let callback_result = match validate_sdk_ptr(sdk_ptr.get()) {
                 Ok(sdk_ref) => match build_stream_from_parts(
@@ -719,9 +986,117 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
                 callback_user_data.get(),
             );
         });
-
-        write_success_result(result);
         true
+    })
+}
+
+/// Create a stream authenticated by external-IdP token federation (for example
+/// Microsoft Entra ID).
+///
+/// The SDK calls `idp_token_callback` for the current IdP token, exchanges it
+/// for a Zerobus-scoped Databricks token (RFC 8693 token exchange), caches the
+/// exchanged token, and refreshes it before it expires. The callback runs only
+/// when a token must be minted or refreshed, never per request. A federation
+/// policy must already be configured in Databricks.
+///
+/// - `client_id`: the Databricks service principal for workload identity
+///   federation, or null for account-level federation.
+/// - `cache_identity`: a stable, non-empty id for one logical federated
+///   identity. For account-level federation, streams with the same id share one
+///   exchanged token and two ids never share one. Workload identity federation
+///   caches by `client_id` instead. Never derive it from a pointer, which can be
+///   reused.
+///
+/// Ownership: once this function is called the FFI owns `user_data` and invokes
+/// `free_user_data` exactly once on every path, never while an
+/// `idp_token_callback` is running:
+/// - on success, once the stream is freed and its internal tasks have finished;
+/// - on failure, when the last internal reference drops. For an invalid
+///   argument that is before this call returns. For a failure while the stream
+///   starts (for example the callback's error, or a failed connection) it can be
+///   just after this call returns, on an internal SDK thread.
+///
+/// The caller must never free `user_data` itself, not even when create fails.
+/// `free_user_data` may run on an internal SDK thread.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
+    sdk: *mut CZerobusSdk,
+    table_name: *const c_char,
+    descriptor_proto_bytes: *const u8,
+    descriptor_proto_len: usize,
+    idp_token_callback: IdpTokenSupplierCallback,
+    user_data: *mut std::ffi::c_void,
+    // Written inline so cbindgen emits a nullable C function pointer.
+    free_user_data: Option<extern "C" fn(user_data: *mut std::ffi::c_void)>,
+    client_id: *const c_char,
+    cache_identity: *const c_char,
+    options: *const CStreamConfigurationOptions,
+    result: *mut CResult,
+) -> *mut CZerobusStream {
+    ffi_guard(result, ptr::null_mut(), move || {
+        // INVARIANT: take ownership of `user_data` *before* any fallible work, so
+        // that the supplier's Drop frees it exactly once on every error path below.
+        let owner = CallbackIdpTokenSupplier::new(idp_token_callback, user_data, free_user_data);
+
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(s) => s,
+            Err(msg) => {
+                write_error_result(result, msg, false);
+                return ptr::null_mut();
+            }
+        };
+
+        let res = RUNTIME.block_on(async {
+            let auth = unsafe { federated_auth(owner, client_id, cache_identity)? };
+
+            let table_name_str = unsafe {
+                c_str_to_string(table_name)
+                    .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?
+            };
+
+            let descriptor_proto = if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0
+            {
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len)
+                };
+                Some(
+                    prost_types::DescriptorProto::decode(bytes)
+                        .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?,
+                )
+            } else {
+                None
+            };
+
+            let c_opts = if !options.is_null() {
+                Some(unsafe { *options })
+            } else {
+                None
+            };
+
+            build_stream_from_parts(
+                sdk_ref,
+                table_name_str,
+                descriptor_proto,
+                StreamCreateAuth::Federated(auth),
+                c_opts,
+            )
+            .await
+        });
+
+        match res {
+            Ok(stream_ptr) => {
+                write_success_result(result);
+                stream_ptr
+            }
+            Err(err) => {
+                if !result.is_null() {
+                    unsafe {
+                        *result = CResult::error(err);
+                    }
+                }
+                ptr::null_mut()
+            }
+        }
     })
 }
 
@@ -1352,8 +1727,8 @@ pub extern "C" fn zerobus_stream_ingest_json_records_async(
 /// the returned `Arc` will keep the stream alive until it is dropped.
 ///
 /// # Safety
-/// `stream` must be a non-null pointer produced by `zerobus_sdk_create_stream` or
-/// `zerobus_sdk_create_stream_with_headers_provider` and must not have been freed.
+/// `stream` must be a non-null pointer produced by one of the
+/// `zerobus_sdk_create_stream*` functions and must not have been freed.
 unsafe fn clone_stream_arc(stream: *mut CZerobusStream) -> Arc<ZerobusStream> {
     Arc::increment_strong_count(stream as *const ZerobusStream);
     Arc::from_raw(stream as *const ZerobusStream)

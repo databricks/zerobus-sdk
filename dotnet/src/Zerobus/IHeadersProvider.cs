@@ -13,6 +13,13 @@ namespace Databricks.Zerobus;
 /// reference alive past stream creation. <see cref="GetHeaders"/> may be invoked
 /// from an internal SDK worker thread, not the thread that created the stream, so
 /// implementations must be safe to call from any thread.
+/// <para>
+/// Errors: an exception from <see cref="GetHeaders"/> is permanent by default and
+/// fails the stream. To report a temporary failure, throw a
+/// <see cref="ZerobusException"/> with <c>isRetryable</c> set to <c>true</c>. The
+/// SDK retries it when <see cref="StreamConfigurationOptions.Recovery"/> is enabled
+/// and retry attempts remain (<see cref="StreamConfigurationOptions.RecoveryRetries"/>).
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -36,6 +43,9 @@ public interface IHeadersProvider
     /// This method is called by the SDK whenever authentication is needed.
     /// </summary>
     /// <returns>A dictionary of header key-value pairs.</returns>
-    /// <exception cref="Exception">If the headers cannot be obtained.</exception>
+    /// <exception cref="ZerobusException">
+    /// With <see cref="ZerobusException.IsRetryable"/> true, a temporary failure that may be retried.
+    /// </exception>
+    /// <exception cref="Exception">Any other exception is a permanent failure.</exception>
     IDictionary<string, string> GetHeaders();
 }

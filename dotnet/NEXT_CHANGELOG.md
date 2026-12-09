@@ -7,6 +7,11 @@
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
+- `ZerobusSdk.GetToken` returns the table-scoped OAuth token the SDK uses for its
+  streams, with its expiry, to authenticate Zerobus' other [API
+  protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
+  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
+
 - Added `ZerobusSdkBuilder.ProducerId(string)`, which sets a producer id: the
   name of the application or component that writes the data. The SDK sends it
   as a `producer/<id>` token in the `User-Agent` header, after the SDK prefix
@@ -24,7 +29,7 @@
   plus jitter. Recovery of a gRPC stream after a failure also waits once before its
   first reconnect (2–4 s by default), so streams the server drops together don't
   reconnect together. A gRPC stream that ends cleanly from the server reconnects
-  immediately; an Arrow Flight rotation waits 0.5–1.5× the base.
+  immediately; an Arrow Flight rotation that winds down cleanly waits only 0–250 ms.
 
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
@@ -34,6 +39,21 @@
 
 ### Bug Fixes
 
+- Fixed `IsClosed()` reporting an open stream as closed. `Close()`,
+  `CloseAsync()`, `Dispose()` and `DisposeAsync()` then skipped the flush and
+  close, so queued records could be dropped. The native `bool` result is now
+  marshaled as one byte.
+- A custom `IHeadersProvider` can now report a temporary failure. Throw
+  `ZerobusException` with `isRetryable: true` from `GetHeaders()` and the SDK
+  retries it when `Recovery` is enabled and retry attempts remain
+  (`RecoveryRetries`). Other exceptions stay permanent. Migration: a provider
+  that already throws `ZerobusException(isRetryable: true)` was failing the
+  stream at once; it now retries. Throw a non-retryable `ZerobusException` or
+  another exception type to keep the old behavior. When recovery is off or
+  retries are spent, `RawMessage` is `Token fetch failed: Headers provider error:
+  <msg>` (retryable), not `Invalid argument: Headers provider error: <msg>.`.
+  This needs the matching native library; with an older one the error stays
+  permanent.
 - Fixed a use-after-free in which a custom `IHeadersProvider` could be freed
   while the Rust core was still inside a `GetHeaders()` call into it during
   connection recovery. Provider ownership is now handed to the FFI via the new
@@ -44,6 +64,15 @@
   (`CreateStreamWithHeadersProviderAsync`) creation paths. Tracks the FFI
   signature change to `zerobus_sdk_create_stream_with_headers_provider` and
   `zerobus_sdk_create_stream_with_headers_provider_async`. No public API change.
+- Fixed the `user-agent` header: the SDK now sends `zerobus-sdk-dotnet/<version>`
+  by default instead of the core's identifier, so server-side usage stats
+  attribute traffic to the .NET SDK. An empty or whitespace-only
+  `SdkIdentifier(...)` also uses this default. `ApplicationName(...)` is still
+  appended after it.
+- Fixed a native heap overflow when a custom `IHeadersProvider` returns a
+  dictionary that another thread changes while the SDK converts it. The SDK
+  now copies the headers once and sizes the native array from that copy. A
+  native key is no longer leaked when its value fails to convert.
 
 ### Documentation
 
@@ -68,5 +97,9 @@
 - Pin the full NuGet restore graph with `packages.lock.json` and fail CI restore when the lock files are stale (`RestoreLockedMode`).
 
 ### API Changes
+
+- Added static `ZerobusSdk.GetToken(string workspaceUrl, string tableName, string clientId, string clientSecret, string workspaceId)`
+  and the `OAuthToken` class (`AccessToken`, `ExpiresAt`). Tracks the new FFI
+  functions `zerobus_get_token` and `zerobus_free_token`.
 
 - Added `ZerobusSdkBuilder.ProducerId(string)`.

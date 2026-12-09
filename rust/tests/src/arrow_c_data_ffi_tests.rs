@@ -25,12 +25,13 @@ mod ffi_c_data_lifetime_tests {
     use databricks_zerobus_ingest_sdk::ZerobusArrowStream;
     use tonic::Status;
     use zerobus_ffi::{
-        zerobus_arrow_get_default_config, zerobus_arrow_stream_close, zerobus_arrow_stream_flush,
-        zerobus_arrow_stream_free, zerobus_arrow_stream_ingest_batch,
-        zerobus_arrow_stream_ingest_c_data, zerobus_free_error_message, zerobus_sdk_builder_build,
-        zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
+        zerobus_alloc_retryable_error_message, zerobus_arrow_get_default_config,
+        zerobus_arrow_stream_close, zerobus_arrow_stream_flush, zerobus_arrow_stream_free,
+        zerobus_arrow_stream_ingest_batch, zerobus_arrow_stream_ingest_c_data,
+        zerobus_free_error_message, zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls,
+        zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
         zerobus_sdk_create_arrow_stream_with_headers_provider, zerobus_sdk_free, CArrowArray,
-        CArrowSchema, CHeaders, CResult,
+        CArrowSchema, CArrowStreamConfigurationOptions, CHeaders, CResult, HeadersProviderCallback,
     };
 
     use super::{
@@ -305,6 +306,20 @@ mod ffi_c_data_lifetime_tests {
         server_url: String,
         schema: Arc<Schema>,
     ) -> Result<(usize, usize), String> {
+        let options = zerobus_arrow_get_default_config();
+        create_ffi_stream_with(server_url, schema, empty_headers, options)
+            .await
+            .map_err(|(message, _, _)| message)
+    }
+
+    /// Like `create_ffi_stream`, with a chosen callback and options. The error
+    /// carries the CResult's message, `success` and `is_retryable`.
+    async fn create_ffi_stream_with(
+        server_url: String,
+        schema: Arc<Schema>,
+        callback: HeadersProviderCallback,
+        options: CArrowStreamConfigurationOptions,
+    ) -> Result<(usize, usize), (String, bool, bool)> {
         tokio::task::spawn_blocking(move || {
             let endpoint = CString::new(server_url).unwrap();
             let builder = zerobus_sdk_builder_new();
@@ -317,19 +332,19 @@ mod ffi_c_data_lifetime_tests {
             };
             let sdk = zerobus_sdk_builder_build(builder, &mut result);
             if sdk.is_null() {
-                return Err(take_result_error(&mut result)
-                    .unwrap_or_else(|| "SDK builder returned null".to_string()));
+                let message = take_result_error(&mut result)
+                    .unwrap_or_else(|| "SDK builder returned null".to_string());
+                return Err((message, result.success, result.is_retryable));
             }
 
             let table_name = CString::new(TABLE_NAME).unwrap();
             let schema_bytes = schema_ipc_bytes(schema.as_ref());
-            let options = zerobus_arrow_get_default_config();
             let stream = zerobus_sdk_create_arrow_stream_with_headers_provider(
                 sdk,
                 table_name.as_ptr(),
                 schema_bytes.as_ptr(),
                 schema_bytes.len(),
-                empty_headers,
+                callback,
                 ptr::null_mut(),
                 None,
                 &options,
@@ -339,7 +354,7 @@ mod ffi_c_data_lifetime_tests {
                 let error = take_result_error(&mut result)
                     .unwrap_or_else(|| "Arrow stream builder returned null".to_string());
                 zerobus_sdk_free(sdk);
-                return Err(error);
+                return Err((error, result.success, result.is_retryable));
             }
             Ok((sdk as usize, stream as usize))
         })
@@ -548,6 +563,37 @@ mod ffi_c_data_lifetime_tests {
         tokio::task::spawn_blocking(move || zerobus_sdk_free(sdk as *mut _))
             .await
             .expect("sdk free task panicked");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ffi_create_retryable_headers_error_stays_retryable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        extern "C" fn retryable_headers(_user_data: *mut c_void) -> CHeaders {
+            CHeaders {
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: zerobus_alloc_retryable_error_message(b"boom".as_ptr(), 4),
+            }
+        }
+        let (_server, url) = start_mock_flight_server().await?;
+        let mut options = zerobus_arrow_get_default_config();
+        options.recovery = false;
+        let schema = create_test_arrow_schema();
+        let result = create_ffi_stream_with(url, schema, retryable_headers, options).await;
+        let (message, success, is_retryable) = match result {
+            Err(error) => error,
+            Ok((sdk, stream)) => {
+                free_ffi_handles(sdk, stream).await;
+                panic!("retryable provider error must not create an Arrow stream");
+            }
+        };
+        assert!(!success, "provider error must fail creation");
+        assert!(is_retryable, "provider error must remain retryable");
+        assert!(
+            message.contains("Headers provider error: boom"),
+            "unexpected provider error: {message}"
+        );
         Ok(())
     }
 
