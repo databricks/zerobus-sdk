@@ -47,6 +47,7 @@
 
 ### Bug Fixes
 
+- Fixed `MultiplexedStream::close()` failing with "closed by server without errors" on streams with recovery disabled, when every record was acknowledged.
 - Reconnect Arrow Flight streams within a random 0–250 ms (at most
   `recovery_backoff_ms`) after a server-requested graceful rotation, instead of
   waiting about `recovery_backoff_ms` (2 seconds by default) first. Ingestion no
