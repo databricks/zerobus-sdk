@@ -78,5 +78,4 @@
 - Added `ZerobusSdk.createStreamWithPersonalAccessToken(tableProperties, token, options?)`,
   returning a `ZerobusStream`. It rejects an empty token before connecting (Private
   Preview, requires the `pat-auth` Cargo feature).
-
 - `ZerobusSdkOptions` gains `producerId`.
