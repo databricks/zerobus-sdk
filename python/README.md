@@ -418,7 +418,7 @@ See [`examples/sync_example_pat.py`](examples/sync_example_pat.py) for a complet
 ### Custom headers provider
 
 For advanced cases you can supply your own `HeadersProvider` via
-`headers_provider=`; see the [`HeadersProvider`](#headersprovider) reference.
+`headers_provider=`; see the [`HeadersProvider`](#headersprovider) reference. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header.
 
 ### OAuth tokens for other clients
 
@@ -723,10 +723,13 @@ sdk = ZerobusSdk(
     unity_catalog_url=workspace_url,
     application_name="my-app/1.0",
     connection_per_stream=True,
+    producer_id="<producer-id>",
 )
 ```
 
 `application_name` is optional; when set it is appended to the `user-agent` header on gRPC requests to the Zerobus server (not on the OAuth token requests to the login service). It follows the `"<product>/<version>"` convention (e.g. `my-app/1.0`).
+
+`producer_id` is optional; it names the application or component that writes the data. Unlike `application_name`, which names the client software and its version (for example `my-app/1.0`), the producer id is a stable name for the writer, with no version. The SDK sends it as a `producer/<id>` token in the `user-agent` header, right after the SDK prefix and before the application name: `zerobus-sdk-py/<version>[ producer/<id>][ <application_name>]`. Surrounding whitespace is trimmed, and a blank value means no producer id. After trimming the id must be at most 128 bytes of ASCII letters, digits and ``!#$%&'*+-.^_`|~/``; otherwise the constructor raises `NonRetriableException`. A `user-agent` value returned by a headers provider is sent before the SDK value in the same header.
 
 `connection_per_stream` gives every JSON/protobuf stream a dedicated gRPC
 connection by default. Set it to `False` to share one HTTP/2 connection across
@@ -852,7 +855,7 @@ budget expires.
 
 ### `HeadersProvider`
 
-For custom authentication (e.g. custom token providers), implement `HeadersProvider` and pass it to `create_stream()`. Must include both `authorization` and `x-databricks-zerobus-table-name` headers. You may also override the optional `invalidate(self)` hook to drop cached auth state after the server rejects a token; the SDK calls it so a fresh token is fetched on the next `get_headers()`. See [`examples/`](examples/) for implementation details.
+For custom authentication (e.g. custom token providers), implement `HeadersProvider` and pass it to `create_stream()`. Must include both `authorization` and `x-databricks-zerobus-table-name` headers. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. You may also override the optional `invalidate(self)` hook to drop cached auth state after the server rejects a token; the SDK calls it so a fresh token is fetched on the next `get_headers()`. See [`examples/`](examples/) for implementation details.
 
 ### `RecordAcknowledgment` (Sync only, deprecated)
 
