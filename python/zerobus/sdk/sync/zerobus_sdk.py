@@ -322,7 +322,9 @@ class ZerobusSdk:
                 Requires a wheel built with ``--features testing``; raises
                 ``ValueError`` otherwise.
         """
-        self._inner = _RustZerobusSdk(host, unity_catalog_url, application_name, connection_per_stream, _no_tls, producer_id)
+        self._inner = _RustZerobusSdk(
+            host, unity_catalog_url, application_name, connection_per_stream, _no_tls, producer_id
+        )
 
     def create_arrow_stream(
         self, table_name: str, schema, client_id: str, client_secret: str, options=None
