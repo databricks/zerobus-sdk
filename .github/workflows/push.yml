@@ -83,6 +83,8 @@ jobs:
               - '.github/workflows/ci-purec.yml'
             cpp:
               - 'cpp/**'
+              - 'conformance/harness/cpp/**'
+              - 'conformance/harness/proto/**'
               - '.github/workflows/ci-cpp.yml'
             dotnet:
               - 'dotnet/**'
