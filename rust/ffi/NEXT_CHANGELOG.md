@@ -66,7 +66,10 @@
   attempt.
   Migration: `CResult.is_retryable` is now `true` for this error; update code that
   treated a token 408 or 429 as non-retryable.
-- Keep the SDK alive during pending stream creates after its handle is freed ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
+- A stream create keeps the SDK alive once it has taken its SDK reference, so a
+  `zerobus_sdk_free` during a blocking or pending async create no longer frees
+  memory the create uses ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
+  Freeing the handle while a create call is starting is still not safe.
 
 - `zerobus_sdk_create_stream_async`,
   `zerobus_sdk_create_stream_with_headers_provider_async` and
