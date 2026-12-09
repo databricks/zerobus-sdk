@@ -917,7 +917,11 @@ func (st *ZerobusStream) Flush() error {
 //
 // Returns an error if:
 //   - Flush fails
+//   - A stream failure already closed the stream while records were unacknowledged
 //   - Unable to close the gRPC connection
+//
+// A deferred Close drops its error, so call Flush and check its error to confirm that
+// every record was acknowledged.
 //
 // Example:
 //

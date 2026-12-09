@@ -1066,7 +1066,7 @@ How offsets and resume work:
 - A resumed stream numbers new records from `resume_watermark() + 1`.
 - The stream does not keep records across a restart. After a restart, replay records from your own source, starting above the watermark. If you ingest a record that the server already committed, the server writes it as a new row.
 - Inside one process, the SDK recovers from transient failures on its own. It reconnects with the same `stream_id` and resends only the records that the server has not committed.
-- `close()` flushes pending records and ends the connection. The stream stays available, and you can resume it later.
+- `close()` flushes pending records and ends the connection. The stream stays available, and you can resume it later. If the stream already failed while records were unacknowledged, `close()` returns that failure, so you know to resume and replay.
 - `PersistentStream` does not provide `get_unacked_records()`. Use the watermark and your own source to replay.
 
 Arrow Flight, Avro, dynamic Protocol Buffers, multiplexing, and federated authentication are not available on persistent streams.

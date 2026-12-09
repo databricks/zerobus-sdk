@@ -689,7 +689,10 @@ for partition := 0; partition < 4; partition++ {
                 log.Printf("Failed to ingest: %v", err)
                 continue
             }
-            // Note: stream.Close() will flush all pending records
+        }
+        // The deferred Close() drops its error, so confirm durability here.
+        if err := stream.Flush(); err != nil {
+            log.Printf("partition %d: records not acknowledged: %v", p, err)
         }
     }(p)
 }
@@ -1013,7 +1016,7 @@ The test suite includes:
 ## Best Practices
 
 1. **Reuse SDK Instances** - Create one `ZerobusSdk` per application and reuse for multiple streams
-2. **Always Close Streams** - Use `defer stream.Close()` to ensure all data is flushed
+2. **Always Close Streams** - Use `defer stream.Close()` to release the stream. A deferred `Close()` drops its error, so call `Flush()` and check its error to confirm that every record was acknowledged
 3. **Ingest, then `Flush()`** - `IngestRecordOffset()`/`IngestRecordsOffset()` return as soon as the record is queued and track acknowledgment in the background. The idiomatic flow is to ingest in a loop and call `Flush()` to confirm durability. Use `WaitForOffset()` when a specific record must be confirmed before continuing (acks are ordered, so the last offset confirms the whole group). Just avoid calling `WaitForOffset()` after every record in a tight loop, since that limits throughput to one record per round-trip.
 4. **Choose the Right Ingestion Method**:
    - Use `IngestRecordsOffset()` for high throughput batch ingestion

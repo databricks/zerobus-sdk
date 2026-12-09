@@ -839,8 +839,9 @@ stops before you save it, you cannot resume the stream.
 A persistent stream has no `getUnackedRecords()` and no `recreateStream()`. To recover, follow
 these steps:
 
-1. Close the failed stream with `close()`. Try-with-resources does this for you. A `flush()` or
-   `waitForOffset()` timeout does not close the stream.
+1. Close the failed stream with `close()`. Try-with-resources does this for you. If the failure
+   left records unacknowledged, `close()` throws it; the native stream is released either way. A
+   `flush()` or `waitForOffset()` timeout does not close the stream.
 2. Call `resume(streamId)` with the same table and record format.
 3. Read `getResumeWatermark()`. This is the last offset the server committed, or empty if it
    committed nothing.
@@ -1183,8 +1184,11 @@ try {
         lastFuture.join();  // wait once, after the loop
     }
 } finally {
-    stream.close();
-    sdk.close();
+    try {
+        stream.close();  // throws if a failure left records unacknowledged
+    } finally {
+        sdk.close();
+    }
 }
 ```
 

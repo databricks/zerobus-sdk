@@ -1693,13 +1693,28 @@ mod stream_initialization_and_basic_lifecycle_tests {
             .await?;
 
         // Ingest record that will fail.
-        let _ack = stream.ingest_record_offset(b"will fail".to_vec()).await?;
+        let offset = stream.ingest_record_offset(b"will fail".to_vec()).await?;
+        // Barrier: the failure closes the stream.
+        stream
+            .wait_for_offset(offset)
+            .await
+            .expect_err("the injected error must fail the record");
+        assert!(stream.is_closed(), "The failure should close the stream");
 
-        // Wait for error to propagate.
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
-        // Close should work even after error (may return error from flush, but shouldn't hang).
-        let _close_result = stream.close().await;
+        // Close reports the failure that left the record unacknowledged, as flush() does.
+        let flush_error = stream
+            .flush()
+            .await
+            .expect_err("the record was never acked");
+        let close_error = stream
+            .close()
+            .await
+            .expect_err("close must report the failure");
+        assert!(
+            close_error.to_string().contains("Simulated error"),
+            "close must return the injected failure, got: {close_error}"
+        );
+        assert_eq!(close_error.to_string(), flush_error.to_string());
         assert!(stream.is_closed(), "Stream should be closed after close()");
 
         // Second close should also work.
@@ -4992,7 +5007,7 @@ mod failure_scenarios_tests {
                 .tls_config(Arc::new(NoTlsConfig))
                 .build()?;
 
-            let stream = sdk
+            let mut stream = sdk
                 .stream_builder()
                 .table(TABLE_NAME)
                 .headers_provider(Arc::new(TestHeadersProvider::default()))
@@ -5034,6 +5049,9 @@ mod failure_scenarios_tests {
                 None => Ok(()),
             };
             assert!(batch_result.is_err());
+
+            // Close reports the failure; the unacked records must survive it.
+            assert!(stream.close().await.is_err());
 
             // Recreate stream - should automatically re-ingest unacked records (1 single + 1 batch)
             let new_stream = sdk.recreate_stream(&stream).await?;

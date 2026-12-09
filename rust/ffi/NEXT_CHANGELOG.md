@@ -99,6 +99,12 @@
   (no compression), and passing `options = NULL` to `zerobus_sdk_create_arrow_stream` or
   `zerobus_sdk_create_arrow_stream_with_headers_provider` also uses ZSTD. Set
   `ipc_compression = -1` to keep sending uncompressed payloads.
+- `zerobus_stream_close` and `zerobus_stream_close_async` now fail with the stream's
+  terminal error when a stream failure closed the stream while records were still
+  unacknowledged. They reported success. A repeated close succeeds as before.
+  `zerobus_stream_get_unacked_records` and `zerobus_sdk_recreate_stream` still work
+  after the failure. No ABI change
+  ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
 - A headers provider callback result with `count` above 0 and a null `headers`
   array, or with a null key or value, now fails with `InvalidArgument` instead
   of being accepted. Migration: a raw C callback must return an array from
