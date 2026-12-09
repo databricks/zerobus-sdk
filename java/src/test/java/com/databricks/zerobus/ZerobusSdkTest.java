@@ -31,6 +31,16 @@ public class ZerobusSdkTest {
   }
 
   @Test
+  void forTestingNoTlsCreatesOrReportsMissingTestingFeature() {
+    assumeNativeLibrary();
+    try (ZerobusSdk sdk = ZerobusSdk.forTestingNoTls("http://127.0.0.1:1")) {
+      assertNotNull(sdk);
+    } catch (ZerobusException e) {
+      assertTrue(e.getMessage().contains("built without the `testing` feature"));
+    }
+  }
+
+  @Test
   void constructsWithoutApplicationName() {
     assumeNativeLibrary();
     try (ZerobusSdk sdk = new ZerobusSdk(SERVER_ENDPOINT, UNITY_CATALOG_ENDPOINT)) {

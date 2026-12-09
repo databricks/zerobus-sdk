@@ -61,6 +61,8 @@ jobs:
               - '.github/workflows/ci-rust.yml'
             java:
               - 'java/**'
+              - 'conformance/harness/java/**'
+              - 'conformance/harness/proto/**'
               - 'rust/sdk/zerobus_service.proto'
               - '.github/workflows/ci-java.yml'
             typescript:
