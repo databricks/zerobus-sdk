@@ -143,7 +143,8 @@ not cover: it still needs OAuth client credentials. This SDK has no Arrow Flight
 ingestion, so PAT authentication applies to its proto and JSON streams.
 
 `NewPersonalAccessTokenHeadersProvider` returns the same provider for
-`CreateStreamWithProvider`; formatting it with `fmt` redacts the token.
+`CreateStreamWithProvider` and `NewUnaryClientWithProvider`; formatting it with
+`fmt` redacts the token.
 
 See `examples/json/pat/main.go` for a complete example; run it with
 `go run -tags zerobus_pat ./json/pat` from `examples/`.

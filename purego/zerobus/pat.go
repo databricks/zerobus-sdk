@@ -10,7 +10,7 @@ import (
 
 // NewPersonalAccessTokenHeadersProvider returns a HeadersProvider that
 // authenticates with a Databricks personal access token (PAT), for use with
-// CreateStreamWithProvider. Most callers use
+// CreateStreamWithProvider or NewUnaryClientWithProvider. Most callers use
 // CreateStreamWithPersonalAccessToken instead, which documents the behavior.
 // The token is redacted when the provider is formatted with fmt.
 //

@@ -330,6 +330,8 @@ func TestUnaryClientRequiresAFormatATableAndAProvider(t *testing.T) {
 		{"no format", "main.sales.orders", "record format is required", provider, nil},
 		{"no table", " ", "table name is required", provider, []zerobus.UnaryOption{zerobus.WithUnaryJSON()}},
 		{"nil provider", "main.sales.orders", "headers provider is required", nil, []zerobus.UnaryOption{zerobus.WithUnaryJSON()}},
+		{"one-part table", "orders", `table name must be catalog.schema.table, got "orders"`, provider, []zerobus.UnaryOption{zerobus.WithUnaryJSON()}},
+		{"two-part table", "a.b", `table name must be catalog.schema.table, got "a.b"`, provider, []zerobus.UnaryOption{zerobus.WithUnaryJSON()}},
 	} {
 		_, err := sdk.NewUnaryClientWithProvider(tc.table, tc.provider, tc.opts...)
 		if err == nil || zerobus.Retryable(err) || !strings.Contains(err.Error(), tc.want) {
@@ -354,6 +356,12 @@ func TestNewUnaryClientSendsNothing(t *testing.T) {
 	defer sdk.Close()
 	if _, err := sdk.NewUnaryClient("main.sales.orders", "client-id", "client-secret", zerobus.WithUnaryJSON()); err != nil {
 		t.Fatal(err)
+	}
+	for _, table := range []string{"orders", "a.b"} {
+		_, err := sdk.NewUnaryClient(table, "client-id", "client-secret", zerobus.WithUnaryJSON())
+		if err == nil || zerobus.Retryable(err) || !strings.Contains(err.Error(), `table name must be catalog.schema.table, got "`+table+`"`) {
+			t.Errorf("table %q: got %v, want non-retryable table name error", table, err)
+		}
 	}
 	if _, err := sdk.NewUnaryClient("main.sales.orders", "", "client-secret", zerobus.WithUnaryJSON()); err == nil || zerobus.Retryable(err) ||
 		!strings.Contains(err.Error(), "clientID is required") {
@@ -572,6 +580,9 @@ func TestUnaryClientAttemptTimeoutIsRetried(t *testing.T) {
 	}
 	if n := srv.callCount(); n != 2 {
 		t.Fatalf("calls = %d, want 2", n)
+	}
+	if code := status.Code(err); code != codes.DeadlineExceeded {
+		t.Errorf("status code = %v, want DeadlineExceeded", code)
 	}
 }
 
