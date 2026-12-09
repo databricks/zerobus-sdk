@@ -115,3 +115,5 @@
   `zerobus_sdk_create_stream_with_federated_token`, and
   `zerobus_sdk_create_arrow_stream_with_federated_token`. The change to
   `zerobus.h` is additive.
+- Added `zerobus_alloc_retryable_error_message`. The `zerobus.h` change is
+  additive; `CHeaders` keeps its layout.
