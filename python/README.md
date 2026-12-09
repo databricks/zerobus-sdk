@@ -376,6 +376,10 @@ cached IdP token rather than doing a blocking network call on each invocation.
 > (the SDK awaits it without holding the GIL), or keep a sync callback fast by
 > returning an already-cached token.
 
+Persistent streams take the same `FederatedToken` through the builder method
+`federated_auth(token)`, and share the same token cache: see
+[Persistent Streams](#persistent-streams).
+
 See [`examples/sync_example_federated.py`](examples/sync_example_federated.py) for a complete example.
 
 ### Personal access token (Private Preview)
@@ -479,10 +483,20 @@ A persistent (Eos) stream records its identity and committed offset on the serve
 restart, you resume the same stream by its `stream_id`, and delivery into Delta stays
 exactly-once.
 
-Persistent streams support JSON and protobuf records. They authenticate with OAuth, a
-personal access token (Private Preview), or a custom headers provider. They do not
-support Avro or external-IdP federation. The SDK cannot refresh a PAT; once it expires,
-call `resume(stream_id)` on a new builder that has a fresh token.
+Persistent streams support JSON and protobuf records. They authenticate with OAuth,
+external-IdP federation, a personal access token (Private Preview), or a custom headers
+provider; the last authentication setter wins. They do not support Avro. The SDK cannot
+refresh a PAT; once it expires, call `resume(stream_id)` on a new builder that has a fresh
+token.
+
+For federation, pass a `FederatedToken` to `federated_auth()`. Reuse one instance across
+`build()`, `resume()`, and other streams: they then share one exchanged Databricks token,
+which the SDK refreshes as it nears expiry, including when a stream recovers.
+
+```python
+auth = FederatedToken(idp_token_supplier=get_idp_token)  # or databricks_client_id="<sp-client-id>"
+builder = sdk.persistent_stream_builder().table("catalog.schema.events").federated_auth(auth).json()
+```
 
 > **Experimental.** The persistent stream API in the Rust core is in development. It can
 > change in a minor release.
@@ -537,12 +551,12 @@ match which offsets, for example by storing its own source position with each ba
 Use one process per `stream_id`. The SDK does not check whether another client has
 resumed the same stream.
 
-The builder has these setters: `table`, `oauth`, `headers_provider`,
+The builder has these setters: `table`, `oauth`, `federated_auth`, `headers_provider`,
 `personal_access_token`, `json`, `compiled_proto`, `recovery`, `recovery_timeout_ms`,
 `recovery_backoff_ms`, `recovery_retries`, `server_lack_of_ack_timeout_ms`,
 `flush_timeout_ms`, `max_inflight_requests`, `max_ingest_payload_bytes`, `ack_callback`,
 and `callback_max_wait_time_ms`. Unset values use the SDK defaults. Of `oauth`,
-`headers_provider`, and `personal_access_token`, the last call wins.
+`federated_auth`, `headers_provider`, and `personal_access_token`, the last call wins.
 
 `PersistentStream` has `ingest_record_offset()`, `ingest_records_offset()`,
 `wait_for_offset()`, `flush()`, and `close()`. It also has the properties `stream_id`,

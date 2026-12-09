@@ -6,15 +6,16 @@
 
 use std::sync::Arc;
 
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::{PyTraverseError, PyVisit};
 
 use databricks_zerobus_ingest_sdk::{
-    AckCallback as RustAckCallback, HeadersProvider as RustHeadersProvider, PersistentStream,
-    PersistentStreamBuilder, ZerobusSdk as RustSdk,
+    AckCallback as RustAckCallback, HeadersProvider as RustHeadersProvider, IdpTokenSupplier,
+    PersistentStream, PersistentStreamBuilder, ZerobusSdk as RustSdk,
 };
 
-use crate::auth::HeadersProviderWrapper;
+use crate::auth::{HeadersProviderWrapper, IdpCallbackHolder, IdpSupplier};
 use crate::common::{AckCallback, AckCallbackWrapper, RecordFormat, TableProperties};
 
 /// Settings collected by the Python persistent stream builder.
@@ -27,6 +28,12 @@ pub struct PersistentStreamSettings {
     client_secret: Option<String>,
     headers_provider: Option<Py<PyAny>>,
     personal_access_token: Option<String>,
+    /// A fresh `IdpSupplier` handle built for this open by the Python builder, as
+    /// `create_stream(auth=...)` builds one per stream. `Option` so `__clear__` can drop
+    /// it when the cyclic GC breaks a cycle through it.
+    idp_supplier: Option<Py<IdpSupplier>>,
+    /// `Some` for workload identity federation, `None` for account-level federation.
+    databricks_client_id: Option<String>,
     recovery: Option<bool>,
     recovery_timeout_ms: Option<u64>,
     recovery_backoff_ms: Option<u64>,
@@ -44,12 +51,28 @@ pub struct PersistentStreamSettings {
 
 #[pymethods]
 impl PersistentStreamSettings {
+    /// Let the cyclic GC see the reference to the federated supplier handle. A failed open
+    /// can leave these settings on a saved traceback, so a cycle through the callback's
+    /// owner must stay collectable.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Some(supplier) = &self.idp_supplier {
+            visit.call(supplier)?;
+        }
+        Ok(())
+    }
+
+    fn __clear__(&mut self) {
+        self.idp_supplier = None;
+    }
+
     #[new]
     #[pyo3(signature = (
         client_id = None,
         client_secret = None,
         headers_provider = None,
         personal_access_token = None,
+        idp_supplier = None,
+        databricks_client_id = None,
         recovery = None,
         recovery_timeout_ms = None,
         recovery_backoff_ms = None,
@@ -68,6 +91,8 @@ impl PersistentStreamSettings {
         client_secret: Option<String>,
         headers_provider: Option<Py<PyAny>>,
         personal_access_token: Option<String>,
+        idp_supplier: Option<Py<IdpSupplier>>,
+        databricks_client_id: Option<String>,
         recovery: Option<bool>,
         recovery_timeout_ms: Option<u64>,
         recovery_backoff_ms: Option<u64>,
@@ -85,6 +110,8 @@ impl PersistentStreamSettings {
             client_secret,
             headers_provider,
             personal_access_token,
+            idp_supplier,
+            databricks_client_id,
             recovery,
             recovery_timeout_ms,
             recovery_backoff_ms,
@@ -107,12 +134,20 @@ enum PersistentAuth {
     },
     Headers(Arc<dyn RustHeadersProvider>),
     PersonalAccessToken(String),
+    Federated {
+        supplier: IdpTokenSupplier,
+        client_id: Option<String>,
+    },
 }
 
 /// `PersistentStreamSettings` resolved into owned Rust values, so the async work does not
 /// need the GIL to read them.
 pub(crate) struct PersistentConfig {
     auth: PersistentAuth,
+    /// For federated auth, the strong, GC-visible reference to the IdP callback holder (the
+    /// native supplier holds only a weak one). Taken by the opener and moved onto the
+    /// Python `PersistentStream`.
+    idp_holder: Option<Py<IdpCallbackHolder>>,
     table_properties: TableProperties,
     format: RecordFormat,
     recovery: Option<bool>,
@@ -141,30 +176,62 @@ impl PersistentConfig {
         }
         let format = table_properties.resolve_format(Default::default())?;
 
+        if settings.databricks_client_id.is_some() && settings.idp_supplier.is_none() {
+            return Err(PyValueError::new_err(
+                "databricks_client_id is only valid with federated authentication",
+            ));
+        }
+        let mut idp_holder = None;
         let auth = match (
             &settings.client_id,
             &settings.client_secret,
             &settings.headers_provider,
             &settings.personal_access_token,
+            &settings.idp_supplier,
         ) {
-            (Some(client_id), Some(client_secret), None, None) => PersistentAuth::OAuth {
+            (Some(client_id), Some(client_secret), None, None, None) => PersistentAuth::OAuth {
                 client_id: client_id.clone(),
                 client_secret: client_secret.clone(),
             },
-            (None, None, Some(provider), None) => PersistentAuth::Headers(Arc::new(
+            (None, None, Some(provider), None, None) => PersistentAuth::Headers(Arc::new(
                 HeadersProviderWrapper::new(provider.clone_ref(py)),
             )),
-            (None, None, None, Some(token)) => PersistentAuth::PersonalAccessToken(token.clone()),
+            (None, None, None, Some(token), None) => {
+                PersistentAuth::PersonalAccessToken(token.clone())
+            }
+            (None, None, None, None, Some(idp_supplier)) => {
+                let idp_supplier = idp_supplier.borrow(py);
+                // As in `create_stream_federated`: the stream takes the strong reference
+                // to the callback holder; `holder` is `None` only after the cyclic GC
+                // cleared this handle.
+                idp_holder = Some(
+                    idp_supplier
+                        .holder
+                        .as_ref()
+                        .ok_or_else(|| {
+                            PyRuntimeError::new_err(
+                                "federated IdP supplier handle has already been cleared",
+                            )
+                        })?
+                        .clone_ref(py),
+                );
+                PersistentAuth::Federated {
+                    supplier: idp_supplier.supplier.clone(),
+                    client_id: settings.databricks_client_id.clone(),
+                }
+            }
             _ => {
                 return Err(PyValueError::new_err(
                     "set exactly one authentication method: oauth(client_id, client_secret), \
-                     headers_provider(provider), or personal_access_token(token)",
+                     headers_provider(provider), personal_access_token(token), or \
+                     federated_auth(token)",
                 ))
             }
         };
 
         Ok(Self {
             auth,
+            idp_holder,
             table_properties: table_properties.clone(),
             format,
             recovery: settings.recovery,
@@ -188,6 +255,11 @@ impl PersistentConfig {
         self.format
     }
 
+    /// Take the IdP callback holder of a federated config, for the Python stream to own.
+    pub(crate) fn take_idp_holder(&mut self) -> Option<Py<IdpCallbackHolder>> {
+        self.idp_holder.take()
+    }
+
     fn apply<'a>(self, sdk: &'a RustSdk) -> PersistentStreamBuilder<'a> {
         let mut b = sdk
             .persistent_stream_builder()
@@ -199,6 +271,10 @@ impl PersistentConfig {
             } => b.oauth(client_id, client_secret),
             PersistentAuth::Headers(provider) => b.headers_provider(provider),
             PersistentAuth::PersonalAccessToken(token) => b.personal_access_token(token),
+            PersistentAuth::Federated {
+                supplier,
+                client_id,
+            } => b.federated_auth(supplier, client_id),
         };
         b = match self.table_properties.descriptor_proto.clone() {
             Some(descriptor) => b.compiled_proto(descriptor),

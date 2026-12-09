@@ -727,6 +727,8 @@ let stream = sdk
 ```
 
 The existing `.oauth(...)` and `.headers_provider(...)` paths are unchanged.
+`PersistentStreamBuilder` has the same `federated_auth` method (with the `eos` feature);
+see [Persistent Stream](#persistent-stream-in-development-opt-in).
 
 #### Personal access token (Private Preview, opt-in)
 
@@ -1065,7 +1067,19 @@ How offsets and resume work:
 - `close()` flushes pending records and ends the connection. The stream stays available, and you can resume it later.
 - `PersistentStream` does not provide `get_unacked_records()`. Use the watermark and your own source to replay.
 
-Arrow Flight, Avro, dynamic Protocol Buffers, multiplexing, and federated authentication are not available on persistent streams.
+Authenticate with `.oauth(...)`, `.federated_auth(...)`, `.headers_provider(...)`, or (with `pat-auth`) `.personal_access_token(...)`; the last call wins. With federated authentication, `build()`, `resume()`, and in-process recovery share the SDK's token cache, so a resume or reconnect reuses the exchanged token until it nears expiry:
+
+```rust,ignore
+let stream = sdk
+    .persistent_stream_builder()
+    .table("catalog.schema.orders")
+    .federated_auth(supplier.clone(), None) // or Some("<sp-client-id>".to_string())
+    .json()
+    .resume(stream_id)
+    .await?;
+```
+
+Arrow Flight, Avro, dynamic Protocol Buffers, and multiplexing are not available on persistent streams.
 See [`examples/json/persistent.rs`](examples/json/persistent.rs) for a complete create-and-resume program.
 
 ### 5. Ingest Data
@@ -1825,7 +1839,7 @@ Configure ordinary gRPC streams with `ack_callback`; configure gRPC mux streams 
 
 *(Requires `features = ["eos"]`; in development.)*
 
-Returned by `ZerobusSdk::persistent_stream_builder()`. It has the same setters as `StreamBuilder` for the table, authentication (`personal_access_token` also needs the `pat-auth` feature; `federated_auth` is not available here), `json()` and `compiled_proto()`, recovery and timeouts, backpressure limits, and acknowledgment callbacks. Two methods open a stream:
+Returned by `ZerobusSdk::persistent_stream_builder()`. It has the same setters as `StreamBuilder` for the table, authentication (`personal_access_token` also needs the `pat-auth` feature), `json()` and `compiled_proto()`, recovery and timeouts, backpressure limits, and acknowledgment callbacks. Two methods open a stream:
 
 ```rust
 pub async fn build(self) -> ZerobusResult<PersistentStream>

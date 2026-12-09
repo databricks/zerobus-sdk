@@ -37,6 +37,14 @@
   Applies to gRPC, Arrow Flight, multiplexed, and persistent streams (the persistent
   builder is part of the `eos` feature, which is in development). The unary client
   is unchanged.
+- Add `PersistentStreamBuilder::federated_auth(idp_token_supplier, client_id)` (`eos`
+  feature), so persistent streams can authenticate with external-IdP federation
+  (RFC 8693 token exchange), as ephemeral streams already can through
+  `StreamBuilder::federated_auth`. It takes the same arguments and uses the same token
+  exchange and token cache: `build()`, `resume()`, and recovery of a persistent stream
+  reuse the cached exchanged token, and the cache is partitioned as for ephemeral
+  streams. Of `.oauth(...)`, `.federated_auth(...)`, `.personal_access_token(...)`, and
+  `.headers_provider(...)`, the last call wins.
 - `DefaultTokenFactory::get_token_with_expiry` returns the table-scoped OAuth token
   the SDK uses for its streams, with its expiry, to authenticate Zerobus' other [API
   protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)

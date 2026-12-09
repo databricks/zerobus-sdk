@@ -346,10 +346,28 @@ pub struct PersistentStream {
     /// Captured when the stream opens; neither value changes afterwards.
     stream_id: Option<String>,
     resume_watermark: Option<i64>,
+    /// For a federated stream, a strong reference to the IdP callback holder (the native
+    /// supplier holds only a weak one), so recovery can still mint a token. Exposed to the
+    /// cyclic GC so an `owner -> stream -> holder -> callback -> owner` cycle is
+    /// collectable. `None` for the other authentication methods.
+    idp_holder: Option<Py<IdpCallbackHolder>>,
 }
 
 #[pymethods]
 impl PersistentStream {
+    /// Let the cyclic GC see the strong reference to the IdP callback holder.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Some(holder) = &self.idp_holder {
+            visit.call(holder)?;
+        }
+        Ok(())
+    }
+
+    /// Drop the strong reference when the GC breaks a cycle (the stream is being torn down).
+    fn __clear__(&mut self) {
+        self.idp_holder = None;
+    }
+
     /// The durable stream identity. Persist it to resume the stream later.
     #[getter]
     fn stream_id(&self) -> Option<String> {
@@ -525,8 +543,9 @@ impl ZerobusSdk {
         settings: &PersistentStreamSettings,
         resume_stream_id: Option<String>,
     ) -> PyResult<PersistentStream> {
-        let config = PersistentConfig::resolve(py, settings, table_properties)?;
+        let mut config = PersistentConfig::resolve(py, settings, table_properties)?;
         let format = config.format();
+        let idp_holder = config.take_idp_holder();
         let sdk = self.inner.clone();
         let runtime = self.runtime.clone();
 
@@ -546,6 +565,7 @@ impl ZerobusSdk {
             inner: Arc::new(RwLock::new(stream)),
             runtime: self.runtime.clone(),
             format,
+            idp_holder,
         })
     }
 

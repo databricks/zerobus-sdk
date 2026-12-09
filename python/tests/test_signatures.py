@@ -58,6 +58,11 @@ class TestNativeBindingSignatures(unittest.TestCase):
     def test_async_create_stream_pat_options_optional(self):
         self._assert_optional(core.aio.ZerobusSdk.create_stream_pat, "options")
 
+    def test_open_persistent_stream_resume_id_optional(self):
+        # The persistent builders call open_persistent_stream(props, settings) to build.
+        for sdk_type in (core.sync.ZerobusSdk, core.aio.ZerobusSdk):
+            self._assert_optional(sdk_type.open_persistent_stream, "resume_stream_id")
+
     def test_async_create_stream_options_optional(self):
         self._assert_optional(core.aio.ZerobusSdk.create_stream, "options")
 

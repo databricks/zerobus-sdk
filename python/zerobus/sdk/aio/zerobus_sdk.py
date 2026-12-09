@@ -338,6 +338,8 @@ class PersistentStreamBuilder(_PersistentStreamBuilderBase):
         >>> stream_id = stream.stream_id  # persist this to resume after a restart
     """
 
+    _ALLOW_ASYNC_SUPPLIER = True
+
     async def build(self) -> PersistentStream:
         """Open a new persistent stream. The server assigns its ``stream_id``.
 
@@ -513,8 +515,8 @@ class ZerobusSdk:
 
         A persistent stream records its identity and committed offset on the server, so
         ``PersistentStreamBuilder.resume()`` can reconnect to it after a restart with
-        exactly-once delivery. It supports JSON and protobuf records, with OAuth, a personal
-        access token, or a custom headers provider.
+        exactly-once delivery. It supports JSON and protobuf records, with OAuth, external-IdP
+        federation, a personal access token, or a custom headers provider.
         """
         return PersistentStreamBuilder(self._inner)
 

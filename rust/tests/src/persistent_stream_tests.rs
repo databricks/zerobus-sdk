@@ -1,9 +1,12 @@
+mod mock_oauth;
 mod utils;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusSdk};
+use databricks_zerobus_ingest_sdk::{IdpTokenCallback, IdpTokenSupplier, NoTlsConfig, ZerobusSdk};
+use mock_oauth::{start_mock_oauth_server, MockTokenResponse};
 use prost_types::DescriptorProto;
 use tokio::time::timeout;
 use utils::{BinaryHeadersProvider, TestHeadersProvider};
@@ -121,6 +124,217 @@ async fn personal_access_token_creates_and_resumes() {
             Some("Bearer dapi-test-token")
         );
         assert_eq!(captured.table_name.as_deref(), Some(TABLE_NAME));
+    }
+}
+
+/// An IdP token supplier that counts how often the SDK calls it.
+fn counting_supplier(token: &'static str) -> (IdpTokenSupplier, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    let call: IdpTokenCallback = Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move { Ok(token.to_string()) })
+    });
+    (IdpTokenSupplier::new(call), calls)
+}
+
+/// Build, ingest and close a federated persistent stream, then resume it with the
+/// same supplier. Returns the stream id.
+async fn federated_create_and_resume(
+    sdk: &ZerobusSdk,
+    supplier: &IdpTokenSupplier,
+    client_id: Option<&str>,
+) -> String {
+    let builder = || {
+        sdk.persistent_stream_builder()
+            .table(TABLE_NAME)
+            .federated_auth(supplier.clone(), client_id.map(str::to_string))
+            .json()
+            .recovery(false)
+    };
+    let mut stream = builder().build().await.expect("create persistent stream");
+    let stream_id = stream.stream_id().expect("stream id").to_owned();
+    stream
+        .ingest_record_offset(r#"{"id":1}"#.to_string())
+        .await
+        .unwrap();
+    stream.flush().await.expect("flush");
+    stream.close().await.expect("close");
+
+    let mut resumed = builder()
+        .resume(stream_id.clone())
+        .await
+        .expect("resume persistent stream");
+    assert_eq!(resumed.resume_watermark(), Some(0));
+    resumed.close().await.expect("close resumed stream");
+    stream_id
+}
+
+#[tokio::test]
+async fn federated_auth_creates_and_resumes() {
+    for client_id in [None, Some("11111111-2222-3333-4444-555555555555")] {
+        let (server, endpoint) = start_mock_server().await.expect("start mock");
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        oauth
+            .set_responses(vec![MockTokenResponse::ok("dbx-federated-token")])
+            .await;
+        let sdk = ZerobusSdk::builder()
+            .endpoint(endpoint)
+            .unity_catalog_url(uc_url)
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()
+            .expect("build SDK");
+        let (supplier, calls) = counting_supplier("idp-jwt");
+
+        let stream_id = federated_create_and_resume(&sdk, &supplier, client_id).await;
+
+        assert_eq!(
+            server.persistent_committed_offset(&stream_id).await,
+            Some(0)
+        );
+        // Build and resume share the SDK's token cache: one IdP call, one exchange.
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "one IdP token fetch");
+        let requests = oauth.requests().await;
+        assert_eq!(requests.len(), 1, "one token exchange");
+        assert_eq!(
+            requests[0].form_value("grant_type"),
+            Some("urn:ietf:params:oauth:grant-type:token-exchange")
+        );
+        assert_eq!(requests[0].form_value("subject_token"), Some("idp-jwt"));
+        assert_eq!(
+            requests[0].form_value("client_id"),
+            client_id,
+            "client_id is sent only for workload identity federation"
+        );
+        let auth = server.get_auth_headers().await;
+        assert_eq!(auth.len(), 2, "one capture for build, one for resume");
+        for captured in &auth {
+            assert_eq!(
+                captured.authorization.as_deref(),
+                Some("Bearer dbx-federated-token"),
+                "the stream must use the exchanged token, never the IdP token"
+            );
+            assert_eq!(captured.table_name.as_deref(), Some(TABLE_NAME));
+        }
+    }
+}
+
+#[tokio::test]
+async fn federated_auth_distinct_suppliers_do_not_share_a_token() {
+    let (server, endpoint) = start_mock_server().await.expect("start mock");
+    let (oauth, uc_url) = start_mock_oauth_server().await;
+    oauth
+        .set_responses(vec![
+            MockTokenResponse::ok("dbx-token-a"),
+            MockTokenResponse::ok("dbx-token-b"),
+        ])
+        .await;
+    let sdk = ZerobusSdk::builder()
+        .endpoint(endpoint)
+        .unity_catalog_url(uc_url)
+        .tls_config(Arc::new(NoTlsConfig))
+        .build()
+        .expect("build SDK");
+    let (supplier_a, calls_a) = counting_supplier("idp-jwt-a");
+    let (supplier_b, calls_b) = counting_supplier("idp-jwt-b");
+
+    federated_create_and_resume(&sdk, &supplier_a, None).await;
+    federated_create_and_resume(&sdk, &supplier_b, None).await;
+
+    // Account-level entries key by the supplier's identity, on persistent streams
+    // as on ephemeral ones: a distinct supplier is a distinct identity.
+    assert_eq!(calls_a.load(Ordering::SeqCst), 1);
+    assert_eq!(calls_b.load(Ordering::SeqCst), 1);
+    let subjects: Vec<_> = oauth
+        .requests()
+        .await
+        .iter()
+        .map(|r| r.form_value("subject_token").map(str::to_string))
+        .collect();
+    assert_eq!(
+        subjects,
+        vec![Some("idp-jwt-a".to_string()), Some("idp-jwt-b".to_string())]
+    );
+    // Each identity's build and resume carry its own exchanged token.
+    let bearers: Vec<_> = server
+        .get_auth_headers()
+        .await
+        .into_iter()
+        .map(|a| a.authorization)
+        .collect();
+    let expected = |t: &str| Some(format!("Bearer {t}"));
+    assert_eq!(
+        bearers,
+        vec![
+            expected("dbx-token-a"),
+            expected("dbx-token-a"),
+            expected("dbx-token-b"),
+            expected("dbx-token-b"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn federated_auth_rejection_reexchanges_once() {
+    for resume in [false, true] {
+        let (server, endpoint) = start_mock_server().await.expect("start mock");
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        oauth
+            .set_responses(vec![
+                MockTokenResponse::ok("dbx-token-0"),
+                MockTokenResponse::ok("dbx-token-1"),
+            ])
+            .await;
+        let sdk = ZerobusSdk::builder()
+            .endpoint(endpoint)
+            .unity_catalog_url(uc_url)
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()
+            .expect("build SDK");
+        let (supplier, calls) = counting_supplier("idp-jwt");
+        let builder = || {
+            sdk.persistent_stream_builder()
+                .table(TABLE_NAME)
+                .federated_auth(supplier.clone(), None)
+                .json()
+                .recovery(true)
+                .recovery_retries(1)
+                .recovery_backoff_ms(0)
+        };
+        let stream_id = if resume {
+            let mut created = builder().build().await.expect("create persistent stream");
+            let id = created.stream_id().expect("stream id").to_owned();
+            created.close().await.expect("close");
+            id
+        } else {
+            String::new()
+        };
+        let before = server.get_auth_headers().await.len();
+
+        server.reject_next_persistent_open_unauthenticated();
+        let mut stream = if resume {
+            builder().resume(stream_id).await
+        } else {
+            builder().build().await
+        }
+        .expect("the retry after a rejection should succeed");
+        stream.close().await.expect("close");
+
+        // The rejected token is invalidated and exchanged once more; the retry carries it.
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "resume={resume}");
+        assert_eq!(oauth.requests().await.len(), 2, "resume={resume}");
+        let bearers: Vec<_> = server.get_auth_headers().await[before..]
+            .iter()
+            .map(|a| a.authorization.clone())
+            .collect();
+        assert_eq!(
+            bearers,
+            vec![
+                Some("Bearer dbx-token-0".to_string()),
+                Some("Bearer dbx-token-1".to_string())
+            ],
+            "resume={resume}"
+        );
     }
 }
 
@@ -347,6 +561,61 @@ async fn lost_ack_is_reconciled_from_resume_watermark() {
     );
     stream.flush().await.expect("flush after recovery");
     stream.close().await.expect("close recovered stream");
+}
+
+#[tokio::test]
+async fn federated_recovery_reuses_the_cached_token() {
+    let (server, endpoint) = start_mock_server().await.expect("start mock");
+    let (oauth, uc_url) = start_mock_oauth_server().await;
+    oauth
+        .set_responses(vec![MockTokenResponse::ok("dbx-federated-token")])
+        .await;
+    let sdk = ZerobusSdk::builder()
+        .endpoint(endpoint)
+        .unity_catalog_url(uc_url)
+        .tls_config(Arc::new(NoTlsConfig))
+        .build()
+        .expect("build SDK");
+    let (supplier, calls) = counting_supplier("idp-jwt");
+    let mut stream = sdk
+        .persistent_stream_builder()
+        .table(TABLE_NAME)
+        .federated_auth(supplier, None)
+        .json()
+        .recovery(true)
+        .recovery_backoff_ms(0)
+        .recovery_timeout_ms(1_000)
+        .recovery_retries(2)
+        .flush_timeout_ms(5_000)
+        .build()
+        .await
+        .expect("create persistent stream");
+    let stream_id = stream.stream_id().expect("stream id").to_owned();
+    server.fail_next_persistent_ack_after_commit();
+
+    let offset = stream
+        .ingest_record_offset(r#"{"id":1}"#.to_string())
+        .await
+        .expect("queue record");
+    timeout(Duration::from_secs(5), stream.wait_for_offset(offset))
+        .await
+        .expect("recovery timed out")
+        .expect("lost ACK should reconcile during recovery");
+    stream.close().await.expect("close recovered stream");
+
+    assert_eq!(
+        server.persistent_committed_offset(&stream_id).await,
+        Some(0)
+    );
+    // The reconnect resumes by id with the cached exchanged token: no new IdP call
+    // and no new exchange.
+    let auth = server.get_auth_headers().await;
+    assert!(auth.len() >= 2, "the stream reconnected at least once");
+    assert!(auth
+        .iter()
+        .all(|a| a.authorization.as_deref() == Some("Bearer dbx-federated-token")));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(oauth.requests().await.len(), 1);
 }
 
 #[tokio::test]

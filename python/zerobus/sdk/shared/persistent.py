@@ -6,15 +6,19 @@ restart, ``resume(stream_id)`` reconnects to the same stream and delivery into D
 exactly-once. The sync and async builders in ``zerobus.sdk.sync`` and ``zerobus.sdk.aio``
 add the ``build()`` and ``resume()`` methods.
 
-Persistent streams support the JSON and protobuf record formats, with OAuth, a personal
-access token, or a custom headers provider for authentication. The Avro format and
-external-IdP federation are not supported.
+Persistent streams support the JSON and protobuf record formats, with OAuth, external-IdP
+federation (``FederatedToken``), a personal access token, or a custom headers provider for
+authentication. The Avro format is not supported.
 """
 
 from typing import Any, Optional, Union
 
 import zerobus._zerobus_core as _core
-from zerobus.sdk.shared.auth import PersonalAccessToken, _require_non_empty_token
+from zerobus.sdk.shared.auth import (
+    FederatedToken,
+    PersonalAccessToken,
+    _require_non_empty_token,
+)
 
 _MAX_U32 = 2**32 - 1
 _MAX_I64 = 2**63 - 1
@@ -29,6 +33,10 @@ def _int_in_range(name: str, value: int, maximum: int = _MAX_I64, minimum: int =
 class _PersistentStreamBuilderBase:
     """Collects the settings of a persistent stream. Setters return the builder."""
 
+    # Whether a FederatedToken's supplier may be an ``async def``. Only the async builder
+    # allows it; the sync builder rejects an awaitable as misuse, as ``create_stream`` does.
+    _ALLOW_ASYNC_SUPPLIER = False
+
     def __init__(self, native_sdk):
         self._sdk = native_sdk
         self._table_name: Optional[str] = None
@@ -36,6 +44,7 @@ class _PersistentStreamBuilderBase:
         self._client_secret: Optional[str] = None
         self._headers_provider = None
         self._personal_access_token: Optional[str] = None
+        self._federated: Optional[FederatedToken] = None
         self._descriptor: Any = None
         self._json = False
         self._settings = {}
@@ -49,6 +58,7 @@ class _PersistentStreamBuilderBase:
         self._client_id = self._client_secret = None
         self._headers_provider = None
         self._personal_access_token = None
+        self._federated = None
 
     def oauth(self, client_id: str, client_secret: str):
         """Authenticate with OAuth client credentials. Replaces an earlier authentication setter."""
@@ -88,6 +98,26 @@ class _PersistentStreamBuilderBase:
         token = _require_non_empty_token(token)
         self._clear_auth()
         self._personal_access_token = token
+        return self
+
+    def federated_auth(self, token: FederatedToken):
+        """Authenticate with external-IdP federation (for example Entra ID).
+
+        Takes the same ``FederatedToken`` as ``create_stream(auth=...)``, and shares the
+        SDK's token cache with it: reuse one ``FederatedToken`` across ``build()``,
+        ``resume()`` and other streams to reuse its exchanged token, and use a distinct
+        instance for a distinct identity. Replaces an earlier authentication setter.
+
+        Args:
+            token: The ``FederatedToken`` to authenticate with.
+
+        Raises:
+            ValueError: If ``token`` is not a ``FederatedToken``.
+        """
+        if not isinstance(token, FederatedToken):
+            raise ValueError("federated_auth() requires a FederatedToken instance")
+        self._clear_auth()
+        self._federated = token
         return self
 
     def json(self):
@@ -174,21 +204,39 @@ class _PersistentStreamBuilderBase:
         has_oauth = self._client_id is not None or self._client_secret is not None
         if has_oauth and (self._client_id is None or self._client_secret is None):
             raise ValueError("oauth requires both client_id and client_secret")
-        auth_methods = (has_oauth, self._headers_provider is not None, self._personal_access_token is not None)
+        auth_methods = (
+            has_oauth,
+            self._headers_provider is not None,
+            self._personal_access_token is not None,
+            self._federated is not None,
+        )
         if sum(auth_methods) != 1:
             raise ValueError(
                 "authentication is required: call exactly one of oauth(...), headers_provider(...), "
-                "or personal_access_token(...)"
+                "personal_access_token(...), or federated_auth(...)"
             )
         if self._descriptor is None and not self._json:
             raise ValueError("record format is required: call json() or compiled_proto(...)")
 
         table_properties = _core.TableProperties(self._table_name, self._descriptor)
+        idp_supplier = databricks_client_id = None
+        if self._federated is not None:
+            # A fresh native supplier per open, bound to this SDK's sync/async policy (and,
+            # for async, to the running loop), exactly as create_stream(auth=...) does.
+            # Reuse still shares the token cache through the stable _cache_identity.
+            idp_supplier = _core.IdpSupplier(
+                self._federated.idp_token_supplier,
+                self._ALLOW_ASYNC_SUPPLIER,
+                self._federated._cache_identity,
+            )
+            databricks_client_id = self._federated.databricks_client_id
         settings = _core.PersistentStreamSettings(
             client_id=self._client_id,
             client_secret=self._client_secret,
             headers_provider=self._headers_provider,
             personal_access_token=self._personal_access_token,
+            idp_supplier=idp_supplier,
+            databricks_client_id=databricks_client_id,
             **self._settings,
         )
         return table_properties, settings

@@ -8,7 +8,8 @@ stream, and this example prints its stream_id. Save that ID. On a later run, set
 ZEROBUS_PERSISTENT_STREAM_ID to the saved ID to resume the same stream from the last offset the
 server committed. Delivery into Delta stays exactly-once.
 
-Persistent streams support JSON and protobuf records. Authentication uses OAuth or a custom
+Persistent streams support JSON and protobuf records. This example uses OAuth; the builder
+also accepts external-IdP federation (`federated_auth`), a personal access token, or a custom
 headers provider.
 
 The API is experimental because the persistent stream API in the Rust core is in development.
