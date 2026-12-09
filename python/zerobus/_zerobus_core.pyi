@@ -113,7 +113,13 @@ class StreamConfigurationOptions:
     """Timeout for stream recovery in milliseconds for one attempt (default: 15000)"""
 
     recovery_backoff_ms: int
-    """Backoff time in milliseconds between recovery attempts (default: 2000)"""
+    """Base backoff in milliseconds between stream creation and recovery retries (default: 2000).
+
+    Each wait is this value plus random jitter of up to the same amount, so it lies
+    between this value and twice this value. A longer server RetryInfo delay takes the
+    place of this value in both, so a 60 s delay waits 60 to 120 s. A value of 0 retries
+    immediately unless the server sends a RetryInfo delay.
+    """
 
     recovery_retries: int
     """Number of retries for stream recovery (default: 4)"""
@@ -157,7 +163,9 @@ class StreamConfigurationOptions:
             max_inflight_records: Maximum number of unacknowledged records (default: 1000000)
             recovery: Enable automatic stream recovery (default: True)
             recovery_timeout_ms: Recovery operation timeout in ms (default: 15000)
-            recovery_backoff_ms: Delay between recovery attempts in ms (default: 2000)
+            recovery_backoff_ms: Base delay between retry attempts in ms; plus random
+            jitter of up to the same amount; a server RetryInfo delay, when sent, is a
+            minimum. (default: 2000)
             recovery_retries: Maximum number of recovery attempts (default: 4)
             server_lack_of_ack_timeout_ms: Server acknowledgment timeout in ms (default: 60000)
             flush_timeout_ms: Flush operation timeout in ms (default: 300000)
@@ -259,6 +267,16 @@ class IdpSupplier:
         allow_async: bool,
         cache_identity: str,
     ) -> None: ...
+
+def get_token(
+    workspace_url: str,
+    table_name: str,
+    client_id: str,
+    client_secret: str,
+    workspace_id: str,
+) -> Tuple[str, Optional[int]]:
+    """Backs ``zerobus.get_token``; returns ``(access_token, expires_at_unix_ms)``."""
+    ...
 
 # =============================================================================
 # SYNC SDK
@@ -434,6 +452,7 @@ class sync:
             unity_catalog_url: str,
             application_name: Optional[str] = None,
             connection_per_stream: bool = True,
+            no_tls: bool = False,  # TESTING ONLY; requires the `testing` build feature
         ) -> None:
             """
             Create a synchronous Zerobus SDK instance.
@@ -516,6 +535,27 @@ class sync:
                 table_properties: Table properties
                 token: Personal access token created with the ``zerobus`` API scope
                     in the workspace the Zerobus endpoint belongs to; must be non-empty
+                options: Optional configuration options
+
+            Returns:
+                A new ZerobusStream
+            """
+            ...
+
+        def create_stream_no_auth(
+            self,
+            table_properties: TableProperties,
+            options: Optional[StreamConfigurationOptions] = None,
+        ) -> "ZerobusStream":
+            """
+            TESTING ONLY: create a new stream that sends no authentication headers.
+
+            For the conformance harness against a local mock; never use it against a
+            real endpoint. Raises ``ValueError`` unless the wheel was built with
+            ``--features testing``.
+
+            Args:
+                table_properties: Table properties
                 options: Optional configuration options
 
             Returns:
@@ -827,6 +867,17 @@ class aio:
             """
             ...
 
+    @staticmethod
+    async def get_token(
+        workspace_url: str,
+        table_name: str,
+        client_id: str,
+        client_secret: str,
+        workspace_id: str,
+    ) -> Tuple[str, Optional[int]]:
+        """Backs ``zerobus.sdk.aio.get_token``; returns ``(access_token, expires_at_unix_ms)``."""
+        ...
+
 # Arrow Flight
 
 class arrow:
@@ -857,7 +908,16 @@ class arrow:
         """Timeout per recovery attempt in milliseconds. Default: 15000"""
 
         recovery_backoff_ms: int
-        """Backoff between recovery attempts in milliseconds. Default: 2000"""
+        """Base backoff between stream creation and recovery retries in milliseconds.
+
+        Each wait is this value plus random jitter of up to the same amount, so it lies
+        between this value and twice this value. A longer server RetryInfo delay takes
+        the place of this value in both, so a 60 s delay waits 60 to 120 s. A value of 0
+        retries immediately unless the server sends a RetryInfo delay. A
+        server-initiated stream rotation is not a failure: its reconnect waits only a
+        random 0 to 250 ms, at most this value.
+        Default: 2000
+        """
 
         recovery_retries: int
         """Maximum recovery retry attempts. Default: 4"""

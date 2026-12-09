@@ -1,6 +1,6 @@
 # NEXT CHANGELOG
 
-## Release v1.10.0
+## Release v1.11.0
 
 ### Major Changes
 

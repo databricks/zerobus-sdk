@@ -4,8 +4,9 @@
 // The core invokes get_headers() through this function and the result is
 // marshalled into a CHeaders. Its buffers are allocated through the Rust core
 // (zerobus_alloc_header_array for the array, zerobus_alloc_cstring for each
-// key/value/error string) rather than the C++ allocator, so the allocate and
-// the matching zerobus_free_headers happen in the same library. This avoids a
+// key/value/error string, zerobus_alloc_retryable_error_message for a retryable
+// error) rather than the C++ allocator, so the allocate and the matching
+// zerobus_free_headers happen in the same library. This avoids a
 // cross-allocator free: on Windows this statically linked library and the C++
 // translation units can resolve to different CRT heaps, and freeing a
 // C++-malloc'd pointer through Rust's allocator would corrupt the heap.
@@ -18,6 +19,7 @@
 #include <memory>
 #include <string>
 
+#include "zerobus/error.hpp"
 #include "zerobus/headers_provider.hpp"
 
 namespace zerobus {
@@ -46,6 +48,17 @@ CHeaders make_error(const std::string& message) {
     // lost, but the error is still signalled. (free'd by zerobus_free_headers.)
     headers.error_message = zerobus_alloc_cstring(nullptr, 0);
   }
+  return headers;
+}
+
+// Like make_error, but the message marks a temporary failure that the Rust
+// core retries when recovery is enabled. The helper never returns null.
+CHeaders make_retryable_error(const std::string& message) {
+  CHeaders headers{};
+  headers.headers = nullptr;
+  headers.count = 0;
+  headers.error_message = zerobus_alloc_retryable_error_message(
+      reinterpret_cast<const std::uint8_t*>(message.data()), message.size());
   return headers;
 }
 
@@ -78,6 +91,11 @@ extern "C" CHeaders zerobus_cpp_headers_trampoline(void* user_data) {
   std::map<std::string, std::string> headers;
   try {
     headers = provider->get_headers();
+  } catch (const ZerobusException& e) {
+    if (e.is_retryable()) {
+      return make_retryable_error(e.what());
+    }
+    return make_error(e.what());
   } catch (const std::exception& e) {
     return make_error(e.what());
   } catch (...) {

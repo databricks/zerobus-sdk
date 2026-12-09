@@ -70,12 +70,16 @@ pub trait HeadersProvider: Send + Sync {
 
     /// Whether a rejected credential can be replaced by a fresh one.
     ///
-    /// When the server rejects the credentials while a stream is being created, or
-    /// during a unary call, and recovery is on, the SDK calls
-    /// [`invalidate`](Self::invalidate) and retries once so a refreshed credential
-    /// can be sent. A provider whose credential is fixed, such as a personal access
-    /// token, returns `false` to skip that retry and surface the rejection
-    /// immediately. The default is `true`.
+    /// The SDK calls [`invalidate`](Self::invalidate) whenever the server rejects the
+    /// credentials while a stream is being created or during a unary call, whatever
+    /// the retry settings. Whether it then retries once, so a refreshed credential can
+    /// be sent, depends on this method and on the retry budget: the first open of a
+    /// stream needs an explicit `create_retries` above zero, or `recovery_retries`
+    /// above zero when `create_retries` is unset and recovery is on; a unary call needs
+    /// recovery on and `recovery_retries` above zero. Without that retry, the
+    /// rejection fails the attempt at once. A provider whose credential is fixed, such
+    /// as a personal access token, returns `false` to skip the retry and surface the
+    /// rejection immediately. The default is `true`.
     fn can_refresh(&self) -> bool {
         true
     }
@@ -361,7 +365,9 @@ impl HeadersProvider for OAuthHeadersProvider {
 /// refresh. The supplier is invoked only when a fresh Databricks token must be
 /// minted (a cache miss or a proactive refresh), never on every request, so a
 /// cache hit incurs neither the callback nor the exchange. A caller that truly
-/// holds a static token can wrap it in a trivial closure.
+/// holds a static token can wrap it in a trivial closure. An empty or
+/// whitespace-only token is rejected with a non-retryable
+/// [`ZerobusError::InvalidArgument`] and never sent.
 pub type IdpTokenCallback =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ZerobusResult<String>> + Send>> + Send + Sync>;
 
@@ -550,6 +556,13 @@ impl HeadersProvider for FederatedTokenProvider {
             // Only reached on a cache miss/refresh: fetch the current IdP token,
             // then exchange it for a Zerobus-scoped Databricks token.
             let idp_token = self.idp_token_supplier.invoke().await?;
+            // An empty subject_token can never be exchanged, and retrying won't
+            // fix the supplier, so fail permanently instead of sending it.
+            if idp_token.trim().is_empty() {
+                return Err(ZerobusError::InvalidArgument(
+                    "IdP token supplier returned an empty token".to_string(),
+                ));
+            }
             DefaultTokenFactory::fetch_exchanged_token(
                 &self.unity_catalog_url,
                 &self.table_name,
@@ -595,9 +608,13 @@ impl HeadersProvider for FederatedTokenProvider {
 /// or recovering a stream fails with an authentication error.
 ///
 /// Usually created for you by [`StreamBuilder::personal_access_token`]. The `Debug`
-/// output redacts the token.
+/// output redacts the token. Arrow Flight streams do not support PAT authentication
+/// yet: `build_arrow()` rejects [`StreamBuilder::personal_access_token`] before
+/// connecting, but cannot detect this provider passed through
+/// [`StreamBuilder::headers_provider`].
 ///
 /// [`StreamBuilder::personal_access_token`]: crate::StreamBuilder::personal_access_token
+/// [`StreamBuilder::headers_provider`]: crate::StreamBuilder::headers_provider
 ///
 /// # Examples
 ///

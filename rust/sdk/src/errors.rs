@@ -170,6 +170,21 @@ const UNRETRIABLE_STATUS_CODES: &[GrpcCode] = &[
 ];
 
 impl ZerobusError {
+    /// The delay the server asked for before a retry, when this is a
+    /// `ResourceExhausted` status that carried a `RetryInfo`.
+    pub(crate) fn server_retry_delay(&self) -> Option<std::time::Duration> {
+        match self {
+            ZerobusError::CreateStreamError(status)
+            | ZerobusError::StreamClosedError(status)
+            | ZerobusError::UnaryIngestError(status)
+                if status.code() == GrpcCode::ResourceExhausted =>
+            {
+                status.retry_delay()
+            }
+            _ => None,
+        }
+    }
+
     /// Classify a `tonic::Status` returned by the server during stream setup.
     ///
     /// If the server attached a schema-validation `ErrorInfo` detail (reason
@@ -266,18 +281,25 @@ impl ZerobusError {
 }
 
 /// Applies the initial-connection retry policy without changing global error
-/// classification. An auth rejection may use one retry from the recovery budget
-/// so a stale credential can be refreshed; subsequent auth rejections remain terminal.
+/// classification. An auth rejection may use one retry from the caller's retry
+/// budget so a stale credential can be refreshed; subsequent auth rejections remain
+/// terminal.
 ///
-/// Used for initial stream setup on both transports and for every unary call,
+/// `retries_enabled` says whether this attempt may be retried at all. For the first
+/// open of a stream it is `effective_create_retries() > 0`: an explicit
+/// `create_retries` decides even when `recovery` is off, and when unset the first open
+/// retries only with `recovery` on and `recovery_retries > 0`. For a unary call it is
+/// `recovery`.
+///
+/// Used for the first open of a stream on both transports and for every unary call,
 /// so their credential-refresh behavior stays identical. Stream reconnect paths
 /// apply their own retry and credential-refresh policies.
 pub(crate) fn should_retry_initial_connection(
     error: &ZerobusError,
-    recovery_enabled: bool,
+    retries_enabled: bool,
     auth_retry_available: &mut bool,
 ) -> bool {
-    if !recovery_enabled {
+    if !retries_enabled {
         return false;
     }
 
@@ -381,6 +403,8 @@ mod tests {
         assert!(UnaryIngestError(GrpcStatus::unauthenticated("x")).is_auth_rejection());
         assert!(UnaryIngestError(GrpcStatus::permission_denied("x")).is_auth_rejection());
         assert!(!UnaryIngestError(GrpcStatus::internal("x")).is_auth_rejection());
+        assert!(!UnaryIngestError(GrpcStatus::unauthenticated("x")).is_retryable());
+        assert!(!UnaryIngestError(GrpcStatus::permission_denied("x")).is_retryable());
 
         let mut auth_retry_available = true;
         let rejection = UnaryIngestError(GrpcStatus::unauthenticated("stale token"));

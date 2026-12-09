@@ -107,6 +107,30 @@ extern CZerobusStream* zerobus_sdk_create_stream_with_headers_provider(
     HeadersProviderFreeCallback free_user_data,
     const CStreamConfigurationOptions* options,
     CResult* result);
+
+// External-IdP token federation. The callback returns the current IdP token or
+// an error, each allocated with zerobus_alloc_cstring; the FFI takes ownership of
+// both strings and frees them.
+typedef struct CIdpToken {
+    char* token;
+    char* error_message;
+    bool is_retryable;
+} CIdpToken;
+
+typedef CIdpToken (*IdpTokenSupplierCallback)(void* user_data);
+
+extern CZerobusStream* zerobus_sdk_create_stream_with_federated_token(
+    CZerobusSdk* sdk,
+    const char* table_name,
+    const uint8_t* descriptor_proto_bytes,
+    uintptr_t descriptor_proto_len,
+    IdpTokenSupplierCallback idp_token_callback,
+    void* user_data,
+    HeadersProviderFreeCallback free_user_data,
+    const char* client_id,
+    const char* cache_identity,
+    const CStreamConfigurationOptions* options,
+    CResult* result);
 extern void zerobus_stream_free(CZerobusStream* stream);
 extern int64_t zerobus_stream_ingest_proto_record(CZerobusStream* stream,
                                                    const uint8_t* data,
@@ -150,9 +174,15 @@ extern bool zerobus_stream_close(CZerobusStream* stream, CResult* result);
 extern void zerobus_free_error_message(char* error_message);
 extern CStreamConfigurationOptions zerobus_get_default_config();
 
-// Forward declaration of Go functions
-extern void goGetHeaders(void* userData, CHeader** headers, uintptr_t* count, char** error);
-extern void goFreeHeadersProvider(void* userData);
+extern char* zerobus_alloc_cstring(const uint8_t* data, uintptr_t len);
+extern CHeader* zerobus_alloc_header_array(uintptr_t count);
+extern void zerobus_free_headers(CHeaders headers);
+
+// Go functions exported to C. Each takes the cgo.Handle as an integer: Go must
+// never hold a handle in a pointer-typed variable (see the runtime/cgo docs), so
+// only C converts between the handle and the FFI's void* user_data.
+extern void goGetHeaders(uintptr_t handle, CHeader** headers, uintptr_t* count, char** error);
+extern void goFreeHeadersProvider(uintptr_t handle);
 
 // C callback that matches the HeadersProviderCallback signature
 static CHeaders cHeadersCallback(void* userData) {
@@ -161,7 +191,7 @@ static CHeaders cHeadersCallback(void* userData) {
     char* error = NULL;
 
     // Call Go function
-    goGetHeaders(userData, &headers, &count, &error);
+    goGetHeaders((uintptr_t)userData, &headers, &count, &error);
 
     CHeaders result;
     result.headers = headers;
@@ -170,25 +200,67 @@ static CHeaders cHeadersCallback(void* userData) {
     return result;
 }
 
-// Helper function to get the C callback function pointer
-static HeadersProviderCallback getHeadersCallback() {
-    return (HeadersProviderCallback)cHeadersCallback;
-}
-
 // C callback matching HeadersProviderFreeCallback; deletes the cgo.Handle so the
 // Go provider is released once the Rust core is done with it.
 static void cFreeHeadersProvider(void* userData) {
-    goFreeHeadersProvider(userData);
+    goFreeHeadersProvider((uintptr_t)userData);
 }
 
-static HeadersProviderFreeCallback getFreeHeadersProviderCallback() {
-    return (HeadersProviderFreeCallback)cFreeHeadersProvider;
+// Takes the provider's cgo.Handle as an integer and passes it as user_data.
+static CZerobusStream* createStreamWithHeadersProvider(
+    CZerobusSdk* sdk,
+    const char* table_name,
+    const uint8_t* descriptor_proto_bytes,
+    uintptr_t descriptor_proto_len,
+    uintptr_t handle,
+    const CStreamConfigurationOptions* options,
+    CResult* result) {
+    return zerobus_sdk_create_stream_with_headers_provider(
+        sdk, table_name, descriptor_proto_bytes, descriptor_proto_len,
+        cHeadersCallback, (void*)handle, cFreeHeadersProvider, options, result);
+}
+
+extern void goGetIdpToken(uintptr_t handle, char** token, char** error, bool* isRetryable);
+extern void goFreeIdpTokenSupplier(uintptr_t handle);
+
+// C callback matching IdpTokenSupplierCallback.
+static CIdpToken cIdpTokenCallback(void* userData) {
+    CIdpToken result;
+    result.token = NULL;
+    result.error_message = NULL;
+    result.is_retryable = false;
+    goGetIdpToken((uintptr_t)userData, &result.token, &result.error_message, &result.is_retryable);
+    return result;
+}
+
+// Deletes the cgo.Handle once the Rust core is done with the supplier.
+static void cFreeIdpTokenSupplier(void* userData) {
+    goFreeIdpTokenSupplier((uintptr_t)userData);
+}
+
+// Takes the FederatedToken's cgo.Handle as an integer and passes it as user_data.
+static CZerobusStream* createStreamWithFederatedToken(
+    CZerobusSdk* sdk,
+    const char* table_name,
+    const uint8_t* descriptor_proto_bytes,
+    uintptr_t descriptor_proto_len,
+    uintptr_t handle,
+    const char* client_id,
+    const char* cache_identity,
+    const CStreamConfigurationOptions* options,
+    CResult* result) {
+    return zerobus_sdk_create_stream_with_federated_token(
+        sdk, table_name, descriptor_proto_bytes, descriptor_proto_len,
+        cIdpTokenCallback, (void*)handle, cFreeIdpTokenSupplier,
+        client_id, cache_identity, options, result);
 }
 */
 import "C"
 import (
+	"fmt"
 	"runtime"
 	"runtime/cgo"
+	"strings"
 	"unsafe"
 )
 
@@ -413,59 +485,74 @@ func sdkCreateStream(
 }
 
 //export goGetHeaders
-func goGetHeaders(userData unsafe.Pointer, headers **C.CHeader, count *C.uintptr_t, errorMsg **C.char) {
-	// Convert userData back to cgo.Handle and retrieve the provider
-	handle := cgo.Handle(userData)
-	provider, ok := handle.Value().(HeadersProvider)
+func goGetHeaders(handle C.uintptr_t, headers **C.CHeader, count *C.uintptr_t, errorMsg **C.char) {
+	// The FFI frees every string and the array with its own allocator, so all of
+	// them come from it (see ffiCString). A non-nil errorMsg marks a failure: a
+	// nil one with no headers reads as success.
+	*headers, *count, *errorMsg = nil, 0, nil
 
+	provider, ok := cgo.Handle(handle).Value().(HeadersProvider)
 	if !ok {
-		*errorMsg = C.CString("Invalid headers provider handle")
-		*headers = nil
-		*count = 0
+		*errorMsg = ffiErrorCString("Invalid headers provider handle")
 		return
 	}
-
-	// Call the Go interface method
-	headersMap, err := provider.GetHeaders()
-	if err != nil {
-		*errorMsg = C.CString(err.Error())
-		*headers = nil
-		*count = 0
+	headersMap, failure := callHeadersProvider(provider)
+	if failure != "" {
+		*errorMsg = ffiErrorCString(failure)
 		return
 	}
-
-	// Convert Go map to C array
 	if len(headersMap) == 0 {
-		*headers = nil
-		*count = 0
-		*errorMsg = nil
 		return
 	}
 
-	// Allocate C array
-	cHeaders := C.malloc(C.size_t(len(headersMap)) * C.size_t(unsafe.Sizeof(C.CHeader{})))
+	n := len(headersMap)
+	cHeaders := C.zerobus_alloc_header_array(C.uintptr_t(n))
 	if cHeaders == nil {
-		*errorMsg = C.CString("out of memory allocating headers")
-		*headers = nil
-		*count = 0
+		*errorMsg = ffiErrorCString("out of memory allocating headers")
 		return
 	}
-	cHeadersSlice := (*[1 << 30]C.CHeader)(cHeaders)[:len(headersMap):len(headersMap)]
-
+	entries := unsafe.Slice(cHeaders, n)
 	idx := 0
 	for key, value := range headersMap {
-		cHeadersSlice[idx].key = C.CString(key)
-		cHeadersSlice[idx].value = C.CString(value)
+		entries[idx].key = ffiCString(key)
+		entries[idx].value = ffiCString(value)
 		idx++
+		if entries[idx-1].key == nil || entries[idx-1].value == nil {
+			// The array is zeroed, so freeing the first idx entries frees all
+			// that were set. C.CString would have cut the string at the NUL and
+			// sent the rest, so reject it. The message names only the key: the
+			// value may be a credential.
+			C.zerobus_free_headers(C.CHeaders{headers: cHeaders, count: C.uintptr_t(idx)})
+			*errorMsg = ffiErrorCString(fmt.Sprintf("HeadersProvider returned header %q with a NUL byte in its name or value", key))
+			return
+		}
 	}
 
-	*headers = (*C.CHeader)(cHeaders)
-	*count = C.uintptr_t(len(headersMap))
-	*errorMsg = nil
+	*headers = cHeaders
+	*count = C.uintptr_t(n)
+}
+
+// callHeadersProvider runs provider.GetHeaders and returns its headers, or a
+// non-empty failure message. A panic becomes a failure, so none unwinds into
+// the FFI.
+func callHeadersProvider(provider HeadersProvider) (headers map[string]string, failure string) {
+	defer func() {
+		if r := recover(); r != nil {
+			headers, failure = nil, fmt.Sprintf("HeadersProvider panicked: %v", r)
+		}
+	}()
+	headers, err := provider.GetHeaders()
+	if err != nil {
+		if failure = err.Error(); failure == "" {
+			failure = "HeadersProvider returned an error"
+		}
+		return nil, failure
+	}
+	return headers, ""
 }
 
 //export goFreeHeadersProvider
-func goFreeHeadersProvider(userData unsafe.Pointer) {
+func goFreeHeadersProvider(handle C.uintptr_t) {
 	// The FFI owns the provider handle and calls this once, after any in-flight
 	// get_headers has returned. Delete the cgo.Handle to release the Go object.
 	//
@@ -473,10 +560,17 @@ func goFreeHeadersProvider(userData unsafe.Pointer) {
 	// never returns 0, and we only pass real handles to the FFI), but guard
 	// anyway: Delete() panics on a zero/invalid handle, which would unwind
 	// across the C boundary.
-	if userData == nil {
+	if handle == 0 {
 		return
 	}
-	cgo.Handle(userData).Delete()
+	cgo.Handle(handle).Delete()
+}
+
+// newHeadersProviderHandle wraps provider in a cgo.Handle whose ownership passes
+// to the FFI, which releases it via goFreeHeadersProvider on every path. The
+// handle stays an integer on the Go side.
+func newHeadersProviderHandle(provider HeadersProvider) C.uintptr_t {
+	return C.uintptr_t(cgo.NewHandle(provider))
 }
 
 // sdkCreateStreamWithHeadersProvider creates a stream with custom headers provider via FFI
@@ -505,21 +599,17 @@ func sdkCreateStreamWithHeadersProvider(
 	// The FFI releases it via goFreeHeadersProvider once the Rust core is done
 	// with the provider — after any in-flight get_headers callback returns —
 	// which closes the recovery-vs-teardown use-after-free window.
-	handle := cgo.NewHandle(headersProvider)
-	// Convert handle to unsafe.Pointer using a pattern the linter accepts
-	handlePtr := *(*unsafe.Pointer)(unsafe.Pointer(&handle))
+	handle := newHeadersProviderHandle(headersProvider)
 
 	cOpts := convertConfigToC(options)
 
 	var cres C.CResult
-	ptr := C.zerobus_sdk_create_stream_with_headers_provider(
+	ptr := C.createStreamWithHeadersProvider(
 		(*C.CZerobusSdk)(sdkPtr),
 		cTableName,
 		cDescriptor,
 		descriptorLen,
-		C.getHeadersCallback(),
-		handlePtr,
-		C.getFreeHeadersProviderCallback(),
+		handle,
 		&cOpts,
 		&cres,
 	)
@@ -528,6 +618,125 @@ func sdkCreateStreamWithHeadersProvider(
 		// The FFI owns the handle once create is called and releases it via
 		// goFreeHeadersProvider on every path — including this failure — so we
 		// must NOT delete it here (that would double-free the handle).
+		return nil, ffiResult(cres)
+	}
+
+	return unsafe.Pointer(ptr), nil
+}
+
+//export goGetIdpToken
+func goGetIdpToken(handle C.uintptr_t, token **C.char, errorMsg **C.char, isRetryable *C.bool) {
+	var res idpTokenResult
+	if federated, ok := cgo.Handle(handle).Value().(*FederatedToken); ok {
+		res = callIdpTokenSupplier(federated.supplier)
+	} else {
+		res = idpTokenResult{errorMessage: "invalid IdP token supplier handle"}
+	}
+	if res.errorMessage == "" {
+		// The FFI rejects an empty token with a clear error.
+		if *token = ffiCString(res.token); *token != nil {
+			return
+		}
+		res = idpTokenResult{errorMessage: "IdpTokenSupplier returned a token containing a NUL byte"}
+	}
+	*errorMsg = ffiErrorCString(res.errorMessage)
+	*isRetryable = C.bool(res.retryable)
+}
+
+//export goFreeIdpTokenSupplier
+func goFreeIdpTokenSupplier(handle C.uintptr_t) {
+	// The FFI owns the handle and calls this once, after any in-flight token
+	// callback has returned. Guard a zero handle: Delete() would panic across C.
+	if handle == 0 {
+		return
+	}
+	cgo.Handle(handle).Delete()
+}
+
+// ffiCString copies s into a C string allocated by the FFI library, which frees
+// it with the matching allocator. C.CString (malloc) can't be used for strings
+// the FFI frees: on Windows the two can use different heaps. Returns nil if s
+// contains a NUL byte.
+func ffiCString(s string) *C.char {
+	return C.zerobus_alloc_cstring((*C.uint8_t)(unsafe.Pointer(unsafe.StringData(s))), C.uintptr_t(len(s)))
+}
+
+// ffiErrorCString is ffiCString for an error message the FFI frees. A NUL byte
+// is escaped, so the rest of the message survives. It never returns nil, which
+// the FFI would read as success: if the copy fails, it returns an empty string.
+func ffiErrorCString(message string) *C.char {
+	if p := ffiCString(strings.ReplaceAll(message, "\x00", `\x00`)); p != nil {
+		return p
+	}
+	return C.zerobus_alloc_cstring(nil, 0)
+}
+
+// newFederatedTokenHandle wraps token in a cgo.Handle whose ownership passes to
+// the FFI, which releases it via goFreeIdpTokenSupplier on every path. The Go
+// side must never delete it, not even when create fails. The handle stays an
+// integer on the Go side.
+func newFederatedTokenHandle(token *FederatedToken) C.uintptr_t {
+	return C.uintptr_t(cgo.NewHandle(token))
+}
+
+// federatedTokenCStrings returns the C client ID (nil for account-level
+// federation) and cache identity. The caller frees both with freeCStrings.
+func federatedTokenCStrings(token *FederatedToken) (clientID *C.char, cacheIdentity *C.char) {
+	if token.clientID != "" {
+		clientID = C.CString(token.clientID)
+	}
+	return clientID, C.CString(token.cacheIdentity)
+}
+
+func freeCStrings(values ...*C.char) {
+	for _, v := range values {
+		if v != nil {
+			C.free(unsafe.Pointer(v))
+		}
+	}
+}
+
+// sdkCreateStreamWithFederatedToken creates a stream authenticated by
+// external-IdP token federation via FFI.
+func sdkCreateStreamWithFederatedToken(
+	sdkPtr unsafe.Pointer,
+	tableName string,
+	descriptorProto []byte,
+	token *FederatedToken,
+	options *StreamConfigurationOptions,
+) (unsafe.Pointer, error) {
+	cTableName := C.CString(tableName)
+	cClientID, cCacheIdentity := federatedTokenCStrings(token)
+	defer freeCStrings(cTableName, cClientID, cCacheIdentity)
+
+	var cDescriptor *C.uint8_t
+	var descriptorLen C.size_t
+	var pinner runtime.Pinner
+
+	if len(descriptorProto) > 0 {
+		defer pinner.Unpin()
+		cDescriptor = (*C.uint8_t)(unsafe.SliceData(descriptorProto))
+		pinner.Pin(cDescriptor)
+		descriptorLen = C.size_t(len(descriptorProto))
+	}
+
+	cOpts := convertConfigToC(options)
+
+	var cres C.CResult
+	ptr := C.createStreamWithFederatedToken(
+		(*C.CZerobusSdk)(sdkPtr),
+		cTableName,
+		cDescriptor,
+		descriptorLen,
+		newFederatedTokenHandle(token),
+		cClientID,
+		cCacheIdentity,
+		&cOpts,
+		&cres,
+	)
+
+	if ptr == nil {
+		// The FFI released the handle on this failure path; do not delete it.
 		return nil, ffiResult(cres)
 	}
 

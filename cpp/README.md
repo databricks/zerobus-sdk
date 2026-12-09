@@ -268,6 +268,55 @@ auto provider = std::make_shared<MyProvider>();
 zerobus::Stream stream = sdk.create_stream(table, provider, options);
 ```
 
+An exception from `get_headers()` is permanent by default and fails the stream.
+To report a temporary failure, throw `ZerobusException` with `is_retryable` set
+to true. The SDK retries it when `recovery` is enabled and retry attempts remain
+(`recovery_retries`). When recovery is off or retries are spent, the caller
+gets the retryable error `Token fetch failed: Headers provider error: <msg>`,
+not `Invalid argument: Headers provider error: <msg>.`.
+
+### OAuth tokens for other clients
+
+`zerobus::get_token()` mints the same table-scoped OAuth token the SDK uses for
+its streams and returns a `zerobus::OAuthToken` with `access_token` and
+`expires_at` (empty if the server reported no lifetime). Use it to authenticate
+clients of Zerobus' other
+[API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols),
+such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints
+a new token, so call it from the client's refresh hook.
+
+For example, a librdkafka producer writing to Zerobus'
+[Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka)
+(configured with `security.protocol=SASL_SSL` and `sasl.mechanisms=OAUTHBEARER`)
+can refresh its token like this:
+
+```cpp
+// Members hold the get_token arguments. Register with
+// conf->set("oauthbearer_token_refresh_cb", &refresh_cb, errstr).
+class ZerobusTokenRefresh : public RdKafka::OAuthBearerTokenRefreshCb {
+ public:
+  void oauthbearer_token_refresh_cb(RdKafka::Handle* handle, const std::string&) override {
+    std::string errstr;
+    try {
+      auto token = zerobus::get_token(workspace_url, table_name, client_id, client_secret, workspace_id);
+      auto lifetime = token.expires_at.value().time_since_epoch();
+      auto lifetime_ms = std::chrono::duration_cast<std::chrono::milliseconds>(lifetime).count();
+      if (handle->oauthbearer_set_token(token.access_token, lifetime_ms, client_id, {}, errstr) ==
+          RdKafka::ERR_NO_ERROR) {
+        return;
+      }
+    } catch (const std::exception& e) {
+      errstr = e.what();
+    }
+    handle->oauthbearer_set_token_failure(errstr);
+  }
+};
+```
+
+See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for the workspace URL and workspace ID, and the Zerobus Kafka documentation
+linked above for the rest of the producer setup.
+
 ### Error handling
 
 ```cpp
@@ -328,6 +377,7 @@ canonical version):
 | `zerobus::ArrowStream` | Arrow Flight ingestion stream |
 | `zerobus::ProtoSchema` | UC table metadata → descriptor + JSON encoder |
 | `zerobus::HeadersProvider` | Custom authentication headers |
+| `zerobus::get_token` / `zerobus::OAuthToken` | Table-scoped OAuth token for other clients |
 | `zerobus::AckCallback` | Async ack/error notifications (`AckCallback::from` adapts lambdas) |
 | `zerobus::StreamOptions` / `zerobus::ArrowStreamOptions` | Stream configuration |
 | `zerobus::ZerobusException` | Thrown on any failure; `is_retryable()` |
@@ -372,7 +422,7 @@ the FFI defaults.
 | `max_inflight_requests` | `std::size_t` | 1,000,000 | Maximum unacknowledged requests in flight |
 | `recovery` | `bool` | `true` | Enable automatic stream recovery on failure |
 | `recovery_timeout_ms` | `std::uint64_t` | 15,000 | Total time budget for a recovery attempt (ms) |
-| `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Backoff between recovery retries (ms) |
+| `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
 | `recovery_retries` | `std::uint32_t` | 4 | Number of recovery retries before giving up |
 | `server_lack_of_ack_timeout_ms` | `std::uint64_t` | 60,000 | How long to wait for a server ack before the stream is considered stalled (ms) |
 | `flush_timeout_ms` | `std::uint64_t` | 300,000 | Time budget for `flush()` / `close()` (ms) |
@@ -388,7 +438,7 @@ the FFI defaults.
 | `max_inflight_batches` | `std::size_t` | 1,000 | Maximum unacknowledged batches in flight |
 | `recovery` | `bool` | `true` | Enable automatic stream recovery on failure |
 | `recovery_timeout_ms` | `std::uint64_t` | 15,000 | Total time budget for a recovery attempt (ms) |
-| `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Backoff between recovery retries (ms) |
+| `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a server-initiated rotation waits 0.5 to 1.5 times this value |
 | `recovery_retries` | `std::uint32_t` | 4 | Number of recovery retries before giving up |
 | `server_lack_of_ack_timeout_ms` | `std::uint64_t` | 60,000 | How long to wait for a server ack before the stream is considered stalled (ms) |
 | `flush_timeout_ms` | `std::uint64_t` | 300,000 | Time budget for `flush()` / `close()` (ms) |

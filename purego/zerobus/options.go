@@ -99,7 +99,8 @@ const (
 // Stream methods, including Close, may be called from a callback.
 type AckCallback = stream.AckCallback
 
-// StreamOption configures a stream created with CreateStream or
+// StreamOption configures a stream created with CreateStream,
+// CreateStreamWithPersonalAccessToken (zerobus_pat build tag), or
 // CreateStreamWithProvider. Record type, recovery behavior, buffering limits,
 // and the ack callback are all set through these options; unset options take
 // their defaults.
@@ -144,11 +145,12 @@ func WithAckCallback(cb AckCallback) StreamOption {
 	return func(c *streamConfig) { c.callback = cb }
 }
 
-// WithWaitForReady makes CreateStream / CreateStreamWithProvider wait for the
-// first stream open to succeed (or fail terminally) before returning. The
-// creation context directly bounds token resolution, handshake, retry backoff,
-// and every attempt before first-open succeeds. Its cancellation is detached
-// after success, so it does not own the live stream.
+// WithWaitForReady makes CreateStream, CreateStreamWithPersonalAccessToken
+// (zerobus_pat build tag), or CreateStreamWithProvider wait for the first
+// stream open to succeed (or fail terminally) before returning. The creation
+// context directly bounds token resolution, handshake, retry backoff, and every
+// attempt before first-open succeeds. Its cancellation is detached after
+// success, so it does not own the live stream.
 //
 // Without this option, stream open remains asynchronous: context values
 // propagate to the stream, but cancellation and deadlines are detached because
@@ -180,7 +182,9 @@ func WithMaxBufferedPayloadBytes(n int64) StreamOption {
 }
 
 // WithRecoveryRetries limits consecutive reconnect failures before the stream
-// gives up. A non-positive value keeps the default (4).
+// gives up. A failed first open is retried n times. Once an established stream
+// is lost, recovery makes up to n+1 reconnect attempts, as the Rust core and the
+// SDKs built on it do. A non-positive value keeps the default (4).
 func WithRecoveryRetries(n int) StreamOption {
 	return func(c *streamConfig) { c.cfg.RecoveryRetries = n }
 }
@@ -191,8 +195,12 @@ func WithRecoveryTimeout(d time.Duration) StreamOption {
 	return func(c *streamConfig) { c.cfg.RecoveryTimeout = d }
 }
 
-// WithRecoveryBackoff sets the delay between consecutive recovery attempts. A
-// non-positive value keeps the default (2 seconds).
+// WithRecoveryBackoff sets the base delay between consecutive recovery
+// attempts. The SDK waits at least this long before retrying, plus a random
+// jitter of up to the same amount, which spreads out retries from streams that
+// fail at the same time. With the default, each retry waits 2–4s. If the server
+// sends a RetryInfo delay with a ResourceExhausted rejection, the wait is at
+// least that delay. A non-positive value keeps the default (2 seconds).
 func WithRecoveryBackoff(d time.Duration) StreamOption {
 	return func(c *streamConfig) { c.cfg.RecoveryBackoff = d }
 }

@@ -8,6 +8,24 @@
   `ArrowStreamOptions::ipc_compression` defaults to `IpcCompression::Zstd` instead of
   `IpcCompression::NoCompression`. To keep sending uncompressed payloads, set it to
   `IpcCompression::NoCompression`.
+- `zerobus::get_token()` returns the table-scoped OAuth token the SDK uses for its
+  streams, with its expiry, to authenticate Zerobus' other [API
+  protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
+  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
+
+- Behavior change (no API change): stream creation and recovery retries now wait
+  `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
+  `recovery_backoff_ms` interval. The wait is never shorter than `recovery_backoff_ms`;
+  with the default 2 s it is 2–4 s per retry. If the server rejects a stream with
+  ResourceExhausted and sends a RetryInfo delay, the retry waits at least that delay,
+  plus jitter. Recovery of a gRPC stream after a failure also waits once before its
+  first reconnect (2–4 s by default), so streams the server drops together don't
+  reconnect together. A gRPC stream that ends cleanly from the server reconnects
+  immediately; an Arrow Flight rotation that winds down cleanly waits only 0–250 ms.
+
+  With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
+  stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
+  window close to the previous one, lower `recovery_retries`.
 
 ### Bug Fixes
 
@@ -23,6 +41,25 @@
 
 ### Breaking Changes
 
+- A custom `HeadersProvider` can now report a temporary failure. Throw
+  `ZerobusException` with `is_retryable` set to true from `get_headers()` and
+  the SDK retries it when `recovery` is enabled and retry attempts remain
+  (`recovery_retries`). Other exceptions stay permanent. Migration: a provider
+  that already throws a retryable `ZerobusException` was failing the stream at
+  once; it now retries. Throw a non-retryable `ZerobusException` or another
+  exception type to keep the old behavior. When recovery is off or retries are
+  spent, the caller gets the retryable error `Token fetch failed: Headers
+  provider error: <msg>`, not `Invalid argument: Headers provider error:
+  <msg>.`. A prebuilt `ZEROBUS_FFI_LIBRARY` must match the C++ SDK version;
+  replace it with the matching library when upgrading.
+- Arrow stream creation errors report the right `is_retryable()` value. A
+  temporary failure, such as a retryable headers provider error, throws
+  `ZerobusException` with `is_retryable()` true. Bad input stays non-retryable.
+  Migration: check `is_retryable()` and retry temporary creation errors.
+
 ### Deprecations
 
 ### API Changes
+
+- Add `zerobus::get_token` and the `zerobus::OAuthToken` struct (`access_token`,
+  `expires_at`) in `zerobus/token.hpp`, included by `zerobus/zerobus.hpp`.

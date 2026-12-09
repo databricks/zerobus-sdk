@@ -40,6 +40,10 @@ const userAgentPrefix = "zerobus-sdk-go-purego/" + version
 //
 // GetHeaders may block on token minting (bounded by ctx).
 // Invalidate should drop cached credentials and return quickly.
+//
+// With recovery enabled, when the server rejects the credentials on a stream's
+// first open, the SDK calls Invalidate and retries that open once so a
+// refreshed credential can be sent.
 type HeadersProvider = transport.HeadersProvider
 
 // NewStaticHeadersProvider returns a HeadersProvider that returns the same fixed
@@ -91,8 +95,11 @@ func newSDK(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, cfg sdkCon
 // New connects to the Zerobus service and returns an SDK.
 //
 // zerobusEndpoint is the Zerobus gRPC endpoint. ucEndpoint is the Databricks
-// workspace URL used to mint OAuth tokens. See the [connection URL table] for
-// cloud-specific formats.
+// workspace URL used to mint OAuth tokens and fetch Unity Catalog schemas.
+// Streams created with CreateStreamWithPersonalAccessToken (zerobus_pat build
+// tag) do not use it, so it may be empty when only PAT streams are created;
+// CreateStream and FetchProtoDescriptorFromUC still need it. See the
+// [connection URL table] for cloud-specific formats.
 //
 // TLS uses host root CAs unless overridden by WithTLSConfig.
 // Network dialing is lazy and happens on first stream open. By default each
@@ -215,7 +222,8 @@ func (s *SDK) CreateStreamWithProvider(
 
 // FetchProtoDescriptorFromUC returns a protobuf descriptor built from a Unity
 // Catalog table schema. Every call performs a fresh Unity Catalog request; the
-// SDK does not cache the result.
+// SDK does not cache the result. A dropped connection or interrupted response
+// body is retryable.
 func (s *SDK) FetchProtoDescriptorFromUC(
 	ctx context.Context,
 	tableName, clientID, clientSecret string,

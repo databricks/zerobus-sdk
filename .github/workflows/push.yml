@@ -56,6 +56,8 @@ jobs:
             rust:
               - 'rust/**'
               - 'conformance/mock_server/**'
+              - 'conformance/harness/rust/**'
+              - 'conformance/harness/proto/**'
               - '.github/workflows/ci-rust.yml'
             java:
               - 'java/**'
@@ -66,6 +68,8 @@ jobs:
               - '.github/workflows/ci-typescript.yml'
             python:
               - 'python/**'
+              - 'conformance/harness/python/**'
+              - 'conformance/harness/proto/**'
               - '.github/workflows/ci-python.yml'
             go:
               - 'go/**'
@@ -81,9 +85,13 @@ jobs:
               - '.github/workflows/ci-purec.yml'
             cpp:
               - 'cpp/**'
+              - 'conformance/harness/cpp/**'
+              - 'conformance/harness/proto/**'
               - '.github/workflows/ci-cpp.yml'
             dotnet:
               - 'dotnet/**'
+              - 'conformance/harness/dotnet/**'
+              - 'conformance/harness/proto/**'
               - '.github/workflows/ci-dotnet.yml'
             orchestrator:
               - 'conformance/orchestrator/**'
