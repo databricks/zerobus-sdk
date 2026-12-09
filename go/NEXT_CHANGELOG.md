@@ -35,6 +35,10 @@
 
 ### Bug Fixes
 
+- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s.
+  Migration: `ZerobusError.IsRetryable` is now `true` for this error; update code
+  that treated a token 408 or 429 as non-retryable.
 - A custom `HeadersProvider`'s `cgo.Handle` now stays an integer on the Go side
   and is converted to the FFI's `user_data` pointer only in C. Holding a handle in
   a pointer-typed Go variable isn't allowed by `runtime/cgo`, and the runtime
