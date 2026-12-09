@@ -587,6 +587,47 @@ fn test_recreate_stream_null_stream_is_non_retryable_error() {
     zerobus_sdk_free(sdk);
 }
 
+// Async recreate also clones the SDK before it checks the stream. A null
+// stream must fail before any spawn and drop that clone.
+#[test]
+fn test_recreate_stream_async_null_stream_is_non_retryable_error() {
+    extern "C" fn unscheduled_callback(
+        _stream: *mut crate::CZerobusStream,
+        _result: *const CResult,
+        _user_data: *mut std::ffi::c_void,
+    ) {
+    }
+
+    let sdk = build_unreachable_sdk();
+    let mut r = CResult {
+        success: true,
+        error_message: ptr::null_mut(),
+        is_retryable: true,
+    };
+    let probe = unsafe { crate::stream::clone_sdk_arc(sdk) };
+
+    let started = zerobus_sdk_recreate_stream_async(
+        sdk,
+        ptr::null_mut(),
+        unscheduled_callback,
+        ptr::null_mut(),
+        &mut r as *mut CResult,
+    );
+
+    assert!(!started, "a null stream must not be scheduled");
+    assert!(!r.success, "result should indicate failure");
+    assert!(!r.is_retryable, "a null stream is a caller error");
+    assert_eq!(
+        std::sync::Arc::strong_count(&probe),
+        2,
+        "recreate should drop its SDK clone"
+    );
+
+    drop(probe);
+    zerobus_free_error_message(r.error_message);
+    zerobus_sdk_free(sdk);
+}
+
 #[test]
 fn test_arrow_create_empty_schema_is_non_retryable() {
     extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void) -> CHeaders {
