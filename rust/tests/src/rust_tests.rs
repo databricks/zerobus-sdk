@@ -414,7 +414,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
     #[tokio::test]
     async fn test_ffi_personal_access_token_async_stream_ingests_and_flushes(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use std::ffi::{c_void, CStr, CString};
+        use std::ffi::{c_void, CString};
         use std::ptr;
         use std::sync::mpsc;
         use std::time::Duration;
@@ -422,32 +422,6 @@ mod stream_initialization_and_basic_lifecycle_tests {
             zerobus_get_default_config, zerobus_sdk_create_stream_with_pat_async, zerobus_sdk_free,
             zerobus_stream_free, CResult, CZerobusStream,
         };
-
-        // (stream address, success, is_retryable, error message) as the callback saw them.
-        type CreateOutcome = (usize, bool, bool, Option<String>);
-
-        // Owns the boxed sender, so it never touches memory the test thread dropped
-        // after giving up on the receive. The message is copied because the FFI
-        // frees it once this returns; the stream is handed over, not freed.
-        extern "C" fn send_create_outcome(
-            stream: *mut CZerobusStream,
-            result: *const CResult,
-            user_data: *mut c_void,
-        ) {
-            let sender = unsafe { Box::from_raw(user_data as *mut mpsc::Sender<CreateOutcome>) };
-            let result = unsafe { &*result };
-            let message = (!result.error_message.is_null()).then(|| {
-                unsafe { CStr::from_ptr(result.error_message) }
-                    .to_string_lossy()
-                    .into_owned()
-            });
-            let _ = sender.send((
-                stream as usize,
-                result.success,
-                result.is_retryable,
-                message,
-            ));
-        }
 
         let (mock_server, server_url) = start_mock_server().await?;
         mock_server
@@ -481,7 +455,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
             let mut options = zerobus_get_default_config();
             options.record_type = 2; // JSON
             options.recovery = false;
-            let (sender, receiver) = mpsc::channel::<CreateOutcome>();
+            let (sender, receiver) = mpsc::channel::<CreateCallbackOutcome>();
             let user_data = Box::into_raw(Box::new(sender)) as *mut c_void;
             let started = zerobus_sdk_create_stream_with_pat_async(
                 sdk,
@@ -490,14 +464,16 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 0,
                 token.as_ptr(),
                 &options,
-                send_create_outcome,
+                send_create_callback_outcome,
                 user_data,
                 &mut result,
             );
             if !started {
                 // A false return comes before the spawn, so the callback never
                 // runs and the sender is still ours to reclaim.
-                drop(unsafe { Box::from_raw(user_data as *mut mpsc::Sender<CreateOutcome>) });
+                drop(unsafe {
+                    Box::from_raw(user_data as *mut mpsc::Sender<CreateCallbackOutcome>)
+                });
                 let error = take_ffi_result_error(&mut result);
                 zerobus_sdk_free(sdk);
                 return Err(format!("create was not scheduled: {error:?}"));
@@ -542,7 +518,8 @@ mod stream_initialization_and_basic_lifecycle_tests {
     type CreateCallbackOutcome = (usize, bool, bool, Option<String>);
 
     // Owns the boxed sender, so it never touches memory the test thread dropped
-    // after giving up on the receive. The stream is handed over, not freed.
+    // after giving up on the receive. The message is copied because the FFI
+    // frees it once this returns; the stream is handed over, not freed.
     extern "C" fn send_create_callback_outcome(
         stream: *mut zerobus_ffi::CZerobusStream,
         result: *const zerobus_ffi::CResult,
@@ -599,7 +576,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
             .await;
 
         // The FFI blocks on its own runtime, so it runs off this test's runtime.
-        let waited = tokio::task::spawn_blocking(move || -> Result<Duration, String> {
+        let times = tokio::task::spawn_blocking(move || -> Result<[Duration; 2], String> {
             let table = CString::new(TABLE_NAME).unwrap();
             let mut result = CResult {
                 success: false,
@@ -638,9 +615,8 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 return Err(format!("create was not scheduled: {error:?}"));
             }
 
-            // The mock holds the create for 500 ms, so the SDK is freed while the
-            // create is still pending.
             zerobus_sdk_free(sdk);
+            let freed_after = scheduled_at.elapsed();
 
             // A failed receive leaks the stream rather than freeing it under the task.
             let (stream_address, success, is_retryable, message) = receiver
@@ -664,12 +640,17 @@ mod stream_initialization_and_basic_lifecycle_tests {
             if !closed {
                 return Err(format!("close: {close_error:?}"));
             }
-            Ok(waited)
+            Ok([freed_after, waited])
         })
         .await??;
 
-        // The callback can only arrive after the mock's delay, so the create was
-        // still pending when the SDK was freed.
+        // The mock holds the create for 500 ms: the SDK was freed before the server
+        // answered, and the stream still arrived after that answer.
+        let [freed_after, waited] = times;
+        assert!(
+            freed_after < Duration::from_millis(500),
+            "SDK was freed after the delayed create answered: {freed_after:?}"
+        );
         assert!(
             waited >= Duration::from_millis(500),
             "callback arrived before the delayed create: {waited:?}"
@@ -712,7 +693,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
             .await;
 
         // The FFI blocks on its own runtime, so it runs off this test's runtime.
-        let waited = tokio::task::spawn_blocking(move || -> Result<Duration, String> {
+        let times = tokio::task::spawn_blocking(move || -> Result<[Duration; 2], String> {
             let table = CString::new(TABLE_NAME).unwrap();
             let mut result = CResult {
                 success: false,
@@ -771,9 +752,8 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 return Err(format!("recreate was not scheduled: {error:?}"));
             }
 
-            // The mock holds the recreate for 500 ms, so the SDK is freed while the
-            // recreate is still pending.
             zerobus_sdk_free(sdk);
+            let freed_after = scheduled_at.elapsed();
 
             // A failed receive leaks both streams rather than freeing them under the task.
             let (stream_address, success, is_retryable, message) = receiver
@@ -798,12 +778,17 @@ mod stream_initialization_and_basic_lifecycle_tests {
             if !closed {
                 return Err(format!("close recreated: {close_error:?}"));
             }
-            Ok(waited)
+            Ok([freed_after, waited])
         })
         .await??;
 
-        // The callback can only arrive after the mock's delay, so the recreate was
-        // still pending when the SDK was freed.
+        // The mock holds the recreate for 500 ms: the SDK was freed before the server
+        // answered, and the stream still arrived after that answer.
+        let [freed_after, waited] = times;
+        assert!(
+            freed_after < Duration::from_millis(500),
+            "SDK was freed after the delayed recreate answered: {freed_after:?}"
+        );
         assert!(
             waited >= Duration::from_millis(500),
             "callback arrived before the delayed recreate: {waited:?}"
