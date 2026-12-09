@@ -81,9 +81,11 @@
   streams and the unary client) now checks `max_ingest_payload_bytes` while it
   builds the batch and stops at the first record that exceeds the limit, instead
   of encoding the whole batch first. The call still fails as a whole and queues
-  no records. The error now names the 0-based index of the first record over the
-  limit and the total size up to it. For the unary client, the total still counts
-  the whole request body, brackets and commas included.
+  or sends no records. The error now names the 0-based index of the first record
+  over the limit and the total size up to it. For the unary client, the total
+  still counts the whole request body, brackets and commas included.
+  `UnaryClient::ingest_record()` sends its record through `ingest_records()`, so
+  its size error now also names `record 0`.
 
 ### Documentation
 
