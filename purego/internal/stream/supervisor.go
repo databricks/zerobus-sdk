@@ -157,6 +157,7 @@ superviseLoop:
 			isOpenFailure &&
 			transport.IsAuthRejection(runErr) &&
 			cs.params.HeadersProvider != nil &&
+			canRefreshCredentials(cs.params.HeadersProvider) &&
 			cs.cfg.Recovery.enabled() &&
 			failedAttempts < cs.cfg.RecoveryRetries
 		if initialAuthRefresh {

@@ -1031,7 +1031,8 @@ waitLoop:
 		// A multi-frame Send can fail after earlier frames were accepted. Keep
 		// Recv alive briefly so a server ACK that follows the Send error can
 		// establish durability for that submitted prefix before recovery slices
-		// and replays the remainder.
+		// and replays the remainder. Rust's gRPC path instead aborts Recv on
+		// sender failure; this drain can also surface a definitive server status.
 		var partial *partialSubmissionFailure
 		waitedForReceiver := false
 		if !receiverReported && errors.As(cause, &partial) {
@@ -1047,7 +1048,11 @@ waitLoop:
 					}
 				case receiverErr := <-receiverExitCh:
 					receiverReported = true
-					if receiverErr != nil && !errors.Is(receiverErr, context.Canceled) {
+					// A later transient receive failure must not make a terminal
+					// partial-send failure retryable. A definitive server rejection
+					// still takes precedence, as it can require credential invalidation.
+					if receiverErr != nil && !errors.Is(receiverErr, context.Canceled) &&
+						(isRetryable(cause) || !isRetryable(receiverErr)) {
 						cause = receiverErr
 					}
 					waiting = false

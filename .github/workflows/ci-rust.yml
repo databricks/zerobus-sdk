@@ -30,6 +30,10 @@ jobs:
         run: make fmt
       - name: Fail on differences
         run: git diff --exit-code
+      # The conformance harness is a standalone crate outside the rust/ workspace, so make fmt
+      # does not reach it; check it explicitly.
+      - name: Check harness formatting
+        run: cargo fmt --manifest-path ../conformance/harness/rust/Cargo.toml -- --check
 
   lint:
     runs-on:
@@ -54,6 +58,9 @@ jobs:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Lint code
         run: make lint
+      # Standalone crate outside the workspace; make lint does not reach it.
+      - name: Lint harness
+        run: cargo clippy --manifest-path ../conformance/harness/rust/Cargo.toml --all-targets -- -D warnings
 
   test:
     strategy:
@@ -97,6 +104,10 @@ jobs:
           free -h
       - name: Run tests
         run: make test
+      # Standalone crate outside the workspace; make test does not reach it. This catches a
+      # rust/sdk change (renamed method, avro/arrow bump) that would break the harness.
+      - name: Test harness
+        run: cargo test --manifest-path ../conformance/harness/rust/Cargo.toml
       - name: Show disk use after tests
         if: always() && runner.os == 'Linux'
         run: |

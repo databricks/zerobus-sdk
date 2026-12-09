@@ -82,6 +82,11 @@ jobs:
       - name: Build .NET SDK
         run: make build-dotnet
 
+      # Compile-check the conformance harness against this SDK and the FFI built above.
+      - name: Build conformance harness
+        if: matrix.os == 'linux-ubuntu-latest'
+        run: dotnet build ../conformance/harness/dotnet/zerobus-testing-harness-dotnet.csproj
+
       - name: Run tests
         run: make test
 
