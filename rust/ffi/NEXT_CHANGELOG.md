@@ -51,6 +51,14 @@
   temporary failure that the SDK retries when recovery is enabled; a message
   from `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
 
+- Added `zerobus_sdk_builder_producer_id`, which sets a producer id: the name of
+  the application or component that writes the data. The SDK sends it as a
+  `producer/<id>` token in the `user-agent` header, after the SDK prefix and
+  before the application name. `zerobus_sdk_builder_build` fails if the id is
+  longer than 128 bytes, holds a byte outside ASCII letters, digits and
+  ``!#$%&'*+-.^_`|~/``, or is not valid UTF-8. A blank value means no producer
+  id, and the last call wins. A null value is a no-op and keeps the earlier id.
+
 ### Bug Fixes
 
 - `zerobus_sdk_create_stream_async` and
@@ -117,3 +125,4 @@
   `zerobus.h` is additive.
 - Added `zerobus_alloc_retryable_error_message`. The `zerobus.h` change is
   additive; `CHeaders` keeps its layout.
+- Added `zerobus_sdk_builder_producer_id` to `zerobus.h`.

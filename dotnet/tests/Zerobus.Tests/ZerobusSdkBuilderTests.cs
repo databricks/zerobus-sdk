@@ -53,6 +53,16 @@ public class ZerobusSdkBuilderTests
     }
 
     [Test]
+    public void ProducerId_ReturnsSameBuilderInstance()
+    {
+        using var builder = ZerobusSdk.CreateBuilder();
+
+        var returned = builder.ProducerId("team/app-1");
+
+        Assert.That(returned, Is.SameAs(builder));
+    }
+
+    [Test]
     public void SdkIdentifier_ReturnsSameBuilderInstance()
     {
         using var builder = ZerobusSdk.CreateBuilder();
@@ -84,6 +94,31 @@ public class ZerobusSdkBuilderTests
         Assert.That(sdk, Is.Not.Null);
     }
 
+    [Test]
+    public void ProducerId_Build_Succeeds()
+    {
+        var builder = ZerobusSdk.CreateBuilder()
+            .Endpoint("https://zerobus.databricks.com")
+            .UnityCatalogUrl("https://workspace.databricks.com")
+            .ProducerId("team/app-1");
+
+        using var sdk = builder.Build();
+        Assert.That(sdk, Is.Not.Null);
+    }
+
+    [Test]
+    public void ProducerId_InvalidValue_BuildThrowsNonRetryableZerobusException()
+    {
+        var builder = ZerobusSdk.CreateBuilder()
+            .Endpoint("https://zerobus.databricks.com")
+            .UnityCatalogUrl("https://workspace.databricks.com")
+            .ProducerId("team a");
+
+        var ex = Assert.Throws<ZerobusException>(() => builder.Build());
+        Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.Message, Does.Contain("producer_id"));
+    }
+
     // -------------------------------------------------------------------------
     // Null argument guards
     // -------------------------------------------------------------------------
@@ -110,6 +145,22 @@ public class ZerobusSdkBuilderTests
         using var builder = ZerobusSdk.CreateBuilder();
 
         Assert.Throws<ArgumentNullException>(() => builder.ApplicationName(null!));
+    }
+
+    [Test]
+    public void ProducerId_NullValue_ThrowsArgumentNullException()
+    {
+        using var builder = ZerobusSdk.CreateBuilder();
+
+        Assert.Throws<ArgumentNullException>(() => builder.ProducerId(null!));
+    }
+
+    [Test]
+    public void ProducerId_EmbeddedNul_ThrowsArgumentException()
+    {
+        using var builder = ZerobusSdk.CreateBuilder();
+
+        Assert.Throws<ArgumentException>(() => builder.ProducerId("team\0x"));
     }
 
     [Test]
@@ -149,6 +200,15 @@ public class ZerobusSdkBuilderTests
         builder.Dispose();
 
         Assert.Throws<ObjectDisposedException>(() => builder.ApplicationName("my-app"));
+    }
+
+    [Test]
+    public void ProducerId_AfterDispose_ThrowsObjectDisposedException()
+    {
+        var builder = ZerobusSdk.CreateBuilder();
+        builder.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => builder.ProducerId("team/app-1"));
     }
 
     [Test]

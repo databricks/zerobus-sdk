@@ -13,6 +13,14 @@
   protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
   (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
 
+- Added `SdkBuilder::producer_id`, which sets a producer id: the name of the
+  application or component that writes the data. The SDK sends it as a
+  `producer/<id>` token in the `user-agent` header, after the SDK prefix and
+  before the application name. `build()` throws `ZerobusException` if the id
+  is longer than 128 bytes or holds a byte outside ASCII letters, digits
+  and ``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last
+  call wins.
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
   `recovery_backoff_ms` interval. The wait is never shorter than `recovery_backoff_ms`;
@@ -63,3 +71,4 @@
 
 - Add `zerobus::get_token` and the `zerobus::OAuthToken` struct (`access_token`,
   `expires_at`) in `zerobus/token.hpp`, included by `zerobus/zerobus.hpp`.
+- Added `SdkBuilder::producer_id`.

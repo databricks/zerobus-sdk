@@ -4,6 +4,7 @@ namespace Databricks.Zerobus;
 /// Interface for providing custom authentication headers.
 /// Implement this interface to supply custom authentication logic
 /// (e.g. fetching tokens from a vault, using managed identity, etc.).
+/// A <c>User-Agent</c> value returned by an <see cref="IHeadersProvider"/> is sent before the SDK value in the same header.
 /// </summary>
 /// <remarks>
 /// Lifetime: the SDK owns the provider for the stream's lifetime and releases it

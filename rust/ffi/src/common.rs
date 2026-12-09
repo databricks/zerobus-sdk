@@ -226,6 +226,8 @@ pub struct CHeaders {
 }
 
 /// Function pointer type for the headers provider callback.
+/// A `user-agent` value returned by a `HeadersProviderCallback` is sent before
+/// the SDK value in the same header.
 /// The callback should return a CHeaders struct.
 /// A plain `error_message` reports a permanent error; one built with
 /// `zerobus_alloc_retryable_error_message` reports a temporary error the SDK

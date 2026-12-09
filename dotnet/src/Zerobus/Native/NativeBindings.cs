@@ -476,6 +476,11 @@ internal static partial class NativeMethods
         IntPtr builder,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string value);
 
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_producer_id")]
+    public static extern void SdkBuilderProducerId(
+        IntPtr builder,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string value);
+
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_connection_per_stream")]
     public static extern void SdkBuilderConnectionPerStream(
         IntPtr builder,
