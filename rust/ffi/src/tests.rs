@@ -533,6 +533,7 @@ fn test_create_arrow_stream_unreachable_reports_non_retryable_error() {
     opts.recovery = false;
     opts.recovery_timeout_ms = 2_000;
     let mut create_result = presumed_success_result();
+    let probe = unsafe { crate::stream::clone_sdk_arc(sdk) };
 
     let stream = zerobus_sdk_create_arrow_stream(
         sdk,
@@ -551,7 +552,13 @@ fn test_create_arrow_stream_unreachable_reports_non_retryable_error() {
         !create_result.is_retryable,
         "Arrow OAuth create errors are reported as non-retryable"
     );
+    assert_eq!(
+        std::sync::Arc::strong_count(&probe),
+        2,
+        "create should drop its SDK clone"
+    );
 
+    drop(probe);
     zerobus_free_error_message(create_result.error_message);
     zerobus_sdk_free(sdk);
 }
@@ -562,13 +569,20 @@ fn test_create_arrow_stream_unreachable_reports_non_retryable_error() {
 fn test_recreate_stream_null_stream_is_non_retryable_error() {
     let sdk = build_unreachable_sdk();
     let mut r = presumed_success_result();
+    let probe = unsafe { crate::stream::clone_sdk_arc(sdk) };
 
     let stream = zerobus_sdk_recreate_stream(sdk, ptr::null_mut(), &mut r as *mut CResult);
 
     assert!(stream.is_null(), "a null stream must not be recreated");
     assert!(!r.success, "result should indicate failure");
     assert!(!r.is_retryable, "a null stream is a caller error");
+    assert_eq!(
+        std::sync::Arc::strong_count(&probe),
+        2,
+        "recreate should drop its SDK clone"
+    );
 
+    drop(probe);
     zerobus_free_error_message(r.error_message);
     zerobus_sdk_free(sdk);
 }
