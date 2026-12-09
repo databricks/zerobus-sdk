@@ -1162,6 +1162,7 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
         let callback_user_data = SendPtr::new(user_data);
+        // Before the spawn; see `zerobus_sdk_create_stream_async`.
         write_success_result(result);
         RUNTIME.spawn(async move {
             let callback_result = match sdk_ref.recreate_stream(stream_arc.as_ref()).await {
