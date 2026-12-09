@@ -481,7 +481,10 @@ mod tests {
     fn size_limit_is_checked_before_records_are_parsed() {
         let records: Vec<PreparedInput> = vec![JsonString("{not json".to_string()).into()];
         let msg = invalid_argument(build_request_body(records, 5));
-        assert!(msg.contains("payload too large"), "{msg}");
+        assert_eq!(
+            msg,
+            "Ingest payload too large: 11 bytes (the records joined into a JSON array) after record 0 exceeds the configured limit of 5 bytes"
+        );
     }
 
     #[test]
@@ -495,11 +498,9 @@ mod tests {
         };
         assert!(build_request_body(records(), 7).unwrap().is_some());
         let msg = invalid_argument(build_request_body(records(), 6));
-        assert!(
-            msg.contains("7 bytes")
-                && msg.contains("after record 1")
-                && msg.contains("limit of 6 bytes"),
-            "{msg}"
+        assert_eq!(
+            msg,
+            "Ingest payload too large: 7 bytes (the records joined into a JSON array) after record 1 exceeds the configured limit of 6 bytes"
         );
     }
 
@@ -514,11 +515,9 @@ mod tests {
         let msg = invalid_argument(build_request_body(records, 25));
 
         assert_eq!(pulled.get(), 3, "records 0 and 1 fit, record 2 exceeds");
-        assert!(
-            msg.contains("34 bytes")
-                && msg.contains("after record 2")
-                && msg.contains("limit of 25 bytes"),
-            "{msg}"
+        assert_eq!(
+            msg,
+            "Ingest payload too large: 34 bytes (the records joined into a JSON array) after record 2 exceeds the configured limit of 25 bytes"
         );
     }
 

@@ -120,9 +120,12 @@ mod construction_tests {
 
         let result = mux.ingest_records(records).await;
 
-        assert!(
-            matches!(&result, Err(ZerobusError::InvalidArgument(_))),
-            "{result:?}"
+        let Err(ZerobusError::InvalidArgument(msg)) = &result else {
+            panic!("expected InvalidArgument, got {result:?}");
+        };
+        assert_eq!(
+            msg,
+            "Ingest payload too large: 30 bytes after record 2 exceeds the configured limit of 25 bytes"
         );
         assert_eq!(
             pulled.load(Ordering::SeqCst),
