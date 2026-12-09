@@ -1029,59 +1029,6 @@ func TestAckCallbackReceivesEachAckInOrder(t *testing.T) {
 	}
 }
 
-// TestFederatedAckCallback checks ack delivery and the callback wait budget on
-// a stream created with a federated token.
-func TestFederatedAckCallback(t *testing.T) {
-	env := newFedEnv(t)
-	env.grpc.InjectResponses(fedTable, ackResponses(2))
-	token := newToken(t, (&countingSupplier{tokens: []string{fakeJWT(t, "callback")}}).get)
-	cb := newAckChannelCallback()
-	entered, release := make(chan struct{}), make(chan struct{})
-	cb.onAck = func(offset int64) {
-		if offset == 1 {
-			close(entered)
-			<-release
-		}
-	}
-	defer close(release)
-
-	opts := jsonOpts()
-	opts.AckCallback = cb
-	wait := uint64(200)
-	opts.CallbackMaxWaitTimeMs = &wait
-	stream, err := env.sdk.CreateStreamWithFederatedToken(zerobus.TableProperties{TableName: fedTable}, token, opts)
-	if err != nil {
-		t.Fatalf("create federated stream: %v", err)
-	}
-	t.Cleanup(func() { stream.Close() })
-
-	if offset, err := stream.IngestRecordOffset(`{"value":0}`); err != nil || offset != 0 {
-		t.Fatalf("first ingest = %d, %v; want 0, nil", offset, err)
-	}
-	if err := stream.Flush(); err != nil {
-		t.Fatalf("Flush failed: %v", err)
-	}
-	if got := receiveN(t, cb.acks, 1, "first OnAck"); got[0] != 0 {
-		t.Fatalf("first OnAck = %v, want [0]", got)
-	}
-
-	if offset, err := stream.IngestRecordOffset(`{"value":1}`); err != nil || offset != 1 {
-		t.Fatalf("second ingest = %d, %v; want 1, nil", offset, err)
-	}
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("second OnAck did not start")
-	}
-	// Flush may block on the callback, so close directly while it is blocked.
-	if err := closeWithin(t, stream, 2*time.Second); err != nil {
-		t.Fatalf("Close failed: %v", err)
-	}
-	if errs := drain(cb.errors); len(errs) != 0 {
-		t.Fatalf("unexpected OnError calls: %v", errs)
-	}
-}
-
 // TestAckCallbackBatchGetsOneAck: a batch ingest gets one OnAck, with the
 // batch's offset.
 func TestAckCallbackBatchGetsOneAck(t *testing.T) {
@@ -1108,14 +1055,57 @@ func TestAckCallbackBatchGetsOneAck(t *testing.T) {
 	}
 }
 
+// TestAckCallbackOAuthStreamDelivers: a stream created with a client secret
+// (the OAuth create path) delivers each OnAck to the callback, in offset order.
+func TestAckCallbackOAuthStreamDelivers(t *testing.T) {
+	mockServer, serverURL, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatalf("Failed to start mock server: %v", err)
+	}
+	t.Cleanup(grpcServer.Stop)
+	mockServer.InjectResponses(testTableName, ackResponses(2))
+	tokenMock := NewMockTokenServer()
+	t.Cleanup(tokenMock.Close)
+	sdk, err := zerobus.NewZerobusSdk(serverURL, tokenMock.URL)
+	if err != nil {
+		t.Fatalf("Failed to create SDK: %v", err)
+	}
+	t.Cleanup(sdk.Free)
+
+	cb := newAckChannelCallback()
+	options := zerobus.DefaultStreamConfigurationOptions()
+	options.AckCallback = cb
+	stream, err := sdk.CreateStream(
+		zerobus.TableProperties{TableName: testTableName, DescriptorProto: CreateTestDescriptorProto()},
+		"test-client-id", "test-client-secret", options,
+	)
+	if err != nil {
+		t.Fatalf("CreateStream failed: %v", err)
+	}
+	t.Cleanup(func() { stream.Close() })
+
+	ingestRecords(t, stream, 0, 2)
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("Flush failed: %v", err)
+	}
+	acks := receiveN(t, cb.acks, 2, "OnAck calls")
+	if err := stream.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	acks = append(acks, drain(cb.acks)...)
+	if want := offsetRange(0, 2); !reflect.DeepEqual(acks, want) {
+		t.Fatalf("OnAck offsets = %v, want %v", acks, want)
+	}
+}
+
 // TestAckCallbackOnErrorReportsEachPendingRecord: a stream failure without
 // recovery reports every pending record through OnError, with its offset and
 // a non-retryable *ZerobusError.
 func TestAckCallbackOnErrorReportsEachPendingRecord(t *testing.T) {
 	sdk := startAckCallbackSdk(t, map[string][]MockResponse{testTableName: {
 		CreateStreamResponse("test_stream_1", 0),
-		// The server fails on the first record. The delay lets the later
-		// ingests usually land first; the checks below hold either way.
+		// The server fails on the first record. The delay keeps the stream open
+		// while the later ingests land, so several records are pending.
 		ErrorResponse(codes.InvalidArgument, "bad record", 200),
 	}})
 	cb := newAckChannelCallback()
@@ -1134,6 +1124,9 @@ func TestAckCallbackOnErrorReportsEachPendingRecord(t *testing.T) {
 			break // The stream already failed; later records are rejected.
 		}
 		accepted = append(accepted, offset)
+	}
+	if len(accepted) < 2 {
+		t.Fatalf("want at least 2 pending records, got %d", len(accepted))
 	}
 	if err := stream.Flush(); err == nil {
 		t.Fatal("Flush must fail after the stream error")

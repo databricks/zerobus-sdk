@@ -401,6 +401,16 @@ func TestFailedCreateRemovesAckCallback(t *testing.T) {
 	if after := ackCallbacks.size(); after != before {
 		t.Fatalf("CreateStreamWithHeadersProvider: registry size %d after a failed create, want %d", after, before)
 	}
+	token, err := NewFederatedToken(func() (string, error) { return "idp-token", nil })
+	if err != nil {
+		t.Fatalf("NewFederatedToken: %v", err)
+	}
+	if _, err := sdk.CreateStreamWithFederatedToken(tableProps, token, options); err == nil {
+		t.Fatal("CreateStreamWithFederatedToken with a malformed descriptor must fail")
+	}
+	if after := ackCallbacks.size(); after != before {
+		t.Fatalf("CreateStreamWithFederatedToken: registry size %d after a failed create, want %d", after, before)
+	}
 }
 
 // size returns the number of registered callbacks (test-only).
