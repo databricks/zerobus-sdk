@@ -392,10 +392,21 @@ pub enum EncodedBatch {
     Avro(BatchRecords<AvroEncodedRecord>),
 }
 
-/// Most records [`EncodedBatch::try_from_encoded_iter`] reserves room for up front.
+/// Bounds how many records [`EncodedBatch::try_from_encoded_iter`] reserves room for
+/// up front, so that an exact size hint is honored without reallocation.
+///
 /// A lazy iterator can report a huge or unbounded size hint, and the batch stops at
-/// the payload limit anyway; past this, the batch grows as records arrive.
-const MAX_PREALLOCATED_RECORDS: usize = 1024;
+/// the payload limit anyway. So the reservation is capped where its slots would take
+/// more bytes than `max_payload_bytes`, but never below 1024 slots and never above
+/// 2^20 slots. Past it, the batch grows as records arrive.
+fn max_preallocated_records(max_payload_bytes: usize) -> usize {
+    // Every slot is a `String` or a `Vec<u8>`; both are the same size.
+    (max_payload_bytes / std::mem::size_of::<JsonEncodedRecord>())
+        .clamp(MIN_PREALLOCATED_RECORDS, MAX_PREALLOCATED_RECORDS)
+}
+
+const MIN_PREALLOCATED_RECORDS: usize = 1024;
+const MAX_PREALLOCATED_RECORDS: usize = 1 << 20;
 
 /// Adds up the size of a batch while it is built and fails at the first record
 /// that makes it exceed `max_bytes`.
@@ -468,7 +479,9 @@ impl EncodedBatch {
         let iter = iter.into_iter().enumerate();
         let mut limit = PayloadSizeLimit::new(max_payload_bytes);
         let (lower, upper) = iter.size_hint();
-        let size_hint = upper.unwrap_or(lower).min(MAX_PREALLOCATED_RECORDS);
+        let size_hint = upper
+            .unwrap_or(lower)
+            .min(max_preallocated_records(max_payload_bytes));
         let mismatch = || {
             ZerobusError::InvalidArgument(
                 "Record type does not match stream configuration".to_string(),
@@ -933,9 +946,9 @@ mod tests {
             let ZerobusError::InvalidArgument(msg) = err else {
                 panic!("expected InvalidArgument, got {err:?}");
             };
-            assert!(
-                msg.contains("record 2") && msg.contains("limit of 25 bytes"),
-                "{msg}"
+            assert_eq!(
+                msg,
+                "Ingest payload too large: 30 bytes after record 2 exceeds the configured limit of 25 bytes"
             );
         }
 
@@ -965,7 +978,35 @@ mod tests {
                 panic!("expected a JSON batch");
             };
             assert_eq!(records.len(), 3);
+            assert!(records.capacity() <= MIN_PREALLOCATED_RECORDS);
+        }
+
+        #[test]
+        fn an_unbounded_size_hint_with_no_limit_is_capped() {
+            let batch =
+                EncodedBatch::try_from_encoded_iter(UnboundedHint(3), RecordType::Json, usize::MAX)
+                    .unwrap();
+
+            let EncodedBatch::Json(BatchRecords(records)) = batch else {
+                panic!("expected a JSON batch");
+            };
+            assert_eq!(records.len(), 3);
             assert!(records.capacity() <= MAX_PREALLOCATED_RECORDS);
+        }
+
+        #[test]
+        fn an_exact_size_hint_within_the_limit_is_preallocated() {
+            let records = (0..10_000).map(|_| Ok(EncodedRecord::Json("{}".to_string())));
+
+            let batch =
+                EncodedBatch::try_from_encoded_iter(records, RecordType::Json, 10 * 1024 * 1024)
+                    .unwrap();
+
+            let EncodedBatch::Json(BatchRecords(records)) = batch else {
+                panic!("expected a JSON batch");
+            };
+            assert_eq!(records.len(), 10_000);
+            assert_eq!(records.capacity(), 10_000, "reserved once, never grown");
         }
 
         #[test]
