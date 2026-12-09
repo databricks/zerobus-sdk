@@ -45,9 +45,6 @@
   recovery honor `Retry-After` up to 60 s.
   Migration: `ZerobusError.IsRetryable` is now `true` for this error; update code
   that treated a token 408 or 429 as non-retryable.
-- A `Free` that runs after the native stream create has started no longer frees
-  memory the create uses ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
-  `Free` must still not run concurrently with other `ZerobusSdk` methods.
 - A custom `HeadersProvider`'s `cgo.Handle` now stays an integer on the Go side
   and is converted to the FFI's `user_data` pointer only in C. Holding a handle in
   a pointer-typed Go variable isn't allowed by `runtime/cgo`, and the runtime
@@ -94,6 +91,8 @@
   cloud-specific URLs.
 
 ### Internal Changes
+
+- The FFI SDK handle is now reference-counted, so a pending native create keeps the SDK alive ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
 
 ### API Changes
 
