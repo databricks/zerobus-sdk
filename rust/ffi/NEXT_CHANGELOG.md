@@ -125,5 +125,4 @@
   `zerobus.h` is additive.
 - Added `zerobus_alloc_retryable_error_message`. The `zerobus.h` change is
   additive; `CHeaders` keeps its layout.
-
 - Added `zerobus_sdk_builder_producer_id` to `zerobus.h`.
