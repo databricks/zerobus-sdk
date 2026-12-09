@@ -1,0 +1,3 @@
+# Contract stubs are generated at build time by scripts/gen_stubs.sh, never committed.
+src/zerobus_harness/_generated/*.py
+!src/zerobus_harness/_generated/__init__.py

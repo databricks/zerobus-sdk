@@ -42,6 +42,7 @@ from typing import Iterator, Optional
 # Import Rust-backed implementations
 import zerobus._zerobus_core as _core
 from zerobus.sdk.shared.auth import FederatedToken, PersonalAccessToken
+from zerobus.sdk.shared.oauth import OAuthToken, _from_native
 from zerobus.sdk.shared.persistent import _PersistentStreamBuilderBase
 
 # Import base Rust SDK classes
@@ -287,6 +288,8 @@ class ZerobusSdk:
         unity_catalog_url: str,
         application_name: Optional[str] = None,
         connection_per_stream: bool = True,
+        *,
+        _no_tls: bool = False,
     ):
         """
         Create a Zerobus SDK instance.
@@ -301,8 +304,11 @@ class ZerobusSdk:
             connection_per_stream: Whether each JSON/protobuf stream gets a
                 dedicated gRPC connection. Defaults to True. Set to False to
                 share one connection across streams.
+            _no_tls: TESTING ONLY. Connect over plaintext (``http://``) without TLS.
+                Requires a wheel built with ``--features testing``; raises
+                ``ValueError`` otherwise.
         """
-        self._inner = _RustZerobusSdk(host, unity_catalog_url, application_name, connection_per_stream)
+        self._inner = _RustZerobusSdk(host, unity_catalog_url, application_name, connection_per_stream, _no_tls)
 
     def create_arrow_stream(
         self, table_name: str, schema, client_id: str, client_secret: str, options=None
@@ -372,6 +378,7 @@ class ZerobusSdk:
         headers_provider=None,
         *,
         auth=None,
+        _no_auth: bool = False,
     ):
         """
         Create a stream with OAuth, external-IdP federation, a personal access token,
@@ -386,7 +393,22 @@ class ZerobusSdk:
             auth: Optional FederatedToken for external-IdP (e.g. Entra ID) federation,
                 or PersonalAccessToken for a Databricks personal access token (Private
                 Preview); when set, client_id/client_secret are not required.
+            _no_auth: TESTING ONLY. Send no authentication headers. Requires a wheel
+                built with ``--features testing``; cannot be combined with other auth args.
         """
+        if _no_auth:
+            if client_id is not None or client_secret is not None or auth is not None or headers_provider is not None:
+                raise ValueError(
+                    "_no_auth=True cannot be combined with client_id/client_secret, auth=, or headers_provider="
+                )
+            if table_properties is None:
+                raise ValueError("table_properties is required")
+            from zerobus.sdk.shared.avro import make_encoder
+
+            avro_encoder = make_encoder(table_properties.avro_schema)
+            rust_stream = self._inner.create_stream_no_auth(table_properties, options)
+            return ZerobusStream(rust_stream, avro_encoder=avro_encoder)
+
         if auth is not None and (client_id is not None or client_secret is not None):
             raise ValueError(
                 "client_id/client_secret cannot be combined with auth=; "
@@ -445,6 +467,24 @@ class ZerobusSdk:
         return ZerobusStream(rust_stream, avro_encoder=old_stream._avro)
 
 
+def get_token(
+    workspace_url: str,
+    table_name: str,
+    client_id: str,
+    client_secret: str,
+    workspace_id: str,
+) -> OAuthToken:
+    """
+    Fetch the table-scoped OAuth token the SDK uses for its streams, e.g. for a
+    Kafka producer's SASL/OAUTHBEARER callback. Every call mints a new token.
+
+    Raises:
+        NonRetriableException: Invalid input, or the request was rejected.
+        ZerobusException: The token endpoint failed or timed out (retryable).
+    """
+    return _from_native(_core.get_token(workspace_url, table_name, client_id, client_secret, workspace_id))
+
+
 # Direct re-exports
 RecordAcknowledgment = _core.sync.RecordAcknowledgment
 
@@ -469,6 +509,8 @@ __all__ = [
     "RecordType",
     "AckCallback",
     "HeadersProvider",
+    "OAuthToken",
+    "get_token",
     "ZerobusException",
     "NonRetriableException",
 ]

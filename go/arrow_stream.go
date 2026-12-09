@@ -54,8 +54,8 @@ type ArrowStreamConfigurationOptions struct {
 	// Each wait is this value plus random jitter of up to the same amount, so it lies
 	// between this value and twice this value. A longer server RetryInfo delay takes the
 	// place of this value in both, so a 60 s delay waits 60 to 120 s. A server-initiated
-	// stream rotation is not a failure: its reconnect waits a random time between half
-	// and 1.5 times this value.
+	// stream rotation is not a failure: its reconnect waits only a random 0 to 250 ms,
+	// at most this value.
 	// Default: 2,000
 	RecoveryBackoffMs uint64
 
@@ -126,6 +126,8 @@ func (s *ZerobusSdk) CreateArrowStream(
 	}
 
 	ptr, err := sdkCreateArrowStream(s.ptr, tableName, schemaIpcBytes, clientID, clientSecret, options)
+	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
+	runtime.KeepAlive(s)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +155,43 @@ func (s *ZerobusSdk) CreateArrowStreamWithHeadersProvider(
 	}
 
 	ptr, err := sdkCreateArrowStreamWithHeadersProvider(s.ptr, tableName, schemaIpcBytes, headersProvider, options)
+	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
+	runtime.KeepAlive(s)
+	if err != nil {
+		return nil, err
+	}
+
+	stream := &ZerobusArrowStream{ptr: ptr}
+	runtime.SetFinalizer(stream, func(st *ZerobusArrowStream) {
+		st.Close() //nolint:errcheck
+	})
+	return stream, nil
+}
+
+// CreateArrowStreamWithFederatedToken creates an Arrow Flight stream authenticated
+// by external-IdP token federation (for example Microsoft Entra ID). See
+// FederatedToken and CreateStreamWithFederatedToken.
+//
+// schemaIpcBytes must be Arrow IPC stream bytes containing only the schema (no data batches).
+func (s *ZerobusSdk) CreateArrowStreamWithFederatedToken(
+	tableName string,
+	schemaIpcBytes []byte,
+	token *FederatedToken,
+	options *ArrowStreamConfigurationOptions,
+) (*ZerobusArrowStream, error) {
+	if s.ptr == nil {
+		return nil, &ZerobusError{Message: "SDK has been freed", IsRetryable: false}
+	}
+	if !token.usable() {
+		return nil, errUnbuiltFederatedToken()
+	}
+	if len(schemaIpcBytes) == 0 {
+		return nil, &ZerobusError{Message: "schemaIpcBytes must not be empty", IsRetryable: false}
+	}
+
+	ptr, err := sdkCreateArrowStreamWithFederatedToken(s.ptr, tableName, schemaIpcBytes, token, options)
+	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
+	runtime.KeepAlive(s)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +210,10 @@ func (st *ZerobusArrowStream) IngestBatch(ipcBytes []byte) (int64, error) {
 	if st.ptr == nil {
 		return -1, &ZerobusError{Message: "Arrow stream has been closed", IsRetryable: false}
 	}
-	return arrowStreamIngestBatch(st.ptr, ipcBytes)
+	offset, err := arrowStreamIngestBatch(st.ptr, ipcBytes)
+	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	runtime.KeepAlive(st)
+	return offset, err
 }
 
 // WaitForOffset blocks until the server acknowledges the batch at the given offset.
@@ -179,7 +221,10 @@ func (st *ZerobusArrowStream) WaitForOffset(offset int64) error {
 	if st.ptr == nil {
 		return &ZerobusError{Message: "Arrow stream has been closed", IsRetryable: false}
 	}
-	return arrowStreamWaitForOffset(st.ptr, offset)
+	err := arrowStreamWaitForOffset(st.ptr, offset)
+	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	runtime.KeepAlive(st)
+	return err
 }
 
 // Flush waits until all pending batches have been acknowledged by the server.
@@ -187,7 +232,10 @@ func (st *ZerobusArrowStream) Flush() error {
 	if st.ptr == nil {
 		return &ZerobusError{Message: "Arrow stream has been closed", IsRetryable: false}
 	}
-	return arrowStreamFlush(st.ptr)
+	err := arrowStreamFlush(st.ptr)
+	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	runtime.KeepAlive(st)
+	return err
 }
 
 // Close gracefully shuts down the stream after flushing all pending batches.
@@ -214,7 +262,10 @@ func (st *ZerobusArrowStream) GetUnackedBatches() ([][]byte, error) {
 	if st.ptr == nil {
 		return nil, &ZerobusError{Message: "Arrow stream has been closed", IsRetryable: false}
 	}
-	return arrowStreamGetUnackedBatches(st.ptr)
+	batches, err := arrowStreamGetUnackedBatches(st.ptr)
+	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	runtime.KeepAlive(st)
+	return batches, err
 }
 
 // IsClosed reports whether the stream has been closed or failed.
@@ -222,5 +273,8 @@ func (st *ZerobusArrowStream) IsClosed() bool {
 	if st.ptr == nil {
 		return true
 	}
-	return arrowStreamIsClosed(st.ptr)
+	closed := arrowStreamIsClosed(st.ptr)
+	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	runtime.KeepAlive(st)
+	return closed
 }

@@ -404,7 +404,7 @@ fn validate_json_object(record: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::headers_provider::tests::MockTokenEndpoint;
-    use crate::{JsonString, JsonValue, ProtoBytes};
+    use crate::{IdpTokenSupplier, JsonString, JsonValue, ProtoBytes, UnaryClientBuilder};
 
     fn invalid_argument(result: ZerobusResult<Option<Vec<u8>>>) -> String {
         match result {
@@ -497,6 +497,21 @@ mod tests {
     /// token too and mint a third.
     #[tokio::test]
     async fn concurrent_rejections_of_one_token_mint_one_new_token() {
+        assert_concurrent_rejections_mint_one_new_token(|b| b.oauth("id", "secret")).await;
+    }
+
+    /// Like [`concurrent_rejections_of_one_token_mint_one_new_token`], with
+    /// federated auth. The mock token endpoint answers the token exchange too.
+    #[tokio::test]
+    async fn concurrent_federated_rejections_of_one_token_mint_one_new_token() {
+        let supplier =
+            IdpTokenSupplier::new(Arc::new(|| Box::pin(async { Ok("idp-jwt".to_string()) })));
+        assert_concurrent_rejections_mint_one_new_token(|b| b.federated_auth(supplier, None)).await;
+    }
+
+    async fn assert_concurrent_rejections_mint_one_new_token(
+        auth: impl FnOnce(UnaryClientBuilder<'_>) -> UnaryClientBuilder<'_>,
+    ) {
         let mock = MockTokenEndpoint::start();
         let sdk = crate::ZerobusSdk::new_with_config(
             "http://localhost:1234".to_string(),
@@ -509,10 +524,7 @@ mod tests {
             crate::token_cache::DEFAULT_REFRESH_BUFFER,
             true,
         );
-        let client = sdk
-            .unary_client_builder()
-            .table("cat.sch.tbl")
-            .oauth("id", "secret")
+        let client = auth(sdk.unary_client_builder().table("cat.sch.tbl"))
             .json()
             .build()
             .await
@@ -531,6 +543,19 @@ mod tests {
         assert_eq!(second.get_headers().await.unwrap(), retried);
         assert_ne!(retried, sent);
         assert_eq!(mock.mint_count(), 2);
+    }
+
+    #[test]
+    fn size_limit_counts_bytes_not_chars() {
+        // `[{"a":"é"}]` is 11 chars but 12 bytes: `é` is 2 bytes in UTF-8.
+        let records =
+            || -> Vec<PreparedInput> { vec![JsonString(r#"{"a":"é"}"#.to_string()).into()] };
+        assert!(build_request_body(records(), 12).unwrap().is_some());
+        let msg = invalid_argument(build_request_body(records(), 11));
+        assert!(
+            msg.contains("12 bytes") && msg.contains("limit of 11 bytes"),
+            "{msg}"
+        );
     }
 
     #[test]
