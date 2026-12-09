@@ -353,8 +353,8 @@ func (st *ZerobusPersistentStream) Flush() error {
 	return err
 }
 
-// IsClosed reports whether the stream is closed. A close that has started also
-// counts as closed.
+// IsClosed reports whether the stream is closed: Close was called, or a stream
+// failure closed it.
 func (st *ZerobusPersistentStream) IsClosed() bool {
 	if st.ptr == nil {
 		return true
@@ -365,8 +365,16 @@ func (st *ZerobusPersistentStream) IsClosed() bool {
 }
 
 // Close flushes all pending records and closes the stream. The stream cannot be
-// used after Close. The native handle is freed even if the flush fails, so the
-// returned error reports the flush result. Calling Close again returns nil.
+// used after Close, and calling Close again returns nil. The native handle is
+// freed even if the flush fails.
+//
+// Close must not overlap other calls on the stream. Wait for the goroutines
+// that ingest, flush, or wait on this stream to return before you call Close:
+// Close frees the native handle, and a call that is still running can use it
+// after the free.
+//
+// A deferred Close drops its error, so call Flush and check its error to confirm
+// that every record was acknowledged.
 //
 // Example:
 //

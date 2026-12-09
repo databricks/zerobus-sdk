@@ -9,6 +9,9 @@
 //!
 //! Only JSON and compiled protobuf records are supported. Avro and any other
 //! record type are rejected when the stream opens.
+//!
+//! Exported only when the library is built with the `eos` Cargo feature; define
+//! `ZEROBUS_EOS` before including `zerobus.h` to declare these items.
 
 use crate::common::*;
 use databricks_zerobus_ingest_sdk::{
@@ -32,6 +35,10 @@ const RECORD_TYPE_AVRO: i32 = 4;
 
 /// Opaque handle to a persistent stream. Rust owns the memory; free it with
 /// `zerobus_persistent_stream_free`.
+///
+/// Exported only when the library is built with the `eos` Cargo feature;
+/// define `ZEROBUS_EOS` before including `zerobus.h` to declare it and the
+/// `zerobus_*persistent_stream*` functions.
 #[repr(C)]
 pub struct CZerobusPersistentStream {
     _private: [u8; 0],
@@ -530,10 +537,7 @@ pub extern "C" fn zerobus_persistent_stream_ingest_proto_records(
             records_slice
                 .iter()
                 .zip(lens_slice.iter())
-                .map(|(ptr, len)| {
-                    let data_slice = std::slice::from_raw_parts(*ptr, *len);
-                    EncodedRecord::Proto(data_slice.to_vec())
-                })
+                .map(|(ptr, len)| EncodedRecord::Proto(record_bytes(*ptr, *len).to_vec()))
                 .collect()
         };
         ingest_batch(stream_ref, payloads, result)
@@ -660,6 +664,13 @@ pub extern "C" fn zerobus_persistent_stream_flush(
 
 /// Closes the stream after flushing all pending records. The handle stays valid
 /// until `zerobus_persistent_stream_free`. Returns true on success.
+///
+/// Close waits for every call on the stream that is still running, then flushes.
+/// A `zerobus_persistent_stream_flush` or `zerobus_persistent_stream_wait_for_offset`
+/// call can run for up to `flush_timeout_ms`, and the flush in close can take up
+/// to `flush_timeout_ms` more. With acknowledgments stalled, close can therefore
+/// take up to twice `flush_timeout_ms`. Return from the other calls before you
+/// call close to keep the bound at one `flush_timeout_ms`.
 #[no_mangle]
 pub extern "C" fn zerobus_persistent_stream_close(
     stream: *mut CZerobusPersistentStream,

@@ -505,6 +505,37 @@ fn null_pointers_are_rejected() {
 }
 
 #[test]
+fn proto_batch_accepts_a_null_pointer_for_an_empty_record() {
+    use prost::Message;
+    let env = Env::new();
+    let descriptor = prost_types::DescriptorProto {
+        name: Some("Msg".to_string()),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let opts = options(RECORD_TYPE_PROTO);
+    let mut result = new_result();
+    let stream = env.create(&opts, Some(&descriptor), ptr::null(), &mut result);
+    assert!(!stream.is_null(), "open: {:?}", take_error(&mut result));
+
+    // Go passes a NULL pointer for an empty []byte.
+    let record = [0x08u8, 0x01];
+    let ptrs = [record.as_ptr(), ptr::null()];
+    let lens = [record.len(), 0];
+    let mut result = new_result();
+    let offset = zerobus_persistent_stream_ingest_proto_records(
+        stream,
+        ptrs.as_ptr(),
+        lens.as_ptr(),
+        2,
+        &mut result,
+    );
+    assert_eq!(offset, 0, "ingest: {:?}", take_error(&mut result));
+    flush(stream);
+    close_and_free(stream);
+}
+
+#[test]
 fn empty_batch_returns_minus_two() {
     let env = Env::new();
     let opts = options(RECORD_TYPE_JSON);

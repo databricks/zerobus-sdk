@@ -40,7 +40,7 @@ Off by default unless noted; these constraints aren't visible in `Cargo.toml`:
 
 - `arrow-flight` — Arrow Flight ingestion.
 - `avro` — Avro (Beta). Ephemeral streams only; raises MSRV (apache-avro).
-- `eos` — persistent streams (in dev). JSON + compiled protobuf only; no Arrow, Avro, dynamic protobuf, or multiplexing.
+- `eos` — persistent streams (in dev). JSON + compiled protobuf only; no Arrow, Avro, dynamic protobuf, or multiplexing. The FFI crate forwards it as its own off-by-default `eos` feature (`zerobus_*persistent_stream*`, declared under `ZEROBUS_EOS` in `zerobus.h`); every Go build path (`go/Makefile`, `build_rust.sh`, `build.go`, `release-go.yml`) turns it on, and the `tests` crate turns it on as a dev-dependency.
 - `pat-auth` — personal access token auth (Private Preview; needs server-side enablement, not available for Arrow Flight streams yet). No new deps or MSRV change. Gates `StreamBuilder::personal_access_token`, `PatHeadersProvider`, and, with `eos`, `PersistentStreamBuilder::personal_access_token`. The FFI crate forwards it as its own off-by-default `pat-auth` feature (`zerobus_sdk_create_stream_with_pat[_async]`, declared under `ZEROBUS_PAT_AUTH` in `zerobus.h`); the `tests` crate turns that on as a dev-dependency, so workspace test and `--all-targets` runs include it and plain workspace builds don't.
 - `zeroparser` — zero-copy protobuf parser; opt-in (`sdk/src/zeroparser/`).
 - `internal-arrow-c-data` — wrapper-only C Data importer; unstable, don't depend on it.

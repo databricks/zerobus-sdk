@@ -1458,10 +1458,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
             records_slice
                 .iter()
                 .zip(lens_slice.iter())
-                .map(|(ptr, len)| {
-                    let data_slice = std::slice::from_raw_parts(*ptr, *len);
-                    data_slice.to_vec()
-                })
+                .map(|(ptr, len)| record_bytes(*ptr, *len).to_vec())
                 .collect()
         };
 
@@ -1536,7 +1533,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
             records_slice
                 .iter()
                 .zip(lens_slice.iter())
-                .map(|(ptr, len)| std::slice::from_raw_parts(*ptr, *len).to_vec())
+                .map(|(ptr, len)| record_bytes(*ptr, *len).to_vec())
                 .collect()
         };
 
@@ -1847,7 +1844,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_nowait(
             records_slice
                 .iter()
                 .zip(lens_slice.iter())
-                .map(|(ptr, len)| std::slice::from_raw_parts(*ptr, *len).to_vec())
+                .map(|(ptr, len)| record_bytes(*ptr, *len).to_vec())
                 .collect()
         };
 

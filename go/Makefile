@@ -45,7 +45,7 @@ build-rust:
 	mkdir -p $$LIB_DIR; \
 	if [ "$$OS" = "Windows_NT" ] || [[ "$$OS" == *"mingw"* ]] || [[ "$$OS" == *"msys"* ]]; then \
 		echo "Detected Windows - building for x86_64-pc-windows-gnu target"; \
-		cd ../rust/ffi && cargo build --release --target x86_64-pc-windows-gnu; \
+		cd ../rust/ffi && cargo build --release --features eos --target x86_64-pc-windows-gnu; \
 		cd -; \
 		if [ -f ../rust/target/x86_64-pc-windows-gnu/release/libzerobus_ffi.a ]; then \
 			cp ../rust/target/x86_64-pc-windows-gnu/release/libzerobus_ffi.a $$LIB_DIR/; \
@@ -53,7 +53,7 @@ build-rust:
 			cp ../rust/target/release/zerobus_ffi.lib $$LIB_DIR/libzerobus_ffi.a; \
 		fi; \
 	else \
-		cd ../rust/ffi && cargo build --release; \
+		cd ../rust/ffi && cargo build --release --features eos; \
 		cd -; \
 		cp ../rust/target/release/libzerobus_ffi.a $$LIB_DIR/; \
 	fi
@@ -104,7 +104,7 @@ lint-go:
 
 lint-rust:
 	@echo "Linting Rust code..."
-	cd ../rust/ffi && cargo clippy --all -- -D warnings
+	cd ../rust/ffi && cargo clippy --all --features eos -- -D warnings
 
 check: fmt lint
 
@@ -112,7 +112,7 @@ test: test-rust test-go
 
 test-rust:
 	@echo "Running Rust tests..."
-	cd ../rust/ffi && cargo test -- --test-threads=1
+	cd ../rust/ffi && cargo test --features eos -- --test-threads=1
 
 test-go:
 	@echo "Running Go unit tests..."

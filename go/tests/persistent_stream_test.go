@@ -191,11 +191,16 @@ func TestPersistentProtoRecordsAndBatch(t *testing.T) {
 	if err != nil || batchOffset != 1 {
 		t.Fatalf("proto batch: offset=%d err=%v; want 1", batchOffset, err)
 	}
+	// Go passes a NULL pointer for an empty []byte; the FFI must accept it.
+	emptyOffset, err := stream.IngestRecordsOffset([]interface{}{[]byte{0x08, 0x04}, []byte{}})
+	if err != nil || emptyOffset != 2 {
+		t.Fatalf("proto batch with an empty record: offset=%d err=%v; want 2", emptyOffset, err)
+	}
 	if err := stream.Flush(); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
-	if got, _ := env.grpc.PersistentCommittedOffset(stream.StreamID()); got != 1 {
-		t.Fatalf("committed offset = %d; want 1", got)
+	if got, _ := env.grpc.PersistentCommittedOffset(stream.StreamID()); got != 2 {
+		t.Fatalf("committed offset = %d; want 2", got)
 	}
 }
 

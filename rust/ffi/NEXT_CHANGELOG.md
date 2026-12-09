@@ -106,5 +106,5 @@
   `zerobus_sdk_create_arrow_stream_with_federated_token`. The change to
   `zerobus.h` is additive.
 - Added the opaque `CZerobusPersistentStream` type and the persistent stream functions
-  listed above. The change to `zerobus.h` is additive. The `eos` feature of the SDK
-  is always on in this crate, so no Cargo feature is needed.
+  listed above, behind the new off-by-default `eos` feature. `zerobus.h` declares them
+  under `#if defined(ZEROBUS_EOS)`, and no existing declaration changes.

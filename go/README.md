@@ -542,6 +542,8 @@ Use `CreatePersistentStreamWithHeadersProvider` and `ResumePersistentStreamWithH
 
 `StreamPausedMaxWaitTimeMs` has no effect on a persistent stream. After the server sends a close signal, a persistent stream reconnects at once and resumes from the committed offset. If you set the option, the SDK ignores it and logs a warning.
 
+A persistent stream follows the same concurrency rule as `ZerobusStream`: several goroutines can ingest on one stream, but `Close()` must not overlap other calls. Wait for those goroutines to return before you call `Close()`. To confirm that every record was acknowledged, call `Flush()` and check its error before `Close()`.
+
 See [`examples/json/persistent`](examples/json/persistent) for a runnable example.
 
 ## Usage Guide
