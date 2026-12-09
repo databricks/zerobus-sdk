@@ -264,12 +264,15 @@ pub struct ZerobusArrowStream {
 impl ZerobusArrowStream {
     /// Creates a new Arrow Flight stream.
     ///
-    /// If `recovery` is enabled in options, initial connection will be retried
-    /// up to `recovery_retries` times. Each retry waits `recovery_backoff_ms` plus
-    /// jitter, or at least the server's `RetryInfo` delay when it sent one (see
-    /// `crate::backoff::retry_delay`).
+    /// The initial connection is retried up to `effective_create_retries()` times: the
+    /// explicit `create_retries` when set (even if `recovery` is off), otherwise
+    /// `recovery_retries` when `recovery` is on, and none when it is off. Each retry waits
+    /// `recovery_backoff_ms` plus jitter, or at least the server's `RetryInfo` delay when it
+    /// sent one (see `crate::backoff::retry_delay`). Reconnects after a lost stream are not
+    /// affected and still follow `recovery`.
     /// One available retry may refresh credentials after an authentication rejection;
-    /// a second authentication rejection remains terminal.
+    /// a second authentication rejection remains terminal. With zero retries, an
+    /// authentication rejection fails at once.
     #[instrument(level = "debug", skip_all, fields(table_name = %table_properties.table_name))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn new(
@@ -404,16 +407,23 @@ impl ZerobusArrowStream {
             }
         };
         // Keep auth errors globally non-retryable, but let initial setup refresh one
-        // stale credential when recovery has at least one retry in its budget and the
-        // provider can actually refresh it.
-        let mut auth_retry_available =
-            options.recovery_retries > 0 && headers_provider.can_refresh();
+        // stale credential when the first open has at least one retry in its budget
+        // (`create_retries`, or `recovery_retries` when unset) and the provider can
+        // actually refresh it.
+        let create_retries = options.effective_create_retries();
+        // An explicit `create_retries` applies even when `recovery` is off.
+        let first_open_retries_enabled = create_retries > 0;
+        let mut auth_retry_available = first_open_retries_enabled && headers_provider.can_refresh();
         let should_retry = |e: &ZerobusError| {
-            should_retry_initial_connection(e, options.recovery, &mut auth_retry_available)
+            should_retry_initial_connection(
+                e,
+                first_open_retries_enabled,
+                &mut auth_retry_available,
+            )
         };
         let creation = retry_with_delays(
             options.recovery_backoff_ms,
-            options.recovery_retries,
+            create_retries,
             create_attempt,
             should_retry,
         )

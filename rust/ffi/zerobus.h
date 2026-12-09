@@ -19,7 +19,9 @@ namespace zerobus {
 #endif  // __cplusplus
 
 /**
- * A single header key-value pair for C FFI
+ * A single header key-value pair for C FFI.
+ *
+ * `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
  */
 typedef struct CHeader {
   char *key;
@@ -27,7 +29,18 @@ typedef struct CHeader {
 } CHeader;
 
 /**
- * A collection of headers returned from Go callback
+ * A collection of headers returned from the headers provider callback.
+ *
+ * `error_message` is null on success. A plain message reports a permanent
+ * error; a message built by `zerobus_alloc_retryable_error_message` reports a
+ * temporary error the SDK retries when recovery is enabled.
+ * `zerobus_alloc_cstring` can return null. Store a non-null message on failure,
+ * because a null `error_message` means success.
+ *
+ * `headers` must come from `zerobus_alloc_header_array`, and `error_message`
+ * from `zerobus_alloc_cstring` or `zerobus_alloc_retryable_error_message`. The
+ * SDK takes ownership of the whole `CHeaders` and frees it after each call, so
+ * the callback must not free it or return static or shared memory.
  */
 typedef struct CHeaders {
   struct CHeader *headers;
@@ -86,10 +99,51 @@ typedef struct CResult {
  * Function pointer type for the headers provider callback.
  * A `user-agent` value returned by a `HeadersProviderCallback` is sent before
  * the SDK value in the same header.
- * The callback should return a CHeaders struct
- * The caller is responsible for freeing the returned CHeaders using zerobus_free_headers
+ * The callback should return a CHeaders struct.
+ * A plain `error_message` reports a permanent error; one built with
+ * `zerobus_alloc_retryable_error_message` reports a temporary error the SDK
+ * retries when recovery is enabled.
+ * The SDK frees the returned CHeaders (see `CHeaders`); the callback must not.
  */
 typedef struct CHeaders (*HeadersProviderCallback)(void *user_data);
+
+/**
+ * The result of an IdP token callback.
+ *
+ * On success set `token` and leave `error_message` null. On failure set
+ * `error_message` (and `is_retryable`) and leave `token` null. Allocate both
+ * strings with `zerobus_alloc_cstring`, not `malloc`: the FFI takes ownership
+ * and frees them with its own allocator, and on Windows the caller's heap and
+ * this library's can differ. If both are set, the error wins and both are
+ * freed.
+ */
+typedef struct CIdpToken {
+  /**
+   * The current external IdP token, or null on failure.
+   */
+  char *token;
+  /**
+   * A description of the failure, or null on success.
+   */
+  char *error_message;
+  /**
+   * Whether the failure is transient. A retryable failure is retried like a
+   * failed OAuth token request; a non-retryable one stops stream recovery.
+   * Ignored on success.
+   */
+  bool is_retryable;
+} CIdpToken;
+
+/**
+ * Function pointer type for the IdP token callback.
+ *
+ * Called only when the SDK must mint or refresh the exchanged Databricks token
+ * (a cache miss or a proactive refresh), never per request. It runs on an
+ * internal blocking thread, may run concurrently for streams on different
+ * tables, and may perform a network call, so it must be thread-safe. It must
+ * not unwind across the FFI boundary.
+ */
+typedef struct CIdpToken (*IdpTokenSupplierCallback)(void *user_data);
 
 /**
  * Opaque C ABI view of a canonical Arrow C Data Interface ArrowArray.
@@ -236,6 +290,20 @@ typedef struct CZerobusProtoSchema {
   uint8_t _private[0];
 } CZerobusProtoSchema;
 
+/**
+ * Filled by `zerobus_get_token`; release it with `zerobus_free_token`.
+ */
+typedef struct CZerobusToken {
+  /**
+   * NUL-terminated.
+   */
+  char *access_token;
+  /**
+   * Unix epoch milliseconds, or 0 if the server reported no lifetime.
+   */
+  uint64_t expires_at_unix_ms;
+} CZerobusToken;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -263,6 +331,21 @@ struct CHeader *zerobus_alloc_header_array(uintptr_t count);
  * on alloc failure or if the input has an interior NUL byte.
  */
 char *zerobus_alloc_cstring(const uint8_t *data, uintptr_t len);
+
+/**
+ * Build a retryable error message for a headers callback to store in
+ * `CHeaders.error_message`, reporting a temporary failure the SDK retries when
+ * recovery is enabled (a message from `zerobus_alloc_cstring` reports a
+ * permanent error).
+ *
+ * The result is `len` bytes from `data` prefixed with a private marker the SDK
+ * strips. A null `data` or `len` of 0 yields a marker-only message. Interior
+ * NUL bytes are replaced with spaces, since a C string cannot carry them.
+ * Never returns null. Allocated as a Rust `CString`; the SDK frees it with the
+ * headers like any `error_message`, and the caller must not free it.
+ * Thread-safe: can be called from any thread.
+ */
+char *zerobus_alloc_retryable_error_message(const uint8_t *data, uintptr_t len);
 
 /**
  * Free headers returned from callback
@@ -304,6 +387,29 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(struc
                                                                            void (*free_user_data)(void *user_data),
                                                                            const struct CArrowStreamConfigurationOptions *options,
                                                                            struct CResult *result);
+
+/**
+ * Creates an Arrow Flight stream authenticated by external-IdP token
+ * federation (for example Microsoft Entra ID).
+ *
+ * `schema_ipc_bytes` must point to Arrow IPC stream bytes encoding only the
+ * schema. `idp_token_callback`, `client_id`, and `cache_identity` follow
+ * `zerobus_sdk_create_stream_with_federated_token`, as does the ownership of
+ * `user_data` / `free_user_data`: once called the FFI owns `user_data` and
+ * invokes `free_user_data` exactly once on every path, possibly just after a
+ * failed create returns. The caller must never free `user_data` itself.
+ */
+struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct CZerobusSdk *sdk,
+                                                                          const char *table_name,
+                                                                          const uint8_t *schema_ipc_bytes,
+                                                                          uintptr_t schema_ipc_len,
+                                                                          IdpTokenSupplierCallback idp_token_callback,
+                                                                          void *user_data,
+                                                                          void (*free_user_data)(void *user_data),
+                                                                          const char *client_id,
+                                                                          const char *cache_identity,
+                                                                          const struct CArrowStreamConfigurationOptions *options,
+                                                                          struct CResult *result);
 
 /**
  * Frees an Arrow Flight stream instance.
@@ -437,8 +543,9 @@ struct CZerobusSdkBuilder *zerobus_sdk_builder_new(void);
 void zerobus_sdk_builder_endpoint(struct CZerobusSdkBuilder *builder, const char *value);
 
 /**
- * Sets the Unity Catalog URL. Optional with a custom headers provider.
- * No-op on null.
+ * Sets the workspace URL (used for Unity Catalog and OAuth). Optional with a
+ * custom headers provider or a personal access token
+ * (`zerobus_sdk_create_stream_with_pat[_async]`). No-op on null.
  */
 void zerobus_sdk_builder_unity_catalog_url(struct CZerobusSdkBuilder *builder, const char *value);
 
@@ -554,6 +661,98 @@ bool zerobus_sdk_create_stream_async(struct CZerobusSdk *sdk,
                                      void *user_data,
                                      struct CResult *result);
 
+#if defined(ZEROBUS_PAT_AUTH)
+/**
+ * Create a stream with personal access token (PAT) authentication
+ * descriptor_proto_bytes: protobuf-encoded DescriptorProto (can be NULL for JSON streams)
+ *
+ * Private Preview: PAT authentication for Zerobus requires server-side
+ * enablement. The PAT must be created with the `zerobus` API scope in the
+ * workspace the Zerobus endpoint belongs to. It is sent as a bearer token and
+ * cannot be refreshed, so once it expires or is revoked, creating or recovering
+ * the stream fails with a non-retryable authentication error
+ * (`is_retryable == false`). That failure is immediate: the one-shot
+ * credential-refresh retry that OAuth streams get at creation is skipped,
+ * because a PAT cannot be refreshed. The workspace URL is not used for PAT
+ * streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
+ * passed as `zerobus_sdk_new`'s `unity_catalog_url`). Not available for Arrow
+ * Flight streams yet; use `zerobus_sdk_create_arrow_stream` or
+ * `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+ *
+ * Exported only when the library is built with the `pat-auth` Cargo feature;
+ * define `ZEROBUS_PAT_AUTH` before including `zerobus.h` to declare it.
+ *
+ * `token` is copied before this function returns; the caller keeps ownership
+ * of it. An empty token fails with a non-retryable error.
+ *
+ * # Safety
+ * `sdk` must be a valid, unfreed SDK handle. `table_name` and `token` must be
+ * NUL-terminated UTF-8 strings (null is rejected with an error). When non-null,
+ * `descriptor_proto_bytes` must point to `descriptor_proto_len` readable bytes,
+ * `options` to a valid `CStreamConfigurationOptions`, and `result` to a
+ * writable `CResult` whose `error_message` is NULL (for example
+ * `CResult r = {0};`).
+ */
+struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sdk,
+                                                          const char *table_name,
+                                                          const uint8_t *descriptor_proto_bytes,
+                                                          uintptr_t descriptor_proto_len,
+                                                          const char *token,
+                                                          const struct CStreamConfigurationOptions *options,
+                                                          struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_PAT_AUTH)
+/**
+ * Create a stream with personal access token (PAT) authentication on a
+ * background task.
+ *
+ * Returns `true` once the request has been validated and scheduled. The
+ * callback is invoked exactly once with either a non-null stream pointer and a
+ * success result, or a null stream pointer and a failure result. The SDK
+ * handle must remain valid until the callback runs.
+ *
+ * Private Preview: PAT authentication for Zerobus requires server-side
+ * enablement. The PAT must be created with the `zerobus` API scope in the
+ * workspace the Zerobus endpoint belongs to. It is sent as a bearer token and
+ * cannot be refreshed, so once it expires or is revoked, creating or recovering
+ * the stream fails with a non-retryable authentication error
+ * (`is_retryable == false`). That failure is immediate: the one-shot
+ * credential-refresh retry that OAuth streams get at creation is skipped,
+ * because a PAT cannot be refreshed. The workspace URL is not used for PAT
+ * streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
+ * passed as `zerobus_sdk_new`'s `unity_catalog_url`). Not available for Arrow
+ * Flight streams yet; use `zerobus_sdk_create_arrow_stream` or
+ * `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+ *
+ * Exported only when the library is built with the `pat-auth` Cargo feature;
+ * define `ZEROBUS_PAT_AUTH` before including `zerobus.h` to declare it.
+ *
+ * `token` is copied before this function returns; the caller keeps ownership
+ * of it. An empty token is reported through the callback as a non-retryable
+ * error.
+ *
+ * # Safety
+ * `sdk` must be a valid, unfreed SDK handle until the callback runs.
+ * `table_name` and `token` must be NUL-terminated UTF-8 strings (null is
+ * rejected with an error). When non-null, `descriptor_proto_bytes` must point
+ * to `descriptor_proto_len` readable bytes, `options` to a valid
+ * `CStreamConfigurationOptions`, and `result` to a writable `CResult` whose
+ * `error_message` is NULL (for example `CResult r = {0};`). `user_data` is
+ * passed to `callback` unchanged; keeping it valid is the caller's
+ * responsibility.
+ */
+bool zerobus_sdk_create_stream_with_pat_async(struct CZerobusSdk *sdk,
+                                              const char *table_name,
+                                              const uint8_t *descriptor_proto_bytes,
+                                              uintptr_t descriptor_proto_len,
+                                              const char *token,
+                                              const struct CStreamConfigurationOptions *options,
+                                              CreateStreamAsyncCallback callback,
+                                              void *user_data,
+                                              struct CResult *result);
+#endif
+
 /**
  * Create a stream with a custom headers provider callback
  * This allows you to provide custom authentication headers via a Go/C callback function.
@@ -620,6 +819,48 @@ bool zerobus_sdk_create_stream_with_headers_provider_async(struct CZerobusSdk *s
                                                            CreateStreamAsyncCallback callback,
                                                            void *callback_user_data,
                                                            struct CResult *result);
+
+/**
+ * Create a stream authenticated by external-IdP token federation (for example
+ * Microsoft Entra ID).
+ *
+ * The SDK calls `idp_token_callback` for the current IdP token, exchanges it
+ * for a Zerobus-scoped Databricks token (RFC 8693 token exchange), caches the
+ * exchanged token, and refreshes it before it expires. The callback runs only
+ * when a token must be minted or refreshed, never per request. A federation
+ * policy must already be configured in Databricks.
+ *
+ * - `client_id`: the Databricks service principal for workload identity
+ *   federation, or null for account-level federation.
+ * - `cache_identity`: a stable, non-empty id for one logical federated
+ *   identity. For account-level federation, streams with the same id share one
+ *   exchanged token and two ids never share one. Workload identity federation
+ *   caches by `client_id` instead. Never derive it from a pointer, which can be
+ *   reused.
+ *
+ * Ownership: once this function is called the FFI owns `user_data` and invokes
+ * `free_user_data` exactly once on every path, never while an
+ * `idp_token_callback` is running:
+ * - on success, once the stream is freed and its internal tasks have finished;
+ * - on failure, when the last internal reference drops. For an invalid
+ *   argument that is before this call returns. For a failure while the stream
+ *   starts (for example the callback's error, or a failed connection) it can be
+ *   just after this call returns, on an internal SDK thread.
+ *
+ * The caller must never free `user_data` itself, not even when create fails.
+ * `free_user_data` may run on an internal SDK thread.
+ */
+struct CZerobusStream *zerobus_sdk_create_stream_with_federated_token(struct CZerobusSdk *sdk,
+                                                                      const char *table_name,
+                                                                      const uint8_t *descriptor_proto_bytes,
+                                                                      uintptr_t descriptor_proto_len,
+                                                                      IdpTokenSupplierCallback idp_token_callback,
+                                                                      void *user_data,
+                                                                      void (*free_user_data)(void *user_data),
+                                                                      const char *client_id,
+                                                                      const char *cache_identity,
+                                                                      const struct CStreamConfigurationOptions *options,
+                                                                      struct CResult *result);
 
 /**
  * Recreate a stream from an existing stream
@@ -916,6 +1157,27 @@ void zerobus_free_proto_bytes(uint8_t *data, uintptr_t len);
  * must not race any of them.
  */
 void zerobus_proto_schema_free(struct CZerobusProtoSchema *schema);
+
+/**
+ * Fetch the table-scoped OAuth token the SDK uses for its streams, e.g. for a
+ * Kafka client's SASL/OAUTHBEARER. Every call mints a new token. Blocks for at
+ * most 30 seconds.
+ *
+ * On success returns true and fills `out_token`. On failure returns false,
+ * leaves `out_token` zeroed, and fills `result`.
+ */
+bool zerobus_get_token(const char *workspace_url,
+                       const char *table_name,
+                       const char *client_id,
+                       const char *client_secret,
+                       const char *workspace_id,
+                       struct CZerobusToken *out_token,
+                       struct CResult *result);
+
+/**
+ * Free a token and zero it. Accepts null and an already-freed token.
+ */
+void zerobus_free_token(struct CZerobusToken *token);
 
 #ifdef __cplusplus
 }  // extern "C"

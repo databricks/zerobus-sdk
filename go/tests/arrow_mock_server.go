@@ -35,6 +35,7 @@ type MockArrowFlightServer struct {
 	batchesReceived int
 	maxOffsetSeen   int64
 	lastUserAgent   string
+	ackDelay        time.Duration // wait before acking each data batch
 }
 
 // NewMockArrowFlightServer creates a server with defaultRows=1.
@@ -58,6 +59,13 @@ func (s *MockArrowFlightServer) SetDefaultRows(rows uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.defaultRows = rows
+}
+
+// SetAckDelay makes the server wait d before acking each data batch.
+func (s *MockArrowFlightServer) SetAckDelay(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ackDelay = d
 }
 
 // GetBatchesReceived returns the total number of data batches (not schema) received.
@@ -141,7 +149,9 @@ func (s *MockArrowFlightServer) DoPut(stream flight.FlightService_DoPutServer) e
 		if meta.OffsetID > s.maxOffsetSeen {
 			s.maxOffsetSeen = meta.OffsetID
 		}
+		delay := s.ackDelay
 		s.mu.Unlock()
+		time.Sleep(delay)
 
 		cumulativeRecords += rows
 

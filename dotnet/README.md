@@ -98,6 +98,25 @@ aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, call `ConnectionPerStream(false)`; shared
 multiplexing is recommended there to reduce connection overhead.
 
+#### User agent
+
+Every Zerobus request carries `zerobus-sdk-dotnet/<version>` in its `user-agent`
+header. To append an application identifier for server-side attribution, call
+`ApplicationName`:
+
+```csharp
+using var sdk = ZerobusSdk.CreateBuilder()
+    .Endpoint(serverEndpoint)
+    .UnityCatalogUrl(workspaceUrl)
+    .ApplicationName("my-app/1.0")
+    .Build();
+```
+
+The wire value starts with `zerobus-sdk-dotnet/<version> my-app/1.0`. By convention,
+application names use `<product>/<version>`. `SdkIdentifier` replaces the
+`zerobus-sdk-dotnet/<version>` part; it is meant for SDKs that wrap this one. An
+empty or whitespace-only `SdkIdentifier` keeps the default.
+
 `ProducerId(id)` sets a producer id, the name of the application or component
 that writes the data. Unlike `ApplicationName`, which names the client software
 and its version (for example `my-app/1.0`), the producer id is a stable name for
@@ -190,6 +209,11 @@ Important: `RecreateStream(stream)` transfers ownership from `stream` to the ret
 stream. The input `stream` is disposed during recreation and must not be used afterward.
 A later `Dispose()` on the original wrapper (for example at the end of a `using` scope)
 is a no-op.
+
+#### `GetToken`
+
+Static. Mints a table-scoped OAuth token and its expiry. See
+[OAuth tokens for other clients](#oauth-tokens-for-other-clients).
 
 ### `JsonZerobusStream` and `ProtoZerobusStream`
 
@@ -357,6 +381,13 @@ public class CustomHeadersProvider : IHeadersProvider
 }
 ```
 
+An exception from `GetHeaders()` is permanent by default and fails the stream.
+To report a temporary failure, throw `ZerobusException` with
+`isRetryable: true`. The SDK retries it when `Recovery` is enabled and retry
+attempts remain (`RecoveryRetries`). When recovery is off or retries are spent,
+`RawMessage` is `Token fetch failed: Headers provider error: <msg>`
+(retryable), not `Invalid argument: Headers provider error: <msg>.`.
+
 ### `StreamConfigurationOptions`
 
 Use C# record `with` expressions to customise:
@@ -404,6 +435,42 @@ catch (ZerobusException ex)
     Console.WriteLine($"Fatal error: {ex.RawMessage}");
 }
 ```
+
+## OAuth tokens for other clients
+
+`ZerobusSdk.GetToken` mints the same table-scoped OAuth token the SDK uses for its
+streams and returns an `OAuthToken` with `AccessToken` and `ExpiresAt` (`null` if the
+server reported no lifetime). Use it to authenticate clients of Zerobus' other
+[API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols), such
+as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new token, so
+call it from the client's refresh hook. It blocks for at most 30 seconds and throws
+`ZerobusException` on failure.
+
+For example, a [Confluent.Kafka](https://www.nuget.org/packages/Confluent.Kafka) producer
+writing to Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka)
+can authenticate with SASL/OAUTHBEARER:
+
+```csharp
+// config sets SecurityProtocol.SaslSsl and SaslMechanism.OAuthBearer.
+using var producer = new ProducerBuilder<Null, string>(config)
+    .SetOAuthBearerTokenRefreshHandler((client, _) =>
+    {
+        try
+        {
+            var token = ZerobusSdk.GetToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
+            client.OAuthBearerSetToken(token.AccessToken, token.ExpiresAt!.Value.ToUnixTimeMilliseconds(), clientId);
+        }
+        catch (Exception ex)
+        {
+            client.OAuthBearerSetTokenFailure(ex.Message);
+        }
+    })
+    .Build();
+```
+
+See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for the workspace URL and workspace ID, and the Zerobus Kafka documentation linked above for the
+rest of the producer setup.
 
 ## Best Practices
 

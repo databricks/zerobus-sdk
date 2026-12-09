@@ -80,8 +80,9 @@ pub extern "C" fn zerobus_sdk_builder_endpoint(
     })
 }
 
-/// Sets the Unity Catalog URL. Optional with a custom headers provider.
-/// No-op on null.
+/// Sets the workspace URL (used for Unity Catalog and OAuth). Optional with a
+/// custom headers provider or a personal access token
+/// (`zerobus_sdk_create_stream_with_pat[_async]`). No-op on null.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_unity_catalog_url(
     builder: *mut CZerobusSdkBuilder,

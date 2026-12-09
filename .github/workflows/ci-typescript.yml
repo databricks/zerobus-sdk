@@ -125,6 +125,12 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
+      - name: Build without optional features
+        run: npm run build:debug
+
+      - name: Test PAT feature-off path
+        run: node test/pat-feature-off.test.js
+
       - name: Build
         run: npm run build:debug:all
 

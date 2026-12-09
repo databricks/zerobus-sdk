@@ -15,6 +15,15 @@ cargo build -p zerobus-ffi --release
 # target/release/zerobus_ffi.dll     (Windows dynamic library)
 ```
 
+The personal access token entry points (Private Preview, see
+[Authentication](#authentication)) are compiled only with the `pat-auth`
+feature. It is off by default and can be added to any build command on this
+page:
+
+```bash
+cargo build -p zerobus-ffi --release --features pat-auth
+```
+
 ## Cross-compilation
 
 ```bash
@@ -42,6 +51,38 @@ cargo build -p zerobus-ffi --release --target x86_64-pc-windows-gnu
 ```
 
 ## Usage
+
+### Authentication
+
+JSON and protobuf streams authenticate in one of three ways, each with a
+synchronous and an asynchronous entry point:
+
+| Authentication | Entry points |
+|----------------|--------------|
+| OAuth (service principal client ID and secret) | `zerobus_sdk_create_stream`, `zerobus_sdk_create_stream_async` |
+| Custom headers provider callback | `zerobus_sdk_create_stream_with_headers_provider`, `zerobus_sdk_create_stream_with_headers_provider_async` |
+| Personal access token (Private Preview, `pat-auth` feature) | `zerobus_sdk_create_stream_with_pat`, `zerobus_sdk_create_stream_with_pat_async` |
+
+A headers provider callback reports a temporary failure when it stores the
+message from `zerobus_alloc_retryable_error_message` in `CHeaders.error_message`;
+the SDK retries it when recovery is enabled. A message from
+`zerobus_alloc_cstring` still reports a permanent, non-retryable error.
+
+**Private Preview:** PAT authentication for Zerobus requires server-side
+enablement and is opt-in at build time. The two entry points are exported only
+when the library is built with `--features pat-auth`, and `zerobus.h` declares
+them only when `ZEROBUS_PAT_AUTH` is defined before it is included; the
+prebuilt release libraries do not include them. Create the PAT with the
+`zerobus` API scope in the workspace the Zerobus endpoint belongs to. It is
+sent as a bearer token and cannot be refreshed, so once it expires or is
+revoked, creating or recovering the stream fails with a non-retryable
+authentication error (`is_retryable == false`). That failure is immediate: the
+one-shot credential-refresh retry that OAuth streams get at creation is
+skipped, because a PAT cannot be refreshed. The workspace URL is not used for
+PAT streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
+passed as `zerobus_sdk_new`'s `unity_catalog_url`). PATs are not available for
+Arrow Flight streams yet: use `zerobus_sdk_create_arrow_stream` (OAuth) or
+`zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
 
 ### Go (CGO with static library)
 
@@ -111,11 +152,14 @@ and keeps the earlier id. A `user-agent` value returned by a
 ### Async stream creation callback
 
 For callers that do not want to block a thread in the synchronous stream
-creation functions, use `zerobus_sdk_create_stream_async` or
-`zerobus_sdk_create_stream_with_headers_provider_async`. Each returns once the
-request has been validated and queued on the Rust runtime, then invokes a
-one-shot `CreateStreamAsyncCallback` with either the created
-`CZerobusStream*` or a null stream plus a failure `CResult`.
+creation functions, use `zerobus_sdk_create_stream_async`,
+`zerobus_sdk_create_stream_with_headers_provider_async`, or
+`zerobus_sdk_create_stream_with_pat_async` (`pat-auth` feature). Each
+validates the request, writes `result`, and queues the work on the Rust
+runtime, which invokes a one-shot `CreateStreamAsyncCallback` with either the
+created `CZerobusStream*` or a null stream plus a failure `CResult`. The
+callback runs on a runtime thread and can run before the scheduling call
+returns; `result` is already written by then.
 
 The callback receives a `const CResult*` that is valid only for the duration of
 the call, so copy `error_message` if you need to keep it. All string,

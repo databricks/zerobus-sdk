@@ -82,17 +82,131 @@ stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
 
 `NewStaticHeadersProvider` returns fixed headers for tests or external credentials.
 
+With recovery enabled, when the server rejects the credentials on a stream's
+first open, the SDK calls the provider's `Invalidate` and retries that open
+once, so a refreshed credential can be sent.
+
+### Personal access token (Private Preview)
+
+> **Private Preview, opt-in.** PAT authentication for Zerobus requires
+> server-side enablement. The API in this section is compiled only with the
+> `zerobus_pat` build tag; a build without the tag behaves exactly as if PAT
+> support did not exist.
+
+To opt in, add the tag to every `go` command that builds your program:
+
+```bash
+go build -tags zerobus_pat ./...
+go test -tags zerobus_pat ./...
+```
+
+`-tags` takes a comma-separated list, so add `zerobus_pat` to any tags your
+build already sets. Without the tag, `CreateStreamWithPersonalAccessToken` and
+`NewPersonalAccessTokenHeadersProvider` do not exist and a call to either fails
+to compile. pkg.go.dev and `go doc` build documentation without custom tags, so
+they don't list these two functions; this section and the doc comments in
+`zerobus/pat.go` describe them.
+
+Use `CreateStreamWithPersonalAccessToken` to authenticate with a Databricks
+personal access token (PAT). Create the PAT with the `zerobus` API scope in the
+workspace that the Zerobus endpoint belongs to. The SDK sends it as a bearer
+token when it creates or recovers a stream. It does not exchange, cache, or
+refresh the token. Once the token expires or is revoked, creating or recovering
+a stream fails with a non-retryable error (`Retryable(err)` reports `false`).
+The SDK does not retry that failure, not even with the one-shot
+credential-refresh retry that other streams get at creation, because a PAT
+cannot be refreshed. Only the SDK's own PAT provider skips that retry; a
+provider you implement keeps it, with or without the tag. With
+`WithWaitForReady()`, the rejection at creation is returned by
+`CreateStreamWithPersonalAccessToken`; otherwise, and during recovery, it
+surfaces on `Flush`, `WaitForOffset`, or the ack callbacks.
+
+```go
+token := os.Getenv("DATABRICKS_TOKEN")
+stream, err := sdk.CreateStreamWithPersonalAccessToken(ctx, "catalog.schema.table",
+    token, zerobus.WithJSON(), zerobus.WithWaitForReady())
+if err != nil {
+    log.Fatal(err)
+}
+defer stream.Close()
+```
+
+An empty or whitespace-only token, or one containing control or non-ASCII
+characters, is rejected before the SDK connects. Validation errors never contain
+the token, and the SDK never adds it to errors or logs. PAT authentication does
+not use the workspace URL, so the `ucEndpoint` passed to `New` may be an empty
+string when you create only PAT streams. OAuth streams (`CreateStream`) still
+need it, and so does `FetchProtoDescriptorFromUC`, which PAT authentication does
+not cover: it still needs OAuth client credentials. This SDK has no Arrow Flight
+ingestion, so PAT authentication applies to its proto and JSON streams.
+
+`NewPersonalAccessTokenHeadersProvider` returns the same provider for
+`CreateStreamWithProvider`; formatting it with `fmt` redacts the token.
+
+See `examples/json/pat/main.go` for a complete example; run it with
+`go run -tags zerobus_pat ./json/pat` from `examples/`.
+
+## Stream open
+
 By default, stream open is asynchronous: `CreateStream` returns after argument
 validation while first-open runs in the background, and terminal open failures
 surface on `Flush`/`WaitForOffset`/ack callbacks. Values from the creation
 context propagate to the connection and later reconnects, but cancellation and
 deadlines are detached because first-open outlives the call.
 
-Pass `WithWaitForReady()` to make `CreateStream` /
+Pass `WithWaitForReady()` to make `CreateStream`,
+`CreateStreamWithPersonalAccessToken` (`zerobus_pat` build tag), or
 `CreateStreamWithProvider` block until first-open succeeds or fails. In this
 mode, the creation context directly bounds token resolution, handshake, retry
 backoff, and every attempt before success. Cancellation is detached after the
 first successful open, so it does not terminate the live stream.
+
+## OAuth tokens for other clients
+
+`GetToken` mints the same table-scoped OAuth token the SDK uses for its streams and
+returns an `OAuthToken` with `AccessToken` and `ExpiresAt` (the zero `time.Time` if the
+server reported no lifetime). Use it to authenticate clients of Zerobus' other
+[API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols),
+such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new
+token, so call it from the client's refresh hook.
+
+For example, a [franz-go](https://github.com/twmb/franz-go) Kafka producer writing to
+Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka)
+can authenticate with SASL/OAUTHBEARER. franz-go asks for a token on every broker
+connection, so the callback reuses one until a minute before it expires:
+
+```go
+import (
+    "context"
+    "sync"
+    "time"
+
+    "github.com/twmb/franz-go/pkg/sasl/oauth"
+)
+
+var (
+    mu  sync.Mutex
+    tok zerobus.OAuthToken
+)
+
+mechanism := oauth.Oauth(func(ctx context.Context) (oauth.Auth, error) {
+    mu.Lock()
+    defer mu.Unlock()
+    if time.Until(tok.ExpiresAt) < time.Minute {
+        fresh, err := zerobus.GetToken(ctx, workspaceURL, tableName, clientID, clientSecret, workspaceID)
+        if err != nil {
+            return oauth.Auth{}, err
+        }
+        tok = fresh
+    }
+    return oauth.Auth{Token: tok.AccessToken}, nil
+})
+// Pass kgo.SASL(mechanism) to kgo.NewClient.
+```
+
+See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for the workspace URL and workspace ID, and the Zerobus Kafka documentation linked above
+for the rest of the producer setup.
 
 ## Record types
 
@@ -246,7 +360,7 @@ purego/
 └── internal/
     ├── stream/           generic ingestion core (buffer, watermark, supervisor)
     ├── transport/        gRPC connection, TLS, EphemeralStream handshake
-    ├── auth/             HeadersProvider, token cache, UC OAuth
+    ├── auth/             HeadersProvider, token cache, UC OAuth, PAT
     ├── schema/           UC schema -> protobuf descriptor conversion
     ├── ucschema/         UC REST schema fetch client
     ├── dynamicproto/     JSON -> protobuf runtime conversion
@@ -274,8 +388,9 @@ Cutting a release:
   from this repository: a maintainer there dispatches the `zerobus-sdk-purego`
   workflow with the tag, first with `dry-run` enabled as a rehearsal.
 - That workflow validates the tag and the `## Release v<semver>` changelog
-  heading, invokes `release-purego.yml` here to build, vet, and test the module,
-  and scans the `purego/` source. On a real (non-dry) run it then creates the
+  heading, invokes `release-purego.yml` here to build, vet, and test the module
+  and the examples, each with and without the `zerobus_pat` build tag, and
+  scans the `purego/` source. On a real (non-dry) run it then creates the
   GitHub Release with notes taken from `CHANGELOG.md`.
 - The Git tag is the version of record. Keep the `version` const in
   `zerobus/sdk.go` (the gRPC user-agent) in sync with it; `release-purego.yml`
