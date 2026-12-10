@@ -8,6 +8,7 @@
 #include "fake_zerobus.h"
 #include "internal/common/utils.h"
 #include "internal/platform/concurrency.h"
+#include "stream.h"
 #include "test_common.h"
 
 /* ---- helpers ----------------------------------------------------------- */
@@ -197,6 +198,53 @@ static void *call_stream(void *arg)
 }
 
 /* ---- tests ------------------------------------------------------------- */
+
+/* Unit tests for zb_first_open_retries, the retry count before a stream is
+ * established. These are pure configuration checks, without a server. */
+static zb_stream_config_t make_config(bool recovery, uint32_t recovery_retries,
+                                      bool has_create, uint32_t create)
+{
+    zb_stream_config_t config = zb_stream_config_default;
+    config.recovery = recovery;
+    config.recovery_retries = recovery_retries;
+    config.has_create_retries = has_create;
+    config.create_retries = create;
+    return config;
+}
+
+/* The defaults: recovery on, 4 recovery retries, create retries unset. */
+static void test_default_is_recovery_retries(void)
+{
+    CHECK_EQ_INT(zb_first_open_retries(&zb_stream_config_default), 4);
+}
+
+/* Unset create retries follow recovery, as before the option existed. */
+static void test_unset_follows_recovery(void)
+{
+    zb_stream_config_t on = make_config(true, 4, false, 0);
+    zb_stream_config_t on_zero = make_config(true, 0, false, 0);
+    zb_stream_config_t off = make_config(false, 4, false, 0);
+    CHECK_EQ_INT(zb_first_open_retries(&on), 4);
+    CHECK_EQ_INT(zb_first_open_retries(&on_zero), 0);
+    CHECK_EQ_INT(zb_first_open_retries(&off), 0);
+}
+
+/* A set create retries count applies whatever recovery and recovery_retries
+ * are: 0 with recovery on and with recovery off, and 5 with recovery_retries
+ * 0 and recovery on, which must not fall back to recovery_retries. */
+static void test_set_overrides_recovery(void)
+{
+    zb_stream_config_t on_zero = make_config(true, 4, true, 0);
+    zb_stream_config_t on_three = make_config(true, 1, true, 3);
+    zb_stream_config_t on_five_zero_recovery = make_config(true, 0, true, 5);
+    zb_stream_config_t off_two = make_config(false, 4, true, 2);
+    zb_stream_config_t off_zero = make_config(false, 4, true, 0);
+    CHECK_EQ_INT(zb_first_open_retries(&on_zero), 0);
+    CHECK_EQ_INT(zb_first_open_retries(&on_three), 3);
+    CHECK_EQ_INT(zb_first_open_retries(&on_five_zero_recovery), 5);
+    CHECK_EQ_INT(zb_first_open_retries(&off_two), 2);
+    CHECK_EQ_INT(zb_first_open_retries(&off_zero), 0);
+}
 
 static void test_stream_builder_validation(void)
 {
@@ -1394,11 +1442,16 @@ static void sleep_ms(uint64_t ms)
 }
 
 /* Stream options for build_stream. Zero keeps the builder's default, and a
- * NULL provider authenticates with set_empty_provider. */
+ * NULL provider authenticates with set_empty_provider. has_retries sets
+ * retries, which may be 0, and has_create_retries sets create_retries, which
+ * may be 0 too. */
 typedef struct {
     bool recovery;
     uint64_t backoff_ms;
     uint32_t retries;
+    bool has_retries;
+    bool has_create_retries;
+    uint32_t create_retries;
     uint64_t recovery_timeout_ms;
     uint64_t ack_timeout_ms;
     uint64_t flush_timeout_ms;
@@ -1422,8 +1475,11 @@ static zerobus_status_t build_stream(zerobus_sdk_t *sdk,
         zerobus_stream_builder_set_recovery_backoff_ms(stb, o->backoff_ms,
                                                        NULL);
     }
-    if (o->retries) {
+    if (o->has_retries || o->retries) {
         zerobus_stream_builder_set_recovery_retries(stb, o->retries, NULL);
+    }
+    if (o->has_create_retries) {
+        zerobus_stream_builder_set_create_retries(stb, o->create_retries, NULL);
     }
     if (o->recovery_timeout_ms) {
         zerobus_stream_builder_set_recovery_timeout_ms(
@@ -1485,6 +1541,329 @@ static zerobus_headers_provider_t *new_counting(counting_t *counting)
             provider, counting_invalidate, NULL);
     }
     return provider;
+}
+
+/* Builds a stream that must be refused, against a service with options, and
+ * returns the calls the service got. *status is the build's status. */
+static unsigned refused_build_calls(const fake_zerobus_options_t *options,
+                                    const stream_options_t *o,
+                                    zerobus_status_t *status)
+{
+    fake_zerobus_t *service = NULL;
+    zerobus_sdk_t *sdk = NULL;
+    zerobus_stream_t *stream = NULL;
+    zerobus_error_t *err = NULL;
+    unsigned calls = 0;
+    *status = ZEROBUS_STATUS_OK;
+    if (fake_zerobus_start(options, &service) != ZEROBUS_STATUS_OK) {
+        CHECK(service != NULL);
+        return 0;
+    }
+    sdk = make_sdk_for(service);
+    *status = build_stream(sdk, o, &stream, &err);
+    CHECK(*status != ZEROBUS_STATUS_OK);
+    CHECK(stream == NULL && err != NULL);
+    calls = fake_zerobus_calls(service);
+    zerobus_error_free(err);
+    zerobus_stream_free(stream);
+    zerobus_sdk_free(sdk);
+    fake_zerobus_stop(service);
+    return calls;
+}
+
+/* Create retries 0 fails a refused first open after one attempt, where
+ * recovery alone would retry it twice. */
+static void test_create_retries_zero_fails_open_at_once(void)
+{
+    const fake_zerobus_options_t options = {.refuse_status = 14};
+    const stream_options_t o = {.recovery = true,
+                                .backoff_ms = 1,
+                                .retries = 2,
+                                .has_create_retries = true,
+                                .create_retries = 0};
+    zerobus_status_t status = ZEROBUS_STATUS_OK;
+    CHECK_EQ_INT(refused_build_calls(&options, &o, &status), 1);
+    CHECK_EQ_INT(status, ZEROBUS_STATUS_UNAVAILABLE);
+}
+
+/* Create retries 0 limits only the first open: a stream that opened and was
+ * then lost still gets recovery_retries + 1 reconnects. */
+static void test_create_retries_zero_keeps_reconnects(void)
+{
+    const fake_zerobus_options_t options = {.fail_after = 1,
+                                            .fail_calls = 1,
+                                            .refuse_status = 14,
+                                            .refuse_from = 2};
+    fake_zerobus_t *service = NULL;
+    zerobus_sdk_t *sdk = NULL;
+    zerobus_stream_t *stream = NULL;
+    uint64_t digest = FAKE_ZEROBUS_DIGEST_SEED;
+    const stream_options_t o = {.recovery = true,
+                                .backoff_ms = 1,
+                                .retries = 2,
+                                .has_create_retries = true,
+                                .create_retries = 0};
+    REQUIRE_OK(fake_zerobus_start(&options, &service));
+    sdk = make_sdk_for(service);
+    REQUIRE_OK(build_stream(sdk, &o, &stream, NULL));
+
+    REQUIRE_OK(ingest_ids(stream, 0, 1, &digest));
+    CHECK_EQ_INT(zerobus_stream_flush(stream, NULL),
+                 ZEROBUS_STATUS_UNAVAILABLE);
+    /* The first call, then 2 + 1 refused reconnects. */
+    CHECK_EQ_INT(fake_zerobus_calls(service), 4);
+
+zb_cleanup:
+    zerobus_stream_free(stream);
+    zerobus_sdk_free(sdk);
+    fake_zerobus_stop(service);
+}
+
+/* Create retries 3 override recovery_retries 1 for the first open: a refused
+ * open makes 3 + 1 calls. */
+static void test_create_retries_override_recovery_retries(void)
+{
+    const fake_zerobus_options_t options = {.refuse_status = 14};
+    const stream_options_t o = {.recovery = true,
+                                .backoff_ms = 1,
+                                .retries = 1,
+                                .has_create_retries = true,
+                                .create_retries = 3};
+    zerobus_status_t status = ZEROBUS_STATUS_OK;
+    CHECK_EQ_INT(refused_build_calls(&options, &o, &status), 4);
+    CHECK_EQ_INT(status, ZEROBUS_STATUS_UNAVAILABLE);
+}
+
+/* With recovery off, set create retries still retry a refused first open:
+ * 2 retries make 3 calls. */
+static void test_create_retries_without_recovery_retry_open(void)
+{
+    const fake_zerobus_options_t options = {.refuse_status = 14};
+    const stream_options_t o = {.recovery = false,
+                                .backoff_ms = 1,
+                                .has_create_retries = true,
+                                .create_retries = 2};
+    zerobus_status_t status = ZEROBUS_STATUS_OK;
+    CHECK_EQ_INT(refused_build_calls(&options, &o, &status), 3);
+    CHECK_EQ_INT(status, ZEROBUS_STATUS_UNAVAILABLE);
+}
+
+/* With recovery off, set create retries cover only the first open: a stream
+ * that opened and was then lost does not reconnect. */
+static void test_create_retries_without_recovery_no_reconnect(void)
+{
+    const fake_zerobus_options_t options = {.fail_after = 1, .fail_calls = 1};
+    fake_zerobus_t *service = NULL;
+    zerobus_sdk_t *sdk = NULL;
+    zerobus_stream_t *stream = NULL;
+    uint64_t digest = FAKE_ZEROBUS_DIGEST_SEED;
+    zerobus_status_t status = ZEROBUS_STATUS_OK;
+    const stream_options_t o = {.recovery = false,
+                                .backoff_ms = 1,
+                                .has_create_retries = true,
+                                .create_retries = 2};
+    REQUIRE_OK(fake_zerobus_start(&options, &service));
+    sdk = make_sdk_for(service);
+    REQUIRE_OK(build_stream(sdk, &o, &stream, NULL));
+
+    /* The ingest may already see the failure, which the call ends with. */
+    status = ingest_ids(stream, 0, 1, &digest);
+    CHECK(status == ZEROBUS_STATUS_OK || status == ZEROBUS_STATUS_UNAVAILABLE);
+    CHECK_EQ_INT(zerobus_stream_flush(stream, NULL),
+                 ZEROBUS_STATUS_UNAVAILABLE);
+    CHECK_EQ_INT(fake_zerobus_calls(service), 1);
+
+zb_cleanup:
+    zerobus_stream_free(stream);
+    zerobus_sdk_free(sdk);
+    fake_zerobus_stop(service);
+}
+
+/* With recovery off and no create retries count, a refused first open is not
+ * retried, for a transient status or a rejected credential. */
+static void test_recovery_off_refused_open_fails_at_once(void)
+{
+    static const struct {
+        uint32_t grpc_status;
+        zerobus_status_t status;
+    } cases[] = {
+        {14, ZEROBUS_STATUS_UNAVAILABLE},
+        {7, ZEROBUS_STATUS_PERMISSION_DENIED},
+    };
+    const stream_options_t o = {
+        .recovery = false, .backoff_ms = 1, .retries = 2};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const fake_zerobus_options_t options = {.refuse_status =
+                                                    cases[i].grpc_status};
+        zerobus_status_t status = ZEROBUS_STATUS_OK;
+        CHECK_EQ_INT(refused_build_calls(&options, &o, &status), 1);
+        CHECK_EQ_INT(status, cases[i].status);
+    }
+}
+
+/* The one credential retry of a refused first open follows the first-open
+ * count. With create retries 0 it is not made; with recovery off and create
+ * retries 2 it is, so a rejected credential makes 2 calls. */
+static void test_create_retries_credential_retry(void)
+{
+    const fake_zerobus_options_t options = {.refuse_status = 7};
+    const stream_options_t no_retry = {.recovery = true,
+                                       .backoff_ms = 1,
+                                       .retries = 2,
+                                       .has_create_retries = true,
+                                       .create_retries = 0};
+    const stream_options_t one_retry = {.recovery = false,
+                                        .backoff_ms = 1,
+                                        .has_create_retries = true,
+                                        .create_retries = 2};
+    zerobus_status_t status = ZEROBUS_STATUS_OK;
+    CHECK_EQ_INT(refused_build_calls(&options, &no_retry, &status), 1);
+    CHECK_EQ_INT(status, ZEROBUS_STATUS_PERMISSION_DENIED);
+    CHECK_EQ_INT(refused_build_calls(&options, &one_retry, &status), 2);
+    CHECK_EQ_INT(status, ZEROBUS_STATUS_PERMISSION_DENIED);
+}
+
+/* A provider whose credential goes stale. Until its invalidate it sends
+ * "Bearer stale", and after it "Bearer fresh". A fake service that requires
+ * "Bearer fresh" rejects the first call and accepts the call after the
+ * invalidate. */
+typedef struct {
+    atomic_int invalidates;
+} rotating_t;
+
+static zerobus_status_t ZEROBUS_CALL rotating_get(void *user_data,
+                                                  zerobus_headers_t *headers)
+{
+    rotating_t *rotating = user_data;
+    const char *value = atomic_load(&rotating->invalidates) > 0
+                            ? "Bearer fresh"
+                            : "Bearer stale";
+    return zerobus_headers_add(headers, sv("authorization"), sv(value), NULL);
+}
+
+static void ZEROBUS_CALL rotating_invalidate(void *user_data)
+{
+    atomic_fetch_add(&((rotating_t *)user_data)->invalidates, 1);
+}
+
+static zerobus_headers_provider_t *new_rotating(rotating_t *rotating)
+{
+    zerobus_headers_provider_t *provider = NULL;
+    if (zerobus_headers_provider_new(rotating_get, NULL, rotating, &provider,
+                                     NULL) == ZEROBUS_STATUS_OK) {
+        (void)zerobus_headers_provider_set_invalidate(
+            provider, rotating_invalidate, NULL);
+    }
+    return provider;
+}
+
+/* Create retries 2 with recovery_retries 0: the first open still retries a
+ * rejected credential once, because the first open has retries of its own.
+ * As test_create_retries_allows_one_refresh_with_zero_recovery_retries in the
+ * Rust core. The fake service rejects the stale credential and accepts the
+ * fresh one, so the build succeeds on the second call. */
+static void test_create_retries_refresh_with_zero_recovery_retries(void)
+{
+    const fake_zerobus_options_t options = {.authorization = "Bearer fresh"};
+    fake_zerobus_t *service = NULL;
+    zerobus_sdk_t *sdk = NULL;
+    zerobus_stream_t *stream = NULL;
+    rotating_t rotating;
+    atomic_init(&rotating.invalidates, 0);
+    zerobus_headers_provider_t *provider = new_rotating(&rotating);
+    const stream_options_t o = {.recovery = true,
+                                .backoff_ms = 1,
+                                .has_retries = true,
+                                .retries = 0,
+                                .has_create_retries = true,
+                                .create_retries = 2,
+                                .provider = provider};
+    REQUIRE(provider != NULL);
+    REQUIRE_OK(fake_zerobus_start(&options, &service));
+    sdk = make_sdk_for(service);
+    REQUIRE_OK(build_stream(sdk, &o, &stream, NULL));
+    /* The stale credential, then the fresh one, which opens the stream. */
+    CHECK(stream != NULL);
+    CHECK_EQ_INT(fake_zerobus_calls(service), 2);
+    CHECK_EQ_INT(atomic_load(&rotating.invalidates), 1);
+
+zb_cleanup:
+    zerobus_stream_free(stream);
+    zerobus_headers_provider_free(provider);
+    zerobus_sdk_free(sdk);
+    fake_zerobus_stop(service);
+}
+
+/* Create retries 1: the one credential retry spends that retry, so a refused
+ * open that follows it is not retried. The fake service rejects the stale
+ * credential, then refuses the fresh one with UNAVAILABLE, so the build fails
+ * after 2 calls. */
+static void test_create_retries_credential_retry_spends_one(void)
+{
+    const fake_zerobus_options_t options = {
+        .authorization = "Bearer fresh", .refuse_status = 14, .refuse_from = 2};
+    fake_zerobus_t *service = NULL;
+    zerobus_sdk_t *sdk = NULL;
+    zerobus_stream_t *stream = NULL;
+    zerobus_error_t *err = NULL;
+    rotating_t rotating;
+    atomic_init(&rotating.invalidates, 0);
+    zerobus_headers_provider_t *provider = new_rotating(&rotating);
+    const stream_options_t o = {.recovery = true,
+                                .backoff_ms = 1,
+                                .has_create_retries = true,
+                                .create_retries = 1,
+                                .provider = provider};
+    REQUIRE(provider != NULL);
+    REQUIRE_OK(fake_zerobus_start(&options, &service));
+    sdk = make_sdk_for(service);
+    CHECK_EQ_INT(build_stream(sdk, &o, &stream, &err),
+                 ZEROBUS_STATUS_UNAVAILABLE);
+    CHECK(stream == NULL);
+    CHECK(err != NULL);
+    /* The stale credential, then the refused open, with no third call. */
+    CHECK_EQ_INT(fake_zerobus_calls(service), 2);
+    CHECK_EQ_INT(atomic_load(&rotating.invalidates), 1);
+
+zb_cleanup:
+    zerobus_error_free(err);
+    zerobus_stream_free(stream);
+    zerobus_headers_provider_free(provider);
+    zerobus_sdk_free(sdk);
+    fake_zerobus_stop(service);
+}
+
+/* The setter rejects a NULL builder and a live out_error, as its neighbours
+ * do, and otherwise leaves out_error NULL. */
+static void test_create_retries_setter_contract(void)
+{
+    zerobus_sdk_t *sdk = make_sdk();
+    zerobus_stream_builder_t *stb = NULL;
+    zerobus_error_t *err = NULL;
+    CHECK(sdk != NULL);
+    CHECK_OK(zerobus_stream_builder_new(sdk, &stb, NULL));
+
+    CHECK_EQ_INT(zerobus_stream_builder_set_create_retries(NULL, 1, NULL),
+                 ZEROBUS_STATUS_INVALID_ARGUMENT);
+    CHECK_EQ_INT(zerobus_stream_builder_set_create_retries(NULL, 1, &err),
+                 ZEROBUS_STATUS_INVALID_ARGUMENT);
+    CHECK(err != NULL);
+    const zerobus_error_t *seeded = err;
+
+    /* A live out_error is rejected and left as it was. */
+    CHECK_EQ_INT(zerobus_stream_builder_set_create_retries(stb, 0, &err),
+                 ZEROBUS_STATUS_INVALID_ARGUMENT);
+    CHECK(err == seeded);
+    zerobus_error_free(err);
+    err = NULL;
+
+    /* 0 is a valid count, set with or without an error slot. */
+    CHECK_OK(zerobus_stream_builder_set_create_retries(stb, 0, NULL));
+    CHECK_OK(zerobus_stream_builder_set_create_retries(stb, 3, &err));
+    CHECK(err == NULL);
+
+    zerobus_stream_builder_free(stb);
+    zerobus_sdk_free(sdk);
 }
 
 /* Each retry of a refused open waits at least the 50 ms base, so three retries
@@ -1909,6 +2288,9 @@ zb_cleanup:
 
 int main(void)
 {
+    test_default_is_recovery_retries();
+    test_unset_follows_recovery();
+    test_set_overrides_recovery();
     if (fake_zerobus_start(NULL, &server) != ZEROBUS_STATUS_OK) {
         fprintf(stderr, "starting the fake Zerobus service failed\n");
         return 1;
@@ -1937,6 +2319,16 @@ int main(void)
     test_batch_recovery();
     test_failure_without_recovery();
     test_open_refused();
+    test_create_retries_zero_fails_open_at_once();
+    test_create_retries_zero_keeps_reconnects();
+    test_create_retries_override_recovery_retries();
+    test_create_retries_without_recovery_retry_open();
+    test_create_retries_without_recovery_no_reconnect();
+    test_recovery_off_refused_open_fails_at_once();
+    test_create_retries_credential_retry();
+    test_create_retries_refresh_with_zero_recovery_retries();
+    test_create_retries_credential_retry_spends_one();
+    test_create_retries_setter_contract();
     test_open_retries_wait_the_base();
     test_oauth();
     test_flush_timeout();
