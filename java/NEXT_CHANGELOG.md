@@ -27,6 +27,18 @@
 - Throw `NonRetriableException` instead of the retryable `ZerobusException` when an operation requires an open stream but the stream is closed, including an empty batch (ordinary, persistent, and Arrow streams) ([#1225](https://github.com/databricks/zerobus-sdk/issues/1225)).
   Migration: `catch (ZerobusException e)` still catches this subclass. Code that retries plain `ZerobusException` but stops on `NonRetriableException` now stops for a closed stream. Recover with `recreateStream(...)` or `recreateArrowStream(...)`. For persistent streams, follow [Recovering after a failure](https://github.com/databricks/zerobus-sdk/blob/main/java/README.md#recovering-after-a-failure): resume, then send again every record after `getResumeWatermark()`.
 
+- Behavior change (no API change): `TlsOptions.Builder.domainName(...)` now only sets
+  the name the server certificate is checked against, as its Javadoc says. The SDK keeps
+  sending the endpoint host name in TLS SNI; it used to send the domain name there too.
+  A proxy that routes on SNI and presents a certificate for its own name now sees the
+  destination host. The certificate chain is still verified, and the certificate must
+  still name the domain name. Migration: if you relied on `domainName(...)` to change
+  the SNI, for example to dial an IP address or a port-forward in front of a proxy that
+  routes on SNI, use the host name the proxy routes on as the endpoint host, and resolve
+  it to that address in DNS or `/etc/hosts`. With an IP address as the endpoint host,
+  the SDK now sends no SNI. The change comes from the Rust core, so it ships with the
+  next `jni/v*` release built from this source.
+
 ### Documentation
 
 ### Internal Changes

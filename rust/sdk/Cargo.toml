@@ -36,6 +36,8 @@ tonic = { workspace = true, features = ["tls-native-roots", "transport"] }
 tonic-prost.workspace = true
 tonic-types.workspace = true
 rustls-pki-types.workspace = true
+tokio-rustls.workspace = true
+rustls-native-certs.workspace = true
 tracing.workspace = true
 http-body = { workspace = true, optional = true }
 hyper-http-proxy.workspace = true
@@ -68,6 +70,7 @@ prost-reflect = { workspace = true, features = ["serde"] }
 rstest = "0.24"
 strum = { version = "0.27", features = ["derive"] }
 tempfile.workspace = true
+rcgen = "0.13"
 
 [build-dependencies]
 tonic-prost-build.workspace = true

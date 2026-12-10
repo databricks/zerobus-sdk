@@ -118,6 +118,17 @@
   `UnaryClient::ingest_record()` sends its record through `ingest_records()`, so
   its size error now also names `record 0`.
 
+- Behavior change (no API change): `TlsSettings::with_domain_name` now only sets the
+  name the server certificate is checked against, as its documentation says. The SDK
+  keeps sending the endpoint host name in TLS SNI; it used to send the domain name there
+  too. A proxy that routes on SNI and presents a certificate for its own name now sees
+  the destination host. The certificate chain is still verified, and the certificate
+  must still name the domain name. Migration: if you relied on `with_domain_name` to
+  change the SNI, for example to dial an IP address or a port-forward in front of a
+  proxy that routes on SNI, use the host name the proxy routes on as the endpoint host,
+  and resolve it to that address in DNS or `/etc/hosts`. With an IP address as the
+  endpoint host, the SDK now sends no SNI.
+
 ### Documentation
 
 ### Internal Changes
@@ -139,6 +150,10 @@
 - Added live tests for the unary client against a real Zerobus server. Like
   the Java and TypeScript integration tests, they run only when the
   connection environment variables are set, including under `make test`.
+
+- The SDK now requires tonic 0.14.6 or later, for its custom certificate verifier
+  support, and depends on `tokio-rustls` and `rustls-native-certs` directly. Both were
+  already in its dependency graph.
 
 ### Breaking Changes
 
