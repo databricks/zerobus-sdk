@@ -82,6 +82,10 @@ func TestUnaryBodyRejectsInvalidRecordsWithTheirIndex(t *testing.T) {
 		if !strings.HasPrefix(msg, "record 1 is not a single JSON object: ") || !strings.Contains(msg, tc.problem) {
 			t.Errorf("%q: %s", tc.record, msg)
 		}
+		var ve *zerobus.ValidationError
+		if !errors.As(err, &ve) || ve.Kind != zerobus.ValidationNotJSONObject || ve.RecordIndex != 1 {
+			t.Errorf("%q: got %#v, want ValidationNotJSONObject at index 1", tc.record, ve)
+		}
 	}
 }
 
@@ -590,37 +594,12 @@ func TestUnaryClientEmptyBatchSendsNothing(t *testing.T) {
 	}
 }
 
-func TestUnaryClientInvalidRecordSendsNothing(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		records [][]byte
-		opts    []zerobus.UnaryOption
-		want    string
-	}{
-		{"not an object", recs(`{"id":1}`, `[2]`), nil, "record 1 is not a single JSON object"},
-		{"two objects in one record", recs(`{"a":1},{"a":2}`), nil, "record 0 is not a single JSON object"},
-		{"invalid UTF-8", [][]byte{[]byte(`{}`), []byte("{\"a\":\"\xff\"}")}, nil, "record 1 is not valid UTF-8"},
-		{"payload too large", recs(`{}`, `{}`), []zerobus.UnaryOption{zerobus.WithUnaryMaxPayloadBytes(6)}, "payload too large"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := &unaryServer{}
-			client, _, provider := newUnary(t, srv, tc.opts...)
-			res, err := client.IngestRecords(ctxT(t), tc.records)
-			if err == nil || res != nil || zerobus.Retryable(err) || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("got (%v, %v), want a nil result and non-retryable error containing %q", res, err, tc.want)
-			}
-			if n, f := srv.callCount(), provider.gets.Load(); n != 0 || f != 0 {
-				t.Errorf("calls = %d, want 0; fetches = %d, want 0", n, f)
-			}
-		})
-	}
-}
-
 // The typed cause of a rejected batch: errors.As finds the kind and the bad
 // record's index, the message is unchanged, and nothing reached the server.
 func TestUnaryClientValidationError(t *testing.T) {
 	for _, tc := range []struct {
 		records     [][]byte
+		single      bool // call IngestRecord with records[0]
 		opts        []zerobus.UnaryOption
 		kind        zerobus.ValidationKind
 		recordIndex int
@@ -630,6 +609,11 @@ func TestUnaryClientValidationError(t *testing.T) {
 			records: recs(`{"id":1}`, `[2]`),
 			kind:    zerobus.ValidationNotJSONObject, recordIndex: 1,
 			want: `zerobus: IngestRecords: record 1 is not a single JSON object: it does not start with '{'`,
+		},
+		{
+			records: recs(`{"a":1},{"a":2}`),
+			kind:    zerobus.ValidationNotJSONObject, recordIndex: 0,
+			want: "zerobus: IngestRecords: record 0 is not a single JSON object: invalid character ',' after top-level value",
 		},
 		{
 			records: [][]byte{[]byte(`{}`), []byte("{\"a\":\"\xff\"}")},
@@ -642,10 +626,27 @@ func TestUnaryClientValidationError(t *testing.T) {
 			kind:    zerobus.ValidationPayloadTooLarge, recordIndex: -1,
 			want: "zerobus: IngestRecords: ingest payload too large: 7 bytes (the records joined into a JSON array) exceeds the configured limit of 6 bytes",
 		},
+		{
+			// The first bad record wins.
+			records: [][]byte{[]byte("{\"a\":\"\xff\"}"), []byte(`{}`), []byte(`[3]`)},
+			kind:    zerobus.ValidationInvalidUTF8, recordIndex: 0,
+			want: "zerobus: IngestRecords: record 0 is not valid UTF-8",
+		},
+		{
+			records: recs(`[1]`), single: true,
+			kind: zerobus.ValidationNotJSONObject, recordIndex: 0,
+			want: `zerobus: IngestRecord: record 0 is not a single JSON object: it does not start with '{'`,
+		},
 	} {
 		srv := &unaryServer{}
-		client, _, _ := newUnary(t, srv, tc.opts...)
-		res, err := client.IngestRecords(ctxT(t), tc.records)
+		client, _, provider := newUnary(t, srv, tc.opts...)
+		var res *zerobus.UnaryIngestResult
+		var err error
+		if tc.single {
+			res, err = client.IngestRecord(ctxT(t), tc.records[0])
+		} else {
+			res, err = client.IngestRecords(ctxT(t), tc.records)
+		}
 		if err == nil || res != nil {
 			t.Fatalf("%v: got (%v, %v), want a nil result and an error", tc.kind, res, err)
 		}
@@ -665,8 +666,8 @@ func TestUnaryClientValidationError(t *testing.T) {
 		if zerobus.Retryable(err) {
 			t.Errorf("%v: Retryable(err) = true, want false", tc.kind)
 		}
-		if n := srv.callCount(); n != 0 {
-			t.Errorf("%v: calls = %d, want 0", tc.kind, n)
+		if n, f := srv.callCount(), provider.gets.Load(); n != 0 || f != 0 {
+			t.Errorf("%v: calls = %d, want 0; fetches = %d, want 0", tc.kind, n, f)
 		}
 	}
 }
