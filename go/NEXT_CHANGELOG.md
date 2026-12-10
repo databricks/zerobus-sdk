@@ -32,6 +32,7 @@
   `pat-auth`, and the release workflow checks the archives for the PAT symbol names,
   alongside the federated symbols. Go CI builds, vets, and tests the SDK with and
   without the tag.
+- Blocking native stream calls now hold their own reference to the FFI stream handle ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
 
 ### API Changes
 

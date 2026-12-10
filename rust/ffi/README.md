@@ -157,6 +157,15 @@ aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, shared multiplexing is recommended to reduce
 connection overhead.
 
+### JSON/protobuf stream handle lifetime
+
+Keep the stream handle valid while an operation starts. Once a blocking ingest,
+wait, flush, unacked-record read, or recreate call has taken its stream reference,
+`zerobus_stream_free` drops only the caller's reference. The call can finish.
+Do not free the handle during a synchronous close or before an asynchronous
+close callback.
+This does not apply to Arrow or persistent stream handles.
+
 ### Async stream creation callback
 
 For callers that do not want to block a thread in the synchronous stream
