@@ -156,8 +156,7 @@ function harnessFault<T>(convert: () => T): T {
 
 /**
  * Map an error the SDK under test threw onto the contract's SdkError, with the SDK's message
- * verbatim. `retryable` reads the SDK's `isRetryable` when the thrown error carries it. The NAPI
- * binding currently throws plain Errors with only a message, so this is false today.
+ * verbatim. `retryable` reads the SDK's `isRetryable` when present; otherwise it is false.
  */
 function sdkError(err: unknown): SdkErrorMsg {
   const e = err as { message?: unknown; isRetryable?: unknown };
