@@ -259,7 +259,9 @@ func (c *UnaryClient) IngestRecord(ctx context.Context, record []byte) (*UnaryIn
 // Errors (all *Error):
 //   - validation: a record that is not valid UTF-8 or not exactly one JSON
 //     object (the message names its 0-based index), or a body larger than the
-//     payload limit. Non-retryable; nothing was sent.
+//     payload limit. Non-retryable; nothing was sent. The cause is a
+//     *ValidationError, which names the failed check and, except for the
+//     payload size, the index of the bad record.
 //   - the server's gRPC status, a connection failure, or an attempt timeout:
 //     at once if not retryable, else after retries are exhausted. One
 //     Unauthenticated or PermissionDenied rejection invalidates the credential
@@ -449,8 +451,78 @@ func callerErr(ctx context.Context) error {
 	return nil
 }
 
+// ValidationKind says which input check IngestRecords failed. It is
+// non-exhaustive: new kinds can be added, so a switch over it must have a
+// default case.
+type ValidationKind int
+
+const (
+	// ValidationPayloadTooLarge: the records joined into one JSON array
+	// exceed the configured payload limit. ValidationError.RecordIndex is
+	// -1 for this kind.
+	ValidationPayloadTooLarge ValidationKind = iota + 1 // 0 stays "unknown"
+	// ValidationInvalidUTF8: a record is not valid UTF-8.
+	ValidationInvalidUTF8
+	// ValidationNotJSONObject: a record is not exactly one JSON object.
+	ValidationNotJSONObject
+)
+
+// String returns the constant name, or "ValidationKind(N)" for an unknown kind.
+func (k ValidationKind) String() string {
+	switch k {
+	case ValidationPayloadTooLarge:
+		return "ValidationPayloadTooLarge"
+	case ValidationInvalidUTF8:
+		return "ValidationInvalidUTF8"
+	case ValidationNotJSONObject:
+		return "ValidationNotJSONObject"
+	default:
+		return fmt.Sprintf("ValidationKind(%d)", int(k))
+	}
+}
+
+// ValidationError is the cause an *Error from IngestRecords or IngestRecord
+// wraps when the input was rejected before anything was sent. Find it with
+// errors.As:
+//
+//	var ve *zerobus.ValidationError
+//	if errors.As(err, &ve) { ... }
+//
+// The fields identify the failed check; Error() returns the same message the
+// error always had.
+type ValidationError struct {
+	// Kind is which check failed.
+	Kind ValidationKind
+	// RecordIndex is the 0-based index of the rejected record, or -1 when
+	// the payload size check failed.
+	RecordIndex int
+
+	// bodyLen and limit hold the computed body size and the configured
+	// limit for ValidationPayloadTooLarge; problem holds why a record is
+	// not one JSON object for ValidationNotJSONObject.
+	bodyLen, limit int
+	problem        string
+}
+
+// Error returns the validation message without the "zerobus: IngestRecords: "
+// prefix that the wrapping *Error adds.
+func (e *ValidationError) Error() string {
+	switch e.Kind {
+	case ValidationPayloadTooLarge:
+		return fmt.Sprintf(
+			"ingest payload too large: %d bytes (the records joined into a JSON array) exceeds the configured limit of %d bytes",
+			e.bodyLen, e.limit)
+	case ValidationInvalidUTF8:
+		return fmt.Sprintf("record %d is not valid UTF-8", e.RecordIndex)
+	case ValidationNotJSONObject:
+		return fmt.Sprintf("record %d is not a single JSON object: %s", e.RecordIndex, e.problem)
+	default:
+		return fmt.Sprintf("invalid input: %s", e.Kind)
+	}
+}
+
 // buildUnaryBody joins records into one JSON array. It returns nil for an
-// empty batch, which is not sent.
+// empty batch, which is not sent. A non-nil error is a *ValidationError.
 func buildUnaryBody(records [][]byte, maxPayloadBytes int) ([]byte, error) {
 	if len(records) == 0 {
 		return nil, nil
@@ -466,17 +538,20 @@ func buildUnaryBody(records [][]byte, maxPayloadBytes int) ([]byte, error) {
 		bodyLen += len(r)
 	}
 	if bodyLen > maxPayloadBytes || bodyLen == math.MaxInt {
-		return nil, fmt.Errorf(
-			"ingest payload too large: %d bytes (the records joined into a JSON array) exceeds the configured limit of %d bytes",
-			bodyLen, maxPayloadBytes)
+		return nil, &ValidationError{
+			Kind:        ValidationPayloadTooLarge,
+			RecordIndex: -1,
+			bodyLen:     bodyLen,
+			limit:       maxPayloadBytes,
+		}
 	}
 
 	for i, r := range records {
 		if !utf8.Valid(r) {
-			return nil, fmt.Errorf("record %d is not valid UTF-8", i)
+			return nil, &ValidationError{Kind: ValidationInvalidUTF8, RecordIndex: i}
 		}
 		if err := validateJSONObject(r); err != nil {
-			return nil, fmt.Errorf("record %d is not a single JSON object: %v", i, err)
+			return nil, &ValidationError{Kind: ValidationNotJSONObject, RecordIndex: i, problem: err.Error()}
 		}
 	}
 

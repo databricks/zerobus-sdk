@@ -437,6 +437,78 @@ func TestUnaryClientInvalidRecordSendsNothing(t *testing.T) {
 	}
 }
 
+// The typed cause of a rejected batch: errors.As finds the kind and the bad
+// record's index, the message is unchanged, and nothing reached the server.
+func TestUnaryClientValidationError(t *testing.T) {
+	for _, tc := range []struct {
+		records     [][]byte
+		opts        []zerobus.UnaryOption
+		kind        zerobus.ValidationKind
+		recordIndex int
+		want        string
+	}{
+		{
+			records: recs(`{"id":1}`, `[2]`),
+			kind:    zerobus.ValidationNotJSONObject, recordIndex: 1,
+			want: `zerobus: IngestRecords: record 1 is not a single JSON object: it does not start with '{'`,
+		},
+		{
+			records: [][]byte{[]byte(`{}`), []byte("{\"a\":\"\xff\"}")},
+			kind:    zerobus.ValidationInvalidUTF8, recordIndex: 1,
+			want: "zerobus: IngestRecords: record 1 is not valid UTF-8",
+		},
+		{
+			records: recs(`{}`, `{}`),
+			opts:    []zerobus.UnaryOption{zerobus.WithUnaryMaxPayloadBytes(6)},
+			kind:    zerobus.ValidationPayloadTooLarge, recordIndex: -1,
+			want: "zerobus: IngestRecords: ingest payload too large: 7 bytes (the records joined into a JSON array) exceeds the configured limit of 6 bytes",
+		},
+	} {
+		srv := &unaryServer{}
+		client, _, _ := newUnary(t, srv, tc.opts...)
+		res, err := client.IngestRecords(ctxT(t), tc.records)
+		if err == nil || res != nil {
+			t.Fatalf("%v: got (%v, %v), want a nil result and an error", tc.kind, res, err)
+		}
+		if got := err.Error(); got != tc.want {
+			t.Errorf("%v: error = %q, want %q", tc.kind, got, tc.want)
+		}
+		var ve *zerobus.ValidationError
+		if !errors.As(err, &ve) {
+			t.Fatalf("%v: errors.As(*ValidationError) failed for %v", tc.kind, err)
+		}
+		if ve.Kind != tc.kind {
+			t.Errorf("%v: Kind = %v, want %v", tc.kind, ve.Kind, tc.kind)
+		}
+		if ve.RecordIndex != tc.recordIndex {
+			t.Errorf("%v: RecordIndex = %d, want %d", tc.kind, ve.RecordIndex, tc.recordIndex)
+		}
+		if zerobus.Retryable(err) {
+			t.Errorf("%v: Retryable(err) = true, want false", tc.kind)
+		}
+		if n := srv.callCount(); n != 0 {
+			t.Errorf("%v: calls = %d, want 0", tc.kind, n)
+		}
+	}
+}
+
+func TestValidationKindString(t *testing.T) {
+	for _, tc := range []struct {
+		kind zerobus.ValidationKind
+		want string
+	}{
+		{zerobus.ValidationPayloadTooLarge, "ValidationPayloadTooLarge"},
+		{zerobus.ValidationInvalidUTF8, "ValidationInvalidUTF8"},
+		{zerobus.ValidationNotJSONObject, "ValidationNotJSONObject"},
+		{zerobus.ValidationKind(0), "ValidationKind(0)"},
+		{zerobus.ValidationKind(99), "ValidationKind(99)"},
+	} {
+		if got := tc.kind.String(); got != tc.want {
+			t.Errorf("ValidationKind(%d).String() = %q, want %q", int(tc.kind), got, tc.want)
+		}
+	}
+}
+
 func TestUnaryClientRetriesRetryableErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name string

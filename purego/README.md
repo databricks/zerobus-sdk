@@ -432,7 +432,10 @@ How a call behaves:
 - **All-or-nothing:** one invalid record rejects the whole batch.
 - **Validation:** every record must be valid UTF-8 and exactly one JSON
   object. Otherwise the call fails, names the 0-based index of a bad record,
-  and sends nothing. Field names and types are checked by the server.
+  and sends nothing. Field names and types are checked by the server. A
+  validation failure returns an `*Error` whose cause is a
+  `*ValidationError`; use `errors.As` to get the failed check
+  (`ValidationKind`) and the index of the bad record.
 - **Size limit:** `WithUnaryMaxPayloadBytes` (default just under the 10 MiB
   service limit) applies to the whole request body, including the JSON array
   brackets and commas. A larger batch fails before any network I/O.
@@ -453,7 +456,8 @@ How a call behaves:
   confirms the batch. `ctx` bounds the whole call, including retries and
   backoff.
 - **Errors:** a failed call returns `*Error`. Use `Retryable(err)` to check
-  whether the last failure was retryable. Validation errors are not retryable.
+  whether the last failure was retryable. Validation errors are not retryable,
+  and the typed `*ValidationError` cause guarantees nothing was sent.
   A headers provider error that implements `IsRetryable() bool` is retried if
   it returns true. Other provider errors are retried unless they carry a
   terminal gRPC status or wrap a context error; an attempt timeout is retried.
