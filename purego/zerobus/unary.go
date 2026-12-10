@@ -451,19 +451,19 @@ func callerErr(ctx context.Context) error {
 	return nil
 }
 
-// ValidationKind says which input check IngestRecords failed. It is
-// non-exhaustive: new kinds can be added, so a switch over it must have a
-// default case.
+// ValidationKind says which input check IngestRecords or IngestRecord
+// failed. It is non-exhaustive: new kinds can be added, so a switch over it
+// must have a default case.
 type ValidationKind int
 
 const (
-	// ValidationPayloadTooLarge: the records joined into one JSON array
+	// ValidationPayloadTooLarge means the records joined into one JSON array
 	// exceed the configured payload limit. ValidationError.RecordIndex is
 	// -1 for this kind.
 	ValidationPayloadTooLarge ValidationKind = iota + 1 // 0 stays "unknown"
-	// ValidationInvalidUTF8: a record is not valid UTF-8.
+	// ValidationInvalidUTF8 means a record is not valid UTF-8.
 	ValidationInvalidUTF8
-	// ValidationNotJSONObject: a record is not exactly one JSON object.
+	// ValidationNotJSONObject means a record is not exactly one JSON object.
 	ValidationNotJSONObject
 )
 
@@ -488,8 +488,9 @@ func (k ValidationKind) String() string {
 //	var ve *zerobus.ValidationError
 //	if errors.As(err, &ve) { ... }
 //
-// The fields identify the failed check; Error() returns the same message the
-// error always had.
+// The fields identify the failed check. Error returns the validation message;
+// the wrapping *Error adds the "zerobus: <Op>: " prefix. Only the SDK creates
+// a ValidationError; one built by a caller has no size or parse detail.
 type ValidationError struct {
 	// Kind is which check failed.
 	Kind ValidationKind
