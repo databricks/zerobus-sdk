@@ -33,7 +33,7 @@ import {
     ArrowStreamConfigurationOptions,
     ArrowTableProperties,
     ZerobusSdk,
-} from '../../index';
+} from '../../wrapper';
 import { requiredEnv } from '../config';
 
 const SERVER_ENDPOINT = requiredEnv('ZEROBUS_SERVER_ENDPOINT');
