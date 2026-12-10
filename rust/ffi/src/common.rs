@@ -626,6 +626,18 @@ impl AckGate {
         }
     }
 
+    /// Releases one handle as `release_handle` does. The last release waits
+    /// for a running callback; on a runtime worker, let the runtime move its
+    /// other tasks away first (as arrow.rs does).
+    pub(crate) fn release_handle_blocking(&self) {
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(|| self.release_handle());
+            }
+            _ => self.release_handle(),
+        }
+    }
+
     /// Runs `f` unless the gate is closed. `f` must not panic.
     fn run(&self, f: impl FnOnce()) {
         {
@@ -709,16 +721,8 @@ impl RecreateGateHandle {
 
 impl Drop for RecreateGateHandle {
     fn drop(&mut self) {
-        let Some(gate) = self.0.take() else {
-            return;
-        };
-        // The last release waits for a running callback. On a runtime worker,
-        // let the runtime move its other tasks away first (as arrow.rs does).
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-                tokio::task::block_in_place(|| gate.release_handle());
-            }
-            _ => gate.release_handle(),
+        if let Some(gate) = self.0.take() {
+            gate.release_handle_blocking();
         }
     }
 }

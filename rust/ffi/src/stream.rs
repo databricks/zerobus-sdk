@@ -1246,7 +1246,7 @@ pub extern "C" fn zerobus_stream_free(stream: *mut CZerobusStream) {
                 // Drop aborts the callback task but does not wait for a running
                 // callback. The last release closes the gate.
                 if let Some(gate) = stream_ack_gate(&stream) {
-                    gate.release_handle();
+                    gate.release_handle_blocking();
                 }
                 drop(stream);
             }

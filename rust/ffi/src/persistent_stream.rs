@@ -800,7 +800,7 @@ pub extern "C" fn zerobus_persistent_stream_free(stream: *mut CZerobusPersistent
             // Close the ack gate first: the stream's Drop aborts the callback
             // task but does not wait for a running callback.
             if let Some(gate) = &native.ack_gate {
-                gate.release_handle();
+                gate.release_handle_blocking();
             }
             drop(native);
         }
