@@ -1505,8 +1505,9 @@ async fn every_retry_waits_the_backoff() {
     // within [1x, 2x) backoff. The lower bound proves each retry waits. The
     // upper bound only catches a wait far beyond the backoff, such as a hang
     // or a wrong unit; it is loose because Windows runners add about 1 s per
-    // gap. The 2 s ceiling stays below the SDK default backoff of 2 s, so a
-    // client that ignores `recovery_backoff_ms` fails the test.
+    // gap. The 2 s ceiling is exclusive and equals the shortest wait at the
+    // SDK default backoff of 2 s, so a client that ignores
+    // `recovery_backoff_ms` fails the test.
     let requests = requests(&server).await;
     assert_eq!(requests.len(), 4);
     for (i, gap) in arrival_gaps(&requests).into_iter().enumerate() {
