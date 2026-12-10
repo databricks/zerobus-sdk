@@ -365,8 +365,9 @@ canonical version):
   callback task — `CallbackWaitPolicy::use_default()` (finite FFI budget),
   `duration(ms)`, or `forever()`. Only `forever()` guarantees no callback is
   still running once `close()` returns; a callback that outruns a finite budget
-  can outlive `close()` and touch a freed `Stream`, so keep callbacks well under
-  the budget or keep them alive past the `Stream`.
+  can outlive `close()`. Destroying the `Stream` waits for a running callback,
+  so no callback runs after that; a callback must not wait for something the
+  destroying thread holds.
 
 ## API overview
 

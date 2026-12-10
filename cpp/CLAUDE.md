@@ -123,9 +123,10 @@ When a `StreamOptions::ack_callback` is set:
   `AckCallback*`. `to_c()` installs them only when the callback is non-null and
   zeroes all three fields otherwise (see `detail/config_convert.hpp`).
 - The `Stream` keeps a `std::shared_ptr<AckCallback>` alive for its whole
-  lifetime, but that is **not always sufficient**: a callback still running when
-  `close()` hits its wait budget (`StreamOptions::callback_wait_policy`) can be
-  invoked on a freed object once the `Stream` is destroyed. `CallbackWaitPolicy::
+  lifetime. A callback still running when `close()` hits its wait budget
+  (`StreamOptions::callback_wait_policy`) can run after `close()` returns, but
+  `zerobus_stream_free` waits for it, so the destructor drops the
+  `shared_ptr` only after the last callback returned. `CallbackWaitPolicy::
   forever()` is the only policy that guarantees no callback runs after `close()`
   returns. This is the canonical FFI-side view of the contract in
   `include/zerobus/ack_callback.hpp` — keep the two in sync.

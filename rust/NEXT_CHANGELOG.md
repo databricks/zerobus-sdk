@@ -139,6 +139,9 @@
 - Added live tests for the unary client against a real Zerobus server. Like
   the Java and TypeScript integration tests, they run only when the
   connection environment variables are set, including under `make test`.
+- Added a hidden `AckCallback::as_any` method with a default implementation, so
+  a binding can find its own callback type in a stream's options. It is not
+  part of the public API.
 
 ### Breaking Changes
 

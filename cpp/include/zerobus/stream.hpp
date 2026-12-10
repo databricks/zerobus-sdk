@@ -144,9 +144,10 @@ class Stream {
   // frees it after any in-flight get_headers returns, so the Stream holds no
   // reference to it (see Sdk::create_stream / headers_provider.hpp).
   //
-  // Also raw-pointed-to by the core (ack user_data), but with a weaker bound: a
-  // callback can still run after close(), so dropping this at ~Stream() can
-  // free it mid-call (see AckCallback). May be null.
+  // Also raw-pointed-to by the core (ack user_data). A callback can still run
+  // after close(), but zerobus_stream_free waits for a running callback, so
+  // dropping this at ~Stream() after the free is safe (see AckCallback). May
+  // be null.
   std::shared_ptr<AckCallback> ack_callback_;
 };
 
