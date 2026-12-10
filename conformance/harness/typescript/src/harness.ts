@@ -34,7 +34,7 @@ interface CreateStreamRequest {
   format: string;
   serverEndpoint: string;
   tablePath: string;
-  descriptorProtoBytes: Buffer;
+  fileDescriptorProtoBytes: Buffer;
   arrowSchemaIpc: Buffer;
 }
 
@@ -84,9 +84,7 @@ interface StreamEntry {
   /** PROTOCOL_GRPC streams are ZerobusStream; RECORD_FORMAT_ARROW streams are ZerobusArrowStream. */
   stream: ZerobusStream | ZerobusArrowStream;
   format: RecordFormatName;
-  /** Only set for RECORD_FORMAT_PROTO: the serialized DescriptorProto, decoded on first record. */
-  descriptor: Buffer | null;
-  /** Only set for RECORD_FORMAT_PROTO, once decoded from `descriptor`. */
+  /** Only set for RECORD_FORMAT_PROTO. */
   messageType: protobuf.Type | null;
   /** Only set for RECORD_FORMAT_ARROW. */
   arrowSchema: arrow.Schema | null;
@@ -188,8 +186,7 @@ export function buildHarnessImpl(triggerShutdown: () => void): grpc.UntypedServi
   /** Convert one non-Arrow record into the value the SDK takes for that format. */
   function toSdkPayload(entry: StreamEntry, recordJson: string): unknown {
     if (entry.format === "RECORD_FORMAT_PROTO") {
-      entry.messageType ??= records.messageTypeFromDescriptor(entry.descriptor!);
-      return records.protoMessageFromJson(entry.messageType, recordJson);
+      return records.protoMessageFromJson(entry.messageType!, recordJson);
     }
     // RECORD_FORMAT_JSON: the SDK receives the record string unchanged and judges it.
     return recordJson;
@@ -256,9 +253,12 @@ export function buildHarnessImpl(triggerShutdown: () => void): grpc.UntypedServi
     createStream: unary<CreateStreamRequest, CreateStreamResponse>(async (req) => {
       const format = checkSliceSupported(req.protocol, req.format);
 
-      // The SDK judges the descriptor (it is passed through below). Arrow needs the field list
-      // before the SDK is called, so its schema is decoded here; a schema the harness cannot decode
-      // is a harness fault.
+      // Resolve the file before calling the SDK, which takes a bare message descriptor.
+      const fileDescriptor = format === "RECORD_FORMAT_PROTO" ? Buffer.from(req.fileDescriptorProtoBytes) : null;
+      const messageType = fileDescriptor ? harnessFault(() => records.messageTypeFromDescriptor(fileDescriptor)) : null;
+      const sdkDescriptor = fileDescriptor ? harnessFault(() => records.sdkDescriptorFromFile(fileDescriptor)) : null;
+
+      // Arrow needs the field list before the SDK is called.
       const arrowSchema =
         format === "RECORD_FORMAT_ARROW" ? harnessFault(() => records.arrowSchemaFromIpc(req.arrowSchemaIpc)) : null;
 
@@ -289,8 +289,7 @@ export function buildHarnessImpl(triggerShutdown: () => void): grpc.UntypedServi
           stream = await sdk.createStream(
             {
               tableName: req.tablePath,
-              descriptorProto:
-                format === "RECORD_FORMAT_PROTO" ? Buffer.from(req.descriptorProtoBytes).toString("base64") : undefined,
+              descriptorProto: sdkDescriptor?.toString("base64"),
             },
             "",
             "",
@@ -306,8 +305,7 @@ export function buildHarnessImpl(triggerShutdown: () => void): grpc.UntypedServi
           sdk,
           stream,
           format,
-          descriptor: format === "RECORD_FORMAT_PROTO" ? Buffer.from(req.descriptorProtoBytes) : null,
-          messageType: null,
+          messageType,
           arrowSchema,
         });
         return { streamId };

@@ -85,7 +85,7 @@ class Executor:
                     fmt=self._fmt,
                     server_endpoint=self._endpoint,
                     table_path=step.table,
-                    descriptor_proto_bytes=art.descriptor_proto_bytes if self._fmt == "proto" else b"",
+                    file_descriptor_proto_bytes=art.file_descriptor_proto_bytes if self._fmt == "proto" else b"",
                     avro_schema_json=art.avro_schema_json if self._fmt == "avro" else "",
                     arrow_schema_ipc=art.arrow_schema_ipc if self._fmt == "arrow" else b"",
                 )

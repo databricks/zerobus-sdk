@@ -17,7 +17,6 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use apache_avro::Schema as AvroSchema;
 use databricks_zerobus_ingest_sdk::{
     ArrowSchema, MessageDescriptor, OffsetId, StreamBuilder, ZerobusArrowStream, ZerobusError,
     ZerobusSdk, ZerobusStream,
@@ -37,7 +36,7 @@ use crate::records;
 /// The writer schema a gRPC stream's records are built against, by format.
 enum RecordSchema {
     Proto(MessageDescriptor),
-    Avro(AvroSchema),
+    Avro(records::AvroSchema),
 }
 
 /// An open SDK stream. The gRPC (row) and Arrow Flight (columnar) streams are distinct
@@ -294,12 +293,8 @@ async fn open_stream(
         };
     }
 
-    // gRPC (row) PROTO: the SDK needs the parsed descriptor to build the stream, so the
-    // harness parse comes first and no SDK stream is open yet. The harness resolves the
-    // message as a proto3 descriptor (so implicit-default scalars are omitted on the wire);
-    // a bad descriptor is a harness fault. Letting the SDK judge the schema (and reporting a
-    // cross-file reference in-band) is tracked for the descriptor-contract follow-up.
-    let proto = records::decode_descriptor(&req.descriptor_proto_bytes)
+    // Resolve the full file before opening the SDK's dynamic proto stream.
+    let proto = records::decode_descriptor(&req.file_descriptor_proto_bytes)
         .map_err(Status::invalid_argument)?;
     let descriptor = records::resolve_descriptor(&proto).map_err(Status::invalid_argument)?;
     Ok(stream_builder(sdk, &req.table_path)

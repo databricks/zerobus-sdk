@@ -58,6 +58,7 @@ jobs:
               - 'conformance/mock_server/**'
               - 'conformance/harness/rust/**'
               - 'conformance/harness/proto/**'
+              - 'conformance/schemas/**'
               - '.github/workflows/ci-rust.yml'
             java:
               - 'java/**'
@@ -74,6 +75,7 @@ jobs:
               - 'python/**'
               - 'conformance/harness/python/**'
               - 'conformance/harness/proto/**'
+              - 'conformance/schemas/**'
               - '.github/workflows/ci-python.yml'
             go:
               - 'go/**'
