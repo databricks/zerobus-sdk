@@ -765,7 +765,10 @@ for partition := 0; partition < 4; partition++ {
                 log.Printf("Failed to ingest: %v", err)
                 continue
             }
-            // Note: stream.Close() will flush all pending records
+        }
+        // The deferred Close() drops its error, so confirm durability here.
+        if err := stream.Flush(); err != nil {
+            log.Printf("partition %d: records not acknowledged: %v", p, err)
         }
     }(p)
 }
@@ -878,7 +881,7 @@ if err := stream.Close(); err != nil {
 | `MaxInflightRequests` | `uint64` | 1,000,000 | Maximum number of in-flight requests |
 | `Recovery` | `bool` | true | Enable automatic stream recovery on failure |
 | `RecoveryTimeoutMs` | `uint64` | 15,000 | Timeout for recovery operations (ms) |
-| `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
+| `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `RecoveryRetries` | `uint32` | 4 | Maximum number of recovery attempts |
 | `FlushTimeoutMs` | `uint64` | 300,000 | Timeout for flush operations (ms) |
 | `ServerLackOfAckTimeoutMs` | `uint64` | 60,000 | Timeout waiting for server acks (ms) |
@@ -1046,7 +1049,7 @@ if err := stream.Flush(); err != nil {
 | `MaxInflightBatches` | `uint64` | 1,000 | Maximum in-flight batches |
 | `Recovery` | `RecoverySetting` | RecoveryEnabled | Automatic recovery on failure |
 | `RecoveryTimeoutMs` | `uint64` | 15,000 | Timeout per recovery attempt (ms) |
-| `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a server-initiated rotation waits 0.5 to 1.5 times this value |
+| `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; a server-initiated rotation waits 0.5 to 1.5 times this value |
 | `RecoveryRetries` | `uint32` | 4 | Maximum recovery attempts |
 | `ServerLackOfAckTimeoutMs` | `uint64` | 60,000 | Server ack timeout (ms) |
 | `FlushTimeoutMs` | `uint64` | 300,000 | Flush timeout (ms) |
@@ -1089,7 +1092,7 @@ The test suite includes:
 ## Best Practices
 
 1. **Reuse SDK Instances** - Create one `ZerobusSdk` per application and reuse for multiple streams
-2. **Always Close Streams** - Use `defer stream.Close()` to ensure all data is flushed
+2. **Always Close Streams** - Use `defer stream.Close()` to release the stream. A deferred `Close()` drops its error, so call `Flush()` and check its error to confirm that every record was acknowledged
 3. **Ingest, then `Flush()`** - `IngestRecordOffset()`/`IngestRecordsOffset()` return as soon as the record is queued and track acknowledgment in the background. The idiomatic flow is to ingest in a loop and call `Flush()` to confirm durability. Use `WaitForOffset()` when a specific record must be confirmed before continuing (acks are ordered, so the last offset confirms the whole group). Just avoid calling `WaitForOffset()` after every record in a tight loop, since that limits throughput to one record per round-trip.
 4. **Choose the Right Ingestion Method**:
    - Use `IngestRecordsOffset()` for high throughput batch ingestion

@@ -40,9 +40,10 @@ const userAgentPrefix = "zerobus-sdk-go-purego/" + version
 // GetHeaders may block on token minting (bounded by ctx).
 // Invalidate should drop cached credentials and return quickly.
 //
-// With recovery enabled, when the server rejects the credentials on a stream's
-// first open, the SDK calls Invalidate and retries that open once so a
-// refreshed credential can be sent.
+// On a server auth rejection, the SDK calls Invalidate. On the first open it
+// retries once so a refreshed credential can be sent, provided the first-open
+// retry budget has a retry left. The built-in PAT provider is an exception:
+// its credential cannot be refreshed, so an auth rejection is never retried.
 type HeadersProvider = transport.HeadersProvider
 
 // NewStaticHeadersProvider returns a HeadersProvider that returns the same fixed

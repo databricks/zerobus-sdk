@@ -65,9 +65,10 @@ Args:
     recovery_backoff_ms: Base backoff time in milliseconds between stream creation
         and recovery retries. Each wait is this value plus random jitter of up to the
         same amount, so it lies between this value and twice this value. A longer server
-        RetryInfo delay takes the place of this value in both, so a 60 s delay waits 60
-        to 120 s. A value of 0 retries immediately unless the server sends a RetryInfo
-        delay. Default: 2000
+        RetryInfo delay, or a token endpoint's Retry-After after a 408 or 429 (honored up
+        to 60 s), takes the place of this value in both, so a 60 s delay waits 60 to
+        120 s. A value of 0 retries immediately unless the server sends such a delay.
+        Default: 2000
     recovery_retries: Number of retries for stream recovery. Default: 4
     server_lack_of_ack_timeout_ms: The number of ms in which, if we do not
         receive an acknowledgement, the server is considered unresponsive.

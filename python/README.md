@@ -522,8 +522,9 @@ In the async SDK, `build()` and `resume()` are coroutines, and the stream method
 Save the `stream_id` as soon as `build()` returns, before you ingest any record. If the
 process stops before you save it, you cannot resume the stream.
 
-A persistent stream has no `get_unacked_records()` and no `recreate_stream()`. To recover,
-follow these steps:
+A persistent stream has no `get_unacked_records()` and no `recreate_stream()`. If the stream
+failed while records were unacknowledged, `close()` raises that failure, so you know to resume
+and replay. To recover, follow these steps:
 
 1. Call `resume(stream_id)` with the same table and record format.
 2. Read `resume_watermark`. This is the last offset the server committed, or `None` if it
@@ -587,7 +588,7 @@ select the format but must match the inferred one, otherwise stream creation rai
 | `max_inflight_records`           | `int`           | `1000000`          | Maximum number of unacknowledged records                                                                             |
 | `recovery`                       | `bool`          | `True`             | Enable automatic stream recovery                                                                                     |
 | `recovery_timeout_ms`            | `int`           | `15000`            | Timeout for recovery operations (ms)                                                                                 |
-| `recovery_backoff_ms`            | `int`           | `2000`             | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
+| `recovery_backoff_ms`            | `int`           | `2000`             | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `recovery_retries`               | `int`           | `4`                | Maximum number of recovery attempts                                                                                  |
 | `flush_timeout_ms`               | `int`           | `300000`           | Timeout for flush operations (ms)                                                                                    |
 | `server_lack_of_ack_timeout_ms`  | `int`           | `60000`            | Server acknowledgment timeout (ms)                                                                                   |

@@ -686,7 +686,8 @@ The SDK cannot refresh a PAT, and `recreateStream()` reuses the original token. 
 authentication failure, replay a terminally failed JSON stream with a new PAT. Here `failed`
 is the failed stream, `tableProperties` and `options` are the values used to create it
 (including `recordType: RecordType.Json`), and `newToken` is the replacement PAT. Read the
-batches before calling `failed.close()`, which releases the native handle.
+batches before calling `failed.close()`, which releases the native handle either way and
+can reject with the failure that was just handled.
 
 ```typescript
 const batches = await failed.getUnackedBatches();
@@ -695,7 +696,11 @@ for (const batch of batches) {
     await next.ingestRecordsOffset(batch.map((record) => record.toString('utf8')));
 }
 await next.flush();
-await failed.close();
+try {
+    await failed.close();
+} catch (closeError) {
+    console.error('Failed stream released:', closeError);
+}
 ```
 
 JSON records are returned as UTF-8 Buffers and must be converted back to strings before
@@ -770,7 +775,7 @@ See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/ma
 | `maxInflightRequests` | 1,000,000 | Maximum number of unacknowledged requests |
 | `recovery` | true | Enable automatic stream recovery |
 | `recoveryTimeoutMs` | 15,000 | Timeout for recovery operations (ms) |
-| `recoveryBackoffMs` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
+| `recoveryBackoffMs` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `recoveryRetries` | 4 | Maximum number of recovery attempts |
 | `flushTimeoutMs` | 300,000 | Timeout for flush operations (ms) |
 | `serverLackOfAckTimeoutMs` | 60,000 | Server acknowledgment timeout (ms) |

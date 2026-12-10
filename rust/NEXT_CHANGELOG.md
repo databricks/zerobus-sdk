@@ -20,6 +20,10 @@
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `recovery_retries`.
+- Added `UnaryClientBuilder::personal_access_token(token)` (Private Preview,
+  `pat-auth` feature), the unary counterpart of
+  `StreamBuilder::personal_access_token`. It is a shortcut for passing a
+  `PatHeadersProvider` to `.headers_provider()`.
 
 - Add `create_retries`, a retry count for the first open of a stream (`build()`,
   `build_arrow()`, `recreate_stream`, `recreate_arrow_stream`, or a persistent
@@ -47,6 +51,21 @@
 
 ### Bug Fixes
 
+- OAuth token endpoint responses with HTTP 408 (Request Timeout) or 429 (Too Many
+  Requests) are now retried as transient failures instead of failing immediately as a
+  non-retryable `InvalidUCTokenError`. They now return the new, retryable
+  `ZerobusError::TokenTemporarilyUnavailable`. The response's `Retry-After` header
+  (delta-seconds or HTTP-date) is honored as the retry's minimum wait, capped at 60
+  seconds: a retry waits between the larger of the hint and `recovery_backoff_ms`, and
+  twice that (60–120 seconds at the cap with the default 2-second backoff). The SDK's
+  standalone `DefaultTokenFactory::get_token`, `get_token_with_expiry`, and
+  `schema::fetch_uc_read_token` still make one attempt and don't retry; they now
+  return the retryable variant
+  ([#1126](https://github.com/databricks/zerobus-sdk/issues/1126)). Migration:
+  update code that matched `InvalidUCTokenError` or relied on `!is_retryable()` for
+  a token 408 or 429 to handle the retryable `TokenTemporarilyUnavailable`; stream
+  creation (`build()`, `build_arrow()`) and unary calls now retry instead of failing
+  immediately.
 - Reconnect Arrow Flight streams within a random 0–250 ms (at most
   `recovery_backoff_ms`) after a server-requested graceful rotation, instead of
   waiting about `recovery_backoff_ms` (2 seconds by default) first. Ingestion no
@@ -77,6 +96,27 @@
   failed reconnect attempt the stream was neither recovered nor failed, so `flush()`
   waited out `flush_timeout_ms`. Release builds logged `max_attempts=0`. The logged
   limit now saturates at `u32::MAX`.
+- Behavior change (no API change): `ZerobusStream::close()` and
+  `PersistentStream::close()` (`eos` feature) now return the terminal error when a stream
+  failure, such as a dropped connection with `recovery(false)`, closed the stream while
+  records were still unacknowledged. They returned `Ok(())`, so a caller that relied on
+  `close()` to flush got no sign that the records were lost, and a persistent stream has
+  no `get_unacked_records()` to find them. The first `close()` after the failure reports
+  it; a repeated `close()` returns `Ok(())` as before. `get_unacked_records()`,
+  `get_unacked_batches()` and `recreate_stream()` still work after the error. Arrow Flight
+  and multiplexed streams already reported the failure. If your code calls `close()` after
+  handling the stream's failure, expect that failure from `close()` once, and make sure
+  other cleanup still runs when `close()` returns an error
+  ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
+- Batch ingest (`ingest_records_offset()`, and `ingest_records()` on multiplexed
+  streams and the unary client) now checks `max_ingest_payload_bytes` while it
+  builds the batch and stops at the first record that exceeds the limit, instead
+  of encoding the whole batch first. The call still fails as a whole and queues
+  or sends no records. The error now names the 0-based index of the first record
+  over the limit and the total size up to it. For the unary client, the total
+  still counts the whole request body, brackets and commas included.
+  `UnaryClient::ingest_record()` sends its record through `ingest_records()`, so
+  its size error now also names `record 0`.
 
 ### Documentation
 
@@ -90,6 +130,15 @@
   mock gRPC server and cover the exchange request in both modes, token caching
   and isolation, refresh, auth rejection, and token-endpoint errors. The mock
   token endpoint now records each request.
+- Added integration tests for the unary client against the mock server, which
+  now scripts `InsertRecords` replies and records each call. They cover the
+  request body and headers, client-side validation, retries and their backoff,
+  authentication and headers provider failures, timeouts, connection sharing,
+  reconnects, HTTP/2 keepalive through a black-holing proxy, and concurrent
+  calls from many tasks and OS threads.
+- Added live tests for the unary client against a real Zerobus server. Like
+  the Java and TypeScript integration tests, they run only when the
+  connection environment variables are set, including under `make test`.
 
 ### Breaking Changes
 
@@ -97,6 +146,9 @@
 
 ### API Changes
 
+- Added `ZerobusError::TokenTemporarilyUnavailable { status, retry_after }`
+  (`#[non_exhaustive]`), returned for a token endpoint 408 or 429. It is retryable,
+  and `retry_after` holds the `Retry-After` wait, capped at 60 seconds.
 - Added `StreamBuilder::create_retries(u32)`,
   `PersistentStreamBuilder::create_retries(u32)` (`eos` feature), and the
   `create_retries: Option<u32>` field on `StreamConfigurationOptions` and
@@ -106,3 +158,8 @@
   client_id, client_secret, workspace_id, options: &SchemaFetchOptions)` and the
   `OAuthToken` struct (`access_token`, `expires_at`), whose `Debug` output redacts
   the access token.
+- Added `UnaryClientBuilder::personal_access_token` (behind `pat-auth`). A rejected token
+  fails the call without a retry (Private Preview).
+- Added `ZerobusSdkBuilder::unary_keepalive()` behind the `testing` feature, for
+  tests that need a dead unary connection detected quickly. Production unary
+  clients always use a 30 s keepalive interval and a 10 s timeout.

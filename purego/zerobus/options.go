@@ -71,6 +71,8 @@ const (
 	// RecoveryEnabled reconnects on recoverable failures. It is the zero value.
 	RecoveryEnabled = stream.RecoveryEnabled
 	// RecoveryDisabled fails the stream on the first error without reconnecting.
+	// With an explicit WithCreateRetries(n > 0), a failed first open is still
+	// retried up to n times before the stream fails; see WithRecovery.
 	RecoveryDisabled = stream.RecoveryDisabled
 )
 
@@ -143,7 +145,11 @@ func WithWaitForReady() StreamOption {
 }
 
 // WithRecovery sets whether the stream reconnects after a recoverable failure.
-// Recovery is enabled by default.
+// Recovery is enabled by default. Recovery governs reconnects after a stream
+// was established and, when WithCreateRetries is not set, the retries of the
+// first open: with recovery disabled and no explicit WithCreateRetries, a
+// failed first open is not retried. Use WithWaitForReady to report that failure
+// from CreateStream; otherwise it surfaces asynchronously.
 func WithRecovery(r RecoverySetting) StreamOption {
 	return func(c *streamConfig) { c.cfg.Recovery = r }
 }
@@ -164,11 +170,49 @@ func WithMaxBufferedPayloadBytes(n int64) StreamOption {
 }
 
 // WithRecoveryRetries limits consecutive reconnect failures before the stream
-// gives up. A failed first open is retried n times. Once an established stream
-// is lost, recovery makes up to n+1 reconnect attempts, as the Rust core and the
-// SDKs built on it do. A non-positive value keeps the default (4).
+// gives up. Once an established stream is lost, recovery makes up to n+1
+// reconnect attempts, as the Rust core and the SDKs built on it do. When
+// WithCreateRetries is not set, a retryable first-open failure is also retried
+// up to n times (with recovery enabled). A non-positive value keeps the default (4).
 func WithRecoveryRetries(n int) StreamOption {
 	return func(c *streamConfig) { c.cfg.RecoveryRetries = n }
+}
+
+// WithCreateRetries sets the maximum retries for a retryable first-open failure,
+// independently of WithRecoveryRetries and of whether recovery is enabled.
+// "First open" covers every attempt until a stream is established for the first
+// time. Reconnect retry counts still come from WithRecovery and
+// WithRecoveryRetries. The one difference: when this option is set, failed
+// first-open attempts do not count against the reconnect budget of a stream
+// that pauses right after opening (as in the Rust core); when it is unset, they
+// do — the earlier accounting, kept so unset behavior stays unchanged.
+//
+// When the option is not used, the first open follows the recovery setting:
+// WithRecoveryRetries retries when recovery is enabled, none when it is
+// disabled. Passing 0 disables first-open retries: a retryable failure ends the
+// first-open process after one attempt. A negative value clears any earlier
+// WithCreateRetries setting, restoring the unset behavior. The one-shot
+// credential refresh on an initial auth rejection follows this budget too: it
+// is available only while a first-open retry remains. The built-in PAT provider
+// cannot refresh, so its auth rejections are never retried.
+//
+// Each retry waits as WithRecoveryBackoff sets: between the base and twice it,
+// or between a longer server RetryInfo delay and twice that. Each attempt is
+// bounded by WithRecoveryTimeout. Both apply with recovery disabled too. With
+// the defaults, a retry waits 2 to 4 s and an attempt can run for up to 15 s.
+//
+// With WithWaitForReady, CreateStream returns a terminal first-open error.
+// Otherwise first-open runs asynchronously; after a failure it can surface on
+// an ingest call, Flush, or WaitForOffset, or via the ack callback for queued
+// records.
+func WithCreateRetries(n int) StreamOption {
+	return func(c *streamConfig) {
+		if n < 0 {
+			c.cfg.CreateRetries = nil
+			return
+		}
+		c.cfg.CreateRetries = &n
+	}
 }
 
 // WithRecoveryTimeout bounds each stream-open attempt during recovery. A

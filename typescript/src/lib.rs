@@ -67,9 +67,9 @@ pub struct StreamConfigurationOptions {
 
     /// Base delay between stream creation and recovery retries in milliseconds. Each wait is this
     /// value plus random jitter of up to the same amount, so it lies between this value and twice
-    /// this value. A longer server RetryInfo delay takes the place of this value in both, so a 60 s
-    /// delay waits 60 to 120 s. A value of 0 retries immediately unless the server sends a
-    /// RetryInfo delay.
+    /// this value. A longer server RetryInfo delay, or a token endpoint's `Retry-After` after a 408
+    /// or 429 (honored up to 60 s), takes the place of this value in both, so a 60 s delay waits 60
+    /// to 120 s. A value of 0 retries immediately unless the server sends such a delay.
     /// Default: 2,000 (2 seconds)
     pub recovery_backoff_ms: Option<u32>,
 
@@ -1206,7 +1206,8 @@ impl ZerobusSdk {
     /// original token. Instead, replay a terminally failed JSON stream using a new PAT. Here
     /// `failed` is the failed stream, `tableProperties` and `options` are the values used to
     /// create it (including `recordType: RecordType.Json`), and `newToken` is the replacement
-    /// PAT. Read batches before `failed.close()` releases the native handle.
+    /// PAT. Read batches before `failed.close()`, which releases the native handle either way
+    /// and can reject with the failure that was just handled.
     ///
     /// ```typescript
     /// const batches = await failed.getUnackedBatches();
@@ -1215,7 +1216,11 @@ impl ZerobusSdk {
     ///   await next.ingestRecordsOffset(batch.map((record) => record.toString('utf8')));
     /// }
     /// await next.flush();
-    /// await failed.close();
+    /// try {
+    ///   await failed.close();
+    /// } catch (closeError) {
+    ///   console.error('Failed stream released:', closeError);
+    /// }
     /// ```
     ///
     /// JSON records are returned as UTF-8 Buffers and must be converted back to strings for replay.
@@ -1508,10 +1513,11 @@ pub struct ArrowStreamConfigurationOptions {
 
     /// Base delay between stream creation and recovery retries in milliseconds. Each wait is this
     /// value plus random jitter of up to the same amount, so it lies between this value and twice
-    /// this value. A longer server RetryInfo delay takes the place of this value in both, so a 60 s
-    /// delay waits 60 to 120 s. A value of 0 retries immediately unless the server sends a
-    /// RetryInfo delay. A server-initiated stream rotation is not a failure: its reconnect waits
-    /// only a random 0 to 250 ms, at most this value.
+    /// this value. A longer server RetryInfo delay, or a token endpoint's `Retry-After` after a 408
+    /// or 429 (honored up to 60 s), takes the place of this value in both, so a 60 s delay waits 60
+    /// to 120 s. A value of 0 retries immediately unless the server sends such a delay. A
+    /// server-initiated stream rotation is not a failure: its reconnect waits only a random 0 to
+    /// 250 ms, at most this value.
     /// Default: 2,000 (2 seconds)
     pub recovery_backoff_ms: Option<u32>,
 

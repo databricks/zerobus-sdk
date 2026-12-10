@@ -30,10 +30,27 @@
 
 ### Bug Fixes
 
+- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
+  attempt.
+  Migration: `ZerobusException.IsRetryable` is now `true` for this error; update
+  code that treated a token 408 or 429 as non-retryable.
+
 - Fixed `IsClosed()` reporting an open stream as closed. `Close()`,
   `CloseAsync()`, `Dispose()` and `DisposeAsync()` then skipped the flush and
   close, so queued records could be dropped. The native `bool` result is now
   marshaled as one byte.
+- A custom `IHeadersProvider` can now report a temporary failure. Throw
+  `ZerobusException` with `isRetryable: true` from `GetHeaders()` and the SDK
+  retries it when `Recovery` is enabled and retry attempts remain
+  (`RecoveryRetries`). Other exceptions stay permanent. Migration: a provider
+  that already throws `ZerobusException(isRetryable: true)` was failing the
+  stream at once; it now retries. Throw a non-retryable `ZerobusException` or
+  another exception type to keep the old behavior. When recovery is off or
+  retries are spent, `RawMessage` is `Token fetch failed: Headers provider error:
+  <msg>` (retryable), not `Invalid argument: Headers provider error: <msg>.`.
+  This needs the matching native library; with an older one the error stays
+  permanent.
 - Fixed a use-after-free in which a custom `IHeadersProvider` could be freed
   while the Rust core was still inside a `GetHeaders()` call into it during
   connection recovery. Provider ownership is now handed to the FFI via the new
@@ -44,6 +61,15 @@
   (`CreateStreamWithHeadersProviderAsync`) creation paths. Tracks the FFI
   signature change to `zerobus_sdk_create_stream_with_headers_provider` and
   `zerobus_sdk_create_stream_with_headers_provider_async`. No public API change.
+- Fixed the `user-agent` header: the SDK now sends `zerobus-sdk-dotnet/<version>`
+  by default instead of the core's identifier, so server-side usage stats
+  attribute traffic to the .NET SDK. An empty or whitespace-only
+  `SdkIdentifier(...)` also uses this default. `ApplicationName(...)` is still
+  appended after it.
+- Fixed a native heap overflow when a custom `IHeadersProvider` returns a
+  dictionary that another thread changes while the SDK converts it. The SDK
+  now copies the headers once and sizes the native array from that copy. A
+  native key is no longer leaked when its value fails to convert.
 
 ### Documentation
 

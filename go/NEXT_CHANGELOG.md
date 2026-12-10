@@ -41,6 +41,10 @@
 
 ### Bug Fixes
 
+- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s.
+  Migration: `ZerobusError.IsRetryable` is now `true` for this error; update code
+  that treated a token 408 or 429 as non-retryable.
 - A custom `HeadersProvider`'s `cgo.Handle` now stays an integer on the Go side
   and is converted to the FFI's `user_data` pointer only in C. Holding a handle in
   a pointer-typed Go variable isn't allowed by `runtime/cgo`, and the runtime
@@ -64,6 +68,16 @@
   value containing a NUL byte now fails the request instead of being cut at the
   NUL, and a NUL byte in an error message is escaped. A panic in `GetHeaders` now
   fails the request instead of crashing the program.
+- Behavior change (no API change): `ZerobusStream.Close()` now returns the stream's
+  terminal error when a stream failure, such as a dropped connection with
+  `Recovery: false`, closed the stream while records were still unacknowledged. It
+  returned `nil`, so a caller that relied on `Close()` to flush got no sign that the
+  records were lost. `Close()` still frees the stream either way, so call
+  `GetUnackedRecords()` before it. `ZerobusArrowStream.Close()` already returned the
+  error. If your code calls `Close()` after handling the stream's failure, expect that
+  failure from `Close()` once. A deferred `Close()` drops its error, so call `Flush()` and
+  check its error before the stream is closed
+  ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
 
 ### Documentation
 

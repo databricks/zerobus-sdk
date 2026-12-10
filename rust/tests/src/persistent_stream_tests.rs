@@ -368,11 +368,17 @@ async fn lost_ack_fails_when_recovery_is_disabled() {
         .ingest_record_offset(r#"{"id":1}"#.to_string())
         .await
         .expect("queue record");
-    let result = timeout(Duration::from_secs(5), stream.wait_for_offset(offset))
+    let wait_error = timeout(Duration::from_secs(5), stream.wait_for_offset(offset))
         .await
-        .expect("failure propagation timed out");
-    assert!(result.is_err());
+        .expect("failure propagation timed out")
+        .expect_err("the lost ACK must fail the wait");
     assert!(stream.is_closed());
+    // With no get_unacked_records(), close() is how the caller learns to resume.
+    let close_error = stream
+        .close()
+        .await
+        .expect_err("close must report the unacknowledged record");
+    assert_eq!(close_error.to_string(), wait_error.to_string());
     stream.close().await.expect("close remains idempotent");
 }
 

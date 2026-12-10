@@ -27,9 +27,26 @@
 
 ### Bug Fixes
 
+- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
+  attempt.
+  Migration: the error is now `ZerobusException` instead of
+  `NonRetriableException`; update code that caught `NonRetriableException` for a
+  token 408 or 429.
+
 - A `FederatedToken` whose `idp_token_supplier` returns an empty or
   whitespace-only string now fails `create_stream` with `NonRetriableException`.
   Before, the SDK sent an empty `subject_token` to the token endpoint.
+- Behavior change (no API change): `close()`, sync and async, on a stream other than an
+  Arrow Flight stream, persistent streams included, now raises the stream's terminal error
+  when a stream failure, such as a dropped connection with `recovery=False`, closed the
+  stream while records were still unacknowledged. It returned `None`, so a caller that
+  relied on `close()` to flush got no sign that the records were lost. A repeated
+  `close()` returns `None` as before. `get_unacked_records()`, `get_unacked_batches()` and
+  `recreate_stream()` still work after the error. Arrow Flight streams already raised. If
+  your code calls `close()` after handling the stream's failure, expect `close()` to raise
+  that failure once, and make sure other cleanup still runs when it raises
+  ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
 
 ### Documentation
 
@@ -39,6 +56,9 @@
   mock token endpoint, covering the exchange request in both modes, token caching
   and isolation, refresh, supplier errors, and token-endpoint errors, on the sync
   and async SDKs.
+- Added testing-only private `_no_tls` and `_no_auth` hooks to the sync `ZerobusSdk`
+  for the Layer-1 conformance test harness. They work only in a wheel built with
+  `--features testing`; otherwise they raise `ValueError`.
 
 ### Breaking Changes
 

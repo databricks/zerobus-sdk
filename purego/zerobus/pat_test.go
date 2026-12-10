@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 	"github.com/databricks/zerobus-sdk/purego/zerobus"
 )
@@ -103,6 +106,86 @@ func TestCreateStreamWithPersonalAccessTokenAuthRejectionIsNotRetried(t *testing
 		func(ctx context.Context, sdk *zerobus.SDK, opts ...zerobus.StreamOption) (*zerobus.Stream, error) {
 			return sdk.CreateStreamWithPersonalAccessToken(ctx, "main.sales.orders", testPAT, opts...)
 		})
+}
+
+// Both PAT creation paths keep auth rejections terminal even with a positive
+// first-open budget, whether recovery is enabled or disabled.
+func TestCreateRetriesPersonalAccessTokenAuthRejection(t *testing.T) {
+	provider, err := zerobus.NewPersonalAccessTokenHeadersProvider(testPAT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := []struct {
+		name   string
+		create func(context.Context, *zerobus.SDK, ...zerobus.StreamOption) (*zerobus.Stream, error)
+	}{
+		{"direct", func(ctx context.Context, sdk *zerobus.SDK, opts ...zerobus.StreamOption) (*zerobus.Stream, error) {
+			return sdk.CreateStreamWithPersonalAccessToken(ctx, "main.sales.orders", testPAT, opts...)
+		}},
+		{"provider", func(ctx context.Context, sdk *zerobus.SDK, opts ...zerobus.StreamOption) (*zerobus.Stream, error) {
+			return sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider, opts...)
+		}},
+	}
+	settings := []struct {
+		name string
+		opts []zerobus.StreamOption
+	}{
+		{"unset", nil},
+		{"zero", []zerobus.StreamOption{zerobus.WithCreateRetries(0)}},
+		{"positive", []zerobus.StreamOption{zerobus.WithCreateRetries(3)}},
+		{"positive without recovery", []zerobus.StreamOption{zerobus.WithRecovery(zerobus.RecoveryDisabled), zerobus.WithCreateRetries(3)}},
+	}
+	for _, path := range paths {
+		for _, setting := range settings {
+			t.Run(path.name+"/"+setting.name, func(t *testing.T) {
+				testCreateStreamAuthRejection(t, 1, testPAT,
+					func(ctx context.Context, sdk *zerobus.SDK, opts ...zerobus.StreamOption) (*zerobus.Stream, error) {
+						return path.create(ctx, sdk, append(opts, setting.opts...)...)
+					})
+			})
+		}
+	}
+}
+
+// PAT streams still retry transient first-open errors under the create budget,
+// even when recovery is disabled, through both public creation paths.
+func TestCreateRetriesPersonalAccessTokenTransientFailure(t *testing.T) {
+	provider, err := zerobus.NewPersonalAccessTokenHeadersProvider(testPAT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"direct", "provider"} {
+		t.Run(path, func(t *testing.T) {
+			srv := &echoServer{openErr: status.Error(codes.Unavailable, "try again")}
+			conn := dialEcho(t, srv)
+			sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "")
+			defer sdk.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			opts := []zerobus.StreamOption{
+				zerobus.WithJSON(), zerobus.WithWaitForReady(),
+				zerobus.WithRecovery(zerobus.RecoveryDisabled),
+				zerobus.WithCreateRetries(2), zerobus.WithRecoveryBackoff(time.Millisecond),
+			}
+			var st *zerobus.Stream
+			var err error
+			if path == "direct" {
+				st, err = sdk.CreateStreamWithPersonalAccessToken(ctx, "main.sales.orders", testPAT, opts...)
+			} else {
+				st, err = sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider, opts...)
+			}
+			if err == nil {
+				_ = st.Close()
+				t.Fatal("stream creation succeeded, want transient open failure")
+			}
+			if !zerobus.Retryable(err) || status.Code(err) != codes.Unavailable {
+				t.Fatalf("error = %v, want retryable Unavailable", err)
+			}
+			if got := srv.createCount.Load(); got != 3 {
+				t.Fatalf("open attempts = %d, want 3", got)
+			}
+		})
+	}
 }
 
 func TestNewPersonalAccessTokenHeadersProvider(t *testing.T) {

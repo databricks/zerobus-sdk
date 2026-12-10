@@ -132,6 +132,38 @@ pub enum ZerobusError {
     /// Returned when OAuth token fetching fails due to network or server errors.
     #[error("Token fetch failed: {0}")]
     TokenFetchError(String),
+    /// Returned when the OAuth token endpoint responded with HTTP 408 (Request
+    /// Timeout) or 429 (Too Many Requests): a temporary condition, so the SDK
+    /// treats this as retryable (see [`is_retryable`](Self::is_retryable)).
+    ///
+    /// Only the SDK's token fetch produces this variant. A custom
+    /// `HeadersProvider` cannot construct it because it is `#[non_exhaustive]`.
+    ///
+    /// `retry_after` is the wait requested by the `Retry-After` header, capped
+    /// at 60 s. If the header is missing or unusable, it is `None` and the
+    /// normal backoff applies. A retry waits between the larger of the hint and
+    /// `recovery_backoff_ms` and twice that value. At the cap, the default
+    /// 2 s backoff gives a wait of 60 to 120 s per retry.
+    ///
+    /// The default four retries of a first stream open or unary call can add up
+    /// to 8 minutes of backoff, excluding attempt time. A lost gRPC stream can
+    /// also wait once before its first reconnect. Lower `create_retries` for a
+    /// first open or `recovery_retries` for recovery and unary calls to fail
+    /// sooner. A caller of a standalone token function must wait the hint
+    /// itself, when present.
+    #[error(
+        "Token endpoint returned {status} {reason}; {retry}",
+        reason = status_reason(*status),
+        retry = token_retry_description(*retry_after)
+    )]
+    #[non_exhaustive]
+    TokenTemporarilyUnavailable {
+        /// The HTTP status of the token response (408 or 429).
+        status: u16,
+        /// The `Retry-After` wait from the response, capped at 60 seconds;
+        /// `None` when the header was missing or unusable.
+        retry_after: Option<std::time::Duration>,
+    },
     /// Returned when fetching a table's schema from the Unity Catalog REST API
     /// fails: a network error, a non-success HTTP status, or an unusable
     /// response body. `status` is the HTTP status of a non-success response
@@ -159,6 +191,26 @@ pub enum ZerobusError {
     UnaryIngestError(GrpcStatus),
 }
 
+/// The HTTP reason phrase for the statuses the token endpoint can return with
+/// a retryable temporary error. Unknown statuses fall back to a generic phrase.
+fn status_reason(status: u16) -> &'static str {
+    match status {
+        408 => "Request Timeout",
+        429 => "Too Many Requests",
+        _ => "Error",
+    }
+}
+
+/// The retry part of the error text: "retry after N s" for a hint, else
+/// "retry later".
+fn token_retry_description(retry_after: Option<std::time::Duration>) -> String {
+    match retry_after {
+        // The SDK only builds whole-second hints (see `parse_retry_after`).
+        Some(delay) => format!("retry after {} s", delay.as_secs()),
+        None => "retry later".to_string(),
+    }
+}
+
 /// List of gRPC status codes that indicate unretriable errors.
 const UNRETRIABLE_STATUS_CODES: &[GrpcCode] = &[
     GrpcCode::InvalidArgument,
@@ -170,8 +222,10 @@ const UNRETRIABLE_STATUS_CODES: &[GrpcCode] = &[
 ];
 
 impl ZerobusError {
-    /// The delay the server asked for before a retry, when this is a
-    /// `ResourceExhausted` status that carried a `RetryInfo`.
+    /// The delay the server asked for before a retry: the `RetryInfo` of a
+    /// `ResourceExhausted` status, or the `Retry-After` header of a token
+    /// endpoint 408/429 response (see
+    /// [`TokenTemporarilyUnavailable`](Self::TokenTemporarilyUnavailable)).
     pub(crate) fn server_retry_delay(&self) -> Option<std::time::Duration> {
         match self {
             ZerobusError::CreateStreamError(status)
@@ -181,6 +235,7 @@ impl ZerobusError {
             {
                 status.retry_delay()
             }
+            ZerobusError::TokenTemporarilyUnavailable { retry_after, .. } => *retry_after,
             _ => None,
         }
     }
@@ -251,6 +306,7 @@ impl ZerobusError {
             ZerobusError::InvalidStateError(_) => false,
             ZerobusError::ConnectionTimeout(_) => true,
             ZerobusError::TokenFetchError(_) => true,
+            ZerobusError::TokenTemporarilyUnavailable { .. } => true,
             ZerobusError::SchemaFetchError { retryable, .. } => *retryable,
             #[cfg(feature = "avro")]
             ZerobusError::AvroSchemaParseError(_) => false,
@@ -318,6 +374,7 @@ pub(crate) fn should_retry_initial_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn initial_connection_auth_retry_is_one_shot() {
@@ -403,6 +460,8 @@ mod tests {
         assert!(UnaryIngestError(GrpcStatus::unauthenticated("x")).is_auth_rejection());
         assert!(UnaryIngestError(GrpcStatus::permission_denied("x")).is_auth_rejection());
         assert!(!UnaryIngestError(GrpcStatus::internal("x")).is_auth_rejection());
+        assert!(!UnaryIngestError(GrpcStatus::unauthenticated("x")).is_retryable());
+        assert!(!UnaryIngestError(GrpcStatus::permission_denied("x")).is_retryable());
 
         let mut auth_retry_available = true;
         let rejection = UnaryIngestError(GrpcStatus::unauthenticated("stale token"));
@@ -635,5 +694,42 @@ mod tests {
             }
             other => panic!("expected InvalidSchema, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn server_retry_delay_returns_token_hint() {
+        let err = ZerobusError::TokenTemporarilyUnavailable {
+            status: 429,
+            retry_after: Some(Duration::from_secs(45)),
+        };
+        assert_eq!(err.server_retry_delay(), Some(Duration::from_secs(45)));
+
+        // A missing hint yields None, so the normal backoff applies.
+        let err = ZerobusError::TokenTemporarilyUnavailable {
+            status: 408,
+            retry_after: None,
+        };
+        assert_eq!(err.server_retry_delay(), None);
+    }
+
+    #[test]
+    fn token_temporarily_unavailable_display_is_pinned() {
+        let err = ZerobusError::TokenTemporarilyUnavailable {
+            status: 429,
+            retry_after: Some(Duration::from_secs(5)),
+        };
+        assert_eq!(
+            err.to_string(),
+            "Token endpoint returned 429 Too Many Requests; retry after 5 s"
+        );
+
+        let err = ZerobusError::TokenTemporarilyUnavailable {
+            status: 408,
+            retry_after: None,
+        };
+        assert_eq!(
+            err.to_string(),
+            "Token endpoint returned 408 Request Timeout; retry later"
+        );
     }
 }

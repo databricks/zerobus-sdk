@@ -164,6 +164,27 @@ func TestResolveStreamTuningOptions(t *testing.T) {
 	}
 }
 
+func TestWithCreateRetriesOption(t *testing.T) {
+	if got := zerobus.ResolveCreateRetries(); got != nil {
+		t.Errorf("default CreateRetries = %d, want unset", *got)
+	}
+	if got := zerobus.ResolveCreateRetries(zerobus.WithCreateRetries(0)); got == nil || *got != 0 {
+		t.Errorf("WithCreateRetries(0) = %v, want explicit 0", got)
+	}
+	if got := zerobus.ResolveCreateRetries(zerobus.WithCreateRetries(3)); got == nil || *got != 3 {
+		t.Errorf("WithCreateRetries(3) = %v, want 3", got)
+	}
+	if got := zerobus.ResolveCreateRetries(zerobus.WithCreateRetries(-1)); got != nil {
+		t.Errorf("WithCreateRetries(-1) = %d, want unset", *got)
+	}
+	if got := zerobus.ResolveCreateRetries(zerobus.WithCreateRetries(3), zerobus.WithCreateRetries(-1)); got != nil {
+		t.Errorf("WithCreateRetries(3), WithCreateRetries(-1) = %d, want unset", *got)
+	}
+	if got := zerobus.ResolveCreateRetries(zerobus.WithCreateRetries(-1), zerobus.WithCreateRetries(0)); got == nil || *got != 0 {
+		t.Errorf("WithCreateRetries(-1), WithCreateRetries(0) = %v, want explicit 0", got)
+	}
+}
+
 func TestNewRejectsInvalidApplicationName(t *testing.T) {
 	tests := []struct {
 		name string
@@ -212,9 +233,14 @@ type echoServer struct {
 	streamID string
 	noAcks   bool
 	noReady  bool
-	creates  chan *zerobuspb.CreateIngestStreamRequest
-	ingests  chan *zerobuspb.EphemeralStreamRequest
-	peers    chan string
+	// openErr, when set, fails every open with this error after reading the
+	// create request, modelling a server that refuses the stream.
+	openErr error
+	// opens counts EphemeralStream invocations, i.e. open attempts.
+	opens   atomic.Int64
+	creates chan *zerobuspb.CreateIngestStreamRequest
+	ingests chan *zerobuspb.EphemeralStreamRequest
+	peers   chan string
 	// authorizations, when set, receives every authorization metadata value
 	// of each create-stream request.
 	authorizations chan []string
@@ -225,6 +251,7 @@ type echoServer struct {
 }
 
 func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamServer) error {
+	s.opens.Add(1)
 	if s.peers != nil {
 		p, ok := peer.FromContext(stream.Context())
 		if !ok {
@@ -243,6 +270,9 @@ func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 	if s.authorizations != nil {
 		md, _ := metadata.FromIncomingContext(stream.Context())
 		s.authorizations <- md.Get("authorization")
+	}
+	if s.openErr != nil {
+		return s.openErr
 	}
 	if s.rejectCode != codes.OK {
 		return status.Error(s.rejectCode, "credentials rejected")
@@ -485,6 +515,43 @@ func TestStreamBatchIngest(t *testing.T) {
 	}
 	if err := stream.Flush(); err != nil {
 		t.Fatalf("Flush: %v", err)
+	}
+}
+
+// WithCreateRetries(0) fails stream creation on the first retryable open
+// failure, end to end: the server refuses the open with Unavailable,
+// CreateStreamWithProvider returns that retryable failure, and exactly one
+// open attempt is made even though recovery is enabled at its default budget.
+func TestCreateStreamCreateRetriesZeroFailsOnFirstOpenFailure(t *testing.T) {
+	server := &echoServer{
+		streamID: "create-retries-zero",
+		openErr:  status.Error(codes.Unavailable, "server under pressure"),
+	}
+	conn := dialEcho(t, server)
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	defer sdk.Close()
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test-token"})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider,
+		zerobus.WithJSON(), zerobus.WithCreateRetries(0), zerobus.WithWaitForReady())
+	if err == nil {
+		_ = stream.Close()
+		t.Fatal("CreateStreamWithProvider succeeded, want the refused first open")
+	}
+	if stream != nil {
+		t.Errorf("stream = %v, want nil on failed creation", stream)
+	}
+	if !zerobus.Retryable(err) {
+		t.Errorf("error %v is not retryable, want the retryable open failure", err)
+	}
+	var eb *zerobus.Error
+	if !errors.As(err, &eb) || eb.Op != "CreateStreamWithProvider" {
+		t.Errorf("error %v is not a CreateStreamWithProvider *zerobus.Error", err)
+	}
+	if got := server.opens.Load(); got != 1 {
+		t.Errorf("open attempts = %d, want 1 with CreateRetries = 0", got)
 	}
 }
 

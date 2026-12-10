@@ -92,6 +92,11 @@ synchronous and an asynchronous entry point:
 | Custom headers provider callback | `zerobus_sdk_create_stream_with_headers_provider`, `zerobus_sdk_create_stream_with_headers_provider_async` |
 | Personal access token (Private Preview, `pat-auth` feature) | `zerobus_sdk_create_stream_with_pat`, `zerobus_sdk_create_stream_with_pat_async` |
 
+A headers provider callback reports a temporary failure when it stores the
+message from `zerobus_alloc_retryable_error_message` in `CHeaders.error_message`;
+the SDK retries it when recovery is enabled. A message from
+`zerobus_alloc_cstring` still reports a permanent, non-retryable error.
+
 **Private Preview:** PAT authentication for Zerobus requires server-side
 enablement and is opt-in at build time. The two entry points are exported only
 when the library is built with `--features pat-auth`, and `zerobus.h` declares
