@@ -49,6 +49,15 @@
   timeout by default), requires an `https` workspace URL, doesn't follow redirects,
   and rejects invalid input before sending anything.
 
+- Added `ZerobusSdkBuilder::producer_id`, which sets a producer id: the name of
+  the application or component that writes the data. The SDK sends it as a
+  `producer/<id>` token in the `user-agent` header of every request, unary
+  calls included, after the SDK prefix and before the application name. A
+  blank value means no producer id, and the last call wins. A value longer
+  than 128 bytes or with a character outside ASCII letters, digits and
+  ``!#$%&'*+-.^_`|~/`` is rejected by `build()` with
+  `ZerobusError::InvalidArgument`. The default `user-agent` is unchanged.
+
 ### Bug Fixes
 
 - OAuth token endpoint responses with HTTP 408 (Request Timeout) or 429 (Too Many
@@ -120,6 +129,10 @@
 
 ### Documentation
 
+- Corrected the `ZerobusSdkBuilder::application_name` and `HeadersProvider`
+  docs: a `user-agent` value returned by a headers provider is sent before the
+  SDK value, not ignored.
+
 ### Internal Changes
 
 - The SDK no longer depends on `tokio-retry`, and `tonic-types` is now a required
@@ -163,3 +176,4 @@
 - Added `ZerobusSdkBuilder::unary_keepalive()` behind the `testing` feature, for
   tests that need a dead unary connection detected quickly. Production unary
   clients always use a 30 s keepalive interval and a 10 s timeout.
+- Added `ZerobusSdkBuilder::producer_id`.
