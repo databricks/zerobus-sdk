@@ -54,6 +54,8 @@ WIRED = frozenset(
     # .NET proto is NOT_WIRED: the .NET SDK ingests only pre-encoded proto bytes and the harness
     # must not encode them; pending orchestrator-supplied bytes (issue #1329). Its JSON path is wired.
     | {("dotnet", "grpc", "json")}
+    # json wired for the pure-Go harness (the SDK takes the record string unchanged)
+    | {("purego", "grpc", "json")}
     # avro wired only where supported (rust, python)
     | {("rust", "grpc", "avro"), ("python", "grpc", "avro")}
     # arrow_flight wired for rust/python/java/typescript (cpp excluded; purego/dotnet unsupported)

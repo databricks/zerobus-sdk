@@ -148,3 +148,7 @@
   off-by-default `zerobus_pat` build tag. Both reject an empty or
   whitespace-only token, or one with control or non-ASCII characters, without
   connecting and with a non-retryable error that never contains the token.
+- Add `WithInsecureTransportForTesting`, which selects a plaintext (non-TLS)
+  data-plane connection. It exists only in builds with the `testing` build tag
+  (`-tags testing`), for the Layer-1 conformance harness. It sends tokens and
+  data in plaintext, so never use it against a real endpoint.
