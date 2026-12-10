@@ -14,6 +14,7 @@
 //! `ZEROBUS_EOS` before including `zerobus.h` to declare these items.
 
 use crate::common::*;
+use crate::stream::clone_sdk_arc;
 use databricks_zerobus_ingest_sdk::{
     EncodedRecord, HeadersProvider, OffsetId, PersistentStream, PersistentStreamBuilder,
     ZerobusError, ZerobusResult, ZerobusSdk,
@@ -300,7 +301,7 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream(
 ) -> *mut CZerobusPersistentStream {
     ffi_guard(result, ptr::null_mut(), move || {
         let sdk_ref = match validate_sdk_ptr(sdk) {
-            Ok(s) => s,
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
                 write_error_result(result, msg, false);
                 return ptr::null_mut();
@@ -321,7 +322,7 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream(
                 )
             }?;
             open_persistent_stream(
-                sdk_ref,
+                &sdk_ref,
                 request,
                 PersistentAuth::OAuth {
                     client_id,
@@ -370,7 +371,7 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_headers_provider(
         ));
 
         let sdk_ref = match validate_sdk_ptr(sdk) {
-            Ok(s) => s,
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
                 write_error_result(result, msg, false);
                 return ptr::null_mut();
@@ -388,7 +389,7 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_headers_provider(
                 )
             }?;
             open_persistent_stream(
-                sdk_ref,
+                &sdk_ref,
                 request,
                 PersistentAuth::HeadersProvider(headers_provider),
             )
