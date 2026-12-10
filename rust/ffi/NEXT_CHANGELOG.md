@@ -83,6 +83,9 @@
   system allocator, which frees the whole block and ignores the size on every
   supported platform. The fix makes the code meet Rust's allocation contract,
   so it stays correct if a size-aware allocator is ever used.
+- `zerobus_stream_ingest_proto_records` and its `_async` and `_nowait` variants now
+  accept a NULL pointer for a zero-length record, which Go passes for an empty
+  `[]byte`. Before, this was undefined behavior, and a debug build aborted.
 
 ### Documentation
 

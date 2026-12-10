@@ -59,6 +59,9 @@
   `WaitForOffset`, now keep the stream alive until the native call returns. If the
   call was the caller's last use of the stream, a GC while it waited could run the
   stream's finalizer, which closed and freed the stream mid-call.
+- `ZerobusStream.IngestRecordsOffset` and `IngestRecordsNowait` now accept an empty
+  `[]byte` in a batch of Protocol Buffer records. Go passes a NULL pointer for it,
+  and the FFI built a slice from that pointer, which was undefined behavior.
 - `RecordAck.Await` now holds its stream rather than the stream's native pointer.
   The stream stays alive while an ack is pending, and `Await` after `Close` returns
   a closed-stream error instead of using the freed stream.

@@ -1292,12 +1292,14 @@ bool zerobus_persistent_stream_flush(struct CZerobusPersistentStream *stream,
  * Closes the stream after flushing all pending records. The handle stays valid
  * until `zerobus_persistent_stream_free`. Returns true on success.
  *
- * Close waits for every call on the stream that is still running, then flushes.
- * A `zerobus_persistent_stream_flush` or `zerobus_persistent_stream_wait_for_offset`
+ * Close waits for the calls that already hold the stream, then flushes. A
+ * `zerobus_persistent_stream_flush` or `zerobus_persistent_stream_wait_for_offset`
  * call can run for up to `flush_timeout_ms`, and the flush in close can take up
  * to `flush_timeout_ms` more. With acknowledgments stalled, close can therefore
- * take up to twice `flush_timeout_ms`. Return from the other calls before you
- * call close to keep the bound at one `flush_timeout_ms`.
+ * take up to twice `flush_timeout_ms`. An ingest that is waiting for in-flight
+ * capacity also delays close, until an acknowledgment frees capacity or the
+ * stream fails. Return from the other calls before you call close to keep the
+ * bound at one `flush_timeout_ms`.
  */
 bool zerobus_persistent_stream_close(struct CZerobusPersistentStream *stream,
                                      struct CResult *result);
@@ -1336,7 +1338,7 @@ bool zerobus_persistent_stream_resume_watermark(struct CZerobusPersistentStream 
 #if defined(ZEROBUS_EOS)
 /**
  * Frees a persistent stream handle. Close the stream first, so that pending
- * records are flushed.
+ * records are flushed. No other call on this handle may still be running.
  */
 void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 #endif

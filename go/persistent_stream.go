@@ -373,8 +373,11 @@ func (st *ZerobusPersistentStream) IsClosed() bool {
 // Close frees the native handle, and a call that is still running can use it
 // after the free.
 //
-// A deferred Close drops its error, so call Flush and check its error to confirm
-// that every record was acknowledged.
+// Close returns an error if the flush fails, or if a stream failure already
+// closed the stream while records were unacknowledged. Resume the stream and
+// replay the records above its watermark in that case. A deferred Close drops
+// its error, so call Flush and check its error to confirm that every record was
+// acknowledged.
 //
 // Example:
 //

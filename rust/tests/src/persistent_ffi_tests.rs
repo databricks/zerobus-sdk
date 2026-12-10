@@ -308,6 +308,41 @@ fn stream_paused_max_wait_time_is_ignored() {
 }
 
 #[test]
+fn close_reports_a_failure_that_closed_the_stream() {
+    let env = Env::new();
+    let mut opts = options(RECORD_TYPE_JSON);
+    opts.recovery = false;
+    opts.flush_timeout_ms = 5_000;
+    let mut result = new_result();
+    let stream = env.create(&opts, None, ptr::null(), &mut result);
+    assert!(!stream.is_null(), "open: {:?}", take_error(&mut result));
+    env.server.fail_next_persistent_ack_after_commit();
+
+    let offset = ingest_json(stream, r#"{"id":1}"#);
+    let mut result = new_result();
+    assert!(!zerobus_persistent_stream_wait_for_offset(
+        stream,
+        offset,
+        &mut result
+    ));
+    let wait_error = take_error(&mut result).expect("the lost ACK must fail the wait");
+    assert!(zerobus_persistent_stream_is_closed(stream));
+
+    // A persistent stream has no unacked-records call, so close is how a caller
+    // learns that it must resume and replay.
+    let mut result = new_result();
+    assert!(!zerobus_persistent_stream_close(stream, &mut result));
+    assert_eq!(take_error(&mut result), Some(wait_error));
+
+    let mut result = new_result();
+    assert!(
+        zerobus_persistent_stream_close(stream, &mut result),
+        "close remains idempotent"
+    );
+    zerobus_persistent_stream_free(stream);
+}
+
+#[test]
 fn missing_stream_id_fails_the_open() {
     let env = Env::new();
     env.rt.block_on(env.server.omit_next_persistent_stream_id());
