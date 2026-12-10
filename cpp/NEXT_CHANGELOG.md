@@ -44,6 +44,12 @@
   attempt.
   Migration: `ZerobusException::is_retryable()` is now `true` for this error;
   update code that treated a token 408 or 429 as non-retryable.
+- Destroying a `Stream` no longer frees its `AckCallback` while a callback runs
+  on it. The destructor now waits for a running callback, and no callback runs
+  after the `Stream` is destroyed. A callback can still run after `close()`
+  returns. Because the destructor can block while a callback runs, a callback
+  must not wait for something the destroying thread holds
+  ([#1323](https://github.com/databricks/zerobus-sdk/issues/1323)).
 
 ### Documentation
 

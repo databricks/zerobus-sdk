@@ -19,9 +19,10 @@ enum class RecordType : std::int32_t {
 };
 
 /// How long `close()` waits for the async ack-callback task to drain before
-/// giving up. A callback that outruns the wait can outlive `close()` (see
-/// `AckCallback` for the lifetime contract). Exactly one of three states holds,
-/// so the finite budget and the "wait forever" flag can never contradict:
+/// giving up. A callback that outruns the wait can outlive `close()`, but not
+/// the `Stream` (see `AckCallback` for the lifetime contract). Exactly one of
+/// three states holds, so the finite budget and the "wait forever" flag can
+/// never contradict:
 ///
 /// - `use_default()` (the default): the finite budget baked into the FFI.
 /// - `duration(ms)`: an explicit finite budget; the task is aborted after `ms`.

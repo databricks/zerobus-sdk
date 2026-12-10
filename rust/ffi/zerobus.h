@@ -209,9 +209,15 @@ typedef struct CStreamConfigurationOptions {
    * ack_on_ack: once per logical ingest submission (one batch call produces
    * one callback), in order; monotonic (offset N => all <= N).
    * ack_on_error: relays core error text as-is; may also surface from ingest / flush.
-   * A synchronously running callback can outlive close() (abort only cancels
-   * at an await), so keep both pointers and ack_user_data alive until the
-   * callback object is destroyed, not merely until close() returns.
+   * A callback can still run after close() returns, but not after
+   * zerobus_stream_free returns: free waits for a running callback to
+   * finish and skips later ones. So keep both pointers and ack_user_data
+   * alive until zerobus_stream_free returns. A stream recreated with
+   * zerobus_sdk_recreate_stream shares the callback, so then keep them alive
+   * until the last of those streams is freed. Because free can block while
+   * a callback runs, a callback must not wait for something the freeing
+   * thread holds (deadlock). A free called from inside the callback does
+   * not wait.
    * error_message is valid only during the call (copy to keep). Callbacks must
    * not unwind across the C boundary (panics are contained and logged).
    */
@@ -878,6 +884,11 @@ bool zerobus_sdk_recreate_stream_async(struct CZerobusSdk *sdk,
 
 /**
  * Free a stream instance
+ *
+ * If the stream has an ack callback that is running now, free waits until it
+ * returns. No ack callback runs after free returns (for a recreated stream:
+ * after the last of the streams that share the callback is freed). A free
+ * called from inside the ack callback does not wait.
  */
 void zerobus_stream_free(struct CZerobusStream *stream);
 
@@ -1339,6 +1350,9 @@ bool zerobus_persistent_stream_resume_watermark(struct CZerobusPersistentStream 
 /**
  * Frees a persistent stream handle. Close the stream first, so that pending
  * records are flushed. No other call on this handle may still be running.
+ * If an ack callback runs now, free waits until it returns; no ack callback
+ * runs after free returns. A free called from inside the ack callback does
+ * not wait.
  */
 void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 #endif

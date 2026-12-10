@@ -54,6 +54,8 @@ pub(crate) struct NativePersistentStream {
     closing: AtomicBool,
     stream_id: CString,
     resume_watermark: Option<OffsetId>,
+    // Set when the stream has an ack callback; free closes it.
+    ack_gate: Option<Arc<AckGate>>,
 }
 
 /// Authentication for a persistent stream open.
@@ -87,7 +89,8 @@ pub(crate) fn validate_persistent_ptr<'a>(
     unsafe { Ok(&*(stream as *const NativePersistentStream)) }
 }
 
-/// Applies the C stream options to a persistent builder.
+/// Applies the C stream options to a persistent builder. Also returns the ack
+/// gate when the options set an ack callback.
 ///
 /// `stream_paused_max_wait_time_ms` has no effect on a persistent stream. After a
 /// server close signal, a persistent stream reconnects at once and resumes from
@@ -95,7 +98,7 @@ pub(crate) fn validate_persistent_ptr<'a>(
 fn apply_persistent_options<'a>(
     builder: PersistentStreamBuilder<'a>,
     c: &CStreamConfigurationOptions,
-) -> ZerobusResult<PersistentStreamBuilder<'a>> {
+) -> ZerobusResult<(PersistentStreamBuilder<'a>, Option<Arc<AckGate>>)> {
     if c.has_stream_paused_max_wait_time_ms {
         tracing::warn!(
             stream_paused_max_wait_time_ms = c.stream_paused_max_wait_time_ms,
@@ -120,13 +123,11 @@ fn apply_persistent_options<'a>(
         });
 
     if c.ack_on_ack.is_some() || c.ack_on_error.is_some() {
-        Ok(builder.ack_callback(Arc::new(CallbackAckCallback::new(
-            c.ack_on_ack,
-            c.ack_on_error,
-            c.ack_user_data,
-        ))))
+        let callback = CallbackAckCallback::new(c.ack_on_ack, c.ack_on_error, c.ack_user_data);
+        let gate = Arc::clone(callback.gate());
+        Ok((builder.ack_callback(Arc::new(callback)), Some(gate)))
     } else {
-        Ok(builder)
+        Ok((builder, None))
     }
 }
 
@@ -134,7 +135,10 @@ impl NativePersistentStream {
     /// Wraps an opened stream and captures its identity and resume watermark.
     /// Fails if the core returns no stream ID, because a stream without one
     /// cannot be resumed.
-    fn into_raw(stream: PersistentStream) -> ZerobusResult<*mut CZerobusPersistentStream> {
+    fn into_raw(
+        stream: PersistentStream,
+        ack_gate: Option<Arc<AckGate>>,
+    ) -> ZerobusResult<*mut CZerobusPersistentStream> {
         let stream_id = stream.stream_id().map(str::to_owned).ok_or_else(|| {
             ZerobusError::InvalidStateError(
                 "persistent stream opened without a stream_id".to_string(),
@@ -149,6 +153,7 @@ impl NativePersistentStream {
             closing: AtomicBool::new(false),
             stream_id,
             resume_watermark,
+            ack_gate,
         };
         Ok(Box::into_raw(Box::new(native)) as *mut CZerobusPersistentStream)
     }
@@ -195,16 +200,16 @@ async fn open_persistent_stream(
         }
     };
 
-    let builder = match request.options.as_ref() {
+    let (builder, ack_gate) = match request.options.as_ref() {
         Some(c) => apply_persistent_options(builder, c)?,
-        None => builder,
+        None => (builder, None),
     };
 
     let stream = match request.resume_stream_id {
         Some(id) => builder.resume(id).await?,
         None => builder.build().await?,
     };
-    NativePersistentStream::into_raw(stream)
+    NativePersistentStream::into_raw(stream, ack_gate)
 }
 
 /// Parses the table, descriptor, resume ID, and options shared by both create entry points.
@@ -784,13 +789,20 @@ pub extern "C" fn zerobus_persistent_stream_resume_watermark(
 
 /// Frees a persistent stream handle. Close the stream first, so that pending
 /// records are flushed. No other call on this handle may still be running.
+/// If an ack callback runs now, free waits until it returns; no ack callback
+/// runs after free returns. A free called from inside the ack callback does
+/// not wait.
 #[no_mangle]
 pub extern "C" fn zerobus_persistent_stream_free(stream: *mut CZerobusPersistentStream) {
     ffi_guard(ptr::null_mut(), (), move || {
         if !stream.is_null() {
-            unsafe {
-                let _ = Box::from_raw(stream as *mut NativePersistentStream);
+            let native = unsafe { Box::from_raw(stream as *mut NativePersistentStream) };
+            // Close the ack gate first: the stream's Drop aborts the callback
+            // task but does not wait for a running callback.
+            if let Some(gate) = &native.ack_gate {
+                gate.release_handle();
             }
+            drop(native);
         }
     })
 }

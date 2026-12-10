@@ -6,13 +6,14 @@ use databricks_zerobus_ingest_sdk::{
 };
 use once_cell::sync::Lazy;
 use std::any::Any;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use tokio::runtime::Runtime;
 use tracing_subscriber::{fmt, EnvFilter};
 
@@ -146,9 +147,15 @@ pub struct CStreamConfigurationOptions {
     /// ack_on_ack: once per logical ingest submission (one batch call produces
     /// one callback), in order; monotonic (offset N => all <= N).
     /// ack_on_error: relays core error text as-is; may also surface from ingest / flush.
-    /// A synchronously running callback can outlive close() (abort only cancels
-    /// at an await), so keep both pointers and ack_user_data alive until the
-    /// callback object is destroyed, not merely until close() returns.
+    /// A callback can still run after close() returns, but not after
+    /// zerobus_stream_free returns: free waits for a running callback to
+    /// finish and skips later ones. So keep both pointers and ack_user_data
+    /// alive until zerobus_stream_free returns. A stream recreated with
+    /// zerobus_sdk_recreate_stream shares the callback, so then keep them alive
+    /// until the last of those streams is freed. Because free can block while
+    /// a callback runs, a callback must not wait for something the freeing
+    /// thread holds (deadlock). A free called from inside the callback does
+    /// not wait.
     /// error_message is valid only during the call (copy to keep). Callbacks must
     /// not unwind across the C boundary (panics are contained and logged).
     // Signatures are written inline rather than via the AckOn*Callback aliases
@@ -542,12 +549,106 @@ pub type AckOnAckCallback = extern "C" fn(offset_id: i64, user_data: *mut std::f
 pub type AckOnErrorCallback =
     extern "C" fn(offset_id: i64, error_message: *const c_char, user_data: *mut std::ffi::c_void);
 
+/// Stops the ack callbacks of a stream when its last FFI handle is freed.
+///
+/// The stream's `Drop` aborts the callback task but does not wait for it, so a
+/// callback that is running at free time would otherwise keep using
+/// `ack_user_data` after free returns. Free closes the gate and waits for the
+/// running callback; a callback that starts after that is skipped.
+///
+/// One gate counts every handle that shares its callback: recreating a stream
+/// reuses the old stream's callback, so the gate closes only when the last of
+/// those handles is freed.
+pub(crate) struct AckGate {
+    state: Mutex<AckGateState>,
+    idle: Condvar,
+}
+
+struct AckGateState {
+    handles: usize,
+    running: usize,
+    closed: bool,
+}
+
+thread_local! {
+    // The gate whose callback this thread runs now, so that a free from inside
+    // the callback does not wait for itself.
+    static RUNNING_ACK_GATE: Cell<*const AckGate> = const { Cell::new(ptr::null()) };
+}
+
+impl AckGate {
+    /// Creates an open gate with one handle.
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(AckGateState {
+                handles: 1,
+                running: 0,
+                closed: false,
+            }),
+            idle: Condvar::new(),
+        }
+    }
+
+    // A user callback panic is contained before the lock is taken again, so
+    // poisoning is not expected; keep going with the inner state if it happens.
+    fn lock(&self) -> MutexGuard<'_, AckGateState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Counts one more handle that shares this gate (a recreated stream).
+    pub(crate) fn add_handle(&self) {
+        self.lock().handles += 1;
+    }
+
+    /// Releases one handle. The last one closes the gate and waits until no
+    /// callback runs. It does not wait when this thread is inside a callback of
+    /// this gate (a free from inside the callback).
+    pub(crate) fn release_handle(&self) {
+        let mut state = self.lock();
+        state.handles = state.handles.saturating_sub(1);
+        if state.handles > 0 {
+            return;
+        }
+        state.closed = true;
+        if RUNNING_ACK_GATE.with(|gate| ptr::eq(gate.get(), self)) {
+            return;
+        }
+        while state.running > 0 {
+            state = self
+                .idle
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Runs `f` unless the gate is closed. `f` must not panic.
+    fn run(&self, f: impl FnOnce()) {
+        {
+            let mut state = self.lock();
+            if state.closed {
+                return;
+            }
+            state.running += 1;
+        }
+        let previous = RUNNING_ACK_GATE.with(|gate| gate.replace(self));
+        f();
+        RUNNING_ACK_GATE.with(|gate| gate.set(previous));
+        let mut state = self.lock();
+        state.running -= 1;
+        if state.running == 0 {
+            self.idle.notify_all();
+        }
+    }
+}
+
 /// Rust struct that wraps C callbacks and implements the core AckCallback trait.
-/// The caller must keep user_data alive until the stream is closed and freed.
+/// The caller must keep user_data alive until the last `zerobus_stream_free`
+/// of the stream (and of every stream recreated from it) returns.
 pub(crate) struct CallbackAckCallback {
     on_ack: Option<AckOnAckCallback>,
     on_error: Option<AckOnErrorCallback>,
     user_data: *mut std::ffi::c_void,
+    gate: Arc<AckGate>,
 }
 
 impl CallbackAckCallback {
@@ -560,12 +661,28 @@ impl CallbackAckCallback {
             on_ack,
             on_error,
             user_data,
+            gate: Arc::new(AckGate::new()),
         }
+    }
+
+    /// The gate that free closes for this callback.
+    pub(crate) fn gate(&self) -> &Arc<AckGate> {
+        &self.gate
     }
 }
 
-// Safety: the callback handler is a single sequential task, so on_ack/on_error
-// are never re-entered concurrently. user_data thread-safety is the caller's
+/// The ack gate of a stream, if the FFI set an ack callback on it.
+pub(crate) fn stream_ack_gate(stream: &ZerobusStream) -> Option<&AckGate> {
+    let callback = stream.options.ack_callback.as_ref()?;
+    callback
+        .as_any()?
+        .downcast_ref::<CallbackAckCallback>()
+        .map(|callback| callback.gate().as_ref())
+}
+
+// Safety: each stream's callback handler is a single sequential task; a stream
+// recreated from it shares this callback, so two tasks can call it at once.
+// The gate state is behind a mutex. user_data thread-safety is the caller's
 // contract (see the field docs); the raw pointer is only shared, not derefed here.
 unsafe impl Send for CallbackAckCallback {}
 unsafe impl Sync for CallbackAckCallback {}
@@ -573,14 +690,16 @@ unsafe impl Sync for CallbackAckCallback {}
 impl AckCallback for CallbackAckCallback {
     fn on_ack(&self, offset_id: OffsetId) {
         if let Some(cb) = self.on_ack {
-            // Contain panics: unwinding across the FFI boundary is UB. Log rather
-            // than silently discard a panicking user callback.
-            if catch_unwind(AssertUnwindSafe(|| cb(offset_id, self.user_data))).is_err() {
-                tracing::error!(
-                    offset_id,
-                    "ack on_ack callback panicked; contained at FFI boundary"
-                );
-            }
+            self.gate.run(|| {
+                // Contain panics: unwinding across the FFI boundary is UB. Log
+                // rather than silently discard a panicking user callback.
+                if catch_unwind(AssertUnwindSafe(|| cb(offset_id, self.user_data))).is_err() {
+                    tracing::error!(
+                        offset_id,
+                        "ack on_ack callback panicked; contained at FFI boundary"
+                    );
+                }
+            });
         }
     }
 
@@ -589,18 +708,24 @@ impl AckCallback for CallbackAckCallback {
             // NUL-terminated copy valid for the call; fall back on interior NUL.
             let c_message = CString::new(error_message)
                 .unwrap_or_else(|_| CString::new("error message contained NUL byte").unwrap());
-            // Contain panics: unwinding across the FFI boundary is UB. Log rather
-            // than silently discard a panicking user callback.
-            let result = catch_unwind(AssertUnwindSafe(|| {
-                cb(offset_id, c_message.as_ptr(), self.user_data)
-            }));
-            if result.is_err() {
-                tracing::error!(
-                    offset_id,
-                    "ack on_error callback panicked; contained at FFI boundary"
-                );
-            }
+            self.gate.run(|| {
+                // Contain panics: unwinding across the FFI boundary is UB. Log
+                // rather than silently discard a panicking user callback.
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    cb(offset_id, c_message.as_ptr(), self.user_data)
+                }));
+                if result.is_err() {
+                    tracing::error!(
+                        offset_id,
+                        "ack on_error callback panicked; contained at FFI boundary"
+                    );
+                }
+            });
         }
+    }
+
+    fn as_any(&self) -> Option<&dyn Any> {
+        Some(self)
     }
 }
 
