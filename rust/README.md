@@ -641,7 +641,7 @@ let sdk = ZerobusSdk::builder()
     .build()?;
 ```
 
-Call `without_native_roots()` to trust only the CA certificates that you add. You must add at least one PEM certificate. The SDK rejects a CA entry that holds no certificate, such as a private key file. Use `with_domain_name(...)` to check the server certificate against a different domain name.
+Call `without_native_roots()` to trust only the CA certificates that you add. You must add at least one PEM certificate. The SDK rejects a CA entry that holds no certificate, such as a private key file. Use `with_domain_name(...)` to check the server certificate against a different domain name, for example when the endpoint is reached through a proxy whose certificate names the proxy. The SDK still sends the endpoint host in TLS SNI, so a proxy that routes on SNI sees the destination.
 
 If the SDK cannot use a CA certificate or a client identity that you pass as PEM data, it returns `ZerobusError::InvalidArgument` with the reason. This error is not retryable, so recovery does not retry a configuration mistake.
 

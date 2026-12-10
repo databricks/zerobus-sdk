@@ -38,6 +38,18 @@
 
 ### Breaking Changes
 
+- Behavior change (no API change): `TlsOptions.Builder.domainName(...)` now only sets
+  the name the server certificate is checked against, as its Javadoc says. The SDK keeps
+  sending the endpoint host name in TLS SNI; it used to send the domain name there too.
+  A proxy that routes on SNI and presents a certificate for its own name now sees the
+  destination host. The certificate chain is still verified, and the certificate must
+  still name the domain name. Migration: if you relied on `domainName(...)` to change
+  the SNI, for example to dial an IP address or a port-forward in front of a proxy that
+  routes on SNI, use the host name the proxy routes on as the endpoint host, and resolve
+  it to that address in DNS or `/etc/hosts`. With an IP address as the endpoint host,
+  the SDK now sends no SNI. The change comes from the Rust core, so it ships with the
+  next `jni/v*` release built from this source.
+
 ### Deprecations
 
 ### API Changes
