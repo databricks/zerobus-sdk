@@ -15,6 +15,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as util from 'node:util';
+import * as arrow from 'apache-arrow';
 import {
     ArrowDataType,
     IpcCompressionType,
@@ -700,6 +701,266 @@ describe('Arrow Flight exports', () => {
         assert.strictEqual(IpcCompressionType.Zstd, 1);
         assert.strictEqual(typeof ZerobusArrowStream, 'function');
         assert.strictEqual(typeof ZerobusSdk.prototype.createArrowStream, 'function');
+    });
+});
+
+describe('Arrow schema inputs', () => {
+    const endpoint = 'https://1234567890.zerobus.us-west-2.cloud.databricks.com';
+    const workspace = 'https://example.com';
+    const tableName = 'catalog.schema.table';
+    const fields = [{ name: 'x', dataType: ArrowDataType.Int32 }];
+    const { makeNestedFixture, serializeViaWrapper } = require('./arrow-fixtures.cjs');
+
+    // These checks run before the core, so isRetryable stays undefined.
+    function isPreCoreInvalid(error: any, matches: (message: string) => boolean) {
+        return error.code === 'InvalidArg' && matches(error.message) && error.isRetryable === undefined;
+    }
+
+    function expectInvalid(fn: () => unknown, message: string) {
+        assert.throws(fn, (error: any) => isPreCoreInvalid(error, m => m === message));
+    }
+
+    async function expectRejectedInvalid(fn: () => Promise<unknown>, message: string) {
+        await assert.rejects(fn, (error: any) => isPreCoreInvalid(error, m => m === message));
+    }
+
+    it('rejects conflicting or missing schema inputs before connecting', async () => {
+        const sdk = new WrappedZerobusSdk(endpoint, workspace);
+        const schema = new arrow.Schema([]);
+        for (const props of [
+            { tableName, schemaFields: fields, schemaIpc: Buffer.alloc(0) },
+            { tableName, schema, schemaFields: fields },
+            { tableName, schema, schemaIpc: Buffer.alloc(0) },
+            { tableName, schema, schemaFields: fields, schemaIpc: Buffer.alloc(0) },
+            { tableName },
+        ]) {
+            await expectRejectedInvalid(() => sdk.createArrowStream(props, 'id', 'secret'), 'Exactly one of schema, schemaFields and schemaIpc must be set');
+        }
+    });
+
+    it('validates native schemaFields and schemaIpc exclusivity before connecting', () => {
+        const sdk = new ZerobusSdk(endpoint, workspace);
+        for (const props of [
+            { tableName },
+            { tableName, schemaFields: fields, schemaIpc: Buffer.alloc(0) },
+        ]) {
+            expectInvalid(() => sdk.createArrowStream(props, 'id', 'secret'), 'Exactly one of schemaFields and schemaIpc must be set');
+        }
+    });
+
+    it('rejects malformed schemaIpc before connecting', async () => {
+        const sdk = new WrappedZerobusSdk(endpoint, workspace);
+        await assert.rejects(
+            () => sdk.createArrowStream({ tableName, schemaIpc: Buffer.alloc(0) }, 'id', 'secret'),
+            (error: any) => isPreCoreInvalid(error, m => m.startsWith('Invalid schemaIpc Arrow IPC stream:'))
+        );
+    });
+
+    it('rejects unknown dataType before connecting', async () => {
+        const sdk = new WrappedZerobusSdk(endpoint, workspace);
+        await expectRejectedInvalid(() => sdk.createArrowStream({ tableName, schemaFields: [{ name: 'x', dataType: 999 }] }, 'id', 'secret'), 'Unknown Arrow dataType: 999');
+    });
+
+    it('serializes nested schema as schema-only IPC and preserves schemaFields', async () => {
+        const { schema, batchIpc } = makeNestedFixture();
+        const schemaIpc = await serializeViaWrapper(schema);
+        assert.deepStrictEqual(schemaIpc, fs.readFileSync(path.join(__dirname, 'fixtures/nested-schema.ipc')));
+        assert.deepStrictEqual(batchIpc, fs.readFileSync(path.join(__dirname, 'fixtures/nested-batch.ipc')));
+        assert.deepStrictEqual([...new arrow.MessageReader(schemaIpc)].map((message: any) => message.headerType), [arrow.MessageHeader.Schema]);
+        assert.strictEqual(arrow.tableFromIPC(batchIpc).numRows, 1);
+        const sdk = new WrappedZerobusSdk(endpoint, workspace);
+        (sdk as any)._native = { createArrowStream: (props: any) => props };
+        const props = { tableName, schemaFields: fields };
+        assert.deepStrictEqual(await (sdk as any).createArrowStream(props, 'id', 'secret'), props);
+        const ipcProps = { tableName, schemaIpc };
+        assert.deepStrictEqual(await (sdk as any).createArrowStream(ipcProps, 'id', 'secret'), ipcProps);
+        assert.deepStrictEqual(
+            await (sdk as any).createArrowStream({ ...props, schemaIpc: null }, 'id', 'secret'),
+            props
+        );
+        assert.deepStrictEqual(
+            await (sdk as any).createArrowStream({ ...ipcProps, schemaFields: null }, 'id', 'secret'),
+            ipcProps
+        );
+    });
+
+    it('accepts valid native schema IPC and null optional inputs before connecting', () => {
+        const code = `
+            const assert = require('node:assert');
+            const fs = require('node:fs');
+            const { ZerobusSdk, ArrowDataType } = require(${JSON.stringify(path.join(__dirname, '..', 'wrapper'))});
+            const sdk = new ZerobusSdk('http://127.0.0.1:1', 'http://127.0.0.1:1');
+            const schemaIpc = fs.readFileSync(${JSON.stringify(path.join(__dirname, 'fixtures/nested-schema.ipc'))});
+            const fields = [{ name: 'x', dataType: ArrowDataType.Int32 }];
+            for (const props of [
+                { tableName: 't', schemaIpc },
+                { tableName: 't', schemaIpc, schemaFields: null },
+                { tableName: 't', schemaFields: fields, schemaIpc: null },
+            ]) {
+                const result = sdk.createArrowStream(props, 'id', 'secret', {
+                    recovery: false, recoveryRetries: 0, connectionTimeoutMs: 100,
+                });
+                assert.ok(result instanceof Promise);
+                result.catch(() => {});
+            }
+            process.exit(0);
+        `;
+        execFileSync(process.execPath, ['-e', code], { timeout: 5_000 });
+    });
+
+    it('serializes a schema from a separate apache-arrow module copy', async () => {
+        const esmPath = pathToFileURL(path.join(path.dirname(require.resolve('apache-arrow')), 'Arrow.node.mjs')).href;
+        const foreign = await import(esmPath);
+        assert.notStrictEqual(foreign.Schema, arrow.Schema);
+        const { schema } = makeNestedFixture(foreign);
+        const schemaIpc = await serializeViaWrapper(schema);
+        assert.deepStrictEqual(schemaIpc, fs.readFileSync(path.join(__dirname, 'fixtures/nested-schema.ipc')));
+    });
+
+    it('preserves all Arrow JS 18 type parameters across separate module copies', async () => {
+        const esmPath = pathToFileURL(path.join(path.dirname(require.resolve('apache-arrow')), 'Arrow.node.mjs')).href;
+        const a = await import(esmPath);
+        const types = [
+            new a.Null(), new a.Bool(),
+            new a.Int8(), new a.Int16(), new a.Int32(), new a.Int64(),
+            new a.Uint8(), new a.Uint16(), new a.Uint32(), new a.Uint64(),
+            new a.Float16(), new a.Float32(), new a.Float64(),
+            new a.Utf8(), new a.LargeUtf8(), new a.Binary(), new a.LargeBinary(),
+            new a.Decimal(2, 12, 128), new a.DateDay(), new a.DateMillisecond(),
+            new a.TimeSecond(), new a.TimeMillisecond(), new a.TimeMicrosecond(), new a.TimeNanosecond(),
+            new a.TimestampMicrosecond('America/Los_Angeles'), new a.TimestampMicrosecond(),
+            new a.TimestampSecond('UTC'), new a.TimestampMillisecond(), new a.TimestampNanosecond('UTC'),
+            new a.IntervalDayTime(), new a.IntervalYearMonth(),
+            new a.DurationSecond(), new a.DurationMillisecond(), new a.DurationMicrosecond(), new a.DurationNanosecond(),
+            new a.FixedSizeBinary(16),
+            new a.FixedSizeList(3, new a.Field('item', new a.Int32(), false)),
+            new a.DenseUnion([0, 1], [new a.Field('i', new a.Int32(), true), new a.Field('s', new a.Utf8(), true)]),
+            new a.SparseUnion([0, 1], [new a.Field('i', new a.Int32(), true), new a.Field('s', new a.Utf8(), true)]),
+            new a.Dictionary(new a.Utf8(), new a.Int16(), 42, true),
+            new a.List(new a.Field('item', new a.Struct([
+                new a.Field('decimal', new a.Decimal(4, 16, 128), false, new Map([['field-key', 'field-value']])),
+                new a.Field('dict', new a.Dictionary(new a.Utf8(), new a.Int8(), 43, false), true),
+            ]), true)),
+            new a.Map_(new a.Field('entries', new a.Struct([
+                new a.Field('key', new a.Utf8(), false),
+                new a.Field('value', new a.Int64(), true),
+            ]), false), true),
+        ];
+        const schema = new a.Schema(types.map((type: any, i: number) => new a.Field(`field${i}`, type, i % 2 === 0)), new Map([['schema-key', 'schema-value']]));
+        const expected = Buffer.from(a.tableToIPC(new a.Table(schema), 'stream'));
+        assert.deepStrictEqual(await serializeViaWrapper(schema), expected);
+    });
+
+    it('rejects an unsupported nested Arrow type by name', async () => {
+        class FutureArrowType { typeId = 9999; }
+        const schema = { fields: [new arrow.Field('outer', new arrow.Struct([
+            new arrow.Field('future', new FutureArrowType() as any, true),
+        ]), true)] };
+        await assert.rejects(() => serializeViaWrapper(schema), {
+            name: 'TypeError',
+            message: 'Unsupported Arrow data type FutureArrowType (typeId 9999)',
+        });
+    });
+
+    it('generates IPC fixtures from a caller-provided schema module', () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zerobus-custom-arrow-'));
+        try {
+            const modulePath = path.join(dir, 'schema.cjs');
+            fs.writeFileSync(modulePath, `
+                const a = require(${JSON.stringify(require.resolve('apache-arrow'))});
+                const schema = new a.Schema([new a.Field('n', new a.Int32(), false)]);
+                const vector = a.makeVector(Int32Array.of(42));
+                const data = a.makeData({ type: new a.Struct(schema.fields), length: 1, children: [vector.data[0]] });
+                module.exports = { schema, table: new a.Table(new a.RecordBatch(schema, data)), tableToIPC: a.tableToIPC };
+            `);
+            execFileSync(process.execPath, [path.join(__dirname, 'arrow-fixtures.cjs'), dir, modulePath]);
+            const schemaIpc = fs.readFileSync(path.join(dir, 'nested-schema.ipc'));
+            const batchIpc = fs.readFileSync(path.join(dir, 'nested-batch.ipc'));
+            assert.deepStrictEqual([...new arrow.MessageReader(schemaIpc)].map((message: any) => message.headerType), [arrow.MessageHeader.Schema]);
+            const table = arrow.tableFromIPC(batchIpc);
+            assert.strictEqual(table.numRows, 1);
+            assert.strictEqual(table.getChild('n')!.get(0), 42);
+            assert.deepStrictEqual(Buffer.from(arrow.tableToIPC(new arrow.Table(table.schema), 'stream')), schemaIpc);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('runs the nested example with matching batch schemas and a single flush', async () => {
+        const names = ['ZEROBUS_SERVER_ENDPOINT', 'DATABRICKS_WORKSPACE_URL', 'ZEROBUS_TABLE_NAME', 'DATABRICKS_CLIENT_ID', 'DATABRICKS_CLIENT_SECRET'];
+        const previousEnv = names.map(name => process.env[name]);
+        const previousMethod = ZerobusSdk.prototype.createArrowStream;
+        const batches: Buffer[] = [];
+        let schemaIpc: Buffer | undefined;
+        let flushCount = 0;
+        let closeCount = 0;
+        try {
+            Object.assign(process.env, {
+                ZEROBUS_SERVER_ENDPOINT: endpoint,
+                DATABRICKS_WORKSPACE_URL: workspace,
+                ZEROBUS_TABLE_NAME: tableName,
+                DATABRICKS_CLIENT_ID: 'id',
+                DATABRICKS_CLIENT_SECRET: 'secret',
+            });
+            (ZerobusSdk.prototype as any).createArrowStream = (props: any) => {
+                schemaIpc = props.schemaIpc;
+                return Promise.resolve({
+                    ingestBatch: async (ipc: Buffer) => { batches.push(ipc); return BigInt(batches.length); },
+                    flush: async () => { flushCount++; },
+                    close: async () => { closeCount++; },
+                });
+            };
+            const example = require('../examples/arrow/nested.ts');
+            assert.strictEqual(batches.length, 0);
+            await example.main();
+            assert.ok(schemaIpc);
+            assert.strictEqual(batches.length, 10);
+            assert.strictEqual(flushCount, 1);
+            assert.strictEqual(closeCount, 1);
+            for (const ipc of batches) {
+                const table = arrow.tableFromIPC(ipc);
+                assert.strictEqual(table.numRows, 1);
+                assert.deepStrictEqual(Buffer.from(arrow.tableToIPC(new arrow.Table(table.schema), 'stream')), schemaIpc);
+            }
+        } finally {
+            (ZerobusSdk.prototype as any).createArrowStream = previousMethod;
+            names.forEach((name, i) => {
+                if (previousEnv[i] === undefined) delete process.env[name];
+                else process.env[name] = previousEnv[i];
+            });
+        }
+    });
+
+    it('typechecks public Arrow and existing APIs without optional peers', { timeout: 120_000 }, () => {
+        execFileSync(process.execPath, [path.join(__dirname, 'wrapper-types.cjs'), 'arrow']);
+    });
+
+    it('loads apache-arrow only for schema and reports a missing peer', () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zerobus-arrow-peer-'));
+        try {
+            for (const file of ['wrapper.js', 'avro.js', 'index.js']) {
+                fs.copyFileSync(path.join(__dirname, '..', file), path.join(dir, file));
+            }
+            const addon = fs.readdirSync(path.join(__dirname, '..')).find(name => /^zerobus-ingest-sdk\..*\.node$/.test(name));
+            assert.ok(addon);
+            fs.copyFileSync(path.join(__dirname, '..', addon), path.join(dir, addon));
+            const code = `
+                const { ZerobusSdk } = require('./wrapper');
+                const sdk = new ZerobusSdk(${JSON.stringify(endpoint)}, ${JSON.stringify(workspace)});
+                const assert = require('node:assert');
+                (async () => {
+                    await assert.rejects(() => sdk.createArrowStream({ tableName: 't', schemaFields: [{ name: 'x', dataType: 999 }] }, 'id', 'secret'),
+                        { code: 'InvalidArg', message: 'Unknown Arrow dataType: 999' });
+                    await assert.rejects(() => sdk.createArrowStream({ tableName: 't', schemaIpc: Buffer.alloc(0) }, 'id', 'secret'),
+                        (error) => error.code === 'InvalidArg' && error.message.startsWith('Invalid schemaIpc Arrow IPC stream:'));
+                    await assert.rejects(() => sdk.createArrowStream({ tableName: 't', schema: { fields: [] } }, 'id', 'secret'),
+                        { message: 'Using schema requires the optional apache-arrow package; install apache-arrow' });
+                })().catch((error) => { console.error(error); process.exit(1); });
+            `;
+            execFileSync(process.execPath, ['-e', code], { cwd: dir, env: { ...process.env, NODE_PATH: '' } });
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
     });
 });
 

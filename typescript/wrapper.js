@@ -2,8 +2,7 @@
 /* eslint-disable */
 'use strict';
 
-// Public entry point: a thin JS wrapper over the native NAPI binding that encodes Avro
-// record objects before ingest and forwards everything else unchanged.
+// Public entry point: a thin JS wrapper over the native NAPI binding.
 
 const native = require('./index.js');
 const { makeEncoder } = require('./avro.js');
@@ -135,12 +134,72 @@ if (typeof native.ZerobusSdk.prototype.createStreamWithPersonalAccessToken === '
   };
 }
 
+function serializeArrowSchema(schema) {
+  let arrowPath;
+  try {
+    arrowPath = require.resolve('apache-arrow');
+  } catch (error) {
+    if (error.code === 'MODULE_NOT_FOUND') {
+      throw new Error('Using schema requires the optional apache-arrow package; install apache-arrow');
+    }
+    throw error;
+  }
+  const arrow = require(arrowPath);
+  if (!schema || !Array.isArray(schema.fields)) {
+    throw new TypeError('schema must be an apache-arrow Schema');
+  }
+
+  // Arrow's IPC visitor uses instanceof internally; adapt foreign types without mutating them.
+  const supportedTypes = new Set([
+    arrow.Type.Null, arrow.Type.Int, arrow.Type.Float, arrow.Type.Binary, arrow.Type.Utf8,
+    arrow.Type.Bool, arrow.Type.Decimal, arrow.Type.Date, arrow.Type.Time, arrow.Type.Timestamp,
+    arrow.Type.Interval, arrow.Type.List, arrow.Type.Struct, arrow.Type.Union,
+    arrow.Type.FixedSizeBinary, arrow.Type.FixedSizeList, arrow.Type.Map, arrow.Type.Duration,
+    arrow.Type.LargeBinary, arrow.Type.LargeUtf8, arrow.Type.Dictionary,
+  ]);
+  const types = new WeakMap();
+  function adaptType(type) {
+    if (!type || typeof type !== 'object') throw new TypeError('Invalid Arrow schema field type');
+    if (!supportedTypes.has(type.typeId)) {
+      const name = type.constructor && type.constructor.name || 'unknown';
+      throw new TypeError(`Unsupported Arrow data type ${name} (typeId ${String(type.typeId)})`);
+    }
+    if (types.has(type)) return types.get(type);
+    const adapted = new Proxy(Object.create(arrow.DataType.prototype), {
+      get(_target, property) {
+        const value = type[property];
+        if (property === 'children' && value) return value.map(adaptField);
+        if ((property === 'dictionary' || property === 'indices') && value) return adaptType(value);
+        return value;
+      },
+    });
+    types.set(type, adapted);
+    return adapted;
+  }
+  function adaptField(field) {
+    return new arrow.Field(field.name, adaptType(field.type), field.nullable, field.metadata);
+  }
+  const localSchema = new arrow.Schema(schema.fields.map(adaptField), schema.metadata);
+  const writer = new arrow.RecordBatchStreamWriter();
+  writer.reset(undefined, localSchema);
+  return Buffer.from(writer.finish().toUint8Array(true));
+}
+
 // Forward Arrow Flight only when the native binding was built with it, so feature
 // detection on the wrapper matches the native surface. Normalize cold stream methods in place.
 if (typeof native.ZerobusSdk.prototype.createArrowStream === 'function') {
   ZerobusSdk.prototype.createArrowStream = async function (tableProperties, clientId, clientSecret, options) {
+    const { schema, schemaFields, schemaIpc, ...rest } = tableProperties;
+    if ([schema, schemaFields, schemaIpc].filter(value => value != null).length !== 1) {
+      const error = new Error('Exactly one of schema, schemaFields and schemaIpc must be set');
+      error.code = 'InvalidArg';
+      throw error;
+    }
+    const normalized = schema != null
+      ? { ...rest, schemaIpc: serializeArrowSchema(schema) }
+      : schemaFields != null ? { ...rest, schemaFields } : { ...rest, schemaIpc };
     try {
-      const nativeStream = await this._native.createArrowStream(tableProperties, clientId, clientSecret, options);
+      const nativeStream = await this._native.createArrowStream(normalized, clientId, clientSecret, options);
       return wrapStreamErrors(nativeStream);
     } catch (err) {
       throw normalizeSdkError(err);

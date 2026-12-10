@@ -1691,8 +1691,8 @@ pub enum ArrowDataType {
 }
 
 #[cfg(feature = "arrow-flight")]
-fn convert_arrow_data_type(dt: i32) -> RustDataType {
-    match dt {
+fn convert_arrow_data_type(dt: i32) -> Result<RustDataType> {
+    Ok(match dt {
         0 => RustDataType::Boolean,
         1 => RustDataType::Int8,
         2 => RustDataType::Int16,
@@ -1712,8 +1712,13 @@ fn convert_arrow_data_type(dt: i32) -> RustDataType {
         16 => RustDataType::Date64,
         17 => RustDataType::Timestamp(arrow_schema::TimeUnit::Microsecond, Some("UTC".into())),
         18 => RustDataType::Timestamp(arrow_schema::TimeUnit::Nanosecond, Some("UTC".into())),
-        _ => RustDataType::Utf8,
-    }
+        _ => {
+            return Err(Error::new(
+                Status::InvalidArg,
+                format!("Unknown Arrow dataType: {dt}"),
+            ))
+        }
+    })
 }
 
 /// Arrow field definition for schema.
@@ -1732,35 +1737,67 @@ pub struct ArrowField {
 
 /// Properties of the target Delta table for Arrow Flight ingestion.
 ///
-/// Unlike `TableProperties` which uses Protocol Buffers, Arrow Flight streams
-/// require an Arrow schema definition.
+/// Supply exactly one of `schemaFields` (scalar types), `schemaIpc` (a schema-only
+/// Arrow IPC stream Buffer), or `schema` (an apache-arrow Schema, via the public wrapper).
+/// In the public wrapper, `ArrowTableProperties` requires `schemaFields`; use
+/// `ArrowSchemaTableProperties` for `schema` or `schemaIpc` instead.
+/// Batch schemas must match the stream schema, including names, nullability and metadata.
+/// Match the table's field order and nullability at every level; name list children `item`.
+/// Missing nullable top-level columns are filled with nulls; missing nested fields are rejected.
+/// Maps require `keysSorted: false`, a non-nullable entries struct and non-nullable keys;
+/// map entry names may differ. Utf8/Binary are accepted for LargeUtf8/LargeBinary fields.
+/// Extra field metadata is rejected except `ARROW:extension:name` and
+/// `ARROW:extension:metadata`, such as the `arrow.parquet.variant` extension marker.
+/// A VARIANT is `Struct<metadata: Binary, value: Binary>` with non-nullable children
+/// containing pre-encoded variant bytes; the SDK does not encode these bytes.
 ///
 #[cfg(feature = "arrow-flight")]
 #[napi(object)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ArrowTableProperties {
     /// Full table name in Unity Catalog (e.g., "catalog.schema.table")
     pub table_name: String,
-    /// Arrow schema fields
-    pub schema_fields: Vec<ArrowField>,
+    /// Arrow schema fields for scalar types
+    pub schema_fields: Option<Vec<ArrowField>>,
+    /// A schema-only Arrow IPC stream, including nested types
+    pub schema_ipc: Option<Buffer>,
 }
 
-// Rust SDK 2.0 made `ArrowTableProperties` non-public; the table name and
-// schema are passed to `sdk.stream_builder().table(...).arrow(schema)`
-// directly. This helper builds just the Arrow `Schema`.
+// Rust SDK 2.0 made `ArrowTableProperties` private; its builder accepts the table
+// name and Arrow schema separately.
 #[cfg(feature = "arrow-flight")]
-fn build_arrow_schema(fields: &[ArrowField]) -> Arc<RustArrowSchema> {
-    let rust_fields: Vec<RustField> = fields
-        .iter()
-        .map(|f| {
-            RustField::new(
-                &f.name,
-                convert_arrow_data_type(f.data_type),
-                f.nullable.unwrap_or(true),
-            )
-        })
-        .collect();
-    Arc::new(RustArrowSchema::new(rust_fields))
+fn build_arrow_schema(
+    fields: Option<&[ArrowField]>,
+    ipc: Option<&[u8]>,
+) -> Result<Arc<RustArrowSchema>> {
+    match (fields, ipc) {
+        (Some(fields), None) => {
+            let rust_fields = fields
+                .iter()
+                .map(|f| {
+                    Ok(RustField::new(
+                        &f.name,
+                        convert_arrow_data_type(f.data_type)?,
+                        f.nullable.unwrap_or(true),
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Arc::new(RustArrowSchema::new(rust_fields)))
+        }
+        (None, Some(ipc)) => {
+            let reader = arrow_ipc::reader::StreamReader::try_new(ipc, None).map_err(|e| {
+                Error::new(
+                    Status::InvalidArg,
+                    format!("Invalid schemaIpc Arrow IPC stream: {e}"),
+                )
+            })?;
+            Ok(reader.schema())
+        }
+        _ => Err(Error::new(
+            Status::InvalidArg,
+            "Exactly one of schemaFields and schemaIpc must be set".to_string(),
+        )),
+    }
 }
 
 /// An Arrow Flight stream for ingesting Arrow RecordBatches into a Delta table.
@@ -1994,6 +2031,8 @@ impl ZerobusSdk {
     /// This method establishes an Arrow Flight connection to the Zerobus service
     /// for high-performance columnar data ingestion. It authenticates with OAuth only;
     /// personal access tokens are not supported for Arrow Flight streams yet.
+    /// See `ArrowTableProperties` for schema requirements. In the public wrapper,
+    /// `schema` and `schemaIpc` use `ArrowSchemaTableProperties`.
     ///
     /// # Arguments
     ///
@@ -2034,11 +2073,10 @@ impl ZerobusSdk {
         client_secret: String,
         options: Option<ArrowStreamConfigurationOptions>,
     ) -> Result<JsObject> {
-        // Rust SDK 2.0 removed the convenience `create_arrow_stream` method;
-        // open via `sdk.stream_builder().table(...).oauth(...).arrow(schema)
-        // .build_arrow()` and apply options via setters. `ArrowTableProperties`
-        // is also private now, so we build just the schema here.
-        let schema = build_arrow_schema(&table_properties.schema_fields);
+        let schema = build_arrow_schema(
+            table_properties.schema_fields.as_deref(),
+            table_properties.schema_ipc.as_deref(),
+        )?;
         let table_name = table_properties.table_name.clone();
         let opts = options.unwrap_or(ArrowStreamConfigurationOptions {
             max_inflight_batches: None,
@@ -2060,6 +2098,7 @@ impl ZerobusSdk {
 
         env.execute_tokio_future(
             async move {
+                // Rust SDK 2.0 removed `create_arrow_stream`; use the stream builder instead.
                 let builder = sdk.stream_builder().table(table_name);
                 // TESTING ONLY: `no_auth()` replaces `oauth()`.
                 #[cfg(feature = "testing")]
@@ -2151,4 +2190,83 @@ impl ZerobusSdk {
 #[napi]
 pub fn testing_build() -> bool {
     true
+}
+
+#[cfg(all(test, feature = "arrow-flight"))]
+mod arrow_schema_tests {
+    use super::*;
+    use arrow_ipc::reader::StreamReader;
+
+    #[test]
+    fn schema_inputs_are_exclusive_and_unknown_types_fail() {
+        let valid = [ArrowField {
+            name: "a".into(),
+            data_type: ArrowDataType::Int32 as i32,
+            nullable: None,
+        }];
+        let schema = build_arrow_schema(Some(&valid), None).unwrap();
+        assert_eq!(schema.field(0).data_type(), &RustDataType::Int32);
+        assert!(schema.field(0).is_nullable());
+        for data_type in 0..=18 {
+            assert!(convert_arrow_data_type(data_type).is_ok());
+        }
+        let nonnullable = [ArrowField {
+            nullable: Some(false),
+            ..valid[0].clone()
+        }];
+        assert!(!build_arrow_schema(Some(&nonnullable), None)
+            .unwrap()
+            .field(0)
+            .is_nullable());
+        for result in [
+            build_arrow_schema(None, None),
+            build_arrow_schema(Some(&valid), Some(&[])),
+        ] {
+            let err = result.unwrap_err();
+            assert_eq!(err.status, Status::InvalidArg);
+            assert!(err.reason.contains("schemaFields") && err.reason.contains("schemaIpc"));
+        }
+        let invalid = [ArrowField {
+            data_type: 999,
+            ..valid[0].clone()
+        }];
+        let err = build_arrow_schema(Some(&invalid), None).unwrap_err();
+        assert_eq!(err.status, Status::InvalidArg);
+        assert!(err.reason.contains("999"));
+    }
+
+    #[test]
+    fn malformed_ipc_is_invalid_argument() {
+        let err = build_arrow_schema(None, Some(b"not an arrow stream")).unwrap_err();
+        assert_eq!(err.status, Status::InvalidArg);
+        assert!(err.reason.contains("schemaIpc"));
+    }
+
+    #[test]
+    fn javascript_nested_schema_matches_batch_schema() {
+        let schema_bytes = include_bytes!("../test/fixtures/nested-schema.ipc");
+        let batch_bytes = include_bytes!("../test/fixtures/nested-batch.ipc");
+        let schema = build_arrow_schema(None, Some(schema_bytes)).unwrap();
+        let mut schema_reader = StreamReader::try_new(&schema_bytes[..], None).unwrap();
+        assert!(schema_reader.next().is_none());
+        let mut batch_reader = StreamReader::try_new(&batch_bytes[..], None).unwrap();
+        let batch = batch_reader.next().unwrap().unwrap();
+        assert_eq!(batch.num_rows(), 1);
+        assert_eq!(batch.schema(), schema);
+        assert!(batch_reader.next().is_none());
+        for i in [1, 2] {
+            let RustDataType::List(child) = schema.field(i).data_type() else {
+                panic!("expected list")
+            };
+            assert_eq!(child.name(), "item");
+            assert_eq!(child.is_nullable(), i == 1);
+        }
+        let RustDataType::Map(entries, keys_sorted) = schema.field(3).data_type() else {
+            panic!("expected map")
+        };
+        assert_eq!(entries.name(), "entries");
+        assert!(!keys_sorted);
+        assert!(!schema.field(0).is_nullable());
+        assert!(schema.field(4).is_nullable());
+    }
 }

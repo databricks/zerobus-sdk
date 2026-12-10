@@ -3,8 +3,9 @@
 High-throughput columnar ingestion via Arrow Flight. Each batch is supplied
 as an Arrow IPC stream (`tableToIPC(table, 'stream')` from `apache-arrow`).
 
-`batch.ts` opens one stream, ingests 10 batches (5 rows each) in a
-loop, waits for the last offset, flushes, and closes.
+`batch.ts` opens one stream, ingests 10 batches (5 rows each), waits for the last
+offset, flushes, and closes.
+`nested.ts` uses a shared schema to ingest struct, list, and map columns.
 
 ## Compression
 
@@ -17,7 +18,12 @@ loop, waits for the last offset, flushes, and closes.
 | `IpcCompressionType.Lz4Frame` | LZ4_FRAME — fast compression, modest ratio. |
 | `IpcCompressionType.None`     | No compression on the wire. |
 
-## Available Data Types
+## Available data types
+
+`ArrowTableProperties.schemaFields` supports these scalar types. For nested types, use
+`ArrowSchemaTableProperties` with an `apache-arrow` `Schema` as `schema` or a schema-only
+IPC `Buffer` as `schemaIpc`. See the
+[Arrow schema rules](../../README.md#option-4-using-arrow-flight).
 
 | `ArrowDataType` | Description |
 |---|---|
@@ -51,8 +57,11 @@ const data = makeData({
     length: 2,
     children: [dev.data[0], t.data[0], h.data[0]],
 });
-const ipc = Buffer.from(tableToIPC(new Table(new RecordBatch(schema, data)), 'stream'));
-const offset = await stream.ingestBatch(ipc);
+const tables = [new Table(new RecordBatch(schema, data))];
+for (const table of tables) {
+    await stream.ingestBatch(Buffer.from(tableToIPC(table, 'stream')));
+}
+await stream.flush();
 ```
 
 ## Run
@@ -64,4 +73,21 @@ const offset = await stream.ingestBatch(ipc);
 ```bash
 npm run build:debug:arrow
 npm run example:arrow
+```
+
+To run the nested example, create a dedicated target table with the following columns
+and set `ZEROBUS_TABLE_NAME` to its name:
+
+```sql
+CREATE TABLE catalog.schema.nested_arrow_example (
+  device STRUCT<id: INT, label: STRING>,
+  samples ARRAY<INT>,
+  metrics MAP<STRING, BIGINT>
+);
+```
+
+Then run:
+
+```bash
+npm run example:arrow:nested
 ```
