@@ -26,9 +26,13 @@ enum class RecordType : std::int32_t {
 ///
 /// - `use_default()` (the default): the finite budget baked into the FFI.
 /// - `duration(ms)`: an explicit finite budget; the task is aborted after `ms`.
-/// - `forever()`: no deadline — `close()` blocks until every in-flight callback
-///   finishes. The only policy that guarantees no callback runs after `close()`
-///   returns; the tradeoff is that a wedged callback blocks `close()`.
+/// - `forever()`: no deadline — `close()` blocks until every queued callback
+///   is delivered. The only policy that delivers them all; with the others,
+///   the rest are dropped at the budget.
+///
+/// With any policy, a successful `close()` (and the destructor) waits for a
+/// running callback with no time limit, so no callback runs after it returns
+/// and a wedged callback blocks it.
 class CallbackWaitPolicy {
  public:
   /// Use the finite budget baked into the FFI default.

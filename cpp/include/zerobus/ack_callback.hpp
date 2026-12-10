@@ -25,17 +25,16 @@ namespace zerobus {
 /// own errors inside the callback.
 ///
 /// Lifetime (canonical description; other doc comments defer here). The
-/// `Stream` holds a `shared_ptr` for its own lifetime. A callback still running
-/// when `close()` reaches its wait budget (see
-/// `StreamOptions::callback_wait_policy`) keeps running — abort only cancels at
-/// an await, not in synchronous user code — so a callback may still run after
-/// `close()` returns. No callback runs after the `Stream` is destroyed: the
-/// destructor waits for a running callback before it releases the callback.
-/// So the destructor can block while a callback runs; a callback must not wait
-/// for something the destroying thread holds (deadlock).
-/// `CallbackWaitPolicy::forever()` is the only setting that also guarantees no
-/// callback is still running once `close()` returns: `close()` blocks until
-/// every in-flight callback finishes.
+/// `Stream` holds a `shared_ptr` for its own lifetime. No callback runs after a
+/// successful `close()` returns, or after the `Stream` is destroyed or
+/// move-assigned over, with any `StreamOptions::callback_wait_policy`: each of
+/// them frees the native stream, which waits for a running callback with no
+/// time limit. The policy only decides whether `close()` delivers every queued
+/// callback first (`forever()`) or drops the rest when its wait budget runs
+/// out. A callback can still run after a `close()` that throws, because the
+/// stream stays alive. A callback that never returns blocks `close()` and the
+/// destructor; a callback must not wait for something the closing or
+/// destroying thread holds (deadlock).
 class AckCallback {
  public:
   virtual ~AckCallback() = default;

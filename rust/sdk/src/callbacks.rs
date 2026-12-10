@@ -87,8 +87,8 @@ pub trait AckCallback<Id = OffsetId>: Send + Sync {
     /// * `error_message` - Human-readable error description
     fn on_error(&self, id: Id, error_message: &str);
 
-    /// Returns `self` as [`Any`], so a binding can find its own
-    /// callback type again. Not part of the public API.
+    /// Returns the callback as [`Any`] so a binding can downcast it to its own
+    /// type. The default returns `None`. Not part of the public API.
     #[doc(hidden)]
     fn as_any(&self) -> Option<&dyn Any> {
         None

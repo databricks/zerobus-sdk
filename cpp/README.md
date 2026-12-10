@@ -363,10 +363,11 @@ canonical version):
   owning `Stream`** (that is concurrent use of a non-thread-safe object).
 - `StreamOptions::callback_wait_policy` controls how long `close()` drains the
   callback task — `CallbackWaitPolicy::use_default()` (finite FFI budget),
-  `duration(ms)`, or `forever()`. Only `forever()` guarantees no callback is
-  still running once `close()` returns; a callback that outruns a finite budget
-  can outlive `close()`. Destroying the `Stream` waits for a running callback,
-  so no callback runs after that; a callback must not wait for something the
+  `duration(ms)`, or `forever()`. Only `forever()` makes sure every queued
+  callback is delivered; at a finite budget the rest are dropped. With any
+  policy, no callback runs after a successful `close()` returns or after the
+  `Stream` is destroyed: both wait for a running callback with no time limit.
+  So a callback must return, and must not wait for something the closing or
   destroying thread holds.
 
 ## API overview
@@ -514,10 +515,11 @@ calling `close()` explicitly** rather than relying on the destructor:
   a `Stream` fall out of scope drags that blocking close into the destructor at
   an unpredictable point, so close at a controlled point in your code.
 - If an [ack callback](#async-ack-callback) is registered, `close()` then drains
-  its task per `callback_wait_policy`. `CallbackWaitPolicy::forever()` makes that
-  drain unbounded — including during exception unwinding, where a wedged callback
-  can deadlock the unwind — which is another reason to `close()` explicitly
-  rather than in the destructor.
+  its task per `callback_wait_policy`. With any policy, `close()` and the
+  destructor wait for a running callback with no time limit;
+  `CallbackWaitPolicy::forever()` also waits for every queued callback. A wedged
+  callback can block them, also during exception unwinding, which is another
+  reason to `close()` explicitly rather than in the destructor.
 
 ## Thread safety
 
