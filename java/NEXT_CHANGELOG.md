@@ -24,6 +24,13 @@
   Migration: the error is now `ZerobusException` instead of
   `NonRetriableException`; update code that caught `NonRetriableException` for a
   token 408 or 429.
+- A closed-stream error (`"Stream is closed"` / `"Arrow stream is closed"`, thrown by the
+  internal `ensureOpen` check) now throws `NonRetriableException` instead of the base
+  `ZerobusException`. A closed stream is a permanent condition, but because
+  `NonRetriableException extends ZerobusException`, code that classifies retryability by type
+  read the base exception as retryable. No API change: `NonRetriableException` is a
+  `ZerobusException`, so existing `catch (ZerobusException)` still catches it
+  ([#1326](https://github.com/databricks/zerobus-sdk/issues/1326)).
 
 ### Documentation
 

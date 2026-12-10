@@ -358,10 +358,10 @@ public class ZerobusArrowStream implements AutoCloseable {
 
   private void ensureOpen() throws ZerobusException {
     if (nativeHandle == 0) {
-      throw new ZerobusException("Arrow stream is closed");
+      throw new NonRetriableException("Arrow stream is closed");
     }
     if (nativeIsClosed(nativeHandle)) {
-      throw new ZerobusException("Arrow stream is closed");
+      throw new NonRetriableException("Arrow stream is closed");
     }
   }
 

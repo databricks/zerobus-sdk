@@ -283,10 +283,10 @@ abstract class BaseZerobusStream implements AutoCloseable {
    */
   protected void ensureOpen() throws ZerobusException {
     if (nativeHandle == 0) {
-      throw new ZerobusException("Stream is closed");
+      throw new NonRetriableException("Stream is closed");
     }
     if (nativeIsClosed(nativeHandle)) {
-      throw new ZerobusException("Stream is closed");
+      throw new NonRetriableException("Stream is closed");
     }
   }
 
