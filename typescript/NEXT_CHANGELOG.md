@@ -38,6 +38,20 @@
   `ArrowTableProperties.schemaFields` remains available for scalar types; provide exactly
   one schema input. VARIANT uses `Struct<metadata: Binary, value: Binary>` containing
   pre-encoded bytes.
+- Arrow Flight VARIANT columns can be encoded from JSON with `buildVariantColumn(jsons,
+  arrowModule?)` and `variantStructType(arrowModule?)` (the `variant` Cargo feature;
+  published binaries and `npm run build:all` include it, or `npm run build:variant` in a
+  source build, which needs Rust 1.88). Each call encodes an array of JSON texts into a
+  `Struct<metadata: Binary, value: Binary>` column with non-nullable children in one
+  synchronous native call (roughly 2.4 µs per row for small objects, 49 µs per row for
+  2.5 KB objects). A JS null or undefined row is a SQL NULL; a variant null is the JSON
+  text `"null"`. Invalid JSON throws an error naming the row index. Numbers follow
+  parquet-variant: integers take the narrowest of i8/i16/i32/i64, any fraction or
+  exponent becomes a double — never a decimal, unlike Databricks SQL `parse_json` —
+  integers outside the signed 64-bit range become doubles, and duplicate JSON object
+  keys are last-wins. Pass your apache-arrow module as `arrowModule` when your code
+  imports apache-arrow, so the column combines with your own `makeData`/`RecordBatch`.
+  See `examples/arrow/variant.ts`.
 - Arrow Flight streams now compress IPC payloads with ZSTD by default. Leaving
   `ArrowStreamConfigurationOptions.ipcCompression` unset now means `IpcCompressionType.Zstd`
   instead of no compression. To keep sending uncompressed payloads, set it to the new
@@ -120,6 +134,12 @@
 - Added `ArrowSchemaTableProperties` and `ArrowSchemaLike`; `createArrowStream` accepts
   `ArrowTableProperties | ArrowSchemaTableProperties`. The native `ArrowTableProperties`
   gains `schemaIpc` and makes `schemaFields` optional at the binding level.
+- Added `buildVariantColumn(jsons, arrowModule?)` and `variantStructType(arrowModule?)`
+  for Arrow Flight VARIANT columns, plus the native `encodeVariantJson(jsons)` that
+  returns concatenated variant metadata and value bytes with Int32Array row offsets, a
+  validity bitmap, and a null count.
+  All three are present only when the native binding is built with the `variant` Cargo
+  feature (published packages include it).
 - `IpcCompressionType` gains `None` (`-1`), which disables IPC compression.
 - Add `getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId)` and
   the `OAuthToken` class (`accessToken`, `expiresAt`), which `util.inspect` prints

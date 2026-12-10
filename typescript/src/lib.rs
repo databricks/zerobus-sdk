@@ -2260,3 +2260,268 @@ mod arrow_schema_tests {
         assert!(schema.field(4).is_nullable());
     }
 }
+
+// =============================================================================
+// VARIANT column encoding
+// Behind the variant feature. Enable with: npm run build:variant
+// =============================================================================
+
+/// Encoded VARIANT bytes for a batch of JSON texts, ready for Arrow variable-length
+/// buffers.
+///
+/// Row i holds `metadataOffsets[i + 1] - metadataOffsets[i]` bytes of variant metadata
+/// starting at `metadataOffsets[i]`, and `valueOffsets[i + 1] - valueOffsets[i]` bytes of
+/// variant value starting at `valueOffsets[i]`. A null row (SQL NULL) has empty bytes and
+/// its validity bit cleared; `validity` is undefined when no row is null.
+#[cfg(feature = "variant")]
+#[napi(object)]
+pub struct VariantJsonEncoding {
+    /// Concatenated variant metadata bytes, row-major.
+    pub metadata: Buffer,
+    /// Concatenated variant value bytes, row-major.
+    pub value: Buffer,
+    /// Metadata byte offsets per row, length n + 1.
+    pub metadata_offsets: Int32Array,
+    /// Value byte offsets per row, length n + 1.
+    pub value_offsets: Int32Array,
+    /// LSB-first validity bitmap (bit set = row holds a variant); undefined when no row
+    /// is a JS null or undefined.
+    pub validity: Option<Uint8Array>,
+    /// Number of null rows.
+    pub null_count: u32,
+}
+
+/// Encodes an array of JSON texts as parquet VARIANT bytes, one variant per row.
+///
+/// This is the native layer behind `buildVariantColumn`; call it directly only to build
+/// variant columns with your own apache-arrow code. Each entry is JSON text (as produced
+/// by `JSON.stringify`) or null/undefined for a SQL NULL. A variant null is the JSON text
+/// `"null"`. All rows are encoded in one call so a batch crosses the FFI boundary once.
+/// The call runs synchronously on the JS thread: roughly 2.4 µs per row for small
+/// objects and 49 µs per row for 2.5 KB objects.
+///
+/// Numbers follow parquet-variant-json: integers that fit i64 take the narrowest of
+/// i8/i16/i32/i64, any fraction or exponent becomes a double (never a decimal, unlike
+/// Databricks SQL `parse_json`), integers outside the signed 64-bit range become doubles,
+/// and duplicate JSON object keys are last-wins.
+///
+/// # Errors
+///
+/// Returns InvalidArg naming the row index for text that is not valid JSON, or when a
+/// column's bytes would exceed the Int32 Arrow offset limit.
+#[cfg(feature = "variant")]
+#[napi]
+pub fn encode_variant_json(jsons: Vec<Option<String>>) -> Result<VariantJsonEncoding> {
+    let encoded = variant_json_encoding(jsons)?;
+    Ok(VariantJsonEncoding {
+        metadata: encoded.metadata.into(),
+        value: encoded.value.into(),
+        metadata_offsets: encoded.metadata_offsets.into(),
+        value_offsets: encoded.value_offsets.into(),
+        validity: if encoded.validity.is_empty() {
+            None
+        } else {
+            Some(encoded.validity.into())
+        },
+        null_count: encoded.null_count,
+    })
+}
+
+/// The encoding logic on plain Rust types, split from the `#[napi]` wrapper so tests can
+/// call it without linking the Node API symbols that `Buffer` and the wrapper reference.
+#[cfg(feature = "variant")]
+fn variant_json_encoding(
+    jsons: Vec<Option<String>>,
+) -> std::result::Result<VariantJsonBytes, napi::Error> {
+    use parquet_variant::VariantBuilder;
+    use parquet_variant_json::JsonToVariant;
+
+    let row_count = jsons.len();
+    // Variant bytes roughly track the input length: value bytes for the structure and
+    // metadata bytes for the string dictionary.
+    let input_bytes: usize = jsons
+        .iter()
+        .map(|j| j.as_ref().map_or(0, String::len))
+        .sum();
+    let mut metadata = Vec::with_capacity(input_bytes);
+    let mut value = Vec::with_capacity(input_bytes);
+    let mut metadata_offsets = Vec::with_capacity(row_count + 1);
+    let mut value_offsets = Vec::with_capacity(row_count + 1);
+    metadata_offsets.push(0i32);
+    value_offsets.push(0i32);
+    // LSB-first Arrow validity bitmap, allocated at the first null row. Bits for the
+    // valid rows before it are backfilled once.
+    let mut validity: Vec<u8> = Vec::new();
+    let mut null_count: u32 = 0;
+    for (row, json) in jsons.into_iter().enumerate() {
+        let is_null = json.is_none();
+        let (row_metadata, row_value) = match json {
+            Some(json) => {
+                let mut builder = VariantBuilder::new();
+                builder.append_json(&json).map_err(|e| {
+                    Error::new(
+                        Status::InvalidArg,
+                        format!("Invalid JSON at row {row}: {e}"),
+                    )
+                })?;
+                builder.finish()
+            }
+            None => {
+                null_count += 1;
+                if validity.is_empty() {
+                    validity = vec![0; row_count.div_ceil(8)];
+                    for bit_index in 0..row {
+                        validity[bit_index / 8] |= 1 << (bit_index % 8);
+                    }
+                }
+                (Vec::new(), Vec::new())
+            }
+        };
+        let metadata_offset = next_offset(metadata_offsets[row], row_metadata.len(), row)?;
+        let value_offset = next_offset(value_offsets[row], row_value.len(), row)?;
+        metadata_offsets.push(metadata_offset);
+        value_offsets.push(value_offset);
+        metadata.extend_from_slice(&row_metadata);
+        value.extend_from_slice(&row_value);
+        if !validity.is_empty() && !is_null {
+            validity[row / 8] |= 1 << (row % 8);
+        }
+    }
+    Ok(VariantJsonBytes {
+        metadata,
+        value,
+        metadata_offsets,
+        value_offsets,
+        validity,
+        null_count,
+    })
+}
+
+/// The next Int32 offset after `current` and `row_bytes`, checked against the Arrow
+/// variable-length buffer limit.
+#[cfg(feature = "variant")]
+fn next_offset(current: i32, row_bytes: usize, row: usize) -> Result<i32> {
+    let next = current as i64 + row_bytes as i64;
+    if next > i32::MAX as i64 {
+        return Err(Error::new(
+            Status::InvalidArg,
+            format!("Variant column at row {row} exceeds the Int32 Arrow offset limit of 2 GiB"),
+        ));
+    }
+    Ok(next as i32)
+}
+
+#[cfg(feature = "variant")]
+struct VariantJsonBytes {
+    metadata: Vec<u8>,
+    value: Vec<u8>,
+    metadata_offsets: Vec<i32>,
+    value_offsets: Vec<i32>,
+    validity: Vec<u8>,
+    null_count: u32,
+}
+
+#[cfg(all(test, feature = "variant"))]
+mod variant_tests {
+    use super::*;
+    use parquet_variant::{Variant, VariantBuilder};
+    use parquet_variant_json::JsonToVariant;
+
+    fn expected_variant_bytes(json: &str) -> (Vec<u8>, Vec<u8>) {
+        let mut builder = VariantBuilder::new();
+        builder.append_json(json).unwrap();
+        builder.finish()
+    }
+
+    fn row_slice<'a>(bytes: &'a [u8], offsets: &[i32], row: usize) -> &'a [u8] {
+        &bytes[offsets[row] as usize..offsets[row + 1] as usize]
+    }
+
+    #[test]
+    fn encodes_each_row_against_variant_builder() {
+        let rows = [
+            r#"{"a":1,"b":[true,null,"x"]}"#,
+            r#"[1,2,3]"#,
+            "42",
+            "3.14",
+            r#""hello""#,
+            "null",
+        ];
+        let encoding =
+            variant_json_encoding(rows.iter().map(|r| Some(r.to_string())).collect()).unwrap();
+        assert_eq!(encoding.null_count, 0);
+        assert!(encoding.validity.is_empty());
+        assert_eq!(encoding.metadata_offsets.len(), rows.len() + 1);
+        for (row, json) in rows.iter().enumerate() {
+            let (em, ev) = expected_variant_bytes(json);
+            assert_eq!(
+                row_slice(&encoding.metadata, &encoding.metadata_offsets, row),
+                em.as_slice()
+            );
+            assert_eq!(
+                row_slice(&encoding.value, &encoding.value_offsets, row),
+                ev.as_slice()
+            );
+        }
+        assert_eq!(
+            *encoding.metadata_offsets.last().unwrap() as usize,
+            encoding.metadata.len()
+        );
+        assert_eq!(
+            *encoding.value_offsets.last().unwrap() as usize,
+            encoding.value.len()
+        );
+    }
+
+    #[test]
+    fn null_rows_hold_empty_bytes_and_stay_invalid() {
+        let encoding = variant_json_encoding(vec![None, Some("1".to_string()), None]).unwrap();
+        assert_eq!(encoding.null_count, 2);
+        assert_eq!(encoding.validity, vec![0b010]);
+        assert_eq!(encoding.metadata_offsets, vec![0, 0, 3, 3]);
+        let (em, ev) = expected_variant_bytes("1");
+        assert_eq!(encoding.metadata.len(), em.len());
+        assert_eq!(encoding.value.len(), ev.len());
+        // A variant null is the JSON text "null", not a null row.
+        let (nm, nv) = expected_variant_bytes("null");
+        let text_null = variant_json_encoding(vec![Some("null".to_string())]).unwrap();
+        assert_eq!(text_null.metadata_offsets, vec![0, nm.len() as i32]);
+        assert_eq!(text_null.value_offsets, vec![0, nv.len() as i32]);
+        assert_eq!(text_null.null_count, 0);
+        assert!(text_null.validity.is_empty());
+    }
+
+    #[test]
+    fn invalid_json_names_the_row_index() {
+        let err = variant_json_encoding(vec![Some("1".to_string()), Some("{oops".to_string())])
+            .err()
+            .expect("expected invalid JSON to fail");
+        assert_eq!(err.status, Status::InvalidArg);
+        assert!(
+            err.reason.starts_with("Invalid JSON at row 1: "),
+            "{}",
+            err.reason
+        );
+    }
+
+    #[test]
+    fn hard_doubles_round_trip_bit_for_bit() {
+        // Without serde_json's float_roundtrip, serde_json parses these about 1 ULP off.
+        let rows = [
+            "0.42484113445988636",
+            "1.2345678901234567e-10",
+            "3.141592653589793",
+        ];
+        let encoding =
+            variant_json_encoding(rows.iter().map(|r| Some(r.to_string())).collect()).unwrap();
+        for (row, json) in rows.iter().enumerate() {
+            let expected = json.parse::<f64>().unwrap().to_bits();
+            let metadata = row_slice(&encoding.metadata, &encoding.metadata_offsets, row);
+            let value = row_slice(&encoding.value, &encoding.value_offsets, row);
+            match Variant::try_new(metadata, value).unwrap() {
+                Variant::Double(actual) => assert_eq!(actual.to_bits(), expected, "row {row}"),
+                other => panic!("row {row}: expected a double, got {other:?}"),
+            }
+        }
+    }
+}

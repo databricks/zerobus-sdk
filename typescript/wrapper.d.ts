@@ -164,3 +164,97 @@ export declare class OAuthToken {
  * client's SASL/OAUTHBEARER. Every call mints a new token.
  */
 export declare function getToken(workspaceUrl: string, tableName: string, clientId: string, clientSecret: string, workspaceId: string): Promise<OAuthToken>
+
+/** The apache-arrow `Struct` DataType of a Delta VARIANT column, with non-nullable children in the order the server requires. */
+export interface VariantStructTypeLike {
+  readonly typeId: number
+  readonly children: readonly {
+    readonly name: string
+    readonly type: unknown
+    readonly nullable: boolean
+  }[]
+}
+
+/** A built VARIANT column: an apache-arrow Vector of `Struct<metadata: Binary, value: Binary>` with non-nullable children. */
+export interface VariantColumnLike {
+  readonly length: number
+  readonly nullCount: number
+  readonly type: VariantStructTypeLike
+  /** Whether the row at `index` holds a variant (false marks a SQL NULL row). */
+  isValid(index: number): boolean
+  /** The column's Data. `data[0]` is the child to pass to your own `makeData` call. */
+  readonly data: readonly {
+    readonly length: number
+    readonly children: readonly {
+      readonly length: number
+      readonly values: Uint8Array
+      readonly valueOffsets: Int32Array
+    }[]
+  }[]
+}
+
+/**
+ * The subset of an apache-arrow module the VARIANT helpers call. Pass
+ * `import * as arrow from 'apache-arrow'`. The members are typed as opaque
+ * constructors so the interface also accepts apache-arrow's generic signatures.
+ */
+export interface ArrowModuleLike {
+  Field: abstract new (...args: never[]) => unknown
+  Binary: abstract new (...args: never[]) => unknown
+  Struct: abstract new (...args: never[]) => unknown
+  Vector: abstract new (...args: never[]) => unknown
+  makeData: (...args: never[]) => unknown
+}
+
+// The native binding exposes encodeVariantJson (shadowed below) only when built with the
+// `variant` Cargo feature; the helpers below are absent alongside it. The explicit local
+// exports take precedence over `export * from './index'`.
+type NativeVariantModule = typeof import('./index')
+type VariantPresent<M> = M extends { encodeVariantJson: (...args: never) => unknown } ? true : false
+type NativeVariantEncoding<M> = M extends { encodeVariantJson: (...args: never) => infer R } ? R : never
+type VariantColumnBuilder<M> = VariantPresent<M> extends true
+  ? (jsons: ReadonlyArray<string | null | undefined>, arrowModule?: ArrowModuleLike) => VariantColumnLike
+  : unknown
+type VariantTypeHelper<M> = VariantPresent<M> extends true
+  ? (arrowModule?: ArrowModuleLike) => VariantStructTypeLike
+  : unknown
+type VariantJsonEncoder<M> = VariantPresent<M> extends true
+  ? (jsons: ReadonlyArray<string | null | undefined>) => NativeVariantEncoding<M>
+  : unknown
+
+/**
+ * Encodes an array of JSON texts as parquet VARIANT bytes in one native call, returning
+ * concatenated bytes with Int32Array row offsets, a validity bitmap, and a null count.
+ * Runs synchronously on the JS thread (roughly 2.4 µs per row for small objects, 49 µs
+ * per row for 2.5 KB objects). See the native `encodeVariantJson` declaration for the
+ * byte layout and number semantics. Only present when the native binding is built with
+ * the `variant` Cargo feature (`npm run build:variant`; published packages include it).
+ */
+export declare const encodeVariantJson: VariantJsonEncoder<NativeVariantModule>
+
+/**
+ * Builds a ready apache-arrow column for a Delta VARIANT field: a Vector of
+ * `Struct<metadata: Binary, value: Binary>` with non-nullable children, whose struct
+ * validity marks a JS null or undefined row as a SQL NULL. A variant null is the JSON
+ * text `"null"`. Each entry must already be JSON text (call `JSON.stringify` yourself);
+ * invalid JSON throws an InvalidArg error naming the row index. Fractions become
+ * doubles, never decimals (unlike Databricks SQL `parse_json`); integers outside the
+ * signed 64-bit range become doubles, and duplicate JSON object keys are last-wins.
+ *
+ * The column is built with the SDK's apache-arrow copy. If your code imports apache-arrow
+ * (an ESM build is a separate module copy from this SDK's `require`), pass your module as
+ * `arrowModule` so the column can be combined with your own `makeData` and `RecordBatch`;
+ * a column from a different copy produces a malformed batch IPC, which the server reports
+ * as arrow-rs "refers to node not found in schema". Cast `data[0]` to your arrow `Data`
+ * type when passing it as a child of `makeData`. Only present when the native binding is
+ * built with the `variant` Cargo feature.
+ */
+export declare const buildVariantColumn: VariantColumnBuilder<NativeVariantModule>
+
+/**
+ * The exact `Struct<metadata: Binary, value: Binary>` DataType for a VARIANT field, so the
+ * non-nullable child layout always matches the server's rules. Pass the same `arrowModule`
+ * as {@link buildVariantColumn} when your schema must come from your apache-arrow copy.
+ * Only present when the native binding is built with the `variant` Cargo feature.
+ */
+export declare const variantStructType: VariantTypeHelper<NativeVariantModule>

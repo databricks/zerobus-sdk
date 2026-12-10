@@ -523,11 +523,12 @@ describe('Package entry (ESM interop)', () => {
             [
                 '--input-type=module',
                 '-e',
-                `import { ZerobusSdk, ZerobusStream, RecordType, getToken } from ${JSON.stringify(entry)};
+                `import { ZerobusSdk, ZerobusStream, RecordType, getToken, buildVariantColumn } from ${JSON.stringify(entry)};
                  if (typeof ZerobusSdk !== 'function') process.exit(1);
                  if (typeof ZerobusStream !== 'function') process.exit(1);
                  if (typeof getToken !== 'function') process.exit(1);
-                 if (RecordType.Avro !== 2) process.exit(1);`,
+                 if (RecordType.Avro !== 2) process.exit(1);
+                 if (typeof buildVariantColumn !== 'function') process.exit(1);`,
             ],
             { stdio: 'pipe' }
         );
@@ -980,6 +981,283 @@ describe('Arrow schema inputs', () => {
             execFileSync(process.execPath, ['-e', code], { cwd: dir, env: { ...process.env, NODE_PATH: '' } });
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('VARIANT columns', () => {
+    const endpoint = 'https://1234567890.zerobus.us-west-2.cloud.databricks.com';
+    const workspace = 'https://example.com';
+    const tableName = 'catalog.schema.table';
+    const variantApi = require('../wrapper');
+    const { encodeVariantJson, buildVariantColumn, variantStructType } = variantApi;
+
+    // A values buffer may be a view with trailing padding; compare the expected prefix only.
+    function sameBytes(values: Uint8Array, expected: Buffer): boolean {
+        return Buffer.from(values.buffer, values.byteOffset, expected.length).equals(expected);
+    }
+
+    it('feature-detects the variant helpers in a build with the feature', () => {
+        assert.strictEqual(typeof variantApi.encodeVariantJson, 'function');
+        assert.strictEqual(typeof buildVariantColumn, 'function');
+        assert.strictEqual(typeof variantStructType, 'function');
+    });
+
+    it('encodes a batch identically to per-row calls', () => {
+        const rows = ['{"a":1}', null, undefined, '"null"'];
+        const encoding = encodeVariantJson(rows);
+        assert.strictEqual(encoding.nullCount, 2);
+        assert.ok(encoding.validity);
+        assert.deepStrictEqual(Array.from(encoding.validity!), [0b1001]);
+        assert.deepStrictEqual(Array.from(encoding.metadataOffsets), [0, 5, 5, 5, 8]);
+        const singles = rows.map((row) => (row === null || row === undefined ? null : encodeVariantJson([row])));
+        for (let row = 0; row < rows.length; row++) {
+            const single = singles[row];
+            const metadataStart = encoding.metadataOffsets[row];
+            const valueStart = encoding.valueOffsets[row];
+            if (single === null) {
+                assert.strictEqual(encoding.metadataOffsets[row + 1], metadataStart);
+                assert.strictEqual(encoding.valueOffsets[row + 1], valueStart);
+                continue;
+            }
+            assert.ok(encoding.metadata.subarray(metadataStart, encoding.metadataOffsets[row + 1]).equals(single.metadata));
+            assert.ok(encoding.value.subarray(valueStart, encoding.valueOffsets[row + 1]).equals(single.value));
+            assert.strictEqual(encoding.metadataOffsets[row + 1] - metadataStart, single.metadataOffsets[1]);
+            assert.strictEqual(encoding.valueOffsets[row + 1] - valueStart, single.valueOffsets[1]);
+        }
+    });
+
+    it('builds a Struct<metadata: Binary, value: Binary> column with SQL NULL rows', () => {
+        const rows = ['{"a":1}', null, '"null"', '[1,2,{"b":true}]'];
+        const column = buildVariantColumn(rows);
+        assert.strictEqual(column.length, 4);
+        assert.strictEqual(column.nullCount, 1);
+        assert.strictEqual(column.isValid(0), true);
+        assert.strictEqual(column.isValid(1), false);
+        const children = column.type.children;
+        assert.deepStrictEqual(
+            children.map((field: { name: string; nullable: boolean }) => [field.name, field.nullable]),
+            [['metadata', false], ['value', false]]
+        );
+        const encoding = encodeVariantJson(rows);
+        const data = column.data[0];
+        const metadataChild = data.children[0];
+        const valueChild = data.children[1];
+        for (const [child, offsets, bytes] of [
+            [metadataChild, encoding.metadataOffsets, encoding.metadata],
+            [valueChild, encoding.valueOffsets, encoding.value],
+        ] as const) {
+            assert.strictEqual(child.length, 4);
+            assert.deepStrictEqual(Array.from(child.valueOffsets), Array.from(offsets));
+            assert.ok(sameBytes(child.values, bytes));
+        }
+    });
+
+    it('encodes nested JSON and reads it back through IPC', () => {
+        const rows = ['{"k":[1,{"x":true},"s"]}', '{"nested":{"deep":{"leaf":3.5}}}'];
+        const column = buildVariantColumn(rows);
+        const expected = encodeVariantJson(rows);
+        assert.ok(sameBytes(column.data[0].children[1].values, expected.value));
+        const schema = new arrow.Schema([
+            new arrow.Field('id', new arrow.Int32(), true),
+            new arrow.Field('v', variantStructType(), true),
+        ]);
+        const ids = arrow.vectorFromArray([1, 2], new arrow.Int32());
+        const data = arrow.makeData({ type: new arrow.Struct(schema.fields), length: 2, children: [ids.data[0], column.data[0]] });
+        const ipc = Buffer.from(arrow.tableToIPC(new arrow.Table(new arrow.RecordBatch(schema, data)), 'stream'));
+        const back = arrow.tableFromIPC(ipc);
+        const variant = back.getChild('v')!;
+        assert.strictEqual(variant.nullCount, 0);
+        assert.ok(sameBytes(variant.data[0].children[1].values, expected.value));
+    });
+
+    it('keeps a variant null (JSON text "null") valid and a JS null row invalid', () => {
+        const column = buildVariantColumn(['null', null]);
+        assert.strictEqual(column.isValid(0), true);
+        assert.strictEqual(column.isValid(1), false);
+        const children = column.data[0].children;
+        const textNullValue = encodeVariantJson(['null']).value;
+        assert.ok(sameBytes(children[1].values, textNullValue));
+        const valueOffsets = Array.from(children[1].valueOffsets);
+        assert.deepStrictEqual(valueOffsets, [0, textNullValue.length, textNullValue.length]);
+    });
+
+    it('rejects invalid JSON with an InvalidArg error naming the row index', () => {
+        assert.throws(
+            () => buildVariantColumn(['{"a":1}', '{oops']),
+            (error: any) => {
+                assert.strictEqual(error.code, 'InvalidArg');
+                assert.ok(error.message.startsWith('Invalid JSON at row 1: '), error.message);
+                return true;
+            }
+        );
+    });
+
+    it('throws naming the row for entries that are not JSON text or null', () => {
+        assert.throws(
+            () => buildVariantColumn(['{"a":1}', 42 as any]),
+            (error: any) => {
+                assert.ok(error instanceof TypeError);
+                assert.strictEqual(
+                    error.message,
+                    'buildVariantColumn expects JSON text (use JSON.stringify) or null at row 1, got number'
+                );
+                return true;
+            }
+        );
+    });
+
+    it('rejects an arrowModule that is not an apache-arrow module', () => {
+        assert.throws(
+            () => buildVariantColumn(['{}'], {}),
+            (error: any) => {
+                assert.ok(error instanceof TypeError);
+                assert.strictEqual(
+                    error.message,
+                    'arrowModule must be an apache-arrow module: pass `import * as arrow from "apache-arrow"`'
+                );
+                return true;
+            }
+        );
+        assert.throws(() => variantStructType({} as any), /arrowModule must be an apache-arrow module/);
+    });
+
+    it('combines with a RecordBatch from a separate ESM apache-arrow copy', async () => {
+        const esmPath = pathToFileURL(path.join(path.dirname(require.resolve('apache-arrow')), 'Arrow.node.mjs')).href;
+        const foreign = await import(esmPath);
+        assert.notStrictEqual(foreign.Struct, arrow.Struct);
+        const rows = ['{"a":1}', null, '"null"'];
+        const column = buildVariantColumn(rows, foreign);
+        assert.ok(column.data[0] instanceof foreign.Data);
+        assert.ok(!(column.data[0] instanceof arrow.Data));
+        const schema = new foreign.Schema([
+            new foreign.Field('name', new foreign.Utf8(), true),
+            new foreign.Field('v', variantStructType(foreign), true),
+        ]);
+        const names = foreign.vectorFromArray(['r0', 'r1', 'r2'], new foreign.Utf8());
+        const data = foreign.makeData({
+            type: new foreign.Struct(schema.fields),
+            length: 3,
+            children: [names.data[0], column.data[0]],
+        });
+        const ipc = Buffer.from(foreign.tableToIPC(new foreign.Table(new foreign.RecordBatch(schema, data)), 'stream'));
+        const back = arrow.tableFromIPC(ipc);
+        const variant = back.getChild('v')!;
+        assert.strictEqual(variant.nullCount, 1);
+        assert.strictEqual(variant.isValid(0), true);
+        assert.strictEqual(variant.isValid(1), false);
+        const expected = encodeVariantJson(rows);
+        assert.ok(sameBytes(variant.data[0].children[0].values, expected.metadata));
+        assert.ok(sameBytes(variant.data[0].children[1].values, expected.value));
+        // A table built entirely from the caller's copy must serialise to the same bytes.
+        const metaOffsets = column.data[0].children[0].valueOffsets;
+        const valueOffsets = column.data[0].children[1].valueOffsets;
+        const pureIpc = Buffer.from(
+            foreign.tableToIPC(
+                new foreign.Table(
+                    new foreign.RecordBatch(
+                        schema,
+                        foreign.makeData({
+                            type: new foreign.Struct(schema.fields),
+                            length: 3,
+                            children: [
+                                names.data[0],
+                                foreign.makeData({
+                                    type: schema.fields[1].type,
+                                    length: 3,
+                                    nullCount: 1,
+                                    nullBitmap: new Uint8Array([0b101]),
+                                    children: [
+                                        foreign.makeData({ type: new foreign.Binary(), length: 3, valueOffsets: Int32Array.from(metaOffsets), data: expected.metadata }),
+                                        foreign.makeData({ type: new foreign.Binary(), length: 3, valueOffsets: Int32Array.from(valueOffsets), data: expected.value }),
+                                    ],
+                                }),
+                            ],
+                        })
+                    )
+                ),
+                'stream'
+            )
+        );
+        assert.deepStrictEqual(ipc, pureIpc);
+    });
+
+    it('reports a missing apache-arrow peer for the variant helpers', () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zerobus-variant-peer-'));
+        try {
+            for (const file of ['wrapper.js', 'avro.js', 'index.js']) {
+                fs.copyFileSync(path.join(__dirname, '..', file), path.join(dir, file));
+            }
+            const addon = fs.readdirSync(path.join(__dirname, '..')).find(name => /^zerobus-ingest-sdk\..*\.node$/.test(name));
+            assert.ok(addon);
+            fs.copyFileSync(path.join(__dirname, '..', addon), path.join(dir, addon));
+            const code = `
+                const wrapper = require('./wrapper');
+                const assert = require('node:assert');
+                assert.equal(typeof wrapper.encodeVariantJson, 'function');
+                assert.throws(() => wrapper.variantStructType(),
+                    { message: 'Building a variant type requires the optional apache-arrow package; install apache-arrow' });
+                assert.throws(() => wrapper.buildVariantColumn(['{}']),
+                    { message: 'Building a variant column requires the optional apache-arrow package; install apache-arrow' });
+                const encoding = wrapper.encodeVariantJson(['1']);
+                assert.equal(encoding.nullCount, 0);
+                assert.equal(encoding.validity, undefined);
+                assert.equal(encoding.metadataOffsets.length, 2);
+            `;
+            execFileSync(process.execPath, ['-e', code], { cwd: dir, env: { ...process.env, NODE_PATH: '' } });
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('typechecks the public VARIANT API surface', { timeout: 120_000 }, () => {
+        execFileSync(process.execPath, [path.join(__dirname, 'wrapper-types.cjs'), 'variant']);
+    });
+
+    it('runs the variant example with matching batch schemas and a single flush', async () => {
+        const names = ['ZEROBUS_SERVER_ENDPOINT', 'DATABRICKS_WORKSPACE_URL', 'ZEROBUS_TABLE_NAME', 'DATABRICKS_CLIENT_ID', 'DATABRICKS_CLIENT_SECRET'];
+        const previousEnv = names.map(name => process.env[name]);
+        const previousMethod = ZerobusSdk.prototype.createArrowStream;
+        const batches: Buffer[] = [];
+        let schemaIpc: Buffer | undefined;
+        let flushCount = 0;
+        let resolveClose!: () => void;
+        const closed = new Promise<void>(resolve => { resolveClose = resolve; });
+        try {
+            Object.assign(process.env, {
+                ZEROBUS_SERVER_ENDPOINT: endpoint,
+                DATABRICKS_WORKSPACE_URL: workspace,
+                ZEROBUS_TABLE_NAME: tableName,
+                DATABRICKS_CLIENT_ID: 'id',
+                DATABRICKS_CLIENT_SECRET: 'secret',
+            });
+            (ZerobusSdk.prototype as any).createArrowStream = (props: any) => {
+                schemaIpc = props.schemaIpc;
+                return Promise.resolve({
+                    ingestBatch: async (ipc: Buffer) => { batches.push(ipc); return BigInt(batches.length); },
+                    flush: async () => { flushCount++; },
+                    close: async () => { resolveClose(); },
+                });
+            };
+            require('../examples/arrow/variant.ts');
+            await closed;
+            assert.ok(schemaIpc);
+            assert.strictEqual(batches.length, 5);
+            assert.strictEqual(flushCount, 1);
+            for (const ipc of batches) {
+                const table = arrow.tableFromIPC(ipc);
+                assert.strictEqual(table.numRows, 6);
+                assert.deepStrictEqual(Buffer.from(arrow.tableToIPC(new arrow.Table(table.schema), 'stream')), schemaIpc);
+                const variant = table.getChild('event')!;
+                assert.strictEqual(variant.data[0].children[0].length, 6);
+                assert.strictEqual(variant.nullCount, 1);
+            }
+        } finally {
+            (ZerobusSdk.prototype as any).createArrowStream = previousMethod;
+            names.forEach((name, i) => {
+                if (previousEnv[i] === undefined) delete process.env[name];
+                else process.env[name] = previousEnv[i];
+            });
         }
     });
 });
