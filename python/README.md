@@ -522,6 +522,13 @@ In the async SDK, `build()` and `resume()` are coroutines, and the stream method
 Save the `stream_id` as soon as `build()` returns, before you ingest any record. If the
 process stops before you save it, you cannot resume the stream.
 
+A retry of `build()` is not idempotent: if the server creates the stream but the response
+is lost, the retry creates a second stream, and the first one is never returned. By default
+`build()` is retried up to `recovery_retries` times while `recovery` is enabled. A retry of
+`resume()` reuses the stream ID and is safe. Call `create_retries(0)` on the builder to keep
+`build()` to one attempt. It also makes `resume()` on that builder a single attempt, so call
+`resume()` on a builder without it; reconnects of an open stream keep their retries.
+
 A persistent stream has no `get_unacked_records()` and no `recreate_stream()`. If the stream
 failed while records were unacknowledged, `close()` raises that failure, so you know to resume
 and replay. To recover, follow these steps:
@@ -540,7 +547,7 @@ resumed the same stream.
 
 The builder has these setters: `table`, `oauth`, `headers_provider`,
 `personal_access_token`, `json`, `compiled_proto`, `recovery`, `recovery_timeout_ms`,
-`recovery_backoff_ms`, `recovery_retries`, `server_lack_of_ack_timeout_ms`,
+`recovery_backoff_ms`, `recovery_retries`, `create_retries`, `server_lack_of_ack_timeout_ms`,
 `flush_timeout_ms`, `max_inflight_requests`, `max_ingest_payload_bytes`, `ack_callback`,
 and `callback_max_wait_time_ms`. Unset values use the SDK defaults. Of `oauth`,
 `headers_provider`, and `personal_access_token`, the last call wins.
@@ -586,15 +593,21 @@ select the format but must match the inferred one, otherwise stream creation rai
 | -------------------------------- | --------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------- |
 | `record_type`                    | `RecordType`    | `RecordType.UNSPECIFIED` | Optional; when not `UNSPECIFIED` it must match the format inferred from `TableProperties`                       |
 | `max_inflight_records`           | `int`           | `1000000`          | Maximum number of unacknowledged records                                                                             |
-| `recovery`                       | `bool`          | `True`             | Enable automatic stream recovery                                                                                     |
+| `recovery`                       | `bool`          | `True`             | Enable automatic stream recovery (reconnects after an established stream is lost); with `recovery=False` and `create_retries` unset, a refused first open is not retried |
 | `recovery_timeout_ms`            | `int`           | `15000`            | Timeout for recovery operations (ms)                                                                                 |
 | `recovery_backoff_ms`            | `int`           | `2000`             | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
-| `recovery_retries`               | `int`           | `4`                | Maximum number of recovery attempts                                                                                  |
+| `recovery_retries`               | `int`           | `4`                | Maximum number of reconnect attempts after an established stream is lost; while `create_retries` is `None`, also bounds first-open retries when `recovery=True` |
+| `create_retries`                 | `Optional[int]` | `None`             | Maximum retries for a first open, `0` to `4294967295`. `None` = follow `recovery_retries` (retried when `recovery=True`, not when `False`). An integer `n` retries the first open up to `n` times whether or not `recovery` is enabled; other non-retryable errors are not retried. While the first open has at least one retry, one auth rejection is retried once after the credential is refreshed (not with a personal access token, which can't be refreshed), and that retry uses one of the retries; with `0` an auth rejection is not retried. A non-integer value (including `bool`) raises `TypeError`, an integer outside the range raises `ValueError`. Reconnects still follow `recovery` and `recovery_retries`. |
 | `flush_timeout_ms`               | `int`           | `300000`           | Timeout for flush operations (ms)                                                                                    |
 | `server_lack_of_ack_timeout_ms`  | `int`           | `60000`            | Server acknowledgment timeout (ms)                                                                                   |
 | `stream_paused_max_wait_time_ms` | `Optional[int]` | `None`             | Max wait during graceful stream close. `None` = full server duration, `0` = immediate, `x` = min(x, server_duration) |
 | `callback_max_wait_time_ms`      | `Optional[int]` | `5000`             | Max wait for callbacks after `close()`. `None` = wait forever                                                        |
 | `ack_callback`                   | `AckCallback`   | `None`             | Callback invoked once per successfully queued ingest submission that later acknowledges or fails                     |
+
+A first open includes `create_stream()`, persistent builder `build()` and `resume()`,
+`create_arrow_stream()`, and recreation through `recreate_stream()` or
+`recreate_arrow_stream()`. Each uses its corresponding configuration or builder's
+`create_retries`. In particular, `resume()` is a first open, not an automatic reconnect.
 
 ## Error Handling
 

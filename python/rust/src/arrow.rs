@@ -15,7 +15,7 @@ use databricks_zerobus_ingest_sdk::{
 };
 
 use crate::auth::HeadersProviderWrapper;
-use crate::common::map_error;
+use crate::common::{fmt_create_retries, map_error};
 
 // =============================================================================
 // IPC HELPERS
@@ -136,6 +136,10 @@ pub struct ArrowStreamConfigurationOptions {
     #[pyo3(get, set)]
     pub recovery_retries: i32,
 
+    /// First-open retry count (`None` = unset, follow `recovery_retries`). Exposed through
+    /// the `create_retries` getter/setter, which validate the range.
+    pub create_retries: Option<u32>,
+
     #[pyo3(get, set)]
     pub server_lack_of_ack_timeout_ms: i64,
 
@@ -166,6 +170,7 @@ impl Default for ArrowStreamConfigurationOptions {
             recovery_timeout_ms: 15_000,
             recovery_backoff_ms: 2_000,
             recovery_retries: 4,
+            create_retries: None,
             server_lack_of_ack_timeout_ms: 60_000,
             flush_timeout_ms: 300_000,
             connection_timeout_ms: 30_000,
@@ -177,6 +182,26 @@ impl Default for ArrowStreamConfigurationOptions {
 
 #[pymethods]
 impl ArrowStreamConfigurationOptions {
+    /// Maximum retries for a first open, including creation and recreation.
+    /// `None` follows `recovery_retries` when `recovery` is enabled and otherwise
+    /// means no retries. An integer in `0..=4294967295` permits up to that many
+    /// retries regardless of `recovery`; other non-retryable errors are not retried.
+    /// While the first open has at least one retry, one auth rejection is retried
+    /// once after the credential is refreshed (not with a personal access token,
+    /// which can't be refreshed), and that retry uses one of the retries; with `0`
+    /// an auth rejection is not retried. The persistent builder's
+    /// matching method applies to `build()` and `resume()`.
+    #[getter(create_retries)]
+    fn get_create_retries(&self) -> Option<u32> {
+        self.create_retries
+    }
+
+    #[setter(create_retries)]
+    fn set_create_retries(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.create_retries = crate::common::checked_create_retries(value)?;
+        Ok(())
+    }
+
     #[new]
     #[pyo3(signature = (**kwargs))]
     fn new(kwargs: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<Self> {
@@ -192,6 +217,9 @@ impl ArrowStreamConfigurationOptions {
                     "recovery_timeout_ms" => options.recovery_timeout_ms = value.extract()?,
                     "recovery_backoff_ms" => options.recovery_backoff_ms = value.extract()?,
                     "recovery_retries" => options.recovery_retries = value.extract()?,
+                    "create_retries" => {
+                        options.create_retries = crate::common::checked_create_retries(&value)?
+                    }
                     "server_lack_of_ack_timeout_ms" => {
                         options.server_lack_of_ack_timeout_ms = value.extract()?
                     }
@@ -221,7 +249,7 @@ impl ArrowStreamConfigurationOptions {
     fn __repr__(&self) -> String {
         format!(
             "ArrowStreamConfigurationOptions(max_inflight_batches={}, recovery={}, \
-             recovery_timeout_ms={}, recovery_backoff_ms={}, recovery_retries={}, \
+             recovery_timeout_ms={}, recovery_backoff_ms={}, recovery_retries={}, create_retries={}, \
              server_lack_of_ack_timeout_ms={}, flush_timeout_ms={}, connection_timeout_ms={}, \
              ipc_compression={}, stream_paused_max_wait_time_ms={:?})",
             self.max_inflight_batches,
@@ -229,6 +257,7 @@ impl ArrowStreamConfigurationOptions {
             self.recovery_timeout_ms,
             self.recovery_backoff_ms,
             self.recovery_retries,
+            fmt_create_retries(self.create_retries),
             self.server_lack_of_ack_timeout_ms,
             self.flush_timeout_ms,
             self.connection_timeout_ms,
@@ -272,7 +301,7 @@ impl ArrowStreamConfigurationOptions {
     /// Apply Arrow options to a `StreamBuilder` via setters.
     pub(crate) fn apply<'a>(&self, builder: StreamBuilder<'a>) -> PyResult<StreamBuilder<'a>> {
         self.validate()?;
-        let b = builder
+        let mut b = builder
             .max_inflight_batches(self.max_inflight_batches as usize)
             .recovery(self.recovery)
             .recovery_timeout_ms(self.recovery_timeout_ms as u64)
@@ -283,6 +312,10 @@ impl ArrowStreamConfigurationOptions {
             .connection_timeout_ms(self.connection_timeout_ms as u64)
             .compression(self.ipc_compression.to_rust())
             .stream_paused_max_wait_time_ms(self.stream_paused_max_wait_time_ms.map(|v| v as u64));
+        // Unset (`None`) leaves the core's default: the first open follows `recovery_retries`.
+        if let Some(n) = self.create_retries {
+            b = b.create_retries(n);
+        }
         Ok(b)
     }
 }
