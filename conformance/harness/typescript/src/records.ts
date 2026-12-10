@@ -62,26 +62,28 @@ export function checkIntField(name: string, bits: 32 | 64, value: unknown): void
   throw new RecordError(`field '${name}': ${String(value)} is not a valid int64`);
 }
 
-/** Decode a serialized `google.protobuf.DescriptorProto` into a protobufjs Type. */
+/** Decode a serialized file and resolve its first top-level message. */
 export function messageTypeFromDescriptor(bytes: Buffer): protobuf.Type {
-  if (bytes.length === 0) {
-    throw new RecordError("descriptor_proto_bytes is empty");
-  }
-  let type: protobuf.Type;
   try {
-    // protobufjs treats a bare DescriptorProto as proto2, which serializes implicit-default
-    // scalars. Wrap it in a proto3 FileDescriptorProto so defaults are omitted on the wire.
-    // No package is set, so the message sits in the root namespace.
     const desc: any = descriptor;
-    const message = desc.DescriptorProto.decode(bytes);
-    const file = desc.FileDescriptorProto.create({ name: "harness.proto", syntax: "proto3", messageType: [message] });
+    const file = desc.FileDescriptorProto.decode(bytes);
+    const message = file.messageType?.[0];
+    if (!message?.name) throw new Error("no top-level message");
     const root = protobuf.Root.fromDescriptor(desc.FileDescriptorSet.create({ file: [file] }));
-    type = root.lookupType(message.name);
+    const type = root.lookupType(file.package ? `${file.package}.${message.name}` : message.name);
     type.resolveAll();
+    return type;
   } catch (e: any) {
-    throw new RecordError(`descriptor_proto_bytes is not a valid DescriptorProto: ${e?.message ?? e}`);
+    throw new RecordError(`file_descriptor_proto_bytes is not a valid FileDescriptorProto: ${e?.message ?? e}`);
   }
-  return type;
+}
+
+/** Extract the bare message descriptor expected by the SDK. */
+export function sdkDescriptorFromFile(bytes: Buffer): Buffer {
+  const desc: any = descriptor;
+  const file = desc.FileDescriptorProto.decode(bytes);
+  if (!file.messageType?.[0]?.name) throw new RecordError("file descriptor has no top-level message");
+  return Buffer.from(desc.DescriptorProto.encode(file.messageType[0]).finish());
 }
 
 /**
@@ -129,36 +131,58 @@ const PROTO_INT_BITS: Record<string, 32 | 64 | undefined> = {
  * rejected rather than wrapped. This matches the other harnesses and this harness's Arrow path.
  */
 export function protoMessageFromJson(type: protobuf.Type, recordJson: string): protobuf.Message {
-  const obj = parseRecordObject(recordJson);
-  const fields = new Map(type.fieldsArray.map((f) => [f.name, f]));
-  for (const key of Object.keys(obj)) {
-    if (!fields.has(key)) {
-      throw new RecordError(`record_json does not match the schema: unknown field '${key}'`);
-    }
-  }
-  // Integer checks run before verify: verify accepts only numbers or Long objects for 64-bit
-  // fields. A decimal string or bigint is turned into a Long here, which is exact past 2^53.
-  const normalized: Record<string, unknown> = { ...obj };
-  for (const field of type.fieldsArray) {
-    const bits = PROTO_INT_BITS[field.type];
-    const value = obj[field.name];
-    if (bits === undefined || value == null) continue;
-    if (field.repeated && !Array.isArray(value)) {
-      throw new RecordError(`record_json does not match the schema: field '${field.name}' must be an array`);
-    }
-    const convert = (v: unknown): unknown => {
-      checkIntField(field.name, bits, v);
-      return bits === 64 && (typeof v === "string" || typeof v === "bigint")
-        ? Long.fromString(String(v))
-        : v;
-    };
-    normalized[field.name] = field.repeated ? (value as unknown[]).map(convert) : convert(value);
-  }
+  const normalized = normalizeProtoObject(type, parseRecordObject(recordJson));
   const problem = type.verify(normalized);
   if (problem) {
     throw new RecordError(`record_json does not match the schema: ${problem}`);
   }
   return type.fromObject(normalized);
+}
+
+// protobufjs silently drops unknown nested fields; validate recursively before fromObject.
+function normalizeProtoObject(type: protobuf.Type, obj: Record<string, unknown>): Record<string, unknown> {
+  const fields = new Map(type.fieldsArray.map((field) => [field.name, field]));
+  for (const key of Object.keys(obj)) {
+    if (!fields.has(key)) {
+      throw new RecordError(`record_json does not match the schema: unknown field '${key}'`);
+    }
+  }
+  const normalized: Record<string, unknown> = { ...obj };
+  for (const field of type.fieldsArray) {
+    const value = obj[field.name];
+    if (value == null) continue;
+    const convert = (v: unknown): unknown => {
+      const bits = PROTO_INT_BITS[field.type];
+      if (bits !== undefined) {
+        checkIntField(field.name, bits, v);
+        return bits === 64 && (typeof v === "string" || typeof v === "bigint")
+          ? Long.fromString(String(v)) : v;
+      }
+      if (field.resolvedType instanceof protobuf.Type && v !== null && typeof v === "object" && !Array.isArray(v)) {
+        return normalizeProtoObject(field.resolvedType, v as Record<string, unknown>);
+      }
+      if (field.resolvedType instanceof protobuf.Enum && typeof v === "string") {
+        const number = field.resolvedType.values[v];
+        if (number === undefined) throw new RecordError(`field '${field.name}': unknown enum value '${v}'`);
+        return number;
+      }
+      return v;
+    };
+    if (field.map) {
+      if (typeof value !== "object" || Array.isArray(value)) {
+        throw new RecordError(`record_json does not match the schema: field '${field.name}' must be an object`);
+      }
+      normalized[field.name] = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, convert(v)]));
+    } else if (field.repeated) {
+      if (!Array.isArray(value)) {
+        throw new RecordError(`record_json does not match the schema: field '${field.name}' must be an array`);
+      }
+      normalized[field.name] = value.map(convert);
+    } else {
+      normalized[field.name] = convert(value);
+    }
+  }
+  return normalized;
 }
 
 /** Decode `arrow_schema_ipc` (an Arrow IPC stream carrying just the schema). */

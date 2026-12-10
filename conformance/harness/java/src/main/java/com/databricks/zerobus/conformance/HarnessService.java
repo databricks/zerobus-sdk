@@ -9,7 +9,6 @@ import com.databricks.zerobus.ZerobusProtoStream;
 import com.databricks.zerobus.ZerobusSdk;
 import com.google.protobuf.Descriptors.Descriptor;
 import com.google.protobuf.Descriptors.DescriptorValidationException;
-import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
 import io.grpc.Status;
@@ -359,10 +358,7 @@ final class HarnessService extends TestHarnessGrpc.TestHarnessImplBase {
   /** Parses the proto writer schema; the returned opener opens the gRPC stream. */
   private static StreamOpener protoOpener(CreateStreamRequest req)
       throws InvalidProtocolBufferException, DescriptorValidationException {
-    DescriptorProto descriptorProto = Records.descriptorProto(req.getDescriptorProtoBytes());
-    // The SDK forwards the descriptor without validating it, so resolving it for the record
-    // converter is a harness step and can run before the SDK.
-    Descriptor descriptor = Records.messageDescriptor(descriptorProto);
+    Descriptor descriptor = Records.messageDescriptor(req.getFileDescriptorProtoBytes());
     return sdk ->
         new ProtoStreamEntry(
             sdk,
@@ -370,7 +366,7 @@ final class HarnessService extends TestHarnessGrpc.TestHarnessImplBase {
                 sdk.streamBuilder()
                     .table(req.getTablePath())
                     .headersProvider(NO_AUTH_HEADERS)
-                    .compiledProto(descriptorProto)
+                    .compiledProto(descriptor.toProto())
                     .build()),
             descriptor);
   }

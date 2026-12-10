@@ -23,6 +23,8 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/databricks/zerobus-sdk/conformance/harness/purego/internal/pb"
@@ -172,9 +174,19 @@ func (h *harnessService) CreateStream(_ context.Context, req *pb.CreateStreamReq
 	// mock.call_count() check does not race the handshake, and a close with nothing ingested is a
 	// clean half-close rather than a cancelled open. Matches the Rust core.
 	streamOpts := []zerobus.StreamOption{zerobus.WithWaitForReady()}
+	var desc protoreflect.MessageDescriptor
 	switch req.GetFormat() {
 	case pb.RecordFormat_RECORD_FORMAT_PROTO:
-		streamOpts = append(streamOpts, zerobus.WithProto(req.GetDescriptorProtoBytes()))
+		var err error
+		desc, err = descriptorFromBytes(req.GetFileDescriptorProtoBytes())
+		if err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		bare, err := proto.Marshal(protodesc.ToDescriptorProto(desc))
+		if err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		streamOpts = append(streamOpts, zerobus.WithProto(bare))
 	case pb.RecordFormat_RECORD_FORMAT_JSON:
 		streamOpts = append(streamOpts, zerobus.WithJSON())
 	}
@@ -194,19 +206,6 @@ func (h *harnessService) CreateStream(_ context.Context, req *pb.CreateStreamReq
 	if err != nil {
 		abandon(sdk, nil)
 		return &pb.CreateStreamResponse{Error: sdkError(err)}, nil
-	}
-
-	// The SDK takes a proto descriptor as opaque bytes and does not parse it for proto
-	// streams, so the harness parses it here to encode records. This runs after the SDK
-	// has accepted the stream; a descriptor the harness cannot parse is a fixture fault.
-	var desc protoreflect.MessageDescriptor
-	if req.GetFormat() == pb.RecordFormat_RECORD_FORMAT_PROTO {
-		d, err := descriptorFromBytes(req.GetDescriptorProtoBytes())
-		if err != nil {
-			abandon(sdk, st)
-			return nil, status.Error(codes.InvalidArgument, err.Error())
-		}
-		desc = d
 	}
 
 	streamID := fmt.Sprintf("stream-%d", h.nextID.Add(1)-1)
