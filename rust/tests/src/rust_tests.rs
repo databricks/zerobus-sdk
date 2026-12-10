@@ -538,6 +538,185 @@ mod stream_initialization_and_basic_lifecycle_tests {
         Ok(())
     }
 
+    extern "C" fn no_headers(_user_data: *mut std::ffi::c_void) -> zerobus_ffi::CHeaders {
+        zerobus_ffi::CHeaders {
+            headers: std::ptr::null_mut(),
+            count: 0,
+            error_message: std::ptr::null_mut(),
+        }
+    }
+
+    // Runs one create / ingest / blocking-call / free cycle: the mock delays the
+    // ack, a second thread enters the blocking call, and the caller frees the
+    // stream while the call is still blocked. The call must keep its own stream
+    // reference and finish normally when the late ack arrives.
+    fn run_blocking_call_then_free_cycle<F>(server_url: &str, call: F)
+    where
+        F: Fn(*mut zerobus_ffi::CZerobusStream, *mut zerobus_ffi::CResult) -> bool + Send + 'static,
+    {
+        use std::ffi::CString;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        use zerobus_ffi::{
+            zerobus_get_default_config, zerobus_sdk_create_stream_with_headers_provider,
+            zerobus_sdk_free, zerobus_stream_free, CResult, CZerobusStream,
+        };
+
+        let table = CString::new(TABLE_NAME).unwrap();
+        let mut result = CResult {
+            success: false,
+            error_message: std::ptr::null_mut(),
+            is_retryable: false,
+        };
+
+        let sdk = build_ffi_sdk(server_url, &mut result).unwrap();
+        let mut options = zerobus_get_default_config();
+        options.record_type = 2; // JSON
+        options.recovery = false;
+        // The ack is late by design; the flush must outlive the free and wait for it.
+        options.flush_timeout_ms = 10_000;
+        let stream = zerobus_sdk_create_stream_with_headers_provider(
+            sdk,
+            table.as_ptr(),
+            std::ptr::null(),
+            0,
+            no_headers,
+            std::ptr::null_mut(),
+            None,
+            &options,
+            &mut result,
+        );
+        assert!(
+            !stream.is_null(),
+            "create: {:?}",
+            take_ffi_result_error(&mut result)
+        );
+
+        for index in 0..3 {
+            let record = CString::new(format!(r#"{{"id":{index}}}"#)).unwrap();
+            let offset = zerobus_ffi::zerobus_stream_ingest_json_record(
+                stream,
+                record.as_ptr(),
+                &mut result,
+            );
+            assert!(
+                offset >= 0,
+                "ingest {index}: {:?}",
+                take_ffi_result_error(&mut result)
+            );
+        }
+
+        // The blocking call holds a plain handle, so it runs on its own thread and
+        // hands its outcome back. The stream pointer crosses as an address because
+        // raw pointers are not Send.
+        let stream_address = stream as usize;
+        let entered = Arc::new(AtomicBool::new(false));
+        let entered_in_thread = entered.clone();
+        let caller = std::thread::spawn(move || {
+            let stream = stream_address as *mut CZerobusStream;
+            let mut result = CResult {
+                success: false,
+                error_message: std::ptr::null_mut(),
+                is_retryable: false,
+            };
+            entered_in_thread.store(true, Ordering::SeqCst);
+            let ok = call(stream, &mut result);
+            let error = take_ffi_result_error(&mut result);
+            (ok, error, Instant::now())
+        });
+
+        while !entered.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Nothing observable says the call is inside block_on holding its stream
+        // reference: the flag is set just before the call. Give it a moment, the
+        // same window as the saved repro, so the free lands during the call.
+        std::thread::sleep(Duration::from_millis(100));
+        let freed_at = Instant::now();
+        zerobus_stream_free(stream);
+
+        let (ok, error, returned_at) = caller.join().unwrap();
+        // The call was still blocked when the free ran; it only finished afterwards.
+        assert!(
+            returned_at > freed_at,
+            "the call returned before the stream was freed"
+        );
+        assert!(ok, "call failed after the stream was freed: {error:?}");
+        zerobus_sdk_free(sdk);
+    }
+
+    // Freeing the stream while another thread is blocked in flush must not lose
+    // the flush: the call holds its own stream reference, so the late ack still
+    // completes it.
+    #[tokio::test]
+    async fn test_ffi_flush_succeeds_when_stream_is_freed_during_the_flush() {
+        use zerobus_ffi::zerobus_stream_flush;
+
+        let (mock_server, server_url) = start_mock_server().await.unwrap();
+        for cycle in 0..3 {
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockResponse::CreateStream {
+                            stream_id: format!("test_stream_ffi_flush_free_{cycle}"),
+                            delay_ms: 0,
+                        },
+                        // Acks offset 2 once the last record arrives, so the flush
+                        // blocks until then.
+                        MockResponse::RecordAck {
+                            ack_up_to_offset: 2,
+                            delay_ms: 500,
+                        },
+                    ],
+                )
+                .await;
+            let url = server_url.clone();
+            tokio::task::spawn_blocking(move || {
+                run_blocking_call_then_free_cycle(&url, |stream, result| {
+                    zerobus_stream_flush(stream, result)
+                });
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    // Same free-during-the-call race for wait_for_offset: the call keeps its own
+    // stream reference, so the late ack still completes the wait.
+    #[tokio::test]
+    async fn test_ffi_wait_for_offset_succeeds_when_stream_is_freed_during_the_wait() {
+        use zerobus_ffi::zerobus_stream_wait_for_offset;
+
+        let (mock_server, server_url) = start_mock_server().await.unwrap();
+        for cycle in 0..3 {
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockResponse::CreateStream {
+                            stream_id: format!("test_stream_ffi_wait_free_{cycle}"),
+                            delay_ms: 0,
+                        },
+                        MockResponse::RecordAck {
+                            ack_up_to_offset: 2,
+                            delay_ms: 500,
+                        },
+                    ],
+                )
+                .await;
+            let url = server_url.clone();
+            tokio::task::spawn_blocking(move || {
+                run_blocking_call_then_free_cycle(&url, |stream, result| {
+                    zerobus_stream_wait_for_offset(stream, 2, result)
+                });
+            })
+            .await
+            .unwrap();
+        }
+    }
+
     // The FFI entry point surfaces the server's rejection as non-retryable after a
     // single create request, even with recovery on, and keeps the token out of it.
     #[tokio::test]
