@@ -655,13 +655,11 @@ pub(crate) unsafe fn record_bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
 }
 
 /// Safe wrapper to validate stream pointer
-pub(crate) fn validate_stream_ptr<'a>(
-    stream: *mut CZerobusStream,
-) -> Result<&'a ZerobusStream, &'static str> {
+pub(crate) fn validate_stream_ptr(stream: *mut CZerobusStream) -> Result<(), &'static str> {
     if stream.is_null() {
         return Err("Stream pointer is null");
     }
-    unsafe { Ok(&*(stream as *const ZerobusStream)) }
+    Ok(())
 }
 
 /// Safe wrapper to validate mutable stream pointer

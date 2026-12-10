@@ -1102,6 +1102,10 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
 
 /// Recreate a stream from an existing stream
 /// This is used for recovery scenarios where the stream needs to be re-established
+///
+/// Once this call has taken its stream reference, `zerobus_stream_free` drops
+/// only the caller's reference and this call finishes normally. The caller must
+/// not free the handle while this call is starting.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_recreate_stream(
     sdk: *mut CZerobusSdk,
@@ -1117,16 +1121,14 @@ pub extern "C" fn zerobus_sdk_recreate_stream(
             }
         };
 
-        let stream_ref = match validate_stream_ptr(stream) {
-            Ok(s) => s,
-            Err(msg) => {
-                write_error_result(result, msg, false);
-                return ptr::null_mut();
-            }
-        };
+        if let Err(msg) = validate_stream_ptr(stream) {
+            write_error_result(result, msg, false);
+            return ptr::null_mut();
+        }
+        let stream_arc = unsafe { clone_stream_arc(stream) };
 
         let res = RUNTIME.block_on(async {
-            let new_stream = sdk_ref.recreate_stream(stream_ref).await?;
+            let new_stream = sdk_ref.recreate_stream(stream_arc.as_ref()).await?;
 
             let arc = Arc::new(new_stream);
             Ok::<*mut CZerobusStream, ZerobusError>(Arc::into_raw(arc) as *mut CZerobusStream)
@@ -1208,14 +1210,18 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
     })
 }
 
-/// Free a stream instance
+/// Free a stream instance.
+///
+/// Do not free the handle while `zerobus_stream_close` or
+/// `zerobus_stream_close_async` is running. Do not race free with the start of
+/// any stream operation.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_free(stream: *mut CZerobusStream) {
     ffi_guard(ptr::null_mut(), (), move || {
         if !stream.is_null() {
             unsafe {
-                // Reconstruct the Arc and drop it. If nowait tasks still hold clones,
-                // the stream is not freed until the last Arc is dropped.
+                // Reconstruct and drop the caller's Arc. In-flight operations that
+                // hold a clone keep the stream alive.
                 let _ = Arc::from_raw(stream as *const ZerobusStream);
             }
         }
@@ -1225,6 +1231,10 @@ pub extern "C" fn zerobus_stream_free(stream: *mut CZerobusStream) {
 /// Ingest a record (protobuf encoded)
 /// Returns the offset directly
 /// Returns -1 on error
+///
+/// Once this call has taken its stream reference, `zerobus_stream_free` drops
+/// only the caller's reference and this call finishes normally. The caller must
+/// not free the handle while this call is starting.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_ingest_proto_record(
     stream: *mut CZerobusStream,
@@ -1238,13 +1248,11 @@ pub extern "C" fn zerobus_stream_ingest_proto_record(
             return -1;
         }
 
-        let stream_ref = match validate_stream_ptr(stream) {
-            Ok(s) => s,
-            Err(msg) => {
-                write_error_result(result, msg, false);
-                return -1;
-            }
-        };
+        if let Err(msg) = validate_stream_ptr(stream) {
+            write_error_result(result, msg, false);
+            return -1;
+        }
+        let stream_arc = unsafe { clone_stream_arc(stream) };
 
         let data_slice = unsafe { std::slice::from_raw_parts(data, data_len) };
         let data_vec = data_slice.to_vec();
@@ -1252,7 +1260,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_record(
         // Queue the record and get the offset directly
         let offset_res = RUNTIME.block_on(async {
             let payload = EncodedRecord::Proto(data_vec);
-            stream_ref.ingest_record_offset(payload).await
+            stream_arc.ingest_record_offset(payload).await
         });
 
         match offset_res {
@@ -1323,6 +1331,10 @@ pub extern "C" fn zerobus_stream_ingest_proto_record_async(
 /// Ingest a JSON record
 /// Returns the offset directly
 /// Returns -1 on error
+///
+/// Once this call has taken its stream reference, `zerobus_stream_free` drops
+/// only the caller's reference and this call finishes normally. The caller must
+/// not free the handle while this call is starting.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_ingest_json_record(
     stream: *mut CZerobusStream,
@@ -1330,13 +1342,11 @@ pub extern "C" fn zerobus_stream_ingest_json_record(
     result: *mut CResult,
 ) -> i64 {
     ffi_guard(result, -1, move || {
-        let stream_ref = match validate_stream_ptr(stream) {
-            Ok(s) => s,
-            Err(msg) => {
-                write_error_result(result, msg, false);
-                return -1;
-            }
-        };
+        if let Err(msg) = validate_stream_ptr(stream) {
+            write_error_result(result, msg, false);
+            return -1;
+        }
+        let stream_arc = unsafe { clone_stream_arc(stream) };
 
         let json_str = match unsafe { c_str_to_string(json_data) } {
             Ok(s) => s,
@@ -1349,7 +1359,7 @@ pub extern "C" fn zerobus_stream_ingest_json_record(
         // Queue the record and get the offset directly
         let offset_res = RUNTIME.block_on(async {
             let payload = EncodedRecord::Json(json_str);
-            stream_ref.ingest_record_offset(payload).await
+            stream_arc.ingest_record_offset(payload).await
         });
 
         match offset_res {
@@ -1423,6 +1433,10 @@ pub extern "C" fn zerobus_stream_ingest_json_record_async(
 /// Returns the logical offset of the batch submission, or -1 on error.
 /// The core assigns one offset to the entire batch, not one per record.
 /// Returns -2 if batch is empty
+///
+/// Once this call has taken its stream reference, `zerobus_stream_free` drops
+/// only the caller's reference and this call finishes normally. The caller must
+/// not free the handle while this call is starting.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_ingest_proto_records(
     stream: *mut CZerobusStream,
@@ -1442,13 +1456,11 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
             return -2; // Empty batch
         }
 
-        let stream_ref = match validate_stream_ptr(stream) {
-            Ok(s) => s,
-            Err(msg) => {
-                write_error_result(result, msg, false);
-                return -1;
-            }
-        };
+        if let Err(msg) = validate_stream_ptr(stream) {
+            write_error_result(result, msg, false);
+            return -1;
+        }
+        let stream_arc = unsafe { clone_stream_arc(stream) };
 
         // Convert array of C pointers to Vec<Vec<u8>>
         let records_vec: Vec<Vec<u8>> = unsafe {
@@ -1466,7 +1478,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
         let offset_res = RUNTIME.block_on(async {
             let payloads: Vec<EncodedRecord> =
                 records_vec.into_iter().map(EncodedRecord::Proto).collect();
-            stream_ref.ingest_records_offset(payloads).await
+            stream_arc.ingest_records_offset(payloads).await
         });
 
         match offset_res {
@@ -1572,6 +1584,10 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
 /// Returns the logical offset of the batch submission, or -1 on error.
 /// The core assigns one offset to the entire batch, not one per record.
 /// Returns -2 if batch is empty
+///
+/// Once this call has taken its stream reference, `zerobus_stream_free` drops
+/// only the caller's reference and this call finishes normally. The caller must
+/// not free the handle while this call is starting.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_ingest_json_records(
     stream: *mut CZerobusStream,
@@ -1590,13 +1606,11 @@ pub extern "C" fn zerobus_stream_ingest_json_records(
             return -2; // Empty batch
         }
 
-        let stream_ref = match validate_stream_ptr(stream) {
-            Ok(s) => s,
-            Err(msg) => {
-                write_error_result(result, msg, false);
-                return -1;
-            }
-        };
+        if let Err(msg) = validate_stream_ptr(stream) {
+            write_error_result(result, msg, false);
+            return -1;
+        }
+        let stream_arc = unsafe { clone_stream_arc(stream) };
 
         // Convert array of C strings to Vec<String>
         let json_vec: Result<Vec<String>, _> = unsafe {
@@ -1616,7 +1630,7 @@ pub extern "C" fn zerobus_stream_ingest_json_records(
         let offset_res = RUNTIME.block_on(async {
             let payloads: Vec<EncodedRecord> =
                 json_vec.into_iter().map(EncodedRecord::Json).collect();
-            stream_ref.ingest_records_offset(payloads).await
+            stream_arc.ingest_records_offset(payloads).await
         });
 
         match offset_res {
@@ -1726,7 +1740,7 @@ pub extern "C" fn zerobus_stream_ingest_json_records_async(
 /// # Safety
 /// `stream` must be a non-null pointer produced by one of the
 /// `zerobus_sdk_create_stream*` functions and must not have been freed.
-unsafe fn clone_stream_arc(stream: *mut CZerobusStream) -> Arc<ZerobusStream> {
+pub(crate) unsafe fn clone_stream_arc(stream: *mut CZerobusStream) -> Arc<ZerobusStream> {
     Arc::increment_strong_count(stream as *const ZerobusStream);
     Arc::from_raw(stream as *const ZerobusStream)
 }
@@ -1916,6 +1930,10 @@ pub extern "C" fn zerobus_stream_ingest_json_records_nowait(
 }
 
 /// Wait for a specific offset to be acknowledged by the server
+///
+/// Once this call has taken its stream reference, `zerobus_stream_free` drops
+/// only the caller's reference and this call finishes normally. The caller must
+/// not free the handle while this call is starting.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_wait_for_offset(
     stream: *mut CZerobusStream,
@@ -1923,15 +1941,13 @@ pub extern "C" fn zerobus_stream_wait_for_offset(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
-        let stream_ref = match validate_stream_ptr(stream) {
-            Ok(s) => s,
-            Err(msg) => {
-                write_error_result(result, msg, false);
-                return false;
-            }
-        };
+        if let Err(msg) = validate_stream_ptr(stream) {
+            write_error_result(result, msg, false);
+            return false;
+        }
+        let stream_arc = unsafe { clone_stream_arc(stream) };
 
-        let res = RUNTIME.block_on(async { stream_ref.wait_for_offset(offset).await });
+        let res = RUNTIME.block_on(async { stream_arc.wait_for_offset(offset).await });
 
         match res {
             Ok(()) => {
@@ -1990,18 +2006,20 @@ pub extern "C" fn zerobus_stream_wait_for_offset_async(
 }
 
 /// Flush all pending records
+///
+/// Once this call has taken its stream reference, `zerobus_stream_free` drops
+/// only the caller's reference and this call finishes normally. The caller must
+/// not free the handle while this call is starting.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_flush(stream: *mut CZerobusStream, result: *mut CResult) -> bool {
     ffi_guard(result, false, move || {
-        let stream_ref = match validate_stream_ptr(stream) {
-            Ok(s) => s,
-            Err(msg) => {
-                write_error_result(result, msg, false);
-                return false;
-            }
-        };
+        if let Err(msg) = validate_stream_ptr(stream) {
+            write_error_result(result, msg, false);
+            return false;
+        }
+        let stream_arc = unsafe { clone_stream_arc(stream) };
 
-        let res = RUNTIME.block_on(async { stream_ref.flush().await });
+        let res = RUNTIME.block_on(async { stream_arc.flush().await });
 
         match res {
             Ok(_) => {
@@ -2060,6 +2078,10 @@ pub extern "C" fn zerobus_stream_flush_async(
 
 /// Get unacknowledged records from a closed stream
 /// Returns a CRecordArray that must be freed with zerobus_free_record_array
+///
+/// Once this call has taken its stream reference, `zerobus_stream_free` drops
+/// only the caller's reference and this call finishes normally. The caller must
+/// not free the handle while this call is starting.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_get_unacked_records(
     stream: *mut CZerobusStream,
@@ -2070,19 +2092,17 @@ pub extern "C" fn zerobus_stream_get_unacked_records(
         len: 0,
     };
     ffi_guard(result, empty, move || {
-        let stream_ref = match validate_stream_ptr(stream) {
-            Ok(s) => s,
-            Err(msg) => {
-                write_error_result(result, msg, false);
-                return CRecordArray {
-                    records: ptr::null_mut(),
-                    len: 0,
-                };
-            }
-        };
+        if let Err(msg) = validate_stream_ptr(stream) {
+            write_error_result(result, msg, false);
+            return CRecordArray {
+                records: ptr::null_mut(),
+                len: 0,
+            };
+        }
+        let stream_arc = unsafe { clone_stream_arc(stream) };
 
         let records_res = RUNTIME
-            .block_on(async { stream_ref.get_unacked_records().await })
+            .block_on(async { stream_arc.get_unacked_records().await })
             .and_then(|records_iter| encoded_records_to_c_array(records_iter.collect()));
 
         match records_res {
@@ -2170,6 +2190,8 @@ pub extern "C" fn zerobus_free_record_array(array: CRecordArray) {
 }
 
 /// Close the stream gracefully
+///
+/// Do not call `zerobus_stream_free` while close is running.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_close(stream: *mut CZerobusStream, result: *mut CResult) -> bool {
     ffi_guard(result, false, move || {
@@ -2201,6 +2223,9 @@ pub extern "C" fn zerobus_stream_close(stream: *mut CZerobusStream, result: *mut
 }
 
 /// Close the stream gracefully on a background task.
+///
+/// Do not call `zerobus_stream_free` while close is running. The close is
+/// running until its callback fires.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_close_async(
     stream: *mut CZerobusStream,
@@ -2253,10 +2278,11 @@ pub extern "C" fn zerobus_stream_is_closed(stream: *mut CZerobusStream) -> bool 
     // No CResult out-param; on a caught panic return `true` (treat as closed),
     // matching the answer for an invalid handle.
     ffi_guard(ptr::null_mut(), true, move || {
-        match validate_stream_ptr(stream) {
-            Ok(s) => s.is_closed(),
-            Err(_) => true,
+        if validate_stream_ptr(stream).is_err() {
+            return true;
         }
+        let stream_arc = unsafe { clone_stream_arc(stream) };
+        stream_arc.is_closed()
     })
 }
 

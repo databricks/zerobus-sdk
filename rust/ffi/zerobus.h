@@ -862,6 +862,10 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_federated_token(struct CZe
 /**
  * Recreate a stream from an existing stream
  * This is used for recovery scenarios where the stream needs to be re-established
+ *
+ * Once this call has taken its stream reference, `zerobus_stream_free` drops
+ * only the caller's reference and this call finishes normally. The caller must
+ * not free the handle while this call is starting.
  */
 struct CZerobusStream *zerobus_sdk_recreate_stream(struct CZerobusSdk *sdk,
                                                    struct CZerobusStream *stream,
@@ -877,7 +881,11 @@ bool zerobus_sdk_recreate_stream_async(struct CZerobusSdk *sdk,
                                        struct CResult *result);
 
 /**
- * Free a stream instance
+ * Free a stream instance.
+ *
+ * Do not free the handle while `zerobus_stream_close` or
+ * `zerobus_stream_close_async` is running. Do not race free with the start of
+ * any stream operation.
  */
 void zerobus_stream_free(struct CZerobusStream *stream);
 
@@ -885,6 +893,10 @@ void zerobus_stream_free(struct CZerobusStream *stream);
  * Ingest a record (protobuf encoded)
  * Returns the offset directly
  * Returns -1 on error
+ *
+ * Once this call has taken its stream reference, `zerobus_stream_free` drops
+ * only the caller's reference and this call finishes normally. The caller must
+ * not free the handle while this call is starting.
  */
 int64_t zerobus_stream_ingest_proto_record(struct CZerobusStream *stream,
                                            const uint8_t *data,
@@ -905,6 +917,10 @@ bool zerobus_stream_ingest_proto_record_async(struct CZerobusStream *stream,
  * Ingest a JSON record
  * Returns the offset directly
  * Returns -1 on error
+ *
+ * Once this call has taken its stream reference, `zerobus_stream_free` drops
+ * only the caller's reference and this call finishes normally. The caller must
+ * not free the handle while this call is starting.
  */
 int64_t zerobus_stream_ingest_json_record(struct CZerobusStream *stream,
                                           const char *json_data,
@@ -924,6 +940,10 @@ bool zerobus_stream_ingest_json_record_async(struct CZerobusStream *stream,
  * Returns the logical offset of the batch submission, or -1 on error.
  * The core assigns one offset to the entire batch, not one per record.
  * Returns -2 if batch is empty
+ *
+ * Once this call has taken its stream reference, `zerobus_stream_free` drops
+ * only the caller's reference and this call finishes normally. The caller must
+ * not free the handle while this call is starting.
  */
 int64_t zerobus_stream_ingest_proto_records(struct CZerobusStream *stream,
                                             const uint8_t *const *records,
@@ -948,6 +968,10 @@ bool zerobus_stream_ingest_proto_records_async(struct CZerobusStream *stream,
  * Returns the logical offset of the batch submission, or -1 on error.
  * The core assigns one offset to the entire batch, not one per record.
  * Returns -2 if batch is empty
+ *
+ * Once this call has taken its stream reference, `zerobus_stream_free` drops
+ * only the caller's reference and this call finishes normally. The caller must
+ * not free the handle while this call is starting.
  */
 int64_t zerobus_stream_ingest_json_records(struct CZerobusStream *stream,
                                            const char *const *json_records,
@@ -1023,6 +1047,10 @@ void zerobus_stream_ingest_json_records_nowait(struct CZerobusStream *stream,
 
 /**
  * Wait for a specific offset to be acknowledged by the server
+ *
+ * Once this call has taken its stream reference, `zerobus_stream_free` drops
+ * only the caller's reference and this call finishes normally. The caller must
+ * not free the handle while this call is starting.
  */
 bool zerobus_stream_wait_for_offset(struct CZerobusStream *stream,
                                     int64_t offset,
@@ -1039,6 +1067,10 @@ bool zerobus_stream_wait_for_offset_async(struct CZerobusStream *stream,
 
 /**
  * Flush all pending records
+ *
+ * Once this call has taken its stream reference, `zerobus_stream_free` drops
+ * only the caller's reference and this call finishes normally. The caller must
+ * not free the handle while this call is starting.
  */
 bool zerobus_stream_flush(struct CZerobusStream *stream, struct CResult *result);
 
@@ -1053,6 +1085,10 @@ bool zerobus_stream_flush_async(struct CZerobusStream *stream,
 /**
  * Get unacknowledged records from a closed stream
  * Returns a CRecordArray that must be freed with zerobus_free_record_array
+ *
+ * Once this call has taken its stream reference, `zerobus_stream_free` drops
+ * only the caller's reference and this call finishes normally. The caller must
+ * not free the handle while this call is starting.
  */
 struct CRecordArray zerobus_stream_get_unacked_records(struct CZerobusStream *stream,
                                                        struct CResult *result);
@@ -1072,11 +1108,16 @@ void zerobus_free_record_array(struct CRecordArray array);
 
 /**
  * Close the stream gracefully
+ *
+ * Do not call `zerobus_stream_free` while close is running.
  */
 bool zerobus_stream_close(struct CZerobusStream *stream, struct CResult *result);
 
 /**
  * Close the stream gracefully on a background task.
+ *
+ * Do not call `zerobus_stream_free` while close is running. The close is
+ * running until its callback fires.
  */
 bool zerobus_stream_close_async(struct CZerobusStream *stream,
                                 BoolAsyncCallback callback,

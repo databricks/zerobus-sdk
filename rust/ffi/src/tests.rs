@@ -45,9 +45,10 @@ fn test_validate_sdk_ptr_null() {
 
 #[test]
 fn test_validate_stream_ptr_null() {
-    let result = validate_stream_ptr(ptr::null_mut());
-    assert!(result.is_err());
-    assert_eq!(result.err().unwrap(), "Stream pointer is null");
+    assert_eq!(
+        validate_stream_ptr(ptr::null_mut()),
+        Err("Stream pointer is null")
+    );
 }
 
 #[test]
