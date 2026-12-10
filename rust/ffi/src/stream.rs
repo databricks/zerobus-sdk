@@ -1212,9 +1212,10 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
                 },
             };
 
-            // Give back the handle taken for the new stream. If the old stream
-            // was freed meanwhile, this is the last handle: it closes the gate
-            // and waits for a running callback, which blocks this worker.
+            // The recreate failed, so give back the handle taken for the new
+            // stream. If the old stream was freed meanwhile, this is the last
+            // handle: it closes the gate and waits for a running callback,
+            // which blocks this worker.
             if let Some(gate) = stream_ack_gate(&stream_arc) {
                 tokio::task::block_in_place(|| gate.release_handle());
             }
@@ -1246,9 +1247,9 @@ pub extern "C" fn zerobus_stream_free(stream: *mut CZerobusStream) {
                 // Reconstruct the Arc and drop it. If nowait tasks still hold clones,
                 // the stream is not freed until the last Arc is dropped.
                 let stream = Arc::from_raw(stream as *const ZerobusStream);
-                // Release the ack gate first; the last free closes it, because
-                // the stream's Drop aborts the callback task but does not wait
-                // for a running callback.
+                // Release the ack gate before the drop, because the stream's
+                // Drop aborts the callback task but does not wait for a running
+                // callback. The last release closes the gate.
                 if let Some(gate) = stream_ack_gate(&stream) {
                     gate.release_handle();
                 }
