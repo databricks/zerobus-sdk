@@ -60,6 +60,10 @@
   for the Layer-1 conformance test harness. They work only in a wheel built with
   `--features testing`; otherwise they raise `ValueError`.
 
+- High-volume Rust core per-record, per-batch and per-acknowledgment events and ingest/flush
+  spans are now at TRACE instead of DEBUG. To retain these diagnostics, set `RUST_LOG` to enable
+  TRACE for `databricks_zerobus_ingest_sdk::stream` and `databricks_zerobus_ingest_sdk::token_cache`.
+
 ### Breaking Changes
 
 ### Deprecations

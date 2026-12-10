@@ -873,9 +873,18 @@ The SDK uses Rust's `tracing` framework. Control log levels via `RUST_LOG`:
 
 ```bash
 export RUST_LOG=info           # Default
-export RUST_LOG=debug          # Detailed debugging
-export RUST_LOG=trace          # Very verbose
-export RUST_LOG=zerobus_sdk=debug  # Only SDK components
+export RUST_LOG=debug          # Connection and recovery diagnostics
+export RUST_LOG=trace          # Very verbose, including per-record diagnostics
+export RUST_LOG=databricks_zerobus_ingest_sdk=debug  # Rust core diagnostics
+```
+
+High-volume per-record, per-batch and per-acknowledgment core events and ingest/flush spans
+are at TRACE. Connection, token-mint start and recovery diagnostics remain at DEBUG.
+To retain the demoted events when upgrading, enable TRACE for
+`databricks_zerobus_ingest_sdk::stream` and `databricks_zerobus_ingest_sdk::token_cache`:
+
+```bash
+export RUST_LOG=databricks_zerobus_ingest_sdk=debug,databricks_zerobus_ingest_sdk::stream=trace,databricks_zerobus_ingest_sdk::token_cache=trace
 ```
 
 ## Building from Source

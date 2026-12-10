@@ -24,6 +24,7 @@ A high-performance Rust client for streaming data ingestion into Databricks Delt
 - [Proxy Configuration](#proxy-configuration)
 - [Error Handling](#error-handling)
 - [Examples](#examples)
+- [Logging](#logging)
 - [Best Practices](#best-practices)
 - [API Reference](#api-reference)
 - [Language Bindings](#language-bindings)
@@ -1673,6 +1674,15 @@ let stream = sdk
 ```
 
 The opposite also works: `recovery(false).create_retries(n)` retries the first open up to `n` times but never reconnects a stream that was lost.
+
+## Logging
+
+The SDK emits diagnostics through `tracing`; applications choose the subscriber and levels.
+Connection and recovery diagnostics can be enabled at DEBUG. Normal per-record, per-batch,
+per-request and per-acknowledgment events and ingest/flush spans are at TRACE. To retain these
+events when upgrading from an earlier release, enable TRACE for
+`databricks_zerobus_ingest_sdk::stream`, `databricks_zerobus_ingest_sdk::unary_client`, and
+`databricks_zerobus_ingest_sdk::token_cache`.
 
 ## Tests
 

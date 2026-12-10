@@ -83,6 +83,10 @@
 
 ### Internal Changes
 
+- High-volume per-record, per-batch and per-acknowledgment ingest events and ingest/flush spans
+  in the Rust core are now at TRACE instead of DEBUG. To retain these diagnostics, set
+  `RUST_LOG=databricks_zerobus_ingest_sdk::stream=trace`.
+
 ### API Changes
 
 - Added `IdpTokenSupplier`, `FederatedToken`, `FederatedTokenOption`,
