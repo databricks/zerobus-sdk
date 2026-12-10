@@ -142,20 +142,24 @@ pub struct CStreamConfigurationOptions {
     pub has_callback_max_wait_time_ms: bool,
     /// Optional ack callback. When either pointer is non-null, acks/errors are
     /// delivered asynchronously instead of only via wait_for_offset / flush.
-    /// Fired serialized on a background task, so keep them lightweight;
-    /// ack_user_data and shared state need their own sync.
+    /// Callbacks run serialized per stream on a background task, so keep them
+    /// lightweight; ack_user_data and shared state need their own sync. A
+    /// stream recreated from it shares the callback, so the two streams can
+    /// call it at the same time.
     /// ack_on_ack: once per logical ingest submission (one batch call produces
     /// one callback), in order; monotonic (offset N => all <= N).
     /// ack_on_error: relays core error text as-is; may also surface from ingest / flush.
     /// A callback can still run after close() returns, but not after
-    /// zerobus_stream_free returns: free waits for a running callback to
-    /// finish and skips later ones. So keep both pointers and ack_user_data
-    /// alive until zerobus_stream_free returns. A stream recreated with
-    /// zerobus_sdk_recreate_stream shares the callback, so then keep them alive
-    /// until the last of those streams is freed. Because free can block while
+    /// zerobus_stream_free (or zerobus_persistent_stream_free) returns: free
+    /// waits for a running callback to finish and skips later ones. So keep
+    /// both pointers and ack_user_data alive until free returns. A stream
+    /// recreated with zerobus_sdk_recreate_stream (or _async) shares the
+    /// callback, so then keep them alive until the last of those streams is
+    /// freed; a recreate that is still running counts as one of them, until
+    /// it completes. Because free can block while
     /// a callback runs, a callback must not wait for something the freeing
     /// thread holds (deadlock). A free called from inside the callback does
-    /// not wait.
+    /// not wait for that callback.
     /// error_message is valid only during the call (copy to keep). Callbacks must
     /// not unwind across the C boundary (panics are contained and logged).
     // Signatures are written inline rather than via the AckOn*Callback aliases
@@ -558,7 +562,8 @@ pub type AckOnErrorCallback =
 ///
 /// One gate counts every handle that shares its callback: recreating a stream
 /// reuses the old stream's callback, so the gate closes only when the last of
-/// those handles is freed.
+/// those handles is freed. A recreate holds a handle from its call until it
+/// completes.
 pub(crate) struct AckGate {
     state: Mutex<AckGateState>,
     idle: Condvar,
@@ -595,14 +600,16 @@ impl AckGate {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Counts one more handle that shares this gate (a recreated stream).
-    pub(crate) fn add_handle(&self) {
+    /// Counts one more handle that shares this gate (a recreate in progress,
+    /// then the recreated stream).
+    pub(crate) fn acquire_handle(&self) {
         self.lock().handles += 1;
     }
 
     /// Releases one handle. The last one closes the gate and waits until no
-    /// callback runs. It does not wait when this thread is inside a callback of
-    /// this gate (a free from inside the callback).
+    /// callback runs. When this thread is inside a callback of this gate (a
+    /// free from inside the callback), it waits only for the callbacks of
+    /// other threads.
     pub(crate) fn release_handle(&self) {
         let mut state = self.lock();
         state.handles = state.handles.saturating_sub(1);
@@ -610,10 +617,8 @@ impl AckGate {
             return;
         }
         state.closed = true;
-        if RUNNING_ACK_GATE.with(|gate| ptr::eq(gate.get(), self)) {
-            return;
-        }
-        while state.running > 0 {
+        let own = usize::from(RUNNING_ACK_GATE.with(|gate| ptr::eq(gate.get(), self)));
+        while state.running > own {
             state = self
                 .idle
                 .wait(state)
@@ -635,7 +640,8 @@ impl AckGate {
         RUNNING_ACK_GATE.with(|gate| gate.set(previous));
         let mut state = self.lock();
         state.running -= 1;
-        if state.running == 0 {
+        // Only the last release waits, and only after it closed the gate.
+        if state.closed {
             self.idle.notify_all();
         }
     }

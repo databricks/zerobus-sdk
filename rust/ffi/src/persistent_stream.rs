@@ -791,7 +791,7 @@ pub extern "C" fn zerobus_persistent_stream_resume_watermark(
 /// records are flushed. No other call on this handle may still be running.
 /// If an ack callback runs now, free waits until it returns; no ack callback
 /// runs after free returns. A free called from inside the ack callback does
-/// not wait.
+/// not wait for that callback.
 #[no_mangle]
 pub extern "C" fn zerobus_persistent_stream_free(stream: *mut CZerobusPersistentStream) {
     ffi_guard(ptr::null_mut(), (), move || {

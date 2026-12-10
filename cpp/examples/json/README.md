@@ -180,8 +180,8 @@ options.callback_wait_policy = zerobus::CallbackWaitPolicy::forever();
 Both handlers are `noexcept` (an escaping exception calls `std::terminate`), run
 serialized on another thread (synchronize shared state — the example uses
 `std::atomic`), and must not call back into the `Stream`. `forever()` makes
-`close()` wait for every in-flight callback, so none can touch captured state
-after it goes out of scope. See
+sure `close()` delivers every queued ack before it returns. After `close()`
+returns, no callback touches captured state. See
 [`ack_callback.hpp`](../../include/zerobus/ack_callback.hpp) for the full
 contract.
 

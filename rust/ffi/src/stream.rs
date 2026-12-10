@@ -1125,16 +1125,23 @@ pub extern "C" fn zerobus_sdk_recreate_stream(
             }
         };
 
+        // The new stream shares the old stream's ack callback, so it needs a
+        // handle on the same gate. Take it now, before the old stream can be
+        // freed, and give it back if the recreate fails.
+        let gate = stream_ack_gate(stream_ref);
+        if let Some(gate) = gate {
+            gate.acquire_handle();
+        }
         let res = RUNTIME.block_on(async {
             let new_stream = sdk_ref.recreate_stream(stream_ref).await?;
-            // The new stream shares the old stream's ack callback.
-            if let Some(gate) = stream_ack_gate(&new_stream) {
-                gate.add_handle();
-            }
-
             let arc = Arc::new(new_stream);
             Ok::<*mut CZerobusStream, ZerobusError>(Arc::into_raw(arc) as *mut CZerobusStream)
         });
+        if res.is_err() {
+            if let Some(gate) = gate {
+                gate.release_handle();
+            }
+        }
 
         match res {
             Ok(stream_ptr) => {
@@ -1174,15 +1181,17 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
 
         let sdk_ptr = SendPtr::new(sdk);
         let stream_arc = unsafe { clone_stream_arc(stream) };
+        // The new stream shares the old stream's ack callback, so it needs a
+        // handle on the same gate. Take it now: the caller may free the old
+        // stream before the recreate completes.
+        if let Some(gate) = stream_ack_gate(&stream_arc) {
+            gate.acquire_handle();
+        }
         let callback_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
             let callback_result = match validate_sdk_ptr(sdk_ptr.get()) {
                 Ok(sdk_ref) => match sdk_ref.recreate_stream(stream_arc.as_ref()).await {
                     Ok(new_stream) => {
-                        // The new stream shares the old stream's ack callback.
-                        if let Some(gate) = stream_ack_gate(&new_stream) {
-                            gate.add_handle();
-                        }
                         let stream_ptr = Arc::into_raw(Arc::new(new_stream)) as *mut CZerobusStream;
                         invoke_create_stream_async_callback(
                             callback,
@@ -1203,6 +1212,12 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
                 },
             };
 
+            // Give back the handle taken for the new stream. If the old stream
+            // was freed meanwhile, this is the last handle: it closes the gate
+            // and waits for a running callback, which blocks this worker.
+            if let Some(gate) = stream_ack_gate(&stream_arc) {
+                tokio::task::block_in_place(|| gate.release_handle());
+            }
             invoke_create_stream_async_callback(
                 callback,
                 ptr::null_mut(),
@@ -1216,12 +1231,13 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
     })
 }
 
-/// Free a stream instance
+/// Frees a stream instance.
 ///
 /// If the stream has an ack callback that is running now, free waits until it
 /// returns. No ack callback runs after free returns (for a recreated stream:
-/// after the last of the streams that share the callback is freed). A free
-/// called from inside the ack callback does not wait.
+/// after the last of the streams that share the callback is freed, and every
+/// recreate has completed). A free called from inside the ack callback does
+/// not wait for that callback.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_free(stream: *mut CZerobusStream) {
     ffi_guard(ptr::null_mut(), (), move || {
@@ -1230,8 +1246,9 @@ pub extern "C" fn zerobus_stream_free(stream: *mut CZerobusStream) {
                 // Reconstruct the Arc and drop it. If nowait tasks still hold clones,
                 // the stream is not freed until the last Arc is dropped.
                 let stream = Arc::from_raw(stream as *const ZerobusStream);
-                // Close the ack gate first: the stream's Drop aborts the
-                // callback task but does not wait for a running callback.
+                // Release the ack gate first; the last free closes it, because
+                // the stream's Drop aborts the callback task but does not wait
+                // for a running callback.
                 if let Some(gate) = stream_ack_gate(&stream) {
                     gate.release_handle();
                 }
