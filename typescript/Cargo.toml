@@ -52,6 +52,8 @@ arrow-flight = [
 avro = ["databricks-zerobus-ingest-sdk/avro"]
 # Personal access token authentication (Private Preview).
 pat-auth = ["databricks-zerobus-ingest-sdk/pat-auth"]
+# TESTING ONLY (conformance harness): exposes noTls/noAuth. Enable with: npm run build:testing
+testing = ["databricks-zerobus-ingest-sdk/testing"]
 
 [profile.release]
 lto = true

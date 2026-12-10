@@ -60,6 +60,8 @@ WIRED = frozenset(
     | {("rust", "grpc", "avro"), ("python", "grpc", "avro")}
     # arrow_flight wired for rust/python/java/typescript (cpp excluded; purego/dotnet unsupported)
     | {(sdk, "arrow_flight", "arrow") for sdk in ("rust", "python", "java", "typescript")}
+    # json wired for typescript (the harness hands record_json to the SDK unchanged)
+    | {("typescript", "grpc", "json")}
 )
 
 
