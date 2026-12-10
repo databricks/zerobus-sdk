@@ -74,6 +74,13 @@
   keep the total retry window close to the previous one, lower `WithRecoveryRetries`.
   With the default 2 s base, 4 retries wait 8–16 s in total.
 
+- Added `WithProducerID`, which sets a producer id: the name of the application
+  or component that writes the data. The SDK sends it as a `producer/<id>` token
+  in the gRPC user-agent header, after the SDK prefix and before the application
+  name. `New` returns a non-retryable error if the id is longer than 128 bytes or
+  holds a byte outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. A blank id
+  means no producer id, and the last `WithProducerID` wins.
+
 ### Bug Fixes
 
 - Preserve a terminal partial-submission error when a later, retryable receiver
@@ -148,3 +155,4 @@
   off-by-default `zerobus_pat` build tag. Both reject an empty or
   whitespace-only token, or one with control or non-ASCII characters, without
   connecting and with a non-retryable error that never contains the token.
+- Added `WithProducerID`.
