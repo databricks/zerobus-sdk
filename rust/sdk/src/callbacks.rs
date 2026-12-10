@@ -21,6 +21,8 @@
 //! }
 //! ```
 
+use std::any::Any;
+
 use crate::OffsetId;
 
 /// Callback trait for receiving acknowledgment notifications.
@@ -84,6 +86,13 @@ pub trait AckCallback<Id = OffsetId>: Send + Sync {
     /// * `id` - The identifier that encountered an error
     /// * `error_message` - Human-readable error description
     fn on_error(&self, id: Id, error_message: &str);
+
+    /// Returns the callback as [`Any`] so a binding can downcast it to its own
+    /// type. The default returns `None`. Not part of the public API.
+    #[doc(hidden)]
+    fn as_any(&self) -> Option<&dyn Any> {
+        None
+    }
 }
 
 #[allow(dead_code)]

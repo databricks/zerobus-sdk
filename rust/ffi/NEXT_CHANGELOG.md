@@ -86,6 +86,17 @@
 - `zerobus_stream_ingest_proto_records` and its `_async` and `_nowait` variants now
   accept a NULL pointer for a zero-length record, which Go passes for an empty
   `[]byte`. Before, this was undefined behavior, and a debug build aborted.
+- `zerobus_stream_free` now waits for a running ack callback to return, and no
+  ack callback runs after free returns. Before, a running callback could keep
+  using `ack_user_data` after free returned, so a caller that released it then
+  had a use-after-free. A callback that never returns now blocks free. A free
+  called from inside the callback does not wait for that callback. A stream
+  made by `zerobus_sdk_recreate_stream` (or `_async`) shares the callback, so
+  keep `ack_user_data` alive until the last of those streams is freed and every
+  recreate has completed. `zerobus_persistent_stream_free` does the same
+  ([#1323](https://github.com/databricks/zerobus-sdk/issues/1323)).
+  Migration: ack callbacks must return, and must not wait on the thread that
+  frees or closes the stream.
 
 ### Documentation
 

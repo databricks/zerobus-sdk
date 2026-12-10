@@ -19,15 +19,20 @@ enum class RecordType : std::int32_t {
 };
 
 /// How long `close()` waits for the async ack-callback task to drain before
-/// giving up. A callback that outruns the wait can outlive `close()` (see
-/// `AckCallback` for the lifetime contract). Exactly one of three states holds,
-/// so the finite budget and the "wait forever" flag can never contradict:
+/// giving up. At the budget, the rest of the queued callbacks are dropped (see
+/// `AckCallback` for the lifetime contract). Exactly one of
+/// three states holds, so the finite budget and the "wait forever" flag can
+/// never contradict:
 ///
 /// - `use_default()` (the default): the finite budget baked into the FFI.
 /// - `duration(ms)`: an explicit finite budget; the task is aborted after `ms`.
-/// - `forever()`: no deadline — `close()` blocks until every in-flight callback
-///   finishes. The only policy that guarantees no callback runs after `close()`
-///   returns; the tradeoff is that a wedged callback blocks `close()`.
+/// - `forever()`: no deadline — `close()` blocks until every queued callback
+///   is delivered. The only policy that delivers them all; with the others,
+///   the rest are dropped at the budget.
+///
+/// With any policy, a successful `close()` (and the destructor) waits for a
+/// running callback with no time limit, so no callback runs after it returns
+/// and a wedged callback blocks it.
 class CallbackWaitPolicy {
  public:
   /// Use the finite budget baked into the FFI default.

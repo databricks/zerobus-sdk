@@ -123,12 +123,14 @@ When a `StreamOptions::ack_callback` is set:
   `AckCallback*`. `to_c()` installs them only when the callback is non-null and
   zeroes all three fields otherwise (see `detail/config_convert.hpp`).
 - The `Stream` keeps a `std::shared_ptr<AckCallback>` alive for its whole
-  lifetime, but that is **not always sufficient**: a callback still running when
-  `close()` hits its wait budget (`StreamOptions::callback_wait_policy`) can be
-  invoked on a freed object once the `Stream` is destroyed. `CallbackWaitPolicy::
-  forever()` is the only policy that guarantees no callback runs after `close()`
-  returns. This is the canonical FFI-side view of the contract in
-  `include/zerobus/ack_callback.hpp` — keep the two in sync.
+  lifetime. A successful `close()`, the destructor and move-assignment call
+  `zerobus_stream_free`, which waits for a running callback with no time limit,
+  so no callback runs after they return, with any
+  `StreamOptions::callback_wait_policy`. The policy only decides whether
+  `close()` delivers every queued callback (`CallbackWaitPolicy::forever()`) or
+  drops the rest at its budget. After a `close()` that throws, the handle stays
+  alive and a callback can still run. This is the canonical FFI-side view of
+  the contract in `include/zerobus/ack_callback.hpp` — keep the two in sync.
 - `AckCallback::on_ack` / `on_error` are `noexcept`. The trampolines must not let
   anything unwind across the boundary; an escaping exception calls
   `std::terminate` at the throw site.

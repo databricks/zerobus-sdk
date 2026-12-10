@@ -363,10 +363,12 @@ canonical version):
   owning `Stream`** (that is concurrent use of a non-thread-safe object).
 - `StreamOptions::callback_wait_policy` controls how long `close()` drains the
   callback task — `CallbackWaitPolicy::use_default()` (finite FFI budget),
-  `duration(ms)`, or `forever()`. Only `forever()` guarantees no callback is
-  still running once `close()` returns; a callback that outruns a finite budget
-  can outlive `close()` and touch a freed `Stream`, so keep callbacks well under
-  the budget or keep them alive past the `Stream`.
+  `duration(ms)`, or `forever()`. Only `forever()` makes sure every queued
+  callback is delivered; at a finite budget the rest are dropped. With any
+  policy, no callback runs after a successful `close()` returns or after the
+  `Stream` is destroyed: both wait for a running callback with no time limit.
+  So a callback must return, and must not wait for something the closing or
+  destroying thread holds.
 
 ## API overview
 
@@ -428,7 +430,7 @@ the FFI defaults.
 | `flush_timeout_ms` | `std::uint64_t` | 300,000 | Time budget for `flush()` / `close()` (ms) |
 | `record_type` | `RecordType` | `RecordType::Proto` | Wire format; must match the stream's table (`Proto` or `Json`) |
 | `stream_paused_max_wait_time_ms` | `std::optional<std::uint64_t>` | `nullopt` | Max wait during a server-initiated pause before recovering (`nullopt` = full server duration, `0` = recover immediately, `>0` = min(this, server duration)) |
-| `callback_wait_policy` | `CallbackWaitPolicy` | `use_default()` | How long `close()` drains the async ack-callback task: `use_default()` (finite FFI budget), `duration(ms)`, or `forever()` (block until callbacks finish). See [Async ack callback](#async-ack-callback) |
+| `callback_wait_policy` | `CallbackWaitPolicy` | `use_default()` | How long `close()` drains the async ack-callback task: `use_default()` (finite FFI budget), `duration(ms)`, or `forever()` (deliver every queued callback). See [Async ack callback](#async-ack-callback) |
 | `ack_callback` | `std::shared_ptr<AckCallback>` | `nullptr` | Optional async ack/error callback; `nullptr` = none. See [Async ack callback](#async-ack-callback) |
 
 ### `ArrowStreamOptions` (Arrow Flight streams)
@@ -513,10 +515,11 @@ calling `close()` explicitly** rather than relying on the destructor:
   a `Stream` fall out of scope drags that blocking close into the destructor at
   an unpredictable point, so close at a controlled point in your code.
 - If an [ack callback](#async-ack-callback) is registered, `close()` then drains
-  its task per `callback_wait_policy`. `CallbackWaitPolicy::forever()` makes that
-  drain unbounded — including during exception unwinding, where a wedged callback
-  can deadlock the unwind — which is another reason to `close()` explicitly
-  rather than in the destructor.
+  its task per `callback_wait_policy`. With any policy, a successful `close()`
+  and the destructor wait for a running callback with no time limit;
+  `CallbackWaitPolicy::forever()` also waits for every queued callback. A wedged
+  callback can block them, also during exception unwinding, which is another
+  reason to `close()` explicitly rather than in the destructor.
 
 ## Thread safety
 
