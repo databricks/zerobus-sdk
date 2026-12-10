@@ -747,6 +747,78 @@ if err := stream.Flush(); err != nil {
 }
 ```
 
+#### Ack callback (Beta)
+
+To track acknowledgments without waiting, set `AckCallback` in the options. The
+SDK calls `OnAck` once per ingest call that queued records, in offset order.
+It calls `OnError` only when the stream fails: once for each pending record or
+batch, with a `*ZerobusError` whose `IsRetryable` is always false (the error
+from `Flush()` has the real classification). The stream is then closed, so
+create a new one and send the records from `GetUnackedRecords()` again.
+
+Callbacks run on the SDK's shared background threads. One stream's callbacks
+run one at a time; a callback shared by several streams can run concurrently,
+and offsets are per stream, so use one callback value per stream to tell them
+apart. Keep them short and safe for concurrent use with your code, and hand
+longer work to a goroutine: a slow callback can delay `Flush()`, `Close()` and
+other streams.
+
+From a callback, call only `IngestRecordNowait()` or `IngestRecordsNowait()`.
+Every other stream or SDK method, including `CreateStream()`, returns an error,
+because it blocks on the SDK's thread. Do not call `Close()` from a callback:
+it frees the stream without a flush, so its unacked records are lost, and it
+can free the stream while another goroutine's `Flush()` or ingest still uses
+it. If another goroutine is in `Close()` at the same time, the callback's
+`Close()` waits until that `Close()` stops waiting for callbacks
+(`CallbackMaxWaitTimeMs`; forever with `CallbackWaitForever`). Hand recovery
+work, such as a resend or a new stream, to another goroutine.
+
+A panic in a callback is recovered and logged with its offset.
+
+`Flush()` can return before the last `OnAck` has run. `Close()` waits for
+pending callbacks, so read the state they update after `Close()` (after a
+failure, `Close()` does not wait; see below):
+
+```go
+type ackCounter struct{ acked atomic.Int64 }
+
+func (c *ackCounter) OnAck(offset int64) { c.acked.Store(offset + 1) }
+
+func (c *ackCounter) OnError(offset int64, err error) {
+    log.Printf("record at offset %d failed: %v", offset, err)
+}
+
+counter := &ackCounter{}
+options := zerobus.DefaultStreamConfigurationOptions()
+options.AckCallback = counter
+stream, err := sdk.CreateStream(tableProps, clientID, clientSecret, options)
+if err != nil {
+    log.Fatal(err)
+}
+for _, record := range records {
+    if _, err := stream.IngestRecordOffset(record); err != nil {
+        log.Printf("ingest failed: %v", err)
+    }
+}
+if err := stream.Flush(); err != nil {
+    log.Printf("flush failed: %v", err)
+}
+if err := stream.Close(); err != nil {
+    log.Printf("close failed: %v", err)
+}
+log.Printf("acknowledged %d records", counter.acked.Load())
+```
+
+`Close` waits for pending callbacks for up to `CallbackMaxWaitTimeMs`. Its
+default (nil) is 5000 ms. To wait without a limit, take the address of a
+variable: `forever := zerobus.CallbackWaitForever; options.CallbackMaxWaitTimeMs = &forever`.
+Once `Close` returns, no new callback starts. Call `Close` explicitly when you
+use a callback; do not rely on the finalizer. After the stream fails, `Close`
+does not wait, whatever `CallbackMaxWaitTimeMs` is: some `OnAck` and `OnError`
+calls may not arrive. Use the error from `Flush()` and `GetUnackedRecords()` as
+the source of truth for which records failed. See
+[`examples/json/ack_callback/`](examples/json/ack_callback/).
+
 ### 6. Error Handling
 
 Handle ingestion errors appropriately:
@@ -811,6 +883,8 @@ if err := stream.Close(); err != nil {
 | `ServerLackOfAckTimeoutMs` | `uint64` | 60,000 | Timeout waiting for server acks (ms) |
 | `RecordType` | `int` | Proto | Record type: `RecordTypeProto` or `RecordTypeJson` |
 | `StreamPausedMaxWaitTimeMs` | `*uint64` | nil | Max time to wait during graceful close when server sends pause signal (`nil` = wait full server duration, `0` = immediate, `x` = min(x, server_duration)) |
+| `AckCallback` | `AckCallback` | nil | Receives `OnAck`/`OnError` calls in the background (Beta). See [Ack callback](#ack-callback-beta) |
+| `CallbackMaxWaitTimeMs` | `*uint64` | nil | Max time `Close` waits for pending ack callbacks (`nil` = 5000 ms, `x` = x ms, `CallbackWaitForever` = no limit) (Beta) |
 
 **Example:**
 
@@ -865,6 +939,7 @@ The `examples/` directory contains complete, runnable examples organized by form
 - **`examples/json/single/`** - Single record ingestion with JSON
 - **`examples/json/batch/`** - Batch ingestion with JSON
 - **`examples/json/federated/`** - JSON ingestion authenticated with external-IdP federation (Microsoft Entra ID)
+- **`examples/json/ack_callback/`** - Ack callback (Beta) with JSON
 
 **Protocol Buffer Examples:**
 - **`examples/proto/single/`** - Single record ingestion with protobuf
@@ -1473,6 +1548,21 @@ func (p *CustomProvider) GetHeaders() (map[string]string, error) {
         "authorization": "Bearer token",
         "x-databricks-zerobus-table-name": "catalog.schema.table",
     }, nil
+}
+```
+
+### `AckCallback`
+
+Receives acknowledgments in the background (Beta). Set it on
+`StreamConfigurationOptions.AckCallback`. See [Ack callback](#ack-callback-beta)
+for when and where it is called.
+
+```go
+type AckCallback interface {
+    // OnAck is called when the server acknowledges the records up to offset.
+    OnAck(offset int64)
+    // OnError is called for each pending record or batch when the stream fails.
+    OnError(offset int64, err error)
 }
 ```
 

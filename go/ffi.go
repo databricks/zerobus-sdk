@@ -50,9 +50,7 @@ typedef struct CHeaders {
 
 typedef struct CHeaders (*HeadersProviderCallback)(void *user_data);
 
-// Ack callback function pointers, mirroring the C FFI struct. The Go SDK has no
-// ack-callback API yet and leaves these null; they exist only to keep the struct
-// layout byte-identical to the Rust CStreamConfigurationOptions.
+// Ack callback function pointers, mirroring the C FFI struct.
 typedef void (*AckOnAckCallback)(int64_t offset_id, void *user_data);
 typedef void (*AckOnErrorCallback)(int64_t offset_id, const char *error_message, void *user_data);
 
@@ -183,6 +181,24 @@ extern void zerobus_free_headers(CHeaders headers);
 // only C converts between the handle and the FFI's void* user_data.
 extern void goGetHeaders(uintptr_t handle, CHeader** headers, uintptr_t* count, char** error);
 extern void goFreeHeadersProvider(uintptr_t handle);
+extern void goAckOnAck(uintptr_t key, int64_t offset);
+extern void goAckOnError(uintptr_t key, int64_t offset, char* message);
+
+// Ack trampolines. ack_user_data carries an ackCallbackRegistry key, not a Go
+// pointer, so it is converted to an integer here, on the C side.
+static void cAckOnAck(int64_t offset_id, void* user_data) {
+    goAckOnAck((uintptr_t)user_data, offset_id);
+}
+
+static void cAckOnError(int64_t offset_id, const char* error_message, void* user_data) {
+    goAckOnError((uintptr_t)user_data, offset_id, (char*)error_message);
+}
+
+static void setAckCallback(CStreamConfigurationOptions* opts, uintptr_t key) {
+    opts->ack_on_ack = cAckOnAck;
+    opts->ack_on_error = cAckOnError;
+    opts->ack_user_data = (void*)key;
+}
 
 // C callback that matches the HeadersProviderCallback signature
 static CHeaders cHeadersCallback(void* userData) {
@@ -284,11 +300,22 @@ func ffiResult(cres C.CResult) error {
 	}
 }
 
-// convertConfigToC converts Go config to C config
-// Applies defaults for any zero-valued fields
-func convertConfigToC(opts *StreamConfigurationOptions) C.CStreamConfigurationOptions {
+// convertConfigToC converts Go config to C config, applying defaults for any
+// zero-valued fields. A non-zero ackKey wires the ack trampolines to that
+// ackCallbackRegistry entry.
+func convertConfigToC(opts *StreamConfigurationOptions, ackKey uint64) C.CStreamConfigurationOptions {
+	cOpts := convertOptionsToC(opts)
+	if ackKey != 0 {
+		C.setAckCallback(&cOpts, C.uintptr_t(ackKey))
+	}
+	return cOpts
+}
+
+// convertOptionsToC converts every option except the ack callback.
+func convertOptionsToC(opts *StreamConfigurationOptions) C.CStreamConfigurationOptions {
+	cDefaults := C.zerobus_get_default_config()
 	if opts == nil {
-		return C.zerobus_get_default_config()
+		return cDefaults
 	}
 
 	// Start with defaults and override with provided values
@@ -348,6 +375,19 @@ func convertConfigToC(opts *StreamConfigurationOptions) C.CStreamConfigurationOp
 		hasStreamPausedMaxWait = C.bool(true)
 	}
 
+	// nil keeps the FFI default; CallbackWaitForever maps to "no limit".
+	callbackMaxWaitMs := cDefaults.callback_max_wait_time_ms
+	hasCallbackMaxWait := cDefaults.has_callback_max_wait_time_ms
+	if opts.CallbackMaxWaitTimeMs != nil {
+		if *opts.CallbackMaxWaitTimeMs == CallbackWaitForever {
+			callbackMaxWaitMs = 0
+			hasCallbackMaxWait = C.bool(false)
+		} else {
+			callbackMaxWaitMs = C.uint64_t(*opts.CallbackMaxWaitTimeMs)
+			hasCallbackMaxWait = C.bool(true)
+		}
+	}
+
 	return C.CStreamConfigurationOptions{
 		max_inflight_requests:              C.size_t(maxInflight),
 		recovery:                           C.bool(recovery),
@@ -359,9 +399,9 @@ func convertConfigToC(opts *StreamConfigurationOptions) C.CStreamConfigurationOp
 		record_type:                        C.int(recordType),
 		stream_paused_max_wait_time_ms:     streamPausedMaxWaitMs,
 		has_stream_paused_max_wait_time_ms: hasStreamPausedMaxWait,
-		callback_max_wait_time_ms:          0,
-		has_callback_max_wait_time_ms:      C.bool(false),
-		// No ack-callback API in the Go SDK yet; leave these null.
+		callback_max_wait_time_ms:          callbackMaxWaitMs,
+		has_callback_max_wait_time_ms:      hasCallbackMaxWait,
+		// convertConfigToC sets these when the stream has an AckCallback.
 		ack_on_ack:    nil,
 		ack_on_error:  nil,
 		ack_user_data: nil,
@@ -442,6 +482,7 @@ func sdkCreateStream(
 	clientID string,
 	clientSecret string,
 	options *StreamConfigurationOptions,
+	ackKey uint64,
 ) (unsafe.Pointer, error) {
 	cTableName := C.CString(tableName)
 	defer C.free(unsafe.Pointer(cTableName))
@@ -463,7 +504,7 @@ func sdkCreateStream(
 		descriptorLen = C.size_t(len(descriptorProto))
 	}
 
-	cOpts := convertConfigToC(options)
+	cOpts := convertConfigToC(options, ackKey)
 
 	var cres C.CResult
 	ptr := C.zerobus_sdk_create_stream(
@@ -573,6 +614,21 @@ func newHeadersProviderHandle(provider HeadersProvider) C.uintptr_t {
 	return C.uintptr_t(cgo.NewHandle(provider))
 }
 
+//export goAckOnAck
+func goAckOnAck(key C.uintptr_t, offset C.int64_t) {
+	dispatchAck(uint64(key), int64(offset))
+}
+
+//export goAckOnError
+func goAckOnError(key C.uintptr_t, offset C.int64_t, message *C.char) {
+	// message is valid only during this call, so copy it first.
+	text := ""
+	if message != nil {
+		text = C.GoString(message)
+	}
+	dispatchError(uint64(key), int64(offset), text)
+}
+
 // sdkCreateStreamWithHeadersProvider creates a stream with custom headers provider via FFI
 func sdkCreateStreamWithHeadersProvider(
 	sdkPtr unsafe.Pointer,
@@ -580,6 +636,7 @@ func sdkCreateStreamWithHeadersProvider(
 	descriptorProto []byte,
 	headersProvider HeadersProvider,
 	options *StreamConfigurationOptions,
+	ackKey uint64,
 ) (unsafe.Pointer, error) {
 	cTableName := C.CString(tableName)
 	defer C.free(unsafe.Pointer(cTableName))
@@ -601,7 +658,7 @@ func sdkCreateStreamWithHeadersProvider(
 	// which closes the recovery-vs-teardown use-after-free window.
 	handle := newHeadersProviderHandle(headersProvider)
 
-	cOpts := convertConfigToC(options)
+	cOpts := convertConfigToC(options, ackKey)
 
 	var cres C.CResult
 	ptr := C.createStreamWithHeadersProvider(
@@ -704,6 +761,7 @@ func sdkCreateStreamWithFederatedToken(
 	descriptorProto []byte,
 	token *FederatedToken,
 	options *StreamConfigurationOptions,
+	ackKey uint64,
 ) (unsafe.Pointer, error) {
 	cTableName := C.CString(tableName)
 	cClientID, cCacheIdentity := federatedTokenCStrings(token)
@@ -720,7 +778,7 @@ func sdkCreateStreamWithFederatedToken(
 		descriptorLen = C.size_t(len(descriptorProto))
 	}
 
-	cOpts := convertConfigToC(options)
+	cOpts := convertConfigToC(options, ackKey)
 
 	var cres C.CResult
 	ptr := C.createStreamWithFederatedToken(

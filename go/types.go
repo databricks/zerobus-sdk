@@ -1,5 +1,7 @@
 package zerobus
 
+import "math"
+
 // RecordType represents the type of records to ingest
 type RecordType int32
 
@@ -65,7 +67,28 @@ type StreamConfigurationOptions struct {
 	// - x: Wait up to min(x, server_duration) milliseconds
 	// Default: nil (wait for full server duration)
 	StreamPausedMaxWaitTimeMs *uint64
+
+	// Receives acknowledgments and errors for ingested records (Beta).
+	// Default: nil (no callback; use Flush or WaitForOffset).
+	// See AckCallback for when and where it is called.
+	AckCallback AckCallback
+
+	// Maximum time in milliseconds that Close waits for pending AckCallback
+	// calls before it drops them (Beta).
+	// - nil: the SDK default, 5000 (5 seconds). Unlike StreamPausedMaxWaitTimeMs,
+	//   nil is not "no limit".
+	// - x: wait up to x milliseconds (0 drops them at once)
+	// - CallbackWaitForever: wait until every pending callback has run. Take the
+	//   address of a variable: forever := zerobus.CallbackWaitForever;
+	//   opts.CallbackMaxWaitTimeMs = &forever
+	// Has no effect without an AckCallback.
+	// Default: nil
+	CallbackMaxWaitTimeMs *uint64
 }
+
+// CallbackWaitForever, set as StreamConfigurationOptions.CallbackMaxWaitTimeMs,
+// makes Close wait for every pending AckCallback call (Beta).
+const CallbackWaitForever uint64 = math.MaxUint64
 
 // DefaultStreamConfigurationOptions returns the default configuration options
 func DefaultStreamConfigurationOptions() *StreamConfigurationOptions {

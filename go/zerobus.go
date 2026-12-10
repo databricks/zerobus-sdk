@@ -136,6 +136,7 @@ package zerobus
 import (
 	"runtime"
 	"strings"
+	"sync"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -150,6 +151,11 @@ type ZerobusSdk struct {
 // Records can be ingested concurrently and will be acknowledged asynchronously.
 type ZerobusStream struct {
 	ptr unsafe.Pointer
+	// ackKey is the stream's ackCallbackRegistry key, or 0 without a callback.
+	ackKey uint64
+	// closeMu serializes Close, so a second Close waits for the first one to
+	// finish draining callbacks and removing ackKey.
+	closeMu sync.Mutex
 }
 
 type sdkOptions struct {
@@ -314,6 +320,8 @@ func (s *ZerobusSdk) CreateStream(
 		return nil, &ZerobusError{Message: "SDK has been freed", IsRetryable: false}
 	}
 
+	// Register before the native create, so no ack can arrive unregistered.
+	ackKey := ackCallbacks.register(ackCallbackFromOptions(options))
 	ptr, err := sdkCreateStream(
 		s.ptr,
 		tableProps.TableName,
@@ -321,14 +329,16 @@ func (s *ZerobusSdk) CreateStream(
 		clientID,
 		clientSecret,
 		options,
+		ackKey,
 	)
 	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
 	runtime.KeepAlive(s)
 	if err != nil {
+		ackCallbacks.remove(ackKey)
 		return nil, err
 	}
 
-	stream := &ZerobusStream{ptr: ptr}
+	stream := &ZerobusStream{ptr: ptr, ackKey: ackKey}
 
 	// Set up finalizer for automatic cleanup
 	runtime.SetFinalizer(stream, func(st *ZerobusStream) {
@@ -397,20 +407,24 @@ func (s *ZerobusSdk) CreateStreamWithHeadersProvider(
 		return nil, &ZerobusError{Message: "SDK has been freed", IsRetryable: false}
 	}
 
+	// Register before the native create, so no ack can arrive unregistered.
+	ackKey := ackCallbacks.register(ackCallbackFromOptions(options))
 	ptr, err := sdkCreateStreamWithHeadersProvider(
 		s.ptr,
 		tableProps.TableName,
 		tableProps.DescriptorProto,
 		headersProvider,
 		options,
+		ackKey,
 	)
 	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
 	runtime.KeepAlive(s)
 	if err != nil {
+		ackCallbacks.remove(ackKey)
 		return nil, err
 	}
 
-	stream := &ZerobusStream{ptr: ptr}
+	stream := &ZerobusStream{ptr: ptr, ackKey: ackKey}
 
 	// Set up finalizer for automatic cleanup
 	runtime.SetFinalizer(stream, func(st *ZerobusStream) {
@@ -456,20 +470,24 @@ func (s *ZerobusSdk) CreateStreamWithFederatedToken(
 		return nil, errUnbuiltFederatedToken()
 	}
 
+	// Register before the native create, so no ack can arrive unregistered.
+	ackKey := ackCallbacks.register(ackCallbackFromOptions(options))
 	ptr, err := sdkCreateStreamWithFederatedToken(
 		s.ptr,
 		tableProps.TableName,
 		tableProps.DescriptorProto,
 		token,
 		options,
+		ackKey,
 	)
 	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
 	runtime.KeepAlive(s)
 	if err != nil {
+		ackCallbacks.remove(ackKey)
 		return nil, err
 	}
 
-	stream := &ZerobusStream{ptr: ptr}
+	stream := &ZerobusStream{ptr: ptr, ackKey: ackKey}
 
 	// Set up finalizer for automatic cleanup
 	runtime.SetFinalizer(stream, func(st *ZerobusStream) {
@@ -915,6 +933,13 @@ func (st *ZerobusStream) Flush() error {
 // Note: This is automatically called by the garbage collector, but should be called explicitly
 // when done with the stream to ensure timely resource cleanup and proper error handling.
 //
+// With an AckCallback, Close also waits for pending callbacks, for up to
+// CallbackMaxWaitTimeMs, and no new callback starts after it returns. Call Close
+// explicitly then: the SDK keeps the callback reachable until Close, so a
+// callback that refers to its stream keeps the stream from being collected,
+// and a finalizer-run Close would hold Go's finalizer goroutine during the
+// wait. A concurrent second Close waits for the first and returns nil.
+//
 // Returns an error if:
 //   - Flush fails
 //   - A stream failure already closed the stream while records were unacknowledged
@@ -927,6 +952,8 @@ func (st *ZerobusStream) Flush() error {
 //
 //	defer stream.Close()
 func (st *ZerobusStream) Close() error {
+	st.closeMu.Lock()
+	defer st.closeMu.Unlock()
 	if st.ptr == nil {
 		return nil // Already closed
 	}
@@ -938,6 +965,10 @@ func (st *ZerobusStream) Close() error {
 
 	err := streamClose(ptr)
 	streamFree(ptr) // Always free to prevent resource leaks
+	// Close waited for pending AckCallback calls (up to CallbackMaxWaitTimeMs)
+	// and free dropped the rest; any call still arriving now misses the lookup.
+	ackCallbacks.remove(st.ackKey)
+	st.ackKey = 0
 
 	return err
 }
