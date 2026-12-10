@@ -94,6 +94,10 @@ func TestUnaryBodySizeLimitCountsTheWholeBody(t *testing.T) {
 	if err == nil || err.Error() != want {
 		t.Fatalf("6-byte limit: got %v, want %q", err, want)
 	}
+	var ve *zerobus.ValidationError
+	if !errors.As(err, &ve) || ve.Kind != zerobus.ValidationPayloadTooLarge || ve.RecordIndex != -1 {
+		t.Errorf("6-byte limit: got %#v, want ValidationPayloadTooLarge at index -1", ve)
+	}
 	// The limit is checked before the records are parsed.
 	if _, err := zerobus.BuildUnaryBody(recs("{not json"), 5); err == nil || !strings.Contains(err.Error(), "payload too large") {
 		t.Fatalf("unparsed record: got %v, want a payload-too-large error", err)

@@ -505,8 +505,8 @@ type ValidationError struct {
 	problem        string
 }
 
-// Error returns the validation message without the "zerobus: IngestRecords: "
-// prefix that the wrapping *Error adds.
+// Error returns the validation message without the "zerobus: <Op>: " prefix
+// that the wrapping *Error adds.
 func (e *ValidationError) Error() string {
 	switch e.Kind {
 	case ValidationPayloadTooLarge:
