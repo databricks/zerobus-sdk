@@ -1713,6 +1713,135 @@ fn test_callback_ack_bridge_null_callbacks_are_noops() {
     cb.on_error(2, "ignored");
 }
 
+extern "C" fn count_gate_ack(_offset: i64, user_data: *mut std::ffi::c_void) {
+    let count = unsafe { &*(user_data as *const std::sync::atomic::AtomicUsize) };
+    count.fetch_add(1, AtomicOrdering::SeqCst);
+}
+
+extern "C" fn count_gate_error(
+    _offset: i64,
+    _message: *const c_char,
+    user_data: *mut std::ffi::c_void,
+) {
+    count_gate_ack(0, user_data);
+}
+
+#[test]
+fn test_ack_gate_skips_callbacks_after_last_handle_is_released() {
+    let count = std::sync::atomic::AtomicUsize::new(0);
+    let cb = CallbackAckCallback::new(
+        Some(count_gate_ack),
+        Some(count_gate_error),
+        (&count as *const std::sync::atomic::AtomicUsize)
+            .cast_mut()
+            .cast(),
+    );
+    cb.gate().release_handle();
+    cb.on_ack(1);
+    cb.on_error(1, "error");
+    assert_eq!(count.load(AtomicOrdering::SeqCst), 0);
+}
+
+#[test]
+fn test_ack_gate_release_inside_callback_returns() {
+    struct Context {
+        gate: Option<std::sync::Arc<crate::common::AckGate>>,
+        calls: usize,
+    }
+
+    extern "C" fn release_gate(_offset: i64, user_data: *mut std::ffi::c_void) {
+        let context = unsafe { &mut *(user_data as *mut Context) };
+        context.calls += 1;
+        context.gate.as_ref().unwrap().release_handle();
+    }
+
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut context = Box::new(Context {
+            gate: None,
+            calls: 0,
+        });
+        let cb = CallbackAckCallback::new(
+            Some(release_gate),
+            None,
+            (&mut *context as *mut Context).cast(),
+        );
+        context.gate = Some(std::sync::Arc::clone(cb.gate()));
+        cb.on_ack(1);
+        cb.on_ack(2);
+        sender.send(context.calls).unwrap();
+    });
+    assert_eq!(receiver.recv_timeout(Duration::from_secs(10)).unwrap(), 1);
+}
+
+#[test]
+fn test_ack_gate_reentrant_release_waits_for_other_threads() {
+    struct Context {
+        gate: std::sync::OnceLock<std::sync::Arc<crate::common::AckGate>>,
+        entered: mpsc::Sender<()>,
+        release_other: std::sync::Mutex<mpsc::Receiver<()>>,
+        releasing: mpsc::Sender<()>,
+        returned: mpsc::Sender<()>,
+    }
+
+    extern "C" fn on_ack(offset: i64, user_data: *mut std::ffi::c_void) {
+        let context = unsafe { &*(user_data as *const Context) };
+        if offset == 1 {
+            let _ = context.entered.send(());
+            let _ = context
+                .release_other
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10));
+        } else {
+            let _ = context.releasing.send(());
+            let gate = context.gate.get().unwrap();
+            gate.release_handle();
+            gate.release_handle();
+            let _ = context.returned.send(());
+        }
+    }
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let (releasing_tx, releasing_rx) = mpsc::channel();
+    let (returned_tx, returned_rx) = mpsc::channel();
+    let context = Box::into_raw(Box::new(Context {
+        gate: std::sync::OnceLock::new(),
+        entered: entered_tx,
+        release_other: std::sync::Mutex::new(release_rx),
+        releasing: releasing_tx,
+        returned: returned_tx,
+    }));
+    let callback =
+        std::sync::Arc::new(CallbackAckCallback::new(Some(on_ack), None, context.cast()));
+    assert!(unsafe { &*context }
+        .gate
+        .set(std::sync::Arc::clone(callback.gate()))
+        .is_ok());
+    callback.gate().acquire_handle();
+
+    let other = std::sync::Arc::clone(&callback);
+    let other_thread = std::thread::spawn(move || other.on_ack(1));
+    entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let releasing = std::sync::Arc::clone(&callback);
+    let releasing_thread = std::thread::spawn(move || releasing.on_ack(2));
+    releasing_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let returned_early = returned_rx.recv_timeout(Duration::from_millis(200)).is_ok();
+    release_tx.send(()).unwrap();
+    if !returned_early {
+        returned_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+    other_thread.join().unwrap();
+    releasing_thread.join().unwrap();
+    drop(callback);
+    drop(unsafe { Box::from_raw(context) });
+    assert!(
+        !returned_early,
+        "reentrant release returned while another callback was running"
+    );
+}
+
 #[test]
 fn test_default_config_has_no_ack_callback() {
     let config = zerobus_get_default_config();
