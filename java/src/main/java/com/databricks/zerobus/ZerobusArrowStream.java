@@ -126,15 +126,16 @@ public class ZerobusArrowStream implements AutoCloseable {
    *
    * <p>The batch schema must match the schema used to create this stream.
    *
-   * @param batch the Arrow record batch to ingest, or null for a no-op
+   * @param batch the Arrow record batch to ingest, or null for a no-op on an open stream
    * @return the offset ID assigned to this batch, or empty if batch is null
-   * @throws ZerobusException if the stream is closed, the schema doesn't match, or an error occurs
+   * @throws NonRetriableException if the stream is closed
+   * @throws ZerobusException if the schema doesn't match or an error occurs
    */
   public Optional<Long> ingestBatch(VectorSchemaRoot batch) throws ZerobusException {
+    ensureOpen();
     if (batch == null || batch.getRowCount() == 0) {
       return Optional.empty();
     }
-    ensureOpen();
     byte[] ipcBytes = serializeBatchToIpc(batch);
     return Optional.of(nativeIngestBatch(nativeHandle, ipcBytes));
   }
@@ -145,6 +146,7 @@ public class ZerobusArrowStream implements AutoCloseable {
    * Waits for a specific offset to be acknowledged by the server.
    *
    * @param offset the offset to wait for (as returned by {@link #ingestBatch})
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if an error occurs or the wait times out
    */
   public void waitForOffset(long offset) throws ZerobusException {
@@ -157,6 +159,7 @@ public class ZerobusArrowStream implements AutoCloseable {
    *
    * <p>Blocks until all batches that were ingested before this call are acknowledged by the server.
    *
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if an error occurs or the flush times out
    */
   public void flush() throws ZerobusException {
@@ -356,12 +359,17 @@ public class ZerobusArrowStream implements AutoCloseable {
     }
   }
 
+  /**
+   * Ensures the stream is open.
+   *
+   * @throws NonRetriableException if the stream is closed
+   */
   private void ensureOpen() throws ZerobusException {
     if (nativeHandle == 0) {
-      throw new ZerobusException("Arrow stream is closed");
+      throw new NonRetriableException("Arrow stream is closed");
     }
     if (nativeIsClosed(nativeHandle)) {
-      throw new ZerobusException("Arrow stream is closed");
+      throw new NonRetriableException("Arrow stream is closed");
     }
   }
 

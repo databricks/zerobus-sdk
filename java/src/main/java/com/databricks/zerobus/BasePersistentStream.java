@@ -131,7 +131,8 @@ abstract class BasePersistentStream implements AutoCloseable {
    *
    * @param payload the encoded record bytes
    * @return the offset ID assigned to this record
-   * @throws ZerobusException if the stream is closed or an error occurs
+   * @throws NonRetriableException if the stream is closed
+   * @throws ZerobusException if an error occurs
    */
   protected final long ingestEncoded(byte[] payload) throws ZerobusException {
     ensureOpen();
@@ -144,13 +145,14 @@ abstract class BasePersistentStream implements AutoCloseable {
    *
    * @param payloads the encoded record byte arrays
    * @return the batch offset ID, or empty if {@code payloads} is empty
-   * @throws ZerobusException if the stream is closed or an error occurs
+   * @throws NonRetriableException if the stream is closed
+   * @throws ZerobusException if an error occurs
    */
   protected final Optional<Long> ingestEncoded(List<byte[]> payloads) throws ZerobusException {
+    ensureOpen();
     if (payloads.isEmpty()) {
       return Optional.empty();
     }
-    ensureOpen();
     return Optional.of(nativeIngestRecordsOffset(nativeHandle, payloads));
   }
 
@@ -164,6 +166,7 @@ abstract class BasePersistentStream implements AutoCloseable {
    * record in a tight loop limits throughput to one record per round-trip.)
    *
    * @param offset the offset to wait for (typically the last offset returned by an ingest loop)
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if an error occurs or the wait times out
    */
   public void waitForOffset(long offset) throws ZerobusException {
@@ -178,6 +181,7 @@ abstract class BasePersistentStream implements AutoCloseable {
    * once (after a bounded batch, or periodically for a long-running stream). It returns once
    * everything queued so far is acknowledged.
    *
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if an error occurs or the flush times out
    */
   public void flush() throws ZerobusException {
@@ -253,14 +257,14 @@ abstract class BasePersistentStream implements AutoCloseable {
   /**
    * Ensures the stream is open.
    *
-   * @throws ZerobusException if the stream is closed
+   * @throws NonRetriableException if the stream is closed
    */
   protected void ensureOpen() throws ZerobusException {
     if (nativeHandle == 0) {
-      throw new ZerobusException("Stream is closed");
+      throw new NonRetriableException("Stream is closed");
     }
     if (nativeIsClosed(nativeHandle)) {
-      throw new ZerobusException("Stream is closed");
+      throw new NonRetriableException("Stream is closed");
     }
   }
 

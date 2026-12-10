@@ -570,7 +570,9 @@ public class ArrowIntegrationTest {
       try (VectorSchemaRoot batch = VectorSchemaRoot.create(SCHEMA, allocator)) {
         fillBatch(batch, "test-after-close", 1);
 
-        assertThrows(ZerobusException.class, () -> stream.ingestBatch(batch));
+        ZerobusException e = assertThrows(ZerobusException.class, () -> stream.ingestBatch(batch));
+        assertEquals(NonRetriableException.class, e.getClass());
+        assertEquals("Arrow stream is closed", e.getMessage());
       }
 
       System.out.println("Arrow ingest after close: correctly throws");
