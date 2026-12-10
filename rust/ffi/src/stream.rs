@@ -1127,20 +1127,17 @@ pub extern "C" fn zerobus_sdk_recreate_stream(
 
         // The new stream shares the old stream's ack callback, so it needs a
         // handle on the same gate. Take it now, before the old stream can be
-        // freed, and give it back if the recreate fails.
-        let gate = stream_ack_gate(stream_ref);
-        if let Some(gate) = gate {
-            gate.acquire_handle();
-        }
+        // freed; it is given back if the recreate fails or panics.
+        let gate_handle = RecreateGateHandle::acquire(stream_ref);
         let res = RUNTIME.block_on(async {
             let new_stream = sdk_ref.recreate_stream(stream_ref).await?;
             let arc = Arc::new(new_stream);
             Ok::<*mut CZerobusStream, ZerobusError>(Arc::into_raw(arc) as *mut CZerobusStream)
         });
-        if res.is_err() {
-            if let Some(gate) = gate {
-                gate.release_handle();
-            }
+        if res.is_ok() {
+            gate_handle.keep();
+        } else {
+            drop(gate_handle);
         }
 
         match res {
@@ -1183,15 +1180,15 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
         let stream_arc = unsafe { clone_stream_arc(stream) };
         // The new stream shares the old stream's ack callback, so it needs a
         // handle on the same gate. Take it now: the caller may free the old
-        // stream before the recreate completes.
-        if let Some(gate) = stream_ack_gate(&stream_arc) {
-            gate.acquire_handle();
-        }
+        // stream before the recreate completes. It is given back if the
+        // recreate fails or the task panics.
+        let gate_handle = RecreateGateHandle::acquire(&stream_arc);
         let callback_user_data = SendPtr::new(user_data);
         RUNTIME.spawn(async move {
             let callback_result = match validate_sdk_ptr(sdk_ptr.get()) {
                 Ok(sdk_ref) => match sdk_ref.recreate_stream(stream_arc.as_ref()).await {
                     Ok(new_stream) => {
+                        gate_handle.keep();
                         let stream_ptr = Arc::into_raw(Arc::new(new_stream)) as *mut CZerobusStream;
                         invoke_create_stream_async_callback(
                             callback,
@@ -1213,12 +1210,10 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
             };
 
             // The recreate failed, so give back the handle taken for the new
-            // stream. If the old stream was freed meanwhile, this is the last
-            // handle: it closes the gate and waits for a running callback,
-            // which blocks this worker.
-            if let Some(gate) = stream_ack_gate(&stream_arc) {
-                tokio::task::block_in_place(|| gate.release_handle());
-            }
+            // stream before the completion callback. If the old stream was
+            // freed meanwhile, this is the last handle: it closes the gate and
+            // waits for a running callback.
+            drop(gate_handle);
             invoke_create_stream_async_callback(
                 callback,
                 ptr::null_mut(),
