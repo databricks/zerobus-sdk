@@ -73,6 +73,8 @@ typedef struct CStreamConfigurationOptions {
     AckOnAckCallback ack_on_ack;
     AckOnErrorCallback ack_on_error;
     void *ack_user_data;
+    bool has_create_retries;
+    uint32_t create_retries;
 } CStreamConfigurationOptions;
 
 // Forward declare functions we need
@@ -415,7 +417,7 @@ func convertConfigToC(opts *StreamConfigurationOptions) C.CStreamConfigurationOp
 		hasStreamPausedMaxWait = C.bool(true)
 	}
 
-	return C.CStreamConfigurationOptions{
+	config := C.CStreamConfigurationOptions{
 		max_inflight_requests:              C.size_t(maxInflight),
 		recovery:                           C.bool(recovery),
 		recovery_timeout_ms:                C.uint64_t(recoveryTimeout),
@@ -433,6 +435,11 @@ func convertConfigToC(opts *StreamConfigurationOptions) C.CStreamConfigurationOp
 		ack_on_error:  nil,
 		ack_user_data: nil,
 	}
+	if opts.CreateRetries != nil {
+		config.has_create_retries = C.bool(true)
+		config.create_retries = C.uint32_t(*opts.CreateRetries)
+	}
+	return config
 }
 
 // setBuilderString wraps the cgo allocate/set/free boilerplate used by the C

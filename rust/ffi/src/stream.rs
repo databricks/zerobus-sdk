@@ -39,6 +39,11 @@ fn apply_c_stream_options<'a>(
             None
         });
 
+    let builder = match optional_create_retries(c.has_create_retries, c.create_retries) {
+        Some(retries) => builder.create_retries(retries),
+        None => builder,
+    };
+
     // Register the ack callback only when the caller supplied a function pointer.
     if c.ack_on_ack.is_some() || c.ack_on_error.is_some() {
         builder.ack_callback(Arc::new(CallbackAckCallback::new(
@@ -517,9 +522,9 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
 /// cannot be refreshed, so once it expires or is revoked, creating or recovering
 /// the stream fails with a non-retryable authentication error
 /// (`is_retryable == false`). That failure is immediate: the one-shot
-/// credential-refresh retry that OAuth streams get at creation is skipped,
-/// because a PAT cannot be refreshed. The workspace URL is not used for PAT
-/// streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
+/// credential-refresh retry available to OAuth streams when first-open retries
+/// are enabled is skipped, because a PAT cannot be refreshed. The workspace URL
+/// is not used for PAT streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
 /// passed as `zerobus_sdk_new`'s `unity_catalog_url`). Not available for Arrow
 /// Flight streams yet; use `zerobus_sdk_create_arrow_stream` or
 /// `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
@@ -626,9 +631,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
 /// cannot be refreshed, so once it expires or is revoked, creating or recovering
 /// the stream fails with a non-retryable authentication error
 /// (`is_retryable == false`). That failure is immediate: the one-shot
-/// credential-refresh retry that OAuth streams get at creation is skipped,
-/// because a PAT cannot be refreshed. The workspace URL is not used for PAT
-/// streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
+/// credential-refresh retry available to OAuth streams when first-open retries
+/// are enabled is skipped, because a PAT cannot be refreshed. The workspace URL
+/// is not used for PAT streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
 /// passed as `zerobus_sdk_new`'s `unity_catalog_url`). Not available for Arrow
 /// Flight streams yet; use `zerobus_sdk_create_arrow_stream` or
 /// `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
@@ -2295,5 +2300,7 @@ pub extern "C" fn zerobus_get_default_config() -> CStreamConfigurationOptions {
         ack_on_ack: None,
         ack_on_error: None,
         ack_user_data: ptr::null_mut(),
+        has_create_retries: false,
+        create_retries: 0,
     }
 }

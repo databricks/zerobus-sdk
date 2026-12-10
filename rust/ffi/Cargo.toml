@@ -49,6 +49,10 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 [dev-dependencies]
+zerobus-test-support = { path = "../test-support" }
+tonic.workspace = true
+tokio = { workspace = true, features = ["net"] }
+tokio-stream = { workspace = true, features = ["net"] }
 arrow-array = { workspace = true, features = ["ffi"] }
 arrow-schema = { workspace = true, features = ["ffi"] }
 

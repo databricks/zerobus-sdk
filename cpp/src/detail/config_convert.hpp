@@ -24,6 +24,8 @@ inline CStreamConfigurationOptions to_c(const StreamOptions& opts) {
   c.recovery_timeout_ms = opts.recovery_timeout_ms;
   c.recovery_backoff_ms = opts.recovery_backoff_ms;
   c.recovery_retries = opts.recovery_retries;
+  c.has_create_retries = opts.create_retries.has_value();
+  c.create_retries = opts.create_retries.value_or(0);
   c.server_lack_of_ack_timeout_ms = opts.server_lack_of_ack_timeout_ms;
   c.flush_timeout_ms = opts.flush_timeout_ms;
   c.record_type = static_cast<std::int32_t>(opts.record_type);
@@ -76,6 +78,8 @@ inline CArrowStreamConfigurationOptions to_c(const ArrowStreamOptions& opts) {
   c.recovery_timeout_ms = opts.recovery_timeout_ms;
   c.recovery_backoff_ms = opts.recovery_backoff_ms;
   c.recovery_retries = opts.recovery_retries;
+  c.has_create_retries = opts.create_retries.has_value();
+  c.create_retries = opts.create_retries.value_or(0);
   c.server_lack_of_ack_timeout_ms = opts.server_lack_of_ack_timeout_ms;
   c.flush_timeout_ms = opts.flush_timeout_ms;
   c.connection_timeout_ms = opts.connection_timeout_ms;

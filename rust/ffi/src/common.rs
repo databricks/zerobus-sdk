@@ -128,9 +128,14 @@ impl CResult {
 #[derive(Clone, Copy)]
 pub struct CStreamConfigurationOptions {
     pub max_inflight_requests: usize,
+    /// Enable reconnects. When create retries are unset, disabling recovery also
+    /// disables retries on the first open. An explicit create retry count still
+    /// applies to the first open when recovery is disabled.
     pub recovery: bool,
     pub recovery_timeout_ms: u64,
     pub recovery_backoff_ms: u64,
+    /// Reconnect retry count; also used for first open when create retries are
+    /// unset and recovery is enabled. Default: 4.
     pub recovery_retries: u32,
     pub server_lack_of_ack_timeout_ms: u64,
     pub flush_timeout_ms: u64,
@@ -162,6 +167,20 @@ pub struct CStreamConfigurationOptions {
         ),
     >,
     pub ack_user_data: *mut std::ffi::c_void,
+    /// Whether create_retries is set. False (default) uses recovery_retries
+    /// for first open when recovery is enabled, otherwise no retries.
+    pub has_create_retries: bool,
+    /// First-open retry count when has_create_retries is true: up to this many
+    /// retries; 0 fails fast, including on auth rejection without credential
+    /// refresh. `zerobus_sdk_recreate_stream` is also a first open and uses this
+    /// setting. Reconnects still use recovery_retries when recovery is enabled. Each
+    /// first-open attempt is bounded by recovery_timeout_ms, and each retry waits as
+    /// recovery_backoff_ms sets; both apply even with recovery disabled.
+    pub create_retries: u32,
+}
+
+pub(crate) fn optional_create_retries(has: bool, value: u32) -> Option<u32> {
+    has.then_some(value)
 }
 
 // Safety: this POD struct only carries scalars, function pointers, and an
@@ -210,7 +229,9 @@ pub struct CHeader {
 ///
 /// `error_message` is null on success. A plain message reports a permanent
 /// error; a message built by `zerobus_alloc_retryable_error_message` reports a
-/// temporary error the SDK retries when recovery is enabled.
+/// temporary error. First-open retries follow `create_retries` (or, when unset,
+/// `recovery_retries` if recovery is enabled); reconnect retries follow recovery
+/// and `recovery_retries`.
 /// `zerobus_alloc_cstring` can return null. Store a non-null message on failure,
 /// because a null `error_message` means success.
 ///
@@ -228,8 +249,8 @@ pub struct CHeaders {
 /// Function pointer type for the headers provider callback.
 /// The callback should return a CHeaders struct.
 /// A plain `error_message` reports a permanent error; one built with
-/// `zerobus_alloc_retryable_error_message` reports a temporary error the SDK
-/// retries when recovery is enabled.
+/// `zerobus_alloc_retryable_error_message` reports a temporary error. Retry
+/// limits follow the first-open and reconnect options described by `CHeaders`.
 /// The SDK frees the returned CHeaders (see `CHeaders`); the callback must not.
 pub type HeadersProviderCallback = extern "C" fn(user_data: *mut std::ffi::c_void) -> CHeaders;
 
@@ -470,9 +491,9 @@ pub extern "C" fn zerobus_alloc_cstring(data: *const u8, len: usize) -> *mut c_c
 const RETRYABLE_ERROR_MARKER: &str = "\x1fzerobus:retryable\x1f";
 
 /// Build a retryable error message for a headers callback to store in
-/// `CHeaders.error_message`, reporting a temporary failure the SDK retries when
-/// recovery is enabled (a message from `zerobus_alloc_cstring` reports a
-/// permanent error).
+/// `CHeaders.error_message`, reporting a temporary failure. Retry limits follow
+/// the first-open and reconnect options described by `CHeaders` (a message from
+/// `zerobus_alloc_cstring` reports a permanent error).
 ///
 /// The result is `len` bytes from `data` prefixed with a private marker the SDK
 /// strips. A null `data` or `len` of 0 yields a marker-only message. Interior

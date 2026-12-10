@@ -119,6 +119,11 @@ fn apply_persistent_options<'a>(
             None
         });
 
+    let builder = match optional_create_retries(c.has_create_retries, c.create_retries) {
+        Some(retries) => builder.create_retries(retries),
+        None => builder,
+    };
+
     if c.ack_on_ack.is_some() || c.ack_on_error.is_some() {
         Ok(builder.ack_callback(Arc::new(CallbackAckCallback::new(
             c.ack_on_ack,

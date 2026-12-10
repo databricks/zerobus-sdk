@@ -93,9 +93,10 @@ synchronous and an asynchronous entry point:
 | Personal access token (Private Preview, `pat-auth` feature) | `zerobus_sdk_create_stream_with_pat`, `zerobus_sdk_create_stream_with_pat_async` |
 
 A headers provider callback reports a temporary failure when it stores the
-message from `zerobus_alloc_retryable_error_message` in `CHeaders.error_message`;
-the SDK retries it when recovery is enabled. A message from
-`zerobus_alloc_cstring` still reports a permanent, non-retryable error.
+message from `zerobus_alloc_retryable_error_message` in `CHeaders.error_message`.
+First-open retries use `create_retries` (or `recovery_retries` when unset and
+recovery is enabled); reconnect retries follow recovery and `recovery_retries`.
+A message from `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
 
 **Private Preview:** PAT authentication for Zerobus requires server-side
 enablement and is opt-in at build time. The two entry points are exported only
@@ -106,9 +107,9 @@ prebuilt release libraries do not include them. Create the PAT with the
 sent as a bearer token and cannot be refreshed, so once it expires or is
 revoked, creating or recovering the stream fails with a non-retryable
 authentication error (`is_retryable == false`). That failure is immediate: the
-one-shot credential-refresh retry that OAuth streams get at creation is
-skipped, because a PAT cannot be refreshed. The workspace URL is not used for
-PAT streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
+one-shot credential-refresh retry available to OAuth streams when first-open
+retries are enabled is skipped, because a PAT cannot be refreshed. The workspace
+URL is not used for PAT streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
 passed as `zerobus_sdk_new`'s `unity_catalog_url`). PATs are not available for
 Arrow Flight streams yet: use `zerobus_sdk_create_arrow_stream` (OAuth) or
 `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
@@ -137,6 +138,25 @@ private static extern IntPtr zerobus_sdk_new(string endpoint, string ucUrl, ref 
 
 // Link with -lzerobus_ffi
 ```
+
+### Stream retry configuration
+
+`CStreamConfigurationOptions` and `CArrowStreamConfigurationOptions` both
+use these retry fields:
+
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `recovery_retries` | 4 | Reconnect retries; also first-open retries when `has_create_retries` is false and recovery is enabled |
+| `has_create_retries`, `create_retries` | false, 0 | When present, `create_retries` allows up to this many first-open retries independently of recovery. When absent, use `recovery_retries` with recovery on, otherwise none. Zero fails fast (including auth rejection without refresh); reconnects still use `recovery_retries` when enabled |
+
+For gRPC streams, `zerobus_sdk_recreate_stream` is also a first open and uses the
+stream's saved retry options.
+
+The appended fields change struct sizes. A binary compiled against an older
+`zerobus.h` is not binary-compatible with this library: the library reads and
+writes the larger structs. Mixing an old binary with the new library, or a new
+binary with an old library, can corrupt memory. Recompile callers against the
+matching header and library; update any hand-mirrored struct layouts too.
 
 ### SDK connection ownership
 

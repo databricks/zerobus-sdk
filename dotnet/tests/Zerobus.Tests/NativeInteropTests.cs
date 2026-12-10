@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Databricks.Zerobus;
 using Databricks.Zerobus.Native;
 using NUnit.Framework;
@@ -7,6 +8,54 @@ namespace Databricks.Zerobus.Tests;
 [TestFixture]
 public class NativeInteropTests
 {
+    [TestCase(null, false, 0U)]
+    [TestCase(0U, true, 0U)]
+    [TestCase(3U, true, 3U)]
+    public void ConvertConfig_CreateRetries_PreservesPresence(uint? retries, bool hasValue, uint value)
+    {
+        var native = NativeInterop.ConvertConfig(StreamConfigurationOptions.Default with { CreateRetries = retries });
+        Assert.That(native.HasCreateRetries, Is.EqualTo(hasValue));
+        Assert.That(native.CreateRetries, Is.EqualTo(value));
+    }
+
+    [Test]
+    public void ConvertConfig_NullOptions_LeavesCreateRetriesUnset()
+    {
+        Assert.That(NativeInterop.ConvertConfig(null).HasCreateRetries, Is.False);
+        Assert.That(NativeInterop.ConvertConfig(new StreamConfigurationOptions()).HasCreateRetries, Is.False);
+    }
+
+    [Test]
+    public void CStreamConfigurationOptions_LayoutMatches64BitCAbi()
+    {
+        if (IntPtr.Size != 8)
+            Assert.Ignore("Offsets are for 64-bit C ABI");
+
+        Assert.That(Marshal.SizeOf<CStreamConfigurationOptions>(), Is.EqualTo(128));
+        var offsets = new (string Name, int Offset)[]
+        {
+            (nameof(CStreamConfigurationOptions.MaxInflightRequests), 0),
+            (nameof(CStreamConfigurationOptions.Recovery), 8),
+            (nameof(CStreamConfigurationOptions.RecoveryTimeoutMs), 16),
+            (nameof(CStreamConfigurationOptions.RecoveryBackoffMs), 24),
+            (nameof(CStreamConfigurationOptions.RecoveryRetries), 32),
+            (nameof(CStreamConfigurationOptions.ServerLackOfAckTimeoutMs), 40),
+            (nameof(CStreamConfigurationOptions.FlushTimeoutMs), 48),
+            (nameof(CStreamConfigurationOptions.RecordType), 56),
+            (nameof(CStreamConfigurationOptions.StreamPausedMaxWaitTimeMs), 64),
+            (nameof(CStreamConfigurationOptions.HasStreamPausedMaxWaitTimeMs), 72),
+            (nameof(CStreamConfigurationOptions.CallbackMaxWaitTimeMs), 80),
+            (nameof(CStreamConfigurationOptions.HasCallbackMaxWaitTimeMs), 88),
+            (nameof(CStreamConfigurationOptions.AckOnAck), 96),
+            (nameof(CStreamConfigurationOptions.AckOnError), 104),
+            (nameof(CStreamConfigurationOptions.AckUserData), 112),
+            (nameof(CStreamConfigurationOptions.HasCreateRetries), 120),
+            (nameof(CStreamConfigurationOptions.CreateRetries), 124),
+        };
+        foreach (var (name, offset) in offsets)
+            Assert.That(Marshal.OffsetOf<CStreamConfigurationOptions>(name).ToInt32(), Is.EqualTo(offset), name);
+    }
+
     [Test]
     public void ConvertConfig_CustomOptions_AppliesValues()
     {

@@ -21,6 +21,443 @@ use std::ptr;
 use std::sync::mpsc;
 use std::time::Duration;
 
+#[test]
+fn create_retries_defaults_and_zeroed_configs_are_unset() {
+    let grpc = zerobus_get_default_config();
+    let arrow = crate::zerobus_arrow_get_default_config();
+    assert!(!grpc.has_create_retries);
+    assert!(!arrow.has_create_retries);
+    // These C structs contain only zero-valid scalars, nullable pointers and callbacks.
+    let zero_grpc: crate::CStreamConfigurationOptions = unsafe { std::mem::zeroed() };
+    let zero_arrow: crate::CArrowStreamConfigurationOptions = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        crate::common::optional_create_retries(
+            zero_grpc.has_create_retries,
+            zero_grpc.create_retries
+        ),
+        None
+    );
+    assert_eq!(
+        crate::common::optional_create_retries(
+            zero_arrow.has_create_retries,
+            zero_arrow.create_retries
+        ),
+        None
+    );
+    for value in [0, 3] {
+        assert_eq!(
+            crate::common::optional_create_retries(true, value),
+            Some(value)
+        );
+        assert_eq!(crate::common::optional_create_retries(false, value), None);
+    }
+}
+
+// Bind before spawning the server so tests don't need a startup sleep.
+fn start_ffi_mock_server() -> (
+    Arc<zerobus_test_support::mock_grpc::MockZerobusServer>,
+    String,
+    tokio::task::JoinHandle<()>,
+) {
+    use zerobus_test_support::databricks::zerobus::zerobus_server::ZerobusServer;
+    use zerobus_test_support::mock_grpc::MockZerobusServer;
+
+    crate::common::RUNTIME.block_on(async {
+        let server = Arc::new(MockZerobusServer::new());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let service = ZerobusServer::from_arc(Arc::clone(&server));
+        let task = tokio::spawn(async move {
+            tonic::transport::Server::builder()
+                .add_service(service)
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+                .await
+                .unwrap();
+        });
+        (server, url, task)
+    })
+}
+
+#[test]
+fn create_retries_reaches_grpc_builder() {
+    use zerobus_test_support::mock_grpc::MockResponse;
+    let default_attempts = zerobus_get_default_config().recovery_retries as usize + 1;
+    for (recovery, setting, expected_attempts) in [
+        (true, None, default_attempts),
+        (true, Some(0), 1),
+        (true, Some(3), 4),
+        (false, None, 1),
+        (false, Some(3), 4),
+    ] {
+        let (server, url, server_task) = start_ffi_mock_server();
+        crate::common::RUNTIME.block_on(
+            server.inject_responses(
+                "catalog.schema.table",
+                (0..=expected_attempts)
+                    .map(|_| MockResponse::Error {
+                        status: tonic::Status::unavailable("refused open"),
+                        delay_ms: 0,
+                    })
+                    .collect(),
+            ),
+        );
+        let endpoint = CString::new(url).unwrap();
+        let builder = zerobus_sdk_builder_new();
+        zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+        zerobus_sdk_builder_disable_tls(builder);
+        let mut build_result = CResult::success();
+        let sdk = zerobus_sdk_builder_build(builder, &mut build_result);
+        assert!(build_result.success);
+        let mut opts = zerobus_get_default_config();
+        opts.record_type = 2;
+        opts.recovery = recovery;
+        opts.recovery_backoff_ms = 0;
+        opts.has_create_retries = setting.is_some();
+        opts.create_retries = setting.unwrap_or(0);
+        let table = CString::new("catalog.schema.table").unwrap();
+        let mut result = CResult::success();
+        let stream = zerobus_sdk_create_stream_with_headers_provider(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            empty_headers,
+            ptr::null_mut(),
+            None,
+            &opts,
+            &mut result,
+        );
+        assert!(stream.is_null());
+        assert!(!result.success);
+        zerobus_free_error_message(result.error_message);
+        let attempts = crate::common::RUNTIME
+            .block_on(server.get_create_requests())
+            .len();
+        zerobus_sdk_free(sdk);
+        server_task.abort();
+        assert_eq!(
+            attempts, expected_attempts,
+            "recovery {recovery}, setting {setting:?}"
+        );
+    }
+}
+
+/// Persistent `build()` and `resume()` forward `create_retries` to the core.
+///
+/// Requests are counted at the server: each persistent open RPC is one attempt.
+#[cfg(feature = "eos")]
+mod persistent_create_retries {
+    use super::empty_headers;
+    use crate::{
+        zerobus_free_error_message, zerobus_get_default_config, zerobus_sdk_builder_build,
+        zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
+        zerobus_sdk_create_persistent_stream_with_headers_provider, zerobus_sdk_free, CResult,
+    };
+    use std::ffi::CString;
+    use std::pin::Pin;
+    use std::ptr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio_stream::Stream;
+    use tonic::{Request, Response, Status, Streaming};
+    use zerobus_test_support::databricks::zerobus::zerobus_server::{Zerobus, ZerobusServer};
+    use zerobus_test_support::databricks::zerobus::{
+        EphemeralStreamRequest, EphemeralStreamResponse, InsertRecordsRequest,
+        InsertRecordsResponse, PersistentStreamRequest, PersistentStreamResponse,
+        RetireStreamRequest, RetireStreamResponse,
+    };
+
+    /// Counts persistent open RPCs and refuses each one with a retryable status.
+    struct RefusingOpenServer {
+        persistent_opens: AtomicUsize,
+    }
+
+    #[tonic::async_trait]
+    impl Zerobus for RefusingOpenServer {
+        type EphemeralStreamStream =
+            Pin<Box<dyn Stream<Item = Result<EphemeralStreamResponse, Status>> + Send>>;
+        type PersistentStreamStream =
+            Pin<Box<dyn Stream<Item = Result<PersistentStreamResponse, Status>> + Send>>;
+
+        async fn ephemeral_stream(
+            &self,
+            _request: Request<Streaming<EphemeralStreamRequest>>,
+        ) -> Result<Response<Self::EphemeralStreamStream>, Status> {
+            Err(Status::unimplemented(
+                "not used by persistent create_retries tests",
+            ))
+        }
+
+        async fn persistent_stream(
+            &self,
+            _request: Request<Streaming<PersistentStreamRequest>>,
+        ) -> Result<Response<Self::PersistentStreamStream>, Status> {
+            self.persistent_opens.fetch_add(1, Ordering::SeqCst);
+            Err(Status::unavailable("refused persistent open"))
+        }
+
+        async fn retire_stream(
+            &self,
+            _request: Request<RetireStreamRequest>,
+        ) -> Result<Response<RetireStreamResponse>, Status> {
+            Err(Status::unimplemented(
+                "not used by persistent create_retries tests",
+            ))
+        }
+
+        async fn insert_records(
+            &self,
+            _request: Request<InsertRecordsRequest>,
+        ) -> Result<Response<InsertRecordsResponse>, Status> {
+            Err(Status::unimplemented(
+                "not used by persistent create_retries tests",
+            ))
+        }
+    }
+
+    fn start_refusing_server() -> (Arc<RefusingOpenServer>, String, tokio::task::JoinHandle<()>) {
+        crate::common::RUNTIME.block_on(async {
+            let server = Arc::new(RefusingOpenServer {
+                persistent_opens: AtomicUsize::new(0),
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let service = ZerobusServer::from_arc(Arc::clone(&server));
+            let task = tokio::spawn(async move {
+                tonic::transport::Server::builder()
+                    .add_service(service)
+                    .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+                    .await
+                    .unwrap();
+            });
+            (server, url, task)
+        })
+    }
+
+    /// Opens a persistent stream (or resumes one) against a refusing server and
+    /// returns how many open requests reached it.
+    fn persistent_open_attempts(create_retries: Option<u32>, resume: bool) -> usize {
+        let (server, url, server_task) = start_refusing_server();
+        let endpoint = CString::new(url).unwrap();
+        let builder = zerobus_sdk_builder_new();
+        zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+        zerobus_sdk_builder_disable_tls(builder);
+        let mut result = CResult::success();
+        let sdk = zerobus_sdk_builder_build(builder, &mut result);
+        assert!(result.success);
+
+        let mut opts = zerobus_get_default_config();
+        assert!(opts.recovery);
+        assert!(opts.recovery_retries > 0);
+        opts.record_type = 2;
+        opts.recovery_backoff_ms = 0;
+        opts.has_create_retries = create_retries.is_some();
+        opts.create_retries = create_retries.unwrap_or(0);
+        let table = CString::new("catalog.schema.table").unwrap();
+        let resume_id = CString::new("persistent_stream_to_resume").unwrap();
+        let resume_ptr = if resume {
+            resume_id.as_ptr()
+        } else {
+            ptr::null()
+        };
+        let mut result = CResult::success();
+        let stream = zerobus_sdk_create_persistent_stream_with_headers_provider(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            empty_headers,
+            ptr::null_mut(),
+            None,
+            resume_ptr,
+            &opts,
+            &mut result,
+        );
+        assert!(stream.is_null());
+        assert!(!result.success);
+        zerobus_free_error_message(result.error_message);
+        let attempts = server.persistent_opens.load(Ordering::SeqCst);
+        zerobus_sdk_free(sdk);
+        server_task.abort();
+        attempts
+    }
+
+    #[test]
+    fn persistent_build_and_resume_use_create_retries() {
+        let default_attempts = zerobus_get_default_config().recovery_retries as usize + 1;
+        for (create_retries, expected_attempts) in
+            [(None, default_attempts), (Some(0), 1), (Some(2), 3)]
+        {
+            for resume in [false, true] {
+                assert_eq!(
+                    persistent_open_attempts(create_retries, resume),
+                    expected_attempts,
+                    "resume {resume}, create_retries {create_retries:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn temporary_headers_provider_failures_use_first_open_retry_budget() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Counts {
+        calls: AtomicUsize,
+        frees: AtomicUsize,
+    }
+    extern "C" fn temporary_error(user_data: *mut std::ffi::c_void) -> CHeaders {
+        let counts = unsafe { &*user_data.cast::<Counts>() };
+        counts.calls.fetch_add(1, Ordering::SeqCst);
+        let message = b"temporary headers failure";
+        CHeaders {
+            headers: ptr::null_mut(),
+            count: 0,
+            error_message: zerobus_alloc_retryable_error_message(message.as_ptr(), message.len()),
+        }
+    }
+    extern "C" fn free_counts(user_data: *mut std::ffi::c_void) {
+        let counts = unsafe { &*user_data.cast::<Counts>() };
+        counts.frees.fetch_add(1, Ordering::SeqCst);
+    }
+
+    for (recovery, setting, expected_attempts) in [
+        (true, None, 3),
+        (true, Some(0), 1),
+        (true, Some(1), 2),
+        (false, None, 1),
+        (false, Some(2), 3),
+    ] {
+        let (_server, url, server_task) = start_ffi_mock_server();
+        let endpoint = CString::new(url).unwrap();
+        let builder = zerobus_sdk_builder_new();
+        zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+        zerobus_sdk_builder_disable_tls(builder);
+        let mut result = CResult::success();
+        let sdk = zerobus_sdk_builder_build(builder, &mut result);
+        assert!(result.success);
+        // Leaked on purpose: the provider can be dropped on an SDK thread after
+        // the create call returns, so the callbacks must never see freed memory.
+        let counts: &'static Counts = Box::leak(Box::new(Counts {
+            calls: AtomicUsize::new(0),
+            frees: AtomicUsize::new(0),
+        }));
+        let mut opts = zerobus_get_default_config();
+        opts.record_type = 2;
+        opts.recovery = recovery;
+        opts.recovery_retries = 2;
+        opts.recovery_backoff_ms = 0;
+        opts.has_create_retries = setting.is_some();
+        opts.create_retries = setting.unwrap_or(0);
+        let table = CString::new("catalog.schema.table").unwrap();
+        let stream = zerobus_sdk_create_stream_with_headers_provider(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            temporary_error,
+            (counts as *const Counts).cast_mut().cast(),
+            Some(free_counts),
+            &opts,
+            &mut result,
+        );
+        assert!(stream.is_null());
+        assert!(!result.success);
+        assert!(result.is_retryable);
+        zerobus_free_error_message(result.error_message);
+        zerobus_sdk_free(sdk);
+        server_task.abort();
+        assert_eq!(
+            counts.calls.load(Ordering::SeqCst),
+            expected_attempts,
+            "recovery {recovery}, setting {setting:?}"
+        );
+        // `free_user_data` may run on an internal SDK thread once the last
+        // holder of the provider goes away, so wait for it, with a deadline.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while counts.frees.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            counts.frees.load(Ordering::SeqCst),
+            1,
+            "free_user_data must run exactly once (recovery {recovery}, setting {setting:?})"
+        );
+    }
+}
+
+#[test]
+fn recreate_stream_uses_saved_create_retries() {
+    use zerobus_test_support::mock_grpc::MockResponse;
+
+    let (server, url, server_task) = start_ffi_mock_server();
+    let endpoint = CString::new(url).unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+    zerobus_sdk_builder_disable_tls(builder);
+    let mut result = CResult::success();
+    let sdk = zerobus_sdk_builder_build(builder, &mut result);
+    assert!(result.success);
+    assert!(!sdk.is_null());
+
+    let mut opts = zerobus_get_default_config();
+    assert!(opts.recovery);
+    assert!(opts.recovery_retries > 0);
+    opts.record_type = 2;
+    opts.recovery_backoff_ms = 0;
+    opts.has_create_retries = true;
+    opts.create_retries = 0;
+    let table = CString::new("catalog.schema.table").unwrap();
+    let stream = zerobus_sdk_create_stream_with_headers_provider(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        empty_headers,
+        ptr::null_mut(),
+        None,
+        &opts,
+        &mut result,
+    );
+    assert!(result.success);
+    assert!(!stream.is_null());
+    assert!(crate::zerobus_stream_close(stream, &mut result));
+    assert!(result.success);
+
+    let before = crate::common::RUNTIME
+        .block_on(server.get_create_requests())
+        .len();
+    assert_eq!(before, 1);
+    crate::common::RUNTIME.block_on(
+        server.inject_responses(
+            "catalog.schema.table",
+            (0..=opts.recovery_retries + 1)
+                .map(|_| MockResponse::Error {
+                    status: tonic::Status::unavailable("refused reopen"),
+                    delay_ms: 0,
+                })
+                .collect(),
+        ),
+    );
+    let recreated = crate::zerobus_sdk_recreate_stream(sdk, stream, &mut result);
+    assert!(recreated.is_null());
+    assert!(!result.success);
+    assert!(result.is_retryable);
+    zerobus_free_error_message(result.error_message);
+    let after = crate::common::RUNTIME
+        .block_on(server.get_create_requests())
+        .len();
+    crate::zerobus_stream_free(stream);
+    zerobus_sdk_free(sdk);
+    server_task.abort();
+    assert_eq!(
+        after - before,
+        1,
+        "recreate must use the saved zero retry limit"
+    );
+}
+
 // Helper for c_str_to_string since it's private
 unsafe fn test_c_str_to_string(c_str: *const std::os::raw::c_char) -> Result<String, &'static str> {
     if c_str.is_null() {
@@ -706,6 +1143,189 @@ mod pat_auth {
         receiver
             .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
             .expect("callback should be invoked")
+    }
+
+    #[test]
+    fn pat_create_retries_apply_to_sync_and_async_and_rejected_pat_is_not_retried() {
+        use zerobus_test_support::mock_grpc::MockResponse;
+
+        for asynchronous in [false, true] {
+            for (recovery, retries, rejected_pat, expected_attempts) in [
+                (
+                    true,
+                    None,
+                    false,
+                    zerobus_get_default_config().recovery_retries as usize + 1,
+                ),
+                (true, Some(0), false, 1),
+                (true, Some(3), false, 4),
+                (false, None, false, 1),
+                (false, Some(3), false, 4),
+                (true, Some(3), true, 1),
+                (false, Some(3), true, 1),
+            ] {
+                let (server, url, server_task) = start_ffi_mock_server();
+                let table = CString::new("catalog.schema.table").unwrap();
+                let token = CString::new("test-pat").unwrap();
+                let status = if rejected_pat {
+                    tonic::Status::unauthenticated("rejected PAT")
+                } else {
+                    tonic::Status::unavailable("refused open")
+                };
+                crate::common::RUNTIME.block_on(
+                    server.inject_responses(
+                        "catalog.schema.table",
+                        (0..6)
+                            .map(|_| MockResponse::Error {
+                                status: status.clone(),
+                                delay_ms: 0,
+                            })
+                            .collect(),
+                    ),
+                );
+                let endpoint = CString::new(url).unwrap();
+                let builder = zerobus_sdk_builder_new();
+                zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+                zerobus_sdk_builder_disable_tls(builder);
+                let mut result = CResult::success();
+                let sdk = zerobus_sdk_builder_build(builder, &mut result);
+                assert!(result.success && !sdk.is_null());
+                let mut opts = json_stream_config();
+                opts.recovery = recovery;
+                opts.recovery_backoff_ms = 0;
+                opts.has_create_retries = retries.is_some();
+                opts.create_retries = retries.unwrap_or(0);
+
+                if asynchronous {
+                    let (user_data, receiver) = create_stream_outcome_channel();
+                    let started = zerobus_sdk_create_stream_with_pat_async(
+                        sdk,
+                        table.as_ptr(),
+                        ptr::null(),
+                        0,
+                        token.as_ptr(),
+                        &opts,
+                        send_create_stream_outcome,
+                        user_data,
+                        &mut result,
+                    );
+                    assert_create_stream_scheduled(started, user_data, &result, "PAT async");
+                    let (stream_is_null, success, retryable, _) = receiver
+                        .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+                        .expect("PAT create callback");
+                    assert!(stream_is_null && !success);
+                    assert_eq!(retryable, !rejected_pat);
+                } else {
+                    let stream = zerobus_sdk_create_stream_with_pat(
+                        sdk,
+                        table.as_ptr(),
+                        ptr::null(),
+                        0,
+                        token.as_ptr(),
+                        &opts,
+                        &mut result,
+                    );
+                    assert!(stream.is_null() && !result.success);
+                    assert_eq!(result.is_retryable, !rejected_pat);
+                    zerobus_free_error_message(result.error_message);
+                }
+                let attempts = crate::common::RUNTIME
+                    .block_on(server.get_create_requests())
+                    .len();
+                zerobus_sdk_free(sdk);
+                server_task.abort();
+                assert_eq!(attempts, expected_attempts,
+                    "async={asynchronous}, recovery={recovery}, retries={retries:?}, rejected_pat={rejected_pat}");
+            }
+        }
+    }
+
+    #[test]
+    fn pat_recreate_reuses_create_retry_limit_for_sync_and_async() {
+        use zerobus_test_support::mock_grpc::MockResponse;
+
+        for asynchronous in [false, true] {
+            for retries in [0, 3] {
+                let (server, url, server_task) = start_ffi_mock_server();
+                let endpoint = CString::new(url).unwrap();
+                let table = CString::new("catalog.schema.table").unwrap();
+                let token = CString::new("test-pat").unwrap();
+                let builder = zerobus_sdk_builder_new();
+                zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+                zerobus_sdk_builder_disable_tls(builder);
+                let mut result = CResult::success();
+                let sdk = zerobus_sdk_builder_build(builder, &mut result);
+                assert!(result.success && !sdk.is_null());
+                let mut opts = json_stream_config();
+                opts.recovery = false;
+                opts.recovery_backoff_ms = 0;
+                opts.has_create_retries = true;
+                opts.create_retries = retries;
+                let stream = zerobus_sdk_create_stream_with_pat(
+                    sdk,
+                    table.as_ptr(),
+                    ptr::null(),
+                    0,
+                    token.as_ptr(),
+                    &opts,
+                    &mut result,
+                );
+                assert!(result.success && !stream.is_null());
+                assert!(crate::zerobus_stream_close(stream, &mut result));
+                assert!(result.success);
+                let before = crate::common::RUNTIME
+                    .block_on(server.get_create_requests())
+                    .len();
+                assert_eq!(before, 1);
+                crate::common::RUNTIME.block_on(
+                    server.inject_responses(
+                        "catalog.schema.table",
+                        (0..5)
+                            .map(|_| MockResponse::Error {
+                                status: tonic::Status::unavailable("refused reopen"),
+                                delay_ms: 0,
+                            })
+                            .collect(),
+                    ),
+                );
+
+                if asynchronous {
+                    let (user_data, receiver) = create_stream_outcome_channel();
+                    let started = zerobus_sdk_recreate_stream_async(
+                        sdk,
+                        stream,
+                        send_create_stream_outcome,
+                        user_data,
+                        &mut result,
+                    );
+                    assert_create_stream_scheduled(
+                        started,
+                        user_data,
+                        &result,
+                        "PAT recreate async",
+                    );
+                    let (stream_is_null, success, retryable, _) = receiver
+                        .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+                        .expect("PAT recreate callback");
+                    assert!(stream_is_null && !success && retryable);
+                } else {
+                    let recreated = crate::zerobus_sdk_recreate_stream(sdk, stream, &mut result);
+                    assert!(recreated.is_null() && !result.success && result.is_retryable);
+                    zerobus_free_error_message(result.error_message);
+                }
+                let after = crate::common::RUNTIME
+                    .block_on(server.get_create_requests())
+                    .len();
+                zerobus_stream_free(stream);
+                zerobus_sdk_free(sdk);
+                server_task.abort();
+                assert_eq!(
+                    after - before,
+                    retries as usize + 1,
+                    "async={asynchronous}, retries={retries}"
+                );
+            }
+        }
     }
 
     #[test]
