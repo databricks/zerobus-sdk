@@ -45,6 +45,14 @@
   logical identity; workload identity federation caches by `client_id`. Ownership of
   `user_data` and `free_user_data` follows the headers-provider entry points
   ([#1069](https://github.com/databricks/zerobus-sdk/issues/1069)).
+- Added persistent (Eos) streams in development: `zerobus_sdk_create_persistent_stream`
+  and `zerobus_sdk_create_persistent_stream_with_headers_provider` open a stream. A
+  non-NULL `resume_stream_id` resumes the stream with that ID. The `zerobus_persistent_stream_*`
+  functions ingest (single and batch), flush, wait for an offset, close, free, and read
+  the stream ID and resume watermark. Only JSON and compiled protobuf records are
+  supported. Avro and unknown record types return a non-retryable error. The
+  `stream_paused_max_wait_time_ms` option has no effect on a persistent stream, which
+  reconnects at once after a server close signal. A set value is ignored with a warning. The persistent API can change in a minor release.
 
 - Added `zerobus_alloc_retryable_error_message`. A headers provider callback
   stores the returned message in `CHeaders.error_message` to report a
@@ -75,6 +83,9 @@
   system allocator, which frees the whole block and ignores the size on every
   supported platform. The fix makes the code meet Rust's allocation contract,
   so it stays correct if a size-aware allocator is ever used.
+- `zerobus_stream_ingest_proto_records` and its `_async` and `_nowait` variants now
+  accept a NULL pointer for a zero-length record, which Go passes for an empty
+  `[]byte`. Before, this was undefined behavior, and a debug build aborted.
 
 ### Documentation
 
@@ -127,5 +138,8 @@
   `zerobus_sdk_create_stream_with_federated_token`, and
   `zerobus_sdk_create_arrow_stream_with_federated_token`. The change to
   `zerobus.h` is additive.
+- Added the opaque `CZerobusPersistentStream` type and the persistent stream functions
+  listed above, behind the new off-by-default `eos` feature. `zerobus.h` declares them
+  under `#if defined(ZEROBUS_EOS)`, and no existing declaration changes.
 - Added `zerobus_alloc_retryable_error_message`. The `zerobus.h` change is
   additive; `CHeaders` keeps its layout.

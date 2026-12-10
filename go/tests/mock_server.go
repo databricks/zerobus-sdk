@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net"
@@ -70,6 +71,19 @@ type MockZerobusServer struct {
 	// Authentication headers observed on each incoming stream, in order.
 	streamAuths      []StreamAuth
 	streamAuthsMutex sync.Mutex
+
+	// Persistent (Eos) stream state, keyed by stream ID. A nil committed offset
+	// means nothing has been committed yet.
+	persistentStreams      map[string]*persistentStreamState
+	persistentOmitNextID   bool
+	persistentStreamsMutex sync.Mutex
+}
+
+// persistentStreamState is the durable state the mock keeps for one persistent stream.
+type persistentStreamState struct {
+	recordType pb.RecordType
+	descriptor []byte
+	committed  *int64
 }
 
 // StreamAuth is the authentication metadata one incoming stream carried.
@@ -81,9 +95,10 @@ type StreamAuth struct {
 // NewMockZerobusServer creates a new mock server
 func NewMockZerobusServer() *MockZerobusServer {
 	return &MockZerobusServer{
-		responses:       make(map[string][]MockResponse),
-		responseIndices: make(map[string]int),
-		maxOffsetSent:   -1,
+		responses:         make(map[string][]MockResponse),
+		responseIndices:   make(map[string]int),
+		maxOffsetSent:     -1,
+		persistentStreams: make(map[string]*persistentStreamState),
 	}
 }
 
@@ -118,6 +133,27 @@ func (m *MockZerobusServer) GetStreamAuths() []StreamAuth {
 	m.streamAuthsMutex.Lock()
 	defer m.streamAuthsMutex.Unlock()
 	return append([]StreamAuth(nil), m.streamAuths...)
+}
+
+// PersistentCommittedOffset returns the offset the server has committed for a
+// persistent stream, and whether one exists. A stream that has committed nothing
+// returns false.
+func (m *MockZerobusServer) PersistentCommittedOffset(streamID string) (int64, bool) {
+	m.persistentStreamsMutex.Lock()
+	defer m.persistentStreamsMutex.Unlock()
+	state, ok := m.persistentStreams[streamID]
+	if !ok || state.committed == nil {
+		return 0, false
+	}
+	return *state.committed, true
+}
+
+// OmitNextPersistentStreamID makes the next persistent create respond without a
+// stream ID, which the SDK must reject.
+func (m *MockZerobusServer) OmitNextPersistentStreamID() {
+	m.persistentStreamsMutex.Lock()
+	defer m.persistentStreamsMutex.Unlock()
+	m.persistentOmitNextID = true
 }
 
 // GetLastUserAgent returns the most recent user-agent observed on a stream.
@@ -156,6 +192,149 @@ func (m *MockZerobusServer) Reset() {
 	m.streamAuthsMutex.Lock()
 	m.streamAuths = nil
 	m.streamAuthsMutex.Unlock()
+
+	m.persistentStreamsMutex.Lock()
+	m.persistentStreams = make(map[string]*persistentStreamState)
+	m.persistentOmitNextID = false
+	m.persistentStreamsMutex.Unlock()
+}
+
+// PersistentStream implements the persistent (Eos) bidirectional streaming RPC.
+// The first message creates or resumes a stream. A create response carries the
+// stream ID. A resume response carries the committed offset. Each ingest request
+// is acknowledged with its offset, and the committed offset advances to it.
+func (m *MockZerobusServer) PersistentStream(stream pb.Zerobus_PersistentStreamServer) error {
+	if err := stream.SendHeader(make(map[string][]string)); err != nil {
+		return err
+	}
+
+	first, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+
+	var streamID string
+	switch payload := first.Payload.(type) {
+	case *pb.PersistentStreamRequest_CreateStream:
+		createReq := payload.CreateStream.GetCreateStream()
+		m.counterMutex.Lock()
+		m.streamCounter++
+		streamID = fmt.Sprintf("persistent_stream_%d", m.streamCounter)
+		m.counterMutex.Unlock()
+
+		m.persistentStreamsMutex.Lock()
+		m.persistentStreams[streamID] = &persistentStreamState{
+			recordType: createReq.GetRecordType(),
+			descriptor: createReq.GetDescriptorProto(),
+		}
+		omitID := m.persistentOmitNextID
+		m.persistentOmitNextID = false
+		m.persistentStreamsMutex.Unlock()
+
+		createResp := &pb.CreateIngestStreamResponse{}
+		if !omitID {
+			createResp.StreamId = &streamID
+		}
+		if err := stream.Send(&pb.PersistentStreamResponse{
+			Payload: &pb.PersistentStreamResponse_CreateStreamResponse{CreateStreamResponse: createResp},
+		}); err != nil {
+			return err
+		}
+
+	case *pb.PersistentStreamRequest_ResumeStream:
+		streamID = payload.ResumeStream.GetStreamId()
+
+		m.persistentStreamsMutex.Lock()
+		state, ok := m.persistentStreams[streamID]
+		var committed *int64
+		var mismatch bool
+		if ok {
+			mismatch = state.recordType != payload.ResumeStream.GetRecordType() ||
+				!bytes.Equal(state.descriptor, payload.ResumeStream.GetDescriptorProto())
+			committed = state.committed
+		}
+		m.persistentStreamsMutex.Unlock()
+
+		if !ok {
+			return grpcstatus.Error(codes.NotFound, "unknown stream_id")
+		}
+		if mismatch {
+			return grpcstatus.Error(codes.InvalidArgument, "record configuration does not match persistent stream")
+		}
+
+		resumeResp := &pb.ResumeIngestStreamResponse{}
+		if committed != nil {
+			resumeResp.LastCommittedOffset = committed
+		}
+		if err := stream.Send(&pb.PersistentStreamResponse{
+			Payload: &pb.PersistentStreamResponse_ResumeStreamResponse{ResumeStreamResponse: resumeResp},
+		}); err != nil {
+			return err
+		}
+
+	default:
+		return grpcstatus.Error(codes.InvalidArgument, "first persistent message must create or resume")
+	}
+
+	for {
+		req, err := stream.Recv()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		var offset *int64
+		var records int
+		switch payload := req.Payload.(type) {
+		case *pb.PersistentStreamRequest_IngestRecord:
+			offset = payload.IngestRecord.OffsetId
+			records = 1
+		case *pb.PersistentStreamRequest_IngestRecordBatch:
+			offset = payload.IngestRecordBatch.OffsetId
+			records = persistentBatchRecordCount(payload.IngestRecordBatch)
+		default:
+			continue
+		}
+		if offset == nil {
+			continue
+		}
+
+		m.persistentStreamsMutex.Lock()
+		if state, ok := m.persistentStreams[streamID]; ok {
+			committed := *offset
+			state.committed = &committed
+		}
+		m.persistentStreamsMutex.Unlock()
+
+		m.writeCountMutex.Lock()
+		m.writeCount += uint64(records)
+		m.writeCountMutex.Unlock()
+
+		ack := *offset
+		if err := stream.Send(&pb.PersistentStreamResponse{
+			Payload: &pb.PersistentStreamResponse_IngestRecordResponse{
+				IngestRecordResponse: &pb.IngestRecordResponse{DurabilityAckUpToOffset: &ack},
+			},
+		}); err != nil {
+			return err
+		}
+	}
+}
+
+// persistentBatchRecordCount returns how many records a persistent batch carries.
+func persistentBatchRecordCount(req *pb.IngestRecordBatchRequest) int {
+	switch batch := req.GetBatch().(type) {
+	case *pb.IngestRecordBatchRequest_ProtoEncodedBatch:
+		return len(batch.ProtoEncodedBatch.GetRecords())
+	case *pb.IngestRecordBatchRequest_JsonBatch:
+		return len(batch.JsonBatch.GetRecords())
+	case *pb.IngestRecordBatchRequest_AvroBatch:
+		return len(batch.AvroBatch.GetRecords())
+	default:
+		return 0
+	}
 }
 
 // EphemeralStream implements the bidirectional streaming RPC

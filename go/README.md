@@ -23,6 +23,8 @@ We are keen to hear feedback from you on this SDK. Please [file issues](https://
   - [Authentication Flow](#authentication-flow)
   - [Custom Authentication](#custom-authentication)
   - [External-IdP Federation (e.g. Entra ID)](#external-idp-federation-eg-entra-id)
+- [Persistent Streams (in development)](#persistent-streams-in-development)
+  - [Create, save the stream ID, and resume](#create-save-the-stream-id-and-resume)
 - [Usage Guide](#usage-guide)
   - [1. Initialize the SDK](#1-initialize-the-sdk)
   - [2. Configure Authentication](#2-configure-authentication)
@@ -469,6 +471,80 @@ if err := stream.Flush(); err != nil {
 - Arrow Flight streams use `CreateArrowStreamWithFederatedToken`.
 
 See [`examples/json/federated`](examples/json/federated) for a runnable example.
+
+## Persistent Streams (in development)
+
+A persistent stream (Eos) is a durable stream. The server records its identity and its committed offset. A stream can survive a process restart. Use `CreatePersistentStream` to open a new stream, and `ResumePersistentStream` to reconnect to it.
+
+Persistent streams are in development. The API can change in a minor release. Use them for evaluation, not for production workloads that cannot tolerate an API change.
+
+Only JSON and Protocol Buffer records are supported. Avro is not supported.
+
+### Create, save the stream ID, and resume
+
+1. Create the stream.
+2. Save `StreamID()` to durable storage.
+3. Ingest records in a loop, then call `Flush()` once.
+4. Close the stream.
+5. After a restart, call `ResumePersistentStream` with the saved ID.
+6. Read `ResumeWatermark()`. Ingest only the records above it.
+
+```go
+opts := zerobus.DefaultStreamConfigurationOptions()
+opts.RecordType = zerobus.RecordTypeJson
+
+stream, err := sdk.CreatePersistentStream(
+    zerobus.TableProperties{TableName: tableName},
+    clientID,
+    clientSecret,
+    opts,
+)
+if err != nil {
+    log.Fatal(err)
+}
+saveStreamID(stream.StreamID()) // Persist the ID before you ingest.
+
+for _, record := range records {
+    if _, err := stream.IngestRecordOffset(record); err != nil {
+        log.Fatal(err)
+    }
+}
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
+stream.Close()
+```
+
+To resume, pass the saved ID. The resumed stream numbers its offsets from `ResumeWatermark() + 1`:
+
+```go
+resumed, err := sdk.ResumePersistentStream(
+    zerobus.TableProperties{TableName: tableName},
+    savedID,
+    clientID,
+    clientSecret,
+    opts,
+)
+if err != nil {
+    log.Fatal(err)
+}
+defer resumed.Close()
+
+start := 0
+if watermark, ok := resumed.ResumeWatermark(); ok {
+    start = int(watermark) + 1 // Records up to the watermark are committed.
+}
+```
+
+Ingesting a record that the server already committed writes it again. Replay only the records above the watermark.
+
+Use `CreatePersistentStreamWithHeadersProvider` and `ResumePersistentStreamWithHeadersProvider` for a custom `HeadersProvider`.
+
+`StreamPausedMaxWaitTimeMs` has no effect on a persistent stream. After the server sends a close signal, a persistent stream reconnects at once and resumes from the committed offset. If you set the option, the SDK ignores it and logs a warning.
+
+A persistent stream follows the same concurrency rule as `ZerobusStream`: several goroutines can ingest on one stream, but `Close()` must not overlap other calls. Wait for those goroutines to return before you call `Close()`. To confirm that every record was acknowledged, call `Flush()` and check its error before `Close()`.
+
+See [`examples/json/persistent`](examples/json/persistent) for a runnable example.
 
 ## Usage Guide
 
@@ -1421,6 +1497,30 @@ Gracefully shuts down the stream, first waiting for all pending records to be ac
 3. Frees SDK resources
 
 Always use `defer stream.Close()` to ensure cleanup even if errors occur.
+
+### `ZerobusPersistentStream`
+
+A durable stream (Eos). In development: the API can change in a minor release. Open one with `ZerobusSdk.CreatePersistentStream`, `CreatePersistentStreamWithHeadersProvider`, `ResumePersistentStream`, or `ResumePersistentStreamWithHeadersProvider`.
+
+| Method | Description |
+|--------|-------------|
+| `StreamID() string` | Returns the durable stream ID. Save it to resume the stream. Captured when the stream opens. |
+| `ResumeWatermark() (int64, bool)` | Returns the committed offset captured when the stream opened, and whether one exists. A new stream returns `false`. A resumed stream numbers its offsets from the watermark plus one. |
+| `IngestRecordOffset(payload interface{}) (int64, error)` | Queues one record and returns its offset. The payload is `[]byte` (Protocol Buffer) or `string` (JSON). Does not wait for the acknowledgment. |
+| `IngestRecordsOffset(records []interface{}) (int64, error)` | Queues a batch and returns one offset for the batch. All records must have the same type. An empty batch returns `-1` and no error. |
+| `WaitForOffset(offset int64) error` | Blocks until the server acknowledges the offset. Acks are ordered, so waiting on the last offset confirms the earlier ones. |
+| `Flush() error` | Blocks until every pending record is acknowledged. |
+| `IsClosed() bool` | Reports whether the stream is closed. A close that has started counts as closed. |
+| `Close() error` | Flushes pending records, then closes and frees the stream. Calling it again returns `nil`. |
+
+Constructors on `ZerobusSdk`:
+
+| Method | Description |
+|--------|-------------|
+| `CreatePersistentStream(tableProps, clientID, clientSecret, options)` | Opens a new stream with OAuth credentials. |
+| `ResumePersistentStream(tableProps, streamID, clientID, clientSecret, options)` | Reconnects to a stream by ID. The ID must not be empty. |
+| `CreatePersistentStreamWithHeadersProvider(tableProps, headersProvider, options)` | Opens a new stream with a custom `HeadersProvider`. |
+| `ResumePersistentStreamWithHeadersProvider(tableProps, streamID, headersProvider, options)` | Reconnects to a stream by ID with a custom `HeadersProvider`. |
 
 ### `RecordAck` (Deprecated)
 

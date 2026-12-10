@@ -16,6 +16,12 @@
   `CreateArrowStreamWithFederatedToken`. The SDK exchanges the IdP token for a
   Zerobus-scoped Databricks token (RFC 8693), caches it, and refreshes it before
   it expires ([#1069](https://github.com/databricks/zerobus-sdk/issues/1069)).
+- Added persistent (Eos) streams in development. `CreatePersistentStream` opens a
+  durable stream, and `ResumePersistentStream` reconnects to it by stream ID. The
+  `...WithHeadersProvider` variants take a custom `HeadersProvider`. The returned
+  `ZerobusPersistentStream` has `StreamID()` and `ResumeWatermark()`. A resumed stream
+  numbers its offsets from the watermark plus one. The API can change in a minor
+  release. Only JSON and Protocol Buffer records are supported.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `RecoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
@@ -53,6 +59,9 @@
   `WaitForOffset`, now keep the stream alive until the native call returns. If the
   call was the caller's last use of the stream, a GC while it waited could run the
   stream's finalizer, which closed and freed the stream mid-call.
+- `ZerobusStream.IngestRecordsOffset` and `IngestRecordsNowait` now accept an empty
+  `[]byte` in a batch of Protocol Buffer records. Go passes a NULL pointer for it,
+  and the FFI built a slice from that pointer, which was undefined behavior.
 - `RecordAck.Await` now holds its stream rather than the stream's native pointer.
   The stream stays alive while an ack is pending, and `Await` after `Close` returns
   a closed-stream error instead of using the freed stream.
@@ -89,3 +98,8 @@
   `NewFederatedToken`, `WithClientID`,
   `ZerobusSdk.CreateStreamWithFederatedToken`, and
   `ZerobusSdk.CreateArrowStreamWithFederatedToken`.
+- Added `ZerobusPersistentStream`, `ZerobusSdk.CreatePersistentStream`,
+  `ZerobusSdk.ResumePersistentStream`,
+  `ZerobusSdk.CreatePersistentStreamWithHeadersProvider`, and
+  `ZerobusSdk.ResumePersistentStreamWithHeadersProvider`. The persistent stream type
+  is in development.

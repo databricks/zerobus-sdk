@@ -115,13 +115,13 @@ func buildRustLibrary(sdkDir string) error {
 	if runtime.GOOS == "windows" {
 		// On Windows, build for GNU target to be compatible with MinGW
 		fmt.Println("Building for Windows GNU target (MinGW compatible)...")
-		cmd = exec.Command("cargo", "build", "--release", "--target", "x86_64-pc-windows-gnu")
+		cmd = exec.Command("cargo", "build", "--release", "--features", "eos", "--target", "x86_64-pc-windows-gnu")
 	} else if _, err := exec.LookPath("cargo-zigbuild"); err == nil {
 		fmt.Println("Using cargo-zigbuild for optimized cross-compilation...")
-		cmd = exec.Command("cargo", "zigbuild", "--release")
+		cmd = exec.Command("cargo", "zigbuild", "--release", "--features", "eos")
 	} else {
 		fmt.Println("Using cargo (install cargo-zigbuild for better cross-compilation)...")
-		cmd = exec.Command("cargo", "build", "--release")
+		cmd = exec.Command("cargo", "build", "--release", "--features", "eos")
 	}
 
 	cmd.Dir = ffiDir

@@ -3241,3 +3241,12 @@ fn test_proto_schema_encode_missing_required_field_deeply_nested_errors() {
         "should report the path through an array element's nested struct, got: {msg}"
     );
 }
+
+#[test]
+fn record_bytes_accepts_a_null_pointer_for_an_empty_record() {
+    let empty = unsafe { crate::common::record_bytes(std::ptr::null(), 0) };
+    assert!(empty.is_empty());
+    let data = [1u8, 2, 3];
+    let bytes = unsafe { crate::common::record_bytes(data.as_ptr(), data.len()) };
+    assert_eq!(bytes, &data);
+}

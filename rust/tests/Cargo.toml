@@ -48,6 +48,10 @@ path = "src/arrow_tests.rs"
 name = "arrow_c_data_ffi_tests"
 path = "src/arrow_c_data_ffi_tests.rs"
 
+[[test]]
+name = "persistent_ffi_tests"
+path = "src/persistent_ffi_tests.rs"
+
 [dependencies]
 async-trait.workspace = true
 prost.workspace = true
@@ -79,7 +83,8 @@ time = "=0.3.36"
 tempfile.workspace = true
 tokio-rustls.workspace = true
 
-# A dev-dependency so that only test builds turn on the FFI's `pat-auth`; as a
-# normal dependency it would also turn it on in `cargo build --workspace`.
+# A dev-dependency so that only test builds turn on the FFI's `pat-auth` and
+# `eos`; as a normal dependency it would also turn them on in
+# `cargo build --workspace`.
 [dev-dependencies]
-zerobus-ffi = { path = "../ffi", features = ["pat-auth"] }
+zerobus-ffi = { path = "../ffi", features = ["pat-auth", "eos"] }

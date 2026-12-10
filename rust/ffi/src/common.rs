@@ -637,6 +637,23 @@ pub(crate) fn validate_sdk_ptr<'a>(sdk: *mut CZerobusSdk) -> Result<&'a ZerobusS
     unsafe { Ok(&*(sdk as *const ZerobusSdk)) }
 }
 
+/// Borrows the bytes of one record in a batch.
+///
+/// A caller can pass a NULL pointer for an empty record (Go does this for an
+/// empty `[]byte`). `slice::from_raw_parts` needs a non-null pointer even for
+/// length 0, so an empty record returns an empty slice without reading `ptr`.
+///
+/// # Safety
+///
+/// If `len > 0`, `ptr` must point to `len` readable bytes that stay valid for `'a`.
+pub(crate) unsafe fn record_bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    if len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(ptr, len)
+    }
+}
+
 /// Safe wrapper to validate stream pointer
 pub(crate) fn validate_stream_ptr<'a>(
     stream: *mut CZerobusStream,

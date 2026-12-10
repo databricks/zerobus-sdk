@@ -17,6 +17,11 @@ default = []
 # Exports `zerobus_sdk_create_stream_with_pat[_async]`; `zerobus.h` declares
 # them under `ZEROBUS_PAT_AUTH`. No new dependencies or toolchain floor.
 pat-auth = ["databricks-zerobus-ingest-sdk/pat-auth"]
+# Persistent (Eos) streams (in development; the API can change in a minor
+# release). Exports `CZerobusPersistentStream` and the `zerobus_*persistent_stream*`
+# functions; `zerobus.h` declares them under `ZEROBUS_EOS`. No new dependencies
+# or toolchain floor. The Go SDK build paths turn it on.
+eos = ["databricks-zerobus-ingest-sdk/eos"]
 
 [dependencies]
 databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.0.0", features = ["arrow-flight", "internal-arrow-c-data", "testing"] }
@@ -25,7 +30,7 @@ databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.0.0", features =
 arrow-ipc.workspace = true
 
 # FFI helpers
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
 once_cell.workspace = true
 prost.workspace = true
 prost-types.workspace = true
