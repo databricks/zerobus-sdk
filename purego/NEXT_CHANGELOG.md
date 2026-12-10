@@ -80,7 +80,10 @@
   so a batch can be written twice after a timeout;
   `WithUnaryRecovery(RecoveryDisabled)` sends each batch at most once. All
   unary clients of an SDK share one connection, separate from stream
-  connections.
+  connections. When `IngestRecords` rejects the input before sending, its
+  non-retryable error wraps a `*ValidationError` that names the failed check
+  (`ValidationKind`) and the index of the bad record, so callers can match it
+  with `errors.As` instead of the message text.
 
 ### Bug Fixes
 
