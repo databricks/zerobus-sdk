@@ -678,12 +678,49 @@ impl CallbackAckCallback {
 }
 
 /// The ack gate of a stream, if the FFI set an ack callback on it.
-pub(crate) fn stream_ack_gate(stream: &ZerobusStream) -> Option<&AckGate> {
+pub(crate) fn stream_ack_gate(stream: &ZerobusStream) -> Option<&Arc<AckGate>> {
     let callback = stream.options.ack_callback.as_ref()?;
     callback
         .as_any()?
         .downcast_ref::<CallbackAckCallback>()
-        .map(|callback| callback.gate().as_ref())
+        .map(|callback| callback.gate())
+}
+
+/// A gate handle that a recreate takes for the new stream. Drop releases it,
+/// so a failed or panicking recreate does not keep the gate open; `keep` hands
+/// it to the new stream instead.
+pub(crate) struct RecreateGateHandle(Option<Arc<AckGate>>);
+
+impl RecreateGateHandle {
+    /// Takes a handle on the ack gate of `stream`, if it has one.
+    pub(crate) fn acquire(stream: &ZerobusStream) -> Self {
+        let gate = stream_ack_gate(stream).cloned();
+        if let Some(gate) = &gate {
+            gate.acquire_handle();
+        }
+        Self(gate)
+    }
+
+    /// Keeps the handle for the new stream, which shares the gate.
+    pub(crate) fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for RecreateGateHandle {
+    fn drop(&mut self) {
+        let Some(gate) = self.0.take() else {
+            return;
+        };
+        // The last release waits for a running callback. On a runtime worker,
+        // let the runtime move its other tasks away first (as arrow.rs does).
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(|| gate.release_handle());
+            }
+            _ => gate.release_handle(),
+        }
+    }
 }
 
 // Safety: each stream's callback handler is a single sequential task; a stream
