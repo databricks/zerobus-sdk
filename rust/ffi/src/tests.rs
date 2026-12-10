@@ -1736,42 +1736,12 @@ fn test_ack_gate_skips_callbacks_after_last_handle_is_released() {
             .cast_mut()
             .cast(),
     );
+    cb.on_ack(0);
+    assert_eq!(count.load(AtomicOrdering::SeqCst), 1);
     cb.gate().release_handle();
     cb.on_ack(1);
     cb.on_error(1, "error");
-    assert_eq!(count.load(AtomicOrdering::SeqCst), 0);
-}
-
-#[test]
-fn test_ack_gate_release_inside_callback_returns() {
-    struct Context {
-        gate: Option<std::sync::Arc<crate::common::AckGate>>,
-        calls: usize,
-    }
-
-    extern "C" fn release_gate(_offset: i64, user_data: *mut std::ffi::c_void) {
-        let context = unsafe { &mut *(user_data as *mut Context) };
-        context.calls += 1;
-        context.gate.as_ref().unwrap().release_handle();
-    }
-
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut context = Box::new(Context {
-            gate: None,
-            calls: 0,
-        });
-        let cb = CallbackAckCallback::new(
-            Some(release_gate),
-            None,
-            (&mut *context as *mut Context).cast(),
-        );
-        context.gate = Some(std::sync::Arc::clone(cb.gate()));
-        cb.on_ack(1);
-        cb.on_ack(2);
-        sender.send(context.calls).unwrap();
-    });
-    assert_eq!(receiver.recv_timeout(Duration::from_secs(10)).unwrap(), 1);
+    assert_eq!(count.load(AtomicOrdering::SeqCst), 1);
 }
 
 #[test]
