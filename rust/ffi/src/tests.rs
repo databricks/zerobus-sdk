@@ -1146,7 +1146,8 @@ fn test_blocking_stream_calls_reject_null_stream() {
         zerobus_stream_is_closed, zerobus_stream_wait_for_offset,
     };
 
-    fn fresh() -> CResult {
+    // Starts retryable so the non-retryable assert proves the call wrote it.
+    fn retryable_success_result() -> CResult {
         CResult {
             success: true,
             error_message: ptr::null_mut(),
@@ -1165,20 +1166,20 @@ fn test_blocking_stream_calls_reject_null_stream() {
     let json = CString::new("{}").unwrap();
     let json_ptrs = [json.as_ptr()];
 
-    let mut r = fresh();
+    let mut r = retryable_success_result();
     let offset =
         zerobus_stream_ingest_proto_record(ptr::null_mut(), proto.as_ptr(), proto.len(), &mut r);
     assert_eq!(offset, -1);
     assert_rejected(&r, "ingest_proto_record");
 
-    r = fresh();
+    r = retryable_success_result();
     assert_eq!(
         zerobus_stream_ingest_json_record(ptr::null_mut(), json.as_ptr(), &mut r),
         -1
     );
     assert_rejected(&r, "ingest_json_record");
 
-    r = fresh();
+    r = retryable_success_result();
     let offset = zerobus_stream_ingest_proto_records(
         ptr::null_mut(),
         proto_ptrs.as_ptr(),
@@ -1189,22 +1190,22 @@ fn test_blocking_stream_calls_reject_null_stream() {
     assert_eq!(offset, -1);
     assert_rejected(&r, "ingest_proto_records");
 
-    r = fresh();
+    r = retryable_success_result();
     assert_eq!(
         zerobus_stream_ingest_json_records(ptr::null_mut(), json_ptrs.as_ptr(), 1, &mut r),
         -1
     );
     assert_rejected(&r, "ingest_json_records");
 
-    r = fresh();
+    r = retryable_success_result();
     assert!(!zerobus_stream_wait_for_offset(ptr::null_mut(), 0, &mut r));
     assert_rejected(&r, "wait_for_offset");
 
-    r = fresh();
+    r = retryable_success_result();
     assert!(!zerobus_stream_flush(ptr::null_mut(), &mut r));
     assert_rejected(&r, "flush");
 
-    r = fresh();
+    r = retryable_success_result();
     let records = zerobus_stream_get_unacked_records(ptr::null_mut(), &mut r);
     assert!(records.records.is_null());
     assert_eq!(records.len, 0);
@@ -1213,17 +1214,9 @@ fn test_blocking_stream_calls_reject_null_stream() {
     assert!(zerobus_stream_is_closed(ptr::null_mut()));
 
     // A valid SDK reaches the stream check of recreate.
-    let endpoint_c = CString::new("http://127.0.0.1:1").unwrap();
-    let uc_c = CString::new("http://127.0.0.1:1").unwrap();
-    let builder = zerobus_sdk_builder_new();
-    zerobus_sdk_builder_endpoint(builder, endpoint_c.as_ptr());
-    zerobus_sdk_builder_unity_catalog_url(builder, uc_c.as_ptr());
-    zerobus_sdk_builder_disable_tls(builder);
-    let mut build_result = fresh();
-    let sdk = zerobus_sdk_builder_build(builder, &mut build_result);
-    assert!(!sdk.is_null(), "SDK build should succeed");
+    let sdk = build_unreachable_sdk();
 
-    r = fresh();
+    r = retryable_success_result();
     assert!(zerobus_sdk_recreate_stream(sdk, ptr::null_mut(), &mut r).is_null());
     assert_rejected(&r, "recreate_stream");
 
