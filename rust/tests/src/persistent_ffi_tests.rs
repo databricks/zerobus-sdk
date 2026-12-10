@@ -650,6 +650,7 @@ fn persistent_stream_free_waits_for_a_running_ack_callback() {
     }
     extern "C" fn on_ack(_offset: i64, user_data: *mut c_void) {
         let probe = unsafe { &*(user_data as *const Probe) };
+        let finished = probe.finished.clone();
         let _ = probe.entered.send(());
         let released = probe
             .release
@@ -658,7 +659,7 @@ fn persistent_stream_free_waits_for_a_running_ack_callback() {
             .recv_timeout(Duration::from_secs(10))
             .is_ok();
         let valid = probe.magic.load(Ordering::SeqCst) == MAGIC;
-        let _ = probe.finished.send(released && valid);
+        let _ = finished.send(released && valid);
     }
 
     let env = Env::new();
@@ -684,15 +685,20 @@ fn persistent_stream_free_waits_for_a_running_ack_callback() {
     flush(stream);
     entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
 
+    let (free_started_tx, free_started_rx) = mpsc::channel();
     let (free_done_tx, free_done_rx) = mpsc::channel();
     let stream_address = stream as usize;
     let probe_address = probe as usize;
     let free_thread = std::thread::spawn(move || {
+        free_started_tx.send(()).unwrap();
         zerobus_persistent_stream_free(stream_address as *mut CZerobusPersistentStream);
         let probe = unsafe { &*(probe_address as *const Probe) };
         probe.magic.store(0, Ordering::SeqCst);
         free_done_tx.send(()).unwrap();
     });
+    free_started_rx
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
     let returned_early = free_done_rx
         .recv_timeout(Duration::from_millis(200))
         .is_ok();
