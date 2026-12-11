@@ -1142,6 +1142,68 @@ mod pat_auth {
 
         zerobus_sdk_free(sdk);
     }
+
+    #[test]
+    fn test_create_stream_with_pat_rejects_zero_struct_size() {
+        extern "C" fn unscheduled_callback(
+            _stream: *mut crate::CZerobusStream,
+            _result: *const CResult,
+            _user_data: *mut std::ffi::c_void,
+        ) {
+            panic!("a rejected create must not schedule its callback");
+        }
+
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("main.default.events").unwrap();
+        let token = CString::new("dapi-test-token").unwrap();
+        let mut opts = json_stream_config();
+        opts.struct_size = 0;
+
+        let mut sync_result = presumed_success_result();
+        let stream = zerobus_sdk_create_stream_with_pat(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            token.as_ptr(),
+            &opts as *const _,
+            &mut sync_result as *mut CResult,
+        );
+        assert!(
+            stream.is_null(),
+            "a zero struct_size must not create a stream"
+        );
+        let (success, retryable, msg) = drain_result(&mut sync_result);
+        assert!(!success, "a zero struct_size should fail");
+        assert!(!retryable, "a zero struct_size must not be retryable");
+        assert!(
+            msg.contains("struct_size is 0; the minimum is"),
+            "unexpected error message: {msg}"
+        );
+
+        let mut async_result = presumed_success_result();
+        let started = zerobus_sdk_create_stream_with_pat_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            token.as_ptr(),
+            &opts as *const _,
+            unscheduled_callback,
+            ptr::null_mut(),
+            &mut async_result as *mut CResult,
+        );
+        assert!(!started, "a zero struct_size must fail before scheduling");
+        let (success, retryable, msg) = drain_result(&mut async_result);
+        assert!(!success, "a zero struct_size should fail");
+        assert!(!retryable, "a zero struct_size must not be retryable");
+        assert!(
+            msg.contains("struct_size is 0; the minimum is"),
+            "unexpected error message: {msg}"
+        );
+
+        zerobus_sdk_free(sdk);
+    }
 }
 
 #[test]
@@ -2492,6 +2554,98 @@ fn test_create_stream_with_headers_provider_async_frees_user_data_on_sync_failur
     );
 
     zerobus_free_error_message(result.error_message);
+}
+
+// A zero `struct_size` is rejected before any network work on both the sync
+// and the async headers-provider entry points. The call owns `user_data`
+// before the options read, so `free_user_data` must run exactly once per call
+// even on the rejection path.
+#[test]
+fn test_create_stream_with_headers_provider_rejects_zero_struct_size() {
+    static FREE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static FREE_SENTINEL: u8 = 0;
+    extern "C" fn free_user_data(user_data: *mut std::ffi::c_void) {
+        if std::ptr::eq(user_data as *const u8, &FREE_SENTINEL) {
+            FREE_COUNT.fetch_add(1, AtomicOrdering::SeqCst);
+        }
+    }
+    extern "C" fn never_called(
+        _stream: *mut crate::CZerobusStream,
+        _result: *const CResult,
+        _user_data: *mut std::ffi::c_void,
+    ) {
+        panic!("a rejected create must not schedule its callback");
+    }
+
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let mut options = default_config();
+    options.struct_size = 0;
+    let user_data = (&FREE_SENTINEL as *const u8) as *mut std::ffi::c_void;
+
+    let mut sync_result = presumed_success_result();
+    let before = FREE_COUNT.load(AtomicOrdering::SeqCst);
+    let stream = zerobus_sdk_create_stream_with_headers_provider(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        empty_headers,
+        user_data,
+        Some(free_user_data),
+        &options,
+        &mut sync_result,
+    );
+    let after = FREE_COUNT.load(AtomicOrdering::SeqCst);
+    assert!(
+        stream.is_null(),
+        "a zero struct_size must not create a stream"
+    );
+    assert_eq!(
+        after - before,
+        1,
+        "expected free_user_data to run exactly once on the sync rejection"
+    );
+    let (success, retryable, message) = drain_result(&mut sync_result);
+    assert!(!success && !retryable);
+    assert!(
+        message.contains("struct_size is 0; the minimum is"),
+        "{message}"
+    );
+
+    let mut async_result = presumed_success_result();
+    let before = FREE_COUNT.load(AtomicOrdering::SeqCst);
+    let scheduled = zerobus_sdk_create_stream_with_headers_provider_async(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        empty_headers,
+        user_data,
+        Some(free_user_data),
+        &options,
+        never_called,
+        ptr::null_mut(),
+        &mut async_result,
+    );
+    let after = FREE_COUNT.load(AtomicOrdering::SeqCst);
+    assert!(
+        !scheduled,
+        "a zero struct_size must be rejected before scheduling"
+    );
+    assert_eq!(
+        after - before,
+        1,
+        "expected free_user_data to run exactly once on the async rejection"
+    );
+    let (success, retryable, message) = drain_result(&mut async_result);
+    assert!(!success && !retryable);
+    assert!(
+        message.contains("struct_size is 0; the minimum is"),
+        "{message}"
+    );
+
+    zerobus_sdk_free(sdk);
 }
 
 // ========================================================================
