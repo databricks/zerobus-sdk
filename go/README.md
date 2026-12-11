@@ -265,6 +265,55 @@ if err := stream.WaitForOffset(offset); err != nil {
 log.Println("Record confirmed by server")
 ```
 
+### Protocol Buffers Without a `.proto` File
+
+`ProtoSchema` builds the descriptor from the table's Unity Catalog metadata and
+encodes JSON records into it. Pass it the body of
+`GET /api/2.1/unity-catalog/tables/{full_name}`; the SDK does not fetch it.
+
+```go
+schema, err := zerobus.NewProtoSchemaFromUCJSON(tableJSON)
+if err != nil {
+    log.Fatal(err)
+}
+defer schema.Free()
+
+stream, err := sdk.CreateStream(
+    zerobus.TableProperties{
+        TableName:       "catalog.schema.table",
+        DescriptorProto: schema.DescriptorProto(),
+    },
+    clientID,
+    clientSecret,
+    zerobus.DefaultStreamConfigurationOptions(), // RecordTypeProto
+)
+if err != nil {
+    log.Fatal(err)
+}
+
+record, err := schema.EncodeJSON(`{"id": 1, "created_at": 1700000000000000}`)
+if err != nil {
+    log.Fatal(err)
+}
+offset, err := stream.IngestRecordOffset(record)
+```
+
+It works the same way with a persistent stream. `EncodeJSON` expects these
+JSON forms:
+
+| Column type | JSON value |
+|-------------|------------|
+| `DATE` | integer days since the Unix epoch |
+| `TIMESTAMP`, `TIMESTAMP_NTZ` | integer microseconds since the Unix epoch |
+| `DECIMAL` | string, such as `"123.45"` |
+| `BINARY` | base64 string |
+| `VARIANT` | string that holds the variant's JSON |
+| `BIGINT` above 2^53 | string, to keep its precision |
+| `ARRAY`, `MAP`, `STRUCT` | array, object, object |
+
+Keys that are not columns are ignored. A record that omits a non-nullable
+scalar or `STRUCT` column fails to encode.
+
 ### Next Steps
 
 - See [Usage Guide](#usage-guide) for detailed step-by-step documentation
@@ -1589,6 +1638,17 @@ type TableProperties struct {
 
 - `TableName` - Full table name (e.g., "catalog.schema.table")
 - `DescriptorProto` - Optional Protocol buffer descriptor loaded from generated files (required for Proto record type, nil for JSON)
+
+### `ProtoSchema`
+
+A table's protobuf schema, built from its Unity Catalog metadata. Safe for concurrent use; `Free` must not overlap other calls.
+
+| Function or method | Description |
+|--------------------|-------------|
+| `NewProtoSchemaFromUCJSON(ucTableJSON string) (*ProtoSchema, error)` | Builds the schema from the body of `GET /api/2.1/unity-catalog/tables/{full_name}`. |
+| `DescriptorProto() []byte` | Returns a copy of the serialized `DescriptorProto`. Set it as `TableProperties.DescriptorProto`. |
+| `EncodeJSON(recordJSON string) ([]byte, error)` | Encodes one JSON record to protobuf bytes. See [Protocol Buffers Without a `.proto` File](#protocol-buffers-without-a-proto-file) for the value forms. |
+| `Free()` | Releases the native schema. Calling it again does nothing. |
 
 ### `StreamConfigurationOptions`
 
