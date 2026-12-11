@@ -12,8 +12,8 @@ extern crate libc;
 // shared header helpers from `common` (`zerobus_alloc_header_array`,
 // `zerobus_alloc_cstring`, `zerobus_free_headers`) → arrow fns → builder fns →
 // sdk fns → stream fns ending with `zerobus_free_error_message` and
-// `zerobus_get_default_config` → proto fns → token fns. `common` also declares
-// the shared types and the header helpers listed above.
+// `zerobus_get_default_config` → multiplexed stream fns → proto fns → token
+// fns. `common` also declares the shared types and the header helpers above.
 //
 // A comment between each declaration breaks rustfmt's contiguous-`mod` grouping,
 // so it cannot alphabetize them and reorder the generated header.
@@ -30,7 +30,9 @@ mod builder;
 mod sdk;
 // stream follows sdk.
 mod stream;
-// proto_schema follows stream.
+// multiplexed follows stream, whose builder helpers it reuses.
+mod multiplexed;
+// proto_schema follows multiplexed.
 mod proto_schema;
 // token follows sdk and stream. persistent_stream is declared last so its
 // declarations append to the generated header and existing ones stay put.
@@ -48,6 +50,7 @@ pub use arrow_c_data::*;
 pub use builder::*;
 pub use common::*;
 pub use federated::{CIdpToken, IdpTokenSupplierCallback};
+pub use multiplexed::*;
 // Re-exported SDK types referenced via `crate::` paths by the test module.
 #[cfg(test)]
 pub(crate) use databricks_zerobus_ingest_sdk::ZerobusError;

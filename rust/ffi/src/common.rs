@@ -1,5 +1,6 @@
 //! Shared FFI types and helpers used across the FFI surface modules.
 
+use crate::stream::StreamCreateAuth;
 use async_trait::async_trait;
 use databricks_zerobus_ingest_sdk::{
     AckCallback, HeadersProvider, OffsetId, ZerobusError, ZerobusResult, ZerobusSdk, ZerobusStream,
@@ -12,7 +13,7 @@ use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::runtime::Runtime;
 use tracing_subscriber::{fmt, EnvFilter};
 
@@ -151,6 +152,9 @@ pub struct CStreamConfigurationOptions {
     /// callback object is destroyed, not merely until close() returns.
     /// error_message is valid only during the call (copy to keep). Callbacks must
     /// not unwind across the C boundary (panics are contained and logged).
+    /// Multiplexed streams reject `ack_on_ack` and `ack_on_error` and ignore
+    /// `ack_user_data`; pass the mux create function's own ack parameters
+    /// instead.
     // Signatures are written inline rather than via the AckOn*Callback aliases
     // so cbindgen emits nullable C function pointers instead of an opaque struct.
     pub ack_on_ack: Option<extern "C" fn(offset_id: i64, user_data: *mut std::ffi::c_void)>,
@@ -246,6 +250,173 @@ pub type HeadersProviderCallback = extern "C" fn(user_data: *mut std::ffi::c_voi
 /// thread that created the stream), so it must be safe to call from any thread.
 pub type HeadersProviderFreeCallback = extern "C" fn(user_data: *mut std::ffi::c_void);
 
+/// Kind of authentication a `CStreamAuth` selects (Beta). 0 is not a valid
+/// kind, so a zeroed `CStreamAuth` is rejected.
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CStreamAuthKind(pub u32);
+
+impl CStreamAuthKind {
+    /// Authenticate with `headers_callback`, `user_data` and `free_user_data`.
+    pub const HEADERS_PROVIDER: CStreamAuthKind = CStreamAuthKind(1);
+}
+
+/// How a stream authenticates (Beta). Passed by pointer; the FFI copies it
+/// before the create returns.
+///
+/// Zero the whole struct first (with `memset`, so padding is zero too), then
+/// set `struct_size` to `sizeof(CStreamAuth)`, `kind` to a `CStreamAuthKind`,
+/// and the fields the kind uses. Later versions only append fields and kinds,
+/// and only pointer-sized fields, so a newer struct has no tail padding: the
+/// FFI reads only the first `struct_size` bytes, so a field past them counts
+/// as zero, and a program built against an older header keeps working. A
+/// library older than the header rejects a kind it does not know, and a newer
+/// field that is not zero. A `struct_size` above 4096 is rejected.
+///
+/// `user_data` and `free_user_data` follow the ownership rules of the
+/// function that takes the `CStreamAuth`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CStreamAuth {
+    pub struct_size: usize,
+    pub kind: CStreamAuthKind,
+    /// For `CStreamAuthKind_HEADERS_PROVIDER`: returns the headers to send;
+    /// must not be NULL. Same contract as `HeadersProviderCallback`.
+    // Written inline (not via HeadersProviderCallback) so cbindgen emits a
+    // nullable C function pointer instead of an opaque struct.
+    pub headers_callback: Option<extern "C" fn(user_data: *mut std::ffi::c_void) -> CHeaders>,
+    pub user_data: *mut std::ffi::c_void,
+    pub free_user_data: Option<extern "C" fn(user_data: *mut std::ffi::c_void)>,
+}
+
+/// The smallest `struct_size` the FFI accepts: the first `CStreamAuth` version,
+/// which ends at `free_user_data`. Fixed, so it does not grow when a field is
+/// appended.
+const C_STREAM_AUTH_MIN_SIZE: usize = std::mem::offset_of!(CStreamAuth, free_user_data)
+    + std::mem::size_of::<Option<extern "C" fn(user_data: *mut std::ffi::c_void)>>();
+
+/// The largest `struct_size` the FFI accepts, so a garbage value cannot make
+/// the unknown-field check read far past the struct.
+const C_STREAM_AUTH_MAX_SIZE: usize = 4096;
+
+pub(crate) const NULL_STREAM_AUTH: &str = "CStreamAuth pointer is null";
+pub(crate) const STREAM_AUTH_TOO_SMALL: &str =
+    "CStreamAuth struct_size is too small; set it to sizeof(CStreamAuth)";
+pub(crate) const STREAM_AUTH_TOO_LARGE: &str =
+    "CStreamAuth struct_size is too large; set it to sizeof(CStreamAuth)";
+pub(crate) const STREAM_AUTH_UNKNOWN_FIELDS: &str =
+    "CStreamAuth sets fields this library does not support; zero them or use a newer library";
+
+/// Copies `*auth`, reading only its first `struct_size` bytes; fields past
+/// them stay zero. Bytes past the fields this library knows must be zero.
+///
+/// # Safety
+/// A non-null `auth` must point to at least `struct_size` readable bytes.
+pub(crate) unsafe fn read_stream_auth(
+    auth: *const CStreamAuth,
+) -> Result<CStreamAuth, &'static str> {
+    if auth.is_null() {
+        return Err(NULL_STREAM_AUTH);
+    }
+    let struct_size = ptr::addr_of!((*auth).struct_size).read_unaligned();
+    if struct_size < C_STREAM_AUTH_MIN_SIZE {
+        return Err(STREAM_AUTH_TOO_SMALL);
+    }
+    if struct_size > C_STREAM_AUTH_MAX_SIZE {
+        return Err(STREAM_AUTH_TOO_LARGE);
+    }
+    let known_size = std::mem::size_of::<CStreamAuth>();
+    if struct_size > known_size {
+        let unknown =
+            std::slice::from_raw_parts(auth.cast::<u8>().add(known_size), struct_size - known_size);
+        if unknown.iter().any(|&b| b != 0) {
+            return Err(STREAM_AUTH_UNKNOWN_FIELDS);
+        }
+    }
+    // All-zero bytes are a valid `CStreamAuth`: integers, NULL pointers and
+    // `None` callbacks.
+    let mut copy = std::mem::MaybeUninit::<CStreamAuth>::zeroed();
+    ptr::copy_nonoverlapping(
+        auth.cast::<u8>(),
+        copy.as_mut_ptr().cast::<u8>(),
+        struct_size.min(known_size),
+    );
+    Ok(copy.assume_init())
+}
+
+/// Calls `free` (when set) on `user_data` that nothing else took. A panic in
+/// `free` is logged and contained. `owner` names the owner in that log line.
+pub(crate) fn release_user_data(
+    user_data: *mut std::ffi::c_void,
+    free: Option<extern "C" fn(user_data: *mut std::ffi::c_void)>,
+    owner: &str,
+) {
+    if let Some(free) = free {
+        // Contain panics: unwinding across the FFI boundary is UB.
+        if catch_unwind(AssertUnwindSafe(|| free(user_data))).is_err() {
+            tracing::error!("{owner} free callback panicked; contained at FFI boundary");
+        }
+    }
+}
+
+pub(crate) const NULL_HEADERS_CALLBACK: &str =
+    "CStreamAuth headers_callback must not be NULL for CStreamAuthKind_HEADERS_PROVIDER";
+pub(crate) const UNKNOWN_STREAM_AUTH_KIND: &str =
+    "CStreamAuth kind is not a CStreamAuthKind this library supports";
+
+/// Reads `auth` into the core's auth. Once `auth` is readable, its
+/// `user_data` is owned here: a headers provider takes it, or it is released
+/// before this returns.
+///
+/// # Safety
+/// See `read_stream_auth`.
+pub(crate) unsafe fn take_stream_auth(auth: *const CStreamAuth) -> ZerobusResult<StreamCreateAuth> {
+    let invalid = |msg: &str| ZerobusError::InvalidArgument(msg.to_string());
+    let auth = read_stream_auth(auth).map_err(invalid)?;
+    if auth.kind == CStreamAuthKind::HEADERS_PROVIDER {
+        if let Some(callback) = auth.headers_callback {
+            let headers_provider: Arc<dyn HeadersProvider> =
+                Arc::new(SerializedHeadersProvider::new(
+                    CallbackHeadersProvider::new(callback, auth.user_data, auth.free_user_data),
+                ));
+            return Ok(StreamCreateAuth::HeadersProvider { headers_provider });
+        }
+    }
+    release_user_data(auth.user_data, auth.free_user_data, "stream auth");
+    match auth.kind {
+        CStreamAuthKind::HEADERS_PROVIDER => Err(invalid(NULL_HEADERS_CALLBACK)),
+        _ => Err(invalid(UNKNOWN_STREAM_AUTH_KIND)),
+    }
+}
+
+/// Queues calls into a C headers callback shared by every sub-stream.
+///
+/// A mux hands one custom provider to all of its sub-streams, which open and
+/// recover independently. `CallbackHeadersProvider` rejects overlapping calls,
+/// so this wrapper serializes them, keeping the contract that the C callback
+/// need not be reentrant.
+pub(crate) struct SerializedHeadersProvider {
+    inner: CallbackHeadersProvider,
+    lock: tokio::sync::Mutex<()>,
+}
+
+impl SerializedHeadersProvider {
+    pub(crate) fn new(inner: CallbackHeadersProvider) -> Self {
+        Self {
+            inner,
+            lock: tokio::sync::Mutex::new(()),
+        }
+    }
+}
+
+#[async_trait]
+impl HeadersProvider for SerializedHeadersProvider {
+    async fn get_headers(&self) -> ZerobusResult<HashMap<&'static str, String>> {
+        let _guard = self.lock.lock().await;
+        self.inner.get_headers().await
+    }
+}
+
 /// Function pointer type for async stream creation completion.
 ///
 /// `stream` is non-null on success and null on failure. `result` points to a
@@ -311,15 +482,7 @@ impl CallbackHeadersProvider {
 
 impl Drop for CallbackHeadersProvider {
     fn drop(&mut self) {
-        if let Some(free) = self.free_user_data {
-            let user_data = self.user_data;
-            // Contain panics: unwinding across the FFI boundary is UB.
-            if catch_unwind(AssertUnwindSafe(|| free(user_data))).is_err() {
-                tracing::error!(
-                    "headers provider free callback panicked; contained at FFI boundary"
-                );
-            }
-        }
+        release_user_data(self.user_data, self.free_user_data, "headers provider");
     }
 }
 
@@ -564,9 +727,10 @@ impl CallbackAckCallback {
     }
 }
 
-// Safety: the callback handler is a single sequential task, so on_ack/on_error
-// are never re-entered concurrently. user_data thread-safety is the caller's
-// contract (see the field docs); the raw pointer is only shared, not derefed here.
+// Safety: the struct holds no mutable state. An ordinary stream calls it from a
+// single sequential task; a multiplexed stream shares it across sub-stream
+// tasks, so calls may be concurrent. Either way, user_data thread-safety is the
+// caller's contract; the raw pointer is only shared, not derefed here.
 unsafe impl Send for CallbackAckCallback {}
 unsafe impl Sync for CallbackAckCallback {}
 
