@@ -231,7 +231,7 @@ fn supplier_retryable_error(message: impl Into<String>) -> ZerobusError {
 mod tests {
     use super::*;
     use crate::{
-        zerobus_free_error_message, zerobus_get_default_config, zerobus_sdk_builder_build,
+        tests::default_config, zerobus_free_error_message, zerobus_sdk_builder_build,
         zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
         zerobus_sdk_builder_unity_catalog_url,
         zerobus_sdk_create_arrow_stream_with_federated_token,
@@ -439,7 +439,7 @@ mod tests {
         let identity = CString::new("go:abc").unwrap();
         let table = CString::new("catalog.schema.table").unwrap();
         let sdk = sdk("http://127.0.0.1:9");
-        let options = zerobus_get_default_config();
+        let options = default_config();
 
         // A null SDK, then a missing cache identity, on both entry points.
         for (sdk_ptr, cache_identity) in [(ptr::null_mut(), identity.as_ptr()), (sdk, ptr::null())]
@@ -492,7 +492,7 @@ mod tests {
         let sp = CString::new("sp-client-id").unwrap();
         let table = CString::new("catalog.schema.table").unwrap();
         let sdk = sdk("http://127.0.0.1:9");
-        let mut options = zerobus_get_default_config();
+        let mut options = default_config();
         options.recovery = false;
         options.record_type = 2; // JSON
 

@@ -66,7 +66,11 @@ fn take_error(result: &mut CResult) -> Option<String> {
 }
 
 fn options(record_type: i32) -> CStreamConfigurationOptions {
-    let mut opts = zerobus_get_default_config();
+    let mut opts = CStreamConfigurationOptions {
+        struct_size: std::mem::size_of::<CStreamConfigurationOptions>(),
+        ..unsafe { std::mem::zeroed() }
+    };
+    assert!(zerobus_get_default_config(&mut opts));
     opts.record_type = record_type;
     opts
 }
