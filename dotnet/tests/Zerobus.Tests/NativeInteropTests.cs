@@ -40,6 +40,14 @@ public class NativeInteropTests
     }
 
     [Test]
+    public void ConvertConfig_NullOptions_SetsStructSizeToNativeStructSize()
+    {
+        var native = NativeInterop.ConvertConfig(null);
+
+        Assert.That(native.StructSize, Is.EqualTo((nuint)Marshal.SizeOf<CStreamConfigurationOptions>()));
+    }
+
+    [Test]
     public void ConvertConfig_NullStreamPausedWait_SetsFlagToFalse()
     {
         var options = StreamConfigurationOptions.Default;

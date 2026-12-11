@@ -275,6 +275,25 @@ fn proto_without_descriptor_is_rejected() {
 }
 
 #[test]
+fn zero_struct_size_is_rejected() {
+    let env = Env::new();
+    let mut opts = options(RECORD_TYPE_JSON);
+    opts.struct_size = 0;
+    let mut result = new_result();
+    let stream = env.create(&opts, None, ptr::null(), &mut result);
+    assert!(
+        stream.is_null(),
+        "a zero struct_size must not create a stream"
+    );
+    let message = take_error(&mut result).expect("error message");
+    assert!(
+        message.contains("struct_size is 0; the minimum is"),
+        "message: {message}"
+    );
+    assert!(!result.is_retryable);
+}
+
+#[test]
 fn avro_and_unknown_record_types_are_rejected() {
     let env = Env::new();
     for (record_type, expected) in [
