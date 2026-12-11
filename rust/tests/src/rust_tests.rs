@@ -400,8 +400,17 @@ mod stream_initialization_and_basic_lifecycle_tests {
             );
             assert_eq!(rejected, -1);
             assert_eq!(result.struct_size, 0);
+            let records = [record.as_ptr()];
+            let rejected_batch = zerobus_ffi::zerobus_stream_ingest_json_records(
+                stream,
+                records.as_ptr(),
+                records.len(),
+                &mut result,
+            );
+            assert_eq!(rejected_batch, rejected);
+            assert_eq!(result.struct_size, 0);
             result.struct_size = std::mem::size_of::<CResult>();
-            // The next offset must still be zero: the rejected call queued nothing.
+            // The next offset must still be zero: both rejected calls queued nothing.
             let outcome = ffi_ingest_flush_close(stream, &record, &mut result);
 
             zerobus_stream_free(stream);

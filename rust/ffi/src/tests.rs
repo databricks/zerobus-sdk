@@ -933,6 +933,47 @@ fn test_create_stream_retryable_error_sets_retryable_flag() {
 }
 
 #[test]
+fn test_create_arrow_stream_failure_preserves_typed_error() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let credential = CString::new("credential").unwrap();
+    let schema = arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "id",
+        arrow_schema::DataType::Int64,
+        false,
+    )]);
+    let mut schema_bytes = Vec::new();
+    arrow_ipc::writer::StreamWriter::try_new(&mut schema_bytes, &schema)
+        .unwrap()
+        .finish()
+        .unwrap();
+    let mut options = default_arrow_config();
+    options.recovery = false;
+    options.recovery_timeout_ms = 2_000;
+    let mut result = presumed_success_result();
+    let stream = zerobus_sdk_create_arrow_stream(
+        sdk,
+        table.as_ptr(),
+        schema_bytes.as_ptr(),
+        schema_bytes.len(),
+        credential.as_ptr(),
+        credential.as_ptr(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert!(!result.success);
+    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_TOKEN_FETCH);
+    assert_eq!(
+        result.is_retryable,
+        ZerobusError::TokenFetchError(String::new()).is_retryable()
+    );
+    assert_eq!(result.grpc_code, -1);
+    zerobus_free_error_message(result.error_message);
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
 fn test_arrow_create_empty_schema_is_non_retryable() {
     extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void) -> CHeaders {
         CHeaders {
@@ -1020,9 +1061,13 @@ fn test_create_stream_async_reports_completion_error_via_callback() {
     );
     assert_create_stream_scheduled(started, user_data, &create_result, "create_stream_async");
 
-    let (stream_is_null, callback_success, callback_retryable, callback_message) = receiver
-        .recv_timeout(Duration::from_secs(2))
-        .expect("callback should be invoked");
+    let (stream_is_null, callback_success, callback_retryable, callback_message, metadata) =
+        receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("callback should be invoked");
+    assert_eq!(metadata.0, std::mem::size_of::<CResult>());
+    assert_eq!(metadata.1, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert_eq!(metadata.2, -1);
     assert!(
         stream_is_null,
         "callback should receive a null stream on failure"
@@ -1075,7 +1120,7 @@ fn test_create_stream_with_headers_provider_async_reports_completion_error_via_c
         "create_stream_with_headers_provider_async",
     );
 
-    let (stream_is_null, callback_success, callback_retryable, callback_message) = receiver
+    let (stream_is_null, callback_success, callback_retryable, callback_message, _) = receiver
         .recv_timeout(Duration::from_secs(2))
         .expect("callback should be invoked");
     assert!(
@@ -1113,8 +1158,8 @@ fn build_unreachable_sdk() -> *mut crate::CZerobusSdk {
     sdk
 }
 
-// (stream_is_null, success, is_retryable, error_message) as the create callback saw them.
-type CreateStreamOutcome = (bool, bool, bool, String);
+// (stream_is_null, success, is_retryable, error_message, result metadata).
+type CreateStreamOutcome = (bool, bool, bool, String, (usize, i32, i32));
 
 // The callback owns the boxed sender, so it never touches memory the test
 // thread dropped after giving up on the receive.
@@ -1148,6 +1193,11 @@ extern "C" fn send_create_stream_outcome(
         result_ref.success,
         result_ref.is_retryable,
         error_message,
+        (
+            result_ref.struct_size,
+            result_ref.error_code,
+            result_ref.grpc_code,
+        ),
     ));
     if !stream.is_null() {
         zerobus_stream_free(stream);
@@ -1297,7 +1347,7 @@ mod pat_auth {
         let sdk = build_unreachable_sdk();
         let token = CString::new("").unwrap();
 
-        let (stream_is_null, callback_success, callback_retryable, callback_message) =
+        let (stream_is_null, callback_success, callback_retryable, callback_message, _) =
             create_stream_with_pat_async_outcome(sdk, &token);
 
         assert!(
@@ -1324,7 +1374,7 @@ mod pat_auth {
         let sdk = build_unreachable_sdk();
         let token = CString::new("dapi-test-token").unwrap();
 
-        let (stream_is_null, callback_success, callback_retryable, callback_message) =
+        let (stream_is_null, callback_success, callback_retryable, callback_message, _) =
             create_stream_with_pat_async_outcome(sdk, &token);
 
         assert!(
@@ -4137,17 +4187,108 @@ fn result_error_codes_are_stable() {
 
 #[test]
 fn result_maps_status_and_ffi_errors() {
+    use crate::*;
     use databricks_zerobus_ingest_sdk::{GrpcCode, GrpcStatus};
-    let status = GrpcStatus::new(GrpcCode::Unavailable, "offline");
-    let result = CResult::error(ZerobusError::CreateStreamError(status));
-    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_CREATE_STREAM);
-    assert_eq!(result.grpc_code, 14);
-    zerobus_free_error_message(result.error_message);
-
-    let result = CResult::error(ZerobusError::InvalidArgument("bad".into()));
-    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
-    assert_eq!(result.grpc_code, -1);
-    zerobus_free_error_message(result.error_message);
+    use ZerobusError::*;
+    let denied = GrpcStatus::new(GrpcCode::PermissionDenied, "denied");
+    for (error, code, grpc_code) in [
+        (
+            ChannelCreationError("bad".into()),
+            ZEROBUS_ERROR_CHANNEL_CREATION,
+            -1,
+        ),
+        (
+            CreateStreamError(GrpcStatus::new(GrpcCode::Unavailable, "offline")),
+            ZEROBUS_ERROR_CREATE_STREAM,
+            14,
+        ),
+        (
+            FailedToEstablishTlsConnectionError,
+            ZEROBUS_ERROR_TLS_CONNECTION,
+            -1,
+        ),
+        (
+            InvalidZerobusEndpointError("bad".into()),
+            ZEROBUS_ERROR_INVALID_ZEROBUS_ENDPOINT,
+            -1,
+        ),
+        (
+            InvalidTableName("bad".into()),
+            ZEROBUS_ERROR_INVALID_TABLE_NAME,
+            -1,
+        ),
+        (
+            InvalidUCEndpointError("bad".into()),
+            ZEROBUS_ERROR_INVALID_UC_ENDPOINT,
+            -1,
+        ),
+        (
+            InvalidUCTokenError("bad".into()),
+            ZEROBUS_ERROR_INVALID_UC_TOKEN,
+            -1,
+        ),
+        (
+            StreamClosedError(denied.clone()),
+            ZEROBUS_ERROR_STREAM_CLOSED,
+            7,
+        ),
+        (
+            InvalidArgument("bad".into()),
+            ZEROBUS_ERROR_INVALID_ARGUMENT,
+            -1,
+        ),
+        (
+            UnexpectedStreamResponseError("bad".into()),
+            ZEROBUS_ERROR_UNEXPECTED_STREAM_RESPONSE,
+            -1,
+        ),
+        (
+            InvalidStateError("bad".into()),
+            ZEROBUS_ERROR_INVALID_STATE,
+            -1,
+        ),
+        (
+            ConnectionTimeout("timeout".into()),
+            ZEROBUS_ERROR_CONNECTION_TIMEOUT,
+            -1,
+        ),
+        (TokenFetchError("bad".into()), ZEROBUS_ERROR_TOKEN_FETCH, -1),
+        (UnaryIngestError(denied), ZEROBUS_ERROR_UNARY_INGEST, 7),
+    ] {
+        let retryable = error.is_retryable();
+        let result = CResult::error(error);
+        assert!(!result.success);
+        assert_eq!(result.error_code, code);
+        assert_eq!(result.grpc_code, grpc_code);
+        assert_eq!(result.is_retryable, retryable);
+        zerobus_free_error_message(result.error_message);
+    }
+    for (n, code) in [
+        GrpcCode::Ok,
+        GrpcCode::Cancelled,
+        GrpcCode::Unknown,
+        GrpcCode::InvalidArgument,
+        GrpcCode::DeadlineExceeded,
+        GrpcCode::NotFound,
+        GrpcCode::AlreadyExists,
+        GrpcCode::PermissionDenied,
+        GrpcCode::ResourceExhausted,
+        GrpcCode::FailedPrecondition,
+        GrpcCode::Aborted,
+        GrpcCode::OutOfRange,
+        GrpcCode::Unimplemented,
+        GrpcCode::Internal,
+        GrpcCode::Unavailable,
+        GrpcCode::DataLoss,
+        GrpcCode::Unauthenticated,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let result = CResult::error(CreateStreamError(GrpcStatus::new(code, "x")));
+        assert_eq!(result.grpc_code, n as i32);
+        zerobus_free_error_message(result.error_message);
+    }
 
     let mut result = unwritten_result();
     assert!(!crate::zerobus_stream_flush(ptr::null_mut(), &mut result));
@@ -4181,7 +4322,7 @@ fn result_size_bounds_writes() {
         assert!(!crate::zerobus_stream_flush(ptr::null_mut(), out));
         assert_eq!(bytes, before);
     }
-    for given in [size, size + 8] {
+    for given in [CRESULT_MIN_SIZE, size, size + 8] {
         bytes.fill(0xaa);
         bytes[..std::mem::size_of::<usize>()].copy_from_slice(&given.to_ne_bytes());
         let out = bytes.as_mut_ptr().cast::<CResult>();
@@ -4193,32 +4334,52 @@ fn result_size_bounds_writes() {
         );
         assert!(unsafe { (*out).success });
         assert_eq!(unsafe { (*out).struct_size }, given);
-        assert!(bytes[size..given].iter().all(|&b| b == 0));
+        if given > size {
+            assert!(bytes[size..given].iter().all(|&b| b == 0));
+        }
         assert!(bytes[given..].iter().all(|&b| b == 0xaa));
     }
 }
 
 #[test]
-fn bad_result_size_still_releases_headers_user_data() {
+fn bad_result_size_still_releases_callback_user_data() {
+    #[cfg(feature = "eos")]
+    use crate::zerobus_sdk_create_persistent_stream_with_headers_provider as persistent;
+    use crate::{
+        zerobus_sdk_create_arrow_stream_with_federated_token as arrow_federated,
+        zerobus_sdk_create_arrow_stream_with_headers_provider as arrow_headers,
+        zerobus_sdk_create_stream_with_federated_token as federated,
+        zerobus_sdk_create_stream_with_headers_provider as headers,
+        zerobus_sdk_create_stream_with_headers_provider_async as headers_async,
+    };
+    use std::ffi::c_void;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static FREED: AtomicUsize = AtomicUsize::new(0);
-    extern "C" fn free(_: *mut std::ffi::c_void) {
+    extern "C" fn free(_: *mut c_void) {
         FREED.fetch_add(1, Ordering::SeqCst);
     }
-    let mut result = unwritten_result();
-    result.struct_size = 0;
-    let stream = crate::zerobus_sdk_create_stream_with_headers_provider(
-        ptr::null_mut(),
-        ptr::null(),
-        ptr::null(),
-        0,
-        empty_headers,
-        ptr::null_mut(),
-        Some(free),
-        ptr::null(),
-        &mut result,
-    );
-    assert!(stream.is_null());
-    assert_eq!(FREED.load(Ordering::SeqCst), 1);
-    assert_eq!(result.struct_size, 0);
+    extern "C" fn no_token(_: *mut c_void) -> crate::CIdpToken {
+        unreachable!()
+    }
+    extern "C" fn no_stream(_: *mut crate::CZerobusStream, _: *const CResult, _: *mut c_void) {}
+    let (s, t, d, u) = (ptr::null_mut(), ptr::null(), ptr::null(), ptr::null_mut());
+    let (o, h, f) = (ptr::null(), empty_headers, Some(free as _));
+    for entry in 0..6 {
+        let mut result = unwritten_result();
+        result.struct_size = 0;
+        let r = &mut result;
+        let failed = match entry {
+            0 => headers(s, t, d, 0, h, u, f, o, r).is_null(),
+            1 => !headers_async(s, t, d, 0, h, u, f, o, no_stream, u, r),
+            2 => federated(s, t, d, 0, no_token, u, f, t, t, o, r).is_null(),
+            3 => arrow_headers(s, t, d, 0, h, u, f, ptr::null(), r).is_null(),
+            4 => arrow_federated(s, t, d, 0, no_token, u, f, t, t, ptr::null(), r).is_null(),
+            #[cfg(feature = "eos")]
+            5 => persistent(s, t, d, 0, h, u, f, t, o, r).is_null(),
+            _ => continue,
+        };
+        assert!(failed, "entry {entry}");
+        assert_eq!(FREED.swap(0, Ordering::SeqCst), 1, "entry {entry}");
+        assert_eq!(result.struct_size, 0, "entry {entry}");
+    }
 }
