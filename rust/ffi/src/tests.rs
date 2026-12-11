@@ -3251,3 +3251,747 @@ fn record_bytes_accepts_a_null_pointer_for_an_empty_record() {
     let bytes = unsafe { crate::common::record_bytes(data.as_ptr(), data.len()) };
     assert_eq!(bytes, &data);
 }
+
+mod multiplexed_pat_auth {
+    use super::*;
+    use crate::{
+        zerobus_sdk_create_multiplexed_stream, zerobus_sdk_create_multiplexed_stream_async,
+        CStreamAuth, CStreamAuthKind, CZerobusMultiplexedStream,
+    };
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    extern "C" fn outcome(
+        mux: *mut CZerobusMultiplexedStream,
+        result: *const CResult,
+        user_data: *mut c_void,
+    ) {
+        let sender = unsafe { Box::from_raw(user_data as *mut mpsc::Sender<CreateStreamOutcome>) };
+        let result = unsafe { &*result };
+        let message = if result.error_message.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(result.error_message) }
+                .to_string_lossy()
+                .into_owned()
+        };
+        let _ = sender.send((mux.is_null(), result.success, result.is_retryable, message));
+    }
+
+    extern "C" fn free_count(user_data: *mut c_void) {
+        let count = unsafe { &*(user_data as *const AtomicUsize) };
+        count.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "pat-auth")]
+    extern "C" fn headers(_: *mut c_void) -> CHeaders {
+        CHeaders {
+            headers: ptr::null_mut(),
+            count: 0,
+            error_message: ptr::null_mut(),
+        }
+    }
+
+    fn auth(token: *const std::os::raw::c_char, count: &AtomicUsize) -> CStreamAuth {
+        CStreamAuth {
+            struct_size: std::mem::size_of::<CStreamAuth>(),
+            kind: CStreamAuthKind(3),
+            headers_callback: None,
+            user_data: count as *const _ as *mut c_void,
+            free_user_data: Some(free_count),
+            client_id: ptr::null(),
+            client_secret: ptr::null(),
+            token,
+        }
+    }
+
+    // No workspace URL: PAT does not use one. The closed port provides a
+    // bounded, retryable error when valid credentials reach the transport.
+    fn sdk() -> *mut crate::CZerobusSdk {
+        let endpoint = CString::new("http://127.0.0.1:1").unwrap();
+        let builder = zerobus_sdk_builder_new();
+        zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+        zerobus_sdk_builder_disable_tls(builder);
+        let mut result = unwritten_result();
+        let sdk = zerobus_sdk_builder_build(builder, &mut result);
+        assert!(result.success && !sdk.is_null());
+        sdk
+    }
+
+    // Returns the sync error, or the scheduling/callback error for async.
+    fn create(
+        sdk: *mut crate::CZerobusSdk,
+        auth: &CStreamAuth,
+        asynchronous: bool,
+    ) -> (bool, bool, String) {
+        let table = CString::new("main.default.events").unwrap();
+        let mut opts = zerobus_get_default_config();
+        opts.record_type = 2;
+        opts.recovery = false;
+        opts.recovery_timeout_ms = 2_000;
+        let mut result = unwritten_result();
+        if !asynchronous {
+            let mux = zerobus_sdk_create_multiplexed_stream(
+                sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                auth,
+                1,
+                &opts,
+                None,
+                None,
+                ptr::null_mut(),
+                None,
+                &mut result,
+            );
+            assert!(mux.is_null());
+            return drain_result(&mut result);
+        }
+        let (sender, receiver) = mpsc::channel::<CreateStreamOutcome>();
+        let data = Box::into_raw(Box::new(sender)) as *mut c_void;
+        let started = zerobus_sdk_create_multiplexed_stream_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            auth,
+            1,
+            &opts,
+            None,
+            None,
+            ptr::null_mut(),
+            None,
+            outcome,
+            data,
+            &mut result,
+        );
+        if !started {
+            drop(unsafe { Box::from_raw(data as *mut mpsc::Sender<CreateStreamOutcome>) });
+            return drain_result(&mut result);
+        }
+        assert!(result.success);
+        let (null, success, retryable, message) = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("mux create callback");
+        assert!(null);
+        (success, retryable, message)
+    }
+
+    #[cfg(not(feature = "pat-auth"))]
+    #[test]
+    fn rejects_pat_without_feature() {
+        let sdk = sdk();
+        let token = CString::new("test-token").unwrap();
+        let count = AtomicUsize::new(0);
+        for asynchronous in [false, true] {
+            let (success, retryable, message) =
+                create(sdk, &auth(token.as_ptr(), &count), asynchronous);
+            assert!(!success && !retryable);
+            assert_eq!(
+                message,
+                "Invalid argument: CStreamAuthKind_PAT requires the pat-auth feature."
+            );
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        zerobus_sdk_free(sdk);
+    }
+
+    #[cfg(feature = "pat-auth")]
+    #[test]
+    fn pat_rejects_null_empty_and_unused_fields() {
+        let sdk = sdk();
+        let token = CString::new("test-token").unwrap();
+        let count = AtomicUsize::new(0);
+        for asynchronous in [false, true] {
+            type Row = (&'static str, fn(&mut CStreamAuth), &'static str);
+            let rows: [Row; 5] = [
+                ("token=NULL", |a| a.token = ptr::null(), "Invalid argument: Null pointer passed."),
+                ("token=empty", |a| a.token = c"".as_ptr(), "Invalid argument: personal access token must not be empty."),
+                ("headers_callback", |a| a.headers_callback = Some(headers), "Invalid argument: CStreamAuth headers_callback, client_id and client_secret must be NULL for CStreamAuthKind_PAT."),
+                ("client_id", |a| a.client_id = a.token, "Invalid argument: CStreamAuth headers_callback, client_id and client_secret must be NULL for CStreamAuthKind_PAT."),
+                ("client_secret", |a| a.client_secret = a.token, "Invalid argument: CStreamAuth headers_callback, client_id and client_secret must be NULL for CStreamAuthKind_PAT."),
+            ];
+            for (field, edit, expected) in rows {
+                let mut a = auth(token.as_ptr(), &count);
+                edit(&mut a);
+                let (success, retryable, message) = create(sdk, &a, asynchronous);
+                assert!(!success && !retryable, "{field} {asynchronous}: {message}");
+                assert_eq!(message, expected);
+            }
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 10);
+        zerobus_sdk_free(sdk);
+    }
+
+    #[cfg(feature = "pat-auth")]
+    #[test]
+    fn pat_reaches_transport_without_workspace_url() {
+        let sdk = sdk();
+        let token = CString::new("test-token").unwrap();
+        let count = AtomicUsize::new(0);
+        for asynchronous in [false, true] {
+            let (success, retryable, message) =
+                create(sdk, &auth(token.as_ptr(), &count), asynchronous);
+            assert!(!success && retryable, "{message}");
+            assert!(!message.contains("test-token"));
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        zerobus_sdk_free(sdk);
+    }
+
+    #[cfg(feature = "pat-auth")]
+    #[test]
+    fn copies_token_before_releasing_user_data() {
+        struct OwnedToken {
+            token: [u8; 11],
+            frees: usize,
+        }
+        extern "C" fn spoil_token(user_data: *mut c_void) {
+            let owned = unsafe { &mut *(user_data as *mut OwnedToken) };
+            owned.token[0] = 0;
+            owned.frees += 1;
+        }
+        // The core gets the token, although the free hook spoils the source.
+        let count = AtomicUsize::new(0);
+        let mut owned = OwnedToken {
+            token: *b"test-token\0",
+            frees: 0,
+        };
+        let mut a = auth(owned.token.as_ptr().cast(), &count);
+        a.user_data = (&mut owned as *mut OwnedToken).cast();
+        a.free_user_data = Some(spoil_token);
+        match unsafe { crate::common::take_stream_auth(&a) } {
+            Ok(crate::stream::StreamCreateAuth::PersonalAccessToken { token }) => {
+                assert_eq!(token, "test-token")
+            }
+            _ => panic!("expected a personal access token"),
+        }
+        assert_eq!((owned.frees, owned.token[0]), (1, 0));
+
+        let sdk = sdk();
+        for asynchronous in [false, true] {
+            let count = AtomicUsize::new(0);
+            let mut owned = OwnedToken {
+                token: *b"test-token\0",
+                frees: 0,
+            };
+            let mut a = auth(owned.token.as_ptr().cast(), &count);
+            a.user_data = (&mut owned as *mut OwnedToken).cast();
+            a.free_user_data = Some(spoil_token);
+            let (success, retryable, message) = create(sdk, &a, asynchronous);
+            // Without a copy before the free callback, validation sees an empty token.
+            assert!(!success && retryable, "{message}");
+            assert_eq!(owned.frees, 1);
+            assert_eq!(owned.token[0], 0);
+        }
+        zerobus_sdk_free(sdk);
+    }
+}
+
+mod callback_scope_tests {
+    use crate::common::{CallbackAckCallback, FfiCallbackScope, RUNTIME};
+    use crate::federated::CallbackIdpTokenSupplier;
+    use crate::multiplexed::invoke_create_mux_async_callback;
+    use crate::stream::{
+        invoke_bool_async_callback, invoke_create_stream_async_callback,
+        invoke_offset_async_callback, invoke_record_array_async_callback,
+    };
+    use crate::*;
+    use databricks_zerobus_ingest_sdk::{AckCallback, HeadersProvider};
+    use std::ffi::{c_void, CStr};
+    use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const ERROR: &str = "Synchronous stream create calls and blocking multiplexed stream calls (ingest, wait_for_message_id, flush, close, get_unacked_records) cannot be called from an FFI callback: callbacks may run on runtime threads that must not block. Use the _async calls where they exist, or hand the work to another thread.";
+
+    fn result() -> CResult {
+        CResult {
+            success: true,
+            error_message: null_mut(),
+            is_retryable: true,
+        }
+    }
+    fn matches_error(r: &mut CResult) -> bool {
+        let ok = !r.success
+            && !r.is_retryable
+            && !r.error_message.is_null()
+            && unsafe { CStr::from_ptr(r.error_message) }.to_bytes() == ERROR.as_bytes();
+        zerobus_free_error_message(r.error_message);
+        ok
+    }
+    fn probe(data: *mut c_void) {
+        let count = unsafe { &*(data as *const AtomicUsize) };
+        let mut r = result();
+        let p = zerobus_sdk_create_stream(
+            null_mut(),
+            null(),
+            null(),
+            0,
+            null(),
+            null(),
+            null(),
+            &mut r,
+        );
+        if p.is_null() && matches_error(&mut r) {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+        let mut r = result();
+        let ok = !zerobus_multiplexed_stream_flush(null_mut(), &mut r);
+        if ok && matches_error(&mut r) {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    extern "C" fn ack(_: i64, d: *mut c_void) {
+        probe(d);
+    }
+    extern "C" fn ack_error(_: i64, _: *const std::ffi::c_char, d: *mut c_void) {
+        probe(d);
+    }
+    extern "C" fn headers(d: *mut c_void) -> CHeaders {
+        probe(d);
+        CHeaders {
+            headers: null_mut(),
+            count: 0,
+            error_message: null_mut(),
+        }
+    }
+    extern "C" fn token(d: *mut c_void) -> CIdpToken {
+        probe(d);
+        CIdpToken {
+            token: null_mut(),
+            error_message: null_mut(),
+            is_retryable: false,
+        }
+    }
+    extern "C" fn free(d: *mut c_void) {
+        unsafe { &*(d as *const AtomicUsize) }.fetch_add(1, Ordering::SeqCst);
+    }
+    extern "C" fn create(_: *mut CZerobusStream, _: *const CResult, d: *mut c_void) {
+        probe(d);
+    }
+    extern "C" fn create_mux(_: *mut CZerobusMultiplexedStream, _: *const CResult, d: *mut c_void) {
+        probe(d);
+    }
+    extern "C" fn offset(_: i64, _: *const CResult, d: *mut c_void) {
+        probe(d);
+    }
+    extern "C" fn boolean(_: bool, _: *const CResult, d: *mut c_void) {
+        probe(d);
+    }
+    extern "C" fn records(a: CRecordArray, _: *const CResult, d: *mut c_void) {
+        zerobus_free_record_array(a);
+        probe(d);
+    }
+
+    fn check_bridge(run: impl FnOnce(*mut c_void)) {
+        let count = AtomicUsize::new(0);
+        let d = &count as *const AtomicUsize as *mut c_void;
+        RUNTIME.block_on(async { run(d) });
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        let mut r = result();
+        zerobus_multiplexed_stream_flush(null_mut(), &mut r);
+        assert!(!matches_error(&mut r), "scope must be restored");
+    }
+
+    #[test]
+    fn ack_success_scope() {
+        check_bridge(|d| CallbackAckCallback::new(Some(ack), None, d).on_ack(1));
+    }
+    #[test]
+    fn ack_error_scope() {
+        check_bridge(|d| CallbackAckCallback::new(None, Some(ack_error), d).on_error(1, "error"));
+    }
+    #[test]
+    fn headers_scope() {
+        let count = AtomicUsize::new(0);
+        let d = &count as *const AtomicUsize as *mut c_void;
+        let provider = CallbackHeadersProvider::new(headers, d, None);
+        RUNTIME.block_on(provider.get_headers()).unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        assert!(!crate::common::blocking_call_in_ffi_callback(null_mut()));
+    }
+
+    fn check_unscoped(run: impl FnOnce(*mut c_void)) {
+        let count = AtomicUsize::new(0);
+        let d = &count as *const AtomicUsize as *mut c_void;
+        RUNTIME.block_on(async { run(d) });
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert!(!crate::common::blocking_call_in_ffi_callback(null_mut()));
+    }
+    fn probe_unscoped(d: *mut c_void) {
+        if !crate::common::blocking_call_in_ffi_callback(null_mut()) {
+            unsafe { &*(d as *const AtomicUsize) }.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    extern "C" fn unscoped_token(d: *mut c_void) -> CIdpToken {
+        probe_unscoped(d);
+        CIdpToken {
+            token: null_mut(),
+            error_message: null_mut(),
+            is_retryable: false,
+        }
+    }
+    #[test]
+    fn federated_supplier_is_unscoped() {
+        check_unscoped(|d| {
+            let supplier = CallbackIdpTokenSupplier::new(unscoped_token, d, None);
+            let _ = supplier.get_token();
+        });
+    }
+    #[test]
+    fn stream_create_completion_scope() {
+        check_bridge(|d| invoke_create_stream_async_callback(create, null_mut(), result(), d));
+    }
+    #[test]
+    fn mux_create_completion_scope() {
+        check_bridge(|d| invoke_create_mux_async_callback(create_mux, null_mut(), result(), d));
+    }
+    #[test]
+    fn offset_completion_scope() {
+        check_bridge(|d| invoke_offset_async_callback(offset, 0, result(), d));
+    }
+    #[test]
+    fn bool_completion_scope() {
+        check_bridge(|d| invoke_bool_async_callback(boolean, false, result(), d));
+    }
+    #[test]
+    fn records_completion_scope() {
+        check_bridge(|d| {
+            invoke_record_array_async_callback(
+                records,
+                CRecordArray {
+                    records: null_mut(),
+                    len: 0,
+                },
+                result(),
+                d,
+            );
+        });
+    }
+    extern "C" fn unscoped_free(d: *mut c_void) {
+        probe_unscoped(d);
+    }
+    #[test]
+    fn user_data_free_is_unscoped() {
+        check_unscoped(|d| crate::common::release_user_data(d, Some(unscoped_free), "test"));
+    }
+    #[test]
+    fn federated_free_is_unscoped() {
+        check_unscoped(|d| {
+            drop(CallbackIdpTokenSupplier::new(
+                unscoped_token,
+                d,
+                Some(unscoped_free),
+            ))
+        });
+    }
+
+    struct Scheduled {
+        count: AtomicUsize,
+        done: std::sync::mpsc::Sender<usize>,
+    }
+    fn scheduled_probe(d: *mut c_void) {
+        let state = unsafe { Box::from_raw(d as *mut Scheduled) };
+        probe((&state.count as *const AtomicUsize).cast_mut().cast());
+        let _ = state.done.send(state.count.load(Ordering::SeqCst));
+    }
+    extern "C" fn scheduled_create(_: *mut CZerobusStream, _: *const CResult, d: *mut c_void) {
+        scheduled_probe(d);
+    }
+    extern "C" fn scheduled_mux_create(
+        _: *mut CZerobusMultiplexedStream,
+        _: *const CResult,
+        d: *mut c_void,
+    ) {
+        scheduled_probe(d);
+    }
+    #[test]
+    fn scheduled_create_callbacks_reject_blocking_calls() {
+        use std::ffi::CString;
+        use std::time::Duration;
+        let sdk = super::build_unreachable_sdk();
+        let table = CString::new("catalog.schema.table").unwrap();
+        let id = CString::new("id").unwrap();
+        let secret = CString::new("secret").unwrap();
+        for multiplexed in [false, true] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let d = Box::into_raw(Box::new(Scheduled {
+                count: AtomicUsize::new(0),
+                done: tx,
+            }))
+            .cast();
+            let mut r = result();
+            let started = if multiplexed {
+                let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+                auth.struct_size = std::mem::size_of::<CStreamAuth>();
+                auth.kind = CStreamAuthKind::OAUTH;
+                auth.client_id = id.as_ptr();
+                auth.client_secret = secret.as_ptr();
+                zerobus_sdk_create_multiplexed_stream_async(
+                    sdk,
+                    table.as_ptr(),
+                    null(),
+                    0,
+                    &auth,
+                    0,
+                    null(),
+                    None,
+                    None,
+                    null_mut(),
+                    None,
+                    scheduled_mux_create,
+                    d,
+                    &mut r,
+                )
+            } else {
+                zerobus_sdk_create_stream_async(
+                    sdk,
+                    table.as_ptr(),
+                    null(),
+                    0,
+                    id.as_ptr(),
+                    secret.as_ptr(),
+                    null(),
+                    scheduled_create,
+                    d,
+                    &mut r,
+                )
+            };
+            assert!(started && r.success);
+            assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), 2);
+        }
+        zerobus_sdk_free(sdk);
+    }
+
+    #[test]
+    fn synchronous_creates_reject_callback_and_free_owned_data() {
+        let count = AtomicUsize::new(0);
+        let d = &count as *const AtomicUsize as *mut c_void;
+        let _scope = FfiCallbackScope::enter();
+        macro_rules! check {
+            ($call:expr) => {{
+                let mut r = result();
+                let p = $call(&mut r);
+                assert!(p.is_null());
+                assert!(matches_error(&mut r));
+            }};
+        }
+        check!(|r| zerobus_sdk_create_stream(
+            null_mut(),
+            null(),
+            null(),
+            0,
+            null(),
+            null(),
+            null(),
+            r
+        ));
+        check!(|r| zerobus_sdk_recreate_stream(null_mut(), null_mut(), r));
+        #[cfg(feature = "pat-auth")]
+        check!(|r| zerobus_sdk_create_stream_with_pat(
+            null_mut(),
+            null(),
+            null(),
+            0,
+            null(),
+            null(),
+            r
+        ));
+        check!(|r| zerobus_sdk_create_stream_with_headers_provider(
+            null_mut(),
+            null(),
+            null(),
+            0,
+            headers,
+            d,
+            Some(free),
+            null(),
+            r
+        ));
+        check!(|r| zerobus_sdk_create_stream_with_federated_token(
+            null_mut(),
+            null(),
+            null(),
+            0,
+            token,
+            d,
+            Some(free),
+            null(),
+            null(),
+            null(),
+            r
+        ));
+        check!(|r| zerobus_sdk_create_arrow_stream(
+            null_mut(),
+            null(),
+            null(),
+            0,
+            null(),
+            null(),
+            null(),
+            r
+        ));
+        check!(|r| zerobus_sdk_create_arrow_stream_with_headers_provider(
+            null_mut(),
+            null(),
+            null(),
+            0,
+            headers,
+            d,
+            Some(free),
+            null(),
+            r
+        ));
+        check!(|r| zerobus_sdk_create_arrow_stream_with_federated_token(
+            null_mut(),
+            null(),
+            null(),
+            0,
+            token,
+            d,
+            Some(free),
+            null(),
+            null(),
+            null(),
+            r
+        ));
+        assert_eq!(count.load(Ordering::SeqCst), 4);
+        #[cfg(feature = "eos")]
+        {
+            check!(|r| zerobus_sdk_create_persistent_stream(
+                null_mut(),
+                null(),
+                null(),
+                0,
+                null(),
+                null(),
+                null(),
+                null(),
+                r
+            ));
+            check!(
+                |r| zerobus_sdk_create_persistent_stream_with_headers_provider(
+                    null_mut(),
+                    null(),
+                    null(),
+                    0,
+                    headers,
+                    d,
+                    Some(free),
+                    null(),
+                    null(),
+                    r
+                )
+            );
+            assert_eq!(count.load(Ordering::SeqCst), 5);
+        }
+        // Each auth is valid, so the callback error is the one reported.
+        let id = c"id";
+        let kinds = [
+            CStreamAuthKind::OAUTH,
+            CStreamAuthKind::HEADERS_PROVIDER,
+            #[cfg(feature = "pat-auth")]
+            CStreamAuthKind(3),
+        ];
+        for kind in kinds {
+            let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+            auth.struct_size = std::mem::size_of::<CStreamAuth>();
+            auth.kind = kind;
+            auth.user_data = d;
+            auth.free_user_data = Some(free);
+            match kind {
+                CStreamAuthKind::OAUTH => {
+                    auth.client_id = id.as_ptr();
+                    auth.client_secret = id.as_ptr();
+                }
+                CStreamAuthKind::HEADERS_PROVIDER => auth.headers_callback = Some(headers),
+                _ => auth.token = id.as_ptr(),
+            }
+            let before = count.load(Ordering::SeqCst);
+            check!(|r| zerobus_sdk_create_multiplexed_stream(
+                null_mut(),
+                null(),
+                null(),
+                0,
+                &auth,
+                1,
+                null(),
+                None,
+                None,
+                d,
+                Some(free),
+                r
+            ));
+            assert_eq!(count.load(Ordering::SeqCst), before + 2);
+        }
+    }
+
+    #[test]
+    fn invalid_mux_auth_error_comes_before_callback_error() {
+        let ack_count = AtomicUsize::new(0);
+        let auth_count = AtomicUsize::new(0);
+        let ack_data = &ack_count as *const AtomicUsize as *mut c_void;
+        let auth_data = &auth_count as *const AtomicUsize as *mut c_void;
+        let _scope = FfiCallbackScope::enter();
+        for readable in [false, true] {
+            let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+            if readable {
+                auth.struct_size = std::mem::size_of::<CStreamAuth>();
+                auth.kind = CStreamAuthKind::OAUTH;
+                // client_id is NULL, so credential validation fails.
+            }
+            auth.user_data = auth_data;
+            auth.free_user_data = Some(free);
+            let mut r = result();
+            let mux = zerobus_sdk_create_multiplexed_stream(
+                null_mut(),
+                null(),
+                null(),
+                0,
+                &auth,
+                1,
+                null(),
+                None,
+                None,
+                ack_data,
+                Some(free),
+                &mut r,
+            );
+            assert!(mux.is_null());
+            assert!(!r.success && !r.is_retryable && !r.error_message.is_null());
+            let message = unsafe { CStr::from_ptr(r.error_message) }
+                .to_string_lossy()
+                .into_owned();
+            zerobus_free_error_message(r.error_message);
+            let expected = if readable {
+                "Null pointer passed"
+            } else {
+                "CStreamAuth struct_size is too small"
+            };
+            assert!(
+                message.contains(expected),
+                "unexpected auth error: {message}"
+            );
+            assert_ne!(message, ERROR);
+            assert_eq!(
+                ack_count.load(Ordering::SeqCst),
+                if readable { 2 } else { 1 }
+            );
+            assert_eq!(auth_count.load(Ordering::SeqCst), usize::from(readable));
+        }
+    }
+
+    #[test]
+    fn nested_callback_scope_restores_previous_state() {
+        use crate::common::blocking_call_in_ffi_callback;
+        let outer = FfiCallbackScope::enter();
+        {
+            let _inner = FfiCallbackScope::enter();
+            assert!(blocking_call_in_ffi_callback(null_mut()));
+        }
+        assert!(blocking_call_in_ffi_callback(null_mut()));
+        drop(outer);
+        assert!(!blocking_call_in_ffi_callback(null_mut()));
+    }
+}

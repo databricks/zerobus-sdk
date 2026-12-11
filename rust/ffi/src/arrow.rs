@@ -164,6 +164,9 @@ fn apply_c_arrow_stream_options<'a>(
 ///
 /// `schema_ipc_bytes` must point to Arrow IPC stream bytes encoding only the schema
 /// (write an empty IPC stream with just the schema message).
+///
+/// Fails with a non-retryable error when called from inside an ack, headers,
+/// or async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_arrow_stream(
     sdk: *mut CZerobusSdk,
@@ -176,6 +179,9 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
     result: *mut CResult,
 ) -> *mut CArrowStream {
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(s) => s,
             Err(msg) => {
@@ -242,6 +248,9 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
 /// `user_data` and invokes `free_user_data` exactly once on every path (on
 /// success after any in-flight `get_headers` returns; on failure before
 /// returning null). The caller must never free `user_data` itself.
+///
+/// Fails with a non-retryable error when called from inside an ack, headers,
+/// or async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
     sdk: *mut CZerobusSdk,
@@ -267,6 +276,9 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
             user_data,
             free_user_data,
         ));
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
 
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(s) => s,
@@ -330,6 +342,9 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
 /// `user_data` / `free_user_data`: once called the FFI owns `user_data` and
 /// invokes `free_user_data` exactly once on every path, possibly just after a
 /// failed create returns. The caller must never free `user_data` itself.
+///
+/// Fails with a non-retryable error when called from inside an ack, headers,
+/// or async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
     sdk: *mut CZerobusSdk,
@@ -349,6 +364,9 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
         // INVARIANT: take ownership of `user_data` *before* any fallible work, so
         // that the supplier's Drop frees it exactly once on every error path below.
         let owner = CallbackIdpTokenSupplier::new(idp_token_callback, user_data, free_user_data);
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
 
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(s) => s,

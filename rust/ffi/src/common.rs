@@ -7,6 +7,7 @@ use databricks_zerobus_ingest_sdk::{
 };
 use once_cell::sync::Lazy;
 use std::any::Any;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -267,6 +268,9 @@ impl CStreamAuthKind {
     /// Authenticate with the OAuth client credentials `client_id` and
     /// `client_secret`.
     pub const OAUTH: CStreamAuthKind = CStreamAuthKind(2);
+    /// Authenticate with a personal access token (Private Preview, `pat-auth`).
+    #[cfg(feature = "pat-auth")]
+    pub const PAT: CStreamAuthKind = CStreamAuthKind(3);
 }
 
 /// How a stream authenticates (Beta). Passed by pointer; the FFI copies it
@@ -301,6 +305,9 @@ pub struct CStreamAuth {
     pub client_id: *const c_char,
     /// For `CStreamAuthKind_OAUTH`: the client secret; must not be NULL.
     pub client_secret: *const c_char,
+    /// For `CStreamAuthKind_PAT`: the personal access token; must not be NULL
+    /// or empty.
+    pub token: *const c_char,
 }
 
 /// The smallest `struct_size` the FFI accepts: the first `CStreamAuth` version,
@@ -313,9 +320,10 @@ const C_STREAM_AUTH_MIN_SIZE: usize = std::mem::offset_of!(CStreamAuth, free_use
 /// `struct_size` than the current one must be one of them, so no field is
 /// copied in part. Append the new size when adding fields. Each entry is
 /// fixed (it ends at a named field), so an append does not change it.
-const C_STREAM_AUTH_VERSION_SIZES: [usize; 2] = [
+const C_STREAM_AUTH_VERSION_SIZES: [usize; 3] = [
     C_STREAM_AUTH_MIN_SIZE,
     std::mem::offset_of!(CStreamAuth, client_secret) + std::mem::size_of::<*const c_char>(),
+    std::mem::offset_of!(CStreamAuth, token) + std::mem::size_of::<*const c_char>(),
 ];
 
 // The last entry must be the current size. A field appended without a new
@@ -379,6 +387,48 @@ pub(crate) unsafe fn read_stream_auth(
     Ok(copy.assume_init())
 }
 
+thread_local! {
+    /// Set while an FFI callback runs on this thread.
+    static IN_FFI_CALLBACK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marks the current thread as running an FFI callback until dropped.
+pub(crate) struct FfiCallbackScope {
+    previous: bool,
+    _not_send: std::marker::PhantomData<*const ()>,
+}
+
+impl FfiCallbackScope {
+    pub(crate) fn enter() -> Self {
+        Self {
+            previous: IN_FFI_CALLBACK.with(|flag| flag.replace(true)),
+            _not_send: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for FfiCallbackScope {
+    fn drop(&mut self) {
+        IN_FFI_CALLBACK.with(|flag| flag.set(self.previous));
+    }
+}
+
+pub(crate) const BLOCKING_CALL_IN_FFI_CALLBACK: &str =
+    "Synchronous stream create calls and blocking multiplexed stream calls (ingest, \
+     wait_for_message_id, flush, close, get_unacked_records) cannot be called from an \
+     FFI callback: callbacks may run on runtime threads that must not block. Use the \
+     _async calls where they exist, or hand the work to another thread.";
+
+/// Fails a blocking call made from inside an FFI callback, where blocking
+/// the runtime thread could deadlock a close that waits for the callback.
+pub(crate) fn blocking_call_in_ffi_callback(result: *mut CResult) -> bool {
+    let inside = IN_FFI_CALLBACK.with(Cell::get);
+    if inside {
+        write_error_result(result, BLOCKING_CALL_IN_FFI_CALLBACK, false);
+    }
+    inside
+}
+
 /// Calls `free` (when set) on `user_data` that nothing else took. A panic in
 /// `free` is logged and contained. `owner` names the owner in that log line.
 pub(crate) fn release_user_data(
@@ -398,13 +448,21 @@ pub(crate) const NULL_HEADERS_CALLBACK: &str =
     "CStreamAuth headers_callback must not be NULL for CStreamAuthKind_HEADERS_PROVIDER";
 pub(crate) const UNKNOWN_STREAM_AUTH_KIND: &str =
     "CStreamAuth kind is not a CStreamAuthKind this library supports";
+/// `CStreamAuthKind::PAT`, which exists only with `pat-auth`. A default build
+/// still matches this value, so its error names the feature.
+const PAT_KIND: CStreamAuthKind = CStreamAuthKind(3);
+#[cfg(feature = "pat-auth")]
+const PAT_UNUSED_FIELDS_NOT_NULL: &str =
+    "CStreamAuth headers_callback, client_id and client_secret must be NULL for CStreamAuthKind_PAT";
+#[cfg(not(feature = "pat-auth"))]
+const PAT_FEATURE_REQUIRED: &str = "CStreamAuthKind_PAT requires the pat-auth feature";
 
 /// Reads `auth` into the core's auth. Once `auth` is readable, its
 /// `user_data` is owned here: a headers provider takes it, or it is released
 /// before this returns.
 ///
 /// # Safety
-/// See `read_stream_auth`; non-null OAuth strings must be valid C strings.
+/// See `read_stream_auth`; non-null OAuth and PAT strings must be valid C strings.
 pub(crate) unsafe fn take_stream_auth(auth: *const CStreamAuth) -> ZerobusResult<StreamCreateAuth> {
     let invalid = |msg: &str| ZerobusError::InvalidArgument(msg.to_string());
     let auth = read_stream_auth(auth).map_err(invalid)?;
@@ -417,8 +475,8 @@ pub(crate) unsafe fn take_stream_auth(auth: *const CStreamAuth) -> ZerobusResult
             return Ok(StreamCreateAuth::HeadersProvider { headers_provider });
         }
     }
-    // Copy the OAuth credentials before `user_data` is released: the caller
-    // may keep them in it.
+    // Copy credentials before `user_data` is released: the caller may keep
+    // them in it.
     let result = match auth.kind {
         CStreamAuthKind::OAUTH => c_str_arg(auth.client_id).and_then(|client_id| {
             Ok(StreamCreateAuth::OAuth {
@@ -427,6 +485,24 @@ pub(crate) unsafe fn take_stream_auth(auth: *const CStreamAuth) -> ZerobusResult
             })
         }),
         CStreamAuthKind::HEADERS_PROVIDER => Err(invalid(NULL_HEADERS_CALLBACK)),
+        PAT_KIND => {
+            #[cfg(feature = "pat-auth")]
+            {
+                if auth.headers_callback.is_some()
+                    || !auth.client_id.is_null()
+                    || !auth.client_secret.is_null()
+                {
+                    Err(invalid(PAT_UNUSED_FIELDS_NOT_NULL))
+                } else {
+                    c_str_arg(auth.token)
+                        .map(|token| StreamCreateAuth::PersonalAccessToken { token })
+                }
+            }
+            #[cfg(not(feature = "pat-auth"))]
+            {
+                Err(invalid(PAT_FEATURE_REQUIRED))
+            }
+        }
         _ => Err(invalid(UNKNOWN_STREAM_AUTH_KIND)),
     };
     release_user_data(auth.user_data, auth.free_user_data, "stream auth");
@@ -547,7 +623,10 @@ impl HeadersProvider for CallbackHeadersProvider {
         }
 
         // Call the callback synchronously.
-        let c_headers = (self.callback)(self.user_data);
+        let c_headers = {
+            let _scope = FfiCallbackScope::enter();
+            (self.callback)(self.user_data)
+        };
 
         // Release the lock before processing
         self.in_use.store(false, Ordering::SeqCst);
@@ -781,6 +860,7 @@ unsafe impl Sync for CallbackAckCallback {}
 impl AckCallback for CallbackAckCallback {
     fn on_ack(&self, offset_id: OffsetId) {
         if let Some(cb) = self.on_ack {
+            let _scope = FfiCallbackScope::enter();
             // Contain panics: unwinding across the FFI boundary is UB. Log rather
             // than silently discard a panicking user callback.
             if catch_unwind(AssertUnwindSafe(|| cb(offset_id, self.user_data))).is_err() {
@@ -794,6 +874,7 @@ impl AckCallback for CallbackAckCallback {
 
     fn on_error(&self, offset_id: OffsetId, error_message: &str) {
         if let Some(cb) = self.on_error {
+            let _scope = FfiCallbackScope::enter();
             // NUL-terminated copy valid for the call; fall back on interior NUL.
             let c_message = CString::new(error_message)
                 .unwrap_or_else(|_| CString::new("error message contained NUL byte").unwrap());
