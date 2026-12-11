@@ -476,6 +476,47 @@ mod tests {
     }
 
     #[test]
+    fn create_arrow_stream_rejects_zero_struct_size() {
+        let identity = CString::new("go:abc").unwrap();
+        let table = CString::new("catalog.schema.table").unwrap();
+        let sdk = sdk("http://127.0.0.1:9");
+        let mut options = crate::arrow::default_arrow_stream_configuration_options();
+        options.struct_size = 0;
+
+        let (user_data, _state, frees) = hand_over(vec![]);
+        let mut res = result();
+        let stream = zerobus_sdk_create_arrow_stream_with_federated_token(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            scripted,
+            user_data,
+            Some(free_state),
+            ptr::null(),
+            identity.as_ptr(),
+            &options,
+            &mut res,
+        );
+        assert!(
+            stream.is_null(),
+            "a zero struct_size must not create a stream"
+        );
+        assert!(!res.is_retryable);
+        let message = take_message(&mut res);
+        assert!(
+            message.contains("struct_size is 0; the minimum is"),
+            "unexpected error message: {message}"
+        );
+        assert_eq!(
+            frees.load(Ordering::SeqCst),
+            1,
+            "free_user_data must run once"
+        );
+        zerobus_sdk_free(sdk);
+    }
+
+    #[test]
     fn create_frees_user_data_once_on_failure() {
         let identity = CString::new("go:abc").unwrap();
         let table = CString::new("catalog.schema.table").unwrap();
