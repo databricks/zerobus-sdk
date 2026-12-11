@@ -458,8 +458,7 @@ type ValidationKind int
 
 const (
 	// ValidationPayloadTooLarge means the records joined into one JSON array
-	// exceed the configured payload limit. ValidationError.RecordIndex is
-	// -1 for this kind.
+	// exceed the configured payload limit.
 	ValidationPayloadTooLarge ValidationKind = iota + 1 // 0 stays "unknown"
 	// ValidationInvalidUTF8 means a record is not valid UTF-8.
 	ValidationInvalidUTF8
@@ -494,8 +493,8 @@ func (k ValidationKind) String() string {
 type ValidationError struct {
 	// Kind is which check failed.
 	Kind ValidationKind
-	// RecordIndex is the 0-based index of the rejected record, or -1 when
-	// the payload size check failed.
+	// RecordIndex is the 0-based index of the rejected record. For a size
+	// error, it is the first record that takes the body over the limit.
 	RecordIndex int
 
 	// bodyLen and limit hold the computed body size and the configured
@@ -542,9 +541,26 @@ func buildUnaryBody(records [][]byte, maxPayloadBytes int) ([]byte, error) {
 		bodyLen += len(r)
 	}
 	if bodyLen > maxPayloadBytes || bodyLen == math.MaxInt {
+		// Keep the whole-batch size in the error message.
+		prefixLen := 2
+		recordIndex := 0
+		for i, r := range records {
+			if i > 0 {
+				prefixLen++
+			}
+			if len(r) > math.MaxInt-prefixLen {
+				recordIndex = i
+				break
+			}
+			prefixLen += len(r)
+			if prefixLen > maxPayloadBytes || prefixLen == math.MaxInt {
+				recordIndex = i
+				break
+			}
+		}
 		return nil, &ValidationError{
 			Kind:        ValidationPayloadTooLarge,
-			RecordIndex: -1,
+			RecordIndex: recordIndex,
 			bodyLen:     bodyLen,
 			limit:       maxPayloadBytes,
 		}

@@ -96,8 +96,8 @@ func TestUnaryBodySizeLimitCountsTheWholeBody(t *testing.T) {
 		t.Fatalf("6-byte limit: got %v, want %q", err, want)
 	}
 	var ve *zerobus.ValidationError
-	if !errors.As(err, &ve) || ve.Kind != zerobus.ValidationPayloadTooLarge || ve.RecordIndex != -1 {
-		t.Errorf("6-byte limit: got %#v, want ValidationPayloadTooLarge at index -1", ve)
+	if !errors.As(err, &ve) || ve.Kind != zerobus.ValidationPayloadTooLarge || ve.RecordIndex != 1 {
+		t.Errorf("6-byte limit: got %#v, want ValidationPayloadTooLarge at index 1", ve)
 	}
 	// The limit is checked before the records are parsed.
 	if _, err := zerobus.BuildUnaryBody(recs("{not json"), 5); err == nil || !strings.Contains(err.Error(), "payload too large") {
@@ -448,8 +448,26 @@ func TestUnaryClientValidationError(t *testing.T) {
 		{
 			records: recs(`{}`, `{}`),
 			opts:    []zerobus.UnaryOption{zerobus.WithUnaryMaxPayloadBytes(6)},
-			kind:    zerobus.ValidationPayloadTooLarge, recordIndex: -1,
+			kind:    zerobus.ValidationPayloadTooLarge, recordIndex: 1,
 			want: "zerobus: IngestRecords: ingest payload too large: 7 bytes (the records joined into a JSON array) exceeds the configured limit of 6 bytes",
+		},
+		{
+			records: recs(`{}`, `{}`, `{}`, `{}`),
+			opts:    []zerobus.UnaryOption{zerobus.WithUnaryMaxPayloadBytes(6)},
+			kind:    zerobus.ValidationPayloadTooLarge, recordIndex: 1,
+			want: "zerobus: IngestRecords: ingest payload too large: 13 bytes (the records joined into a JSON array) exceeds the configured limit of 6 bytes",
+		},
+		{
+			records: recs(`{}`), single: true,
+			opts: []zerobus.UnaryOption{zerobus.WithUnaryMaxPayloadBytes(3)},
+			kind: zerobus.ValidationPayloadTooLarge, recordIndex: 0,
+			want: "zerobus: IngestRecord: ingest payload too large: 4 bytes (the records joined into a JSON array) exceeds the configured limit of 3 bytes",
+		},
+		{
+			records: [][]byte{[]byte("\xff"), []byte(`{}`)},
+			opts:    []zerobus.UnaryOption{zerobus.WithUnaryMaxPayloadBytes(4)},
+			kind:    zerobus.ValidationPayloadTooLarge, recordIndex: 1,
+			want: "zerobus: IngestRecords: ingest payload too large: 6 bytes (the records joined into a JSON array) exceeds the configured limit of 4 bytes",
 		},
 		{
 			// The first bad record wins.

@@ -439,7 +439,8 @@ How a call behaves:
 - **Size limit:** `WithUnaryMaxPayloadBytes` (default just under the 10 MiB
   service limit) applies to the whole request body, including the JSON array
   brackets and commas. A larger batch fails before any network I/O, with a
-  `*ValidationError` of kind `ValidationPayloadTooLarge` (`RecordIndex` -1).
+  `*ValidationError` of kind `ValidationPayloadTooLarge`. `RecordIndex` is the
+  0-based index of the first record that takes the body over the limit.
 - **Retries:** a retryable error is retried `WithUnaryRecoveryRetries` times
   (default 4). Each wait includes random jitter and is in [base, 2 × base),
   where base is `WithUnaryRecoveryBackoff` (default 2 seconds, so [2 s, 4 s)).

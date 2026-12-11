@@ -174,4 +174,5 @@
 - Add `ValidationError` (`Kind`, `RecordIndex`) and `ValidationKind` with
   `ValidationPayloadTooLarge`, `ValidationInvalidUTF8`, and
   `ValidationNotJSONObject`, for input that `UnaryClient` rejects before
-  sending.
+  sending. For a size error, `RecordIndex` is the first record that takes the
+  body over the limit.
