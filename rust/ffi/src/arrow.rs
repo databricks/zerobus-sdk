@@ -3,6 +3,7 @@
 use crate::arrow_c_data::{CArrowArray, CArrowSchema};
 use crate::common::*;
 use crate::federated::{federated_auth, CallbackIdpTokenSupplier, IdpTokenSupplierCallback};
+use crate::stream::clone_sdk_arc;
 use arrow_ipc::{reader::StreamReader, writer::StreamWriter};
 use bytes::Bytes;
 use databricks_zerobus_ingest_sdk::internal::arrow_c_data::{
@@ -177,7 +178,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
 ) -> *mut CArrowStream {
     ffi_guard(result, ptr::null_mut(), move || {
         let sdk_ref = match validate_sdk_ptr(sdk) {
-            Ok(s) => s,
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
                 write_error_result(result, msg, false);
                 return ptr::null_mut();
@@ -269,7 +270,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
         ));
 
         let sdk_ref = match validate_sdk_ptr(sdk) {
-            Ok(s) => s,
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
                 write_error_result(result, msg, false);
                 return ptr::null_mut();
@@ -351,7 +352,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
         let owner = CallbackIdpTokenSupplier::new(idp_token_callback, user_data, free_user_data);
 
         let sdk_ref = match validate_sdk_ptr(sdk) {
-            Ok(s) => s,
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
                 write_error_result(result, msg, false);
                 return ptr::null_mut();

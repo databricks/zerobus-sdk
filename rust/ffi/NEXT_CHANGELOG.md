@@ -66,9 +66,14 @@
   attempt.
   Migration: `CResult.is_retryable` is now `true` for this error; update code that
   treated a token 408 or 429 as non-retryable.
+- A stream create keeps the SDK alive once it has taken its SDK reference, so a
+  `zerobus_sdk_free` during a blocking or pending async create no longer frees
+  memory the create uses ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
+  Freeing the handle while a create call is starting is still not safe.
 
-- `zerobus_sdk_create_stream_async` and
-  `zerobus_sdk_create_stream_with_headers_provider_async` now write the
+- `zerobus_sdk_create_stream_async`,
+  `zerobus_sdk_create_stream_with_headers_provider_async` and
+  `zerobus_sdk_recreate_stream_async` now write the
   scheduling `CResult` before queuing the work. The callback could previously
   run first, so a caller that released `result` in the callback had it written
   to afterwards.
