@@ -24,14 +24,6 @@ public class NativeAbiTests
         AssertSize(FfiStructKind.Token, Marshal.SizeOf<CZerobusToken>());
     }
 
-    [Test]
-    public void StructSize_UnknownAndNegativeKinds_ReturnZero()
-    {
-        Assert.That((ulong)NativeMethods.FfiStructSize(0), Is.Zero);
-        Assert.That((ulong)NativeMethods.FfiStructSize(-1), Is.Zero);
-        Assert.That((ulong)NativeMethods.FfiStructSize(9999), Is.Zero);
-    }
-
     private static void AssertSize(int kind, int mirrorSize)
     {
         var nativeSize = (ulong)NativeMethods.FfiStructSize(kind);

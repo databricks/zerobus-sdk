@@ -204,12 +204,28 @@ internal static partial class NativeMethods
     static NativeMethods()
     {
         NativeLibrary.SetDllImportResolver(typeof(NativeMethods).Assembly, ResolveLibrary);
-        CheckAbiVersion();
+        uint actual;
+        try
+        {
+            actual = FfiAbiVersion();
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // Libraries released before the ABI query have no such export.
+            throw new ZerobusException(
+                $"The loaded zerobus_ffi native library is incompatible: expected ABI version {ExpectedFfiAbiVersion}, found a library without an ABI version (older than this SDK). Install the native library that matches this SDK version.",
+                isRetryable: false);
+        }
+        CheckAbiVersion(actual);
     }
 
-    private static void CheckAbiVersion()
+    /// <summary>
+    /// Throws a non-retryable <see cref="ZerobusException"/> naming both
+    /// versions when <paramref name="actual"/> differs from
+    /// <see cref="ExpectedFfiAbiVersion"/>.
+    /// </summary>
+    internal static void CheckAbiVersion(uint actual)
     {
-        var actual = FfiAbiVersion();
         if (actual != ExpectedFfiAbiVersion)
         {
             throw new ZerobusException(

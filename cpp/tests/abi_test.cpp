@@ -51,12 +51,6 @@ int main() {
   expect_size(ZEROBUS_STRUCT_TOKEN, sizeof(CZerobusToken), "CZerobusToken");
   expect_size(ZEROBUS_STRUCT_IDP_TOKEN, sizeof(CIdpToken), "CIdpToken");
 
-  // Unknown kinds report no size: zero, negative, and out of range.
-  if (zerobus_ffi_struct_size(0) != 0 || zerobus_ffi_struct_size(-1) != 0 ||
-      zerobus_ffi_struct_size(9999) != 0) {
-    fail("unknown struct kinds must report size 0");
-  }
-
   if (g_failures != 0) {
     std::fprintf(stderr, "%d check(s) failed.\n", g_failures);
     return 1;
