@@ -55,7 +55,9 @@ internal struct CResult
     public int ErrorCode;
     public int GrpcCode;
 
-    public static CResult Create() => new() { StructSize = (nuint)Marshal.SizeOf<CResult>() };
+    private static readonly nuint Size = (nuint)Marshal.SizeOf<CResult>();
+
+    public static CResult Create() => new() { StructSize = Size };
 }
 
 /// <summary>
