@@ -2,7 +2,8 @@
 
 use async_trait::async_trait;
 use databricks_zerobus_ingest_sdk::{
-    AckCallback, HeadersProvider, OffsetId, ZerobusError, ZerobusResult, ZerobusSdk, ZerobusStream,
+    AckCallback, GrpcCode, HeadersProvider, OffsetId, ZerobusError, ZerobusResult, ZerobusSdk,
+    ZerobusStream,
 };
 use once_cell::sync::Lazy;
 use std::any::Any;
@@ -79,13 +80,70 @@ pub struct CZerobusStream {
     _private: [u8; 0],
 }
 
-// Result type for FFI calls
+/// No error.
+pub const ZEROBUS_ERROR_NONE: i32 = 0;
+/// Channel creation failed.
+pub const ZEROBUS_ERROR_CHANNEL_CREATION: i32 = 1;
+/// Stream creation failed.
+pub const ZEROBUS_ERROR_CREATE_STREAM: i32 = 2;
+/// TLS connection failed.
+pub const ZEROBUS_ERROR_TLS_CONNECTION: i32 = 3;
+/// The Zerobus endpoint is invalid.
+pub const ZEROBUS_ERROR_INVALID_ZEROBUS_ENDPOINT: i32 = 4;
+/// The table name is invalid.
+pub const ZEROBUS_ERROR_INVALID_TABLE_NAME: i32 = 5;
+/// The workspace URL is invalid.
+pub const ZEROBUS_ERROR_INVALID_UC_ENDPOINT: i32 = 6;
+/// The workspace token is invalid.
+pub const ZEROBUS_ERROR_INVALID_UC_TOKEN: i32 = 7;
+/// The stream is closed.
+pub const ZEROBUS_ERROR_STREAM_CLOSED: i32 = 8;
+/// An argument is invalid.
+pub const ZEROBUS_ERROR_INVALID_ARGUMENT: i32 = 9;
+/// The schema is invalid.
+pub const ZEROBUS_ERROR_INVALID_SCHEMA: i32 = 10;
+/// The server response was unexpected.
+pub const ZEROBUS_ERROR_UNEXPECTED_STREAM_RESPONSE: i32 = 11;
+/// The stream state is invalid.
+pub const ZEROBUS_ERROR_INVALID_STATE: i32 = 12;
+/// A connection timed out.
+pub const ZEROBUS_ERROR_CONNECTION_TIMEOUT: i32 = 13;
+/// Token fetch failed.
+pub const ZEROBUS_ERROR_TOKEN_FETCH: i32 = 14;
+/// The token endpoint is temporarily unavailable.
+pub const ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE: i32 = 15;
+/// Schema fetch failed.
+pub const ZEROBUS_ERROR_SCHEMA_FETCH: i32 = 16;
+/// Unary ingest failed.
+pub const ZEROBUS_ERROR_UNARY_INGEST: i32 = 17;
+/// A required pointer or handle is invalid.
+pub const ZEROBUS_ERROR_INVALID_POINTER: i32 = 18;
+/// The FFI caught a panic.
+pub const ZEROBUS_ERROR_PANIC: i32 = 19;
+/// Reserved for concurrent headers callbacks; unused.
+pub const ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK: i32 = 20;
+/// Reserved for blocking calls in multiplexed ack callbacks; unused.
+pub const ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK: i32 = 21;
+/// The error kind is unknown.
+pub const ZEROBUS_ERROR_UNKNOWN: i32 = 22;
+
+/// Result of an FFI call. Zero-initialize it and set `struct_size` to `sizeof(CResult)` before the call.
+/// An invalid `struct_size` fails the call before any work and writes nothing.
+/// Appended fields have a zero default.
 #[repr(C)]
 pub struct CResult {
+    pub struct_size: usize,
     pub success: bool,
     pub error_message: *mut c_char,
     pub is_retryable: bool,
+    /// Stable `ZEROBUS_ERROR_*` value; values are never reused.
+    pub error_code: i32,
+    /// gRPC status code, or -1 when no status is available.
+    pub grpc_code: i32,
 }
+
+pub(crate) const CRESULT_MIN_SIZE: usize =
+    offset_of!(CResult, grpc_code) + std::mem::size_of::<i32>();
 
 /// Represents a single record (either Proto or JSON)
 #[repr(C)]
@@ -105,23 +163,100 @@ pub struct CRecordArray {
 }
 
 impl CResult {
+    pub(crate) fn message(message: &str, is_retryable: bool, error_code: i32) -> Self {
+        CResult {
+            struct_size: std::mem::size_of::<Self>(),
+            success: false,
+            error_message: CString::new(message)
+                .unwrap_or_else(|_| CString::new("Error message contains null byte").unwrap())
+                .into_raw(),
+            is_retryable,
+            error_code,
+            grpc_code: -1,
+        }
+    }
+
     pub(crate) fn success() -> Self {
         CResult {
+            struct_size: std::mem::size_of::<Self>(),
             success: true,
             error_message: ptr::null_mut(),
             is_retryable: false,
+            error_code: ZEROBUS_ERROR_NONE,
+            grpc_code: -1,
         }
+    }
+
+    pub(crate) fn error_with_pointers(err: ZerobusError, pointers: &[*const c_char]) -> Self {
+        let mut result = Self::error(err);
+        if result.error_code == ZEROBUS_ERROR_INVALID_ARGUMENT
+            && pointers.iter().any(|p| p.is_null())
+        {
+            result.error_code = ZEROBUS_ERROR_INVALID_POINTER;
+        }
+        result
     }
 
     pub(crate) fn error(err: ZerobusError) -> Self {
         let is_retryable = err.is_retryable();
+        let error_code = match &err {
+            ZerobusError::ChannelCreationError(_) => ZEROBUS_ERROR_CHANNEL_CREATION,
+            ZerobusError::CreateStreamError(_) => ZEROBUS_ERROR_CREATE_STREAM,
+            ZerobusError::FailedToEstablishTlsConnectionError => ZEROBUS_ERROR_TLS_CONNECTION,
+            ZerobusError::InvalidZerobusEndpointError(_) => ZEROBUS_ERROR_INVALID_ZEROBUS_ENDPOINT,
+            ZerobusError::InvalidTableName(_) => ZEROBUS_ERROR_INVALID_TABLE_NAME,
+            ZerobusError::InvalidUCEndpointError(_) => ZEROBUS_ERROR_INVALID_UC_ENDPOINT,
+            ZerobusError::InvalidUCTokenError(_) => ZEROBUS_ERROR_INVALID_UC_TOKEN,
+            ZerobusError::StreamClosedError(_) => ZEROBUS_ERROR_STREAM_CLOSED,
+            ZerobusError::InvalidArgument(_) => ZEROBUS_ERROR_INVALID_ARGUMENT,
+            ZerobusError::InvalidSchema { .. } => ZEROBUS_ERROR_INVALID_SCHEMA,
+            ZerobusError::UnexpectedStreamResponseError(_) => {
+                ZEROBUS_ERROR_UNEXPECTED_STREAM_RESPONSE
+            }
+            ZerobusError::InvalidStateError(_) => ZEROBUS_ERROR_INVALID_STATE,
+            ZerobusError::ConnectionTimeout(_) => ZEROBUS_ERROR_CONNECTION_TIMEOUT,
+            ZerobusError::TokenFetchError(_) => ZEROBUS_ERROR_TOKEN_FETCH,
+            ZerobusError::TokenTemporarilyUnavailable { .. } => {
+                ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE
+            }
+            ZerobusError::SchemaFetchError { .. } => ZEROBUS_ERROR_SCHEMA_FETCH,
+            ZerobusError::UnaryIngestError(_) => ZEROBUS_ERROR_UNARY_INGEST,
+            _ => ZEROBUS_ERROR_UNKNOWN,
+        };
+        let grpc_code = match &err {
+            ZerobusError::CreateStreamError(status)
+            | ZerobusError::StreamClosedError(status)
+            | ZerobusError::UnaryIngestError(status) => match status.code() {
+                GrpcCode::Ok => 0,
+                GrpcCode::Cancelled => 1,
+                GrpcCode::Unknown => 2,
+                GrpcCode::InvalidArgument => 3,
+                GrpcCode::DeadlineExceeded => 4,
+                GrpcCode::NotFound => 5,
+                GrpcCode::AlreadyExists => 6,
+                GrpcCode::PermissionDenied => 7,
+                GrpcCode::ResourceExhausted => 8,
+                GrpcCode::FailedPrecondition => 9,
+                GrpcCode::Aborted => 10,
+                GrpcCode::OutOfRange => 11,
+                GrpcCode::Unimplemented => 12,
+                GrpcCode::Internal => 13,
+                GrpcCode::Unavailable => 14,
+                GrpcCode::DataLoss => 15,
+                GrpcCode::Unauthenticated => 16,
+                _ => 2,
+            },
+            _ => -1,
+        };
         let message = CString::new(err.to_string())
             .unwrap_or_else(|_| CString::new("Unknown error").unwrap());
-
         CResult {
+            struct_size: std::mem::size_of::<Self>(),
             success: false,
             error_message: message.into_raw(),
             is_retryable,
+            error_code,
+            grpc_code,
         }
     }
 }
@@ -870,36 +1005,61 @@ pub(crate) fn validate_stream_ptr_mut<'a>(
     unsafe { Ok(&mut *(stream as *mut ZerobusStream)) }
 }
 
-/// Helper to write error result
-pub(crate) fn write_error_result(result: *mut CResult, message: &str, is_retryable: bool) {
-    if !result.is_null() {
-        unsafe {
-            // Free any message left by a prior write before overwriting. This closes a
-            // leak on the panic path: a guarded body can populate `result` via
-            // `write_error_result` and then panic, after which `ffi_guard`'s panic arm
-            // writes again. Callers pass a zero-initialized `CResult` (error_message
-            // NULL), so the first write frees nothing.
-            if !(*result).error_message.is_null() {
-                drop(CString::from_raw((*result).error_message));
+/// True when a non-null result can hold the ABI's mandatory fields.
+pub(crate) fn result_size_valid(result: *mut CResult) -> bool {
+    result.is_null() || unsafe { ptr::read(result.cast::<usize>()) >= CRESULT_MIN_SIZE }
+}
+
+pub(crate) fn write_result(result: *mut CResult, value: CResult) {
+    if result.is_null() {
+        if !value.error_message.is_null() {
+            unsafe {
+                drop(CString::from_raw(value.error_message));
             }
-            *result = CResult {
-                success: false,
-                error_message: CString::new(message)
-                    .unwrap_or_else(|_| CString::new("Error message contains null byte").unwrap())
-                    .into_raw(),
-                is_retryable,
-            };
         }
+        return;
+    }
+    unsafe {
+        write_sized_struct(result, CRESULT_MIN_SIZE, &value);
     }
 }
 
-/// Helper to write success result
-pub(crate) fn write_success_result(result: *mut CResult) {
-    if !result.is_null() {
+pub(crate) fn write_error_code(
+    result: *mut CResult,
+    message: &str,
+    is_retryable: bool,
+    error_code: i32,
+) {
+    if !result.is_null() && result_size_valid(result) {
         unsafe {
-            *result = CResult::success();
+            // A panic after a previous write must not leak the previous message.
+            if !(*result).error_message.is_null() {
+                drop(CString::from_raw((*result).error_message));
+            }
         }
+        write_result(result, CResult::message(message, is_retryable, error_code));
     }
+}
+
+pub(crate) fn input_error_code(is_null: bool) -> i32 {
+    if is_null {
+        ZEROBUS_ERROR_INVALID_POINTER
+    } else {
+        ZEROBUS_ERROR_INVALID_ARGUMENT
+    }
+}
+
+pub(crate) fn write_error_result(result: *mut CResult, message: &str, is_retryable: bool) {
+    write_error_code(
+        result,
+        message,
+        is_retryable,
+        ZEROBUS_ERROR_INVALID_ARGUMENT,
+    );
+}
+
+pub(crate) fn write_success_result(result: *mut CResult) {
+    write_result(result, CResult::success());
 }
 
 /// Best-effort human-readable message extracted from a caught panic payload.
@@ -918,12 +1078,20 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 /// `result` and returns `sentinel`, the function's normal failure value. Pass a
 /// null `result` for entry points that have no `CResult` out-parameter.
 pub(crate) fn ffi_guard<R>(result: *mut CResult, sentinel: R, body: impl FnOnce() -> R) -> R {
+    if !result_size_valid(result) {
+        return sentinel;
+    }
     // AssertUnwindSafe is sound here: on a caught panic the call is abandoned
     // and the sentinel returned, so partially-updated state is never observed.
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(value) => value,
         Err(payload) => {
-            write_error_result(result, &panic_message(payload.as_ref()), false);
+            write_error_code(
+                result,
+                &panic_message(payload.as_ref()),
+                false,
+                ZEROBUS_ERROR_PANIC,
+            );
             sentinel
         }
     }

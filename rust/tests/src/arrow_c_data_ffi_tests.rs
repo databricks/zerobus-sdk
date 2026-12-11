@@ -335,6 +335,9 @@ mod ffi_c_data_lifetime_tests {
             zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
             zerobus_sdk_builder_disable_tls(builder);
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: true,
                 error_message: ptr::null_mut(),
                 is_retryable: false,
@@ -378,6 +381,9 @@ mod ffi_c_data_lifetime_tests {
     ) -> Result<i64, String> {
         tokio::task::spawn_blocking(move || {
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: true,
                 error_message: ptr::null_mut(),
                 is_retryable: false,
@@ -404,6 +410,9 @@ mod ffi_c_data_lifetime_tests {
     async fn ingest_ffi_ipc_batch(stream: usize, ipc: Vec<u8>) -> Result<i64, String> {
         tokio::task::spawn_blocking(move || {
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: true,
                 error_message: ptr::null_mut(),
                 is_retryable: false,
@@ -428,6 +437,9 @@ mod ffi_c_data_lifetime_tests {
     async fn flush_ffi_stream(stream: usize) -> Result<(), String> {
         tokio::task::spawn_blocking(move || {
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: true,
                 error_message: ptr::null_mut(),
                 is_retryable: false,
@@ -447,6 +459,9 @@ mod ffi_c_data_lifetime_tests {
     async fn close_ffi_stream(stream: usize) -> Result<(), String> {
         tokio::task::spawn_blocking(move || {
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: true,
                 error_message: ptr::null_mut(),
                 is_retryable: false,

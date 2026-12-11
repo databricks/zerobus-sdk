@@ -86,7 +86,7 @@ pub extern "C" fn zerobus_proto_schema_from_uc_json(
         let json = match unsafe { c_str_to_string(uc_table_json) } {
             Ok(s) => s,
             Err(e) => {
-                write_error_result(result, e, false);
+                write_error_code(result, e, false, input_error_code(uc_table_json.is_null()));
                 return ptr::null_mut();
             }
         };
@@ -170,7 +170,12 @@ pub extern "C" fn zerobus_proto_schema_encode_json(
 ) -> bool {
     ffi_guard(result, false, move || {
         if out_data.is_null() || out_len.is_null() {
-            write_error_result(result, "Output pointers are null", false);
+            write_error_code(
+                result,
+                "Output pointers are null",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return false;
         }
         // Initialize outputs up front so every failure path leaves them null/0 — a
@@ -186,14 +191,14 @@ pub extern "C" fn zerobus_proto_schema_encode_json(
         let schema_ref = match unsafe { proto_schema_ref(schema) } {
             Ok(s) => s,
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return false;
             }
         };
         let json = match unsafe { c_str_to_string(record_json) } {
             Ok(s) => s,
             Err(e) => {
-                write_error_result(result, e, false);
+                write_error_code(result, e, false, input_error_code(record_json.is_null()));
                 return false;
             }
         };

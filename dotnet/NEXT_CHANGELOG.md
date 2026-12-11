@@ -90,7 +90,9 @@
 
 ### Internal Changes
 
-- The SDK expects native ABI version 3 after the FFI made its gRPC and Arrow
+- Update the result mirror for native ABI 4.
+
+- The SDK expects native ABI version 4 after the FFI made its gRPC and Arrow
   option structs growable. Its gRPC native mirror sets `StructSize`, passes
   `MaxInflightRequests` as `ulong`, and reads defaults through the out-param
   `zerobus_get_default_config`. No API or behavior change.

@@ -12,10 +12,12 @@
 
 ### Internal Changes
 
+- Update the result mirror for native ABI 4.
+
 - Tracks the FFI's growable `CStreamConfigurationOptions` and
   `CArrowStreamConfigurationOptions`: the cgo mirrors set `struct_size` and
   pass their in-flight counts as `uint64_t`. The SDK expects native ABI version
-  3. No API or behavior change.
+  4. No API or behavior change.
 - Creating an SDK now checks the native library's ABI version once per process
   and fails with an error naming the expected and the actual version when the
   linked `libzerobus_ffi` is incompatible. A unit test also compares the

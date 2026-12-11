@@ -118,7 +118,7 @@ internal static class NativeInterop
         string clientSecret,
         ref CStreamConfigurationOptions options)
     {
-        var result = new CResult();
+        var result = CResult.Create();
         IntPtr ptr;
 
         fixed (byte* descPtr = descriptorProto)
@@ -170,7 +170,7 @@ internal static class NativeInterop
 
         fixed (byte* descPtr = descriptorProto)
         {
-            var result = new CResult();
+            var result = CResult.Create();
             if (!NativeMethods.SdkCreateStreamAsync(
                     sdkPtr,
                     tableName,
@@ -213,7 +213,7 @@ internal static class NativeInterop
         HeadersProviderFreeCallback freeUserData,
         ref CStreamConfigurationOptions options)
     {
-        var result = new CResult();
+        var result = CResult.Create();
         IntPtr ptr;
 
         fixed (byte* descPtr = descriptorProto)
@@ -262,7 +262,7 @@ internal static class NativeInterop
 
         fixed (byte* descPtr = descriptorProto)
         {
-            var result = new CResult();
+            var result = CResult.Create();
             if (!NativeMethods.SdkCreateStreamWithHeadersProviderAsync(
                     sdkPtr,
                     tableName,
@@ -298,7 +298,7 @@ internal static class NativeInterop
     /// </summary>
     public static IntPtr SdkRecreateStream(IntPtr sdkPtr, IntPtr streamPtr)
     {
-        var result = new CResult();
+        var result = CResult.Create();
         var ptr = NativeMethods.SdkRecreateStream(sdkPtr, streamPtr, ref result);
 
         if (ptr == IntPtr.Zero)
@@ -325,7 +325,7 @@ internal static class NativeInterop
         };
 
         var handle = GCHandle.Alloc(callbackDelegate);
-        var scheduleResult = new CResult();
+        var scheduleResult = CResult.Create();
         if (!NativeMethods.SdkRecreateStreamAsync(
                 sdkPtr,
                 streamPtr,
@@ -357,7 +357,7 @@ internal static class NativeInterop
         if (data.IsEmpty)
             throw new ZerobusException("empty data", isRetryable: false);
 
-        var result = new CResult();
+        var result = CResult.Create();
         long offset;
 
         fixed (byte* dataPtr = data)
@@ -401,7 +401,7 @@ internal static class NativeInterop
         {
             fixed (byte* dataPtr = data)
             {
-                var scheduleResult = new CResult();
+                var scheduleResult = CResult.Create();
                 if (!NativeMethods.StreamIngestProtoRecordAsync(
                         streamPtr,
                         dataPtr,
@@ -433,7 +433,7 @@ internal static class NativeInterop
     /// </summary>
     public static long StreamIngestJsonRecord(IntPtr streamPtr, string jsonData)
     {
-        var result = new CResult();
+        var result = CResult.Create();
         var offset = NativeMethods.StreamIngestJsonRecord(streamPtr, jsonData, ref result);
 
         if (offset < 0)
@@ -461,7 +461,7 @@ internal static class NativeInterop
 
         var handle = GCHandle.Alloc(callback);
 
-        var scheduleResult = new CResult();
+        var scheduleResult = CResult.Create();
         if (!NativeMethods.StreamIngestJsonRecordAsync(
                 streamPtr,
                 jsonData,
@@ -493,7 +493,7 @@ internal static class NativeInterop
         if (records.Length == 0)
             return -1;
 
-        var result = new CResult();
+        var result = CResult.Create();
         var numRecords = (nuint)records.Length;
 
         // Pin all record buffers and collect pointers.
@@ -586,7 +586,7 @@ internal static class NativeInterop
                 fixed (IntPtr* pointers = ptrs)
                 fixed (nuint* lengths = lens)
                 {
-                    var scheduleResult = new CResult();
+                    var scheduleResult = CResult.Create();
                     if (!NativeMethods.StreamIngestProtoRecordsAsync(
                             streamPtr,
                             (byte**)pointers,
@@ -631,7 +631,7 @@ internal static class NativeInterop
         if (records.Length == 0)
             return -1;
 
-        var result = new CResult();
+        var result = CResult.Create();
         var numRecords = (nuint)records.Length;
 
         // Encode each string as null-terminated UTF-8 and pin.
@@ -720,7 +720,7 @@ internal static class NativeInterop
             {
                 fixed (IntPtr* pointers = ptrs)
                 {
-                    var scheduleResult = new CResult();
+                    var scheduleResult = CResult.Create();
                     if (!NativeMethods.StreamIngestJsonRecordsAsync(
                             streamPtr,
                             (byte**)pointers,
@@ -761,7 +761,7 @@ internal static class NativeInterop
     /// </summary>
     public static void StreamWaitForOffset(IntPtr streamPtr, long offset)
     {
-        var result = new CResult();
+        var result = CResult.Create();
         var success = NativeMethods.StreamWaitForOffset(streamPtr, offset, ref result);
 
         if (!success)
@@ -784,7 +784,7 @@ internal static class NativeInterop
 
         var handle = GCHandle.Alloc(callback);
 
-        var scheduleResult = new CResult();
+        var scheduleResult = CResult.Create();
         if (!NativeMethods.StreamWaitForOffsetAsync(
                 streamPtr,
                 offset,
@@ -813,7 +813,7 @@ internal static class NativeInterop
     /// </summary>
     public static void StreamFlush(IntPtr streamPtr)
     {
-        var result = new CResult();
+        var result = CResult.Create();
         var success = NativeMethods.StreamFlush(streamPtr, ref result);
 
         if (!success)
@@ -834,7 +834,7 @@ internal static class NativeInterop
 
         var handle = GCHandle.Alloc(callback);
 
-        var scheduleResult = new CResult();
+        var scheduleResult = CResult.Create();
         if (!NativeMethods.StreamFlushAsync(
                 streamPtr,
                 callback,
@@ -862,7 +862,7 @@ internal static class NativeInterop
     /// </summary>
     public static ReadOnlyMemory<byte>[] StreamGetUnackedRecords(IntPtr streamPtr)
     {
-        var result = new CResult();
+        var result = CResult.Create();
         var cArray = NativeMethods.StreamGetUnackedRecords(streamPtr, ref result);
 
         if (cArray.Records == IntPtr.Zero)
@@ -928,7 +928,7 @@ internal static class NativeInterop
 
         var handle = GCHandle.Alloc(callback);
 
-        var scheduleResult = new CResult();
+        var scheduleResult = CResult.Create();
         if (!NativeMethods.StreamGetUnackedRecordsAsync(
                 streamPtr,
                 callback,
@@ -956,7 +956,7 @@ internal static class NativeInterop
     /// </summary>
     public static void StreamClose(IntPtr streamPtr)
     {
-        var result = new CResult();
+        var result = CResult.Create();
         var success = NativeMethods.StreamClose(streamPtr, ref result);
 
         if (!success)
@@ -977,7 +977,7 @@ internal static class NativeInterop
 
         var handle = GCHandle.Alloc(callback);
 
-        var scheduleResult = new CResult();
+        var scheduleResult = CResult.Create();
         if (!NativeMethods.StreamCloseAsync(
                 streamPtr,
                 callback,
@@ -1064,7 +1064,7 @@ internal static class NativeInterop
     /// </summary>
     public static IntPtr SdkBuilderBuild(IntPtr builder)
     {
-        var result = new CResult();
+        var result = CResult.Create();
         var ptr = NativeMethods.SdkBuilderBuild(builder, ref result);
 
         if (ptr == IntPtr.Zero)
@@ -1084,7 +1084,7 @@ internal static class NativeInterop
         string workspaceId)
     {
         var token = new CZerobusToken();
-        var result = new CResult();
+        var result = CResult.Create();
         var success = NativeMethods.GetToken(
             workspaceUrl,
             tableName,
