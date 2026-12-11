@@ -19,6 +19,74 @@ namespace zerobus {
 #endif  // __cplusplus
 
 /**
+ * ABI version of the C API. Bumped only on a breaking change to a struct
+ * layout or a function signature; additive changes keep the value.
+ */
+#define ZEROBUS_FFI_ABI_VERSION 1
+
+/**
+ * Feature bit for the personal access token entry points (the `pat-auth`
+ * feature).
+ */
+#define ZEROBUS_FEATURE_PAT_AUTH (1 << 0)
+
+/**
+ * Feature bit for the persistent stream entry points (the `eos` feature).
+ */
+#define ZEROBUS_FEATURE_EOS (1 << 1)
+
+/**
+ * Kinds accepted by `zerobus_ffi_struct_size`, one per public struct a caller
+ * can mirror by value.
+ */
+#define ZEROBUS_STRUCT_RESULT 1
+
+/**
+ * `CStreamConfigurationOptions`.
+ */
+#define ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS 2
+
+/**
+ * `CRecord`.
+ */
+#define ZEROBUS_STRUCT_RECORD 3
+
+/**
+ * `CRecordArray`.
+ */
+#define ZEROBUS_STRUCT_RECORD_ARRAY 4
+
+/**
+ * `CHeader`.
+ */
+#define ZEROBUS_STRUCT_HEADER 5
+
+/**
+ * `CHeaders`.
+ */
+#define ZEROBUS_STRUCT_HEADERS 6
+
+/**
+ * `CArrowStreamConfigurationOptions`.
+ */
+#define ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS 7
+
+/**
+ * `CArrowBatchArray`.
+ */
+#define ZEROBUS_STRUCT_ARROW_BATCH_ARRAY 8
+
+/**
+ * `CZerobusToken`.
+ */
+#define ZEROBUS_STRUCT_TOKEN 9
+
+/**
+ * `CIdpToken`.
+ */
+#define ZEROBUS_STRUCT_IDP_TOKEN 10
+
+/**
  * A single header key-value pair for C FFI.
  *
  * `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
@@ -1342,6 +1410,31 @@ bool zerobus_persistent_stream_resume_watermark(struct CZerobusPersistentStream 
  */
 void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 #endif
+
+/**
+ * Returns the library version as a static NUL-terminated string. The caller
+ * must not free it.
+ */
+const char *zerobus_ffi_version(void);
+
+/**
+ * Returns the ABI version of the library. Callers compare it with the
+ * `ZEROBUS_FFI_ABI_VERSION` they were built against.
+ */
+uint32_t zerobus_ffi_abi_version(void);
+
+/**
+ * Returns the feature bits of the features compiled into the library, from
+ * the `ZEROBUS_FEATURE_*` values. Bits for features not compiled in are
+ * clear. Unknown bits are reserved; callers must ignore them.
+ */
+uint64_t zerobus_ffi_features(void);
+
+/**
+ * Returns the size in bytes of the public struct selected by `kind`, or 0 for
+ * an unknown kind.
+ */
+uintptr_t zerobus_ffi_struct_size(int32_t kind);
 
 #ifdef __cplusplus
 }  // extern "C"

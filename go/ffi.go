@@ -321,6 +321,21 @@ extern const char* zerobus_persistent_stream_id(CZerobusPersistentStream* stream
 extern bool zerobus_persistent_stream_resume_watermark(CZerobusPersistentStream* stream, int64_t* out);
 extern void zerobus_persistent_stream_free(CZerobusPersistentStream* stream);
 
+// Version and ABI queries. The struct kind values must match the
+// ZEROBUS_STRUCT_* defines in zerobus.h.
+extern uint32_t zerobus_ffi_abi_version(void);
+extern uintptr_t zerobus_ffi_struct_size(int32_t kind);
+
+#define ZEROBUS_STRUCT_RESULT 1
+#define ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS 2
+#define ZEROBUS_STRUCT_RECORD 3
+#define ZEROBUS_STRUCT_RECORD_ARRAY 4
+#define ZEROBUS_STRUCT_HEADER 5
+#define ZEROBUS_STRUCT_HEADERS 6
+#define ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS 7
+#define ZEROBUS_STRUCT_ARROW_BATCH_ARRAY 8
+#define ZEROBUS_STRUCT_IDP_TOKEN 10
+
 */
 import "C"
 import (
@@ -328,8 +343,59 @@ import (
 	"runtime"
 	"runtime/cgo"
 	"strings"
+	"sync"
 	"unsafe"
 )
+
+// expectedFfiAbiVersion is the ABI version this SDK is built against; it must
+// match the ZEROBUS_FFI_ABI_VERSION define in zerobus.h.
+const expectedFfiAbiVersion = uint32(1)
+
+var (
+	ffiAbiCheckOnce sync.Once
+	ffiAbiCheckErr  error
+)
+
+// checkFfiAbi verifies the linked native library's ABI version once per
+// process and returns an error naming both versions when it differs from the
+// version this SDK was built against. The library is statically linked, so a
+// mismatch means a stale libzerobus_ffi.a.
+func checkFfiAbi() error {
+	ffiAbiCheckOnce.Do(func() {
+		actual := uint32(C.zerobus_ffi_abi_version())
+		if actual != expectedFfiAbiVersion {
+			ffiAbiCheckErr = &ZerobusError{
+				Message: fmt.Sprintf(
+					"incompatible native library: expected ABI version %d, found %d; rebuild or update libzerobus_ffi to match this SDK",
+					expectedFfiAbiVersion, actual),
+				IsRetryable: false,
+			}
+		}
+	})
+	return ffiAbiCheckErr
+}
+
+// ffiStructSize returns the size in bytes the native library reports for the
+// public struct selected by a ZEROBUS_STRUCT_* kind, or 0 for an unknown kind.
+func ffiStructSize(kind int32) uintptr {
+	return uintptr(C.zerobus_ffi_struct_size(C.int32_t(kind)))
+}
+
+// ffiMirrorStructSizes returns the compile-time sizes of the C structs this
+// package mirrors in ffi.go's cgo preamble, keyed by their ZEROBUS_STRUCT_*
+// kind. The mirror-size test compares them with what the native library
+// reports, so a preamble drift fails instead of corrupting the native call.
+func ffiMirrorStructSizes() map[int32]uintptr {
+	return map[int32]uintptr{
+		int32(C.ZEROBUS_STRUCT_RESULT):                       uintptr(C.sizeof_CResult),
+		int32(C.ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS): uintptr(C.sizeof_CStreamConfigurationOptions),
+		int32(C.ZEROBUS_STRUCT_RECORD):                       uintptr(C.sizeof_CRecord),
+		int32(C.ZEROBUS_STRUCT_RECORD_ARRAY):                 uintptr(C.sizeof_CRecordArray),
+		int32(C.ZEROBUS_STRUCT_HEADER):                       uintptr(C.sizeof_CHeader),
+		int32(C.ZEROBUS_STRUCT_HEADERS):                      uintptr(C.sizeof_CHeaders),
+		int32(C.ZEROBUS_STRUCT_IDP_TOKEN):                    uintptr(C.sizeof_CIdpToken),
+	}
+}
 
 // ffiResult converts a C.CResult to a Go error
 func ffiResult(cres C.CResult) error {
@@ -449,6 +515,9 @@ func setBuilderString(
 
 // sdkNew creates a new SDK instance via the C SDK builder.
 func sdkNew(zerobusEndpoint, unityCatalogURL string, opts sdkOptions) (unsafe.Pointer, error) {
+	if err := checkFfiAbi(); err != nil {
+		return nil, err
+	}
 	builder := C.zerobus_sdk_builder_new()
 	if builder == nil {
 		return nil, &ZerobusError{

@@ -9,6 +9,7 @@
 // header; comments here cover only implementation details.
 #include "zerobus/sdk.hpp"
 
+#include <cstdint>
 #include <utility>
 
 #include "detail/config_convert.hpp"
@@ -32,7 +33,19 @@ const std::uint8_t* descriptor_ptr(const std::vector<std::uint8_t>& d) {
 // ---------------------------------------------------------------------------
 
 // Allocate a fresh FFI builder and stamp the default user-agent prefix.
-SdkBuilder::SdkBuilder() : builder_(zerobus_sdk_builder_new()) {
+// The ABI check runs before the first FFI call, so a library built against a
+// different zerobus.h fails with a clear error instead of an undefined call.
+SdkBuilder::SdkBuilder() {
+  const std::uint32_t expected = ZEROBUS_FFI_ABI_VERSION;
+  const std::uint32_t actual = zerobus_ffi_abi_version();
+  if (actual != expected) {
+    throw ZerobusException(
+        "incompatible native library: expected ABI version " +
+            std::to_string(expected) + ", found " + std::to_string(actual) +
+            "; use the libzerobus_ffi that matches this SDK version",
+        false);
+  }
+  builder_ = zerobus_sdk_builder_new();
   std::string id = std::string("zerobus-sdk-cpp/") + ZEROBUS_CPP_VERSION;
   zerobus_sdk_builder_sdk_identifier(builder_, id.c_str());
 }

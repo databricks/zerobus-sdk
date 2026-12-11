@@ -120,6 +120,12 @@ typedef struct CIdpToken {
 
 typedef CIdpToken (*IdpTokenSupplierCallback)(void *user_data);
 
+// Struct kinds for the Arrow structs mirrored above; values must match
+// zerobus.h (see ffi.go for the full set).
+#define ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS 7
+#define ZEROBUS_STRUCT_ARROW_BATCH_ARRAY 8
+extern uintptr_t zerobus_ffi_struct_size(int32_t kind);
+
 extern void goGetIdpToken(uintptr_t handle, char **token, char **error, bool *isRetryable);
 extern void goFreeIdpTokenSupplier(uintptr_t handle);
 
@@ -197,6 +203,18 @@ import (
 	"runtime"
 	"unsafe"
 )
+
+// ffiArrowMirrorStructSizes returns the compile-time sizes of the Arrow C
+// structs mirrored in arrow_ffi.go's cgo preamble, keyed by their
+// ZEROBUS_STRUCT_* kind. The mirror-size test compares them with what the
+// native library reports, so a preamble drift fails instead of corrupting the
+// native call.
+func ffiArrowMirrorStructSizes() map[int32]uintptr {
+	return map[int32]uintptr{
+		int32(C.ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS): uintptr(C.sizeof_CArrowStreamConfigurationOptions),
+		int32(C.ZEROBUS_STRUCT_ARROW_BATCH_ARRAY):                  uintptr(C.sizeof_CArrowBatchArray),
+	}
+}
 
 // arrowFfiResult converts a C.CResult (from this translation unit) to a Go error.
 func arrowFfiResult(cres C.CResult) error {

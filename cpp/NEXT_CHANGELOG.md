@@ -55,6 +55,11 @@
 
 ### Internal Changes
 
+- Building an `SdkBuilder` now checks the native library's ABI version first and
+  throws `ZerobusException` naming the expected and the actual version when the
+  linked `libzerobus_ffi` is incompatible. A test also compares the size of each
+  `zerobus.h` struct with the size the native library reports for it.
+
 ### Breaking Changes
 
 - A custom `HeadersProvider` can now report a temporary failure. Throw

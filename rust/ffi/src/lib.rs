@@ -38,6 +38,9 @@ mod token;
 // persistent_stream follows token.
 #[cfg(feature = "eos")]
 mod persistent_stream;
+// version is declared last so its declarations append to the generated header
+// and existing ones stay put.
+mod version;
 
 // Test module
 #[cfg(test)]
@@ -57,3 +60,4 @@ pub use proto_schema::*;
 pub use sdk::*;
 pub use stream::*;
 pub use token::*;
+pub use version::*;

@@ -32,6 +32,17 @@ feature. It is off by default. The Go SDK build turns it on:
 cargo build -p zerobus-ffi --release --features eos
 ```
 
+## Version checks
+
+A caller can verify the library it linked against before using it:
+
+| Entry point | Returns |
+|-------------|---------|
+| `zerobus_ffi_version()` | The library version as a static string; never free it. |
+| `zerobus_ffi_abi_version()` | The ABI version (`ZEROBUS_FFI_ABI_VERSION`), bumped only on a breaking struct layout or signature change. |
+| `zerobus_ffi_features()` | A bit set of the compiled-in features: `ZEROBUS_FEATURE_PAT_AUTH`, `ZEROBUS_FEATURE_EOS`. Unknown bits are reserved; ignore them. |
+| `zerobus_ffi_struct_size(kind)` | The byte size of the public struct selected by a `ZEROBUS_STRUCT_*` kind, or 0 for an unknown kind — use it to check mirror types against the library's layout. |
+
 ## Cross-compilation
 
 ```bash
