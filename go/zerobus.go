@@ -422,6 +422,8 @@ func (s *ZerobusSdk) CreateStream(
 // never invoked on a released provider. GetHeaders may be called from an
 // internal SDK worker thread, so implementations must be safe to use from a
 // goroutine other than the one that created the stream.
+// A synchronous stream create or blocking multiplexed call from GetHeaders
+// fails at once.
 //
 // One call runs at a time per stream; the SDK cannot interrupt it, so put a
 // timeout inside it. A GetHeaders call can still be running after a failed

@@ -947,3 +947,227 @@ func TestIngestRecordsAfterClose(t *testing.T) {
 		t.Fatal("Expected ingest after close to fail, but it succeeded")
 	}
 }
+
+func createJSONMux(t *testing.T, responses []MockResponse, count int, recovery bool) (*MockZerobusServer, *zerobus.ZerobusMultiplexedStream) {
+	t.Helper()
+	server, url, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(grpcServer.Stop)
+	server.InjectResponses(testTableName, responses)
+	sdk, err := zerobus.NewZerobusSdk(url, "https://mock-uc.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sdk.Free)
+	opts := zerobus.DefaultStreamConfigurationOptions()
+	opts.RecordType = zerobus.RecordTypeJson
+	opts.Recovery = recovery
+	mux, err := sdk.CreateMultiplexedStream(zerobus.TableProperties{TableName: testTableName}, zerobus.Headers(&TestHeadersProvider{}), count, &zerobus.MultiplexedStreamOptions{Options: opts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mux.Close() })
+	return server, mux
+}
+
+func requireMuxError(t *testing.T, err error, message string) {
+	t.Helper()
+	zerr, ok := err.(*zerobus.ZerobusError)
+	if !ok || zerr.IsRetryable || zerr.Message != message {
+		t.Fatalf("error = %#v, want non-retryable %q", err, message)
+	}
+}
+
+func TestMultiplexedStreamEndToEnd(t *testing.T) {
+	const lanes = 33
+	server, mux := createJSONMux(t, []MockResponse{RecordAckResponse(0, 0), RecordAckResponse(1, 0)}, lanes, true)
+	ids := make(map[zerobus.MessageID]bool)
+	for i := 0; i < lanes-1; i++ {
+		id, err := mux.IngestRecord(fmt.Sprintf(`{"id":%d}`, i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ids[id] {
+			t.Fatalf("duplicate ID %d", id)
+		}
+		ids[id] = true
+	}
+	id, ok, err := mux.IngestRecords([]interface{}{`{"id":"a"}`, `{"id":"b"}`})
+	if err != nil || !ok || id >= 0 || ids[id] {
+		t.Fatalf("batch = %d, %t, %v", id, ok, err)
+	}
+	ids[id] = true
+	last, err := mux.IngestRecord(`{"id":"last"}`)
+	if err != nil || ids[last] {
+		t.Fatalf("last = %d, %v", last, err)
+	}
+	if _, ok, err := mux.IngestRecords(nil); err != nil || ok {
+		t.Fatalf("empty batch = %t, %v", ok, err)
+	}
+	_, err = mux.IngestRecord(42)
+	requireMuxError(t, err, "Invalid payload type: must be []byte or string")
+	_, _, err = mux.IngestRecords([]interface{}{`{}`, []byte{1}})
+	requireMuxError(t, err, "All records in batch must be of the same type (string)")
+	if err := mux.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := mux.WaitForMessageID(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := mux.WaitForMessageID(last); err != nil {
+		t.Fatal(err)
+	}
+	if got := server.GetWriteCount(); got != lanes+2 {
+		t.Fatalf("write count = %d, want %d", got, lanes+2)
+	}
+	if mux.IsClosed() {
+		t.Fatal("stream closed before Close")
+	}
+	if err := mux.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !mux.IsClosed() {
+		t.Fatal("stream open after Close")
+	}
+	if err := mux.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = mux.GetUnackedRecords()
+	requireMuxError(t, err, "ZerobusMultiplexedStream has been closed")
+	_, err = mux.IngestRecord(`{}`)
+	requireMuxError(t, err, "ZerobusMultiplexedStream has been closed")
+}
+
+func TestMultiplexedLaneFailure(t *testing.T) {
+	_, mux := createJSONMux(t, []MockResponse{CreateStreamResponse("lane", 0), ErrorResponse(codes.Internal, "lane failure", 200)}, 1, false)
+	records := []string{`{"id":0}`, `{"id":1}`}
+	for _, record := range records {
+		if _, err := mux.IngestRecord(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkFailure := func(err error) {
+		t.Helper()
+		zerr, ok := err.(*zerobus.ZerobusError)
+		const message = `Stream is closed: code: 'Internal error', message: "mock response indicated stop"`
+		if !ok || !zerr.IsRetryable || zerr.Message != message {
+			t.Fatalf("error = %#v, want retryable %q", err, message)
+		}
+	}
+	checkFailure(mux.Flush())
+	if !mux.IsClosed() {
+		t.Fatal("stream open after lane failure")
+	}
+	checkFailure(mux.Close())
+	got, err := mux.GetUnackedRecords()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(records) {
+		t.Fatalf("unacked = %v, want %v", got, records)
+	}
+	for i := range records {
+		if got[i] != records[i] {
+			t.Fatalf("unacked = %v, want %v", got, records)
+		}
+	}
+	again, err := mux.GetUnackedRecords()
+	if err != nil || len(again) != len(records) {
+		t.Fatalf("second snapshot = %v, %v", again, err)
+	}
+	for i := range records {
+		if again[i] != records[i] {
+			t.Fatalf("second snapshot = %v, want %v", again, records)
+		}
+	}
+	requireMuxError(t, mux.Flush(), "ZerobusMultiplexedStream has been closed")
+	if err := mux.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = mux.GetUnackedRecords()
+	requireMuxError(t, err, "ZerobusMultiplexedStream has been closed")
+}
+
+func TestMultiplexedRecoverBeforeClose(t *testing.T) {
+	_, mux := createJSONMux(t, []MockResponse{CreateStreamResponse("lane", 0), ErrorResponse(codes.Internal, "lane failure", 200)}, 1, false)
+	const record = `{"id":0}`
+	id, err := mux.IngestRecord(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = mux.Flush()
+	zerr, ok := err.(*zerobus.ZerobusError)
+	const failure = `Stream is closed: code: 'Internal error', message: "mock response indicated stop"`
+	if !ok || !zerr.IsRetryable || zerr.Message != failure {
+		t.Fatalf("Flush error = %#v, want retryable %q", err, failure)
+	}
+	if !mux.IsClosed() {
+		t.Fatal("stream open after lane failure")
+	}
+	got, err := mux.GetUnackedRecords()
+	if err != nil || len(got) != 1 || got[0] != record {
+		t.Fatalf("unacked = %v, %v; want [%s]", got, err, record)
+	}
+	const closed = "ZerobusMultiplexedStream has been closed"
+	_, err = mux.IngestRecord(record)
+	requireMuxError(t, err, closed)
+	_, _, err = mux.IngestRecords([]interface{}{record})
+	requireMuxError(t, err, closed)
+	requireMuxError(t, mux.Flush(), closed)
+	requireMuxError(t, mux.WaitForMessageID(id), closed)
+	if err := mux.Close(); err != nil {
+		t.Fatalf("Close after recovery: %v", err)
+	}
+	if !mux.IsClosed() {
+		t.Fatal("stream open after Close")
+	}
+	_, err = mux.GetUnackedRecords()
+	requireMuxError(t, err, closed)
+}
+
+func TestMultiplexedProto(t *testing.T) {
+	server, url, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grpcServer.Stop()
+	server.InjectResponses(testTableName, []MockResponse{RecordAckResponse(0, 0), RecordAckResponse(1, 0)})
+	sdk, err := zerobus.NewZerobusSdk(url, "https://mock-uc.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sdk.Free()
+	mux, err := sdk.CreateMultiplexedStream(zerobus.TableProperties{TableName: testTableName, DescriptorProto: CreateTestDescriptorProto()}, zerobus.Headers(&TestHeadersProvider{}), 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mux.Close()
+	if _, err := mux.IngestRecord([]byte{}); err != nil {
+		t.Fatal(err)
+	}
+	id, ok, err := mux.IngestRecords([]interface{}{[]byte("a"), []byte{}, []byte("b")})
+	if err != nil || !ok {
+		t.Fatalf("batch = %d, %t, %v", id, ok, err)
+	}
+	if err := mux.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := mux.WaitForMessageID(id); err != nil {
+		t.Fatal(err)
+	}
+	if got := server.GetWriteCount(); got != 4 {
+		t.Fatalf("write count = %d, want 4", got)
+	}
+	unacked, err := mux.GetUnackedRecords()
+	if err != nil || len(unacked) != 0 {
+		t.Fatalf("unacked = %v, %v; want empty", unacked, err)
+	}
+	if !mux.IsClosed() {
+		t.Fatal("stream open after GetUnackedRecords")
+	}
+	if err := mux.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
