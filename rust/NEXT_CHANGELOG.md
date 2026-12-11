@@ -50,6 +50,13 @@
   and rejects invalid input before sending anything.
 
 ### Bug Fixes
+- Fixed gRPC streams failing with `Server ack timeout` although the server
+  acknowledged the record in time. The timer restarted on every receiver loop
+  iteration, so idle time before a send counted against the next record's
+  deadline. `server_lack_of_ack_timeout_ms` now counts from when the oldest
+  unacknowledged record was sent, or from the last server message if that is
+  later. Idle time with nothing in flight no longer counts. Arrow Flight streams
+  already worked this way.
 
 - OAuth token endpoint responses with HTTP 408 (Request Timeout) or 429 (Too Many
   Requests) are now retried as transient failures instead of failing immediately as a
