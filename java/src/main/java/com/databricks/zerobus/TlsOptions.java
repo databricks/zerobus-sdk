@@ -246,11 +246,12 @@ public final class TlsOptions {
 
     /**
      * Sets the domain name the server certificate is checked against. By default the host name of
-     * the endpoint is used. Pass a host name or IP address, for example {@code
-     * "zerobus.example.com"}, not a URL: a value with a scheme, a port, a path or query, brackets,
-     * whitespace, or a control character is rejected. Other malformed names can pass this check and
-     * fail when the SDK sets up TLS for the connection; whether recovery retries that failure
-     * depends on the rest of the TLS configuration.
+     * the endpoint is used. The SDK still sends the endpoint host name in TLS SNI, so a proxy that
+     * routes on SNI sees the destination while its certificate names the proxy. Pass a host name or
+     * IP address, for example {@code "zerobus.example.com"}, not a URL: a value with a scheme, a
+     * port, a path or query, brackets, whitespace, or a control character is rejected. Other
+     * malformed names can pass this check and fail when the SDK sets up TLS for the connection;
+     * whether recovery retries that failure depends on the rest of the TLS configuration.
      *
      * @param domainName the expected server certificate name
      * @return this builder for method chaining

@@ -1022,7 +1022,9 @@ try (ZerobusSdk sdk = ZerobusSdk.builder()
   is required in that case.
 - `addCaCertificatePem(...)` and `clientIdentityPem(certPem, keyPem)` take PEM text instead of
   paths. Use them when the certificates come from a secret store rather than the file system.
-- `domainName(...)` checks the server certificate against a name other than the endpoint host. Pass
+- `domainName(...)` checks the server certificate against a name other than the endpoint host, for
+  example when the endpoint is reached through a proxy whose certificate names the proxy. The SDK
+  still sends the endpoint host in TLS SNI, so a proxy that routes on SNI sees the destination. Pass
   a DNS name or an IP address, for example `zerobus.example.com`, not a URL. A value with a scheme,
   a port, a path or query, brackets, whitespace, or a control character fails with
   `IllegalArgumentException` when the builder is called. Another malformed name passes this check
@@ -1591,7 +1593,7 @@ Immutable TLS settings, created with `TlsOptions.builder()` and passed to
 - `trustSystemRoots(boolean)` - Also trust the operating system's CA certificates. Defaults to `true`.
 - `addCaCertificatePem(String)`, `addCaCertificateFile(String)` - Trust more CA certificates, as PEM text or a PEM file. Call more than once to add several.
 - `clientIdentityPem(String certPem, String keyPem)`, `clientIdentityFiles(String certPath, String keyPath)` - Client certificate chain and key for mutual TLS.
-- `domainName(String)` - Server name to check the certificate against. Rejects a pasted URL.
+- `domainName(String)` - Server name to check the certificate against. SNI stays the endpoint host. Rejects a pasted URL.
 - `build()` - Returns the options. Throws `IllegalStateException` if `trustSystemRoots(false)` is set without a CA certificate.
 
 `toString()` reports counts and the kind of client identity. It never includes certificate or key material.
