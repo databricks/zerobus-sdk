@@ -89,6 +89,42 @@ public sealed record StreamConfigurationOptions
     public ulong? StreamPausedMaxWaitTimeMs { get; init; }
 
     /// <summary>
+    /// Receives acknowledgments and errors for ingested records in the background (Beta).
+    /// <c>null</c> means no callback; use <c>Flush()</c> or <c>WaitForOffset()</c>.
+    /// See <see cref="IAckCallback"/> for when and where it is called. After a
+    /// stream failure, callbacks can still run after <c>Close()</c> returns, until
+    /// <c>Dispose()</c>, and some <c>OnError</c> calls may not arrive. Call
+    /// <c>Dispose()</c> on every stream that has a callback.
+    /// Default: null.
+    /// </summary>
+    public IAckCallback? AckCallback { get; init; }
+
+    private TimeSpan? _callbackMaxWaitTime;
+
+    /// <summary>
+    /// Maximum time <c>Close()</c> and <c>Dispose()</c> wait for pending callbacks (Beta).
+    /// <c>null</c> uses the 5-second default, <see cref="Timeout.InfiniteTimeSpan"/>
+    /// waits without a limit, and <see cref="TimeSpan.Zero"/> drops them at once.
+    /// Positive values round up to whole milliseconds. Other negative values are invalid.
+    /// When <c>Close()</c> returns, all callbacks have run, unless its wait for
+    /// them took longer than this.
+    /// Has no effect without an <see cref="AckCallback"/>.
+    /// Default: null.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is negative and not infinite.</exception>
+    public TimeSpan? CallbackMaxWaitTime
+    {
+        get => _callbackMaxWaitTime;
+        init
+        {
+            if (value is { } wait && wait < TimeSpan.Zero && wait != Timeout.InfiniteTimeSpan)
+                throw new ArgumentOutOfRangeException(nameof(CallbackMaxWaitTime), value,
+                    "The wait must be non-negative or Timeout.InfiniteTimeSpan.");
+            _callbackMaxWaitTime = value;
+        }
+    }
+
+    /// <summary>
     /// Returns the default configuration options.
     /// This is the idiomatic starting point — use C# record <c>with</c> expressions to override.
     /// </summary>

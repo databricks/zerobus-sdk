@@ -1002,9 +1002,17 @@ internal static class NativeInterop
 
     /// <summary>
     /// Converts managed <see cref="StreamConfigurationOptions"/> to the native struct,
-    /// applying defaults for unset values.
+    /// applying defaults for unset values. A non-zero <paramref name="ackKey"/> wires
+    /// the ack trampolines to that <see cref="AckCallbackRegistry"/> entry.
     /// </summary>
-    public static CStreamConfigurationOptions ConvertConfig(StreamConfigurationOptions? options)
+    public static CStreamConfigurationOptions ConvertConfig(StreamConfigurationOptions? options, long ackKey = 0)
+    {
+        var converted = ConvertOptions(options);
+        AckCallbackRegistry.Apply(ref converted, ackKey);
+        return converted;
+    }
+
+    private static CStreamConfigurationOptions ConvertOptions(StreamConfigurationOptions? options)
     {
         if (options is null)
             return NativeMethods.GetDefaultConfig();
@@ -1025,6 +1033,25 @@ internal static class NativeInterop
         {
             config.StreamPausedMaxWaitTimeMs = options.StreamPausedMaxWaitTimeMs.Value;
             config.HasStreamPausedMaxWaitTimeMs = true;
+        }
+
+        // null keeps the FFI default (5 s). InfiniteTimeSpan clears Has*, which
+        // the FFI reads as no limit.
+        if (options.CallbackMaxWaitTime is { } callbackWait)
+        {
+            if (callbackWait == Timeout.InfiniteTimeSpan)
+            {
+                config.CallbackMaxWaitTimeMs = 0;
+                config.HasCallbackMaxWaitTimeMs = false;
+            }
+            else
+            {
+                // TimeSpan's maximum ticks, rounded to milliseconds, fit in a ulong.
+                var ticks = callbackWait.Ticks;
+                config.CallbackMaxWaitTimeMs = (ulong)(ticks / TimeSpan.TicksPerMillisecond)
+                    + (ticks % TimeSpan.TicksPerMillisecond == 0 ? 0UL : 1UL);
+                config.HasCallbackMaxWaitTimeMs = true;
+            }
         }
 
         return config;
