@@ -314,7 +314,7 @@ pub extern "C" fn zerobus_sdk_create_stream(
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return ptr::null_mut();
             }
         };
@@ -367,11 +367,10 @@ pub extern "C" fn zerobus_sdk_create_stream(
                 stream_ptr
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(
+                    result,
+                    CResult::error_with_pointers(err, &[table_name, client_id, client_secret]),
+                );
                 ptr::null_mut()
             }
         }
@@ -403,7 +402,7 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return false;
             }
         };
@@ -411,21 +410,21 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
         let table_name_str = match unsafe { c_str_to_string(table_name) } {
             Ok(s) => s,
             Err(e) => {
-                write_error_result(result, e, false);
+                write_error_code(result, e, false, input_error_code(table_name.is_null()));
                 return false;
             }
         };
         let client_id_str = match unsafe { c_str_to_string(client_id) } {
             Ok(s) => s,
             Err(e) => {
-                write_error_result(result, e, false);
+                write_error_code(result, e, false, input_error_code(client_id.is_null()));
                 return false;
             }
         };
         let client_secret_str = match unsafe { c_str_to_string(client_secret) } {
             Ok(s) => s,
             Err(e) => {
-                write_error_result(result, e, false);
+                write_error_code(result, e, false, input_error_code(client_secret.is_null()));
                 return false;
             }
         };
@@ -536,7 +535,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return ptr::null_mut();
             }
         };
@@ -581,11 +580,10 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
                 stream_ptr
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(
+                    result,
+                    CResult::error_with_pointers(err, &[table_name, token]),
+                );
                 ptr::null_mut()
             }
         }
@@ -648,7 +646,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return false;
             }
         };
@@ -656,14 +654,14 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
         let table_name_str = match unsafe { c_str_to_string(table_name) } {
             Ok(s) => s,
             Err(e) => {
-                write_error_result(result, e, false);
+                write_error_code(result, e, false, input_error_code(table_name.is_null()));
                 return false;
             }
         };
         let token_str = match unsafe { c_str_to_string(token) } {
             Ok(s) => s,
             Err(e) => {
-                write_error_result(result, e, false);
+                write_error_code(result, e, false, input_error_code(token.is_null()));
                 return false;
             }
         };
@@ -757,6 +755,12 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
     options: *const CStreamConfigurationOptions,
     result: *mut CResult,
 ) -> *mut CZerobusStream {
+    if !result_size_valid(result) {
+        if let Some(free) = free_user_data {
+            free(user_data);
+        }
+        return ptr::null_mut();
+    }
     ffi_guard(result, ptr::null_mut(), move || {
         // INVARIANT: construct the provider Arc *before* any fallible work. It
         // owns `user_data`, so on every error path below its Drop invokes
@@ -775,7 +779,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return ptr::null_mut();
             }
         };
@@ -820,11 +824,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
                 stream_ptr
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error_with_pointers(err, &[table_name]));
                 ptr::null_mut()
             }
         }
@@ -873,6 +873,12 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
     callback_user_data: *mut std::ffi::c_void,
     result: *mut CResult,
 ) -> bool {
+    if !result_size_valid(result) {
+        if let Some(free) = free_user_data {
+            free(user_data);
+        }
+        return false;
+    }
     ffi_guard(result, false, move || {
         // INVARIANT: construct the provider Arc *before* any fallible work (as the
         // synchronous path does). It owns `user_data`, so its Drop invokes
@@ -889,7 +895,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return false;
             }
         };
@@ -897,7 +903,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
         let table_name_str = match unsafe { c_str_to_string(table_name) } {
             Ok(s) => s,
             Err(e) => {
-                write_error_result(result, e, false);
+                write_error_code(result, e, false, input_error_code(table_name.is_null()));
                 return false;
             }
         };
@@ -1003,6 +1009,12 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
     options: *const CStreamConfigurationOptions,
     result: *mut CResult,
 ) -> *mut CZerobusStream {
+    if !result_size_valid(result) {
+        if let Some(free) = free_user_data {
+            free(user_data);
+        }
+        return ptr::null_mut();
+    }
     ffi_guard(result, ptr::null_mut(), move || {
         // INVARIANT: take ownership of `user_data` *before* any fallible work, so
         // that the supplier's Drop frees it exactly once on every error path below.
@@ -1011,7 +1023,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return ptr::null_mut();
             }
         };
@@ -1055,11 +1067,10 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
                 stream_ptr
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(
+                    result,
+                    CResult::error_with_pointers(err, &[table_name, cache_identity]),
+                );
                 ptr::null_mut()
             }
         }
@@ -1082,13 +1093,13 @@ pub extern "C" fn zerobus_sdk_recreate_stream(
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return ptr::null_mut();
             }
         };
 
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return ptr::null_mut();
         }
         // The new stream shares the old stream's ack callback, so it needs a
@@ -1116,11 +1127,7 @@ pub extern "C" fn zerobus_sdk_recreate_stream(
                 stream_ptr
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 ptr::null_mut()
             }
         }
@@ -1143,12 +1150,12 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return false;
             }
         };
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
         }
 
@@ -1243,12 +1250,17 @@ pub extern "C" fn zerobus_stream_ingest_proto_record(
 ) -> i64 {
     ffi_guard(result, -1, move || {
         if data.is_null() {
-            write_error_result(result, "Invalid data pointer", false);
+            write_error_code(
+                result,
+                "Invalid data pointer",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return -1;
         }
 
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return -1;
         }
         let stream_arc = unsafe { clone_stream_arc(stream) };
@@ -1268,11 +1280,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_record(
                 offset
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 -1
             }
         }
@@ -1291,11 +1299,16 @@ pub extern "C" fn zerobus_stream_ingest_proto_record_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         if data.is_null() {
-            write_error_result(result, "Invalid data pointer", false);
+            write_error_code(
+                result,
+                "Invalid data pointer",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return false;
         }
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
         }
 
@@ -1342,7 +1355,7 @@ pub extern "C" fn zerobus_stream_ingest_json_record(
 ) -> i64 {
     ffi_guard(result, -1, move || {
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return -1;
         }
         let stream_arc = unsafe { clone_stream_arc(stream) };
@@ -1350,7 +1363,7 @@ pub extern "C" fn zerobus_stream_ingest_json_record(
         let json_str = match unsafe { c_str_to_string(json_data) } {
             Ok(s) => s,
             Err(e) => {
-                write_error_result(result, e, false);
+                write_error_code(result, e, false, input_error_code(json_data.is_null()));
                 return -1;
             }
         };
@@ -1367,11 +1380,7 @@ pub extern "C" fn zerobus_stream_ingest_json_record(
                 offset
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 -1
             }
         }
@@ -1389,14 +1398,14 @@ pub extern "C" fn zerobus_stream_ingest_json_record_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
         }
 
         let json_str = match unsafe { c_str_to_string(json_data) } {
             Ok(s) => s,
             Err(e) => {
-                write_error_result(result, e, false);
+                write_error_code(result, e, false, input_error_code(json_data.is_null()));
                 return false;
             }
         };
@@ -1446,7 +1455,12 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
 ) -> i64 {
     ffi_guard(result, -1, move || {
         if records.is_null() || record_lens.is_null() {
-            write_error_result(result, "Invalid records pointer", false);
+            write_error_code(
+                result,
+                "Invalid records pointer",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return -1;
         }
 
@@ -1456,7 +1470,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
         }
 
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return -1;
         }
         let stream_arc = unsafe { clone_stream_arc(stream) };
@@ -1490,11 +1504,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
                 -2 // Empty batch
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 -1
             }
         }
@@ -1515,7 +1525,12 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         if records.is_null() || record_lens.is_null() {
-            write_error_result(result, "Invalid records pointer", false);
+            write_error_code(
+                result,
+                "Invalid records pointer",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return false;
         }
 
@@ -1534,7 +1549,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
         }
 
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
         }
 
@@ -1596,7 +1611,12 @@ pub extern "C" fn zerobus_stream_ingest_json_records(
 ) -> i64 {
     ffi_guard(result, -1, move || {
         if json_records.is_null() {
-            write_error_result(result, "Invalid records pointer", false);
+            write_error_code(
+                result,
+                "Invalid records pointer",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return -1;
         }
 
@@ -1606,7 +1626,7 @@ pub extern "C" fn zerobus_stream_ingest_json_records(
         }
 
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return -1;
         }
         let stream_arc = unsafe { clone_stream_arc(stream) };
@@ -1614,13 +1634,16 @@ pub extern "C" fn zerobus_stream_ingest_json_records(
         // Convert array of C strings to Vec<String>
         let json_vec: Result<Vec<String>, _> = unsafe {
             let json_slice = std::slice::from_raw_parts(json_records, num_records);
-            json_slice.iter().map(|ptr| c_str_to_string(*ptr)).collect()
+            json_slice
+                .iter()
+                .map(|ptr| c_str_to_string(*ptr).map_err(|e| (e, ptr.is_null())))
+                .collect()
         };
 
         let json_vec = match json_vec {
             Ok(v) => v,
-            Err(e) => {
-                write_error_result(result, e, false);
+            Err((e, is_null)) => {
+                write_error_code(result, e, false, input_error_code(is_null));
                 return -1;
             }
         };
@@ -1642,11 +1665,7 @@ pub extern "C" fn zerobus_stream_ingest_json_records(
                 -2 // Empty batch
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 -1
             }
         }
@@ -1666,7 +1685,12 @@ pub extern "C" fn zerobus_stream_ingest_json_records_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         if json_records.is_null() {
-            write_error_result(result, "Invalid records pointer", false);
+            write_error_code(
+                result,
+                "Invalid records pointer",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return false;
         }
 
@@ -1685,18 +1709,21 @@ pub extern "C" fn zerobus_stream_ingest_json_records_async(
         }
 
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
         }
 
         let json_vec: Result<Vec<String>, _> = unsafe {
             let json_slice = std::slice::from_raw_parts(json_records, num_records);
-            json_slice.iter().map(|ptr| c_str_to_string(*ptr)).collect()
+            json_slice
+                .iter()
+                .map(|ptr| c_str_to_string(*ptr).map_err(|e| (e, ptr.is_null())))
+                .collect()
         };
         let json_vec = match json_vec {
             Ok(v) => v,
-            Err(e) => {
-                write_error_result(result, e, false);
+            Err((e, is_null)) => {
+                write_error_code(result, e, false, input_error_code(is_null));
                 return false;
             }
         };
@@ -1769,12 +1796,17 @@ pub extern "C" fn zerobus_stream_ingest_proto_record_nowait(
 ) {
     ffi_guard(result, (), move || {
         if data.is_null() {
-            write_error_result(result, "Invalid data pointer", false);
+            write_error_code(
+                result,
+                "Invalid data pointer",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return;
         }
 
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return;
         }
 
@@ -1806,14 +1838,14 @@ pub extern "C" fn zerobus_stream_ingest_json_record_nowait(
 ) {
     ffi_guard(result, (), move || {
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return;
         }
 
         let json_str = match unsafe { c_str_to_string(json_data) } {
             Ok(s) => s,
             Err(e) => {
-                write_error_result(result, e, false);
+                write_error_code(result, e, false, input_error_code(json_data.is_null()));
                 return;
             }
         };
@@ -1846,12 +1878,17 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_nowait(
 ) {
     ffi_guard(result, (), move || {
         if records.is_null() || record_lens.is_null() {
-            write_error_result(result, "Invalid records pointer", false);
+            write_error_code(
+                result,
+                "Invalid records pointer",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return;
         }
 
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return;
         }
 
@@ -1898,12 +1935,17 @@ pub extern "C" fn zerobus_stream_ingest_json_records_nowait(
 ) {
     ffi_guard(result, (), move || {
         if json_records.is_null() {
-            write_error_result(result, "Invalid records pointer", false);
+            write_error_code(
+                result,
+                "Invalid records pointer",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return;
         }
 
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return;
         }
 
@@ -1914,13 +1956,16 @@ pub extern "C" fn zerobus_stream_ingest_json_records_nowait(
 
         let json_vec: Result<Vec<String>, _> = unsafe {
             let json_slice = std::slice::from_raw_parts(json_records, num_records);
-            json_slice.iter().map(|ptr| c_str_to_string(*ptr)).collect()
+            json_slice
+                .iter()
+                .map(|ptr| c_str_to_string(*ptr).map_err(|e| (e, ptr.is_null())))
+                .collect()
         };
 
         let json_vec = match json_vec {
             Ok(v) => v,
-            Err(e) => {
-                write_error_result(result, e, false);
+            Err((e, is_null)) => {
+                write_error_code(result, e, false, input_error_code(is_null));
                 return;
             }
         };
@@ -1950,7 +1995,7 @@ pub extern "C" fn zerobus_stream_wait_for_offset(
 ) -> bool {
     ffi_guard(result, false, move || {
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
         }
         let stream_arc = unsafe { clone_stream_arc(stream) };
@@ -1963,11 +2008,7 @@ pub extern "C" fn zerobus_stream_wait_for_offset(
                 true
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 false
             }
         }
@@ -1985,7 +2026,7 @@ pub extern "C" fn zerobus_stream_wait_for_offset_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
         }
 
@@ -2022,7 +2063,7 @@ pub extern "C" fn zerobus_stream_wait_for_offset_async(
 pub extern "C" fn zerobus_stream_flush(stream: *mut CZerobusStream, result: *mut CResult) -> bool {
     ffi_guard(result, false, move || {
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
         }
         let stream_arc = unsafe { clone_stream_arc(stream) };
@@ -2035,11 +2076,7 @@ pub extern "C" fn zerobus_stream_flush(stream: *mut CZerobusStream, result: *mut
                 true
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 false
             }
         }
@@ -2056,7 +2093,7 @@ pub extern "C" fn zerobus_stream_flush_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
         }
 
@@ -2101,7 +2138,7 @@ pub extern "C" fn zerobus_stream_get_unacked_records(
     };
     ffi_guard(result, empty, move || {
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return CRecordArray {
                 records: ptr::null_mut(),
                 len: 0,
@@ -2119,11 +2156,7 @@ pub extern "C" fn zerobus_stream_get_unacked_records(
                 records
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 CRecordArray {
                     records: ptr::null_mut(),
                     len: 0,
@@ -2143,7 +2176,7 @@ pub extern "C" fn zerobus_stream_get_unacked_records_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
         }
 
@@ -2212,7 +2245,7 @@ pub extern "C" fn zerobus_stream_close(stream: *mut CZerobusStream, result: *mut
         let stream_ref = match validate_stream_ptr_mut(stream) {
             Ok(s) => s,
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return false;
             }
         };
@@ -2225,11 +2258,7 @@ pub extern "C" fn zerobus_stream_close(stream: *mut CZerobusStream, result: *mut
                 true
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 false
             }
         }
@@ -2254,7 +2283,7 @@ pub extern "C" fn zerobus_stream_close_async(
 ) -> bool {
     ffi_guard(result, false, move || {
         if let Err(msg) = validate_stream_ptr_mut(stream) {
-            write_error_result(result, msg, false);
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
         }
 
@@ -2275,6 +2304,9 @@ pub extern "C" fn zerobus_stream_close_async(
                     Err(err) => CResult::error(err),
                 },
                 Err(msg) => CResult {
+                    struct_size: std::mem::size_of::<CResult>(),
+                    error_code: ZEROBUS_ERROR_INVALID_POINTER,
+                    grpc_code: -1,
                     success: false,
                     error_message: CString::new(msg)
                         .unwrap_or_else(|_| CString::new("Stream pointer is invalid").unwrap())
