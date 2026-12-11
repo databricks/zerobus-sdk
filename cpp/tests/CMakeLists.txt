@@ -26,6 +26,7 @@ zerobus_add_test(headers_provider_test)
 zerobus_add_test(error_test)
 zerobus_add_test(record_test)
 zerobus_add_test(version_test)
+zerobus_add_test(abi_test)
 # Inject the CMake project version so the test can assert version() against
 # project(... VERSION ...), the release source of truth.
 target_compile_definitions(version_test
