@@ -236,25 +236,23 @@ fn test_c_record_type_unknown_value_rejected() {
 }
 
 /// Caller-side buffer larger than `CStreamConfigurationOptions`, for size tests.
+/// Every byte is initialized, so no test reads struct padding.
 #[repr(C, align(8))]
 struct OptionsBuffer([u8; std::mem::size_of::<CStreamConfigurationOptions>() + 16]);
 
 impl OptionsBuffer {
-    /// Returns a buffer holding `options` followed by `tail`, with
-    /// `struct_size` set to `struct_size`.
-    fn new(options: CStreamConfigurationOptions, struct_size: usize, tail: u8) -> Self {
-        let size = std::mem::size_of::<CStreamConfigurationOptions>();
+    /// Returns a buffer of `fill` bytes with `struct_size` set to `struct_size`.
+    fn new(struct_size: usize, fill: u8) -> Self {
         let mut buf =
-            OptionsBuffer([tail; std::mem::size_of::<CStreamConfigurationOptions>() + 16]);
-        unsafe {
-            ptr::copy_nonoverlapping(
-                (&options as *const CStreamConfigurationOptions).cast::<u8>(),
-                buf.0.as_mut_ptr(),
-                size,
-            );
-        }
+            OptionsBuffer([fill; std::mem::size_of::<CStreamConfigurationOptions>() + 16]);
         buf.0[..std::mem::size_of::<usize>()].copy_from_slice(&struct_size.to_ne_bytes());
         buf
+    }
+
+    /// Writes `value` at byte `offset`.
+    fn set<T>(&mut self, offset: usize, value: T) {
+        assert!(offset + std::mem::size_of::<T>() <= self.0.len());
+        unsafe { ptr::write_unaligned(self.0.as_mut_ptr().add(offset).cast::<T>(), value) };
     }
 
     fn as_options(&mut self) -> *mut CStreamConfigurationOptions {
@@ -307,9 +305,11 @@ fn test_read_stream_options_older_smaller_layout_rejected() {
 #[test]
 fn test_read_stream_options_larger_with_zero_tail_accepted() {
     let size = std::mem::size_of::<CStreamConfigurationOptions>();
-    let mut options = default_config();
-    options.max_inflight_requests = 7;
-    let mut buf = OptionsBuffer::new(options, size + 16, 0);
+    let mut buf = OptionsBuffer::new(size + 16, 0);
+    buf.set(
+        std::mem::offset_of!(CStreamConfigurationOptions, max_inflight_requests),
+        7u64,
+    );
     let read = unsafe { read_stream_configuration_options(buf.as_options()) }
         .unwrap()
         .unwrap();
@@ -319,7 +319,7 @@ fn test_read_stream_options_larger_with_zero_tail_accepted() {
 #[test]
 fn test_read_stream_options_larger_with_nonzero_tail_rejected() {
     let size = std::mem::size_of::<CStreamConfigurationOptions>();
-    let mut buf = OptionsBuffer::new(default_config(), size + 16, 0);
+    let mut buf = OptionsBuffer::new(size + 16, 0);
     buf.0[size + 9] = 1;
     let message =
         invalid_argument_message(unsafe { read_stream_configuration_options(buf.as_options()) });
@@ -328,6 +328,35 @@ fn test_read_stream_options_larger_with_nonzero_tail_rejected() {
         "{message}"
     );
     assert!(message.contains(&format!("{size} bytes")), "{message}");
+}
+
+#[test]
+fn test_read_stream_options_bool_byte_above_one_rejected() {
+    let size = std::mem::size_of::<CStreamConfigurationOptions>();
+    for field in [
+        "recovery",
+        "has_stream_paused_max_wait_time_ms",
+        "has_callback_max_wait_time_ms",
+    ] {
+        let offset = match field {
+            "recovery" => std::mem::offset_of!(CStreamConfigurationOptions, recovery),
+            "has_stream_paused_max_wait_time_ms" => std::mem::offset_of!(
+                CStreamConfigurationOptions,
+                has_stream_paused_max_wait_time_ms
+            ),
+            _ => std::mem::offset_of!(CStreamConfigurationOptions, has_callback_max_wait_time_ms),
+        };
+        let mut buf = OptionsBuffer::new(size, 0);
+        buf.set(offset, 2u8);
+        let message = invalid_argument_message(unsafe {
+            read_stream_configuration_options(buf.as_options())
+        });
+        assert!(
+            message.contains(&format!("CStreamConfigurationOptions.{field} is 2")),
+            "{message}"
+        );
+        assert!(message.contains("expected 0 or 1"), "{message}");
+    }
 }
 
 #[test]
@@ -392,9 +421,8 @@ fn test_create_stream_options_struct_size_zero_rejected() {
 fn test_get_default_config_writes_only_struct_size_bytes() {
     let size = std::mem::size_of::<CStreamConfigurationOptions>();
     let defaults = default_stream_configuration_options();
-    for struct_size in [size, size + 16] {
-        let mut buf = OptionsBuffer::new(unsafe { std::mem::zeroed() }, struct_size, 0xAA);
-        buf.0[std::mem::size_of::<usize>()..size].fill(0xAA);
+    for struct_size in [size, size + 8, size + 16] {
+        let mut buf = OptionsBuffer::new(struct_size, 0xAA);
         assert!(zerobus_get_default_config(buf.as_options()));
         let written = unsafe { &*buf.as_options() };
         assert_eq!(written.struct_size, struct_size);
@@ -405,8 +433,12 @@ fn test_get_default_config_writes_only_struct_size_bytes() {
         assert_eq!(written.record_type, ZEROBUS_RECORD_TYPE_PROTO);
         assert_eq!(written.ack_user_data, ptr::null_mut());
         assert!(
-            buf.0[size..].iter().all(|b| *b == 0xAA),
-            "bytes past sizeof changed"
+            buf.0[size..struct_size].iter().all(|b| *b == 0),
+            "bytes past sizeof inside struct_size not zeroed"
+        );
+        assert!(
+            buf.0[struct_size..].iter().all(|b| *b == 0xAA),
+            "bytes past struct_size changed"
         );
     }
 }
@@ -416,7 +448,7 @@ fn test_get_default_config_null_or_small_size_returns_false() {
     assert!(!zerobus_get_default_config(ptr::null_mut()));
     let size = std::mem::size_of::<CStreamConfigurationOptions>();
     for struct_size in [0, size - 8] {
-        let mut buf = OptionsBuffer::new(unsafe { std::mem::zeroed() }, struct_size, 0xAA);
+        let mut buf = OptionsBuffer::new(struct_size, 0xAA);
         let before = buf.0;
         assert!(!zerobus_get_default_config(buf.as_options()));
         assert_eq!(buf.0, before, "struct_size {struct_size} wrote bytes");
@@ -573,8 +605,14 @@ fn test_get_default_arrow_config_writes_only_struct_size_bytes() {
         assert_eq!(written.max_inflight_batches, defaults.max_inflight_batches);
         assert_eq!(written.ipc_compression, ZEROBUS_ARROW_COMPRESSION_ZSTD);
         assert!(!written.has_stream_paused_max_wait_time_ms);
+        if struct_size > size {
+            assert!(
+                buf.0[size..struct_size].iter().all(|b| *b == 0),
+                "bytes past sizeof inside struct_size {struct_size} not zeroed"
+            );
+        }
         assert!(
-            buf.0[struct_size.min(size)..].iter().all(|b| *b == 0xAA),
+            buf.0[struct_size.max(size)..].iter().all(|b| *b == 0xAA),
             "bytes past struct_size {struct_size} changed"
         );
     }
@@ -1336,6 +1374,68 @@ mod pat_auth {
         assert!(!retryable, "a null token must not be retryable");
         assert!(
             msg.contains("Null pointer passed"),
+            "unexpected error message: {msg}"
+        );
+
+        zerobus_sdk_free(sdk);
+    }
+
+    #[test]
+    fn test_create_stream_with_pat_rejects_zero_struct_size() {
+        extern "C" fn unscheduled_callback(
+            _stream: *mut crate::CZerobusStream,
+            _result: *const CResult,
+            _user_data: *mut std::ffi::c_void,
+        ) {
+            panic!("a rejected create must not schedule its callback");
+        }
+
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("main.default.events").unwrap();
+        let token = CString::new("dapi-test-token").unwrap();
+        let mut opts = json_stream_config();
+        opts.struct_size = 0;
+
+        let mut sync_result = presumed_success_result();
+        let stream = zerobus_sdk_create_stream_with_pat(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            token.as_ptr(),
+            &opts as *const _,
+            &mut sync_result as *mut CResult,
+        );
+        assert!(
+            stream.is_null(),
+            "a zero struct_size must not create a stream"
+        );
+        let (success, retryable, msg) = drain_result(&mut sync_result);
+        assert!(!success, "a zero struct_size should fail");
+        assert!(!retryable, "a zero struct_size must not be retryable");
+        assert!(
+            msg.contains("struct_size is 0; the minimum is"),
+            "unexpected error message: {msg}"
+        );
+
+        let mut async_result = presumed_success_result();
+        let started = zerobus_sdk_create_stream_with_pat_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            token.as_ptr(),
+            &opts as *const _,
+            unscheduled_callback,
+            ptr::null_mut(),
+            &mut async_result as *mut CResult,
+        );
+        assert!(!started, "a zero struct_size must fail before scheduling");
+        let (success, retryable, msg) = drain_result(&mut async_result);
+        assert!(!success, "a zero struct_size should fail");
+        assert!(!retryable, "a zero struct_size must not be retryable");
+        assert!(
+            msg.contains("struct_size is 0; the minimum is"),
             "unexpected error message: {msg}"
         );
 
@@ -2691,6 +2791,98 @@ fn test_create_stream_with_headers_provider_async_frees_user_data_on_sync_failur
     );
 
     zerobus_free_error_message(result.error_message);
+}
+
+// A zero `struct_size` is rejected before any network work on both the sync
+// and the async headers-provider entry points. The call owns `user_data`
+// before the options read, so `free_user_data` must run exactly once per call
+// even on the rejection path.
+#[test]
+fn test_create_stream_with_headers_provider_rejects_zero_struct_size() {
+    static FREE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static FREE_SENTINEL: u8 = 0;
+    extern "C" fn free_user_data(user_data: *mut std::ffi::c_void) {
+        if std::ptr::eq(user_data as *const u8, &FREE_SENTINEL) {
+            FREE_COUNT.fetch_add(1, AtomicOrdering::SeqCst);
+        }
+    }
+    extern "C" fn never_called(
+        _stream: *mut crate::CZerobusStream,
+        _result: *const CResult,
+        _user_data: *mut std::ffi::c_void,
+    ) {
+        panic!("a rejected create must not schedule its callback");
+    }
+
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let mut options = default_config();
+    options.struct_size = 0;
+    let user_data = (&FREE_SENTINEL as *const u8) as *mut std::ffi::c_void;
+
+    let mut sync_result = presumed_success_result();
+    let before = FREE_COUNT.load(AtomicOrdering::SeqCst);
+    let stream = zerobus_sdk_create_stream_with_headers_provider(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        empty_headers,
+        user_data,
+        Some(free_user_data),
+        &options,
+        &mut sync_result,
+    );
+    let after = FREE_COUNT.load(AtomicOrdering::SeqCst);
+    assert!(
+        stream.is_null(),
+        "a zero struct_size must not create a stream"
+    );
+    assert_eq!(
+        after - before,
+        1,
+        "expected free_user_data to run exactly once on the sync rejection"
+    );
+    let (success, retryable, message) = drain_result(&mut sync_result);
+    assert!(!success && !retryable);
+    assert!(
+        message.contains("struct_size is 0; the minimum is"),
+        "{message}"
+    );
+
+    let mut async_result = presumed_success_result();
+    let before = FREE_COUNT.load(AtomicOrdering::SeqCst);
+    let scheduled = zerobus_sdk_create_stream_with_headers_provider_async(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        empty_headers,
+        user_data,
+        Some(free_user_data),
+        &options,
+        never_called,
+        ptr::null_mut(),
+        &mut async_result,
+    );
+    let after = FREE_COUNT.load(AtomicOrdering::SeqCst);
+    assert!(
+        !scheduled,
+        "a zero struct_size must be rejected before scheduling"
+    );
+    assert_eq!(
+        after - before,
+        1,
+        "expected free_user_data to run exactly once on the async rejection"
+    );
+    let (success, retryable, message) = drain_result(&mut async_result);
+    assert!(!success && !retryable);
+    assert!(
+        message.contains("struct_size is 0; the minimum is"),
+        "{message}"
+    );
+
+    zerobus_sdk_free(sdk);
 }
 
 // ========================================================================

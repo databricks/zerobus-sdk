@@ -132,10 +132,12 @@
   `zerobus_get_default_config` now takes a `CStreamConfigurationOptions*`,
   writes only the first `struct_size` bytes, and returns `false` without
   writing for NULL or a too-small `struct_size`. `max_inflight_requests` is
-  now `uint64_t`. An unknown `record_type` fails stream creation with a
-  non-retryable error; the accepted values are `ZEROBUS_RECORD_TYPE_PROTO`
-  and `ZEROBUS_RECORD_TYPE_JSON`. Migration: set
-  `options.struct_size = sizeof(options)` and call
+  now `uint64_t`. A `bool` field holding a byte other than 0 or 1 fails
+  stream creation. An unknown `record_type` still fails stream creation;
+  the error now names the value and the accepted
+  `ZEROBUS_RECORD_TYPE_PROTO` and `ZEROBUS_RECORD_TYPE_JSON` constants.
+  Migration: zero-initialize the struct (`= {0}`), set
+  `options.struct_size = sizeof(options)`, and call
   `zerobus_get_default_config(&options)` instead of assigning its return
   value; declare `max_inflight_requests` as `uint64_t` in mirrored structs;
   pass a `ZEROBUS_RECORD_TYPE_*` value.
@@ -184,3 +186,5 @@
   compiled in (unknown bits are reserved); and `zerobus_ffi_struct_size` returns
   the byte size of the public struct selected by a `ZEROBUS_STRUCT_*` kind, or 0
   for an unknown kind. The `zerobus.h` change is additive.
+- Added `ZEROBUS_RECORD_TYPE_PROTO` and `ZEROBUS_RECORD_TYPE_JSON`, the
+  accepted values of `CStreamConfigurationOptions.record_type`.

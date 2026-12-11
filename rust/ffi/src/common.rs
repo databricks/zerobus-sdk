@@ -8,6 +8,7 @@ use once_cell::sync::Lazy;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
+use std::mem::offset_of;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -132,11 +133,13 @@ pub const ZEROBUS_RECORD_TYPE_JSON: i32 = 2;
 
 /// Stream configuration options.
 ///
-/// Set `struct_size` to `sizeof(CStreamConfigurationOptions)`, then fill the
-/// struct with `zerobus_get_default_config` before changing fields. New fields
-/// are only appended. A library reads the first `struct_size` bytes; a larger
-/// struct from a newer header is accepted only if the bytes this library does
-/// not know are zero.
+/// Zero-initialize the struct (`= {0}`), set `struct_size` to
+/// `sizeof(CStreamConfigurationOptions)`, then call `zerobus_get_default_config`
+/// before changing fields. New fields are only appended. A library reads the
+/// first `struct_size` bytes. A `struct_size` below `sizeof(CStreamConfigurationOptions)`
+/// of ABI version 2, or a larger struct with non-zero bytes this library does
+/// not know, makes stream creation fail with a non-retryable error. Every
+/// `bool` field must hold 0 or 1.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CStreamConfigurationOptions {
@@ -196,9 +199,10 @@ pub(crate) unsafe fn c_str_to_string(c_str: *const c_char) -> Result<String, &'s
 
 /// Smallest `struct_size` accepted for `CStreamConfigurationOptions`: the end
 /// of `ack_user_data`, its last field when `struct_size` was added. Keep this
-/// value when appending a field, and give the new field a default in
+/// value when appending a field, give the new field a default in
 /// `default_stream_configuration_options`, which fills fields a smaller
-/// caller struct does not cover.
+/// caller struct does not cover, and add a new `bool` field to the
+/// `bool_fields` list in `read_stream_configuration_options`.
 pub(crate) const STREAM_CONFIGURATION_OPTIONS_MIN_SIZE: usize =
     std::mem::offset_of!(CStreamConfigurationOptions, ack_user_data)
         + std::mem::size_of::<*mut std::ffi::c_void>();
@@ -255,6 +259,23 @@ pub(crate) unsafe fn read_stream_configuration_options(
         STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
         default_stream_configuration_options(),
         "CStreamConfigurationOptions",
+        &[
+            (
+                offset_of!(CStreamConfigurationOptions, recovery),
+                "recovery",
+            ),
+            (
+                offset_of!(
+                    CStreamConfigurationOptions,
+                    has_stream_paused_max_wait_time_ms
+                ),
+                "has_stream_paused_max_wait_time_ms",
+            ),
+            (
+                offset_of!(CStreamConfigurationOptions, has_callback_max_wait_time_ms),
+                "has_callback_max_wait_time_ms",
+            ),
+        ],
     )
     .map(Some)
 }
@@ -264,7 +285,9 @@ pub(crate) unsafe fn read_stream_configuration_options(
 /// Copies `min(struct_size, size_of::<T>())` bytes over `defaults`, so a field
 /// the caller's struct does not cover keeps its default. Rejects a
 /// `struct_size` below `min_size`, and a larger struct whose bytes past
-/// `size_of::<T>()` are not all zero.
+/// `size_of::<T>()` are not all zero. Rejects a byte other than 0 or 1 at each
+/// `bool_fields` offset the caller's struct covers, since another value in a
+/// Rust `bool` is undefined behavior.
 ///
 /// # Safety
 /// `T` must be `#[repr(C)]` with a `usize` first field. `ptr` must be non-null
@@ -274,6 +297,7 @@ pub(crate) unsafe fn read_sized_struct<T: Copy>(
     min_size: usize,
     defaults: T,
     name: &str,
+    bool_fields: &[(usize, &str)],
 ) -> ZerobusResult<T> {
     let full_size = std::mem::size_of::<T>();
     let given = ptr::read(ptr.cast::<usize>());
@@ -292,19 +316,32 @@ pub(crate) unsafe fn read_sized_struct<T: Copy>(
             )));
         }
     }
+    let copy_len = given.min(full_size);
+    for (offset, field) in bool_fields {
+        if *offset < copy_len {
+            let byte = ptr::read(ptr.cast::<u8>().add(*offset));
+            if byte > 1 {
+                return Err(ZerobusError::InvalidArgument(format!(
+                    "{name}.{field} is {byte}; expected 0 or 1"
+                )));
+            }
+        }
+    }
     let mut out = defaults;
     ptr::copy_nonoverlapping(
         ptr.cast::<u8>(),
         (&mut out as *mut T).cast::<u8>(),
-        given.min(full_size),
+        copy_len,
     );
     Ok(out)
 }
 
 /// Writes `value` into a caller struct whose first field is `uintptr_t
-/// struct_size`, leaving that field as the caller set it. Writes only the
-/// first `min(struct_size, size_of::<T>())` bytes. Returns false and writes
-/// nothing when `out` is NULL or `struct_size` is below `min_size`.
+/// struct_size`, leaving that field as the caller set it. Writes the first
+/// `min(struct_size, size_of::<T>())` bytes and zeroes the rest of
+/// `struct_size`, so a newer caller struct passes the unknown-bytes check.
+/// Touches nothing past `struct_size`. Returns false and writes nothing when
+/// `out` is NULL or `struct_size` is below `min_size`.
 ///
 /// # Safety
 /// `T` must be `#[repr(C)]` with a `usize` first field. A non-null `out` must
@@ -324,6 +361,9 @@ pub(crate) unsafe fn write_sized_struct<T>(out: *mut T, min_size: usize, value: 
         out.cast::<u8>().add(header),
         len - header,
     );
+    if given > len {
+        ptr::write_bytes(out.cast::<u8>().add(len), 0, given - len);
+    }
     true
 }
 

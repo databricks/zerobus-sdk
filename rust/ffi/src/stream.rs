@@ -2254,9 +2254,12 @@ pub extern "C" fn zerobus_free_error_message(message: *mut c_char) {
 
 /// Fills `out` with the default stream configuration options.
 ///
-/// Set `out->struct_size` first. Writes only the first `out->struct_size`
-/// bytes and leaves `struct_size` as set. Returns false and writes nothing
-/// when `out` is NULL or `struct_size` is below the first layout's size.
+/// Zero-initialize the struct (`= {0}`) and set `out->struct_size =
+/// sizeof(CStreamConfigurationOptions)` first. `out` must point to at least
+/// `out->struct_size` writable bytes. Writes only those bytes, zeroes any part
+/// this library does not know, and leaves `struct_size` as set. Returns false
+/// and writes nothing when `out` is NULL or `struct_size` is below
+/// `sizeof(CStreamConfigurationOptions)` of ABI version 2.
 /// Safe to call from any thread.
 // Not wrapped in `ffi_guard`: copies constants into the caller's struct and
 // cannot panic.

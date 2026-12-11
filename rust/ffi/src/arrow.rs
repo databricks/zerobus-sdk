@@ -146,6 +146,19 @@ pub(crate) unsafe fn read_arrow_stream_configuration_options(
         ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
         default_arrow_stream_configuration_options(),
         "CArrowStreamConfigurationOptions",
+        &[
+            (
+                std::mem::offset_of!(CArrowStreamConfigurationOptions, recovery),
+                "recovery",
+            ),
+            (
+                std::mem::offset_of!(
+                    CArrowStreamConfigurationOptions,
+                    has_stream_paused_max_wait_time_ms
+                ),
+                "has_stream_paused_max_wait_time_ms",
+            ),
+        ],
     )
     .map(Some)
 }
