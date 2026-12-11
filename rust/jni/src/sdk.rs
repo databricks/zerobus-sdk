@@ -1360,7 +1360,7 @@ mod tests {
     use super::JniStreamAuth;
     use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusError, ZerobusSdk};
     use std::sync::Arc;
-    use zerobus_test_support::mock_grpc::{
+    use zerobus_test_support::grpc::{
         start_mock_server, CapturedAuthHeaders, MockResponse, MockZerobusServer,
     };
 

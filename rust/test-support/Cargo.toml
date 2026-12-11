@@ -9,7 +9,7 @@ description = "Mock Zerobus gRPC server and its generated bindings, shared by th
 prost.workspace = true
 prost-types.workspace = true
 rcgen = "0.13"
-tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["tls-native-roots", "transport"] }
 tonic-prost.workspace = true

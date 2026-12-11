@@ -242,7 +242,8 @@ zerobus_rust_sdk/
 ├── test-support/                       # Test-only crate shared by tests/, jni/ and examples/avro
 │   ├── src/
 │   │   ├── lib.rs                      # Server bindings generated from sdk/zerobus_service.proto
-│   │   └── mock_grpc.rs                # Mock Zerobus gRPC server
+│   │   ├── grpc/                       # Mock Zerobus gRPC server and policies
+│   │   └── stream/                     # Shared stream engine
 │   ├── build.rs
 │   └── Cargo.toml
 │
@@ -1678,7 +1679,7 @@ The opposite also works: `recovery(false).create_retries(n)` retries the first o
 
 Integration tests live in the `tests/` crate and run against a lightweight mock Zerobus gRPC server.
 
-- Mock server: `test-support/src/mock_grpc.rs`
+- Mock server: `test-support/src/grpc/mod.rs`
 - Test suite: `tests/src/rust_tests.rs`
 
 Run tests with logs:
