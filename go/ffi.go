@@ -357,22 +357,27 @@ var (
 )
 
 // checkFfiAbi verifies the linked native library's ABI version once per
-// process and returns an error naming both versions when it differs from the
-// version this SDK was built against. The library is statically linked, so a
-// mismatch means a stale libzerobus_ffi.a.
+// process. The library is statically linked, so a mismatch means a stale
+// libzerobus_ffi.a.
 func checkFfiAbi() error {
 	ffiAbiCheckOnce.Do(func() {
-		actual := uint32(C.zerobus_ffi_abi_version())
-		if actual != expectedFfiAbiVersion {
-			ffiAbiCheckErr = &ZerobusError{
-				Message: fmt.Sprintf(
-					"incompatible native library: expected ABI version %d, found %d; rebuild or update libzerobus_ffi to match this SDK",
-					expectedFfiAbiVersion, actual),
-				IsRetryable: false,
-			}
-		}
+		ffiAbiCheckErr = checkFfiAbiVersion(uint32(C.zerobus_ffi_abi_version()))
 	})
 	return ffiAbiCheckErr
+}
+
+// checkFfiAbiVersion returns a non-retryable error naming both versions when
+// actual differs from the ABI version this SDK was built against.
+func checkFfiAbiVersion(actual uint32) error {
+	if actual == expectedFfiAbiVersion {
+		return nil
+	}
+	return &ZerobusError{
+		Message: fmt.Sprintf(
+			"incompatible native library: expected ABI version %d, found %d; rebuild or update libzerobus_ffi to match this SDK",
+			expectedFfiAbiVersion, actual),
+		IsRetryable: false,
+	}
 }
 
 // ffiStructSize returns the size in bytes the native library reports for the

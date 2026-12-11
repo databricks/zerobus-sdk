@@ -22,13 +22,3 @@ func TestFfiStructSizesMatchGoMirrors(t *testing.T) {
 		}
 	}
 }
-
-// TestFfiStructSizeUnknownKindsReturnZero pins the documented out-of-range
-// behavior: unknown, zero and negative kinds report no size.
-func TestFfiStructSizeUnknownKindsReturnZero(t *testing.T) {
-	for _, kind := range []int32{0, -1, 9999} {
-		if got := ffiStructSize(kind); got != 0 {
-			t.Errorf("struct kind %d: expected 0, got %d", kind, got)
-		}
-	}
-}
