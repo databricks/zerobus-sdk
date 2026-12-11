@@ -4,6 +4,8 @@
 
 ### New Features and Improvements
 
+- The NuGet package now includes macOS native libraries (`osx-x64` and
+  `osx-arm64`), so macOS is supported without a source build.
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.

@@ -6,12 +6,65 @@ run-name: "Build .NET SDK ${{ github.ref_name }}"
 
 on:
   workflow_dispatch:
+    inputs:
+      macos-binaries-release:
+        description: >-
+          Required GitHub Release tag holding laptop-built libzerobus_ffi-osx-x64.dylib
+          and libzerobus_ffi-osx-arm64.dylib. Build them on a Mac from rust/ with
+          `cargo build --release -p zerobus-ffi --features pat-auth --target x86_64-apple-darwin`
+          and the same command with `--target aarch64-apple-darwin`. Smoke-test each
+          library on a Mac with the matching CPU: copy it to
+          dotnet/src/Zerobus/runtimes/<osx-x64|osx-arm64>/native/libzerobus_ffi.dylib and
+          run `dotnet test -p:SkipNativeBuild=true` in dotnet/ (the tests load the library
+          and create an SDK). Then rename target/<triple>/release/libzerobus_ffi.dylib to
+          libzerobus_ffi-osx-x64.dylib / libzerobus_ffi-osx-arm64.dylib and upload both to
+          the release.
+        required: true
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  import-macos:
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download macOS dylibs from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.macos-binaries-release }}
+        run: |
+          set -euo pipefail
+          for rid in x64 arm64; do
+            mkdir -p "ffi-osx-$rid/native"
+            gh release download "$REF" \
+              --repo "${{ github.repository }}" \
+              --pattern "libzerobus_ffi-osx-$rid.dylib" \
+              --dir "ffi-osx-$rid/native"
+            test -f "ffi-osx-$rid/native/libzerobus_ffi-osx-$rid.dylib"
+            mv "ffi-osx-$rid/native/libzerobus_ffi-osx-$rid.dylib" \
+               "ffi-osx-$rid/native/libzerobus_ffi.dylib"
+          done
+
+      - name: Upload osx-x64
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ffi-osx-x64
+          path: ffi-osx-x64
+          if-no-files-found: error
+
+      - name: Upload osx-arm64
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ffi-osx-arm64
+          path: ffi-osx-arm64
+          if-no-files-found: error
+
   build-ffi:
     strategy:
       fail-fast: false
@@ -51,9 +104,10 @@ jobs:
             dynamic_lib: zerobus_ffi.dll
             artifact_dir: win-x64
             cross: false
-          # macOS is omitted: the runtime .dylib must be linked against Apple's
-          # Security/CoreFoundation frameworks, which are unavailable when
-          # cross-compiling from Linux. Add macOS once a Mac build host exists.
+          # macOS is not built here: the runtime .dylib must be linked against
+          # Apple's Security/CoreFoundation frameworks, which are unavailable when
+          # cross-compiling from Linux. The macOS libraries come from the
+          # macos-binaries-release input and the import-macos job instead.
 
     name: Build FFI - ${{ matrix.artifact_dir }}
     runs-on: ${{ matrix.runner }}
@@ -136,7 +190,7 @@ jobs:
 
   package:
     name: Pack NuGet package
-    needs: build-ffi
+    needs: [build-ffi, import-macos]
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest
@@ -182,6 +236,8 @@ jobs:
             "src/Zerobus/runtimes/linux-musl-x64/native/libzerobus_ffi.so"
             "src/Zerobus/runtimes/linux-musl-arm64/native/libzerobus_ffi.so"
             "src/Zerobus/runtimes/win-x64/native/zerobus_ffi.dll"
+            "src/Zerobus/runtimes/osx-x64/native/libzerobus_ffi.dylib"
+            "src/Zerobus/runtimes/osx-arm64/native/libzerobus_ffi.dylib"
           )
           missing=0
           for f in "${expected[@]}"; do
@@ -194,12 +250,27 @@ jobs:
             echo "RID payload assertion failed; refusing to pack incomplete nupkg."
             exit 1
           fi
+          file src/Zerobus/runtimes/osx-x64/native/libzerobus_ffi.dylib | grep -q "Mach-O 64-bit.*x86_64" \
+            || { echo "osx-x64 dylib is not an x86_64 Mach-O binary"; exit 1; }
+          file src/Zerobus/runtimes/osx-arm64/native/libzerobus_ffi.dylib | grep -q "Mach-O 64-bit.*arm64" \
+            || { echo "osx-arm64 dylib is not an arm64 Mach-O binary"; exit 1; }
 
       - name: Verify PAT exports in every native runtime
         run: |
+          # binutils on the runner cannot read Mach-O; use LLVM's nm for the
+          # macOS dylibs (unversioned, or the newest versioned install).
+          llvm_nm=$(command -v llvm-nm || ls -1 /usr/bin/llvm-nm-* /usr/lib/llvm-*/bin/llvm-nm 2>/dev/null | sort -V | tail -n 1 || true)
           for lib in src/Zerobus/runtimes/*/native/*; do
             case "$lib" in
               *.so) exports=$(readelf -W --dyn-syms "$lib") ;;
+              *.dylib)
+                if [ -z "$llvm_nm" ]; then
+                  echo "llvm-nm not found on the runner; cannot verify Mach-O exports in $lib"
+                  exit 1
+                fi
+                # Mach-O prefixes C symbols with '_'; strip it so the names match.
+                exports=$("$llvm_nm" --extern-only --defined-only "$lib" | sed 's/ _/ /')
+                ;;
               *.dll)
                 formats=$(objdump -i)
                 if ! grep -Fq 'pei-x86-64' <<< "$formats"; then
