@@ -14,22 +14,18 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 )
 
-// descriptorFromBytes decodes a serialized google.protobuf.DescriptorProto (the
-// schema artifact) and resolves it into a message descriptor. The file is proto3,
-// matching conformance/schemas/*/schema.proto, so fields have implicit presence.
+// descriptorFromBytes resolves the first message in a serialized FileDescriptorProto.
 func descriptorFromBytes(raw []byte) (protoreflect.MessageDescriptor, error) {
-	var dp descriptorpb.DescriptorProto
-	if err := proto.Unmarshal(raw, &dp); err != nil {
-		return nil, fmt.Errorf("descriptor_proto_bytes is not a DescriptorProto: %w", err)
+	var fd descriptorpb.FileDescriptorProto
+	if err := proto.Unmarshal(raw, &fd); err != nil {
+		return nil, fmt.Errorf("file_descriptor_proto_bytes is not a FileDescriptorProto: %w", err)
 	}
-	fd := &descriptorpb.FileDescriptorProto{
-		Name:        proto.String("conformance_record.proto"),
-		Syntax:      proto.String("proto3"),
-		MessageType: []*descriptorpb.DescriptorProto{&dp},
-	}
-	file, err := protodesc.NewFile(fd, nil)
+	file, err := protodesc.NewFile(&fd, nil)
 	if err != nil {
 		return nil, fmt.Errorf("descriptor does not resolve: %w", err)
+	}
+	if file.Messages().Len() == 0 {
+		return nil, fmt.Errorf("file descriptor has no top-level message")
 	}
 	return file.Messages().Get(0), nil
 }

@@ -1,6 +1,7 @@
 //! Logical record -> SDK-native record conversion: the only place this harness
 //! understands record bodies. The SDK does the final encoding on ingest.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::{ArrayRef, Int64Array, LargeStringArray, StringArray};
@@ -12,39 +13,31 @@ use prost::Message as _;
 use prost_reflect::{DescriptorPool, DeserializeOptions};
 use serde_json::{Map, Value};
 
-/// Decode a serialized `google.protobuf.DescriptorProto`. A decode failure is a harness
-/// fault (the orchestrator sent bytes that are not a DescriptorProto).
-pub fn decode_descriptor(bytes: &[u8]) -> Result<prost_types::DescriptorProto, String> {
-    prost_types::DescriptorProto::decode(bytes)
-        .map_err(|e| format!("descriptor_proto_bytes is not a DescriptorProto: {e}"))
+/// Decode a serialized `google.protobuf.FileDescriptorProto`.
+pub fn decode_descriptor(bytes: &[u8]) -> Result<prost_types::FileDescriptorProto, String> {
+    prost_types::FileDescriptorProto::decode(bytes)
+        .map_err(|e| format!("file_descriptor_proto_bytes is not a FileDescriptorProto: {e}"))
 }
 
-/// Resolve a decoded descriptor into a `MessageDescriptor` for the SDK. The message is
-/// wrapped in a synthetic *proto3* file so proto3 implicit-default scalars are omitted on the
-/// wire, matching the orchestrator's proto3 fixtures; a plain wrap defaults to proto2 and puts
-/// those defaults on the wire. The file has no package, so a reference to a type in another
-/// file is unresolved here (tracked for the descriptor-contract follow-up). A resolution
-/// failure is a harness fault.
+/// Resolve the first top-level message from the file.
 pub fn resolve_descriptor(
-    proto: &prost_types::DescriptorProto,
+    file: &prost_types::FileDescriptorProto,
 ) -> Result<MessageDescriptor, String> {
-    let message_name = match proto.name.as_deref() {
-        Some(name) if !name.is_empty() => name.to_string(),
-        _ => "ZerobusDynamicMessage".to_string(),
-    };
-    let mut proto = proto.clone();
-    proto.name = Some(message_name.clone());
-    let file = prost_types::FileDescriptorProto {
-        name: Some("zerobus_dynamic.proto".to_string()),
-        syntax: Some("proto3".to_string()),
-        message_type: vec![proto],
-        ..Default::default()
+    let name = file
+        .message_type
+        .first()
+        .and_then(|m| m.name.as_deref())
+        .filter(|name| !name.is_empty())
+        .ok_or("file_descriptor_proto_bytes has no top-level message")?;
+    let full_name = match file.package.as_deref() {
+        Some(package) if !package.is_empty() => format!("{package}.{name}"),
+        _ => name.to_string(),
     };
     let mut pool = DescriptorPool::new();
-    pool.add_file_descriptor_proto(file)
+    pool.add_file_descriptor_proto(file.clone())
         .map_err(|e| format!("invalid protobuf descriptor: {e}"))?;
-    pool.get_message_by_name(&message_name)
-        .ok_or_else(|| format!("message '{message_name}' not found in descriptor pool"))
+    pool.get_message_by_name(&full_name)
+        .ok_or_else(|| format!("message '{full_name}' not found in descriptor pool"))
 }
 
 /// Parse `record_json` as a JSON object. Every format's record conversion starts here.
@@ -78,23 +71,38 @@ pub fn sdk_input(message: DynamicMessage) -> ProtoMessage<DynamicMessage> {
     ProtoMessage(message)
 }
 
+/// Writer schema and its named definitions, prepared once per stream.
+pub struct AvroSchema {
+    schema: apache_avro::Schema,
+    named: HashMap<String, (apache_avro::Schema, String)>,
+}
+
 /// Parse the Avro writer schema (`CreateStreamRequest.avro_schema_json`).
-pub fn avro_schema_from_json(schema_json: &str) -> Result<apache_avro::Schema, String> {
-    apache_avro::Schema::parse_str(schema_json)
-        .map_err(|e| format!("avro_schema_json is not a valid Avro schema: {e}"))
+pub fn avro_schema_from_json(schema_json: &str) -> Result<AvroSchema, String> {
+    let schema = apache_avro::Schema::parse_str(schema_json)
+        .map_err(|e| format!("avro_schema_json is not a valid Avro schema: {e}"))?;
+    let mut named = HashMap::new();
+    collect_avro_names(&schema, "", &mut named);
+    Ok(AvroSchema { schema, named })
 }
 
 /// Parse a canonical JSON object into an Avro value shaped by `schema`; the SDK
 /// encodes it against the same writer schema on ingest. Primitives map to their JSON
 /// forms, bytes/fixed take a latin1 string (chars < 256), unions take the bare value
-/// (first matching branch wins), and records reject unknown keys. Logical types and
-/// named references are not supported yet.
+/// (first matching branch wins), and records reject unknown keys. Logical types are
+/// not supported yet.
 pub fn avro_value_from_json(
-    schema: &apache_avro::Schema,
+    schema: &AvroSchema,
     record_json: &str,
 ) -> Result<apache_avro::types::Value, String> {
     let object = parse_object(record_json)?;
-    json_to_avro(schema, &Value::Object(object), "$")
+    json_to_avro(
+        &schema.schema,
+        &Value::Object(object),
+        "$",
+        "",
+        &schema.named,
+    )
 }
 
 /// Wrap a converted Avro value as SDK input. The SDK encodes it against the writer
@@ -185,11 +193,52 @@ fn string_cell(jv: Option<&Value>, name: &str) -> Result<Option<String>, String>
     }
 }
 
+// Index named definitions with their enclosing namespace, as in the Python harness.
+fn collect_avro_names(
+    schema: &apache_avro::Schema,
+    namespace: &str,
+    named: &mut HashMap<String, (apache_avro::Schema, String)>,
+) {
+    use apache_avro::Schema;
+    match schema {
+        Schema::Record(record) => {
+            let fullname = record.name.fullname(Some(namespace));
+            named.insert(fullname.clone(), (schema.clone(), namespace.to_string()));
+            let inner = fullname.rsplit_once('.').map_or("", |(ns, _)| ns);
+            for field in &record.fields {
+                collect_avro_names(&field.schema, inner, named);
+            }
+        }
+        Schema::Enum(en) => {
+            named.insert(
+                en.name.fullname(Some(namespace)),
+                (schema.clone(), namespace.to_string()),
+            );
+        }
+        Schema::Fixed(fixed) => {
+            named.insert(
+                fixed.name.fullname(Some(namespace)),
+                (schema.clone(), namespace.to_string()),
+            );
+        }
+        Schema::Array(array) => collect_avro_names(&array.items, namespace, named),
+        Schema::Map(map) => collect_avro_names(&map.types, namespace, named),
+        Schema::Union(union) => {
+            for branch in union.variants() {
+                collect_avro_names(branch, namespace, named);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Schema-directed JSON -> Avro value. `path` names the position for error messages.
 fn json_to_avro(
     schema: &apache_avro::Schema,
     json: &Value,
     path: &str,
+    namespace: &str,
+    named: &HashMap<String, (apache_avro::Schema, String)>,
 ) -> Result<apache_avro::types::Value, String> {
     use apache_avro::types::Value as AvroValue;
     use apache_avro::Schema;
@@ -251,7 +300,15 @@ fn json_to_avro(
             items
                 .iter()
                 .enumerate()
-                .map(|(i, item)| json_to_avro(&array.items, item, &format!("{path}[{i}]")))
+                .map(|(i, item)| {
+                    json_to_avro(
+                        &array.items,
+                        item,
+                        &format!("{path}[{i}]"),
+                        namespace,
+                        named,
+                    )
+                })
                 .collect::<Result<Vec<_>, _>>()
                 .map(AvroValue::Array)
         }
@@ -260,12 +317,15 @@ fn json_to_avro(
             entries
                 .iter()
                 .map(|(k, v)| {
-                    json_to_avro(&map.types, v, &format!("{path}.{k}")).map(|v| (k.clone(), v))
+                    json_to_avro(&map.types, v, &format!("{path}.{k}"), namespace, named)
+                        .map(|v| (k.clone(), v))
                 })
                 .collect::<Result<_, _>>()
                 .map(AvroValue::Map)
         }
         Schema::Record(record) => {
+            let fullname = record.name.fullname(Some(namespace));
+            let namespace = fullname.rsplit_once('.').map_or("", |(ns, _)| ns);
             let object = json.as_object().ok_or_else(|| mismatch("record object"))?;
             if let Some(unknown) = object
                 .keys()
@@ -279,10 +339,12 @@ fn json_to_avro(
                 .map(|field| {
                     let field_path = format!("{path}.{}", field.name);
                     let value = match object.get(&field.name) {
-                        Some(v) => json_to_avro(&field.schema, v, &field_path)?,
+                        Some(v) => json_to_avro(&field.schema, v, &field_path, namespace, named)?,
                         None => match &field.default {
                             // Schema defaults are JSON; convert them like any other value.
-                            Some(default) => json_to_avro(&field.schema, default, &field_path)?,
+                            Some(default) => {
+                                json_to_avro(&field.schema, default, &field_path, namespace, named)?
+                            }
                             None => return Err(format!("{field_path}: missing required field")),
                         },
                     };
@@ -294,11 +356,23 @@ fn json_to_avro(
         Schema::Union(union) => {
             // First branch that accepts the value wins.
             for (index, branch) in union.variants().iter().enumerate() {
-                if let Ok(value) = json_to_avro(branch, json, path) {
+                if let Ok(value) = json_to_avro(branch, json, path, namespace, named) {
                     return Ok(AvroValue::Union(index as u32, Box::new(value)));
                 }
             }
             Err(format!("{path}: value matches no union branch: {json}"))
+        }
+        Schema::Ref { name } => {
+            let fullname = name.fullname(Some(namespace));
+            let found = named
+                .get(&fullname)
+                .or_else(|| named.get(&name.fullname(None)));
+            match found {
+                Some((definition, declared_in)) => {
+                    json_to_avro(definition, json, path, declared_in, named)
+                }
+                None => Err(format!("{path}: unknown Avro reference '{fullname}'")),
+            }
         }
         other => Err(format!(
             "{path}: schema type {other:?} is not supported by the harness yet"
@@ -339,7 +413,130 @@ mod tests {
             ],
             ..Default::default()
         };
-        resolve_descriptor(&proto).expect("valid descriptor")
+        resolve_descriptor(&prost_types::FileDescriptorProto {
+            name: Some("simple.proto".into()),
+            syntax: Some("proto3".into()),
+            message_type: vec![proto],
+            ..Default::default()
+        })
+        .expect("valid descriptor")
+    }
+
+    #[test]
+    fn nested_message_resolves_and_encodes() {
+        let field = FieldDescriptorProto {
+            name: Some("value".into()),
+            number: Some(1),
+            r#type: Some(Type::String as i32),
+            label: Some(Label::Optional as i32),
+            ..Default::default()
+        };
+        let inner = DescriptorProto {
+            name: Some("Inner".into()),
+            field: vec![field],
+            ..Default::default()
+        };
+        let nested = FieldDescriptorProto {
+            name: Some("inner".into()),
+            number: Some(1),
+            r#type: Some(Type::Message as i32),
+            label: Some(Label::Optional as i32),
+            type_name: Some(".zerobus.conformance.fixtures.NestedRecord.Inner".into()),
+            ..Default::default()
+        };
+        let record = DescriptorProto {
+            name: Some("NestedRecord".into()),
+            field: vec![nested],
+            nested_type: vec![inner],
+            ..Default::default()
+        };
+        let file = prost_types::FileDescriptorProto {
+            name: Some("schema.proto".into()),
+            package: Some("zerobus.conformance.fixtures".into()),
+            syntax: Some("proto3".into()),
+            message_type: vec![record],
+            ..Default::default()
+        };
+        let bytes = file.encode_to_vec();
+        let desc = resolve_descriptor(&decode_descriptor(&bytes).unwrap()).unwrap();
+        let msg = record_from_json(&desc, r#"{"inner":{"value":"hi"}}"#).unwrap();
+        assert_eq!(msg.encode_to_vec(), b"\x0a\x04\x0a\x02hi");
+        assert!(record_from_json(&desc, r#"{"inner":{"bad":"hi"}}"#).is_err());
+    }
+
+    #[test]
+    fn named_avro_fixture_encodes_refs() {
+        let schema =
+            avro_schema_from_json(include_str!("../../../schemas/named_avro/schema.avsc")).unwrap();
+        let value =
+            avro_value_from_json(&schema, r#"{"first":{"value":"a"},"second":{"value":"b"}}"#)
+                .unwrap();
+        let datum = apache_avro::writer::datum::GenericDatumWriter::builder(&schema.schema)
+            .build()
+            .unwrap()
+            .write_value_to_vec(value)
+            .unwrap();
+        assert_eq!(datum, b"\x02a\x02b");
+        assert!(
+            avro_value_from_json(&schema, r#"{"first":{"value":"a"},"second":{"wrong":"b"}}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn avro_refs_resolve_namespaces_and_recursive_unions() {
+        let schema = avro_schema_from_json(
+            r#"{
+          "type":"record", "name":"root.Outer", "namespace":"ignored",
+          "fields":[
+            {"name":"first", "type":{"type":"record", "name":"other.Inner", "fields":[
+              {"name":"value", "type":"long"},
+              {"name":"next", "type":["null", "other.Inner"], "default":null}
+            ]}},
+            {"name":"list", "type":{"type":"array", "items":"other.Inner"}}
+          ]
+        }"#,
+        )
+        .unwrap();
+        let value = avro_value_from_json(
+            &schema,
+            r#"{"first":{"value":1,"next":{"value":2}},"list":[{"value":3}]}"#,
+        )
+        .unwrap();
+        apache_avro::writer::datum::GenericDatumWriter::builder(&schema.schema)
+            .build()
+            .unwrap()
+            .write_value_to_vec(value)
+            .unwrap();
+        assert!(avro_value_from_json(
+            &schema,
+            r#"{"first":{"value":1},"list":[{"value":3,"bad":0}]}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn avro_enum_and_fixed_refs_resolve() {
+        let schema = avro_schema_from_json(r#"{
+          "type":"record", "name":"Outer", "namespace":"ns",
+          "fields":[
+            {"name":"first_enum", "type":{"type":"enum", "name":"Color", "symbols":["RED", "BLUE"]}},
+            {"name":"second_enum", "type":"ns.Color"},
+            {"name":"first_fixed", "type":{"type":"fixed", "name":"Code", "size":2}},
+            {"name":"second_fixed", "type":"Code"}
+          ]
+        }"#).unwrap();
+        let value = avro_value_from_json(
+            &schema,
+            r#"{"first_enum":"RED","second_enum":"BLUE","first_fixed":"ab","second_fixed":"cd"}"#,
+        )
+        .unwrap();
+        let bytes = apache_avro::writer::datum::GenericDatumWriter::builder(&schema.schema)
+            .build()
+            .unwrap()
+            .write_value_to_vec(value)
+            .unwrap();
+        assert_eq!(bytes, b"\x00\x02abcd");
     }
 
     #[test]
@@ -385,7 +582,7 @@ mod tests {
         // string "hello" -> length 0x0a, then the bytes.
         let schema = avro_schema_from_json(SIMPLE_RECORD_AVSC).unwrap();
         let value = avro_value_from_json(&schema, r#"{"id": 1, "message": "hello"}"#).unwrap();
-        let datum = apache_avro::writer::datum::GenericDatumWriter::builder(&schema)
+        let datum = apache_avro::writer::datum::GenericDatumWriter::builder(&schema.schema)
             .build()
             .unwrap()
             .write_value_to_vec(value)

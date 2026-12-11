@@ -81,7 +81,7 @@ class HarnessClient:
         fmt: str,
         server_endpoint: str,
         table_path: str,
-        descriptor_proto_bytes: bytes = b"",
+        file_descriptor_proto_bytes: bytes = b"",
         avro_schema_json: str = "",
         arrow_schema_ipc: bytes = b"",
     ) -> tuple[str, Optional[SdkFault]]:
@@ -91,7 +91,7 @@ class HarnessClient:
             format=harness_pb.RecordFormat.Value(f"RECORD_FORMAT_{fmt.upper()}"),
             server_endpoint=server_endpoint,
             table_path=table_path,
-            descriptor_proto_bytes=descriptor_proto_bytes,
+            file_descriptor_proto_bytes=file_descriptor_proto_bytes,
             avro_schema_json=avro_schema_json,
             arrow_schema_ipc=arrow_schema_ipc,
         )

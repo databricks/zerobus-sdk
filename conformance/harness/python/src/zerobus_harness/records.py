@@ -30,41 +30,31 @@ class ConversionError(ValueError):
 
 
 class ResolvedDescriptor:
-    """A message type resolved from a serialized ``DescriptorProto``."""
+    """A message type resolved from a serialized ``FileDescriptorProto``."""
 
-    def __init__(self, descriptor_proto: descriptor_pb2.DescriptorProto):
-        # The SDK's TableProperties takes a serialized FileDescriptorProto, so wrap the
-        # single message type in a file. A fresh pool per stream avoids name collisions.
-        # proto3, so implicit-default scalars are not serialized. No package: the
-        # message is top-level (nested references are not supported yet).
-        file_proto = descriptor_pb2.FileDescriptorProto(
-            name=f"{descriptor_proto.name}.proto",
-            syntax="proto3",
-            message_type=[descriptor_proto],
-        )
+    def __init__(self, file_proto: descriptor_pb2.FileDescriptorProto):
         pool = descriptor_pool.DescriptorPool()
         pool.Add(file_proto)
-        message_descriptor = pool.FindMessageTypeByName(descriptor_proto.name)
+        name = file_proto.message_type[0].name
+        full_name = f"{file_proto.package}.{name}" if file_proto.package else name
+        message_descriptor = pool.FindMessageTypeByName(full_name)
         self.file_descriptor_bytes = file_proto.SerializeToString()
         self.message_class = message_factory.GetMessageClass(message_descriptor)
 
 
 def descriptor_from_bytes(data: bytes) -> ResolvedDescriptor:
-    """Decode a serialized ``google.protobuf.DescriptorProto`` and resolve it.
-
-    Raises ConversionError if the bytes are not a valid DescriptorProto or name no message.
-    """
-    proto = descriptor_pb2.DescriptorProto()
+    """Decode a file descriptor and resolve its first top-level message."""
+    proto = descriptor_pb2.FileDescriptorProto()
     try:
         proto.ParseFromString(data)
-    except Exception as e:  # protobuf raises DecodeError; keep the message readable
-        raise ConversionError(f"descriptor_proto_bytes is not a DescriptorProto: {e}") from e
-    if not proto.name:
-        raise ConversionError("descriptor_proto_bytes has no message name")
+    except Exception as e:
+        raise ConversionError(f"file_descriptor_proto_bytes is not a FileDescriptorProto: {e}") from e
+    if not proto.message_type or not proto.message_type[0].name:
+        raise ConversionError("file_descriptor_proto_bytes has no top-level message")
     try:
         return ResolvedDescriptor(proto)
     except Exception as e:
-        raise ConversionError(f"descriptor_proto_bytes does not describe a valid message: {e}") from e
+        raise ConversionError(f"file_descriptor_proto_bytes does not describe a valid message: {e}") from e
 
 
 def _parse_object(record_json: str) -> dict:

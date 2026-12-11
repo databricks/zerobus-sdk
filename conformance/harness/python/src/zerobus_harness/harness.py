@@ -192,7 +192,7 @@ class HarnessService(pb_grpc.TestHarnessServicer):
         else:
             # The SDK does not resolve the descriptor (it forwards it to the server), so
             # resolving it here is the only local check and stays ahead of create.
-            resolved = records.descriptor_from_bytes(request.descriptor_proto_bytes)
+            resolved = records.descriptor_from_bytes(request.file_descriptor_proto_bytes)
             to_payload = functools.partial(records.record_from_json, resolved.message_class)
             table_kwargs = {"descriptor_proto": resolved.file_descriptor_bytes}
 
