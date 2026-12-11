@@ -62,8 +62,9 @@ options.record_type = ZEROBUS_RECORD_TYPE_JSON;
 `ZEROBUS_RECORD_TYPE_JSON`; other values fail stream creation with a
 non-retryable error. Passing NULL options uses the defaults. A `struct_size`
 below `sizeof(CStreamConfigurationOptions)` of ABI version 2, or a larger
-struct whose extra bytes are not zero, is rejected with a non-retryable error. `CRecordArray` has a fixed
-layout and no `struct_size`.
+struct whose extra bytes are not zero, is rejected with a non-retryable error.
+A `bool` field that holds a byte other than 0 or 1 fails stream creation with
+a non-retryable error. `CRecordArray` has a fixed layout and no `struct_size`.
 
 ## Cross-compilation
 
