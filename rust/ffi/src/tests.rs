@@ -1,3 +1,7 @@
+use crate::arrow::{
+    default_arrow_stream_configuration_options, read_arrow_stream_configuration_options,
+    ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+};
 use crate::common::{
     default_stream_configuration_options, read_stream_configuration_options,
     STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
@@ -5,16 +9,17 @@ use crate::common::{
 use crate::{
     c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key, validate_sdk_ptr,
     validate_stream_ptr, write_error_result, write_success_result, zerobus_alloc_cstring,
-    zerobus_alloc_retryable_error_message, zerobus_ffi_abi_version, zerobus_ffi_features,
-    zerobus_ffi_struct_size, zerobus_ffi_version, zerobus_free_error_message,
-    zerobus_free_record_array, zerobus_get_default_config, zerobus_sdk_builder_application_name,
-    zerobus_sdk_builder_build, zerobus_sdk_builder_connection_per_stream,
-    zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free,
-    zerobus_sdk_builder_new, zerobus_sdk_builder_sdk_identifier,
-    zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_stream,
-    zerobus_sdk_create_stream_async, zerobus_sdk_create_stream_with_headers_provider_async,
-    zerobus_sdk_free, zerobus_sdk_recreate_stream_async, zerobus_stream_close_async,
-    zerobus_stream_flush_async, zerobus_stream_free, zerobus_stream_get_unacked_records_async,
+    zerobus_alloc_retryable_error_message, zerobus_arrow_get_default_config,
+    zerobus_ffi_abi_version, zerobus_ffi_features, zerobus_ffi_struct_size, zerobus_ffi_version,
+    zerobus_free_error_message, zerobus_free_record_array, zerobus_get_default_config,
+    zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
+    zerobus_sdk_builder_connection_per_stream, zerobus_sdk_builder_disable_tls,
+    zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free, zerobus_sdk_builder_new,
+    zerobus_sdk_builder_sdk_identifier, zerobus_sdk_builder_unity_catalog_url,
+    zerobus_sdk_create_arrow_stream, zerobus_sdk_create_stream, zerobus_sdk_create_stream_async,
+    zerobus_sdk_create_stream_with_headers_provider_async, zerobus_sdk_free,
+    zerobus_sdk_recreate_stream_async, zerobus_stream_close_async, zerobus_stream_flush_async,
+    zerobus_stream_free, zerobus_stream_get_unacked_records_async,
     zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
     zerobus_stream_ingest_proto_record_async, zerobus_stream_ingest_proto_records_async,
     zerobus_stream_wait_for_offset_async, CArrowBatchArray, CArrowStreamConfigurationOptions,
@@ -26,7 +31,10 @@ use crate::{
     ZEROBUS_STRUCT_RECORD_ARRAY, ZEROBUS_STRUCT_RESULT,
     ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_TOKEN,
 };
-use crate::{ZEROBUS_RECORD_TYPE_JSON, ZEROBUS_RECORD_TYPE_PROTO};
+use crate::{
+    ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME, ZEROBUS_ARROW_COMPRESSION_NONE,
+    ZEROBUS_ARROW_COMPRESSION_ZSTD, ZEROBUS_RECORD_TYPE_JSON, ZEROBUS_RECORD_TYPE_PROTO,
+};
 use databricks_zerobus_ingest_sdk::{EncodedRecord, HeadersProvider, ZerobusResult};
 use std::ffi::{CStr, CString};
 use std::ptr;
@@ -412,6 +420,229 @@ fn test_get_default_config_null_or_small_size_returns_false() {
         let before = buf.0;
         assert!(!zerobus_get_default_config(buf.as_options()));
         assert_eq!(buf.0, before, "struct_size {struct_size} wrote bytes");
+    }
+}
+
+fn default_arrow_config() -> CArrowStreamConfigurationOptions {
+    let mut config = CArrowStreamConfigurationOptions {
+        struct_size: std::mem::size_of::<CArrowStreamConfigurationOptions>(),
+        ..unsafe { std::mem::zeroed() }
+    };
+    assert!(zerobus_arrow_get_default_config(&mut config));
+    config
+}
+
+#[repr(C, align(8))]
+struct ArrowOptionsBuffer([u8; std::mem::size_of::<CArrowStreamConfigurationOptions>() + 16]);
+
+impl ArrowOptionsBuffer {
+    fn new(struct_size: usize, tail: u8) -> Self {
+        let mut buf = ArrowOptionsBuffer(
+            [tail; std::mem::size_of::<CArrowStreamConfigurationOptions>() + 16],
+        );
+        buf.0[..std::mem::size_of::<usize>()].copy_from_slice(&struct_size.to_ne_bytes());
+        buf
+    }
+
+    fn set_field<T: Copy>(&mut self, offset: usize, value: T) {
+        unsafe {
+            ptr::copy_nonoverlapping(
+                (&value as *const T).cast::<u8>(),
+                self.0.as_mut_ptr().add(offset),
+                std::mem::size_of::<T>(),
+            );
+        }
+    }
+
+    fn as_options(&mut self) -> *mut CArrowStreamConfigurationOptions {
+        self.0.as_mut_ptr().cast()
+    }
+}
+
+#[test]
+fn test_arrow_options_min_size_ends_at_last_field() {
+    assert_eq!(
+        ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+        std::mem::offset_of!(
+            CArrowStreamConfigurationOptions,
+            has_stream_paused_max_wait_time_ms
+        ) + std::mem::size_of::<bool>()
+    );
+}
+
+#[test]
+fn test_read_arrow_options_exact_size_accepted() {
+    let mut options = default_arrow_config();
+    options.max_inflight_batches = 42;
+    options.ipc_compression = ZEROBUS_ARROW_COMPRESSION_NONE;
+    options.has_stream_paused_max_wait_time_ms = true;
+    options.stream_paused_max_wait_time_ms = 321;
+    let read = unsafe { read_arrow_stream_configuration_options(&options) }
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.max_inflight_batches, 42);
+    assert_eq!(read.ipc_compression, ZEROBUS_ARROW_COMPRESSION_NONE);
+    assert_eq!(crate::arrow::c_to_stream_paused_ms(&read), Some(321));
+}
+
+#[test]
+fn test_read_arrow_options_smaller_layout_rejected() {
+    let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    for given in [0, std::mem::size_of::<usize>(), size - 8] {
+        let mut options = default_arrow_config();
+        options.struct_size = given;
+        let message =
+            invalid_argument_message(unsafe { read_arrow_stream_configuration_options(&options) });
+        assert!(
+            message.contains(&format!(
+                "struct_size is {given}; the minimum is {ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE}"
+            )),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn test_read_arrow_options_larger_with_zero_tail_accepted() {
+    let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    let mut buf = ArrowOptionsBuffer::new(size + 16, 0);
+    buf.set_field(
+        std::mem::offset_of!(CArrowStreamConfigurationOptions, max_inflight_batches),
+        7_u64,
+    );
+    let read = unsafe { read_arrow_stream_configuration_options(buf.as_options()) }
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.max_inflight_batches, 7);
+}
+
+#[test]
+fn test_read_arrow_options_larger_with_nonzero_tail_rejected() {
+    let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    let mut buf = ArrowOptionsBuffer::new(size + 16, 0);
+    buf.0[size + 9] = 1;
+    let message = invalid_argument_message(unsafe {
+        read_arrow_stream_configuration_options(buf.as_options())
+    });
+    assert!(
+        message.contains(&format!("struct_size is {}", size + 16)),
+        "{message}"
+    );
+    assert!(message.contains(&format!("{size} bytes")), "{message}");
+}
+
+#[test]
+fn test_create_arrow_stream_options_struct_size_zero_rejected() {
+    let sdk = build_unreachable_sdk();
+    let mut options = default_arrow_config();
+    options.struct_size = 0;
+    let mut result = unwritten_result();
+    let stream = zerobus_sdk_create_arrow_stream(
+        sdk,
+        ptr::null(),
+        ptr::null(),
+        0,
+        ptr::null(),
+        ptr::null(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert!(!result.success && !result.is_retryable);
+    let message = unsafe { CStr::from_ptr(result.error_message) }
+        .to_string_lossy()
+        .into_owned();
+    zerobus_free_error_message(result.error_message);
+    assert!(
+        message.contains("struct_size is 0; the minimum is"),
+        "{message}"
+    );
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
+fn test_get_default_arrow_config_writes_only_struct_size_bytes() {
+    let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    let defaults = default_arrow_stream_configuration_options();
+    for struct_size in [ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE, size, size + 16] {
+        let mut buf = ArrowOptionsBuffer::new(struct_size, 0xAA);
+        buf.0[std::mem::size_of::<usize>()..size].fill(0xAA);
+        assert!(zerobus_arrow_get_default_config(buf.as_options()));
+        let written = unsafe { &*buf.as_options() };
+        assert_eq!(written.struct_size, struct_size);
+        assert_eq!(written.max_inflight_batches, defaults.max_inflight_batches);
+        assert_eq!(written.ipc_compression, ZEROBUS_ARROW_COMPRESSION_ZSTD);
+        assert!(!written.has_stream_paused_max_wait_time_ms);
+        assert!(
+            buf.0[struct_size.min(size)..].iter().all(|b| *b == 0xAA),
+            "bytes past struct_size {struct_size} changed"
+        );
+    }
+}
+
+#[test]
+fn test_get_default_arrow_config_null_or_small_size_returns_false() {
+    assert!(!zerobus_arrow_get_default_config(ptr::null_mut()));
+    let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    for struct_size in [0, size - 8] {
+        let mut buf = ArrowOptionsBuffer::new(struct_size, 0xAA);
+        let before = buf.0;
+        assert!(!zerobus_arrow_get_default_config(buf.as_options()));
+        assert_eq!(buf.0, before, "struct_size {struct_size} wrote bytes");
+    }
+}
+
+#[test]
+fn test_arrow_compression_unknown_value_rejected() {
+    assert_eq!(
+        crate::arrow::c_to_compression(ZEROBUS_ARROW_COMPRESSION_NONE).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowCompression::Uncompressed
+    );
+    assert_eq!(
+        crate::arrow::c_to_compression(ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowCompression::IpcLz4
+    );
+    assert_eq!(
+        crate::arrow::c_to_compression(ZEROBUS_ARROW_COMPRESSION_ZSTD).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowCompression::IpcZstd
+    );
+    let message = invalid_argument_message(crate::arrow::c_to_compression(999));
+    assert!(message.contains("999"), "{message}");
+    assert!(
+        message.contains("ZEROBUS_ARROW_COMPRESSION_NONE"),
+        "{message}"
+    );
+    assert!(
+        message.contains("ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME"),
+        "{message}"
+    );
+    assert!(
+        message.contains("ZEROBUS_ARROW_COMPRESSION_ZSTD"),
+        "{message}"
+    );
+}
+
+#[test]
+fn test_arrow_pause_wait_presence_uses_default_or_value() {
+    let mut options = default_arrow_config();
+    assert_eq!(crate::arrow::c_to_stream_paused_ms(&options), None);
+    options.has_stream_paused_max_wait_time_ms = true;
+    options.stream_paused_max_wait_time_ms = 321;
+    assert_eq!(crate::arrow::c_to_stream_paused_ms(&options), Some(321));
+}
+
+#[test]
+fn test_arrow_max_inflight_batches_conversion_is_checked() {
+    let mut options = default_arrow_config();
+    options.max_inflight_batches = usize::MAX as u64;
+    assert_eq!(options.max_inflight_batches_usize().unwrap(), usize::MAX);
+    #[cfg(target_pointer_width = "32")]
+    {
+        options.max_inflight_batches = u64::MAX;
+        assert!(matches!(
+            options.max_inflight_batches_usize(),
+            Err(ZerobusError::InvalidArgument(_))
+        ));
     }
 }
 
@@ -3486,8 +3717,8 @@ fn ffi_version_matches_the_package_version_and_is_nul_terminated() {
 }
 
 #[test]
-fn ffi_abi_version_is_two() {
-    assert_eq!(zerobus_ffi_abi_version(), 2);
+fn ffi_abi_version_is_three() {
+    assert_eq!(zerobus_ffi_abi_version(), 3);
     assert_eq!(zerobus_ffi_abi_version(), ZEROBUS_FFI_ABI_VERSION);
 }
 

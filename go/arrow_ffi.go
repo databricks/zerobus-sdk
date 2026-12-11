@@ -42,9 +42,12 @@ typedef void (*HeadersProviderFreeCallback)(void *user_data);
 typedef struct CArrowStream { uint8_t _private[0]; } CArrowStream;
 
 // Arrow stream configuration options.
-// ipc_compression: -1 = None, 0 = LZ4_FRAME, 1 = ZSTD
+#define ZEROBUS_ARROW_COMPRESSION_NONE -1
+#define ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME 0
+#define ZEROBUS_ARROW_COMPRESSION_ZSTD 1
 typedef struct CArrowStreamConfigurationOptions {
-    uintptr_t max_inflight_batches;
+    uintptr_t struct_size;
+    uint64_t  max_inflight_batches;
     bool      recovery;
     uint64_t  recovery_timeout_ms;
     uint64_t  recovery_backoff_ms;
@@ -53,8 +56,11 @@ typedef struct CArrowStreamConfigurationOptions {
     uint64_t  flush_timeout_ms;
     uint64_t  connection_timeout_ms;
     int32_t   ipc_compression;
-    int64_t   stream_paused_max_wait_time_ms;
+    uint64_t  stream_paused_max_wait_time_ms;
+    bool      has_stream_paused_max_wait_time_ms;
 } CArrowStreamConfigurationOptions;
+
+extern bool zerobus_arrow_get_default_config(CArrowStreamConfigurationOptions *out);
 
 // Array of Arrow IPC-encoded batches returned by get_unacked_batches.
 typedef struct CArrowBatchArray {
@@ -237,9 +243,11 @@ func arrowFfiResult(cres C.CResult) error {
 // convertArrowConfigToC converts Go arrow config to the C representation.
 // Zero-valued fields fall back to defaults.
 func convertArrowConfigToC(opts *ArrowStreamConfigurationOptions) C.CArrowStreamConfigurationOptions {
-	// Go owns its defaults so they don't change when the bundled FFI library is rebuilt.
 	if opts == nil {
-		opts = DefaultArrowStreamConfigurationOptions()
+		c := C.CArrowStreamConfigurationOptions{struct_size: C.sizeof_CArrowStreamConfigurationOptions}
+		// The ABI check and mirror-size test pin this size to the linked library.
+		C.zerobus_arrow_get_default_config(&c)
+		return c
 	}
 	d := DefaultArrowStreamConfigurationOptions()
 
@@ -276,33 +284,36 @@ func convertArrowConfigToC(opts *ArrowStreamConfigurationOptions) C.CArrowStream
 		connTimeout = d.ConnectionTimeoutMs
 	}
 	// Map Go IPCCompressionType to the C wire values: -1=None, 0=LZ4, 1=Zstd.
-	var ipcCompression int32
+	var ipcCompression C.int32_t
 	switch opts.IPCCompression {
 	case IPCCompressionNone:
-		ipcCompression = -1
+		ipcCompression = C.ZEROBUS_ARROW_COMPRESSION_NONE
 	case IPCCompressionLZ4Frame:
-		ipcCompression = 0
+		ipcCompression = C.ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME
 	default: // IPCCompressionDefault, IPCCompressionZstd
-		ipcCompression = 1
+		ipcCompression = C.ZEROBUS_ARROW_COMPRESSION_ZSTD
 	}
 
-	// Map Go stream_paused_max_wait_time_ms: nil → -1 (wait full server duration).
-	var streamPausedMaxWait int64 = -1
+	var streamPausedMaxWait C.uint64_t
+	var hasStreamPausedMaxWait C.bool
 	if opts.StreamPausedMaxWaitTimeMs != nil {
-		streamPausedMaxWait = int64(*opts.StreamPausedMaxWaitTimeMs)
+		streamPausedMaxWait = C.uint64_t(*opts.StreamPausedMaxWaitTimeMs)
+		hasStreamPausedMaxWait = true
 	}
 
 	return C.CArrowStreamConfigurationOptions{
-		max_inflight_batches:           C.uintptr_t(maxInflight),
-		recovery:                       C.bool(recovery),
-		recovery_timeout_ms:            C.uint64_t(recoveryTimeout),
-		recovery_backoff_ms:            C.uint64_t(recoveryBackoff),
-		recovery_retries:               C.uint32_t(recoveryRetries),
-		server_lack_of_ack_timeout_ms:  C.uint64_t(serverAckTimeout),
-		flush_timeout_ms:               C.uint64_t(flushTimeout),
-		connection_timeout_ms:          C.uint64_t(connTimeout),
-		ipc_compression:                C.int32_t(ipcCompression),
-		stream_paused_max_wait_time_ms: C.int64_t(streamPausedMaxWait),
+		struct_size:                        C.sizeof_CArrowStreamConfigurationOptions,
+		max_inflight_batches:               C.uint64_t(maxInflight),
+		recovery:                           C.bool(recovery),
+		recovery_timeout_ms:                C.uint64_t(recoveryTimeout),
+		recovery_backoff_ms:                C.uint64_t(recoveryBackoff),
+		recovery_retries:                   C.uint32_t(recoveryRetries),
+		server_lack_of_ack_timeout_ms:      C.uint64_t(serverAckTimeout),
+		flush_timeout_ms:                   C.uint64_t(flushTimeout),
+		connection_timeout_ms:              C.uint64_t(connTimeout),
+		ipc_compression:                    ipcCompression,
+		stream_paused_max_wait_time_ms:     streamPausedMaxWait,
+		has_stream_paused_max_wait_time_ms: hasStreamPausedMaxWait,
 	}
 }
 

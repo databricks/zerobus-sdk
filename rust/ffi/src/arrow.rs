@@ -39,13 +39,25 @@ pub struct CArrowStream {
     _private: [u8; 0],
 }
 
+/// No IPC compression.
+pub const ZEROBUS_ARROW_COMPRESSION_NONE: i32 = -1;
+/// LZ4 frame IPC compression.
+pub const ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME: i32 = 0;
+/// Zstandard IPC compression.
+pub const ZEROBUS_ARROW_COMPRESSION_ZSTD: i32 = 1;
+
 /// Configuration options for Arrow Flight streams.
 ///
-/// `ipc_compression`: -1 = None, 0 = LZ4_FRAME, 1 = ZSTD
+/// Zero-initialize the struct, set `struct_size` to
+/// `sizeof(CArrowStreamConfigurationOptions)`, then fill it with
+/// `zerobus_arrow_get_default_config` before changing fields. New fields are
+/// only appended. A size below the minimum, or a larger struct with non-zero
+/// unknown bytes, fails stream creation.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CArrowStreamConfigurationOptions {
-    pub max_inflight_batches: usize,
+    pub struct_size: usize,
+    pub max_inflight_batches: u64,
     pub recovery: bool,
     pub recovery_timeout_ms: u64,
     pub recovery_backoff_ms: u64,
@@ -53,33 +65,95 @@ pub struct CArrowStreamConfigurationOptions {
     pub server_lack_of_ack_timeout_ms: u64,
     pub flush_timeout_ms: u64,
     pub connection_timeout_ms: u64,
-    /// -1 = None, 0 = LZ4_FRAME, 1 = ZSTD
+    /// One of the `ZEROBUS_ARROW_COMPRESSION_*` values. Other values are rejected.
     pub ipc_compression: i32,
     /// Maximum acknowledgment wait in milliseconds during graceful stream close.
-    /// -1 = use the available server grace period, 0 = no ACK wait, >0 = capped ACK wait.
-    /// Bounded transport cleanup still runs with 0; very short server grace periods get a
-    /// best-effort local cleanup window even if the server may already have hard-closed.
-    pub stream_paused_max_wait_time_ms: i64,
+    /// Bounded transport cleanup still runs when the value is 0.
+    pub stream_paused_max_wait_time_ms: u64,
+    /// Whether to apply `stream_paused_max_wait_time_ms` instead of the core default.
+    pub has_stream_paused_max_wait_time_ms: bool,
 }
 
-fn c_to_compression(value: i32) -> ArrowCompression {
+pub(crate) fn c_to_compression(value: i32) -> ZerobusResult<ArrowCompression> {
     match value {
-        0 => ArrowCompression::IpcLz4,
-        1 => ArrowCompression::IpcZstd,
-        _ => ArrowCompression::Uncompressed,
+        ZEROBUS_ARROW_COMPRESSION_NONE => Ok(ArrowCompression::Uncompressed),
+        ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME => Ok(ArrowCompression::IpcLz4),
+        ZEROBUS_ARROW_COMPRESSION_ZSTD => Ok(ArrowCompression::IpcZstd),
+        other => Err(ZerobusError::InvalidArgument(format!(
+            "Unknown ipc_compression {other}; use ZEROBUS_ARROW_COMPRESSION_NONE (-1), \
+             ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME (0), or ZEROBUS_ARROW_COMPRESSION_ZSTD (1)"
+        ))),
     }
 }
 
-fn c_to_stream_paused_ms(value: i64) -> Option<u64> {
-    if value < 0 {
-        None
-    } else {
-        Some(value as u64)
+pub(crate) fn c_to_stream_paused_ms(c: &CArrowStreamConfigurationOptions) -> Option<u64> {
+    c.has_stream_paused_max_wait_time_ms
+        .then_some(c.stream_paused_max_wait_time_ms)
+}
+
+/// Smallest `struct_size` accepted for Arrow options: the end of the last
+/// field when `struct_size` was added. Keep this value when appending fields.
+pub(crate) const ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE: usize = std::mem::offset_of!(
+    CArrowStreamConfigurationOptions,
+    has_stream_paused_max_wait_time_ms
+) + std::mem::size_of::<bool>(
+);
+
+/// Returns the default Arrow stream options written by the default-config function.
+pub(crate) fn default_arrow_stream_configuration_options() -> CArrowStreamConfigurationOptions {
+    use databricks_zerobus_ingest_sdk::stream_options::defaults;
+    CArrowStreamConfigurationOptions {
+        struct_size: std::mem::size_of::<CArrowStreamConfigurationOptions>(),
+        max_inflight_batches: 1_000,
+        recovery: defaults::RECOVERY,
+        recovery_timeout_ms: defaults::RECOVERY_TIMEOUT_MS,
+        recovery_backoff_ms: defaults::RECOVERY_BACKOFF_MS,
+        recovery_retries: defaults::RECOVERY_RETRIES,
+        server_lack_of_ack_timeout_ms: defaults::SERVER_LACK_OF_ACK_TIMEOUT_MS,
+        flush_timeout_ms: defaults::FLUSH_TIMEOUT_MS,
+        connection_timeout_ms: defaults::CONNECTION_TIMEOUT_MS,
+        ipc_compression: ZEROBUS_ARROW_COMPRESSION_ZSTD,
+        stream_paused_max_wait_time_ms: 0,
+        has_stream_paused_max_wait_time_ms: false,
     }
+}
+
+impl CArrowStreamConfigurationOptions {
+    /// Returns `max_inflight_batches` as the core's `usize`.
+    pub(crate) fn max_inflight_batches_usize(&self) -> ZerobusResult<usize> {
+        usize::try_from(self.max_inflight_batches).map_err(|_| {
+            ZerobusError::InvalidArgument(format!(
+                "max_inflight_batches {} exceeds the maximum {}",
+                self.max_inflight_batches,
+                usize::MAX
+            ))
+        })
+    }
+}
+
+/// Reads caller Arrow options. NULL means core defaults and gives `None`.
+///
+/// # Safety
+/// A non-null pointer must point to at least `struct_size` readable bytes.
+pub(crate) unsafe fn read_arrow_stream_configuration_options(
+    options: *const CArrowStreamConfigurationOptions,
+) -> ZerobusResult<Option<CArrowStreamConfigurationOptions>> {
+    if options.is_null() {
+        return Ok(None);
+    }
+    read_sized_struct(
+        options,
+        ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+        default_arrow_stream_configuration_options(),
+        "CArrowStreamConfigurationOptions",
+    )
+    .map(Some)
 }
 
 /// An array of Arrow IPC-encoded batches, returned by `zerobus_arrow_stream_get_unacked_batches`.
 /// Must be freed with `zerobus_arrow_free_batch_array`.
+///
+/// Its layout is fixed forever; a new field means a new struct and new functions.
 #[repr(C)]
 pub struct CArrowBatchArray {
     /// Array of pointers to IPC-encoded batch bytes.
@@ -144,9 +218,9 @@ fn record_batch_to_ipc_bytes(batch: &RecordBatch) -> ZerobusResult<Vec<u8>> {
 fn apply_c_arrow_stream_options<'a>(
     builder: StreamBuilder<'a>,
     c: &CArrowStreamConfigurationOptions,
-) -> StreamBuilder<'a> {
-    builder
-        .max_inflight_batches(c.max_inflight_batches)
+) -> ZerobusResult<StreamBuilder<'a>> {
+    Ok(builder
+        .max_inflight_batches(c.max_inflight_batches_usize()?)
         .recovery(c.recovery)
         .recovery_timeout_ms(c.recovery_timeout_ms)
         .recovery_backoff_ms(c.recovery_backoff_ms)
@@ -154,8 +228,8 @@ fn apply_c_arrow_stream_options<'a>(
         .server_lack_of_ack_timeout_ms(c.server_lack_of_ack_timeout_ms)
         .flush_timeout_ms(c.flush_timeout_ms)
         .connection_timeout_ms(c.connection_timeout_ms)
-        .compression(c_to_compression(c.ipc_compression))
-        .stream_paused_max_wait_time_ms(c_to_stream_paused_ms(c.stream_paused_max_wait_time_ms))
+        .compression(c_to_compression(c.ipc_compression)?)
+        .stream_paused_max_wait_time_ms(c_to_stream_paused_ms(c)))
 }
 
 // ---- Arrow FFI functions ----
@@ -185,6 +259,8 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
         };
 
         let res = RUNTIME.block_on(async {
+            let arrow_options = unsafe { read_arrow_stream_configuration_options(options) }
+                .map_err(|e| (e.to_string(), e.is_retryable()))?;
             let table_name_str =
                 unsafe { c_str_to_string(table_name).map_err(|e| (e.to_string(), false))? };
             let client_id_str =
@@ -207,8 +283,9 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
                 .table(table_name_str)
                 .oauth(client_id_str, client_secret_str)
                 .arrow(schema);
-            if !options.is_null() {
-                builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
+            if let Some(options) = arrow_options.as_ref() {
+                builder = apply_c_arrow_stream_options(builder, options)
+                    .map_err(|e| (e.to_string(), e.is_retryable()))?;
             }
 
             let stream = builder
@@ -277,6 +354,8 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
         };
 
         let res = RUNTIME.block_on(async {
+            let arrow_options = unsafe { read_arrow_stream_configuration_options(options) }
+                .map_err(|e| (e.to_string(), e.is_retryable()))?;
             let table_name_str =
                 unsafe { c_str_to_string(table_name).map_err(|e| (e.to_string(), false))? };
 
@@ -295,8 +374,9 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
                 .table(table_name_str)
                 .headers_provider(headers_provider)
                 .arrow(schema);
-            if !options.is_null() {
-                builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
+            if let Some(options) = arrow_options.as_ref() {
+                builder = apply_c_arrow_stream_options(builder, options)
+                    .map_err(|e| (e.to_string(), e.is_retryable()))?;
             }
 
             let stream = builder
@@ -359,6 +439,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
         };
 
         let res = RUNTIME.block_on(async {
+            let arrow_options = unsafe { read_arrow_stream_configuration_options(options)? };
             let auth = unsafe { federated_auth(owner, client_id, cache_identity)? };
             let table_name_str = unsafe {
                 c_str_to_string(table_name)
@@ -379,8 +460,8 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
                 .table(table_name_str)
                 .federated_auth(auth.idp_token_supplier, auth.client_id)
                 .arrow(schema);
-            if !options.is_null() {
-                builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
+            if let Some(options) = arrow_options.as_ref() {
+                builder = apply_c_arrow_stream_options(builder, options)?;
             }
 
             let stream = builder.build_arrow().await?;
@@ -953,22 +1034,19 @@ pub extern "C" fn zerobus_arrow_stream_is_closed(stream: *mut CArrowStream) -> b
     )
 }
 
-/// Returns the default Arrow stream configuration options.
-// Not wrapped in `ffi_guard`: builds a `#[repr(C)]` struct from constants, so
-// nothing here can panic.
+/// Writes default Arrow options into a zero-initialized struct with `struct_size` set.
+/// `out` must point to at least `out->struct_size` writable bytes. Returns false
+/// for NULL or a size below the minimum.
+// Not wrapped in `ffi_guard`: the helper only copies a fixed-size struct.
 #[no_mangle]
-pub extern "C" fn zerobus_arrow_get_default_config() -> CArrowStreamConfigurationOptions {
-    use databricks_zerobus_ingest_sdk::stream_options::defaults;
-    CArrowStreamConfigurationOptions {
-        max_inflight_batches: 1_000,
-        recovery: defaults::RECOVERY,
-        recovery_timeout_ms: defaults::RECOVERY_TIMEOUT_MS,
-        recovery_backoff_ms: defaults::RECOVERY_BACKOFF_MS,
-        recovery_retries: defaults::RECOVERY_RETRIES,
-        server_lack_of_ack_timeout_ms: defaults::SERVER_LACK_OF_ACK_TIMEOUT_MS,
-        flush_timeout_ms: defaults::FLUSH_TIMEOUT_MS,
-        connection_timeout_ms: defaults::CONNECTION_TIMEOUT_MS,
-        ipc_compression: 1,
-        stream_paused_max_wait_time_ms: -1,
+pub extern "C" fn zerobus_arrow_get_default_config(
+    out: *mut CArrowStreamConfigurationOptions,
+) -> bool {
+    unsafe {
+        write_sized_struct(
+            out,
+            ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+            &default_arrow_stream_configuration_options(),
+        )
     }
 }

@@ -29,10 +29,25 @@ namespace zerobus {
 #define ZEROBUS_RECORD_TYPE_JSON 2
 
 /**
+ * No IPC compression.
+ */
+#define ZEROBUS_ARROW_COMPRESSION_NONE -1
+
+/**
+ * LZ4 frame IPC compression.
+ */
+#define ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME 0
+
+/**
+ * Zstandard IPC compression.
+ */
+#define ZEROBUS_ARROW_COMPRESSION_ZSTD 1
+
+/**
  * ABI version of the C API. Bumped only on a breaking change to a struct
  * layout or a function signature; additive changes keep the value.
  */
-#define ZEROBUS_FFI_ABI_VERSION 2
+#define ZEROBUS_FFI_ABI_VERSION 3
 
 /**
  * Feature bit for the personal access token entry points (the `pat-auth`
@@ -142,10 +157,15 @@ typedef struct CZerobusSdk {
 /**
  * Configuration options for Arrow Flight streams.
  *
- * `ipc_compression`: -1 = None, 0 = LZ4_FRAME, 1 = ZSTD
+ * Zero-initialize the struct, set `struct_size` to
+ * `sizeof(CArrowStreamConfigurationOptions)`, then fill it with
+ * `zerobus_arrow_get_default_config` before changing fields. New fields are
+ * only appended. A size below the minimum, or a larger struct with non-zero
+ * unknown bytes, fails stream creation.
  */
 typedef struct CArrowStreamConfigurationOptions {
-  uintptr_t max_inflight_batches;
+  uintptr_t struct_size;
+  uint64_t max_inflight_batches;
   bool recovery;
   uint64_t recovery_timeout_ms;
   uint64_t recovery_backoff_ms;
@@ -154,16 +174,18 @@ typedef struct CArrowStreamConfigurationOptions {
   uint64_t flush_timeout_ms;
   uint64_t connection_timeout_ms;
   /**
-   * -1 = None, 0 = LZ4_FRAME, 1 = ZSTD
+   * One of the `ZEROBUS_ARROW_COMPRESSION_*` values. Other values are rejected.
    */
   int32_t ipc_compression;
   /**
    * Maximum acknowledgment wait in milliseconds during graceful stream close.
-   * -1 = use the available server grace period, 0 = no ACK wait, >0 = capped ACK wait.
-   * Bounded transport cleanup still runs with 0; very short server grace periods get a
-   * best-effort local cleanup window even if the server may already have hard-closed.
+   * Bounded transport cleanup still runs when the value is 0.
    */
-  int64_t stream_paused_max_wait_time_ms;
+  uint64_t stream_paused_max_wait_time_ms;
+  /**
+   * Whether to apply `stream_paused_max_wait_time_ms` instead of the core default.
+   */
+  bool has_stream_paused_max_wait_time_ms;
 } CArrowStreamConfigurationOptions;
 
 typedef struct CResult {
@@ -237,6 +259,8 @@ typedef struct CArrowSchema {
 /**
  * An array of Arrow IPC-encoded batches, returned by `zerobus_arrow_stream_get_unacked_batches`.
  * Must be freed with `zerobus_arrow_free_batch_array`.
+ *
+ * Its layout is fixed forever; a new field means a new struct and new functions.
  */
 typedef struct CArrowBatchArray {
   /**
@@ -631,9 +655,11 @@ void zerobus_arrow_free_batch_array(struct CArrowBatchArray array);
 bool zerobus_arrow_stream_is_closed(struct CArrowStream *stream);
 
 /**
- * Returns the default Arrow stream configuration options.
+ * Writes default Arrow options into a zero-initialized struct with `struct_size` set.
+ * `out` must point to at least `out->struct_size` writable bytes. Returns false
+ * for NULL or a size below the minimum.
  */
-struct CArrowStreamConfigurationOptions zerobus_arrow_get_default_config(void);
+bool zerobus_arrow_get_default_config(struct CArrowStreamConfigurationOptions *out);
 
 /**
  * Allocates a new SDK builder. Must be terminated by exactly one of

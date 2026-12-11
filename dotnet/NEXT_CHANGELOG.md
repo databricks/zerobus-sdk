@@ -90,10 +90,10 @@
 
 ### Internal Changes
 
-- Tracks the FFI's growable `CStreamConfigurationOptions`: the native mirror
-  sets `StructSize`, passes `MaxInflightRequests` as `ulong`, reads the
-  defaults through the out-param `zerobus_get_default_config`, and expects
-  native ABI version 2. No API or behavior change.
+- The SDK expects native ABI version 3 after the FFI made its gRPC and Arrow
+  option structs growable. Its gRPC native mirror sets `StructSize`, passes
+  `MaxInflightRequests` as `ulong`, and reads defaults through the out-param
+  `zerobus_get_default_config`. No API or behavior change.
 - The SDK now checks the native library's ABI version when the native bindings
   load. If the loaded `zerobus_ffi` library is incompatible, the first SDK call
   throws a `TypeInitializationException` whose inner `ZerobusException` names
