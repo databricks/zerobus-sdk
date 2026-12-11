@@ -458,6 +458,13 @@ func TestUnaryClientValidationError(t *testing.T) {
 			want: "zerobus: IngestRecords: ingest payload too large: 13 bytes (the records joined into a JSON array) exceeds the configured limit of 6 bytes",
 		},
 		{
+			// Two records fill the limit exactly; the third crosses it.
+			records: recs(`{}`, `{}`, `{}`),
+			opts:    []zerobus.UnaryOption{zerobus.WithUnaryMaxPayloadBytes(7)},
+			kind:    zerobus.ValidationPayloadTooLarge, recordIndex: 2,
+			want: "zerobus: IngestRecords: ingest payload too large: 10 bytes (the records joined into a JSON array) exceeds the configured limit of 7 bytes",
+		},
+		{
 			records: recs(`{}`), single: true,
 			opts: []zerobus.UnaryOption{zerobus.WithUnaryMaxPayloadBytes(3)},
 			kind: zerobus.ValidationPayloadTooLarge, recordIndex: 0,
