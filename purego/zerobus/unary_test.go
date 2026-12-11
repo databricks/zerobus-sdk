@@ -670,6 +670,12 @@ func TestUnaryClientValidationError(t *testing.T) {
 		if zerobus.Retryable(err) {
 			t.Errorf("%v: Retryable(err) = true, want false", tc.kind)
 		}
+		if zerobus.Retryable(ve) {
+			t.Errorf("%v: Retryable(ve) = true, want false", tc.kind)
+		}
+		if wrapped := fmt.Errorf("x: %w", ve); zerobus.Retryable(wrapped) {
+			t.Errorf("%v: Retryable(wrapped ve) = true, want false", tc.kind)
+		}
 		if n, f := srv.callCount(), provider.gets.Load(); n != 0 || f != 0 {
 			t.Errorf("%v: calls = %d, want 0; fetches = %d, want 0", tc.kind, n, f)
 		}
