@@ -1,0 +1,159 @@
+use super::*;
+use tracing::{debug, info};
+
+#[cfg(test)]
+#[path = "reactive_grpc_tests.rs"]
+mod tests;
+
+pub(super) struct ReactiveObservations {
+    pub(super) generation: u64,
+    pub(super) state: Arc<MockState>,
+}
+
+#[tonic::async_trait]
+impl ObservationSink for ReactiveObservations {
+    type Request = EphemeralStreamRequest;
+
+    fn is_active(&self) -> bool {
+        self.state.generation() == self.generation
+    }
+    async fn shutdown_requested(&self) {
+        self.state.shutdown_requested().await;
+    }
+    async fn observe(&mut self, event: &StreamEvent) {
+        match event {
+            StreamEvent::Message(_) => self.state.inc_message(),
+            StreamEvent::HalfClose => {
+                self.state.inc_on_completed();
+                debug!("EphemeralStream half-closed by client");
+            }
+            StreamEvent::Error(status) if status.code() == tonic::Code::Cancelled => {
+                self.state.inc_cancel();
+                debug!("EphemeralStream cancelled by client");
+            }
+            StreamEvent::Error(status) => {
+                self.state.inc_abort();
+                warn!("EphemeralStream inbound error: {status}");
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) struct ReactivePolicy {
+    pub(super) state: Arc<MockState>,
+    pub(super) stream_open: bool,
+    pub(super) next_expected: i64,
+}
+
+#[tonic::async_trait]
+impl ResponsePolicy for ReactivePolicy {
+    type Request = EphemeralStreamRequest;
+    type Response = EphemeralStreamResponse;
+
+    async fn on_event(&mut self, event: StreamEvent, tx: &ResponseSender) -> bool {
+        let StreamEvent::Message(request) = event else {
+            return false;
+        };
+        let response = match request.payload {
+            Some(Payload::CreateStream(_)) => {
+                if self.stream_open {
+                    let _ = tx
+                        .send(Err(Status::invalid_argument("create_stream already sent")))
+                        .await;
+                    return false;
+                }
+                self.state.inc_call();
+                let id = self.state.next_stream_id();
+                info!("EphemeralStream created stream {id}");
+                self.stream_open = true;
+                EphemeralStreamResponse {
+                    payload: Some(ResponsePayload::CreateStreamResponse(
+                        CreateIngestStreamResponse {
+                            stream_id: Some(id),
+                        },
+                    )),
+                }
+            }
+            Some(Payload::IngestRecord(record)) => {
+                if !self.stream_open {
+                    let _ = tx
+                        .send(Err(Status::invalid_argument(
+                            "ingest_record before create_stream",
+                        )))
+                        .await;
+                    return false;
+                }
+                let Some(offset) = record.offset_id else {
+                    let _ = tx
+                        .send(Err(Status::invalid_argument(
+                            "ingest_record missing offset_id",
+                        )))
+                        .await;
+                    return false;
+                };
+                if offset != self.next_expected {
+                    let _ = tx
+                        .send(Err(Status::invalid_argument(format!(
+                            "expected offset_id {}, got {offset}",
+                            self.next_expected
+                        ))))
+                        .await;
+                    return false;
+                }
+                self.next_expected += 1;
+                let bytes = match record.record {
+                    Some(Record::ProtoEncodedRecord(bytes))
+                    | Some(Record::AvroEncodedRecord(bytes)) => bytes,
+                    Some(Record::JsonRecord(json)) => json.into_bytes(),
+                    None => {
+                        let _ = tx
+                            .send(Err(Status::invalid_argument(
+                                "ingest_record has no record payload",
+                            )))
+                            .await;
+                        return false;
+                    }
+                };
+                self.state.capture_record(offset, bytes);
+                if let Some(retryable) = self.state.take_inject(offset) {
+                    let status = if retryable {
+                        Status::unavailable("injected transient stream error")
+                    } else {
+                        Status::invalid_argument("injected non-retryable stream error")
+                    };
+                    warn!("injecting stream abort at offset {offset} (retryable={retryable})");
+                    let _ = tx.send(Err(status)).await;
+                    return false;
+                }
+                self.state.note_ack(offset);
+                EphemeralStreamResponse {
+                    payload: Some(ResponsePayload::IngestRecordResponse(
+                        IngestRecordResponse {
+                            durability_ack_up_to_offset: Some(offset),
+                        },
+                    )),
+                }
+            }
+            Some(Payload::IngestRecordBatch(_)) => {
+                let _ = tx
+                    .send(Err(Status::unimplemented(
+                        "ingest_record_batch is not supported by the mock yet",
+                    )))
+                    .await;
+                return false;
+            }
+            None => {
+                let _ = tx
+                    .send(Err(Status::invalid_argument("request has no payload")))
+                    .await;
+                return false;
+            }
+        };
+        if tx.send(Ok(response)).await.is_err() {
+            self.state.inc_cancel();
+            return false;
+        }
+        true
+    }
+}

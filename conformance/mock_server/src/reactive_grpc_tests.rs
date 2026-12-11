@@ -1,0 +1,67 @@
+use super::*;
+use crate::proto::zerobus::{CreateIngestStreamRequest, IngestRecordRequest};
+use tokio::sync::mpsc;
+
+fn message(payload: Payload) -> StreamEvent {
+    StreamEvent::Message(EphemeralStreamRequest {
+        payload: Some(payload),
+    })
+}
+
+fn record(offset: i64) -> StreamEvent {
+    message(Payload::IngestRecord(IngestRecordRequest {
+        offset_id: Some(offset),
+        record: Some(Record::JsonRecord(format!("{offset}"))),
+    }))
+}
+
+#[tokio::test]
+async fn dense_offsets_capture_and_live_fault_injection() {
+    let state = Arc::new(MockState::new());
+    let mut policy = ReactivePolicy {
+        state: Arc::clone(&state),
+        stream_open: false,
+        next_expected: 0,
+    };
+    let (tx, mut rx) = mpsc::channel(10);
+    assert!(
+        policy
+            .on_event(
+                message(Payload::CreateStream(CreateIngestStreamRequest::default())),
+                &tx
+            )
+            .await
+    );
+    assert!(rx.try_recv().unwrap().is_ok());
+    assert!(policy.on_event(record(0), &tx).await);
+    assert!(rx.try_recv().unwrap().is_ok());
+    assert_eq!(state.record_bytes(0), Some(b"0".to_vec()));
+    assert_eq!(state.ack_offset(), 0);
+    state.arm_inject(0, false);
+    assert!(!policy.on_event(record(1), &tx).await);
+    assert_eq!(
+        rx.try_recv().unwrap().unwrap_err().code(),
+        tonic::Code::InvalidArgument
+    );
+    assert_eq!(state.record_bytes(1), Some(b"1".to_vec()));
+    assert_eq!(state.ack_offset(), 0);
+
+    let mut other = ReactivePolicy {
+        state,
+        stream_open: false,
+        next_expected: 0,
+    };
+    assert!(
+        other
+            .on_event(
+                message(Payload::CreateStream(CreateIngestStreamRequest::default())),
+                &tx
+            )
+            .await
+    );
+    assert!(rx.try_recv().unwrap().is_ok());
+    assert!(!other.on_event(record(1), &tx).await);
+    let error = rx.try_recv().unwrap().unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert_eq!(error.message(), "expected offset_id 0, got 1");
+}
