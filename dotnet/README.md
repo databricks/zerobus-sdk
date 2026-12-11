@@ -104,10 +104,12 @@ throughput when a single stream is the bottleneck. Create one with
 stream count (1 to 64):
 
 ```csharp
+var counter = new AckCounter();   // implements IMultiplexedAckCallback
 using var stream = sdk.CreateJsonMultiplexedStream(
     "catalog.schema.table",
     StreamAuth.OAuth(clientId, clientSecret),
-    streamCount: 4);
+    streamCount: 4,
+    new MultiplexedStreamOptions { AckCallback = counter });
 foreach (var batch in batches)
 {
     stream.IngestRecords(batch);   // each batch goes to one sub-stream
@@ -123,7 +125,21 @@ stream.Close();
 - `MultiplexedStreamOptions.Options` applies to every sub-stream. `MaxInflightRequests` is a
   budget for the whole stream: each sub-stream gets `MaxInflightRequests / streamCount`, so it
   must be at least the stream count.
-- An ordinary `StreamConfigurationOptions.AckCallback` is rejected with an `ArgumentException`.
+- The ack callback is an `IMultiplexedAckCallback`, set on `MultiplexedStreamOptions.AckCallback`:
+  it receives message IDs, and sub-streams call it concurrently on the SDK's shared runtime
+  threads. An ordinary `StreamConfigurationOptions.AckCallback` is rejected with an
+  `ArgumentException`. When `Close()` or `Dispose()` returns, all ack callbacks have run, unless
+  the wait for them took longer than `CallbackMaxWaitTime` (default 5 s;
+  `Timeout.InfiniteTimeSpan`: no limit); after the wait, queued callbacks are dropped and a
+  running one can outlive the close. Call `Dispose()` on every multiplexed stream that has a
+  callback: the SDK holds the callback strongly, so a callback that references its stream keeps
+  it alive, and its finalizer never runs.
+- A blocking multiplexed method or `Dispose()` called from a multiplexed ack callback throws a
+  non-retryable `ZerobusException` at once, without closing the stream; a repeated `Dispose()`
+  does nothing. A synchronous stream create or blocking multiplexed call from an ack callback
+  or headers provider fails with a non-retryable error from the FFI
+  unless the managed ack callback guard rejects it first. Do not call `ZerobusSdk` methods,
+  or blocking methods of any other Zerobus stream, from a callback.
 - With `StreamAuth.Headers`, one provider serves every sub-stream and is called one at a time.
   With many sub-streams a slow `GetHeaders` makes late sub-streams time out and fails the create,
   so keep it fast (for example, return a cached token).
@@ -131,7 +147,7 @@ stream.Close();
   `ObjectDisposedException` at once; `IsClosed()` is true then and does not throw. `Close()` keeps
   the native stream, so `GetUnackedRecords()` works after it, also after a failed close. `Dispose()`
   closes and frees the stream and logs close errors with `Trace.TraceError`. Use `Close()` to
-  observe a close error. A repeated `Dispose()` does nothing.
+  observe a close error. A repeated `Dispose()` waits for the first one.
 - If a sub-stream fails, the stream stops accepting records once a call observes the failure
   (`IsClosed()`). `GetUnackedRecords()` closes the stream if it is still open and returns what
   was not acknowledged; send it on a new stream, plus any batch whose ingest call failed. Every
@@ -485,8 +501,16 @@ attempts remain (`RecoveryRetries`). When recovery is off or retries are spent,
 
 Both have `IngestRecord` (→ `long`), `IngestRecords` (→ `long?`), `GetUnackedRecords`,
 `WaitForMessageId`, `Flush`, `Close`, `IsClosed()` and `Dispose()`. `MultiplexedStreamOptions`
-holds `Options` (a `StreamConfigurationOptions`). See
+holds `Options` (a `StreamConfigurationOptions`) and `AckCallback`. See
 [Multiplexed streams](#multiplexed-streams-beta).
+
+```csharp
+public interface IMultiplexedAckCallback
+{
+    void OnAck(long messageId);
+    void OnError(long messageId, string errorMessage);
+}
+```
 
 ### `StreamAuth`
 
@@ -707,7 +731,8 @@ dotnet/
 │       ├── IHeadersProvider.cs                # Custom auth interface
 │       ├── IAckCallback.cs                    # Ack callback interface (Beta)
 │       ├── StreamAuth.cs                      # OAuth / headers-provider auth (Beta)
-│       ├── MultiplexedStreamOptions.cs        # Mux options (Beta)
+│       ├── MultiplexedStreamOptions.cs        # Mux options + mux ack callback (Beta)
+│       ├── IMultiplexedAckCallback.cs         # Mux ack callback interface (Beta)
 │       ├── TypedZerobusMultiplexedStream.cs   # Json/Proto multiplexed streams (Beta)
 │       ├── ZerobusMultiplexedStream.cs        # Internal mux core (lifetime lock)
 │       ├── RecordType.cs                      # Proto / Json / Unspecified enum

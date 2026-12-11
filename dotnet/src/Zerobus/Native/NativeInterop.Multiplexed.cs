@@ -142,7 +142,6 @@ internal static partial class NativeInterop
     }
 
     // --- Create ---
-    // No ack callback is set yet, so the four ack parameters are zero.
 
     public static unsafe IntPtr SdkCreateMultiplexedStream(
         IntPtr sdkPtr,
@@ -151,7 +150,8 @@ internal static partial class NativeInterop
         StreamAuth auth,
         HeadersProviderBridge? bridge,
         int streamCount,
-        CStreamConfigurationOptions options)
+        CStreamConfigurationOptions options,
+        IMultiplexedAckCallback? callback)
     {
         IntPtr tablePtr = IntPtr.Zero;
         IntPtr clientId = IntPtr.Zero;
@@ -186,22 +186,30 @@ internal static partial class NativeInterop
             IntPtr mux;
             fixed (byte* descPtr = descriptor.Span)
             {
-                // After the call the FFI owns the provider handle (auth.user_data),
-                // also on a rejected create; before it, it is freed here.
+                // After the call the FFI owns the provider handle (auth.user_data)
+                // and the ack key, also on a rejected create; before it, they are
+                // freed here.
                 var handle = bridge is null ? default : GCHandle.Alloc(bridge);
+                long ackKey = 0;
                 var transferred = false;
                 try
                 {
                     nativeAuth->UserData = bridge is null ? IntPtr.Zero : GCHandle.ToIntPtr(handle);
+                    ackKey = MultiplexedAckCallbackRegistry.Register(callback);
+                    var ack = MultiplexedAckCallbackRegistry.NativeParameters(ackKey);
                     mux = NativeMethods.SdkCreateMultiplexedStream(
                         sdkPtr, tablePtr, descPtr, (nuint)descriptor.Length, nativeAuth,
-                        (nuint)streamCount, ref options, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, ref result);
+                        (nuint)streamCount, ref options, ack.OnAck, ack.OnError, ack.UserData, ack.Free, ref result);
                     transferred = true;
                 }
                 finally
                 {
-                    if (!transferred && handle.IsAllocated)
-                        handle.Free();
+                    if (!transferred)
+                    {
+                        if (handle.IsAllocated)
+                            handle.Free();
+                        MultiplexedAckCallbackRegistry.Release(ackKey);
+                    }
                 }
             }
             if (mux == IntPtr.Zero)

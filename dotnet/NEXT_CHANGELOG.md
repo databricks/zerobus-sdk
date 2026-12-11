@@ -42,8 +42,11 @@
   streamCount, options)` open a `JsonZerobusMultiplexedStream` or `ProtoZerobusMultiplexedStream`
   of 1 to 64 sub-streams to one table. Ingest calls go round-robin across the sub-streams and
   return a message ID; every method is thread-safe. `MultiplexedStreamOptions` holds the stream
-  options for every sub-stream. The proto descriptor is `ReadOnlyMemory<byte>`. `Close()` reports
-  close errors; `Dispose()` logs them and frees the stream.
+  options and an `IMultiplexedAckCallback`, which receives message IDs from all sub-streams
+  concurrently. A synchronous stream create or blocking multiplexed call from an ack callback
+  or headers provider fails at once. The proto descriptor is
+  `ReadOnlyMemory<byte>`. `Close()` reports close errors; `Dispose()` logs them
+  and frees the stream.
 
 ### Deprecations
 
@@ -121,5 +124,5 @@
   `StreamConfigurationOptions.CallbackMaxWaitTime` properties (Beta).
 - Added the `StreamAuth` class with `StreamAuth.OAuth` and `StreamAuth.Headers` (Beta).
 - Added `ZerobusSdk.CreateJsonMultiplexedStream`, `ZerobusSdk.CreateProtoMultiplexedStream`,
-  `MultiplexedStreamOptions`, `TypedZerobusMultiplexedStream`, `JsonZerobusMultiplexedStream` and
-  `ProtoZerobusMultiplexedStream` (Beta).
+  `MultiplexedStreamOptions`, `TypedZerobusMultiplexedStream`, `JsonZerobusMultiplexedStream`,
+  `ProtoZerobusMultiplexedStream` and `IMultiplexedAckCallback` (Beta).
