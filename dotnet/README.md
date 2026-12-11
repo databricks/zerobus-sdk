@@ -425,6 +425,20 @@ attempts remain (`RecoveryRetries`). When recovery is off or retries are spent,
 `RawMessage` is `Token fetch failed: Headers provider error: <msg>`
 (retryable), not `Invalid argument: Headers provider error: <msg>.`.
 
+### `StreamAuth`
+
+The authentication value for the stream create functions that take one (Beta), with two
+variants. `StreamAuth.OAuth` mints its token from the SDK's workspace URL, so the SDK needs
+`ZerobusSdkBuilder.UnityCatalogUrl`.
+
+```csharp
+var oauth = StreamAuth.OAuth(clientId, clientSecret);
+var custom = StreamAuth.Headers(new CustomHeadersProvider());
+```
+
+A value is immutable and can be used for several streams. `ToString()` never shows the client
+secret. The set of variants is fixed: code outside the SDK cannot add new ones.
+
 ### `IAckCallback`
 
 Receives acknowledgments in the background (Beta). See [Ack callback](#ack-callback-beta).
