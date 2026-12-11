@@ -227,8 +227,10 @@ This does not apply to Arrow or persistent stream handles.
 ### Results
 
 Initialize `CResult` to zero and set `struct_size = sizeof(CResult)` before
-each call. `error_code` identifies the error; `grpc_code` is -1 when no gRPC
-status is available. Free `error_message` with `zerobus_free_error_message`.
+each call. A too-small `struct_size` fails without writing. `error_code` uses
+`ZEROBUS_ERROR_*` in `zerobus.h`; treat unknown values as `ZEROBUS_ERROR_UNKNOWN`.
+Concurrent-headers and blocking-in-ack codes are reserved. `grpc_code` is -1
+when no gRPC status is available. Free `error_message` with `zerobus_free_error_message`.
 
 ### Async stream creation callback
 
@@ -243,7 +245,8 @@ callback runs on a runtime thread and can run before the scheduling call
 returns; `result` is already written by then.
 
 The callback receives a `const CResult*` that is valid only for the duration of
-the call, so copy `error_message` if you need to keep it. All string,
+the call; its `struct_size` is the library's `sizeof(CResult)`. Check it before
+reading newer fields, and copy `error_message` if needed. All string,
 descriptor, and config inputs are copied before the async create call returns.
 The SDK handle must be valid during each create call; do not free it while a
 call is starting. Free does not cancel pending creates, which may still return
