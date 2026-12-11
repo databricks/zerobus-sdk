@@ -5,6 +5,7 @@
 //! layer only: C arguments, ownership, and error mapping. The core mux
 //! behavior is tested in `multiplexed_stream_tests.rs`.
 
+mod mock_oauth;
 mod utils;
 
 use std::ffi::{c_void, CStr, CString};
@@ -14,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use mock_oauth::{start_mock_oauth_server, MockTokenResponse};
 use prost::Message;
 use tokio::runtime::Runtime;
 use tonic::Status;
@@ -90,6 +92,8 @@ const OPTIONS_ACK: &str =
 const NULL_AUTH: &str = "CStreamAuth pointer is null";
 const AUTH_TOO_SMALL: &str = "CStreamAuth struct_size is too small; set it to sizeof(CStreamAuth)";
 const AUTH_TOO_LARGE: &str = "CStreamAuth struct_size is too large; set it to sizeof(CStreamAuth)";
+const AUTH_PARTIAL_FIELD: &str =
+    "CStreamAuth struct_size ends inside a field; set it to sizeof(CStreamAuth)";
 const AUTH_UNKNOWN_FIELDS: &str =
     "CStreamAuth sets fields this library does not support; zero them or use a newer library";
 const AUTH_UNKNOWN_KIND: &str = "CStreamAuth kind is not a CStreamAuthKind this library supports";
@@ -97,10 +101,11 @@ const NULL_HEADERS_CALLBACK: &str =
     "CStreamAuth headers_callback must not be NULL for CStreamAuthKind_HEADERS_PROVIDER";
 /// When the FFI rejects `auth` with one of these, it does not take
 /// `auth->user_data` (it still frees the ack `user_data`).
-const UNREADABLE_AUTH: [&str; 4] = [
+const UNREADABLE_AUTH: [&str; 5] = [
     NULL_AUTH,
     AUTH_TOO_SMALL,
     AUTH_TOO_LARGE,
+    AUTH_PARTIAL_FIELD,
     AUTH_UNKNOWN_FIELDS,
 ];
 
@@ -193,6 +198,8 @@ fn headers_auth(provider: Option<&'static FreeCounter>) -> CStreamAuth {
         headers_callback: Some(callback),
         user_data,
         free_user_data: free,
+        client_id: ptr::null(),
+        client_secret: ptr::null(),
     }
 }
 
@@ -421,18 +428,22 @@ fn failing_lane() -> Vec<MockResponse> {
     vec![lane_open(), lane_error(Status::permission_denied("denied"))]
 }
 
-/// Which create function a `Create` calls.
+/// Which auth kind a `Create` passes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Auth {
+    OAuth,
     Headers,
 }
 
-/// One mux create call. A NULL `sdk`, a `None` table, and `None` options are
-/// passed as NULL, so the argument checks can be driven too.
+/// One mux create call. A NULL `sdk`, a `None` table, client ID or client
+/// secret, and `None` options are passed as NULL, so the argument checks can
+/// be driven too.
 struct Create {
     sdk: *mut CZerobusSdk,
     table: Option<CString>,
     descriptor: Option<Vec<u8>>,
+    client_id: Option<CString>,
+    client_secret: Option<CString>,
     stream_count: usize,
     options: Option<CStreamConfigurationOptions>,
     /// Counts the headers provider's calls and its `user_data` frees.
@@ -448,6 +459,8 @@ impl Create {
             sdk,
             table: Some(CString::new(table).unwrap()),
             descriptor: None,
+            client_id: Some(CString::new("client-id").unwrap()),
+            client_secret: Some(CString::new("client-secret").unwrap()),
             stream_count,
             options: Some(json_options()),
             provider: None,
@@ -474,11 +487,29 @@ impl Create {
         self.options.as_ref().map_or(ptr::null(), |o| o)
     }
 
+    fn client_id(&self) -> *const c_char {
+        self.client_id.as_ref().map_or(ptr::null(), |c| c.as_ptr())
+    }
+
+    fn client_secret(&self) -> *const c_char {
+        self.client_secret
+            .as_ref()
+            .map_or(ptr::null(), |c| c.as_ptr())
+    }
+
     /// The sync create; the outcome is in `result`.
     fn sync(&self, auth: Auth, ack: MuxAck, result: *mut CResult) -> Mux {
         let (descriptor, len) = self.descriptor();
         let mut c_auth = Some(AuthBuf {
             auth: match auth {
+                // The headers fields stay set: the FFI frees `user_data` for
+                // every kind.
+                Auth::OAuth => CStreamAuth {
+                    kind: CStreamAuthKind::OAUTH,
+                    client_id: self.client_id(),
+                    client_secret: self.client_secret(),
+                    ..headers_auth(self.provider)
+                },
                 Auth::Headers => headers_auth(self.provider),
             },
             tail: [0; 8],
@@ -608,9 +639,106 @@ fn close_ok(mux: Mux) {
 // Blocking calls
 // ---------------------------------------------------------------------------
 
+/// The OAuth create mints a token from Unity Catalog and opens every lane. It
+/// frees the unused headers `user_data` at create and never calls the
+/// headers callback.
+#[test]
+fn oauth_create_mints_token_and_opens_mux() {
+    const TABLE: &str = "ffi.mux.oauth";
+    let (runtime, server, url) = start_server();
+    let (oauth, uc_url) = runtime.block_on(start_mock_oauth_server());
+    runtime.block_on(oauth.set_responses(vec![MockTokenResponse::ok("token-1")]));
+    // No CreateStream entry: the mock opens every lane and each lane acks its
+    // offset 0.
+    runtime.block_on(server.inject_responses(TABLE, vec![ack(0)]));
+    let sdk = create_sdk_with_uc(&url, &uc_url);
+    let provider = FreeCounter::leaked();
+    let create = Create::new(sdk, TABLE, 2).with(|c| c.provider = Some(provider));
+    let mux = ok("OAuth create", |r| {
+        create.sync(Auth::OAuth, MuxAck::none(), r)
+    });
+    assert_eq!(provider.frees(), 1, "freed at create");
+    assert_eq!(provider.calls(), 0, "the headers callback is not used");
+    assert_eq!(oauth.mint_count(), 1, "the lanes share one token");
+    let auth = runtime.block_on(server.get_auth_headers());
+    assert_eq!(auth.len(), 2, "one stream per lane: {auth:?}");
+    for lane in &auth {
+        assert_eq!(lane.authorization.as_deref(), Some("Bearer token-1"));
+        assert_eq!(lane.table_name.as_deref(), Some(TABLE));
+    }
+    close_ok(mux);
+    free_both(sdk, mux);
+}
+
+/// OAuth credentials a caller keeps in `user_data`. `spoil_credentials`
+/// stands in for freeing them: it makes both strings invalid UTF-8 (and
+/// keeps the memory), so a read after it fails the create.
+struct OwnedCredentials {
+    client_id: *mut c_char,
+    client_secret: *mut c_char,
+    frees: AtomicUsize,
+}
+
+extern "C" fn spoil_credentials(user_data: *mut c_void) {
+    let creds = unsafe { &*(user_data as *const OwnedCredentials) };
+    for text in [creds.client_id, creds.client_secret] {
+        unsafe { *text = 0xffu8 as c_char };
+    }
+    creds.frees.fetch_add(1, Ordering::SeqCst);
+}
+
+/// The OAuth create copies the credentials before it frees `user_data`, so
+/// they may live in it.
+#[test]
+fn oauth_create_reads_credentials_before_freeing_user_data() {
+    const TABLE: &str = "ffi.mux.oauth_owned";
+    let (runtime, server, url) = start_server();
+    let (oauth, uc_url) = runtime.block_on(start_mock_oauth_server());
+    runtime.block_on(oauth.set_responses(vec![MockTokenResponse::ok("token-1")]));
+    runtime.block_on(server.inject_responses(TABLE, vec![ack(0)]));
+    let sdk = create_sdk_with_uc(&url, &uc_url);
+    let creds: &'static OwnedCredentials = Box::leak(Box::new(OwnedCredentials {
+        client_id: CString::new("client-id").unwrap().into_raw(),
+        client_secret: CString::new("client-secret").unwrap().into_raw(),
+        frees: AtomicUsize::new(0),
+    }));
+    let auth = CStreamAuth {
+        struct_size: std::mem::size_of::<CStreamAuth>(),
+        kind: CStreamAuthKind::OAUTH,
+        headers_callback: None,
+        user_data: creds as *const OwnedCredentials as *mut c_void,
+        free_user_data: Some(spoil_credentials),
+        client_id: creds.client_id,
+        client_secret: creds.client_secret,
+    };
+    let table = CString::new(TABLE).unwrap();
+    let options = json_options();
+    let mux = ok("OAuth create", |r| {
+        zerobus_sdk_create_multiplexed_stream(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            &auth,
+            2,
+            &options,
+            None,
+            None,
+            ptr::null_mut(),
+            None,
+            r,
+        )
+    });
+    assert_eq!(creds.frees.load(Ordering::SeqCst), 1, "freed at create");
+    assert_eq!(oauth.mint_count(), 1, "the lanes share one token");
+    close_ok(mux);
+    free_both(sdk, mux);
+}
+
 /// Every failing sync create reports its error (retryable only for a
 /// connect failure) and frees the headers and ack `user_data` once (the
-/// headers one only if the FFI could read `auth`).
+/// headers one only if the FFI could read `auth`). Both auth kinds share
+/// every check but their own fields, so each check has one row.
 #[test]
 fn sync_create_failures_report_and_free_once() {
     use Auth::*;
@@ -621,7 +749,7 @@ fn sync_create_failures_report_and_free_once() {
         bool,
         &'static str,
     );
-    let rows: [Row; 14] = [
+    let rows: [Row; 18] = [
         (
             "sdk=NULL",
             |c| c.sdk = ptr::null_mut(),
@@ -641,32 +769,41 @@ fn sync_create_failures_report_and_free_once() {
             false,
             NULL_AUTH,
         ),
+        ("table=NULL", |c| c.table = None, &[OAuth], false, NULL_ARG),
         (
-            "table=NULL",
-            |c| c.table = None,
-            &[Headers],
+            "client_id=NULL",
+            |c| c.client_id = None,
+            &[OAuth],
             false,
             NULL_ARG,
         ),
-        // A truncated varint, not a DescriptorProto.
+        (
+            "client_secret=NULL",
+            |c| c.client_secret = None,
+            &[OAuth],
+            false,
+            NULL_ARG,
+        ),
+        // A truncated varint, not a DescriptorProto. Both kinds: a headers
+        // provider that already took `user_data` frees it once.
         (
             "bad descriptor",
             |c| c.descriptor = Some(vec![0xff; 3]),
-            &[Headers],
+            &[OAuth, Headers],
             false,
             "failed to decode Protobuf message",
         ),
         (
             "options->ack_on_ack",
             |c| c.options.as_mut().unwrap().ack_on_ack = Some(log_ack),
-            &[Headers],
+            &[OAuth],
             false,
             OPTIONS_ACK,
         ),
         (
             "options->ack_on_error",
             |c| c.options.as_mut().unwrap().ack_on_error = Some(log_error),
-            &[Headers],
+            &[OAuth],
             false,
             OPTIONS_ACK,
         ),
@@ -692,6 +829,22 @@ fn sync_create_failures_report_and_free_once() {
             &[Headers],
             false,
             AUTH_TOO_LARGE,
+        ),
+        (
+            "auth struct_size inside client_id",
+            |c| c.auth_edit = |a| a.as_mut().unwrap().auth.struct_size = FIRST_AUTH_SIZE + 4,
+            &[Headers],
+            false,
+            AUTH_PARTIAL_FIELD,
+        ),
+        // The first version's size is accepted, and the OAuth fields past it
+        // read as NULL.
+        (
+            "auth struct_size of the first version",
+            |c| c.auth_edit = |a| a.as_mut().unwrap().auth.struct_size = FIRST_AUTH_SIZE,
+            &[OAuth],
+            false,
+            NULL_ARG,
         ),
         (
             "auth unknown field set",
@@ -749,13 +902,11 @@ fn sync_create_failures_report_and_free_once() {
     let log = AckLog::default();
     let mut result = new_result();
     let create = failing_create(sdk, |c| c.table = None);
-    assert!(create
-        .sync(Headers, MuxAck::log(&log), &mut result)
-        .is_null());
+    assert!(create.sync(OAuth, MuxAck::log(&log), &mut result).is_null());
     take_message(&mut result);
     let create = failing_create(sdk, |c| c.stream_count = 0);
     assert!(create
-        .sync(Headers, MuxAck::none(), ptr::null_mut())
+        .sync(OAuth, MuxAck::none(), ptr::null_mut())
         .is_null());
     zerobus_sdk_free(sdk);
 }

@@ -70,10 +70,6 @@ fn complete<T>(result: *mut CResult, res: ZerobusResult<T>, failure: T) -> T {
     }
 }
 
-unsafe fn c_str_arg(value: *const c_char) -> ZerobusResult<String> {
-    c_str_to_string(value).map_err(|e| ZerobusError::InvalidArgument(e.to_string()))
-}
-
 unsafe fn decode_descriptor(
     bytes: *const u8,
     len: usize,
@@ -207,9 +203,18 @@ async fn build_mux_from_parts(
 ///
 /// `auth` selects the authentication and must not be NULL; it is copied
 /// before this returns. A NULL `auth`, a `struct_size` below the first
-/// `CStreamAuth` version or above 4096, a non-zero field this library does not
-/// know, an unknown `kind`, and a NULL `headers_callback` for
-/// `CStreamAuthKind_HEADERS_PROVIDER` fail with a non-retryable error.
+/// `CStreamAuth` version, above 4096 or ending inside a field, a non-zero
+/// field this library does not know, an unknown `kind`, and a NULL
+/// `headers_callback` for `CStreamAuthKind_HEADERS_PROVIDER` fail with a
+/// non-retryable error.
+///
+/// With `CStreamAuthKind_OAUTH`, `client_id` and `client_secret` are the OAuth
+/// client credentials and must not be NULL. The FFI copies them before it
+/// calls `free_user_data`, so they may live in `user_data`. `free_user_data`
+/// can run during this call, before `table_name`, the descriptor and `options`
+/// are read: only the credentials may live in `user_data`, and the other
+/// arguments must stay valid until the call returns. The SDK needs the
+/// workspace URL to mint the token, and the sub-streams share it.
 ///
 /// With `CStreamAuthKind_HEADERS_PROVIDER`, one provider is shared by every
 /// sub-stream; calls into `headers_callback` are serialized, so it need not be
