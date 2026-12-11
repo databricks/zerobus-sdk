@@ -568,9 +568,19 @@ describe('getToken', () => {
         assert.ok(!util.inspect(token).includes(SECRET_TOKEN));
     });
 
-    it('rejects when the token endpoint rejects the request', async () => {
+    it('rejects a 401 as terminal (isRetryable false) with no marker in the message', async () => {
         status = 401;
-        await assert.rejects(fetchToken(), /401/);
+        const err = await fetchToken().catch((e) => e);
+        assert.match(err.message, /401/);
+        assert.strictEqual(err.isRetryable, false);
+        assert.doesNotMatch(err.message, /ZBRETRYABLE/);
+    });
+
+    it('rejects a 429 as retryable (isRetryable true) with no marker in the message', async () => {
+        status = 429;
+        const err = await fetchToken().catch((e) => e);
+        assert.strictEqual(err.isRetryable, true);
+        assert.doesNotMatch(err.message, /ZBRETRYABLE/);
     });
 });
 
@@ -812,6 +822,8 @@ describe('Personal access token authentication (Private Preview)', () => {
                 const viaOauth = await rejectionOf(() => sdk.createStream(conflicting, 'id', 'secret', undefined));
                 assert.match(viaPat.message, /mutually exclusive/);
                 assert.strictEqual(viaPat.message, viaOauth.message);
+                // A binding-raised argument error (before the core) carries no retryability flag.
+                assert.strictEqual(viaPat.isRetryable, undefined);
             });
 
             it('leaves createStream on OAuth, fetching a token first', async () => {

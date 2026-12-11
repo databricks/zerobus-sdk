@@ -6,6 +6,28 @@
 
 ### New Features and Improvements
 
+- Errors thrown by SDK calls (createStream, ingest, flush, close, waitForOffset,
+  recreateStream, getToken, and the Arrow Flight equivalents) now carry a boolean
+  `isRetryable` alongside `message`, reflecting the Rust core's retryability verdict. A new
+  `ZerobusSdkError` type (an `Error` with an optional `isRetryable`) declares it:
+  ```typescript
+  import type { ZerobusSdkError } from '@databricks/zerobus-ingest-sdk';
+  try {
+    await stream.flush();
+  } catch (err) {
+    if ((err as ZerobusSdkError).isRetryable) {
+      // transient: let recovery handle it
+    }
+  }
+  ```
+  `isRetryable` is `true` for a transient failure and `false` for a terminal one, such as an
+  authentication or invalid-argument error. It is `undefined` only for errors the binding raises
+  before the call reaches the core (argument and payload-shape checks, or a stream that `close()`
+  already released). Once a stream has failed, a later ingest on it also rejects with
+  `isRetryable: true`, so recover with `recreateStream()` rather than repeating the call on that
+  stream. The error message is unchanged. These flags and clean messages are on the package entry
+  point; a message read from the native `index.js` directly carries an internal
+  `ZBRETRYABLE:<0|1> ` marker prefix.
 - Arrow Flight streams now compress IPC payloads with ZSTD by default. Leaving
   `ArrowStreamConfigurationOptions.ipcCompression` unset now means `IpcCompressionType.Zstd`
   instead of no compression. To keep sending uncompressed payloads, set it to the new

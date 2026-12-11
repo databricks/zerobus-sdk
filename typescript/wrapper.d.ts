@@ -15,6 +15,16 @@ import {
 } from './index'
 
 /**
+ * Rejection from an SDK call. `isRetryable` is set when the Rust core classified the failure:
+ * `true` for a transient failure, `false` for a terminal one. It is `undefined` for errors the
+ * binding raises before the call reaches the core (argument/payload-shape checks, or a stream
+ * that `close()` already released).
+ */
+export interface ZerobusSdkError extends Error {
+  isRetryable?: boolean
+}
+
+/**
  * A stream for ingesting data into a Databricks Delta table.
  *
  * On an Avro stream (TableProperties.avroSchema set), a record object is encoded to Avro

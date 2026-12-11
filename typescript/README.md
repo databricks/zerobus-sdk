@@ -849,6 +849,8 @@ const descriptorBase64 = loadDescriptorProto({
 
 The SDK includes automatic recovery for transient failures (enabled by default with `recovery: true`). `getUnackedBatches()` and `recreateStream()` succeed only after a terminal native-stream failure, which already closes the stream. An enqueue failure leaves the wrapper active, so those calls reject; rethrow the original error. Do not call `stream.close()` before `recreateStream()`, because close releases the native handle.
 
+A rejected SDK call is a `ZerobusSdkError` (an `Error` with an optional `isRetryable`): `true` for a transient failure, `false` for a terminal one (an authentication or invalid-argument error), and `undefined` for an error the binding raises before the call reaches the core. A stream that has failed keeps reporting `isRetryable: true` on later ingests, so recover a terminal failure with `recreateStream()` rather than retrying the same call on that stream.
+
 ```typescript
 let replacement;
 try {

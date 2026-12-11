@@ -140,6 +140,10 @@ pub struct TableProperties {
 ///
 /// This error type includes information about whether the error is retryable,
 /// which helps determine if automatic recovery can resolve the issue.
+///
+/// Errors thrown by the SDK are plain `Error` objects, not instances of this class, but a
+/// rejection from an SDK call carries the same shape: a `message` and a boolean `isRetryable`
+/// (see `sdk_error` and `wrapper.js`).
 #[napi]
 pub struct ZerobusError {
     message: String,
@@ -159,6 +163,22 @@ impl ZerobusError {
     pub fn message(&self) -> String {
         self.message.clone()
     }
+}
+
+/// Prefix on an SDK error's message encoding `RustZerobusError::is_retryable()` as
+/// `ZBRETRYABLE:0 ` or `ZBRETRYABLE:1 `. napi can only carry a message string and a status
+/// code across an async rejection (the error is built on a tokio worker thread with no `Env`,
+/// so a JS property cannot be attached there), so the retryability verdict rides the message.
+/// `wrapper.js` strips this marker and exposes the flag as `err.isRetryable`; keep the literal
+/// in sync with `RETRYABLE_MARKER` there.
+const RETRYABLE_MARKER_PREFIX: &str = "ZBRETRYABLE:";
+
+/// Builds a thrown napi error from an SDK error, tagging its message with the retryability
+/// marker above. Use this wherever a `RustZerobusError` reaches the boundary; argument/shape
+/// errors that carry no core verdict stay plain `Error::from_reason` (treated as non-retryable).
+fn sdk_error(context: &str, err: &RustZerobusError) -> napi::Error {
+    let flag = if err.is_retryable() { '1' } else { '0' };
+    napi::Error::from_reason(format!("{RETRYABLE_MARKER_PREFIX}{flag} {context}: {err}"))
 }
 
 /// Convert a JS `BigInt` to `i64`, erroring if it can't be represented losslessly.
@@ -348,18 +368,17 @@ impl ZerobusStream {
                     stream_ref
                         .ingest_record_offset(record_payload)
                         .await
-                        .map_err(|e| {
-                            napi::Error::from_reason(format!("Failed to ingest record: {}", e))
-                        })?
+                        .map_err(|e| sdk_error("Failed to ingest record", &e))?
                 };
                 {
                     let guard = stream.lock().await;
                     let stream_ref = guard
                         .as_ref()
                         .ok_or_else(|| napi::Error::from_reason("Stream has been closed"))?;
-                    stream_ref.wait_for_offset(offset).await.map_err(|e| {
-                        napi::Error::from_reason(format!("Acknowledgment failed: {}", e))
-                    })?;
+                    stream_ref
+                        .wait_for_offset(offset)
+                        .await
+                        .map_err(|e| sdk_error("Acknowledgment failed", &e))?;
                 }
                 Ok(offset)
             },
@@ -428,18 +447,17 @@ impl ZerobusStream {
                     stream_ref
                         .ingest_records_offset(record_payloads)
                         .await
-                        .map_err(|e| {
-                            napi::Error::from_reason(format!("Failed to ingest batch: {}", e))
-                        })?
+                        .map_err(|e| sdk_error("Failed to ingest batch", &e))?
                 };
                 if let Some(offset) = offset_opt {
                     let guard = stream.lock().await;
                     let stream_ref = guard
                         .as_ref()
                         .ok_or_else(|| napi::Error::from_reason("Stream has been closed"))?;
-                    stream_ref.wait_for_offset(offset).await.map_err(|e| {
-                        napi::Error::from_reason(format!("Batch acknowledgment failed: {}", e))
-                    })?;
+                    stream_ref
+                        .wait_for_offset(offset)
+                        .await
+                        .map_err(|e| sdk_error("Batch acknowledgment failed", &e))?;
                 }
                 Ok(offset_opt)
             },
@@ -509,9 +527,7 @@ impl ZerobusStream {
                 stream_ref
                     .ingest_record_offset(record_payload)
                     .await
-                    .map_err(|e| {
-                        napi::Error::from_reason(format!("Failed to ingest record: {}", e))
-                    })
+                    .map_err(|e| sdk_error("Failed to ingest record", &e))
             },
             |env, offset_id| {
                 let offset_str = offset_id.to_string();
@@ -578,7 +594,7 @@ impl ZerobusStream {
                 stream_ref
                     .ingest_records_offset(record_payloads)
                     .await
-                    .map_err(|e| napi::Error::from_reason(format!("Failed to ingest batch: {}", e)))
+                    .map_err(|e| sdk_error("Failed to ingest batch", &e))
             },
             |env, result| match result {
                 Some(offset_id) => {
@@ -635,9 +651,10 @@ impl ZerobusStream {
                     .as_ref()
                     .ok_or_else(|| napi::Error::from_reason("Stream has been closed"))?;
 
-                stream_ref.wait_for_offset(offset).await.map_err(|e| {
-                    napi::Error::from_reason(format!("Failed to wait for offset: {}", e))
-                })
+                stream_ref
+                    .wait_for_offset(offset)
+                    .await
+                    .map_err(|e| sdk_error("Failed to wait for offset", &e))
             },
             |_env, _| Ok(()),
         )
@@ -667,7 +684,7 @@ impl ZerobusStream {
         stream
             .flush()
             .await
-            .map_err(|e| Error::from_reason(format!("Failed to flush stream: {}", e)))
+            .map_err(|e| sdk_error("Failed to flush stream", &e))
     }
 
     /// Closes the stream gracefully.
@@ -687,7 +704,7 @@ impl ZerobusStream {
             stream
                 .close()
                 .await
-                .map_err(|e| Error::from_reason(format!("Failed to close stream: {}", e)))?;
+                .map_err(|e| sdk_error("Failed to close stream", &e))?;
         }
         Ok(())
     }
@@ -711,7 +728,7 @@ impl ZerobusStream {
         let unacked = stream
             .get_unacked_records()
             .await
-            .map_err(|e| Error::from_reason(format!("Failed to get unacked records: {}", e)))?;
+            .map_err(|e| sdk_error("Failed to get unacked records", &e))?;
 
         unacked.into_iter().map(record_payload_to_buffer).collect()
     }
@@ -753,7 +770,7 @@ impl ZerobusStream {
         let unacked_batches = stream
             .get_unacked_batches()
             .await
-            .map_err(|e| Error::from_reason(format!("Failed to get unacked batches: {}", e)))?;
+            .map_err(|e| sdk_error("Failed to get unacked batches", &e))?;
 
         unacked_batches
             .into_iter()
@@ -918,7 +935,7 @@ pub async fn get_token(
         &SchemaFetchOptions::default(),
     )
     .await
-    .map_err(|e| Error::from_reason(format!("Failed to get token: {}", e)))?;
+    .map_err(|e| sdk_error("Failed to get token", &e))?;
     let expires_at_ms = token
         .expires_at
         .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
@@ -1210,7 +1227,7 @@ impl ZerobusSdk {
             .inner
             .recreate_stream(rust_stream)
             .await
-            .map_err(|e| Error::from_reason(format!("Failed to recreate stream: {}", e)))?;
+            .map_err(|e| sdk_error("Failed to recreate stream", &e))?;
 
         Ok(ZerobusStream {
             inner: Arc::new(Mutex::new(Some(new_rust_stream))),
@@ -1478,7 +1495,7 @@ impl StreamRequest {
         let stream = builder
             .build()
             .await
-            .map_err(|e| napi::Error::from_reason(format!("Failed to create stream: {}", e)))?;
+            .map_err(|e| sdk_error("Failed to create stream", &e))?;
 
         Ok(ZerobusStream {
             inner: Arc::new(Mutex::new(Some(stream))),
@@ -1837,7 +1854,7 @@ impl ZerobusArrowStream {
                 stream_ref
                     .ingest_ipc_batch(Bytes::from(buffer_vec))
                     .await
-                    .map_err(|e| napi::Error::from_reason(format!("Failed to ingest batch: {}", e)))
+                    .map_err(|e| sdk_error("Failed to ingest batch", &e))
             },
             |env, offset_id| {
                 let global: JsGlobal = env.get_global()?;
@@ -1868,9 +1885,10 @@ impl ZerobusArrowStream {
                     .as_ref()
                     .ok_or_else(|| napi::Error::from_reason("Arrow stream has been closed"))?;
 
-                stream_ref.wait_for_offset(offset).await.map_err(|e| {
-                    napi::Error::from_reason(format!("Failed to wait for offset: {}", e))
-                })
+                stream_ref
+                    .wait_for_offset(offset)
+                    .await
+                    .map_err(|e| sdk_error("Failed to wait for offset", &e))
             },
             |_env, _| Ok(()),
         )
@@ -1887,7 +1905,7 @@ impl ZerobusArrowStream {
         stream
             .flush()
             .await
-            .map_err(|e| Error::from_reason(format!("Failed to flush arrow stream: {}", e)))
+            .map_err(|e| sdk_error("Failed to flush arrow stream", &e))
     }
 
     /// Closes the stream gracefully.
@@ -1898,7 +1916,7 @@ impl ZerobusArrowStream {
             stream
                 .close()
                 .await
-                .map_err(|e| Error::from_reason(format!("Failed to close arrow stream: {}", e)))?;
+                .map_err(|e| sdk_error("Failed to close arrow stream", &e))?;
         }
         Ok(())
     }
@@ -1944,7 +1962,7 @@ impl ZerobusArrowStream {
         let batches = stream
             .get_unacked_batches()
             .await
-            .map_err(|e| Error::from_reason(format!("Failed to get unacked batches: {}", e)))?;
+            .map_err(|e| sdk_error("Failed to get unacked batches", &e))?;
 
         // Convert each RecordBatch back to IPC format
         batches
@@ -2070,9 +2088,10 @@ impl ZerobusSdk {
                 }
                 builder = builder.compression(ipc_compression);
 
-                let stream = builder.build_arrow().await.map_err(|e| {
-                    napi::Error::from_reason(format!("Failed to create arrow stream: {}", e))
-                })?;
+                let stream = builder
+                    .build_arrow()
+                    .await
+                    .map_err(|e| sdk_error("Failed to create arrow stream", &e))?;
 
                 Ok(ZerobusArrowStream {
                     inner: Arc::new(Mutex::new(Some(stream))),
@@ -2107,7 +2126,7 @@ impl ZerobusSdk {
             .inner
             .recreate_arrow_stream(rust_stream)
             .await
-            .map_err(|e| Error::from_reason(format!("Failed to recreate arrow stream: {}", e)))?;
+            .map_err(|e| sdk_error("Failed to recreate arrow stream", &e))?;
 
         Ok(ZerobusArrowStream {
             inner: Arc::new(Mutex::new(Some(new_rust_stream))),
