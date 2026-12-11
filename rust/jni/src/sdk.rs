@@ -26,7 +26,14 @@ use jni::JNIEnv;
 use std::sync::Arc;
 
 /// Native ABI version; bump in lockstep with Java's `NativeLoader.EXPECTED_NATIVE_ABI` whenever
-/// native method signatures change, so a stale library is rejected at load.
+/// native method signatures change, or the Java members this crate reads from option objects
+/// change, so a stale library is rejected at load. A version that no release has shipped yet can
+/// absorb further such changes instead of being bumped again; a shipped one cannot.
+///
+/// History: 3 -> 4 added persistent streams, the `nativeGetToken` method and PAT creation
+/// (Java 1.10.0). 4 -> 5 added the `createRetries()` (`OptionalInt`) read on the stream option
+/// objects, which persistent streams use too, and the testing-only `nativeCreateNoTls` export
+/// (behind the `testing` feature). Version 5 has not shipped yet.
 const NATIVE_ABI_VERSION: jint = 5;
 
 /// # JNI Signature
@@ -910,7 +917,7 @@ fn create_stream<'local>(
                 }
             };
             if let Some(opts) = extracted_options {
-                builder = apply_stream_options(builder, opts);
+                builder = apply_stream_options(builder, opts)?;
             }
 
             let stream = builder.build().await?;
@@ -1257,7 +1264,7 @@ fn create_arrow_stream<'local>(
             let builder = auth.apply(sdk_arc.stream_builder().table(table_name));
             let mut builder = builder.arrow(schema);
             if let Some(opts) = extracted_options {
-                builder = apply_arrow_stream_options(builder, opts);
+                builder = apply_arrow_stream_options(builder, opts)?;
             }
 
             let stream = builder.build_arrow().await?;

@@ -1,5 +1,7 @@
 package com.databricks.zerobus;
 
+import java.util.OptionalInt;
+
 /**
  * Configuration options for Arrow Flight streams.
  *
@@ -26,6 +28,7 @@ public class ArrowStreamConfigurationOptions {
   private long recoveryTimeoutMs = 15000;
   private long recoveryBackoffMs = 2000;
   private int recoveryRetries = 4;
+  private OptionalInt createRetries = OptionalInt.empty();
   private long serverLackOfAckTimeoutMs = 60000;
   private long flushTimeoutMs = 300000;
   private long connectionTimeoutMs = 30000;
@@ -40,6 +43,7 @@ public class ArrowStreamConfigurationOptions {
       long recoveryTimeoutMs,
       long recoveryBackoffMs,
       int recoveryRetries,
+      OptionalInt createRetries,
       long serverLackOfAckTimeoutMs,
       long flushTimeoutMs,
       long connectionTimeoutMs,
@@ -50,6 +54,7 @@ public class ArrowStreamConfigurationOptions {
     this.recoveryTimeoutMs = recoveryTimeoutMs;
     this.recoveryBackoffMs = recoveryBackoffMs;
     this.recoveryRetries = recoveryRetries;
+    this.createRetries = createRetries;
     this.serverLackOfAckTimeoutMs = serverLackOfAckTimeoutMs;
     this.flushTimeoutMs = flushTimeoutMs;
     this.connectionTimeoutMs = connectionTimeoutMs;
@@ -73,7 +78,8 @@ public class ArrowStreamConfigurationOptions {
    * Returns whether automatic recovery is enabled.
    *
    * <p>When enabled, the SDK will automatically attempt to recover from stream failures by
-   * reconnecting and resending unacknowledged batches.
+   * reconnecting and resending unacknowledged batches. When disabled, the first open of a stream is
+   * not retried unless {@link #createRetries()} is set.
    *
    * @return true if automatic recovery is enabled, false otherwise
    */
@@ -112,10 +118,32 @@ public class ArrowStreamConfigurationOptions {
   /**
    * Returns the maximum number of recovery attempts.
    *
+   * <p>Unless {@link #createRetries()} is set, this also bounds the retries of the first open of a
+   * stream, when recovery is enabled.
+   *
    * @return the maximum number of recovery attempts
    */
   public int recoveryRetries() {
     return this.recoveryRetries;
+  }
+
+  /**
+   * Returns the number of retries for the first open of a stream, if set.
+   *
+   * <p>The first open is the connection made when the stream is created. When this value is unset
+   * (the default), the first open uses {@link #recoveryRetries()} if {@link #recovery()} is true,
+   * and makes a single attempt if it is false. When set, it is the number of retries for the first
+   * open whether or not recovery is enabled. A value of {@code 0} fails a refused open at once,
+   * including an authentication rejection, without the one-time credential refresh. Reconnects
+   * after the stream is open still follow {@link #recovery()} and {@link #recoveryRetries()}.
+   *
+   * <p>A stream opened by {@code ZerobusSdk.recreateArrowStream} is a first open too. It is created
+   * through the stored options, so this value applies to it.
+   *
+   * @return the first-open retry count, or an empty {@link OptionalInt} if unset
+   */
+  public OptionalInt createRetries() {
+    return this.createRetries;
   }
 
   /**
@@ -183,6 +211,7 @@ public class ArrowStreamConfigurationOptions {
    *   <li>recoveryTimeoutMs: 15000
    *   <li>recoveryBackoffMs: 2000
    *   <li>recoveryRetries: 4
+   *   <li>createRetries: unset (the first open uses recoveryRetries when recovery is enabled)
    *   <li>serverLackOfAckTimeoutMs: 60000
    *   <li>flushTimeoutMs: 300000
    *   <li>connectionTimeoutMs: 30000
@@ -219,6 +248,7 @@ public class ArrowStreamConfigurationOptions {
     private long recoveryTimeoutMs = defaults.recoveryTimeoutMs;
     private long recoveryBackoffMs = defaults.recoveryBackoffMs;
     private int recoveryRetries = defaults.recoveryRetries;
+    private OptionalInt createRetries = defaults.createRetries;
     private long serverLackOfAckTimeoutMs = defaults.serverLackOfAckTimeoutMs;
     private long flushTimeoutMs = defaults.flushTimeoutMs;
     private long connectionTimeoutMs = defaults.connectionTimeoutMs;
@@ -240,6 +270,9 @@ public class ArrowStreamConfigurationOptions {
 
     /**
      * Sets whether automatic recovery is enabled.
+     *
+     * <p>When disabled, the first open of a stream is not retried unless {@code createRetries} is
+     * set.
      *
      * @param recovery true to enable automatic recovery, false to disable
      * @return this builder for method chaining
@@ -284,11 +317,46 @@ public class ArrowStreamConfigurationOptions {
     /**
      * Sets the maximum number of recovery attempts.
      *
+     * <p>Unless {@link #setCreateRetries(int)} is set, this also bounds the retries of the first
+     * open of a stream, when recovery is enabled.
+     *
      * @param recoveryRetries the maximum number of recovery attempts
      * @return this builder for method chaining
      */
     public ArrowStreamConfigurationOptionsBuilder setRecoveryRetries(int recoveryRetries) {
       this.recoveryRetries = recoveryRetries;
+      return this;
+    }
+
+    /**
+     * Sets the number of retries for the first open of a stream.
+     *
+     * <p>The first open is the connection made when the stream is created. Leave this unset (the
+     * default) to use {@link #setRecoveryRetries(int)} when recovery is enabled, or a single
+     * attempt when it is disabled. A value of {@code 0} fails a refused open at once, including an
+     * authentication rejection, without the one-time credential refresh, while reconnects after the
+     * stream is open still follow {@link #setRecovery(boolean)} and {@link
+     * #setRecoveryRetries(int)}. A stream opened by {@code ZerobusSdk.recreateArrowStream} is a
+     * first open too, so this value applies to it.
+     *
+     * <p><b>Duration:</b> each retry waits between {@code recoveryBackoffMs} and twice that (2 to 4
+     * s by default). A longer server RetryInfo delay, or a token endpoint's {@code Retry-After}
+     * after a 408 or 429 (honored up to 60 s), takes its place in both. Without a longer server
+     * delay, {@code n} retries wait between {@code n} and {@code 2n} times {@code
+     * recoveryBackoffMs} in total, plus the time spent on attempts. To keep retrying for about 60 s
+     * with the default backoff, set {@code n} to at least 30, because each wait can be as short as
+     * 2 s, or raise {@code recoveryBackoffMs}.
+     *
+     * @param createRetries the number of retries for the first open, zero or more
+     * @return this builder for method chaining
+     * @throws IllegalArgumentException if {@code createRetries} is negative
+     */
+    public ArrowStreamConfigurationOptionsBuilder setCreateRetries(int createRetries) {
+      if (createRetries < 0) {
+        throw new IllegalArgumentException(
+            "createRetries must not be negative, got: " + createRetries);
+      }
+      this.createRetries = OptionalInt.of(createRetries);
       return this;
     }
 
@@ -373,6 +441,7 @@ public class ArrowStreamConfigurationOptions {
           this.recoveryTimeoutMs,
           this.recoveryBackoffMs,
           this.recoveryRetries,
+          this.createRetries,
           this.serverLackOfAckTimeoutMs,
           this.flushTimeoutMs,
           this.connectionTimeoutMs,

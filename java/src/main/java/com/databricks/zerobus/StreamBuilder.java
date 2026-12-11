@@ -47,6 +47,9 @@ public final class StreamBuilder {
   private Integer recoveryTimeoutMs;
   private Integer recoveryBackoffMs;
   private Integer recoveryRetries;
+  // Null means unset: the first open then uses recoveryRetries (when recovery is on) or a single
+  // attempt (when it is off). Zero is a real value and is kept distinct from unset.
+  private Integer createRetries;
   private Integer serverLackOfAckTimeoutMs;
   private Integer flushTimeoutMs;
   private AckCallback ackCallback;
@@ -146,6 +149,9 @@ public final class StreamBuilder {
   /**
    * Enables or disables automatic stream recovery.
    *
+   * <p>When disabled, the first open of a stream is not retried unless {@link #createRetries(int)}
+   * is set.
+   *
    * @param recovery true to enable automatic recovery, false to disable
    * @return this builder for method chaining
    */
@@ -188,12 +194,44 @@ public final class StreamBuilder {
   /**
    * Sets the maximum number of recovery attempts.
    *
+   * <p>Unless {@link #createRetries(int)} is set, this also bounds the retries of the first open of
+   * a stream, when recovery is enabled.
+   *
    * @param recoveryRetries the maximum number of recovery attempts
    * @return this builder for method chaining
    * @throws IllegalArgumentException if {@code recoveryRetries} is negative
    */
   public StreamBuilder recoveryRetries(int recoveryRetries) {
     this.recoveryRetries = requireNonNegative(recoveryRetries, "recoveryRetries");
+    return this;
+  }
+
+  /**
+   * Sets the number of retries for the first open of a stream.
+   *
+   * <p>The first open is the connection made when the stream is created. Leave this unset (the
+   * default) to use {@link #recoveryRetries(int)} when recovery is enabled, or a single attempt
+   * when it is disabled. A value of {@code 0} fails a refused open at once, including an
+   * authentication rejection, without the one-time credential refresh. Reconnects after the stream
+   * is open still follow {@link #recovery(boolean)} and {@link #recoveryRetries(int)}.
+   *
+   * <p>A stream opened by {@code ZerobusSdk.recreateStream} or {@code
+   * ZerobusSdk.recreateArrowStream} is a first open too, so this value applies to it.
+   *
+   * <p><b>Duration:</b> each retry waits between {@code recoveryBackoffMs} and twice that (2 to 4 s
+   * by default). A longer server RetryInfo delay, or a token endpoint's {@code Retry-After} after a
+   * 408 or 429 (honored up to 60 s), takes its place in both. Without a longer server delay, {@code
+   * n} retries wait between {@code n} and {@code 2n} times {@code recoveryBackoffMs} in total, plus
+   * the time spent on attempts. To keep retrying for about 60 s with the default backoff, set
+   * {@code n} to at least 30, because each wait can be as short as 2 s, or raise {@code
+   * recoveryBackoffMs}.
+   *
+   * @param createRetries the number of retries for the first open, zero or more
+   * @return this builder for method chaining
+   * @throws IllegalArgumentException if {@code createRetries} is negative
+   */
+  public StreamBuilder createRetries(int createRetries) {
+    this.createRetries = requireNonNegative(createRetries, "createRetries");
     return this;
   }
 
@@ -388,6 +426,9 @@ public final class StreamBuilder {
     if (recoveryRetries != null) {
       builder.setRecoveryRetries(recoveryRetries);
     }
+    if (createRetries != null) {
+      builder.setCreateRetries(createRetries);
+    }
     if (serverLackOfAckTimeoutMs != null) {
       builder.setServerLackOfAckTimeoutMs(serverLackOfAckTimeoutMs);
     }
@@ -561,6 +602,9 @@ public final class StreamBuilder {
       }
       if (base.recoveryRetries != null) {
         builder.setRecoveryRetries(base.recoveryRetries);
+      }
+      if (base.createRetries != null) {
+        builder.setCreateRetries(base.createRetries);
       }
       if (base.serverLackOfAckTimeoutMs != null) {
         builder.setServerLackOfAckTimeoutMs(base.serverLackOfAckTimeoutMs);
