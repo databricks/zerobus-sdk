@@ -24,6 +24,18 @@ public class NativeAbiTests
         AssertSize(FfiStructKind.Token, Marshal.SizeOf<CZerobusToken>());
     }
 
+    [Test]
+    public void CheckAbiVersion_MismatchedLibrary_ThrowsNonRetryableException()
+    {
+        Assert.DoesNotThrow(() => NativeMethods.CheckAbiVersion(NativeMethods.ExpectedFfiAbiVersion));
+
+        var ex = Assert.Throws<ZerobusException>(
+            () => NativeMethods.CheckAbiVersion(NativeMethods.ExpectedFfiAbiVersion + 1));
+        Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.Message, Does.Contain("expected ABI version 1"));
+        Assert.That(ex.Message, Does.Contain("found 2"));
+    }
+
     private static void AssertSize(int kind, int mirrorSize)
     {
         var nativeSize = (ulong)NativeMethods.FfiStructSize(kind);

@@ -6,8 +6,13 @@
 #include <zerobus.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
+
+#include "detail/ffi_util.hpp"
+#include "zerobus/error.hpp"
 
 // zerobus.h declares its C API inside namespace zerobus for C++ consumers.
 using namespace zerobus;
@@ -50,6 +55,40 @@ int main() {
               "CArrowBatchArray");
   expect_size(ZEROBUS_STRUCT_TOKEN, sizeof(CZerobusToken), "CZerobusToken");
   expect_size(ZEROBUS_STRUCT_IDP_TOKEN, sizeof(CIdpToken), "CIdpToken");
+
+  // The SDK builder's load-time check: the expected version passes; another
+  // version throws a non-retryable exception that names both versions.
+  {
+    bool threw = false;
+    try {
+      detail::check_ffi_abi_version(ZEROBUS_FFI_ABI_VERSION);
+    } catch (const ZerobusException&) {
+      threw = true;
+    }
+    if (threw) {
+      fail("check_ffi_abi_version rejected the expected ABI version");
+    }
+  }
+  {
+    bool threw = false;
+    try {
+      detail::check_ffi_abi_version(
+          static_cast<std::uint32_t>(ZEROBUS_FFI_ABI_VERSION + 1));
+    } catch (const ZerobusException& e) {
+      threw = true;
+      if (e.is_retryable()) {
+        fail("ABI mismatch exception must be non-retryable");
+      }
+      const std::string msg(e.what());
+      if (msg.find("expected ABI version 1") == std::string::npos ||
+          msg.find("found 2") == std::string::npos) {
+        fail("ABI mismatch message must name both versions");
+      }
+    }
+    if (!threw) {
+      fail("check_ffi_abi_version accepted a mismatched ABI version");
+    }
+  }
 
   if (g_failures != 0) {
     std::fprintf(stderr, "%d check(s) failed.\n", g_failures);
