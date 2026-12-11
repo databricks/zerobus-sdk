@@ -21,6 +21,7 @@ From `rust/`: `make build` / `build-release`, `build-ffi` (rebuilds `zerobus.h`)
 - **Regenerate the header after FFI changes.** `ffi/build.rs` writes `zerobus.h`. After editing `rust/ffi/src`, run `cargo build -p zerobus-ffi` and commit it. A non-additive change breaks Go/C++/.NET — treat it as public-API.
 - **Don't let rustfmt reorder `ffi/src/lib.rs`.** The comments between `mod` lines block alphabetizing; that order is the header's declaration order.
 - **Keep the JNI ABI version in sync.** Bump `NATIVE_ABI_VERSION` (`jni/src/sdk.rs`) and `EXPECTED_NATIVE_ABI` (`NativeLoader.java`) together on any native-signature change; a mismatch is rejected at load.
+- **Keep the FFI ABI version in sync.** Bump `ZEROBUS_FFI_ABI_VERSION` (`ffi/src/version.rs`) on any breaking struct-layout or signature change, together with `expectedFfiAbiVersion` (`go/ffi.go`) and `ExpectedFfiAbiVersion` (`dotnet/src/Zerobus/Native/NativeBindings.cs`); C++ reads the header define. A new `ZEROBUS_STRUCT_*` kind also goes in the Go preamble defines and .NET `FfiStructKind`.
 - **Leave `panic = "unwind"` (root `[profile.release]`).** `panic = "abort"` turns the FFI `catch_unwind` guards into process aborts, and Cargo ignores member-crate profiles.
 - **No ambient runtime** — the FFI and JNI crates each run their own tokio runtime.
 
