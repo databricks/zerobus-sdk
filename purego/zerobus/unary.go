@@ -505,6 +505,9 @@ type ValidationError struct {
 	problem        string
 }
 
+// IsRetryable reports false: the same input fails the same check again.
+func (*ValidationError) IsRetryable() bool { return false }
+
 // Error returns the validation message without the "zerobus: <Op>: " prefix
 // that the wrapping *Error adds.
 func (e *ValidationError) Error() string {
