@@ -2,6 +2,7 @@ package zerobus
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -27,10 +28,10 @@ func TestFfiStructSizesMatchGoMirrors(t *testing.T) {
 	}
 }
 
-// TestCheckFfiAbiVersionRejectsAMismatchedLibrary pins the load-time check: a
+// TestCheckFfiAbiVersionRejectsMismatchedVersion pins the load-time check: a
 // library that reports another ABI version gives a non-retryable error that
 // names both versions; the expected version passes.
-func TestCheckFfiAbiVersionRejectsAMismatchedLibrary(t *testing.T) {
+func TestCheckFfiAbiVersionRejectsMismatchedVersion(t *testing.T) {
 	if err := checkFfiAbiVersion(expectedFfiAbiVersion); err != nil {
 		t.Fatalf("expected ABI version %d to pass, got %v", expectedFfiAbiVersion, err)
 	}
@@ -43,9 +44,9 @@ func TestCheckFfiAbiVersionRejectsAMismatchedLibrary(t *testing.T) {
 	if zerr.IsRetryable {
 		t.Error("expected an ABI mismatch to be non-retryable")
 	}
-	for _, want := range []string{"expected ABI version 1", "found 2"} {
-		if !strings.Contains(zerr.Message, want) {
-			t.Errorf("expected the message to contain %q, got %q", want, zerr.Message)
-		}
+	want := fmt.Sprintf("expected ABI version %d, found %d",
+		expectedFfiAbiVersion, expectedFfiAbiVersion+1)
+	if !strings.Contains(zerr.Message, want) {
+		t.Errorf("expected the message to contain %q, got %q", want, zerr.Message)
 	}
 }
