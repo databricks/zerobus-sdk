@@ -199,9 +199,10 @@ pub(crate) unsafe fn c_str_to_string(c_str: *const c_char) -> Result<String, &'s
 
 /// Smallest `struct_size` accepted for `CStreamConfigurationOptions`: the end
 /// of `ack_user_data`, its last field when `struct_size` was added. Keep this
-/// value when appending a field, and give the new field a default in
+/// value when appending a field, give the new field a default in
 /// `default_stream_configuration_options`, which fills fields a smaller
-/// caller struct does not cover.
+/// caller struct does not cover, and add a new `bool` field to the
+/// `bool_fields` list in `read_stream_configuration_options`.
 pub(crate) const STREAM_CONFIGURATION_OPTIONS_MIN_SIZE: usize =
     std::mem::offset_of!(CStreamConfigurationOptions, ack_user_data)
         + std::mem::size_of::<*mut std::ffi::c_void>();
