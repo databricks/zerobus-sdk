@@ -36,8 +36,7 @@ namespace zerobus {
 #define ZEROBUS_FEATURE_EOS (1 << 1)
 
 /**
- * Kinds accepted by `zerobus_ffi_struct_size`, one per public struct a caller
- * can mirror by value.
+ * `CResult`.
  */
 #define ZEROBUS_STRUCT_RESULT 1
 
@@ -1413,26 +1412,31 @@ void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 
 /**
  * Returns the library version as a static NUL-terminated string. The caller
- * must not free it.
+ * must not free it. Safe to call from any thread, before any other call.
  */
 const char *zerobus_ffi_version(void);
 
 /**
  * Returns the ABI version of the library. Callers compare it with the
- * `ZEROBUS_FFI_ABI_VERSION` they were built against.
+ * `ZEROBUS_FFI_ABI_VERSION` they were built against. A different value means
+ * the library does not match this header; do not call other functions. Safe
+ * to call from any thread, before any other call.
  */
 uint32_t zerobus_ffi_abi_version(void);
 
 /**
  * Returns the feature bits of the features compiled into the library, from
  * the `ZEROBUS_FEATURE_*` values. Bits for features not compiled in are
- * clear. Unknown bits are reserved; callers must ignore them.
+ * clear. Unknown bits are reserved; callers must ignore them. Safe to call
+ * from any thread, before any other call.
  */
 uint64_t zerobus_ffi_features(void);
 
 /**
- * Returns the size in bytes of the public struct selected by `kind`, or 0 for
- * an unknown kind.
+ * Returns the size in bytes of the public struct selected by `kind`, one of
+ * the `ZEROBUS_STRUCT_*` values (one per public struct a caller can mirror by
+ * value), or 0 for an unknown kind. Safe to call from any thread, before any
+ * other call.
  */
 uintptr_t zerobus_ffi_struct_size(int32_t kind);
 

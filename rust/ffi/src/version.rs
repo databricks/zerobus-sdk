@@ -24,8 +24,7 @@ pub const ZEROBUS_FEATURE_PAT_AUTH: u64 = 1 << 0;
 /// Feature bit for the persistent stream entry points (the `eos` feature).
 pub const ZEROBUS_FEATURE_EOS: u64 = 1 << 1;
 
-/// Kinds accepted by `zerobus_ffi_struct_size`, one per public struct a caller
-/// can mirror by value.
+/// `CResult`.
 pub const ZEROBUS_STRUCT_RESULT: i32 = 1;
 /// `CStreamConfigurationOptions`.
 pub const ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS: i32 = 2;
@@ -47,7 +46,7 @@ pub const ZEROBUS_STRUCT_TOKEN: i32 = 9;
 pub const ZEROBUS_STRUCT_IDP_TOKEN: i32 = 10;
 
 /// Returns the library version as a static NUL-terminated string. The caller
-/// must not free it.
+/// must not free it. Safe to call from any thread, before any other call.
 // Not wrapped in `ffi_guard`: the body returns a static string and cannot panic.
 #[no_mangle]
 pub extern "C" fn zerobus_ffi_version() -> *const c_char {
@@ -55,7 +54,9 @@ pub extern "C" fn zerobus_ffi_version() -> *const c_char {
 }
 
 /// Returns the ABI version of the library. Callers compare it with the
-/// `ZEROBUS_FFI_ABI_VERSION` they were built against.
+/// `ZEROBUS_FFI_ABI_VERSION` they were built against. A different value means
+/// the library does not match this header; do not call other functions. Safe
+/// to call from any thread, before any other call.
 // Not wrapped in `ffi_guard`: the body returns a constant and cannot panic.
 #[no_mangle]
 pub extern "C" fn zerobus_ffi_abi_version() -> u32 {
@@ -64,7 +65,8 @@ pub extern "C" fn zerobus_ffi_abi_version() -> u32 {
 
 /// Returns the feature bits of the features compiled into the library, from
 /// the `ZEROBUS_FEATURE_*` values. Bits for features not compiled in are
-/// clear. Unknown bits are reserved; callers must ignore them.
+/// clear. Unknown bits are reserved; callers must ignore them. Safe to call
+/// from any thread, before any other call.
 // Not wrapped in `ffi_guard`: the body only combines constants and cannot panic.
 #[no_mangle]
 pub extern "C" fn zerobus_ffi_features() -> u64 {
@@ -78,8 +80,10 @@ pub extern "C" fn zerobus_ffi_features() -> u64 {
     features
 }
 
-/// Returns the size in bytes of the public struct selected by `kind`, or 0 for
-/// an unknown kind.
+/// Returns the size in bytes of the public struct selected by `kind`, one of
+/// the `ZEROBUS_STRUCT_*` values (one per public struct a caller can mirror by
+/// value), or 0 for an unknown kind. Safe to call from any thread, before any
+/// other call.
 // Not wrapped in `ffi_guard`: the body is a pure match over constants and cannot panic.
 #[no_mangle]
 pub extern "C" fn zerobus_ffi_struct_size(kind: i32) -> usize {

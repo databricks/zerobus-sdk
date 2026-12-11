@@ -3264,7 +3264,7 @@ fn record_bytes_accepts_a_null_pointer_for_an_empty_record() {
 
 #[test]
 fn ffi_version_matches_the_package_version_and_is_nul_terminated() {
-    let version = unsafe { std::ffi::CStr::from_ptr(zerobus_ffi_version()) }
+    let version = unsafe { CStr::from_ptr(zerobus_ffi_version()) }
         .to_str()
         .expect("version string must be valid UTF-8");
     assert_eq!(version, env!("CARGO_PKG_VERSION"));

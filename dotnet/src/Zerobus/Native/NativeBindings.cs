@@ -196,8 +196,11 @@ internal static partial class NativeMethods
 
     /// <summary>
     /// ABI version this SDK is built against. Must match the
-    /// ZEROBUS_FFI_ABI_VERSION define in zerobus.h; the static constructor
-    /// fails fast when the loaded native library reports a different one.
+    /// ZEROBUS_FFI_ABI_VERSION define in zerobus.h. The static constructor
+    /// throws a ZerobusException when the loaded native library reports a
+    /// different one or has no ABI version export, so callers see a
+    /// TypeInitializationException with that ZerobusException as its inner
+    /// exception.
     /// </summary>
     internal const uint ExpectedFfiAbiVersion = 1;
 
