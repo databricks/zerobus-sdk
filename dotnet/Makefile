@@ -2,6 +2,9 @@
 
 .PHONY: help build build-rust build-dotnet clean fmt fmt-dotnet fmt-rust lint lint-dotnet lint-rust check test test-dotnet test-rust examples release
 
+# Lint and test the FFI with the features build_native.sh ships it with.
+FFI_FEATURES := pat-auth
+
 help:
 	@echo "Available targets:"
 	@echo "  make build          - Build both Rust FFI and .NET SDK"
@@ -60,7 +63,7 @@ lint-dotnet:
 
 lint-rust:
 	@echo "Linting Rust code..."
-	cd ../rust/ffi && cargo clippy --all -- -D warnings
+	cd ../rust/ffi && cargo clippy --all --features $(FFI_FEATURES) -- -D warnings
 
 check: fmt lint
 
@@ -68,9 +71,9 @@ test: test-rust test-dotnet
 
 test-rust:
 	@echo "Running Rust tests..."
-	cd ../rust/ffi && cargo test -- --test-threads=1
+	cd ../rust/ffi && cargo test --features $(FFI_FEATURES) -- --test-threads=1
 
-test-dotnet:
+test-dotnet: build-rust
 	@echo "Running .NET unit tests..."
 	dotnet test -p:SkipNativeBuild=true
 	@echo "✓ All .NET tests passed"
@@ -80,4 +83,5 @@ examples: build
 	dotnet build examples/JsonSingle
 	dotnet build examples/JsonBatch
 	dotnet build examples/ProtoSingle
+	dotnet build examples/JsonPat
 	@echo "✓ Examples built successfully"

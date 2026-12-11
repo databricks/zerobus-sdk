@@ -11,6 +11,14 @@
   streams, with its expiry, to authenticate Zerobus' other [API
   protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
   (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
+- Added personal access token (PAT) authentication (Private Preview). PAT
+  authentication for Zerobus requires server-side enablement. Pass a Databricks
+  PAT created with the `zerobus` API scope to the new `*WithPersonalAccessToken`
+  stream factories. The token is sent as a bearer token and cannot be refreshed,
+  so an expired or revoked token fails stream creation or recovery with a non-retryable
+  `ZerobusException`. Uses the FFI's new `zerobus_sdk_create_stream_with_pat` and
+  `zerobus_sdk_create_stream_with_pat_async` entry points. See the new
+  `examples/JsonPat` example.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `RecoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
@@ -92,9 +100,15 @@
 
 - Made the .NET release workflow build-only, consistent with the other SDKs. It now packs the NuGet package and uploads it as an artifact; publishing and the GitHub Release happen downstream.
 - Pin the full NuGet restore graph with `packages.lock.json` and fail CI restore when the lock files are stale (`RestoreLockedMode`).
+- The bundled native libraries are built with the FFI's `pat-auth` feature, which exports the personal access token entry points.
 
 ### API Changes
 
 - Added static `ZerobusSdk.GetToken(string workspaceUrl, string tableName, string clientId, string clientSecret, string workspaceId)`
   and the `OAuthToken` class (`AccessToken`, `ExpiresAt`). Tracks the new FFI
   functions `zerobus_get_token` and `zerobus_free_token`.
+- Added `ZerobusSdk.CreateStreamWithPersonalAccessToken`,
+  `CreateJsonStreamWithPersonalAccessToken`, and
+  `CreateProtoStreamWithPersonalAccessToken`, each with an `Async` variant
+  (Private Preview). They throw `ArgumentNullException` for a `null` token and a
+  non-retryable `ZerobusException` for an empty one.

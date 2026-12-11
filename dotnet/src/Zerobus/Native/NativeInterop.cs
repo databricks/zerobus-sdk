@@ -14,6 +14,7 @@ namespace Databricks.Zerobus.Native;
 internal static class NativeInterop
 {
     private const int StackAllocThresholdBytes = 4096;
+    private const string MissingPatFeatureMessage = "The native Zerobus library was built without the 'pat-auth' feature. Rebuild it with --features pat-auth to use personal access token authentication.";
 
     private static readonly ulong MaxUnixTimeMs = (ulong)DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
 
@@ -200,6 +201,122 @@ internal static class NativeInterop
         return tcs.Task;
     }
 
+
+    /// <summary>
+    /// Creates a stream with a personal access token.
+    /// </summary>
+    public static unsafe IntPtr SdkCreateStreamWithPersonalAccessToken(
+        IntPtr sdkPtr,
+        string tableName,
+        ReadOnlySpan<byte> descriptorProto,
+        string token,
+        ref CStreamConfigurationOptions options)
+    {
+        var result = new CResult();
+        IntPtr ptr;
+
+        try
+        {
+            fixed (byte* descPtr = descriptorProto)
+            {
+                ptr = NativeMethods.SdkCreateStreamWithPersonalAccessToken(
+                    sdkPtr,
+                    tableName,
+                    descPtr,
+                    (nuint)descriptorProto.Length,
+                    token,
+                    ref options,
+                    ref result);
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false);
+        }
+
+        if (ptr == IntPtr.Zero)
+        {
+            var ex = ToException(ref result);
+            throw ex ?? new ZerobusException("Failed to create stream with personal access token", isRetryable: false);
+        }
+
+        return ptr;
+    }
+
+    /// <summary>
+    /// Creates a stream with a personal access token asynchronously.
+    /// Returns immediately; the returned <see cref="Task{IntPtr}"/> completes on the Tokio
+    /// thread when stream creation succeeds or fails.
+    /// </summary>
+    /// <remarks>
+    /// <paramref name="descriptorProto"/> and <paramref name="token"/> are copied by Rust
+    /// before this method returns, so neither needs to remain valid after the call.
+    /// </remarks>
+    public static unsafe Task<IntPtr> SdkCreateStreamWithPersonalAccessTokenAsync(
+        IntPtr sdkPtr,
+        string tableName,
+        ReadOnlySpan<byte> descriptorProto,
+        string token,
+        ref CStreamConfigurationOptions options)
+    {
+        var tcs = new TaskCompletionSource<IntPtr>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        CreateStreamAsyncCallback callbackDelegate = (stream, result, _) =>
+        {
+            ApplyResult(tcs, (CResult*)result, stream);
+        };
+
+        var handle = GCHandle.Alloc(callbackDelegate);
+
+        try
+        {
+            fixed (byte* descPtr = descriptorProto)
+            {
+                var result = new CResult();
+                bool scheduled;
+                try
+                {
+                    scheduled = NativeMethods.SdkCreateStreamWithPersonalAccessTokenAsync(
+                        sdkPtr,
+                        tableName,
+                        descPtr,
+                        (nuint)descriptorProto.Length,
+                        token,
+                        ref options,
+                        callbackDelegate,
+                        IntPtr.Zero,
+                        ref result);
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false);
+                }
+
+                if (!scheduled)
+                {
+                    var ex = ToException(ref result)
+                             ?? new ZerobusException("Failed to schedule async stream creation with personal access token", isRetryable: false);
+                    tcs.TrySetException(ex);
+                }
+            }
+        }
+        catch
+        {
+            // The completion continuation has not been registered yet.
+            handle.Free();
+            throw;
+        }
+
+        _ = tcs.Task.ContinueWith(
+            _ =>
+            {
+                if (handle.IsAllocated)
+                    handle.Free();
+            },
+            TaskContinuationOptions.ExecuteSynchronously);
+
+        return tcs.Task;
+    }
 
     /// <summary>
     /// Creates a stream with a custom headers provider callback.

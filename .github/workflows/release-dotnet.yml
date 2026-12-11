@@ -65,6 +65,10 @@ jobs:
       run:
         working-directory: rust
 
+    env:
+      # The SDK P/Invokes the PAT entry points, which the FFI exports only with `pat-auth`.
+      FFI_FEATURES: pat-auth
+
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -107,14 +111,14 @@ jobs:
 
       - name: Build FFI library
         if: '!matrix.zigbuild'
-        run: cargo build --release -p zerobus-ffi --target ${{ matrix.target }}
+        run: cargo build --release -p zerobus-ffi --features ${{ env.FFI_FEATURES }} --target ${{ matrix.target }}
 
       # musl (Alpine) libraries are cross-compiled from glibc Linux via zigbuild.
       - name: Build FFI library (zigbuild)
         if: matrix.zigbuild
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
-        run: cargo zigbuild --release -p zerobus-ffi --target ${{ matrix.target }}
+        run: cargo zigbuild --release -p zerobus-ffi --features ${{ env.FFI_FEATURES }} --target ${{ matrix.target }}
 
       - name: Prepare artifacts
         shell: bash
@@ -190,6 +194,31 @@ jobs:
             echo "RID payload assertion failed; refusing to pack incomplete nupkg."
             exit 1
           fi
+
+      - name: Verify PAT exports in every native runtime
+        run: |
+          for lib in src/Zerobus/runtimes/*/native/*; do
+            case "$lib" in
+              *.so) exports=$(readelf -W --dyn-syms "$lib") ;;
+              *.dll)
+                formats=$(objdump -i)
+                if ! grep -Fq 'pei-x86-64' <<< "$formats"; then
+                  echo "objdump cannot inspect Windows PE files; cannot verify $lib"
+                  exit 1
+                fi
+                exports=$(objdump -p "$lib")
+                ;;
+              *.a|*.lib) continue ;;
+              *) echo "Cannot verify native exports in $lib"; exit 1 ;;
+            esac
+            for symbol in zerobus_sdk_create_stream_with_pat zerobus_sdk_create_stream_with_pat_async; do
+              if ! grep -Fwq "$symbol" <<< "$exports"; then
+                echo "Missing $symbol in $lib"
+                exit 1
+              fi
+            done
+            echo "Verified PAT exports in $lib"
+          done
 
       - name: Package NuGet
         env:

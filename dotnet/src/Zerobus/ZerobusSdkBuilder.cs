@@ -30,7 +30,7 @@ namespace Databricks.Zerobus;
 ///     .Build();
 /// </code>
 ///
-/// Custom headers provider (workspace URL not required):
+/// Custom headers provider or personal access token (workspace URL not required):
 /// <code>
 /// using var sdk = ZerobusSdk.CreateBuilder()
 ///     .Endpoint(serverEndpoint)
@@ -67,7 +67,8 @@ public sealed class ZerobusSdkBuilder : IDisposable
 
     /// <summary>
     /// Sets the Databricks workspace URL, used for Unity Catalog and OAuth token acquisition.
-    /// Required when using OAuth credentials; optional with a custom headers provider.
+    /// Required when using OAuth credentials; optional with a custom headers provider or a
+    /// personal access token.
     /// </summary>
     /// <param name="unityCatalogUrl">The Databricks workspace URL, used for Unity Catalog and OAuth.</param>
     /// <returns>This builder, for chaining.</returns>

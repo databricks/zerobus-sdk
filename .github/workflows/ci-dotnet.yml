@@ -93,6 +93,16 @@ jobs:
       - name: Build examples
         run: make examples
 
+      - name: Verify compatibility with the default FFI build
+        if: matrix.os == 'linux-ubuntu-latest'
+        env:
+          ZEROBUS_TEST_FFI_NO_PAT: '1'
+        run: |
+          cargo build --release --manifest-path ../rust/Cargo.toml -p zerobus-ffi --no-default-features
+          cp ../rust/target/release/libzerobus_ffi.so src/Zerobus/runtimes/linux-x64/native/
+          dotnet test tests/Zerobus.IntegrationTests/Zerobus.IntegrationTests.csproj \
+            -p:SkipNativeBuild=true --filter 'FullyQualifiedName~MissingPatFeatureIntegrationTests'
+
   user-experience:
     if: inputs.run_published_artifact_tests
     strategy:
@@ -140,4 +150,8 @@ jobs:
 
       - name: Test Proto single example builds
         working-directory: dotnet/examples/ProtoSingle
+        run: dotnet build
+
+      - name: Test JSON PAT example builds
+        working-directory: dotnet/examples/JsonPat
         run: dotnet build
