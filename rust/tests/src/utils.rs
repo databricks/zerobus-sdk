@@ -13,6 +13,16 @@ use tracing_subscriber::EnvFilter;
 
 static SETUP: Once = Once::new();
 
+/// Returns the default stream options from the FFI's `zerobus_get_default_config`.
+pub fn ffi_default_config() -> zerobus_ffi::CStreamConfigurationOptions {
+    let mut options = zerobus_ffi::CStreamConfigurationOptions {
+        struct_size: std::mem::size_of::<zerobus_ffi::CStreamConfigurationOptions>(),
+        ..unsafe { std::mem::zeroed() }
+    };
+    assert!(zerobus_ffi::zerobus_get_default_config(&mut options));
+    options
+}
+
 /// Moves a paused Tokio clock close enough to the platform's maximum `Instant` that
 /// adding `u64::MAX` milliseconds overflows, while retaining enough headroom for
 /// Tokio's 30-year far-future timer fallback.

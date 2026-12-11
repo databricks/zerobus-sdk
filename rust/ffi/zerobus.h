@@ -19,10 +19,20 @@ namespace zerobus {
 #endif  // __cplusplus
 
 /**
+ * `record_type` value for compiled protobuf records.
+ */
+#define ZEROBUS_RECORD_TYPE_PROTO 1
+
+/**
+ * `record_type` value for JSON records.
+ */
+#define ZEROBUS_RECORD_TYPE_JSON 2
+
+/**
  * ABI version of the C API. Bumped only on a breaking change to a struct
  * layout or a function signature; additive changes keep the value.
  */
-#define ZEROBUS_FFI_ABI_VERSION 1
+#define ZEROBUS_FFI_ABI_VERSION 2
 
 /**
  * Feature bit for the personal access token entry points (the `pat-auth`
@@ -255,14 +265,27 @@ typedef struct CZerobusStream {
   uint8_t _private[0];
 } CZerobusStream;
 
+/**
+ * Stream configuration options.
+ *
+ * Set `struct_size` to `sizeof(CStreamConfigurationOptions)`, then fill the
+ * struct with `zerobus_get_default_config` before changing fields. New fields
+ * are only appended. A library reads the first `struct_size` bytes; a larger
+ * struct from a newer header is accepted only if the bytes this library does
+ * not know are zero.
+ */
 typedef struct CStreamConfigurationOptions {
-  uintptr_t max_inflight_requests;
+  uintptr_t struct_size;
+  uint64_t max_inflight_requests;
   bool recovery;
   uint64_t recovery_timeout_ms;
   uint64_t recovery_backoff_ms;
   uint32_t recovery_retries;
   uint64_t server_lack_of_ack_timeout_ms;
   uint64_t flush_timeout_ms;
+  /**
+   * One of the `ZEROBUS_RECORD_TYPE_*` values. Other values are rejected.
+   */
   int32_t record_type;
   uint64_t stream_paused_max_wait_time_ms;
   bool has_stream_paused_max_wait_time_ms;
@@ -327,7 +350,9 @@ typedef struct CRecord {
 } CRecord;
 
 /**
- * Represents an array of records
+ * Represents an array of records.
+ *
+ * Its layout is fixed forever; a new field means a new struct and new functions.
  */
 typedef struct CRecordArray {
   struct CRecord *records;
@@ -1161,9 +1186,14 @@ bool zerobus_stream_is_closed(struct CZerobusStream *stream);
 void zerobus_free_error_message(char *message);
 
 /**
- * Get default stream configuration options
+ * Fills `out` with the default stream configuration options.
+ *
+ * Set `out->struct_size` first. Writes only the first `out->struct_size`
+ * bytes and leaves `struct_size` as set. Returns false and writes nothing
+ * when `out` is NULL or `struct_size` is below the first layout's size.
+ * Safe to call from any thread.
  */
-struct CStreamConfigurationOptions zerobus_get_default_config(void);
+bool zerobus_get_default_config(struct CStreamConfigurationOptions *out);
 
 /**
  * Build a protobuf schema from Unity Catalog table metadata JSON.

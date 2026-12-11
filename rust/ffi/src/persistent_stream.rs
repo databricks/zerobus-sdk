@@ -26,10 +26,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-/// Record type code for compiled protobuf records. Matches `CRecordType::Proto`.
-const RECORD_TYPE_PROTO: i32 = 1;
-/// Record type code for JSON records. Matches `CRecordType::Json`.
-const RECORD_TYPE_JSON: i32 = 2;
 /// Record type code for Avro records. Rejected for persistent streams.
 const RECORD_TYPE_AVRO: i32 = 4;
 
@@ -106,7 +102,7 @@ fn apply_persistent_options<'a>(
     }
 
     let builder = builder
-        .max_inflight_requests(c.max_inflight_requests)
+        .max_inflight_requests(c.max_inflight_requests_usize()?)
         .recovery(c.recovery)
         .recovery_timeout_ms(c.recovery_timeout_ms)
         .recovery_backoff_ms(c.recovery_backoff_ms)
@@ -163,7 +159,7 @@ async fn open_persistent_stream(
     let record_type = request
         .options
         .as_ref()
-        .map_or(RECORD_TYPE_PROTO, |c| c.record_type);
+        .map_or(ZEROBUS_RECORD_TYPE_PROTO, |c| c.record_type);
 
     let base = sdk.persistent_stream_builder().table(request.table_name);
     let base = match auth {
@@ -175,13 +171,13 @@ async fn open_persistent_stream(
     };
 
     let builder = match record_type {
-        RECORD_TYPE_PROTO => {
+        ZEROBUS_RECORD_TYPE_PROTO => {
             let descriptor = request.descriptor_proto.ok_or_else(|| {
                 invalid_argument("Proto descriptor is required for Proto record type")
             })?;
             base.compiled_proto(descriptor)
         }
-        RECORD_TYPE_JSON => base.json(),
+        ZEROBUS_RECORD_TYPE_JSON => base.json(),
         RECORD_TYPE_AVRO => {
             return Err(invalid_argument(
                 "Avro record type is not supported for persistent streams",
@@ -237,11 +233,7 @@ unsafe fn parse_open_request(
         Some(id)
     };
 
-    let options = if options.is_null() {
-        None
-    } else {
-        Some(unsafe { *options })
-    };
+    let options = read_stream_configuration_options(options)?;
 
     Ok(PersistentOpenRequest {
         table_name,

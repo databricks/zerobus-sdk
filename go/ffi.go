@@ -58,7 +58,8 @@ typedef void (*AckOnErrorCallback)(int64_t offset_id, const char *error_message,
 
 // Define stream configuration options
 typedef struct CStreamConfigurationOptions {
-    uintptr_t max_inflight_requests;
+    uintptr_t struct_size;
+    uint64_t max_inflight_requests;
     bool recovery;
     uint64_t recovery_timeout_ms;
     uint64_t recovery_backoff_ms;
@@ -172,7 +173,7 @@ extern void zerobus_free_record_array(CRecordArray array);
 extern bool zerobus_stream_flush(CZerobusStream* stream, CResult* result);
 extern bool zerobus_stream_close(CZerobusStream* stream, CResult* result);
 extern void zerobus_free_error_message(char* error_message);
-extern CStreamConfigurationOptions zerobus_get_default_config();
+extern bool zerobus_get_default_config(CStreamConfigurationOptions* out);
 
 extern char* zerobus_alloc_cstring(const uint8_t* data, uintptr_t len);
 extern CHeader* zerobus_alloc_header_array(uintptr_t count);
@@ -347,7 +348,7 @@ import (
 
 // expectedFfiAbiVersion is the ABI version this SDK is built against; it must
 // match the ZEROBUS_FFI_ABI_VERSION define in zerobus.h.
-const expectedFfiAbiVersion = uint32(1)
+const expectedFfiAbiVersion = uint32(2)
 
 var (
 	ffiAbiCheckOnce sync.Once
@@ -424,7 +425,12 @@ func ffiResult(cres C.CResult) error {
 // Applies defaults for any zero-valued fields
 func convertConfigToC(opts *StreamConfigurationOptions) C.CStreamConfigurationOptions {
 	if opts == nil {
-		return C.zerobus_get_default_config()
+		c := C.CStreamConfigurationOptions{struct_size: C.sizeof_CStreamConfigurationOptions}
+		// Cannot fail: struct_size is this mirror's size, which the ABI check and
+		// the mirror-size test pin to the library's. A failure leaves record_type
+		// 0, which stream creation rejects.
+		C.zerobus_get_default_config(&c)
+		return c
 	}
 
 	// Start with defaults and override with provided values
@@ -485,7 +491,8 @@ func convertConfigToC(opts *StreamConfigurationOptions) C.CStreamConfigurationOp
 	}
 
 	return C.CStreamConfigurationOptions{
-		max_inflight_requests:              C.size_t(maxInflight),
+		struct_size:                        C.sizeof_CStreamConfigurationOptions,
+		max_inflight_requests:              C.uint64_t(maxInflight),
 		recovery:                           C.bool(recovery),
 		recovery_timeout_ms:                C.uint64_t(recoveryTimeout),
 		recovery_backoff_ms:                C.uint64_t(recoveryBackoff),

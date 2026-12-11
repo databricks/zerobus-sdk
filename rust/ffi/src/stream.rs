@@ -19,9 +19,9 @@ use std::sync::Arc;
 fn apply_c_stream_options<'a>(
     builder: StreamBuilder<'a>,
     c: &CStreamConfigurationOptions,
-) -> StreamBuilder<'a> {
+) -> ZerobusResult<StreamBuilder<'a>> {
     let builder = builder
-        .max_inflight_requests(c.max_inflight_requests)
+        .max_inflight_requests(c.max_inflight_requests_usize()?)
         .recovery(c.recovery)
         .recovery_timeout_ms(c.recovery_timeout_ms)
         .recovery_backoff_ms(c.recovery_backoff_ms)
@@ -41,13 +41,13 @@ fn apply_c_stream_options<'a>(
 
     // Register the ack callback only when the caller supplied a function pointer.
     if c.ack_on_ack.is_some() || c.ack_on_error.is_some() {
-        builder.ack_callback(Arc::new(CallbackAckCallback::new(
+        Ok(builder.ack_callback(Arc::new(CallbackAckCallback::new(
             c.ack_on_ack,
             c.ack_on_error,
             c.ack_user_data,
-        )))
+        ))))
     } else {
-        builder
+        Ok(builder)
     }
 }
 
@@ -98,10 +98,10 @@ async fn build_stream_from_parts(
     auth: StreamCreateAuth,
     options: Option<CStreamConfigurationOptions>,
 ) -> Result<*mut CZerobusStream, ZerobusError> {
-    let record_type = options
-        .as_ref()
-        .map(|c| c_record_type(c.record_type))
-        .unwrap_or(CRecordType::Proto);
+    let record_type = match options.as_ref() {
+        Some(c) => c_record_type(c.record_type)?,
+        None => CRecordType::Proto,
+    };
 
     let base = match auth {
         StreamCreateAuth::OAuth {
@@ -139,20 +139,10 @@ async fn build_stream_from_parts(
             base.compiled_proto(desc)
         }
         CRecordType::Json => base.json(),
-        CRecordType::Avro => {
-            return Err(ZerobusError::InvalidArgument(
-                "Avro record type is not supported".to_string(),
-            ))
-        }
-        CRecordType::Unspecified => {
-            return Err(ZerobusError::InvalidArgument(
-                "Record type is not specified".to_string(),
-            ))
-        }
     };
 
     if let Some(c) = options.as_ref() {
-        builder = apply_c_stream_options(builder, c);
+        builder = apply_c_stream_options(builder, c)?;
     }
 
     let stream = builder.build().await?;
@@ -355,11 +345,7 @@ pub extern "C" fn zerobus_sdk_create_stream(
                 None
             };
 
-            let c_opts = if !options.is_null() {
-                Some(unsafe { *options })
-            } else {
-                None
-            };
+            let c_opts = unsafe { read_stream_configuration_options(options)? };
 
             build_stream_from_parts(
                 sdk_ref,
@@ -452,10 +438,12 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
             None
         };
 
-        let c_opts = if !options.is_null() {
-            Some(unsafe { *options })
-        } else {
-            None
+        let c_opts = match unsafe { read_stream_configuration_options(options) } {
+            Ok(c_opts) => c_opts,
+            Err(err) => {
+                write_error_result(result, &err.to_string(), false);
+                return false;
+            }
         };
 
         let sdk_ptr = SendPtr::new(sdk);
@@ -579,11 +567,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
                 None
             };
 
-            let c_opts = if !options.is_null() {
-                Some(unsafe { *options })
-            } else {
-                None
-            };
+            let c_opts = unsafe { read_stream_configuration_options(options)? };
 
             build_stream_from_parts(
                 sdk_ref,
@@ -697,10 +681,12 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
             None
         };
 
-        let c_opts = if !options.is_null() {
-            Some(unsafe { *options })
-        } else {
-            None
+        let c_opts = match unsafe { read_stream_configuration_options(options) } {
+            Ok(c_opts) => c_opts,
+            Err(err) => {
+                write_error_result(result, &err.to_string(), false);
+                return false;
+            }
         };
 
         let sdk_ptr = SendPtr::new(sdk);
@@ -822,11 +808,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
                 None
             };
 
-            let c_opts = if !options.is_null() {
-                Some(unsafe { *options })
-            } else {
-                None
-            };
+            let c_opts = unsafe { read_stream_configuration_options(options)? };
 
             build_stream_from_parts(
                 sdk_ref,
@@ -938,10 +920,12 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
             None
         };
 
-        let c_opts = if !options.is_null() {
-            Some(unsafe { *options })
-        } else {
-            None
+        let c_opts = match unsafe { read_stream_configuration_options(options) } {
+            Ok(c_opts) => c_opts,
+            Err(err) => {
+                write_error_result(result, &err.to_string(), false);
+                return false;
+            }
         };
 
         let sdk_ptr = SendPtr::new(sdk);
@@ -1067,11 +1051,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
                 None
             };
 
-            let c_opts = if !options.is_null() {
-                Some(unsafe { *options })
-            } else {
-                None
-            };
+            let c_opts = unsafe { read_stream_configuration_options(options)? };
 
             build_stream_from_parts(
                 sdk_ref,
@@ -2272,28 +2252,21 @@ pub extern "C" fn zerobus_free_error_message(message: *mut c_char) {
     })
 }
 
-/// Get default stream configuration options
-// Not wrapped in `ffi_guard`: builds a `#[repr(C)]` struct from constants, so
-// nothing here can panic.
+/// Fills `out` with the default stream configuration options.
+///
+/// Set `out->struct_size` first. Writes only the first `out->struct_size`
+/// bytes and leaves `struct_size` as set. Returns false and writes nothing
+/// when `out` is NULL or `struct_size` is below the first layout's size.
+/// Safe to call from any thread.
+// Not wrapped in `ffi_guard`: copies constants into the caller's struct and
+// cannot panic.
 #[no_mangle]
-pub extern "C" fn zerobus_get_default_config() -> CStreamConfigurationOptions {
-    use databricks_zerobus_ingest_sdk::stream_options::defaults;
-    CStreamConfigurationOptions {
-        max_inflight_requests: 1_000_000,
-        recovery: defaults::RECOVERY,
-        recovery_timeout_ms: defaults::RECOVERY_TIMEOUT_MS,
-        recovery_backoff_ms: defaults::RECOVERY_BACKOFF_MS,
-        recovery_retries: defaults::RECOVERY_RETRIES,
-        server_lack_of_ack_timeout_ms: defaults::SERVER_LACK_OF_ACK_TIMEOUT_MS,
-        flush_timeout_ms: defaults::FLUSH_TIMEOUT_MS,
-        record_type: 1, // RecordType::Proto
-        stream_paused_max_wait_time_ms: 0,
-        has_stream_paused_max_wait_time_ms: false,
-        callback_max_wait_time_ms: defaults::CALLBACK_MAX_WAIT_TIME_MS,
-        has_callback_max_wait_time_ms: true,
-        // No ack callback by default.
-        ack_on_ack: None,
-        ack_on_error: None,
-        ack_user_data: ptr::null_mut(),
+pub extern "C" fn zerobus_get_default_config(out: *mut CStreamConfigurationOptions) -> bool {
+    unsafe {
+        write_sized_struct(
+            out,
+            STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+            &default_stream_configuration_options(),
+        )
     }
 }

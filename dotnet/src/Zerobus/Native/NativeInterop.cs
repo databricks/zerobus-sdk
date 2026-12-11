@@ -1001,17 +1001,33 @@ internal static class NativeInterop
     }
 
     /// <summary>
+    /// Returns the native default stream options.
+    /// </summary>
+    public static CStreamConfigurationOptions DefaultConfig()
+    {
+        var config = new CStreamConfigurationOptions
+        {
+            StructSize = (nuint)Marshal.SizeOf<CStreamConfigurationOptions>(),
+        };
+        if (!NativeMethods.GetDefaultConfig(ref config))
+            throw new ZerobusException(
+                $"zerobus_get_default_config rejected struct_size {config.StructSize}. Install the native library that matches this SDK version.",
+                isRetryable: false);
+        return config;
+    }
+
+    /// <summary>
     /// Converts managed <see cref="StreamConfigurationOptions"/> to the native struct,
     /// applying defaults for unset values.
     /// </summary>
     public static CStreamConfigurationOptions ConvertConfig(StreamConfigurationOptions? options)
     {
         if (options is null)
-            return NativeMethods.GetDefaultConfig();
+            return DefaultConfig();
 
-        var config = NativeMethods.GetDefaultConfig();
+        var config = DefaultConfig();
 
-        config.MaxInflightRequests = (nuint)(options.MaxInflightRequests ?? config.MaxInflightRequests);
+        config.MaxInflightRequests = options.MaxInflightRequests ?? config.MaxInflightRequests;
         config.Recovery = options.Recovery;
         config.RecoveryTimeoutMs = options.RecoveryTimeoutMs ?? config.RecoveryTimeoutMs;
         config.RecoveryBackoffMs = options.RecoveryBackoffMs ?? config.RecoveryBackoffMs;
