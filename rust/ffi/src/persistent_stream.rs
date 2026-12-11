@@ -286,6 +286,9 @@ fn finish_open(
 ///
 /// Returns NULL on error; see `result`. Free the handle with
 /// `zerobus_persistent_stream_free`.
+///
+/// Fails with a non-retryable error when called from inside an ack, headers,
+/// or async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_persistent_stream(
     sdk: *mut CZerobusSdk,
@@ -299,6 +302,9 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream(
     result: *mut CResult,
 ) -> *mut CZerobusPersistentStream {
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(s) => s,
             Err(msg) => {
@@ -344,6 +350,9 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream(
 /// once this function is called, the FFI owns `user_data`. When `free_user_data`
 /// is set it runs exactly once, on every path, including failure. The caller
 /// must not free `user_data` itself.
+///
+/// Fails with a non-retryable error when called from inside an ack, headers,
+/// or async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_persistent_stream_with_headers_provider(
     sdk: *mut CZerobusSdk,
@@ -368,6 +377,9 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_headers_provider(
             user_data,
             free_user_data,
         ));
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
 
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(s) => s,

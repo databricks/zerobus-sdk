@@ -192,12 +192,13 @@ async fn build_stream_from_parts(
     Ok(Arc::into_raw(Arc::new(stream)) as *mut CZerobusStream)
 }
 
-fn invoke_create_stream_async_callback(
+pub(crate) fn invoke_create_stream_async_callback(
     callback: CreateStreamAsyncCallback,
     stream: *mut CZerobusStream,
     result: CResult,
     user_data: *mut std::ffi::c_void,
 ) {
+    let _scope = FfiCallbackScope::enter();
     let callback_result = result;
     let callback_result_ptr = &callback_result as *const CResult;
 
@@ -222,6 +223,7 @@ pub(crate) fn invoke_offset_async_callback(
     result: CResult,
     user_data: *mut std::ffi::c_void,
 ) {
+    let _scope = FfiCallbackScope::enter();
     let callback_result = result;
     let callback_result_ptr = &callback_result as *const CResult;
 
@@ -249,6 +251,7 @@ pub(crate) fn invoke_bool_async_callback(
     result: CResult,
     user_data: *mut std::ffi::c_void,
 ) {
+    let _scope = FfiCallbackScope::enter();
     let callback_result = result;
     let callback_result_ptr = &callback_result as *const CResult;
 
@@ -276,6 +279,7 @@ pub(crate) fn invoke_record_array_async_callback(
     result: CResult,
     user_data: *mut std::ffi::c_void,
 ) {
+    let _scope = FfiCallbackScope::enter();
     let callback_result = result;
     let callback_result_ptr = &callback_result as *const CResult;
     let callback_records = ManuallyDrop::new(records);
@@ -341,6 +345,9 @@ pub(crate) fn encoded_records_to_c_array(
 
 /// Create a stream with OAuth authentication
 /// descriptor_proto_bytes: protobuf-encoded DescriptorProto (can be NULL for JSON streams)
+///
+/// Fails with a non-retryable error when called from inside an ack, headers,
+/// or async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream(
     sdk: *mut CZerobusSdk,
@@ -353,6 +360,9 @@ pub extern "C" fn zerobus_sdk_create_stream(
     result: *mut CResult,
 ) -> *mut CZerobusStream {
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(s) => s,
             Err(msg) => {
@@ -570,6 +580,9 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
 /// `options` to a valid `CStreamConfigurationOptions`, and `result` to a
 /// writable `CResult` whose `error_message` is NULL (for example
 /// `CResult r = {0};`).
+///
+/// Fails with a non-retryable error when called from inside an ack, headers,
+/// or async completion callback.
 #[cfg(feature = "pat-auth")]
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_pat(
@@ -582,6 +595,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
     result: *mut CResult,
 ) -> *mut CZerobusStream {
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(s) => s,
             Err(msg) => {
@@ -799,6 +815,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
 ///
 /// `free_user_data` may run on an internal SDK thread, so it must be safe to
 /// call from any thread.
+///
+/// Fails with a non-retryable error when called from inside an ack, headers,
+/// or async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
     sdk: *mut CZerobusSdk,
@@ -827,6 +846,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
             user_data,
             free_user_data,
         ));
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
 
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(s) => s,
@@ -1051,6 +1073,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
 ///
 /// The caller must never free `user_data` itself, not even when create fails.
 /// `free_user_data` may run on an internal SDK thread.
+///
+/// Fails with a non-retryable error when called from inside an ack, headers,
+/// or async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
     sdk: *mut CZerobusSdk,
@@ -1070,6 +1095,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
         // INVARIANT: take ownership of `user_data` *before* any fallible work, so
         // that the supplier's Drop frees it exactly once on every error path below.
         let owner = CallbackIdpTokenSupplier::new(idp_token_callback, user_data, free_user_data);
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
 
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(s) => s,
@@ -1135,6 +1163,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
 
 /// Recreate a stream from an existing stream
 /// This is used for recovery scenarios where the stream needs to be re-established
+///
+/// Fails with a non-retryable error when called from inside an ack, headers,
+/// or async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_recreate_stream(
     sdk: *mut CZerobusSdk,
@@ -1142,6 +1173,9 @@ pub extern "C" fn zerobus_sdk_recreate_stream(
     result: *mut CResult,
 ) -> *mut CZerobusStream {
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(s) => s,
             Err(msg) => {

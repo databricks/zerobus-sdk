@@ -58,9 +58,30 @@
   stores the returned message in `CHeaders.error_message` to report a
   temporary failure that the SDK retries when recovery is enabled; a message
   from `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
-- Add multiplexed gRPC streams (Beta). `zerobus_sdk_create_multiplexed_stream` opens `stream_count` sub-streams and returns a `CZerobusMultiplexedStream*`. It takes a `CStreamAuth`, which selects the authentication (OAuth or a headers provider) and has a leading `struct_size` so fields can be added later. Ack callbacks receive message IDs and are passed as create parameters, with `free_ack_user_data` releasing `ack_user_data` after the last callback. Every multiplexed call except `is_closed` and `free` also has an `_async` variant that reports through a completion callback (`CreateMultiplexedStreamAsyncCallback` for the create, `MessageIdAsyncCallback` for the ingests). The `zerobus_multiplexed_stream_*` functions ingest proto/JSON records (single and batch), wait for message IDs, flush, close, and recover unacknowledged records.
+- Add multiplexed gRPC streams (Beta). `zerobus_sdk_create_multiplexed_stream`
+  opens `stream_count` sub-streams and returns a `CZerobusMultiplexedStream*`.
+  It takes a `CStreamAuth`, which selects the authentication (OAuth, a headers
+  provider, or PAT in Private Preview) and has a leading `struct_size` so fields
+  can be added later. For PAT, set `CStreamAuthKind_PAT` and `token`, enable the
+  off-by-default `pat-auth` feature, and define `ZEROBUS_PAT_AUTH` when
+  including `zerobus.h`; without the feature (as in the release libraries),
+  every create with the PAT kind fails with a non-retryable error. Ack
+  callbacks receive message IDs and are passed as create parameters, with
+  `free_ack_user_data` releasing `ack_user_data` after the last callback.
+  Every multiplexed call except `is_closed` and `free` also has an `_async`
+  variant that reports through a completion callback
+  (`CreateMultiplexedStreamAsyncCallback` for the create,
+  `MessageIdAsyncCallback` for the ingests). The `zerobus_multiplexed_stream_*`
+  functions ingest proto/JSON records (single and batch), wait for message IDs,
+  flush, close, and recover unacknowledged records. Blocking multiplexed calls
+  made from inside an ack, headers, or async completion callback fail with a
+  non-retryable error; use the `_async` calls.
 
 ### Bug Fixes
+
+- Synchronous stream creates now return a fixed non-retryable error inside an
+  ack, headers, or async completion callback instead of a caught runtime panic.
+  Use an async create where one exists, or another thread.
 
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
@@ -144,4 +165,11 @@
   under `#if defined(ZEROBUS_EOS)`, and no existing declaration changes.
 - Added `zerobus_alloc_retryable_error_message`. The `zerobus.h` change is
   additive; `CHeaders` keeps its layout.
-- Add the `CZerobusMultiplexedStream` opaque type, the `CStreamAuth` struct, the `CStreamAuthKind` type with `CStreamAuthKind_HEADERS_PROVIDER` and `CStreamAuthKind_OAUTH`, the `CreateMultiplexedStreamAsyncCallback` and `MessageIdAsyncCallback` types, `zerobus_sdk_create_multiplexed_stream` and `zerobus_sdk_create_multiplexed_stream_async`, and the `zerobus_multiplexed_stream_*` functions to `zerobus.h`. Purely additive.
+- Add the `CZerobusMultiplexedStream` opaque type, the `CStreamAuth` struct with
+  its `token` field, the `CStreamAuthKind` type with
+  `CStreamAuthKind_HEADERS_PROVIDER`, `CStreamAuthKind_OAUTH`, and
+  `CStreamAuthKind_PAT` (Private Preview, under `ZEROBUS_PAT_AUTH`, enabled by
+  the `pat-auth` feature), the `CreateMultiplexedStreamAsyncCallback` and
+  `MessageIdAsyncCallback` types, `zerobus_sdk_create_multiplexed_stream` and
+  `zerobus_sdk_create_multiplexed_stream_async`, and the
+  `zerobus_multiplexed_stream_*` functions to `zerobus.h`. Purely additive.

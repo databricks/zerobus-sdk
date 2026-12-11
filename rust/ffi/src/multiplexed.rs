@@ -43,14 +43,22 @@ const EMPTY_BATCH: i64 = -2;
 /// run concurrently on the same handle from any thread. `_free` must not
 /// overlap any other call on that handle.
 ///
-/// Ack and headers callbacks run on the FFI's runtime threads. They must not
-/// call `zerobus_multiplexed_stream_*` functions, and must not block on a
-/// thread that is inside one: the call would fail, or deadlock while close
-/// waits for callbacks to drain. Ack callbacks fire at most once per ingest
-/// call (`on_ack` or `on_error`, one for a whole batch), in order within each
-/// sub-stream. An empty batch gets none. Records still unacknowledged when
-/// close returns may get none; recover them with
-/// `zerobus_multiplexed_stream_get_unacked_records`.
+/// Ack, headers, and async completion callbacks (including async-create
+/// completion callbacks) may run on runtime threads. Sync creates and blocking
+/// mux calls (ingest, wait, flush, close, `get_unacked_records`) made from
+/// these FFI callbacks fail with a fixed, non-retryable error. Use an `_async`
+/// call where one exists, or another thread. Free callbacks, IdP token callbacks,
+/// and Arrow C Data release callbacks are not covered by this check. A free or
+/// Arrow C Data release callback on a runtime thread can still cause a caught
+/// runtime panic. An ack callback may call `_async` functions and
+/// `zerobus_multiplexed_stream_is_closed`, but not `zerobus_multiplexed_stream_free`
+/// or a blocking `zerobus_stream_*` function. A headers callback must not call
+/// `zerobus_multiplexed_stream_*` functions. No callback may block on a thread
+/// inside a blocking call: close waits for callbacks to drain, so that deadlocks.
+/// Ack callbacks fire at most once per ingest call (`on_ack` or
+/// `on_error`, one for a whole batch), in order within each sub-stream.
+/// An empty batch gets none. Records still unacknowledged when close returns
+/// may get none; recover them with `zerobus_multiplexed_stream_get_unacked_records`.
 #[repr(C)]
 pub struct CZerobusMultiplexedStream {
     _private: [u8; 0],
@@ -387,9 +395,11 @@ async fn build_mux_from_parts(
 /// `auth` selects the authentication and must not be NULL; it is copied
 /// before this returns. A NULL `auth`, a `struct_size` below the first
 /// `CStreamAuth` version, above 4096 or ending inside a field, a non-zero
-/// field this library does not know, an unknown `kind`, and a NULL
-/// `headers_callback` for `CStreamAuthKind_HEADERS_PROVIDER` fail with a
-/// non-retryable error.
+/// field this library does not know, an unknown `kind`, a NULL
+/// `headers_callback` for `CStreamAuthKind_HEADERS_PROVIDER`, a NULL or empty
+/// `token` or a non-NULL `headers_callback`, `client_id`, or `client_secret`
+/// for `CStreamAuthKind_PAT`, and `CStreamAuthKind_PAT` without `pat-auth` fail
+/// with a non-retryable error.
 ///
 /// With `CStreamAuthKind_OAUTH`, `client_id` and `client_secret` are the OAuth
 /// client credentials and must not be NULL. The FFI copies them before it
@@ -398,6 +408,11 @@ async fn build_mux_from_parts(
 /// are read: only the credentials may live in `user_data`, and the other
 /// arguments must stay valid until the call returns. The SDK needs the
 /// workspace URL to mint the token, and the sub-streams share it.
+///
+/// With `CStreamAuthKind_PAT` (Private Preview, `pat-auth` feature), `token`
+/// must be non-NULL and non-empty. `headers_callback`, `client_id`, and
+/// `client_secret` must be NULL. The FFI copies the token before it releases
+/// `user_data`, just like OAuth credentials. No workspace URL is needed.
 ///
 /// With `CStreamAuthKind_HEADERS_PROVIDER`, one provider is shared by every
 /// sub-stream; calls into `headers_callback` are serialized, so it need not be
@@ -448,6 +463,9 @@ async fn build_mux_from_parts(
 ///
 /// Returns NULL on error; see `result` for details. Free the handle with
 /// `zerobus_multiplexed_stream_free`.
+///
+/// Fails with a non-retryable error when called from inside an ack, headers,
+/// or async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_multiplexed_stream(
     sdk: *mut CZerobusSdk,
@@ -487,6 +505,9 @@ pub extern "C" fn zerobus_sdk_create_multiplexed_stream(
             Ok(auth) => auth,
             Err(err) => return complete(result, Err(err), ptr::null_mut()),
         };
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
 
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(s) => s,
@@ -518,7 +539,8 @@ pub extern "C" fn zerobus_sdk_create_multiplexed_stream(
 /// freeing an open stream abandons them. Pending `_async` operations keep the
 /// stream alive and still call back exactly once. Must not run concurrently
 /// with any other call on `mux` (it may be called from an `_async` completion
-/// callback), and `mux` must not be used afterwards.
+/// callback, but not from an ack callback), and `mux` must not be used
+/// afterwards.
 #[no_mangle]
 pub extern "C" fn zerobus_multiplexed_stream_free(mux: *mut CZerobusMultiplexedStream) {
     ffi_guard(ptr::null_mut(), (), move || {
@@ -546,7 +568,8 @@ pub extern "C" fn zerobus_multiplexed_stream_free(mux: *mut CZerobusMultiplexedS
 /// unacknowledged records, on a new stream. Otherwise retry it only when
 /// `result->is_retryable` is set; a non-retryable error on an open mux means
 /// the record itself is invalid (for example, its type does not match the
-/// stream).
+/// stream), or that the call was made from inside an ack, headers, or async
+/// completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_multiplexed_stream_ingest_proto_record(
     mux: *mut CZerobusMultiplexedStream,
@@ -555,6 +578,9 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_proto_record(
     result: *mut CResult,
 ) -> i64 {
     ffi_guard(result, INGEST_ERROR, move || {
+        if blocking_call_in_ffi_callback(result) {
+            return INGEST_ERROR;
+        }
         if data.is_null() && data_len != 0 {
             write_error_result(result, "Invalid data pointer", false);
             return INGEST_ERROR;
@@ -590,6 +616,9 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_json_record(
     result: *mut CResult,
 ) -> i64 {
     ffi_guard(result, INGEST_ERROR, move || {
+        if blocking_call_in_ffi_callback(result) {
+            return INGEST_ERROR;
+        }
         let handle = match validate_mux_ptr(mux) {
             Ok(h) => h,
             Err(msg) => {
@@ -619,8 +648,9 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_json_record(
 ///
 /// The arrays may be NULL only when `num_records` is 0. Returns -1 on error.
 /// For an empty batch it returns -2 with `result->success` set; -2 is not a
-/// message ID, so do not wait on it. On a closed mux an empty batch fails
-/// with -1, like any other batch.
+/// message ID, so do not wait on it. On a closed mux, or from inside an ack,
+/// headers, or async completion callback, an empty batch fails with -1, like
+/// any other batch.
 /// Valid message IDs can be negative, so check `result->success` rather than
 /// the sign. Errors follow
 /// `zerobus_multiplexed_stream_ingest_proto_record`: a failed call queued none
@@ -634,6 +664,9 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_proto_records(
     result: *mut CResult,
 ) -> i64 {
     ffi_guard(result, INGEST_ERROR, move || {
+        if blocking_call_in_ffi_callback(result) {
+            return INGEST_ERROR;
+        }
         if num_records != 0 && (records.is_null() || record_lens.is_null()) {
             write_error_result(result, "Invalid records pointer", false);
             return INGEST_ERROR;
@@ -674,6 +707,9 @@ pub extern "C" fn zerobus_multiplexed_stream_ingest_json_records(
     result: *mut CResult,
 ) -> i64 {
     ffi_guard(result, INGEST_ERROR, move || {
+        if blocking_call_in_ffi_callback(result) {
+            return INGEST_ERROR;
+        }
         if num_records != 0 && json_records.is_null() {
             write_error_result(result, "Invalid records pointer", false);
             return INGEST_ERROR;
@@ -748,6 +784,9 @@ fn read_now(handle: &MuxHandle) -> ZerobusResult<OwnedRwLockReadGuard<Multiplexe
 ///
 /// For high throughput, prefer one `zerobus_multiplexed_stream_flush` after an
 /// ingest loop over waiting on every message ID.
+///
+/// Fails at once, without closing, when called from inside an ack, headers, or
+/// async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_multiplexed_stream_wait_for_message_id(
     mux: *mut CZerobusMultiplexedStream,
@@ -755,6 +794,9 @@ pub extern "C" fn zerobus_multiplexed_stream_wait_for_message_id(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        if blocking_call_in_ffi_callback(result) {
+            return false;
+        }
         let handle = match validate_mux_ptr(mux) {
             Ok(h) => h,
             Err(msg) => {
@@ -814,7 +856,8 @@ async fn drain_then_flush(
 /// Returns false with `result` set on a timeout, on a closed mux, or once any
 /// sub-stream has failed, even if the other sub-streams flushed. Check
 /// `zerobus_multiplexed_stream_is_closed` to tell a failed mux from a
-/// timeout.
+/// timeout. Fails at once, without closing, when called from inside an ack,
+/// headers, or async completion callback.
 ///
 /// A terminal sub-stream failure closes the mux for further ingestion; its
 /// unacknowledged records remain available via
@@ -825,6 +868,9 @@ pub extern "C" fn zerobus_multiplexed_stream_flush(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        if blocking_call_in_ffi_callback(result) {
+            return false;
+        }
         let handle = match validate_mux_ptr(mux) {
             Ok(h) => h,
             Err(msg) => {
@@ -851,9 +897,10 @@ pub extern "C" fn zerobus_multiplexed_stream_flush(
 /// unacknowledged records. The handle must still be released with
 /// `zerobus_multiplexed_stream_free`.
 ///
-/// Returns false with `result` set on failure; the mux is closed either way.
-/// When close returns, all ack callbacks have run, unless close waited longer
-/// than `callback_max_wait_time_ms` (default 5 s). With
+/// Returns false with `result` set on failure; the mux is closed either way,
+/// except that a close called from an ack, headers, or async completion
+/// callback fails at once without closing. When close returns, all ack callbacks have run, unless close waited
+/// longer than `callback_max_wait_time_ms` (default 5 s). With
 /// `has_callback_max_wait_time_ms` false there is no limit. After it, queued
 /// callbacks are dropped and a running one can outlive close. `_async`
 /// completion callbacks can still run after close returns. Close runs its own
@@ -866,6 +913,9 @@ pub extern "C" fn zerobus_multiplexed_stream_close(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        if blocking_call_in_ffi_callback(result) {
+            return false;
+        }
         let handle = match validate_mux_ptr(mux) {
             Ok(h) => h,
             Err(msg) => {
@@ -902,7 +952,8 @@ pub extern "C" fn zerobus_multiplexed_stream_is_closed(
 /// a JSON ingest.
 ///
 /// Every call returns the same records, so re-send them once, from one
-/// caller.
+/// caller. Fails at once with an empty array, without closing, when called from
+/// inside an ack, headers, or async completion callback.
 #[no_mangle]
 pub extern "C" fn zerobus_multiplexed_stream_get_unacked_records(
     mux: *mut CZerobusMultiplexedStream,
@@ -913,6 +964,9 @@ pub extern "C" fn zerobus_multiplexed_stream_get_unacked_records(
         len: 0,
     };
     ffi_guard(result, empty(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return empty();
+        }
         let handle = match validate_mux_ptr(mux) {
             Ok(h) => h,
             Err(msg) => {
@@ -972,7 +1026,8 @@ where
 /// fails, in which case its callback never runs; otherwise true, and every
 /// other error, including a closed mux, reaches the callback. Async ingests
 /// report a close in progress as an error; async wait and flush wait for it,
-/// as the blocking calls do.
+/// as the blocking calls do. Unlike the blocking calls, an `_async` call from
+/// an ack or completion callback is accepted.
 /// The callback then runs exactly once, on a runtime thread, possibly before
 /// the call returns: set up everything its `user_data` points to before the
 /// call. The `result` it receives is valid only during the call: do not free
@@ -1000,12 +1055,13 @@ pub type CreateMultiplexedStreamAsyncCallback = extern "C" fn(
     user_data: *mut std::ffi::c_void,
 );
 
-fn invoke_create_mux_async_callback(
+pub(crate) fn invoke_create_mux_async_callback(
     callback: CreateMultiplexedStreamAsyncCallback,
     mux: *mut CZerobusMultiplexedStream,
     result: CResult,
     user_data: *mut std::ffi::c_void,
 ) {
+    let _scope = FfiCallbackScope::enter();
     if catch_unwind(AssertUnwindSafe(|| callback(mux, &result, user_data))).is_err() {
         tracing::error!("async multiplexed create callback panicked; contained at FFI boundary");
     }
@@ -1073,15 +1129,19 @@ fn spawn_create(
 /// until `callback` runs. A null `sdk`, a rejected `auth`, invalid strings, an
 /// undecodable descriptor and a set `options->ack_on_ack`/`ack_on_error`
 /// return false; an `auth` error is reported before the others, so the error
-/// tells whether the FFI took `auth->user_data`. Everything else, including an
-/// out-of-range `stream_count`, `max_inflight_requests` below `stream_count`,
-/// and a failed connect, reaches `callback` with a null `mux`.
+/// tells whether the FFI took `auth->user_data`. A NULL PAT `token`, a
+/// non-NULL PAT `headers_callback`, `client_id`, or `client_secret`, and
+/// `CStreamAuthKind_PAT` without `pat-auth` are rejected with a non-retryable
+/// error. Everything else reaches `callback` with a null `mux`, including a
+/// failed connect, an out-of-range `stream_count`, `max_inflight_requests`
+/// below `stream_count`, and an empty PAT `token` (also a non-retryable error).
 /// `auth->free_user_data` and `free_ack_user_data` can run before or after
 /// `callback`, so do not share `callback_user_data` with `auth->user_data` or
-/// `ack_user_data`. With `CStreamAuthKind_OAUTH`, `auth->free_user_data` can
-/// run during this call, before `table_name`, the descriptor and `options` are
-/// copied: only the credentials may live in `auth->user_data`, and the other
-/// arguments must stay valid until the call returns.
+/// `ack_user_data`. With `CStreamAuthKind_OAUTH` or `CStreamAuthKind_PAT`,
+/// `auth->free_user_data` can run during this call, before `table_name`, the
+/// descriptor and `options` are copied: only the credentials may live in
+/// `auth->user_data`, and the other arguments must stay valid until the call
+/// returns.
 ///
 /// Follows the multiplexed `_async` contract described on
 /// `CreateMultiplexedStreamAsyncCallback`.
@@ -1713,6 +1773,7 @@ mod multiplexed_tests {
             free_user_data: None,
             client_id: ptr::null(),
             client_secret: ptr::null(),
+            token: ptr::null(),
         };
         let mux = zerobus_sdk_create_multiplexed_stream(
             sdk,

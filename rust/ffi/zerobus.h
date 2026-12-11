@@ -291,14 +291,22 @@ typedef void (*RecordArrayAsyncCallback)(struct CRecordArray records,
  * run concurrently on the same handle from any thread. `_free` must not
  * overlap any other call on that handle.
  *
- * Ack and headers callbacks run on the FFI's runtime threads. They must not
- * call `zerobus_multiplexed_stream_*` functions, and must not block on a
- * thread that is inside one: the call would fail, or deadlock while close
- * waits for callbacks to drain. Ack callbacks fire at most once per ingest
- * call (`on_ack` or `on_error`, one for a whole batch), in order within each
- * sub-stream. An empty batch gets none. Records still unacknowledged when
- * close returns may get none; recover them with
- * `zerobus_multiplexed_stream_get_unacked_records`.
+ * Ack, headers, and async completion callbacks (including async-create
+ * completion callbacks) may run on runtime threads. Sync creates and blocking
+ * mux calls (ingest, wait, flush, close, `get_unacked_records`) made from
+ * these FFI callbacks fail with a fixed, non-retryable error. Use an `_async`
+ * call where one exists, or another thread. Free callbacks, IdP token callbacks,
+ * and Arrow C Data release callbacks are not covered by this check. A free or
+ * Arrow C Data release callback on a runtime thread can still cause a caught
+ * runtime panic. An ack callback may call `_async` functions and
+ * `zerobus_multiplexed_stream_is_closed`, but not `zerobus_multiplexed_stream_free`
+ * or a blocking `zerobus_stream_*` function. A headers callback must not call
+ * `zerobus_multiplexed_stream_*` functions. No callback may block on a thread
+ * inside a blocking call: close waits for callbacks to drain, so that deadlocks.
+ * Ack callbacks fire at most once per ingest call (`on_ack` or
+ * `on_error`, one for a whole batch), in order within each sub-stream.
+ * An empty batch gets none. Records still unacknowledged when close returns
+ * may get none; recover them with `zerobus_multiplexed_stream_get_unacked_records`.
  */
 typedef struct CZerobusMultiplexedStream {
   uint8_t _private[0];
@@ -318,6 +326,12 @@ typedef uint32_t CStreamAuthKind;
  * `client_secret`.
  */
 #define CStreamAuthKind_OAUTH 2
+#if defined(ZEROBUS_PAT_AUTH)
+/**
+ * Authenticate with a personal access token (Private Preview, `pat-auth`).
+ */
+#define CStreamAuthKind_PAT 3
+#endif
 
 /**
  * How a stream authenticates (Beta). Passed by pointer; the FFI copies it
@@ -355,6 +369,11 @@ typedef struct CStreamAuth {
    * For `CStreamAuthKind_OAUTH`: the client secret; must not be NULL.
    */
   const char *client_secret;
+  /**
+   * For `CStreamAuthKind_PAT`: the personal access token; must not be NULL
+   * or empty.
+   */
+  const char *token;
 } CStreamAuth;
 
 /**
@@ -368,7 +387,8 @@ typedef struct CStreamAuth {
  * fails, in which case its callback never runs; otherwise true, and every
  * other error, including a closed mux, reaches the callback. Async ingests
  * report a close in progress as an error; async wait and flush wait for it,
- * as the blocking calls do.
+ * as the blocking calls do. Unlike the blocking calls, an `_async` call from
+ * an ack or completion callback is accepted.
  * The callback then runs exactly once, on a runtime thread, possibly before
  * the call returns: set up everything its `user_data` points to before the
  * call. The `result` it receives is valid only during the call: do not free
@@ -498,6 +518,9 @@ void zerobus_free_headers(struct CHeaders headers);
  *
  * `schema_ipc_bytes` must point to Arrow IPC stream bytes encoding only the schema
  * (write an empty IPC stream with just the schema message).
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream(struct CZerobusSdk *sdk,
                                                      const char *table_name,
@@ -518,6 +541,9 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream(struct CZerobusSdk *sdk,
  * `user_data` and invokes `free_user_data` exactly once on every path (on
  * success after any in-flight `get_headers` returns; on failure before
  * returning null). The caller must never free `user_data` itself.
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                            const char *table_name,
@@ -539,6 +565,9 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(struc
  * `user_data` / `free_user_data`: once called the FFI owns `user_data` and
  * invokes `free_user_data` exactly once on every path, possibly just after a
  * failed create returns. The caller must never free `user_data` itself.
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct CZerobusSdk *sdk,
                                                                           const char *table_name,
@@ -758,6 +787,9 @@ void zerobus_sdk_set_use_tls(struct CZerobusSdk *_sdk, bool _use_tls);
 /**
  * Create a stream with OAuth authentication
  * descriptor_proto_bytes: protobuf-encoded DescriptorProto (can be NULL for JSON streams)
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
  */
 struct CZerobusStream *zerobus_sdk_create_stream(struct CZerobusSdk *sdk,
                                                  const char *table_name,
@@ -818,6 +850,9 @@ bool zerobus_sdk_create_stream_async(struct CZerobusSdk *sdk,
  * `options` to a valid `CStreamConfigurationOptions`, and `result` to a
  * writable `CResult` whose `error_message` is NULL (for example
  * `CResult r = {0};`).
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
  */
 struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sdk,
                                                           const char *table_name,
@@ -897,6 +932,9 @@ bool zerobus_sdk_create_stream_with_pat_async(struct CZerobusSdk *sdk,
  *
  * `free_user_data` may run on an internal SDK thread, so it must be safe to
  * call from any thread.
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
  */
 struct CZerobusStream *zerobus_sdk_create_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                        const char *table_name,
@@ -975,6 +1013,9 @@ bool zerobus_sdk_create_stream_with_headers_provider_async(struct CZerobusSdk *s
  *
  * The caller must never free `user_data` itself, not even when create fails.
  * `free_user_data` may run on an internal SDK thread.
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
  */
 struct CZerobusStream *zerobus_sdk_create_stream_with_federated_token(struct CZerobusSdk *sdk,
                                                                       const char *table_name,
@@ -991,6 +1032,9 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_federated_token(struct CZe
 /**
  * Recreate a stream from an existing stream
  * This is used for recovery scenarios where the stream needs to be re-established
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
  */
 struct CZerobusStream *zerobus_sdk_recreate_stream(struct CZerobusSdk *sdk,
                                                    struct CZerobusStream *stream,
@@ -1249,9 +1293,11 @@ struct CStreamConfigurationOptions zerobus_get_default_config(void);
  * `auth` selects the authentication and must not be NULL; it is copied
  * before this returns. A NULL `auth`, a `struct_size` below the first
  * `CStreamAuth` version, above 4096 or ending inside a field, a non-zero
- * field this library does not know, an unknown `kind`, and a NULL
- * `headers_callback` for `CStreamAuthKind_HEADERS_PROVIDER` fail with a
- * non-retryable error.
+ * field this library does not know, an unknown `kind`, a NULL
+ * `headers_callback` for `CStreamAuthKind_HEADERS_PROVIDER`, a NULL or empty
+ * `token` or a non-NULL `headers_callback`, `client_id`, or `client_secret`
+ * for `CStreamAuthKind_PAT`, and `CStreamAuthKind_PAT` without `pat-auth` fail
+ * with a non-retryable error.
  *
  * With `CStreamAuthKind_OAUTH`, `client_id` and `client_secret` are the OAuth
  * client credentials and must not be NULL. The FFI copies them before it
@@ -1260,6 +1306,11 @@ struct CStreamConfigurationOptions zerobus_get_default_config(void);
  * are read: only the credentials may live in `user_data`, and the other
  * arguments must stay valid until the call returns. The SDK needs the
  * workspace URL to mint the token, and the sub-streams share it.
+ *
+ * With `CStreamAuthKind_PAT` (Private Preview, `pat-auth` feature), `token`
+ * must be non-NULL and non-empty. `headers_callback`, `client_id`, and
+ * `client_secret` must be NULL. The FFI copies the token before it releases
+ * `user_data`, just like OAuth credentials. No workspace URL is needed.
  *
  * With `CStreamAuthKind_HEADERS_PROVIDER`, one provider is shared by every
  * sub-stream; calls into `headers_callback` are serialized, so it need not be
@@ -1310,6 +1361,9 @@ struct CStreamConfigurationOptions zerobus_get_default_config(void);
  *
  * Returns NULL on error; see `result` for details. Free the handle with
  * `zerobus_multiplexed_stream_free`.
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
  */
 struct CZerobusMultiplexedStream *zerobus_sdk_create_multiplexed_stream(struct CZerobusSdk *sdk,
                                                                         const char *table_name,
@@ -1334,7 +1388,8 @@ struct CZerobusMultiplexedStream *zerobus_sdk_create_multiplexed_stream(struct C
  * freeing an open stream abandons them. Pending `_async` operations keep the
  * stream alive and still call back exactly once. Must not run concurrently
  * with any other call on `mux` (it may be called from an `_async` completion
- * callback), and `mux` must not be used afterwards.
+ * callback, but not from an ack callback), and `mux` must not be used
+ * afterwards.
  */
 void zerobus_multiplexed_stream_free(struct CZerobusMultiplexedStream *mux);
 
@@ -1355,7 +1410,8 @@ void zerobus_multiplexed_stream_free(struct CZerobusMultiplexedStream *mux);
  * unacknowledged records, on a new stream. Otherwise retry it only when
  * `result->is_retryable` is set; a non-retryable error on an open mux means
  * the record itself is invalid (for example, its type does not match the
- * stream).
+ * stream), or that the call was made from inside an ack, headers, or async
+ * completion callback.
  */
 int64_t zerobus_multiplexed_stream_ingest_proto_record(struct CZerobusMultiplexedStream *mux,
                                                        const uint8_t *data,
@@ -1380,8 +1436,9 @@ int64_t zerobus_multiplexed_stream_ingest_json_record(struct CZerobusMultiplexed
  *
  * The arrays may be NULL only when `num_records` is 0. Returns -1 on error.
  * For an empty batch it returns -2 with `result->success` set; -2 is not a
- * message ID, so do not wait on it. On a closed mux an empty batch fails
- * with -1, like any other batch.
+ * message ID, so do not wait on it. On a closed mux, or from inside an ack,
+ * headers, or async completion callback, an empty batch fails with -1, like
+ * any other batch.
  * Valid message IDs can be negative, so check `result->success` rather than
  * the sign. Errors follow
  * `zerobus_multiplexed_stream_ingest_proto_record`: a failed call queued none
@@ -1414,6 +1471,9 @@ int64_t zerobus_multiplexed_stream_ingest_json_records(struct CZerobusMultiplexe
  *
  * For high throughput, prefer one `zerobus_multiplexed_stream_flush` after an
  * ingest loop over waiting on every message ID.
+ *
+ * Fails at once, without closing, when called from inside an ack, headers, or
+ * async completion callback.
  */
 bool zerobus_multiplexed_stream_wait_for_message_id(struct CZerobusMultiplexedStream *mux,
                                                     int64_t message_id,
@@ -1437,7 +1497,8 @@ bool zerobus_multiplexed_stream_wait_for_message_id(struct CZerobusMultiplexedSt
  * Returns false with `result` set on a timeout, on a closed mux, or once any
  * sub-stream has failed, even if the other sub-streams flushed. Check
  * `zerobus_multiplexed_stream_is_closed` to tell a failed mux from a
- * timeout.
+ * timeout. Fails at once, without closing, when called from inside an ack,
+ * headers, or async completion callback.
  *
  * A terminal sub-stream failure closes the mux for further ingestion; its
  * unacknowledged records remain available via
@@ -1455,9 +1516,10 @@ bool zerobus_multiplexed_stream_flush(struct CZerobusMultiplexedStream *mux,
  * unacknowledged records. The handle must still be released with
  * `zerobus_multiplexed_stream_free`.
  *
- * Returns false with `result` set on failure; the mux is closed either way.
- * When close returns, all ack callbacks have run, unless close waited longer
- * than `callback_max_wait_time_ms` (default 5 s). With
+ * Returns false with `result` set on failure; the mux is closed either way,
+ * except that a close called from an ack, headers, or async completion
+ * callback fails at once without closing. When close returns, all ack callbacks have run, unless close waited
+ * longer than `callback_max_wait_time_ms` (default 5 s). With
  * `has_callback_max_wait_time_ms` false there is no limit. After it, queued
  * callbacks are dropped and a running one can outlive close. `_async`
  * completion callbacks can still run after close returns. Close runs its own
@@ -1487,7 +1549,8 @@ bool zerobus_multiplexed_stream_is_closed(struct CZerobusMultiplexedStream *mux)
  * a JSON ingest.
  *
  * Every call returns the same records, so re-send them once, from one
- * caller.
+ * caller. Fails at once with an empty array, without closing, when called from
+ * inside an ack, headers, or async completion callback.
  */
 struct CRecordArray zerobus_multiplexed_stream_get_unacked_records(struct CZerobusMultiplexedStream *mux,
                                                                    struct CResult *result);
@@ -1501,15 +1564,19 @@ struct CRecordArray zerobus_multiplexed_stream_get_unacked_records(struct CZerob
  * until `callback` runs. A null `sdk`, a rejected `auth`, invalid strings, an
  * undecodable descriptor and a set `options->ack_on_ack`/`ack_on_error`
  * return false; an `auth` error is reported before the others, so the error
- * tells whether the FFI took `auth->user_data`. Everything else, including an
- * out-of-range `stream_count`, `max_inflight_requests` below `stream_count`,
- * and a failed connect, reaches `callback` with a null `mux`.
+ * tells whether the FFI took `auth->user_data`. A NULL PAT `token`, a
+ * non-NULL PAT `headers_callback`, `client_id`, or `client_secret`, and
+ * `CStreamAuthKind_PAT` without `pat-auth` are rejected with a non-retryable
+ * error. Everything else reaches `callback` with a null `mux`, including a
+ * failed connect, an out-of-range `stream_count`, `max_inflight_requests`
+ * below `stream_count`, and an empty PAT `token` (also a non-retryable error).
  * `auth->free_user_data` and `free_ack_user_data` can run before or after
  * `callback`, so do not share `callback_user_data` with `auth->user_data` or
- * `ack_user_data`. With `CStreamAuthKind_OAUTH`, `auth->free_user_data` can
- * run during this call, before `table_name`, the descriptor and `options` are
- * copied: only the credentials may live in `auth->user_data`, and the other
- * arguments must stay valid until the call returns.
+ * `ack_user_data`. With `CStreamAuthKind_OAUTH` or `CStreamAuthKind_PAT`,
+ * `auth->free_user_data` can run during this call, before `table_name`, the
+ * descriptor and `options` are copied: only the credentials may live in
+ * `auth->user_data`, and the other arguments must stay valid until the call
+ * returns.
  *
  * Follows the multiplexed `_async` contract described on
  * `CreateMultiplexedStreamAsyncCallback`.
@@ -1780,6 +1847,9 @@ void zerobus_free_token(struct CZerobusToken *token);
  *
  * Returns NULL on error; see `result`. Free the handle with
  * `zerobus_persistent_stream_free`.
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
  */
 struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream(struct CZerobusSdk *sdk,
                                                                       const char *table_name,
@@ -1803,6 +1873,9 @@ struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream(struct CZe
  * once this function is called, the FFI owns `user_data`. When `free_user_data`
  * is set it runs exactly once, on every path, including failure. The caller
  * must not free `user_data` itself.
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
  */
 struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                                             const char *table_name,
