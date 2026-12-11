@@ -4,6 +4,7 @@
 // The cbindgen-generated C header. It declares everything inside
 // `namespace zerobus { extern "C" { ... } }`, so the C symbols are referenced
 // from this SDK's `zerobus` namespace unqualified.
+#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -24,6 +25,20 @@ inline const char* checked_c_str(const std::string& s, const char* what) {
                            false);
   }
   return s.c_str();
+}
+
+/// Throws a non-retryable `ZerobusException` naming both versions when
+/// `actual` (the linked library's `zerobus_ffi_abi_version()`) differs from the
+/// `ZEROBUS_FFI_ABI_VERSION` this SDK was built against.
+inline void check_ffi_abi_version(std::uint32_t actual) {
+  const std::uint32_t expected = ZEROBUS_FFI_ABI_VERSION;
+  if (actual != expected) {
+    throw ZerobusException(
+        "incompatible native library: expected ABI version " +
+            std::to_string(expected) + ", found " + std::to_string(actual) +
+            "; use the libzerobus_ffi that matches this SDK version",
+        false);
+  }
 }
 
 /// Owns a `CResult` for the duration of one FFI call and converts failure into

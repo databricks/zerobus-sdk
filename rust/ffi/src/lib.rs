@@ -32,12 +32,14 @@ mod sdk;
 mod stream;
 // proto_schema follows stream.
 mod proto_schema;
-// token follows sdk and stream. persistent_stream is declared last so its
-// declarations append to the generated header and existing ones stay put.
+// token follows sdk and stream.
 mod token;
 // persistent_stream follows token.
 #[cfg(feature = "eos")]
 mod persistent_stream;
+// version is declared last so its functions append to the generated header
+// and existing ones stay put. cbindgen puts its constants at the top.
+mod version;
 
 // Test module
 #[cfg(test)]
@@ -57,3 +59,4 @@ pub use proto_schema::*;
 pub use sdk::*;
 pub use stream::*;
 pub use token::*;
+pub use version::*;

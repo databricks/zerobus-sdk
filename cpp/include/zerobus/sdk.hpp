@@ -35,6 +35,8 @@ class Sdk;
 /// https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id
 class SdkBuilder {
  public:
+  /// Throws `ZerobusException` if the linked libzerobus_ffi has a different
+  /// ABI version than this SDK was built against.
   SdkBuilder();
   ~SdkBuilder();
 

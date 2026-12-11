@@ -143,3 +143,11 @@
   under `#if defined(ZEROBUS_EOS)`, and no existing declaration changes.
 - Added `zerobus_alloc_retryable_error_message`. The `zerobus.h` change is
   additive; `CHeaders` keeps its layout.
+- Added version and layout queries: `zerobus_ffi_version` returns the library
+  version as a static string; `zerobus_ffi_abi_version` returns the ABI version
+  (`ZEROBUS_FFI_ABI_VERSION`, starting at 1, bumped only on a breaking struct
+  layout or signature change); `zerobus_ffi_features` returns a bit set with
+  `ZEROBUS_FEATURE_PAT_AUTH` and `ZEROBUS_FEATURE_EOS` set for the features
+  compiled in (unknown bits are reserved); and `zerobus_ffi_struct_size` returns
+  the byte size of the public struct selected by a `ZEROBUS_STRUCT_*` kind, or 0
+  for an unknown kind. The `zerobus.h` change is additive.

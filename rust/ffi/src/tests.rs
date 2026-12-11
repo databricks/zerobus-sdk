@@ -1,19 +1,26 @@
 use crate::{
     c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key, validate_sdk_ptr,
     validate_stream_ptr, write_error_result, write_success_result, zerobus_alloc_cstring,
-    zerobus_alloc_retryable_error_message, zerobus_free_error_message, zerobus_free_record_array,
-    zerobus_get_default_config, zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
-    zerobus_sdk_builder_connection_per_stream, zerobus_sdk_builder_disable_tls,
-    zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free, zerobus_sdk_builder_new,
-    zerobus_sdk_builder_sdk_identifier, zerobus_sdk_builder_unity_catalog_url,
-    zerobus_sdk_create_stream, zerobus_sdk_create_stream_async,
-    zerobus_sdk_create_stream_with_headers_provider_async, zerobus_sdk_free,
-    zerobus_sdk_recreate_stream_async, zerobus_stream_close_async, zerobus_stream_flush_async,
-    zerobus_stream_free, zerobus_stream_get_unacked_records_async,
+    zerobus_alloc_retryable_error_message, zerobus_ffi_abi_version, zerobus_ffi_features,
+    zerobus_ffi_struct_size, zerobus_ffi_version, zerobus_free_error_message,
+    zerobus_free_record_array, zerobus_get_default_config, zerobus_sdk_builder_application_name,
+    zerobus_sdk_builder_build, zerobus_sdk_builder_connection_per_stream,
+    zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free,
+    zerobus_sdk_builder_new, zerobus_sdk_builder_sdk_identifier,
+    zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_stream,
+    zerobus_sdk_create_stream_async, zerobus_sdk_create_stream_with_headers_provider_async,
+    zerobus_sdk_free, zerobus_sdk_recreate_stream_async, zerobus_stream_close_async,
+    zerobus_stream_flush_async, zerobus_stream_free, zerobus_stream_get_unacked_records_async,
     zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
     zerobus_stream_ingest_proto_record_async, zerobus_stream_ingest_proto_records_async,
-    zerobus_stream_wait_for_offset_async, CHeaders, CRecordArray, CRecordType, CResult,
-    CallbackHeadersProvider, ZerobusError,
+    zerobus_stream_wait_for_offset_async, CArrowBatchArray, CArrowStreamConfigurationOptions,
+    CHeader, CHeaders, CIdpToken, CRecord, CRecordArray, CRecordType, CResult,
+    CStreamConfigurationOptions, CZerobusToken, CallbackHeadersProvider, ZerobusError,
+    ZEROBUS_FEATURE_EOS, ZEROBUS_FEATURE_PAT_AUTH, ZEROBUS_FFI_ABI_VERSION,
+    ZEROBUS_STRUCT_ARROW_BATCH_ARRAY, ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS,
+    ZEROBUS_STRUCT_HEADER, ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN, ZEROBUS_STRUCT_RECORD,
+    ZEROBUS_STRUCT_RECORD_ARRAY, ZEROBUS_STRUCT_RESULT,
+    ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_TOKEN,
 };
 use databricks_zerobus_ingest_sdk::{EncodedRecord, HeadersProvider};
 use std::ffi::{CStr, CString};
@@ -3249,4 +3256,87 @@ fn record_bytes_accepts_a_null_pointer_for_an_empty_record() {
     let data = [1u8, 2, 3];
     let bytes = unsafe { crate::common::record_bytes(data.as_ptr(), data.len()) };
     assert_eq!(bytes, &data);
+}
+
+// ========================================================================
+// Version / ABI / Feature / Struct Size Tests
+// ========================================================================
+
+#[test]
+fn ffi_version_matches_the_package_version_and_is_nul_terminated() {
+    let version = unsafe { CStr::from_ptr(zerobus_ffi_version()) }
+        .to_str()
+        .expect("version string must be valid UTF-8");
+    assert_eq!(version, env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
+fn ffi_abi_version_starts_at_one() {
+    assert_eq!(zerobus_ffi_abi_version(), 1);
+    assert_eq!(zerobus_ffi_abi_version(), ZEROBUS_FFI_ABI_VERSION);
+}
+
+#[test]
+fn ffi_features_bits_match_the_compiled_features() {
+    let expected = (if cfg!(feature = "pat-auth") {
+        ZEROBUS_FEATURE_PAT_AUTH
+    } else {
+        0
+    }) | (if cfg!(feature = "eos") {
+        ZEROBUS_FEATURE_EOS
+    } else {
+        0
+    });
+    assert_eq!(zerobus_ffi_features(), expected);
+}
+
+#[test]
+fn ffi_struct_size_matches_each_public_struct() {
+    assert_eq!(
+        zerobus_ffi_struct_size(ZEROBUS_STRUCT_RESULT),
+        std::mem::size_of::<CResult>()
+    );
+    assert_eq!(
+        zerobus_ffi_struct_size(ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS),
+        std::mem::size_of::<CStreamConfigurationOptions>()
+    );
+    assert_eq!(
+        zerobus_ffi_struct_size(ZEROBUS_STRUCT_RECORD),
+        std::mem::size_of::<CRecord>()
+    );
+    assert_eq!(
+        zerobus_ffi_struct_size(ZEROBUS_STRUCT_RECORD_ARRAY),
+        std::mem::size_of::<CRecordArray>()
+    );
+    assert_eq!(
+        zerobus_ffi_struct_size(ZEROBUS_STRUCT_HEADER),
+        std::mem::size_of::<CHeader>()
+    );
+    assert_eq!(
+        zerobus_ffi_struct_size(ZEROBUS_STRUCT_HEADERS),
+        std::mem::size_of::<CHeaders>()
+    );
+    assert_eq!(
+        zerobus_ffi_struct_size(ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS),
+        std::mem::size_of::<CArrowStreamConfigurationOptions>()
+    );
+    assert_eq!(
+        zerobus_ffi_struct_size(ZEROBUS_STRUCT_ARROW_BATCH_ARRAY),
+        std::mem::size_of::<CArrowBatchArray>()
+    );
+    assert_eq!(
+        zerobus_ffi_struct_size(ZEROBUS_STRUCT_TOKEN),
+        std::mem::size_of::<CZerobusToken>()
+    );
+    assert_eq!(
+        zerobus_ffi_struct_size(ZEROBUS_STRUCT_IDP_TOKEN),
+        std::mem::size_of::<CIdpToken>()
+    );
+}
+
+#[test]
+fn ffi_struct_size_returns_zero_for_unknown_kinds() {
+    assert_eq!(zerobus_ffi_struct_size(0), 0);
+    assert_eq!(zerobus_ffi_struct_size(-1), 0);
+    assert_eq!(zerobus_ffi_struct_size(9999), 0);
 }
