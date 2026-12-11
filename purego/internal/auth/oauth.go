@@ -191,7 +191,7 @@ func NewSharedTokenCache(opts ...CacheOption) *SharedTokenCache {
 // not cached.
 func (p *OAuthTokenProvider) Token(ctx context.Context, tableName string) (string, error) {
 	tableName = strings.TrimSpace(tableName)
-	if err := validateTableName(tableName); err != nil {
+	if err := ValidateTableName(tableName); err != nil {
 		return "", fmt.Errorf("auth: oauth: %w", err)
 	}
 	return p.cache.getOrFetch(ctx, p.clientID, p.clientSecret, tableName, p.cacheScope(),
@@ -220,7 +220,7 @@ func (p *OAuthTokenProvider) cacheScope() string {
 // [OAuthTokenProvider.Token] instead so tokens are reused across streams.
 func (p *OAuthTokenProvider) FetchToken(ctx context.Context, tableName string) (string, error) {
 	tableName = strings.TrimSpace(tableName)
-	if err := validateTableName(tableName); err != nil {
+	if err := ValidateTableName(tableName); err != nil {
 		return "", fmt.Errorf("auth: oauth: %w", err)
 	}
 	fetched, err := p.mint(ctx, tableName, mintReasonDirect)
@@ -245,7 +245,7 @@ func MintToken(
 		return "", time.Time{}, fmt.Errorf("auth: oauth: %w", err)
 	}
 	tableName = strings.TrimSpace(tableName)
-	if err := validateTableName(tableName); err != nil {
+	if err := ValidateTableName(tableName); err != nil {
 		return "", time.Time{}, fmt.Errorf("auth: oauth: %w", err)
 	}
 	workspaceID = strings.TrimSpace(workspaceID)
@@ -323,6 +323,12 @@ func (p *OAuthTokenProvider) mint(ctx context.Context, tableName string, reason 
 // simply does nothing.
 func (p *OAuthTokenProvider) Invalidate(_ context.Context, tableName string) {
 	p.cache.invalidate(p.clientID, p.clientSecret, strings.TrimSpace(tableName), p.cacheScope())
+}
+
+// invalidateToken drops the cached token for tableName only while the cached
+// token equals token. It is the per-attempt counterpart of Invalidate.
+func (p *OAuthTokenProvider) invalidateToken(tableName, token string) {
+	p.cache.invalidateToken(p.clientID, p.clientSecret, strings.TrimSpace(tableName), p.cacheScope(), token)
 }
 
 // maxTokenResponseBytes bounds how much of an OAuth success response body is
@@ -761,8 +767,8 @@ func deriveWorkspaceIDFromEndpoint(endpoint string) (workspaceID string, err err
 	return workspaceID, nil
 }
 
-// validateTableName checks that s is a non-empty three-part dotted name.
-func validateTableName(s string) error {
+// ValidateTableName checks that s is a non-empty three-part dotted name.
+func ValidateTableName(s string) error {
 	_, _, _, err := parseTableName(s)
 	return err
 }

@@ -33,11 +33,15 @@ type HeadersProvider interface {
 	// context has no deadline, one bounded by defaultHeadersTimeout. A
 	// GetHeaders that blocks on network I/O (e.g. a token mint) is therefore
 	// cancelled once the open budget is exhausted rather than hanging forever.
+	//
+	// A unary client also calls it before every InsertRecords attempt, with ctx
+	// bounded by half the attempt timeout, so implementations should cache.
 	GetHeaders(ctx context.Context, tableName string) (map[string]string, error)
 
 	// Invalidate drops any cached credentials so the next GetHeaders re-derives
 	// them. The stream lifecycle calls this when an Open or live stream rejects
-	// credentials with Unauthenticated or PermissionDenied.
+	// credentials with Unauthenticated or PermissionDenied. The unary client
+	// calls it when an InsertRecords attempt is rejected the same way.
 	//
 	// It must not block: recovery calls it synchronously on the failure path.
 	Invalidate(ctx context.Context, tableName string)
