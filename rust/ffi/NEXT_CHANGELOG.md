@@ -105,11 +105,11 @@
 - Arrow stream creation now reports whether the error is retryable, as
   ordinary stream creation does. A temporary failure, such as a retryable
   headers provider error, is retryable. Input errors stay non-retryable.
-- Arrow Flight streams now compress IPC payloads with ZSTD by default.
-  `zerobus_arrow_get_default_config()` returns `ipc_compression = 1` (ZSTD) instead of `-1`
-  (no compression), and passing `options = NULL` to `zerobus_sdk_create_arrow_stream` or
-  `zerobus_sdk_create_arrow_stream_with_headers_provider` also uses ZSTD. Set
-  `ipc_compression = -1` to keep sending uncompressed payloads.
+- Arrow Flight streams now compress IPC payloads with ZSTD by default, and
+  passing `options = NULL` to stream creation also uses ZSTD. Set
+  `ipc_compression = ZEROBUS_ARROW_COMPRESSION_NONE` to send uncompressed
+  payloads. The default-config function writes this value into the caller's
+  sized options struct.
 - `zerobus_stream_close` and `zerobus_stream_close_async` now fail with the stream's
   terminal error when a stream failure closed the stream while records were still
   unacknowledged. They reported success. A repeated close succeeds as before.
@@ -136,12 +136,30 @@
   stream creation. An unknown `record_type` still fails stream creation;
   the error now names the value and the accepted
   `ZEROBUS_RECORD_TYPE_PROTO` and `ZEROBUS_RECORD_TYPE_JSON` constants.
-  `ZEROBUS_FFI_ABI_VERSION` is now 2.
   Migration: zero-initialize the struct (`= {0}`), set
   `options.struct_size = sizeof(options)`, and call
   `zerobus_get_default_config(&options)` instead of assigning its return
   value; declare `max_inflight_requests` as `uint64_t` in mirrored structs;
-  pass a `ZEROBUS_RECORD_TYPE_*` value; expect ABI version 2.
+  pass a `ZEROBUS_RECORD_TYPE_*` value.
+- `CArrowStreamConfigurationOptions` starts with a new `uintptr_t struct_size`
+  field. A `struct_size` below the minimum, or a larger struct whose unknown
+  bytes are not zero, fails stream creation with a non-retryable error. A
+  `bool` byte other than 0 or 1 also fails stream creation.
+  `zerobus_arrow_get_default_config` now takes a
+  `CArrowStreamConfigurationOptions*`, writes only the first `struct_size`
+  bytes, and returns `false` for NULL or a too-small `struct_size`.
+  `max_inflight_batches` is now `uint64_t`; `ipc_compression` accepts only
+  `ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`,
+  or `ZEROBUS_ARROW_COMPRESSION_ZSTD`. Unknown compression values are rejected
+  instead of falling back to uncompressed. The `-1` sentinel for
+  `stream_paused_max_wait_time_ms` is replaced by
+  `has_stream_paused_max_wait_time_ms` and a `uint64_t` value. Migration:
+  zero-initialize the struct (`= {0}`), set
+  `options.struct_size = sizeof(options)`, and call
+  `zerobus_arrow_get_default_config(&options)`; declare
+  `max_inflight_batches` as `uint64_t`; replace the `-1` sentinel with the
+  presence flag and value; use one of the `ZEROBUS_ARROW_COMPRESSION_*`
+  constants; expect ABI version 3.
 
 ### Deprecations
 
@@ -172,3 +190,6 @@
   for an unknown kind. The `zerobus.h` change is additive.
 - Added `ZEROBUS_RECORD_TYPE_PROTO` and `ZEROBUS_RECORD_TYPE_JSON`, the
   accepted values of `CStreamConfigurationOptions.record_type`.
+- Added `ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`
+  and `ZEROBUS_ARROW_COMPRESSION_ZSTD`, the accepted values of
+  `CArrowStreamConfigurationOptions.ipc_compression`.

@@ -13,8 +13,7 @@ namespace {
 int g_failures = 0;
 
 // Report but don't abort, so one run lists every drifted field.
-// Signed int64 (not uint64): the -1 sentinel (stream_paused_max_wait_time_ms)
-// compares cleanly, and every field is < INT64_MAX.
+// Signed int64 also handles the negative compression value; all defaults fit.
 template <typename A, typename B>
 void check_eq(const char* field, A actual, B expected) {
   if (static_cast<std::int64_t>(actual) !=
@@ -35,8 +34,9 @@ int main() {
   const zerobus::CArrowStreamConfigurationOptions from_cpp =
       zerobus::detail::to_c(opts);
   const zerobus::CArrowStreamConfigurationOptions from_ffi =
-      zerobus::zerobus_arrow_get_default_config();
+      zerobus::detail::default_arrow_stream_config();
 
+  check_eq("struct_size", from_cpp.struct_size, sizeof(from_cpp));
   check_eq("max_inflight_batches", from_cpp.max_inflight_batches,
            from_ffi.max_inflight_batches);
   check_eq("recovery", from_cpp.recovery, from_ffi.recovery);
@@ -58,6 +58,9 @@ int main() {
   check_eq("stream_paused_max_wait_time_ms",
            from_cpp.stream_paused_max_wait_time_ms,
            from_ffi.stream_paused_max_wait_time_ms);
+  check_eq("has_stream_paused_max_wait_time_ms",
+           from_cpp.has_stream_paused_max_wait_time_ms,
+           from_ffi.has_stream_paused_max_wait_time_ms);
 
   if (g_failures != 0) {
     std::fprintf(stderr, "%d field(s) diverged from the FFI defaults.\n",

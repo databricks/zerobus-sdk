@@ -109,8 +109,8 @@ struct StreamOptions {
   std::shared_ptr<AckCallback> ack_callback;
 };
 
-/// Arrow IPC compression codec. Matches the `ipc_compression` field encoding
-/// in `CArrowStreamConfigurationOptions` (-1 = none, 0 = LZ4_FRAME, 1 = ZSTD).
+/// Arrow IPC compression codec. Matches the numeric values accepted by the
+/// `ipc_compression` field in `CArrowStreamConfigurationOptions`.
 ///
 /// Named `NoCompression`, not `None`, to avoid X11's `#define None 0L`, which
 /// the preprocessor expands even inside an `enum class`.

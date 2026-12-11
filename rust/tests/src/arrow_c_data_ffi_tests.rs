@@ -40,6 +40,15 @@ mod ffi_c_data_lifetime_tests {
         TABLE_NAME,
     };
 
+    fn default_arrow_options() -> CArrowStreamConfigurationOptions {
+        let mut options = CArrowStreamConfigurationOptions {
+            struct_size: std::mem::size_of::<CArrowStreamConfigurationOptions>(),
+            ..unsafe { std::mem::zeroed() }
+        };
+        assert!(zerobus_arrow_get_default_config(&mut options));
+        options
+    }
+
     struct CountingArrayRelease {
         inner_release: Option<unsafe extern "C" fn(*mut FFI_ArrowArray)>,
         inner_private_data: *mut c_void,
@@ -306,7 +315,7 @@ mod ffi_c_data_lifetime_tests {
         server_url: String,
         schema: Arc<Schema>,
     ) -> Result<(usize, usize), String> {
-        let options = zerobus_arrow_get_default_config();
+        let options = default_arrow_options();
         create_ffi_stream_with(server_url, schema, empty_headers, options)
             .await
             .map_err(|(message, _, _)| message)
@@ -577,7 +586,7 @@ mod ffi_c_data_lifetime_tests {
             }
         }
         let (_server, url) = start_mock_flight_server().await?;
-        let mut options = zerobus_arrow_get_default_config();
+        let mut options = default_arrow_options();
         options.recovery = false;
         let schema = create_test_arrow_schema();
         let result = create_ffi_stream_with(url, schema, retryable_headers, options).await;

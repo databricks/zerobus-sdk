@@ -203,7 +203,7 @@ internal static partial class NativeMethods
     /// TypeInitializationException with that ZerobusException as its inner
     /// exception.
     /// </summary>
-    internal const uint ExpectedFfiAbiVersion = 2;
+    internal const uint ExpectedFfiAbiVersion = 3;
 
     static NativeMethods()
     {
