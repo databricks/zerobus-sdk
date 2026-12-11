@@ -47,6 +47,10 @@
   or headers provider fails at once. The proto descriptor is
   `ReadOnlyMemory<byte>`. `Close()` reports close errors; `Dispose()` logs them
   and frees the stream.
+- Added async forms of the multiplexed stream methods and creates (Beta):
+  `CreateJsonMultiplexedStreamAsync`, `CreateProtoMultiplexedStreamAsync`, the `*Async` methods
+  of the multiplexed streams, and `DisposeAsync`. Async calls support best-effort cancellation;
+  `Dispose()` and `DisposeAsync()` wait for pending async calls and log close errors.
 
 ### Deprecations
 
@@ -126,3 +130,5 @@
 - Added `ZerobusSdk.CreateJsonMultiplexedStream`, `ZerobusSdk.CreateProtoMultiplexedStream`,
   `MultiplexedStreamOptions`, `TypedZerobusMultiplexedStream`, `JsonZerobusMultiplexedStream`,
   `ProtoZerobusMultiplexedStream` and `IMultiplexedAckCallback` (Beta).
+- Added `ZerobusSdk.CreateJsonMultiplexedStreamAsync`, `ZerobusSdk.CreateProtoMultiplexedStreamAsync`
+  and the `*Async` methods and `DisposeAsync` of the multiplexed streams (Beta).

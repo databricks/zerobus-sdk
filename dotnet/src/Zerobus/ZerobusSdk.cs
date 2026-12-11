@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Databricks.Zerobus.Native;
 
@@ -37,6 +38,8 @@ public sealed class ZerobusSdk : IDisposable
 {
     private IntPtr _ptr;
     private int _disposed;
+    private readonly object _asyncCreateGate = new();
+    private int _pendingAsyncCreates;
 
     /// <summary>
     /// Internal constructor used by <see cref="ZerobusSdkBuilder.Build"/>.
@@ -626,6 +629,130 @@ public sealed class ZerobusSdk : IDisposable
         return new ProtoZerobusMultiplexedStream(mux);
     }
 
+    /// <summary>
+    /// Creates a multiplexed JSON stream asynchronously (Beta). See
+    /// <see cref="CreateJsonMultiplexedStream"/>.
+    /// </summary>
+    /// <remarks>
+    /// The task faults with the exceptions listed on
+    /// <see cref="CreateJsonMultiplexedStream"/>. A canceled token prevents the
+    /// native call. Cancellation completes the task as canceled
+    /// (<see cref="OperationCanceledException"/>).
+    /// </remarks>
+    /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
+    /// <param name="auth">How the sub-streams authenticate.</param>
+    /// <param name="streamCount">The number of sub-streams, 1 to 64.</param>
+    /// <param name="options">Stream options and the mux ack callback; <c>null</c> keeps the defaults.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait, not the native create. If the create succeeds after
+    /// cancellation, the SDK closes and frees that stream. Cancellation completes
+    /// the task as canceled (<see cref="OperationCanceledException"/>).
+    /// </param>
+    public async Task<JsonZerobusMultiplexedStream> CreateJsonMultiplexedStreamAsync(
+        string tableName,
+        StreamAuth auth,
+        int streamCount,
+        MultiplexedStreamOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(tableName);
+        var create = CreateMultiplexedStreamCoreAsync(
+            new TableProperties(tableName), ReadOnlyMemory<byte>.Empty, auth, streamCount, options, RecordType.Json);
+        return await WrapTyped(create, mux => new JsonZerobusMultiplexedStream(mux), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Creates a multiplexed Protocol Buffer stream asynchronously (Beta). See
+    /// <see cref="CreateProtoMultiplexedStream"/>.
+    /// </summary>
+    /// <remarks>
+    /// The task faults with the exceptions listed on
+    /// <see cref="CreateProtoMultiplexedStream"/>. A canceled token prevents the
+    /// native call. Cancellation completes the task as canceled
+    /// (<see cref="OperationCanceledException"/>).
+    /// </remarks>
+    /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
+    /// <param name="descriptorProto">A serialized, non-empty <c>DescriptorProto</c> of the table's records. Only the specified memory is read.</param>
+    /// <param name="auth">How the sub-streams authenticate.</param>
+    /// <param name="streamCount">The number of sub-streams, 1 to 64.</param>
+    /// <param name="options">Stream options and the mux ack callback; <c>null</c> keeps the defaults.</param>
+    /// <param name="cancellationToken">
+    /// Cancels the wait, not the native create. If the create succeeds after
+    /// cancellation, the SDK closes and frees that stream. Cancellation completes
+    /// the task as canceled (<see cref="OperationCanceledException"/>).
+    /// </param>
+    public async Task<ProtoZerobusMultiplexedStream> CreateProtoMultiplexedStreamAsync(
+        string tableName,
+        ReadOnlyMemory<byte> descriptorProto,
+        StreamAuth auth,
+        int streamCount,
+        MultiplexedStreamOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(tableName);
+        var create = CreateMultiplexedStreamCoreAsync(
+            new TableProperties(tableName), descriptorProto, auth, streamCount, options, RecordType.Proto);
+        return await WrapTyped(create, mux => new ProtoZerobusMultiplexedStream(mux), cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<T> WrapTyped<T>(Task<ZerobusMultiplexedStream> create, Func<ZerobusMultiplexedStream, T> wrap,
+        CancellationToken cancellationToken)
+    {
+        ZerobusMultiplexedStream mux;
+        try
+        {
+            mux = await create.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The native create runs on; dispose any stream it still returns so
+            // it does not leak. Task.Run keeps the dispose off this thread, which
+            // can be an ack callback thread where DisposeAsync would throw.
+            _ = Task.Run(() => DisposeCanceledCreateAsync(create));
+            throw;
+        }
+        try
+        {
+            return wrap(mux);
+        }
+        catch
+        {
+            await mux.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private static async Task DisposeCanceledCreateAsync(Task<ZerobusMultiplexedStream> create)
+    {
+        ZerobusMultiplexedStream mux;
+        try
+        {
+            mux = await create.ConfigureAwait(false);
+        }
+        catch
+        {
+            // The create failed, so there is no stream to clean up.
+            return;
+        }
+        try
+        {
+            await mux.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                Trace.TraceError($"Zerobus: canceled multiplexed stream create cleanup failed: {ex}");
+            }
+            catch
+            {
+                // A failing trace listener must not fault this background task.
+            }
+        }
+    }
+
     // Checks a multiplexed create before any native call and returns the stream
     // options with the record type set.
     private static StreamConfigurationOptions CheckMultiplexedCreate(
@@ -701,6 +828,65 @@ public sealed class ZerobusSdk : IDisposable
         StreamAuth.HeadersProviderAuth headers => new HeadersProviderBridge(headers.Provider),
         _ => throw new ArgumentException($"Unsupported StreamAuth: {auth}", nameof(auth)),
     };
+
+    private Task<ZerobusMultiplexedStream> CreateMultiplexedStreamCoreAsync(
+        TableProperties table,
+        ReadOnlyMemory<byte> descriptor,
+        StreamAuth auth,
+        int streamCount,
+        MultiplexedStreamOptions? options,
+        RecordType recordType)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        var streamOptions = CheckMultiplexedCreate(table, descriptor, auth, streamCount, options, recordType);
+        var bridge = MultiplexedHeadersBridge(auth);
+        var nativeOpts = NativeInterop.ConvertConfig(streamOptions);
+        // The SDK must remain valid until the native completion callback.
+        BeginAsyncCreate();
+        try
+        {
+            var create = NativeInterop.SdkCreateMultiplexedStreamAsync(
+                _ptr, table.TableName, descriptor, auth, bridge, streamCount, nativeOpts, options?.AckCallback);
+            return WrapWhenCreated(create);
+        }
+        catch
+        {
+            EndAsyncCreate();
+            throw;
+        }
+    }
+
+    private async Task<ZerobusMultiplexedStream> WrapWhenCreated(Task<IntPtr> create)
+    {
+        try
+        {
+            return ZerobusMultiplexedStream.Wrap(await create.ConfigureAwait(false));
+        }
+        finally
+        {
+            EndAsyncCreate();
+        }
+    }
+
+    private void BeginAsyncCreate()
+    {
+        lock (_asyncCreateGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            _pendingAsyncCreates++;
+        }
+    }
+
+    private void EndAsyncCreate()
+    {
+        bool free;
+        lock (_asyncCreateGate)
+            free = --_pendingAsyncCreates == 0 && Volatile.Read(ref _disposed) != 0;
+        // Runs on the caller's thread or in an async continuation, never on an
+        // FFI thread (the create's task runs its continuations asynchronously).
+        if (free)
+            Free();
+    }
 
     /// <summary>
     /// Recreates a JSON or Protocol Buffer stream from an existing stream.
@@ -850,11 +1036,23 @@ public sealed class ZerobusSdk : IDisposable
         }
     }
 
-    /// <inheritdoc />
+    /// <summary>Releases the native SDK.</summary>
+    /// <remarks>
+    /// Dispose does not wait for a pending
+    /// <see cref="CreateJsonMultiplexedStreamAsync"/> or
+    /// <see cref="CreateProtoMultiplexedStreamAsync"/>: that create still
+    /// completes, and the last one to end frees the native SDK. Creates started
+    /// after Dispose fail with <see cref="ObjectDisposedException"/>.
+    /// </remarks>
     public void Dispose()
     {
         if (Interlocked.CompareExchange(ref _disposed, 1, 0) != 0) return;
-        Free();
+        bool free;
+        lock (_asyncCreateGate)
+            free = _pendingAsyncCreates == 0;
+        // Otherwise EndAsyncCreate frees it; Free runs at most once.
+        if (free)
+            Free();
         GC.SuppressFinalize(this);
     }
 

@@ -1,14 +1,15 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using Databricks.Zerobus.Native;
 using Grpc.Core;
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.IntegrationTests;
 
 /// <summary>
-/// Multiplexed streams against the mock server: end to end, and concurrent
-/// callers sharing one stream.
+/// Multiplexed streams against the mock server: end to end, the sync/async
+/// pairs, and Dispose against pending and concurrent calls.
 /// </summary>
 /// <remarks>
 /// The mock shares one response list per table among all sub-streams; each
@@ -66,7 +67,9 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         fixture.MockServer.InjectResponses(TestTableName, AckResponses(2));
         using var sdk = CreateDefaultSdk(fixture);
         var callback = new MuxRecorder();
-        var mux = CreateJson(sdk, 33, callback);
+        // Opened through the async create, so one async create succeeds.
+        var mux = await sdk.CreateJsonMultiplexedStreamAsync(
+            TestTableName, Auth, 33, new MultiplexedStreamOptions { AckCallback = callback });
 
         var ids = new List<long>();
         for (var i = 0; i < 33; i++)
@@ -77,6 +80,9 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         Assert.That(batch, Is.Not.Null);
         ids.Add(batch!.Value);
         Assert.That(mux.IngestRecords([]), Is.Null, "an empty batch on an open mux");
+        // An async batch with a NULL element fails, and the stream stays usable.
+        Assert.That(async () => await mux.IngestRecordsAsync(["{}", null!]), Throws.InstanceOf<ArgumentNullException>());
+        await mux.FlushAsync().WaitAsync(Bound);
         mux.Flush();
 
         await callback.WaitForAcksAsync(ids.Count);
@@ -180,12 +186,15 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         Assert.DoesNotThrow(mux.Dispose);
     }
 
-    // No acks and FlushTimeoutMs 300: the close flush times out, so Close throws
-    // and Dispose logs the error with Trace.TraceError.
-    [TestCase(false)]
-    [TestCase(true)]
+    // No acks and FlushTimeoutMs 300: the close flush times out, so Close and
+    // CloseAsync throw, and Dispose and DisposeAsync log the error with
+    // Trace.TraceError.
+    [TestCase("Close")]
+    [TestCase("Dispose")]
+    [TestCase("CloseAsync")]
+    [TestCase("DisposeAsync")]
     [NonParallelizable]
-    public async Task CloseError_DisposeLogsAndCloseThrows(bool dispose)
+    public async Task CloseError_DisposeLogsAndCloseThrows(string operation)
     {
         await using var fixture = await MockServerFixture.StartAsync();
         using var sdk = CreateDefaultSdk(fixture);
@@ -200,15 +209,20 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         Trace.Listeners.Add(log);
         try
         {
-            if (dispose)
-            {
+            if (operation == "Dispose")
                 Assert.DoesNotThrow(mux.Dispose);
-                log.Flush();
-                Assert.That(output.ToString(), Does.Contain("close during Dispose failed").And.Contain(nameof(ZerobusException)));
-            }
-            else
-            {
+            else if (operation == "DisposeAsync")
+                await mux.DisposeAsync().AsTask().WaitAsync(Bound);
+            else if (operation == "Close")
                 Assert.That(mux.Close, Throws.InstanceOf<ZerobusException>());
+            else
+                Assert.That(async () => await mux.CloseAsync().WaitAsync(Bound), Throws.InstanceOf<ZerobusException>());
+
+            if (operation.StartsWith("Dispose", StringComparison.Ordinal))
+            {
+                log.Flush();
+                var logged = operation == "Dispose" ? "close during Dispose failed" : "close during DisposeAsync failed";
+                Assert.That(output.ToString(), Does.Contain(logged).And.Contain(nameof(ZerobusException)));
             }
         }
         finally
@@ -247,6 +261,176 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
             Trace.Listeners.Remove(listener);
             mux?.Dispose();
         }
+    }
+
+    // Same for DisposeAsync: a throwing TraceListener must not skip the native
+    // free. The free hook drops the mux ack callback from the registry, so the
+    // registry count back at its baseline proves the free ran.
+    [Test]
+    [NonParallelizable]
+    public async Task ThrowingTraceListener_DisposeAsyncStillFreesNativeStream()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        using var sdk = CreateDefaultSdk(fixture);
+        var baseline = MultiplexedAckCallbackRegistry.Count;
+        var mux = sdk.CreateJsonMultiplexedStream(TestTableName, Auth, 1, new MultiplexedStreamOptions
+        {
+            AckCallback = new MuxRecorder(),
+            Options = CreateDefaultOptions() with { FlushTimeoutMs = 300 },
+        });
+        mux.IngestRecord("{}");
+        Assert.That(MultiplexedAckCallbackRegistry.Count, Is.EqualTo(baseline + 1),
+            "precondition: the mux holds the callback");
+
+        var listener = new ThrowingTraceListener();
+        Trace.Listeners.Add(listener);
+        try
+        {
+            Assert.That(async () => await mux.DisposeAsync().AsTask().WaitAsync(Bound),
+                Throws.InstanceOf<SentinelTraceException>());
+            var deadline = DateTime.UtcNow + Bound;
+            while (MultiplexedAckCallbackRegistry.Count > baseline && DateTime.UtcNow < deadline)
+                await Task.Delay(50);
+            Assert.That(MultiplexedAckCallbackRegistry.Count, Is.EqualTo(baseline),
+                "the free did not drop the ack callback");
+        }
+        finally
+        {
+            Trace.Listeners.Remove(listener);
+            await mux.DisposeAsync();
+        }
+    }
+
+    // A null record or batch faults the returned task with ArgumentNullException
+    // (no throw) and sends nothing.
+    [Test]
+    public async Task AsyncIngest_NullArgumentsFaultReturnedTasks()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        using var sdk = CreateDefaultSdk(fixture);
+        using var json = CreateJson(sdk, 1);
+        using var proto = sdk.CreateProtoMultiplexedStream(
+            TestTableName, TestDescriptor.CreateTestDescriptorProto(), Auth, 1);
+
+        Task[] tasks =
+        [
+            json.IngestRecordAsync(null!),
+            json.IngestRecordsAsync(null!),
+            proto.IngestRecordAsync(null!),
+            proto.IngestRecordsAsync(null!),
+        ];
+        foreach (var task in tasks)
+        {
+            Assert.That(task.IsFaulted, Is.True);
+            Assert.That(async () => await task, Throws.InstanceOf<ArgumentNullException>());
+        }
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.Zero);
+    }
+
+    // A pre-canceled token cancels the task before any native call; the mux
+    // still ingests and flushes after it.
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task PreCanceledIngest_SendsNoRecordAndStreamRemainsUsable(bool proto)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, AckResponses(1));
+        using var sdk = CreateDefaultSdk(fixture);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        if (proto)
+        {
+            using var mux = sdk.CreateProtoMultiplexedStream(
+                TestTableName, TestDescriptor.CreateTestDescriptorProto(), Auth, 1);
+            var canceled = mux.IngestRecordAsync([0x08, 0x01], cts.Token);
+            Assert.That(async () => await canceled, Throws.InstanceOf<OperationCanceledException>());
+            Assert.That(canceled.IsCanceled, Is.True);
+            await mux.IngestRecordAsync([0x08, 0x01]).WaitAsync(Bound);
+            await mux.FlushAsync().WaitAsync(Bound);
+        }
+        else
+        {
+            using var mux = CreateJson(sdk, 1);
+            var canceled = mux.IngestRecordAsync("{}", cts.Token);
+            Assert.That(async () => await canceled, Throws.InstanceOf<OperationCanceledException>());
+            Assert.That(canceled.IsCanceled, Is.True);
+            await mux.IngestRecordAsync("{}").WaitAsync(Bound);
+            await mux.FlushAsync().WaitAsync(Bound);
+        }
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1));
+    }
+
+    // A pre-canceled token on each call that has its own cancellation check:
+    // the task is canceled before any native call. No record is written, the
+    // stream stays open, and no create reaches the server.
+    [TestCase("IngestRecordsAsync")]
+    [TestCase("CloseAsync")]
+    [TestCase("GetUnackedRecordsAsync")]
+    [TestCase("CreateAsync")]
+    public async Task PreCanceledCall_NoNativeEffect(string call)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, AckResponses(1));
+        using var sdk = CreateDefaultSdk(fixture);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        if (call == "CreateAsync")
+        {
+            Assert.That(async () => await sdk.CreateJsonMultiplexedStreamAsync(TestTableName, Auth, 1, null, cts.Token),
+                Throws.InstanceOf<OperationCanceledException>());
+            // A bounded settle: a native create would have reached the server by now.
+            await Task.Delay(200);
+            Assert.That(fixture.MockServer.GetLastRequestHeaders(TestTableName), Is.Empty, "no create reached the server");
+            return;
+        }
+
+        using var mux = CreateJson(sdk, 1);
+        Func<Task> pending = call switch
+        {
+            "IngestRecordsAsync" => () => mux.IngestRecordsAsync(["{}"], cts.Token),
+            "CloseAsync" => () => mux.CloseAsync(cts.Token),
+            _ => () => mux.GetUnackedRecordsAsync(cts.Token),
+        };
+        Assert.That(async () => await pending(), Throws.InstanceOf<OperationCanceledException>());
+        // A bounded settle: a native call would have shown up by now.
+        await Task.Delay(200);
+        if (call == "IngestRecordsAsync")
+            Assert.That(fixture.MockServer.GetWriteCount(), Is.Zero, "no record was written");
+        else
+            Assert.That(mux.IsClosed(), Is.False, "the stream stays open");
+    }
+
+    // A canceled FlushAsync stops waiting well before FlushTimeoutMs, and the
+    // stream still disposes afterwards.
+    [Test]
+    public async Task CanceledFlush_StopsWaitAndStreamStillDisposes()
+    {
+        const int flushTimeoutMs = 1200;
+        await using var fixture = await MockServerFixture.StartAsync();
+        using var sdk = CreateDefaultSdk(fixture);
+        var mux = sdk.CreateJsonMultiplexedStream(TestTableName, Auth, 1, new MultiplexedStreamOptions
+        {
+            Options = CreateDefaultOptions() with { FlushTimeoutMs = flushTimeoutMs },
+        });
+        mux.IngestRecord("{}");
+        var deadline = DateTime.UtcNow + Bound;
+        while (fixture.MockServer.GetWriteCount() == 0 && DateTime.UtcNow < deadline)
+            await Task.Yield();
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1));
+
+        using var cts = new CancellationTokenSource();
+        var flush = mux.FlushAsync(cts.Token);
+        Assert.That(flush.IsCompleted, Is.False);
+        var clock = Stopwatch.StartNew();
+        cts.Cancel();
+        Assert.That(async () => await flush.WaitAsync(Bound), Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromMilliseconds(flushTimeoutMs / 2)),
+            "the canceled flush waited for the native timeout");
+        Assert.That(flush.IsCanceled, Is.True);
+        await mux.DisposeAsync().AsTask().WaitAsync(Bound);
+        Assert.That(mux.IsClosed(), Is.True);
     }
 
     // Concurrent sync ingests share one mux and get distinct IDs; a call after
@@ -323,8 +507,9 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
     // A lane failure: OnError gets each pending ID with the mock's error, Flush
     // fails, the mux is closed, and the records are recoverable exactly as
     // sent (incl. multibyte UTF-8).
-    [Test]
-    public async Task Mux_LaneFailureKeepsUnackedRecords()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Mux_LaneFailureKeepsUnackedRecords(bool useAsync)
     {
         await using var fixture = await MockServerFixture.StartAsync();
         // The mock ends the stream with Internal "mock response indicated stop"
@@ -352,9 +537,13 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         Assert.That(callback.Errors.Select(e => e.Id), Is.EquivalentTo(new[] { id, batchId }));
         Assert.That(callback.Errors.Select(e => e.Message), Has.All.Contains("mock response indicated stop"));
         Assert.That(mux.IsClosed(), Is.True);
-        Assert.That(mux.GetUnackedRecords(), Is.EqualTo(records));
-        // Dispose logs the close failure and releases the provider.
-        Assert.DoesNotThrow(mux.Dispose);
+        var unacked = useAsync ? await mux.GetUnackedRecordsAsync() : mux.GetUnackedRecords();
+        Assert.That(unacked, Is.EqualTo(records));
+        // The provider is released after disposal.
+        if (useAsync)
+            await mux.DisposeAsync();
+        else
+            Assert.DoesNotThrow(mux.Dispose);
         mux = null!;
         await AssertCollectedAsync(provider, "the headers provider after a failing Dispose");
     }
@@ -463,7 +652,10 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         mux.IngestRecord("{\"id\": 0}");
         Assert.That(await callback.Done.WaitAsync(Bound), Is.True, "the callback did not finish its calls");
         Assert.That(callback.Calls.Select(c => c.Call),
-            Is.EqualTo(new[] { "Flush", "WaitForMessageId", "IngestRecord", "Close", "GetUnackedRecords", "Dispose" }));
+            Is.EqualTo(new[]
+            {
+                "Flush", "WaitForMessageId", "IngestRecord", "Close", "GetUnackedRecords", "Dispose", "DisposeAsync",
+            }));
         foreach (var (call, error, elapsed) in callback.Calls)
         {
             Assert.That(elapsed, Is.LessThan(TimeSpan.FromSeconds(1)), $"{call} did not fail at once");
@@ -474,6 +666,8 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
             Assert.That(zerobus.Message, Does.Contain(ZerobusMultiplexedStream.BlockingCallInAckCallback), call);
         }
         Assert.That(mux.IsClosed(), Is.False, "the rejected calls leave the stream open");
+        // The async call from the same callback was accepted and completes.
+        await callback.FlushAsyncFromCallback!.WaitAsync(Bound);
         mux.Close();
     }
 
@@ -509,7 +703,8 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
 
         callback.Go.Release();
         Assert.That(await callback.Done.WaitAsync(Bound), Is.True, "the callback did not finish");
-        Assert.That(callback.Error, Is.Null, "a second Dispose from a callback does not throw");
+        Assert.That(callback.Error, Is.Null, "a second Dispose or DisposeAsync from a callback does not throw");
+        Assert.That(callback.DisposeAsyncCompleted, Is.True, "a second DisposeAsync from a callback completes at once");
         Assert.That(callback.Elapsed, Is.LessThan(TimeSpan.FromSeconds(1)), "it returns at once");
         await first.WaitAsync(Bound);
         Assert.That(await second.WaitAsync(Bound), Is.True,
@@ -561,6 +756,7 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         public SemaphoreSlim Done { get; } = new(0);
         public Exception? Error { get; private set; }
         public TimeSpan Elapsed { get; private set; }
+        public bool DisposeAsyncCompleted { get; private set; }
         public bool Finished => Volatile.Read(ref _finished) != 0;
 
         private int _finished;
@@ -576,6 +772,7 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
                 try
                 {
                     mux.Dispose();
+                    DisposeAsyncCompleted = mux.DisposeAsync().IsCompleted;
                 }
                 catch (Exception e)
                 {
@@ -600,6 +797,9 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
         public SemaphoreSlim Done { get; } = new(0);
         public List<(string Call, Exception? Error, TimeSpan Elapsed)> Calls { get; } = [];
 
+        // An async call from the same callback, not awaited there.
+        public Task? FlushAsyncFromCallback { get; private set; }
+
         public override void OnAck(long messageId)
         {
             if (Interlocked.Increment(ref _calls) == 1 && Mux is { } mux)
@@ -612,6 +812,9 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
                 Record("Close", mux.Close);
                 Record("GetUnackedRecords", () => mux.GetUnackedRecords());
                 Record("Dispose", mux.Dispose);
+                // Throws at the call, not in the returned task.
+                Record("DisposeAsync", () => _ = mux.DisposeAsync());
+                FlushAsyncFromCallback = mux.FlushAsync();
                 Done.Release();
             }
             base.OnAck(messageId);
@@ -631,5 +834,312 @@ public class MultiplexedStreamIntegrationTests : IntegrationTestBase
             }
             Calls.Add((call, error, started.Elapsed));
         }
+    }
+
+    private sealed record Pair(string Name, Func<object?> Sync, Func<Task<object?>> Async);
+
+    private static async Task<(object? Value, Exception? Error)> Outcome(Func<Task<object?>> call)
+    {
+        try
+        {
+            return (await call(), null);
+        }
+        catch (Exception ex)
+        {
+            return (null, ex);
+        }
+    }
+
+    // The sync and async forms of one operation on a 1-lane mux.
+    private static Pair JsonPair(string op, JsonZerobusMultiplexedStream mux, long ackedId) => op switch
+    {
+        "IngestRecord" => new(op, () => mux.IngestRecord("{}"), async () => await mux.IngestRecordAsync("{}")),
+        "IngestRecords" => new(op, () => mux.IngestRecords(["{}", "{}"]),
+            async () => await mux.IngestRecordsAsync(["{}", "{}"])),
+        "WaitForMessageId" => new(op, () => { mux.WaitForMessageId(ackedId); return null; },
+            async () => { await mux.WaitForMessageIdAsync(ackedId); return null; }),
+        "Flush" => new(op, () => { mux.Flush(); return null; }, async () => { await mux.FlushAsync(); return null; }),
+        "GetUnackedRecords" => new(op, () => mux.GetUnackedRecords().Length,
+            async () => (await mux.GetUnackedRecordsAsync()).Length),
+        "Close" => new(op, () => { mux.Close(); return null; }, async () => { await mux.CloseAsync(); return null; }),
+        _ => throw new ArgumentException(op),
+    };
+
+    private static Pair ProtoPair(string op, ProtoZerobusMultiplexedStream mux)
+    {
+        byte[] record = [0x08, 0x01];
+        return op switch
+        {
+            "ProtoIngestRecord" => new(op, () => mux.IngestRecord(record), async () => await mux.IngestRecordAsync(record)),
+            "ProtoIngestRecordSpan" => new(op, () => mux.IngestRecord(record.AsSpan()),
+                async () => await mux.IngestRecordAsync(record)),
+            "ProtoIngestRecords" => new(op, () => mux.IngestRecords([record, []]),
+                async () => await mux.IngestRecordsAsync([record, []])),
+            "ProtoIngestRecordsEmpty" => new(op, () => mux.IngestRecords([]), async () => await mux.IngestRecordsAsync([])),
+            _ => throw new ArgumentException(op),
+        };
+    }
+
+    // Each async call completes like its sync counterpart, and on a closed
+    // mux faults with the same exception type, message and IsRetryable.
+    [TestCase("IngestRecord")]
+    [TestCase("IngestRecords")]
+    [TestCase("WaitForMessageId")]
+    [TestCase("Flush")]
+    [TestCase("GetUnackedRecords")]
+    [TestCase("Close")]
+    [TestCase("ProtoIngestRecord")]
+    [TestCase("ProtoIngestRecordSpan")]
+    [TestCase("ProtoIngestRecords")]
+    [TestCase("ProtoIngestRecordsEmpty")]
+    public async Task SyncAndAsync_MatchOpenAndClosed(string op)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, AckResponses(10));
+        using var sdk = CreateDefaultSdk(fixture);
+        TypedZerobusMultiplexedStream mux;
+        Pair pair;
+        if (op.StartsWith("Proto", StringComparison.Ordinal))
+        {
+            // Opened through the async create, so one proto async create succeeds.
+            var proto = await sdk.CreateProtoMultiplexedStreamAsync(
+                TestTableName, TestDescriptor.CreateTestDescriptorProto(), Auth, 1);
+            (mux, pair) = (proto, ProtoPair(op, proto));
+        }
+        else
+        {
+            var json = CreateJson(sdk, 1);
+            var acked = json.IngestRecord("{}");
+            json.WaitForMessageId(acked);
+            (mux, pair) = (json, JsonPair(op, json, acked));
+        }
+        using var _ = mux;
+
+        // Open: an ingest returns the next ID on the single lane; the other
+        // calls give the same result. GetUnackedRecords and Close close their mux, so
+        // their async form runs on a second, still open mux.
+        var sync = await Outcome(() => Task.FromResult(pair.Sync()));
+        using var second = op is "GetUnackedRecords" or "Close" ? CreateJson(sdk, 1) : null;
+        var openAsync = second is null ? pair.Async : JsonPair(op, second, 0).Async;
+        if (second is not null)
+            Assert.That(second.IsClosed(), Is.False, "the async row runs on an open mux");
+        var async = await Outcome(openAsync);
+        Assert.That((sync.Error, async.Error), Is.EqualTo(((Exception?)null, (Exception?)null)), "open");
+        if (op.EndsWith("Empty", StringComparison.Ordinal))
+            Assert.That((sync.Value, async.Value), Is.EqualTo(((object?)null, (object?)null)), "open: no ID");
+        else if (op.Contains("Ingest"))
+            Assert.That(Convert.ToInt64(async.Value), Is.EqualTo(Convert.ToInt64(sync.Value) + 1), "open: next ID");
+        else
+            Assert.That(async.Value, Is.EqualTo(sync.Value), "open");
+        if (op == "Close")
+            Assert.That(second!.IsClosed(), Is.True, "CloseAsync closed the open mux");
+
+        mux.Close();
+        sync = await Outcome(() => Task.FromResult(pair.Sync()));
+        async = await Outcome(pair.Async);
+        Assert.That(async.Error?.GetType(), Is.EqualTo(sync.Error?.GetType()), "closed: exception type");
+        Assert.That(async.Error?.Message, Is.EqualTo(sync.Error?.Message), "closed: message");
+        Assert.That((async.Error as ZerobusException)?.IsRetryable, Is.EqualTo((sync.Error as ZerobusException)?.IsRetryable),
+            "closed: IsRetryable");
+        if (sync.Error is null)
+            Assert.That(async.Value, Is.EqualTo(sync.Value), "closed");
+    }
+
+    // ZerobusSdk.Dispose during a pending async create returns at once; the
+    // create still completes or faults, and a later create is rejected.
+    [Test]
+    [NonParallelizable]
+    public async Task SdkDispose_DuringAsyncCreate_ReturnsAtOnce()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        // The lane's open takes 1.5 s, so the create is pending during Dispose.
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.CreateStreamResponse("lane-0", 1500)]);
+        var sdk = CreateDefaultSdk(fixture);
+        var create = sdk.CreateJsonMultiplexedStreamAsync(TestTableName, Auth, 1);
+        Assert.That(create.IsCompleted, Is.False, "precondition: the create is pending");
+
+        var clock = Stopwatch.StartNew();
+        sdk.Dispose();
+        Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromMilliseconds(500)), "sdk.Dispose waited for the create");
+        Assert.That(create.IsCompleted, Is.False, "the create was still pending when Dispose returned");
+
+        // The create still ends: a working stream, or a fault.
+        Assert.That(await Task.WhenAny(create, Task.Delay(Bound)), Is.SameAs(create), "the create did not end");
+        if (create.IsCompletedSuccessfully)
+            create.Result.Dispose();
+        Assert.That(async () => await sdk.CreateJsonMultiplexedStreamAsync(TestTableName, Auth, 1),
+            Throws.InstanceOf<ObjectDisposedException>(), "a create after sdk.Dispose");
+    }
+
+    // A canceled async create stops waiting at once. The stream it opens later
+    // is disposed: its free hook removes the ack callback from the registry.
+    [Test]
+    [NonParallelizable]
+    public async Task CanceledCreate_DuringDelayedOpen_DisposesLateStream()
+    {
+        const int openDelayMs = 1500;
+        await using var fixture = await MockServerFixture.StartAsync();
+        // The lane's open takes 1.5 s, so the create is pending when it is canceled.
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.CreateStreamResponse("lane-0", openDelayMs)]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var baseline = MultiplexedAckCallbackRegistry.Count;
+        using var cts = new CancellationTokenSource();
+        var create = sdk.CreateJsonMultiplexedStreamAsync(
+            TestTableName, Auth, 1, new MultiplexedStreamOptions { AckCallback = new MuxRecorder() }, cts.Token);
+        Assert.That(create.IsCompleted, Is.False, "precondition: the create is pending");
+        Assert.That(MultiplexedAckCallbackRegistry.Count, Is.EqualTo(baseline + 1), "precondition: the create holds the callback");
+
+        var clock = Stopwatch.StartNew();
+        cts.Cancel();
+        Assert.That(async () => await create.WaitAsync(Bound), Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromMilliseconds(openDelayMs / 2)),
+            "the canceled create waited for the delayed open");
+
+        // The open returns later; the late stream is disposed and its callback freed.
+        var deadline = DateTime.UtcNow + Bound;
+        while (MultiplexedAckCallbackRegistry.Count > baseline && DateTime.UtcNow < deadline)
+            await Task.Delay(50);
+        Assert.That(MultiplexedAckCallbackRegistry.Count, Is.EqualTo(baseline), "the late stream was not disposed");
+    }
+
+    // Dispose waits for a pending async call before it frees the handle. The mock has no gate, so a delayed ack holds the flush.
+    [Test]
+    [NonParallelizable]
+    public async Task Dispose_WaitsForPendingAsyncCall()
+    {
+        const int ackDelayMs = 2_000;
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, AckResponses(1, ackDelayMs));
+        using var sdk = CreateDefaultSdk(fixture);
+        var mux = CreateJson(sdk, 1);
+
+        var id = mux.IngestRecord("{}");
+        var wait = mux.WaitForMessageIdAsync(id);
+        var flush = mux.FlushAsync();
+        // Preconditions, with the ack 2 s away: both calls are still pending.
+        Assert.That(wait.IsCompleted, Is.False, "the wait completed before its ack");
+        Assert.That(flush.IsCompleted, Is.False, "the flush completed before the ack");
+
+        var dispose = Task.Run(mux.Dispose);
+        Assert.That(await Task.WhenAny(dispose, Task.Delay(ackDelayMs + 3_000)), Is.SameAs(dispose),
+            "Dispose did not return");
+        await dispose;
+        Assert.That(wait.IsCompletedSuccessfully, Is.True, "the wait completes once the record is acked");
+        Assert.That(flush.IsCompletedSuccessfully, Is.True, "Dispose returned before the pending flush completed");
+    }
+
+    // Dispose waits for a pending GetUnackedRecordsAsync to complete: its
+    // completion copies the records after the native call let go of the
+    // stream, so only the .NET drain makes Dispose wait for that copy (the
+    // native close doesn't). A proto mux returns the tracked task itself; the
+    // JSON wrapper adds a managed string conversion after it.
+    [Test]
+    [NonParallelizable]
+    public async Task Dispose_WaitsForPendingUnackedCopy()
+    {
+        const int records = 2_000;
+        await using var fixture = await MockServerFixture.StartAsync();
+        using var sdk = CreateDefaultSdk(fixture);
+        // No acks: the recovery's flush times out after 500 ms, then the
+        // records (about 20 MB) are copied out.
+        var mux = sdk.CreateProtoMultiplexedStream(
+            TestTableName, TestDescriptor.CreateTestDescriptorProto(), Auth, 1, new MultiplexedStreamOptions
+            {
+                // In-flight room for every record: the mock acks none of them.
+                Options = CreateDefaultOptions() with { FlushTimeoutMs = 500, MaxInflightRequests = records + 100 },
+            });
+        var payload = new byte[10_000];
+        for (var i = 0; i < records; i++)
+            mux.IngestRecord(payload);
+
+        var unacked = mux.GetUnackedRecordsAsync();
+        Assert.That(unacked.IsCompleted, Is.False, "precondition: the recovery is pending");
+        // Its state at the moment Dispose returns, before any await.
+        var dispose = Task.Run(() =>
+        {
+            mux.Dispose();
+            return unacked.IsCompleted;
+        });
+        Assert.That(await dispose.WaitAsync(Bound), Is.True, "Dispose returned before the pending recovery completed");
+        Assert.That((await unacked).Length, Is.EqualTo(records));
+    }
+
+    // Concurrent sync and async ingests share one mux; then async ingests
+    // race a close or dispose, and every call started after it returned
+    // fails: ObjectDisposedException after a dispose, the closed
+    // ZerobusException after a close.
+    [TestCase("DisposeAsync")]
+    [TestCase("Close")]
+    [TestCase("CloseAsync")]
+    [NonParallelizable]
+    public async Task CloseOrDispose_RacesConcurrentCalls(string teardown)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, AckResponses(300));
+        using var sdk = CreateDefaultSdk(fixture);
+        var mux = CreateJson(sdk, 1);
+
+        var ids = new ConcurrentBag<long>();
+        var threads = Enumerable.Range(0, 4).Select(_ => new Thread(() => ids.Add(mux.IngestRecord("{}")))).ToList();
+        threads.ForEach(t => t.Start());
+        var asyncIds = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => mux.IngestRecordAsync("{}")));
+        threads.ForEach(t => t.Join(Bound));
+        foreach (var id in asyncIds)
+            ids.Add(id);
+        Assert.That(ids.Distinct().Count(), Is.EqualTo(8), "8 concurrent ingests get distinct IDs");
+
+        var clock = Stopwatch.StartNew();
+        var disposed = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = new ConcurrentBag<(long StartedTicks, Exception? Error)>();
+        var startedCalls = 0;
+        async Task Call()
+        {
+            Interlocked.Increment(ref startedCalls);
+            var startedTicks = clock.ElapsedTicks;
+            try
+            {
+                await mux.IngestRecordAsync("{}");
+                calls.Add((startedTicks, null));
+            }
+            catch (Exception ex)
+            {
+                calls.Add((startedTicks, ex));
+            }
+        }
+        async Task Producer()
+        {
+            for (var i = 0; i < 25; i++)
+            {
+                await Call();
+                await Task.Delay(5);
+            }
+            // One more call, certainly after DisposeAsync returned.
+            await disposed.Task.WaitAsync(Bound);
+            await Call();
+        }
+        var producers = Enumerable.Range(0, 8).Select(_ => Task.Run(Producer)).ToArray();
+        // Tear down while the producers are running: once some calls started.
+        var deadline = DateTime.UtcNow + Bound;
+        while (Volatile.Read(ref startedCalls) < 8 && DateTime.UtcNow < deadline)
+            await Task.Yield();
+        Assert.That(Volatile.Read(ref startedCalls), Is.GreaterThanOrEqualTo(8), "calls started before the teardown");
+        var teardownTask = teardown switch
+        {
+            "DisposeAsync" => mux.DisposeAsync().AsTask(),
+            "Close" => Task.Run(mux.Close),
+            _ => mux.CloseAsync(),
+        };
+        await teardownTask.WaitAsync(Bound);
+        var disposedTicks = clock.ElapsedTicks;
+        disposed.SetResult(disposedTicks);
+        await Task.WhenAll(producers).WaitAsync(Bound);
+
+        var after = calls.Where(c => c.StartedTicks > disposedTicks).ToList();
+        Assert.That(after, Is.Not.Empty, $"no call started after {teardown} returned");
+        var expected = teardown == "DisposeAsync" ? typeof(ObjectDisposedException) : typeof(ZerobusException);
+        Assert.That(after.Select(c => c.Error?.GetType()), Is.All.EqualTo(expected),
+            $"a call started after {teardown} returned");
+        if (teardown != "DisposeAsync")
+            mux.Dispose();
     }
 }
