@@ -185,8 +185,8 @@ async fn open_persistent_stream(
         }
         other => {
             return Err(ZerobusError::InvalidArgument(format!(
-                "Unsupported record type {other} for persistent streams; \
-                 use 1 (proto) or 2 (JSON)"
+                "Unsupported record type {other} for persistent streams; use \
+                 ZEROBUS_RECORD_TYPE_PROTO (1) or ZEROBUS_RECORD_TYPE_JSON (2)"
             )))
         }
     };

@@ -228,25 +228,23 @@ fn test_c_record_type_unknown_value_rejected() {
 }
 
 /// Caller-side buffer larger than `CStreamConfigurationOptions`, for size tests.
+/// Every byte is initialized, so no test reads struct padding.
 #[repr(C, align(8))]
 struct OptionsBuffer([u8; std::mem::size_of::<CStreamConfigurationOptions>() + 16]);
 
 impl OptionsBuffer {
-    /// Returns a buffer holding `options` followed by `tail`, with
-    /// `struct_size` set to `struct_size`.
-    fn new(options: CStreamConfigurationOptions, struct_size: usize, tail: u8) -> Self {
-        let size = std::mem::size_of::<CStreamConfigurationOptions>();
+    /// Returns a buffer of `fill` bytes with `struct_size` set to `struct_size`.
+    fn new(struct_size: usize, fill: u8) -> Self {
         let mut buf =
-            OptionsBuffer([tail; std::mem::size_of::<CStreamConfigurationOptions>() + 16]);
-        unsafe {
-            ptr::copy_nonoverlapping(
-                (&options as *const CStreamConfigurationOptions).cast::<u8>(),
-                buf.0.as_mut_ptr(),
-                size,
-            );
-        }
+            OptionsBuffer([fill; std::mem::size_of::<CStreamConfigurationOptions>() + 16]);
         buf.0[..std::mem::size_of::<usize>()].copy_from_slice(&struct_size.to_ne_bytes());
         buf
+    }
+
+    /// Writes `value` at byte `offset`.
+    fn set<T>(&mut self, offset: usize, value: T) {
+        assert!(offset + std::mem::size_of::<T>() <= self.0.len());
+        unsafe { ptr::write_unaligned(self.0.as_mut_ptr().add(offset).cast::<T>(), value) };
     }
 
     fn as_options(&mut self) -> *mut CStreamConfigurationOptions {
@@ -299,9 +297,11 @@ fn test_read_stream_options_older_smaller_layout_rejected() {
 #[test]
 fn test_read_stream_options_larger_with_zero_tail_accepted() {
     let size = std::mem::size_of::<CStreamConfigurationOptions>();
-    let mut options = default_config();
-    options.max_inflight_requests = 7;
-    let mut buf = OptionsBuffer::new(options, size + 16, 0);
+    let mut buf = OptionsBuffer::new(size + 16, 0);
+    buf.set(
+        std::mem::offset_of!(CStreamConfigurationOptions, max_inflight_requests),
+        7u64,
+    );
     let read = unsafe { read_stream_configuration_options(buf.as_options()) }
         .unwrap()
         .unwrap();
@@ -311,7 +311,7 @@ fn test_read_stream_options_larger_with_zero_tail_accepted() {
 #[test]
 fn test_read_stream_options_larger_with_nonzero_tail_rejected() {
     let size = std::mem::size_of::<CStreamConfigurationOptions>();
-    let mut buf = OptionsBuffer::new(default_config(), size + 16, 0);
+    let mut buf = OptionsBuffer::new(size + 16, 0);
     buf.0[size + 9] = 1;
     let message =
         invalid_argument_message(unsafe { read_stream_configuration_options(buf.as_options()) });
@@ -320,6 +320,35 @@ fn test_read_stream_options_larger_with_nonzero_tail_rejected() {
         "{message}"
     );
     assert!(message.contains(&format!("{size} bytes")), "{message}");
+}
+
+#[test]
+fn test_read_stream_options_bool_byte_above_one_rejected() {
+    let size = std::mem::size_of::<CStreamConfigurationOptions>();
+    for field in [
+        "recovery",
+        "has_stream_paused_max_wait_time_ms",
+        "has_callback_max_wait_time_ms",
+    ] {
+        let offset = match field {
+            "recovery" => std::mem::offset_of!(CStreamConfigurationOptions, recovery),
+            "has_stream_paused_max_wait_time_ms" => std::mem::offset_of!(
+                CStreamConfigurationOptions,
+                has_stream_paused_max_wait_time_ms
+            ),
+            _ => std::mem::offset_of!(CStreamConfigurationOptions, has_callback_max_wait_time_ms),
+        };
+        let mut buf = OptionsBuffer::new(size, 0);
+        buf.set(offset, 2u8);
+        let message = invalid_argument_message(unsafe {
+            read_stream_configuration_options(buf.as_options())
+        });
+        assert!(
+            message.contains(&format!("CStreamConfigurationOptions.{field} is 2")),
+            "{message}"
+        );
+        assert!(message.contains("expected 0 or 1"), "{message}");
+    }
 }
 
 #[test]
@@ -384,9 +413,8 @@ fn test_create_stream_options_struct_size_zero_rejected() {
 fn test_get_default_config_writes_only_struct_size_bytes() {
     let size = std::mem::size_of::<CStreamConfigurationOptions>();
     let defaults = default_stream_configuration_options();
-    for struct_size in [size, size + 16] {
-        let mut buf = OptionsBuffer::new(unsafe { std::mem::zeroed() }, struct_size, 0xAA);
-        buf.0[std::mem::size_of::<usize>()..size].fill(0xAA);
+    for struct_size in [size, size + 8, size + 16] {
+        let mut buf = OptionsBuffer::new(struct_size, 0xAA);
         assert!(zerobus_get_default_config(buf.as_options()));
         let written = unsafe { &*buf.as_options() };
         assert_eq!(written.struct_size, struct_size);
@@ -397,8 +425,12 @@ fn test_get_default_config_writes_only_struct_size_bytes() {
         assert_eq!(written.record_type, ZEROBUS_RECORD_TYPE_PROTO);
         assert_eq!(written.ack_user_data, ptr::null_mut());
         assert!(
-            buf.0[size..].iter().all(|b| *b == 0xAA),
-            "bytes past sizeof changed"
+            buf.0[size..struct_size].iter().all(|b| *b == 0),
+            "bytes past sizeof inside struct_size not zeroed"
+        );
+        assert!(
+            buf.0[struct_size..].iter().all(|b| *b == 0xAA),
+            "bytes past struct_size changed"
         );
     }
 }
@@ -408,7 +440,7 @@ fn test_get_default_config_null_or_small_size_returns_false() {
     assert!(!zerobus_get_default_config(ptr::null_mut()));
     let size = std::mem::size_of::<CStreamConfigurationOptions>();
     for struct_size in [0, size - 8] {
-        let mut buf = OptionsBuffer::new(unsafe { std::mem::zeroed() }, struct_size, 0xAA);
+        let mut buf = OptionsBuffer::new(struct_size, 0xAA);
         let before = buf.0;
         assert!(!zerobus_get_default_config(buf.as_options()));
         assert_eq!(buf.0, before, "struct_size {struct_size} wrote bytes");

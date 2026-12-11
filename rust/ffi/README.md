@@ -45,8 +45,9 @@ A caller can verify the library it linked against before using it:
 
 ## Stream options
 
-`CStreamConfigurationOptions` starts with `struct_size`. Set it, fill the
-struct with the defaults, then change the fields you need:
+`CStreamConfigurationOptions` starts with `struct_size`. Zero-initialize the
+struct, set `struct_size`, fill the struct with the defaults, then change the
+fields you need:
 
 ```c
 CStreamConfigurationOptions options = {0};
@@ -60,8 +61,8 @@ options.record_type = ZEROBUS_RECORD_TYPE_JSON;
 `record_type` accepts `ZEROBUS_RECORD_TYPE_PROTO` and
 `ZEROBUS_RECORD_TYPE_JSON`; other values fail stream creation with a
 non-retryable error. Passing NULL options uses the defaults. A `struct_size`
-below the library's minimum, or a larger struct whose extra bytes are not
-zero, is rejected with a non-retryable error. `CRecordArray` has a fixed
+below `sizeof(CStreamConfigurationOptions)` of ABI version 2, or a larger
+struct whose extra bytes are not zero, is rejected with a non-retryable error. `CRecordArray` has a fixed
 layout and no `struct_size`.
 
 ## Cross-compilation
