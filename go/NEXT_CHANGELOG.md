@@ -58,9 +58,8 @@
   without the tag.
 - Blocking native stream calls now hold their own reference to the FFI stream handle ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
 - Tracks the FFI's growable `CStreamConfigurationOptions` and
-  `CArrowStreamConfigurationOptions`: the cgo mirrors set `struct_size`, pass
-  their in-flight counts as `uint64_t`, and read nil-option Arrow defaults
-  through `zerobus_arrow_get_default_config`. The SDK expects native ABI version
+  `CArrowStreamConfigurationOptions`: the cgo mirrors set `struct_size` and
+  pass their in-flight counts as `uint64_t`. The SDK expects native ABI version
   3. No API or behavior change.
 
 ### API Changes
