@@ -486,6 +486,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 finished: finished_tx,
             }));
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: std::ptr::null_mut(),
                 is_retryable: false,
@@ -583,6 +586,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
 
         tokio::task::spawn_blocking(move || {
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: std::ptr::null_mut(),
                 is_retryable: false,
@@ -666,6 +672,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
         tokio::task::spawn_blocking(move || {
             let count = Box::into_raw(Box::new(AtomicUsize::new(0)));
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: std::ptr::null_mut(),
                 is_retryable: false,
@@ -776,6 +785,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
         tokio::task::spawn_blocking(move || {
             let count = Box::into_raw(Box::new(AtomicUsize::new(0)));
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: std::ptr::null_mut(),
                 is_retryable: false,
@@ -898,6 +910,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
             let token = CString::new("dapi-test-token").unwrap();
             let record = CString::new(r#"{"id":1}"#).unwrap();
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: ptr::null_mut(),
                 is_retryable: false,
@@ -921,6 +936,16 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 zerobus_sdk_free(sdk);
                 return Err(format!("create: {error:?}"));
             }
+            result.struct_size = 0;
+            let rejected = zerobus_ffi::zerobus_stream_ingest_json_record(
+                stream,
+                record.as_ptr(),
+                &mut result,
+            );
+            assert_eq!(rejected, -1);
+            assert_eq!(result.struct_size, 0);
+            result.struct_size = std::mem::size_of::<CResult>();
+            // The next offset must still be zero: the rejected call queued nothing.
             let outcome = ffi_ingest_flush_close(stream, &record, &mut result);
 
             zerobus_stream_free(stream);
@@ -977,6 +1002,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
             let token = CString::new("dapi-test-token").unwrap();
             let record = CString::new(r#"{"id":1}"#).unwrap();
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: ptr::null_mut(),
                 is_retryable: false,
@@ -1110,6 +1138,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
         let times = tokio::task::spawn_blocking(move || -> Result<[Duration; 2], String> {
             let table = CString::new(TABLE_NAME).unwrap();
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: ptr::null_mut(),
                 is_retryable: false,
@@ -1227,6 +1258,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
         let times = tokio::task::spawn_blocking(move || -> Result<[Duration; 2], String> {
             let table = CString::new(TABLE_NAME).unwrap();
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: ptr::null_mut(),
                 is_retryable: false,
@@ -1538,6 +1572,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 let table = CString::new(TABLE_NAME).unwrap();
                 let token = CString::new("dapi-test-token").unwrap();
                 let mut result = CResult {
+                    struct_size: std::mem::size_of::<CResult>(),
+                    error_code: 0,
+                    grpc_code: -1,
                     success: false,
                     error_message: ptr::null_mut(),
                     is_retryable: false,
@@ -4890,6 +4927,9 @@ mod failure_scenarios_tests {
 
             fn empty_result() -> CResult {
                 CResult {
+                    struct_size: std::mem::size_of::<CResult>(),
+                    error_code: 0,
+                    grpc_code: -1,
                     success: false,
                     error_message: ptr::null_mut(),
                     is_retryable: false,
