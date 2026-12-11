@@ -1549,24 +1549,28 @@ async fn every_retry_waits_the_backoff() {
         ])
         .await;
     let sdk = sdk(&url);
-    let backoff = Duration::from_millis(500);
+    let backoff = Duration::from_millis(250);
     let client = client(&sdk, &TestProvider::new(TABLE_NAME), |b| {
-        b.recovery_retries(4).recovery_backoff_ms(500)
+        b.recovery_retries(4).recovery_backoff_ms(250)
     })
     .await;
 
     client.ingest_records(records(0..1)).await.unwrap();
 
     // Each wait is the backoff plus jitter of up to one backoff, so a gap is
-    // within [1x, 2x) backoff. The extra backoff on the upper bound is loose
-    // enough for a loaded CI runner.
+    // within [1x, 2x) backoff. The lower bound proves each retry waits. The
+    // upper bound only catches a wait far beyond the backoff, such as a hang
+    // or a wrong unit; it is loose because Windows runners add about 1 s per
+    // gap. The 2 s ceiling is exclusive and equals the shortest wait at the
+    // SDK default backoff of 2 s, so a client that ignores
+    // `recovery_backoff_ms` fails the test.
     let requests = requests(&server).await;
     assert_eq!(requests.len(), 4);
     for (i, gap) in arrival_gaps(&requests).into_iter().enumerate() {
         assert!(
-            gap >= backoff && gap < 3 * backoff,
+            gap >= backoff && gap < 8 * backoff,
             "gap {i}: {gap:?} is not within [{backoff:?}, {:?})",
-            3 * backoff
+            8 * backoff
         );
     }
 }
