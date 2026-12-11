@@ -224,6 +224,12 @@ Do not call `zerobus_stream_free`, or any other function on this handle,
 during a synchronous close or before an asynchronous close callback.
 This does not apply to Arrow or persistent stream handles.
 
+### Results
+
+Initialize `CResult` to zero and set `struct_size = sizeof(CResult)` before
+each call. `error_code` identifies the error; `grpc_code` is -1 when no gRPC
+status is available. Free `error_message` with `zerobus_free_error_message`.
+
 ### Async stream creation callback
 
 For callers that do not want to block a thread in the synchronous stream
@@ -250,7 +256,7 @@ Build a protobuf descriptor and encode records straight from Unity Catalog
 table metadata — no pre-generated `.proto` file and no second Rust crate:
 
 ```c
-CResult r = {0};
+CResult r = { .struct_size = sizeof(CResult) };
 
 /* init: fetch GET /api/2.1/unity-catalog/tables/{name} and pass its JSON body */
 CZerobusProtoSchema *schema = zerobus_proto_schema_from_uc_json(uc_table_json, &r);
@@ -266,7 +272,7 @@ if (desc == NULL) {
     return;
 }
 
-r = (CResult){0};
+r = (CResult){ .struct_size = sizeof(CResult) };
 CZerobusStream *stream = zerobus_sdk_create_stream(
     sdk, table_name, desc, dlen, client_id, client_secret, &opts, &r);
 if (stream == NULL) {
@@ -277,7 +283,7 @@ if (stream == NULL) {
 
 uint8_t *buf = NULL;
 uintptr_t len = 0;
-r = (CResult){0};
+r = (CResult){ .struct_size = sizeof(CResult) };
 if (!zerobus_proto_schema_encode_json(schema, record_json, &buf, &len, &r)) {
     zerobus_free_error_message(r.error_message);
     zerobus_stream_free(stream);
@@ -287,7 +293,7 @@ if (!zerobus_proto_schema_encode_json(schema, record_json, &buf, &len, &r)) {
 
 const uint8_t *records[] = { buf };
 const uintptr_t record_lens[] = { len };
-r = (CResult){0};
+r = (CResult){ .struct_size = sizeof(CResult) };
 if (zerobus_stream_ingest_proto_records(stream, records, record_lens, 1, &r) < 0) {
     zerobus_free_error_message(r.error_message);
     zerobus_free_proto_bytes(buf, len);
@@ -298,12 +304,12 @@ if (zerobus_stream_ingest_proto_records(stream, records, record_lens, 1, &r) < 0
 zerobus_free_proto_bytes(buf, len);
 
 int failed = 0;
-r = (CResult){0};
+r = (CResult){ .struct_size = sizeof(CResult) };
 if (!zerobus_stream_flush(stream, &r)) {
     zerobus_free_error_message(r.error_message);
     failed = 1;
 }
-r = (CResult){0};
+r = (CResult){ .struct_size = sizeof(CResult) };
 if (!zerobus_stream_close(stream, &r)) {
     zerobus_free_error_message(r.error_message);
     failed = 1;
