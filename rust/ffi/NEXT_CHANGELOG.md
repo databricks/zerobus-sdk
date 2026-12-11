@@ -143,7 +143,8 @@
   pass a `ZEROBUS_RECORD_TYPE_*` value.
 - `CArrowStreamConfigurationOptions` starts with a new `uintptr_t struct_size`
   field. A `struct_size` below the minimum, or a larger struct whose unknown
-  bytes are not zero, fails stream creation with a non-retryable error.
+  bytes are not zero, fails stream creation with a non-retryable error. A
+  `bool` byte other than 0 or 1 also fails stream creation.
   `zerobus_arrow_get_default_config` now takes a
   `CArrowStreamConfigurationOptions*`, writes only the first `struct_size`
   bytes, and returns `false` for NULL or a too-small `struct_size`.
@@ -153,7 +154,8 @@
   instead of falling back to uncompressed. The `-1` sentinel for
   `stream_paused_max_wait_time_ms` is replaced by
   `has_stream_paused_max_wait_time_ms` and a `uint64_t` value. Migration:
-  zero-initialize the struct, set `options.struct_size = sizeof(options)`, and call
+  zero-initialize the struct (`= {0}`), set
+  `options.struct_size = sizeof(options)`, and call
   `zerobus_arrow_get_default_config(&options)`; declare
   `max_inflight_batches` as `uint64_t`; replace the `-1` sentinel with the
   presence flag and value; use one of the `ZEROBUS_ARROW_COMPRESSION_*`
@@ -188,3 +190,6 @@
   for an unknown kind. The `zerobus.h` change is additive.
 - Added `ZEROBUS_RECORD_TYPE_PROTO` and `ZEROBUS_RECORD_TYPE_JSON`, the
   accepted values of `CStreamConfigurationOptions.record_type`.
+- Added `ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`
+  and `ZEROBUS_ARROW_COMPRESSION_ZSTD`, the accepted values of
+  `CArrowStreamConfigurationOptions.ipc_compression`.

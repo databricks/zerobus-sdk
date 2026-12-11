@@ -157,11 +157,12 @@ typedef struct CZerobusSdk {
 /**
  * Configuration options for Arrow Flight streams.
  *
- * Zero-initialize the struct, set `struct_size` to
- * `sizeof(CArrowStreamConfigurationOptions)`, then fill it with
+ * Zero-initialize the struct (`= {0}`), set `struct_size` to
+ * `sizeof(CArrowStreamConfigurationOptions)`, then call
  * `zerobus_arrow_get_default_config` before changing fields. New fields are
  * only appended. A size below the minimum, or a larger struct with non-zero
- * unknown bytes, fails stream creation.
+ * unknown bytes, fails stream creation with a non-retryable error. Every
+ * `bool` field must hold 0 or 1.
  */
 typedef struct CArrowStreamConfigurationOptions {
   uintptr_t struct_size;
@@ -178,12 +179,13 @@ typedef struct CArrowStreamConfigurationOptions {
    */
   int32_t ipc_compression;
   /**
-   * Maximum acknowledgment wait in milliseconds during graceful stream close.
+   * Maximum acknowledgment wait in milliseconds during server-initiated rotation.
+   * 0 skips the ACK wait; a positive value caps it within the server grace period.
    * Bounded transport cleanup still runs when the value is 0.
    */
   uint64_t stream_paused_max_wait_time_ms;
   /**
-   * Whether to apply `stream_paused_max_wait_time_ms` instead of the core default.
+   * When false, use the available server pause grace period for acknowledgments.
    */
   bool has_stream_paused_max_wait_time_ms;
 } CArrowStreamConfigurationOptions;
@@ -657,9 +659,14 @@ void zerobus_arrow_free_batch_array(struct CArrowBatchArray array);
 bool zerobus_arrow_stream_is_closed(struct CArrowStream *stream);
 
 /**
- * Writes default Arrow options into a zero-initialized struct with `struct_size` set.
- * `out` must point to at least `out->struct_size` writable bytes. Returns false
- * for NULL or a size below the minimum.
+ * Fills `out` with the default Arrow stream configuration options.
+ *
+ * Zero-initialize the struct (`= {0}`) and set `out->struct_size =
+ * sizeof(CArrowStreamConfigurationOptions)` first. `out` must point to at least
+ * `out->struct_size` writable bytes. Writes only those bytes, zeroes any part
+ * this library does not know, and leaves `struct_size` as set. Returns false
+ * and writes nothing when `out` is NULL or `struct_size` is below the minimum.
+ * Safe to call from any thread.
  */
 bool zerobus_arrow_get_default_config(struct CArrowStreamConfigurationOptions *out);
 

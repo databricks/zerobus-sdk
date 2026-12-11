@@ -60,8 +60,6 @@ typedef struct CArrowStreamConfigurationOptions {
     bool      has_stream_paused_max_wait_time_ms;
 } CArrowStreamConfigurationOptions;
 
-extern bool zerobus_arrow_get_default_config(CArrowStreamConfigurationOptions *out);
-
 // Array of Arrow IPC-encoded batches returned by get_unacked_batches.
 typedef struct CArrowBatchArray {
     uint8_t  **batches;
@@ -243,11 +241,9 @@ func arrowFfiResult(cres C.CResult) error {
 // convertArrowConfigToC converts Go arrow config to the C representation.
 // Zero-valued fields fall back to defaults.
 func convertArrowConfigToC(opts *ArrowStreamConfigurationOptions) C.CArrowStreamConfigurationOptions {
+	// Go owns its defaults so they don't change when the bundled FFI library is rebuilt.
 	if opts == nil {
-		c := C.CArrowStreamConfigurationOptions{struct_size: C.sizeof_CArrowStreamConfigurationOptions}
-		// The ABI check and mirror-size test pin this size to the linked library.
-		C.zerobus_arrow_get_default_config(&c)
-		return c
+		opts = DefaultArrowStreamConfigurationOptions()
 	}
 	d := DefaultArrowStreamConfigurationOptions()
 

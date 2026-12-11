@@ -48,11 +48,12 @@ pub const ZEROBUS_ARROW_COMPRESSION_ZSTD: i32 = 1;
 
 /// Configuration options for Arrow Flight streams.
 ///
-/// Zero-initialize the struct, set `struct_size` to
-/// `sizeof(CArrowStreamConfigurationOptions)`, then fill it with
+/// Zero-initialize the struct (`= {0}`), set `struct_size` to
+/// `sizeof(CArrowStreamConfigurationOptions)`, then call
 /// `zerobus_arrow_get_default_config` before changing fields. New fields are
 /// only appended. A size below the minimum, or a larger struct with non-zero
-/// unknown bytes, fails stream creation.
+/// unknown bytes, fails stream creation with a non-retryable error. Every
+/// `bool` field must hold 0 or 1.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CArrowStreamConfigurationOptions {
@@ -67,10 +68,11 @@ pub struct CArrowStreamConfigurationOptions {
     pub connection_timeout_ms: u64,
     /// One of the `ZEROBUS_ARROW_COMPRESSION_*` values. Other values are rejected.
     pub ipc_compression: i32,
-    /// Maximum acknowledgment wait in milliseconds during graceful stream close.
+    /// Maximum acknowledgment wait in milliseconds during server-initiated rotation.
+    /// 0 skips the ACK wait; a positive value caps it within the server grace period.
     /// Bounded transport cleanup still runs when the value is 0.
     pub stream_paused_max_wait_time_ms: u64,
-    /// Whether to apply `stream_paused_max_wait_time_ms` instead of the core default.
+    /// When false, use the available server pause grace period for acknowledgments.
     pub has_stream_paused_max_wait_time_ms: bool,
 }
 
@@ -92,7 +94,10 @@ pub(crate) fn c_to_stream_paused_ms(c: &CArrowStreamConfigurationOptions) -> Opt
 }
 
 /// Smallest `struct_size` accepted for Arrow options: the end of the last
-/// field when `struct_size` was added. Keep this value when appending fields.
+/// field when `struct_size` was added. Keep this value when appending a field,
+/// give the new field a default in `default_arrow_stream_configuration_options`,
+/// and add a new `bool` field to the `bool_fields` list in
+/// `read_arrow_stream_configuration_options`.
 pub(crate) const ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE: usize = std::mem::offset_of!(
     CArrowStreamConfigurationOptions,
     has_stream_paused_max_wait_time_ms
@@ -1047,10 +1052,16 @@ pub extern "C" fn zerobus_arrow_stream_is_closed(stream: *mut CArrowStream) -> b
     )
 }
 
-/// Writes default Arrow options into a zero-initialized struct with `struct_size` set.
-/// `out` must point to at least `out->struct_size` writable bytes. Returns false
-/// for NULL or a size below the minimum.
-// Not wrapped in `ffi_guard`: the helper only copies a fixed-size struct.
+/// Fills `out` with the default Arrow stream configuration options.
+///
+/// Zero-initialize the struct (`= {0}`) and set `out->struct_size =
+/// sizeof(CArrowStreamConfigurationOptions)` first. `out` must point to at least
+/// `out->struct_size` writable bytes. Writes only those bytes, zeroes any part
+/// this library does not know, and leaves `struct_size` as set. Returns false
+/// and writes nothing when `out` is NULL or `struct_size` is below the minimum.
+/// Safe to call from any thread.
+// Not wrapped in `ffi_guard`: copies constants into the caller's struct and
+// cannot panic.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_get_default_config(
     out: *mut CArrowStreamConfigurationOptions,
