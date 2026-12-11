@@ -270,9 +270,10 @@ zerobus::Stream stream = sdk.create_stream(table, provider, options);
 
 An exception from `get_headers()` is permanent by default and fails the stream.
 To report a temporary failure, throw `ZerobusException` with `is_retryable` set
-to true. The SDK retries it when `recovery` is enabled and retry attempts remain
-(`recovery_retries`). When recovery is off or retries are spent, the caller
-gets the retryable error `Token fetch failed: Headers provider error: <msg>`,
+to true. First-open retries use `create_retries` (or `recovery_retries` when
+unset and recovery is enabled); reconnect retries follow recovery and
+`recovery_retries`. When retries are spent, the caller gets the retryable error
+`Token fetch failed: Headers provider error: <msg>`,
 not `Invalid argument: Headers provider error: <msg>.`.
 
 ### OAuth tokens for other clients
@@ -420,10 +421,11 @@ the FFI defaults.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `max_inflight_requests` | `std::size_t` | 1,000,000 | Maximum unacknowledged requests in flight |
-| `recovery` | `bool` | `true` | Enable automatic stream recovery on failure |
+| `recovery` | `bool` | `true` | Enable reconnects; when `create_retries` is unset, disabling recovery also disables retries on the first open. An explicit `create_retries` still applies when recovery is disabled |
 | `recovery_timeout_ms` | `std::uint64_t` | 15,000 | Total time budget for a recovery attempt (ms) |
 | `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
-| `recovery_retries` | `std::uint32_t` | 4 | Number of recovery retries before giving up |
+| `recovery_retries` | `std::uint32_t` | 4 | Reconnect retries; also first-open retries when `create_retries` is unset and recovery is enabled |
+| `create_retries` | `std::optional<std::uint32_t>` | `nullopt` | Allows up to this many first-open retries independently of recovery; unset uses `recovery_retries` when recovery is enabled, otherwise none. Zero fails fast (including auth rejection without refresh); reconnects still use `recovery_retries` when enabled |
 | `server_lack_of_ack_timeout_ms` | `std::uint64_t` | 60,000 | How long to wait for a server ack before the stream is considered stalled (ms) |
 | `flush_timeout_ms` | `std::uint64_t` | 300,000 | Time budget for `flush()` / `close()` (ms) |
 | `record_type` | `RecordType` | `RecordType::Proto` | Wire format; must match the stream's table (`Proto` or `Json`) |
@@ -436,10 +438,11 @@ the FFI defaults.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `max_inflight_batches` | `std::size_t` | 1,000 | Maximum unacknowledged batches in flight |
-| `recovery` | `bool` | `true` | Enable automatic stream recovery on failure |
+| `recovery` | `bool` | `true` | Enable reconnects; when `create_retries` is unset, disabling recovery also disables retries on the first open. An explicit `create_retries` still applies when recovery is disabled |
 | `recovery_timeout_ms` | `std::uint64_t` | 15,000 | Total time budget for a recovery attempt (ms) |
 | `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; a server-initiated rotation waits 0.5 to 1.5 times this value |
-| `recovery_retries` | `std::uint32_t` | 4 | Number of recovery retries before giving up |
+| `recovery_retries` | `std::uint32_t` | 4 | Reconnect retries; also first-open retries when `create_retries` is unset and recovery is enabled |
+| `create_retries` | `std::optional<std::uint32_t>` | `nullopt` | Allows up to this many first-open retries independently of recovery; unset uses `recovery_retries` when recovery is enabled, otherwise none. Zero fails fast (including auth rejection without refresh); reconnects still use `recovery_retries` when enabled |
 | `server_lack_of_ack_timeout_ms` | `std::uint64_t` | 60,000 | How long to wait for a server ack before the stream is considered stalled (ms) |
 | `flush_timeout_ms` | `std::uint64_t` | 300,000 | Time budget for `flush()` / `close()` (ms) |
 | `connection_timeout_ms` | `std::uint64_t` | 30,000 | Connection establishment timeout (ms) |

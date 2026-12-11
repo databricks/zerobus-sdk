@@ -362,6 +362,180 @@ mod ffi_c_data_lifetime_tests {
         .unwrap()
     }
 
+    async fn assert_create_retries_attempts(
+        recovery: bool,
+        has_create_retries: bool,
+        create_retries: u32,
+        expected_attempts: u64,
+    ) {
+        let (mock_server, server_url) = start_mock_flight_server().await.unwrap();
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                (0..8)
+                    .map(|_| MockFlightResponse::FailSetup {
+                        status: Status::unavailable("refused setup"),
+                    })
+                    .collect(),
+            )
+            .await;
+        let schema = create_test_arrow_schema();
+        let schema_bytes = schema_ipc_bytes(schema.as_ref());
+
+        let error = tokio::task::spawn_blocking(move || {
+            let endpoint = CString::new(server_url).unwrap();
+            let builder = zerobus_sdk_builder_new();
+            zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+            zerobus_sdk_builder_disable_tls(builder);
+            let mut result = CResult {
+                success: true,
+                error_message: ptr::null_mut(),
+                is_retryable: false,
+            };
+            let sdk = zerobus_sdk_builder_build(builder, &mut result);
+            assert!(!sdk.is_null(), "SDK builder returned null");
+
+            let table_name = CString::new(TABLE_NAME).unwrap();
+            let mut options = zerobus_arrow_get_default_config();
+            options.recovery = recovery;
+            options.recovery_backoff_ms = 1;
+            options.has_create_retries = has_create_retries;
+            options.create_retries = create_retries;
+            let stream = zerobus_sdk_create_arrow_stream_with_headers_provider(
+                sdk,
+                table_name.as_ptr(),
+                schema_bytes.as_ptr(),
+                schema_bytes.len(),
+                empty_headers,
+                ptr::null_mut(),
+                None,
+                &options,
+                &mut result,
+            );
+            assert!(stream.is_null(), "all scripted setup attempts should fail");
+            let error = take_result_error(&mut result)
+                .unwrap_or_else(|| "Arrow stream creation failed without an error".to_string());
+            zerobus_sdk_free(sdk);
+            error
+        })
+        .await
+        .unwrap();
+
+        assert!(!error.is_empty());
+        assert_eq!(
+            mock_server.connection_count(),
+            expected_attempts,
+            "recovery {recovery}, has_create_retries {has_create_retries}, create_retries {create_retries}"
+        );
+    }
+
+    #[tokio::test]
+    async fn ffi_create_retries_are_forwarded_to_arrow_builder() {
+        let defaults = zerobus_arrow_get_default_config();
+        assert_create_retries_attempts(true, false, 0, u64::from(defaults.recovery_retries) + 1)
+            .await;
+        assert_create_retries_attempts(true, true, 0, 1).await;
+        assert_create_retries_attempts(false, true, 2, 3).await;
+    }
+
+    #[tokio::test]
+    async fn temporary_headers_errors_use_arrow_first_open_retry_budget() {
+        struct Counts {
+            calls: AtomicUsize,
+            frees: AtomicUsize,
+        }
+        extern "C" fn temporary_error(user_data: *mut c_void) -> CHeaders {
+            let counts = unsafe { &*user_data.cast::<Counts>() };
+            counts.calls.fetch_add(1, Ordering::SeqCst);
+            let message = b"temporary headers failure";
+            CHeaders {
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: zerobus_alloc_retryable_error_message(
+                    message.as_ptr(),
+                    message.len(),
+                ),
+            }
+        }
+        extern "C" fn free_counts(user_data: *mut c_void) {
+            let counts = unsafe { &*user_data.cast::<Counts>() };
+            counts.frees.fetch_add(1, Ordering::SeqCst);
+        }
+
+        for (recovery, setting, expected_attempts) in [
+            (true, None, 3),
+            (true, Some(0), 1),
+            (true, Some(1), 2),
+            (false, None, 1),
+            (false, Some(2), 3),
+        ] {
+            let (_server, server_url) = start_mock_flight_server().await.unwrap();
+            let schema_bytes = schema_ipc_bytes(create_test_arrow_schema().as_ref());
+            let counts = Arc::new(Counts {
+                calls: AtomicUsize::new(0),
+                frees: AtomicUsize::new(0),
+            });
+            let callback_counts = Arc::clone(&counts);
+            // Leaked on purpose: the provider can be dropped on an SDK thread after
+            // the create call returns, so the callbacks must never see freed memory.
+            std::mem::forget(Arc::clone(&counts));
+            tokio::task::spawn_blocking(move || {
+                let endpoint = CString::new(server_url).unwrap();
+                let builder = zerobus_sdk_builder_new();
+                zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+                zerobus_sdk_builder_disable_tls(builder);
+                let mut result = CResult {
+                    success: true,
+                    error_message: ptr::null_mut(),
+                    is_retryable: false,
+                };
+                let sdk = zerobus_sdk_builder_build(builder, &mut result);
+                assert!(!sdk.is_null());
+                let table = CString::new(TABLE_NAME).unwrap();
+                let mut options = zerobus_arrow_get_default_config();
+                options.recovery = recovery;
+                options.recovery_retries = 2;
+                options.recovery_backoff_ms = 0;
+                options.has_create_retries = setting.is_some();
+                options.create_retries = setting.unwrap_or(0);
+                let stream = zerobus_sdk_create_arrow_stream_with_headers_provider(
+                    sdk,
+                    table.as_ptr(),
+                    schema_bytes.as_ptr(),
+                    schema_bytes.len(),
+                    temporary_error,
+                    Arc::as_ptr(&callback_counts).cast_mut().cast(),
+                    Some(free_counts),
+                    &options,
+                    &mut result,
+                );
+                assert!(stream.is_null());
+                assert!(!result.success);
+                assert!(result.is_retryable);
+                zerobus_free_error_message(result.error_message);
+                zerobus_sdk_free(sdk);
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                counts.calls.load(Ordering::SeqCst),
+                expected_attempts,
+                "recovery {recovery}, setting {setting:?}"
+            );
+            // `free_user_data` may run on an internal SDK thread once the last
+            // holder of the provider goes away, so wait for it, with a deadline.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while counts.frees.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(
+                counts.frees.load(Ordering::SeqCst),
+                1,
+                "free_user_data must run exactly once (recovery {recovery}, setting {setting:?})"
+            );
+        }
+    }
+
     async fn ingest_ffi_batch(
         stream: usize,
         mut array: FFI_ArrowArray,

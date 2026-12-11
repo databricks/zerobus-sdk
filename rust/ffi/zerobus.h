@@ -33,7 +33,9 @@ typedef struct CHeader {
  *
  * `error_message` is null on success. A plain message reports a permanent
  * error; a message built by `zerobus_alloc_retryable_error_message` reports a
- * temporary error the SDK retries when recovery is enabled.
+ * temporary error. First-open retries follow `create_retries` (or, when unset,
+ * `recovery_retries` if recovery is enabled); reconnect retries follow recovery
+ * and `recovery_retries`.
  * `zerobus_alloc_cstring` can return null. Store a non-null message on failure,
  * because a null `error_message` means success.
  *
@@ -69,9 +71,18 @@ typedef struct CZerobusSdk {
  */
 typedef struct CArrowStreamConfigurationOptions {
   uintptr_t max_inflight_batches;
+  /**
+   * Enable reconnects. When create retries are unset, disabling recovery also
+   * disables retries on the first open. An explicit create retry count still
+   * applies to the first open when recovery is disabled.
+   */
   bool recovery;
   uint64_t recovery_timeout_ms;
   uint64_t recovery_backoff_ms;
+  /**
+   * Reconnect retries; also used for first open when create retries are unset
+   * and recovery is enabled. Default: 4.
+   */
   uint32_t recovery_retries;
   uint64_t server_lack_of_ack_timeout_ms;
   uint64_t flush_timeout_ms;
@@ -87,6 +98,19 @@ typedef struct CArrowStreamConfigurationOptions {
    * best-effort local cleanup window even if the server may already have hard-closed.
    */
   int64_t stream_paused_max_wait_time_ms;
+  /**
+   * Whether create_retries is set. False (default) uses recovery_retries
+   * for first open when recovery is enabled, otherwise no retries.
+   */
+  bool has_create_retries;
+  /**
+   * First-open retry count when has_create_retries is true: up to this many
+   * retries; 0 fails fast, including on auth rejection without credential
+   * refresh. Reconnects still use recovery_retries when recovery is enabled. Each
+   * first-open attempt is bounded by recovery_timeout_ms, and each retry waits as
+   * recovery_backoff_ms sets; both apply even with recovery disabled.
+   */
+  uint32_t create_retries;
 } CArrowStreamConfigurationOptions;
 
 typedef struct CResult {
@@ -99,8 +123,8 @@ typedef struct CResult {
  * Function pointer type for the headers provider callback.
  * The callback should return a CHeaders struct.
  * A plain `error_message` reports a permanent error; one built with
- * `zerobus_alloc_retryable_error_message` reports a temporary error the SDK
- * retries when recovery is enabled.
+ * `zerobus_alloc_retryable_error_message` reports a temporary error. Retry
+ * limits follow the first-open and reconnect options described by `CHeaders`.
  * The SDK frees the returned CHeaders (see `CHeaders`); the callback must not.
  */
 typedef struct CHeaders (*HeadersProviderCallback)(void *user_data);
@@ -190,9 +214,18 @@ typedef struct CZerobusStream {
 
 typedef struct CStreamConfigurationOptions {
   uintptr_t max_inflight_requests;
+  /**
+   * Enable reconnects. When create retries are unset, disabling recovery also
+   * disables retries on the first open. An explicit create retry count still
+   * applies to the first open when recovery is disabled.
+   */
   bool recovery;
   uint64_t recovery_timeout_ms;
   uint64_t recovery_backoff_ms;
+  /**
+   * Reconnect retry count; also used for first open when create retries are
+   * unset and recovery is enabled. Default: 4.
+   */
   uint32_t recovery_retries;
   uint64_t server_lack_of_ack_timeout_ms;
   uint64_t flush_timeout_ms;
@@ -218,6 +251,20 @@ typedef struct CStreamConfigurationOptions {
   void (*ack_on_ack)(int64_t offset_id, void *user_data);
   void (*ack_on_error)(int64_t offset_id, const char *error_message, void *user_data);
   void *ack_user_data;
+  /**
+   * Whether create_retries is set. False (default) uses recovery_retries
+   * for first open when recovery is enabled, otherwise no retries.
+   */
+  bool has_create_retries;
+  /**
+   * First-open retry count when has_create_retries is true: up to this many
+   * retries; 0 fails fast, including on auth rejection without credential
+   * refresh. `zerobus_sdk_recreate_stream` is also a first open and uses this
+   * setting. Reconnects still use recovery_retries when recovery is enabled. Each
+   * first-open attempt is bounded by recovery_timeout_ms, and each retry waits as
+   * recovery_backoff_ms sets; both apply even with recovery disabled.
+   */
+  uint32_t create_retries;
 } CStreamConfigurationOptions;
 
 /**
@@ -346,9 +393,9 @@ char *zerobus_alloc_cstring(const uint8_t *data, uintptr_t len);
 
 /**
  * Build a retryable error message for a headers callback to store in
- * `CHeaders.error_message`, reporting a temporary failure the SDK retries when
- * recovery is enabled (a message from `zerobus_alloc_cstring` reports a
- * permanent error).
+ * `CHeaders.error_message`, reporting a temporary failure. Retry limits follow
+ * the first-open and reconnect options described by `CHeaders` (a message from
+ * `zerobus_alloc_cstring` reports a permanent error).
  *
  * The result is `len` bytes from `data` prefixed with a private marker the SDK
  * strips. A null `data` or `len` of 0 yields a marker-only message. Interior
@@ -669,9 +716,9 @@ bool zerobus_sdk_create_stream_async(struct CZerobusSdk *sdk,
  * cannot be refreshed, so once it expires or is revoked, creating or recovering
  * the stream fails with a non-retryable authentication error
  * (`is_retryable == false`). That failure is immediate: the one-shot
- * credential-refresh retry that OAuth streams get at creation is skipped,
- * because a PAT cannot be refreshed. The workspace URL is not used for PAT
- * streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
+ * credential-refresh retry available to OAuth streams when first-open retries
+ * are enabled is skipped, because a PAT cannot be refreshed. The workspace URL
+ * is not used for PAT streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
  * passed as `zerobus_sdk_new`'s `unity_catalog_url`). Not available for Arrow
  * Flight streams yet; use `zerobus_sdk_create_arrow_stream` or
  * `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
@@ -715,9 +762,9 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sd
  * cannot be refreshed, so once it expires or is revoked, creating or recovering
  * the stream fails with a non-retryable authentication error
  * (`is_retryable == false`). That failure is immediate: the one-shot
- * credential-refresh retry that OAuth streams get at creation is skipped,
- * because a PAT cannot be refreshed. The workspace URL is not used for PAT
- * streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
+ * credential-refresh retry available to OAuth streams when first-open retries
+ * are enabled is skipped, because a PAT cannot be refreshed. The workspace URL
+ * is not used for PAT streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
  * passed as `zerobus_sdk_new`'s `unity_catalog_url`). Not available for Arrow
  * Flight streams yet; use `zerobus_sdk_create_arrow_stream` or
  * `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
