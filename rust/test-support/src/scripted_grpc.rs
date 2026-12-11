@@ -1,0 +1,252 @@
+use super::*;
+use crate::stream::{ObservationSink, ResponsePolicy, ResponseSender, StreamEvent};
+use tracing::{debug, warn};
+
+#[cfg(test)]
+#[path = "scripted_grpc_tests.rs"]
+mod tests;
+
+pub(super) struct ScriptedObservations {
+    server: MockZerobusServer,
+    first: bool,
+}
+
+impl ScriptedObservations {
+    pub(super) fn new(server: MockZerobusServer) -> Self {
+        Self {
+            server,
+            first: true,
+        }
+    }
+}
+
+#[tonic::async_trait]
+impl ObservationSink for ScriptedObservations {
+    type Request = EphemeralStreamRequest;
+
+    async fn observe(&mut self, event: &StreamEvent) {
+        let StreamEvent::Message(request) = event else {
+            return;
+        };
+        if self.first {
+            self.first = false;
+            if let Some(RequestPayload::CreateStream(create)) = &request.payload {
+                self.server
+                    .create_requests
+                    .lock()
+                    .await
+                    .push(create.clone());
+            }
+            return;
+        }
+        let (offset, count) = match &request.payload {
+            Some(RequestPayload::IngestRecord(record)) => {
+                self.server
+                    .ingest_record_requests
+                    .lock()
+                    .await
+                    .push(record.clone());
+                (record.offset_id, 1)
+            }
+            Some(RequestPayload::IngestRecordBatch(batch)) => {
+                use databricks::zerobus::ingest_record_batch_request::Batch;
+                let count = match &batch.batch {
+                    Some(Batch::ProtoEncodedBatch(batch)) => batch.records.len(),
+                    Some(Batch::JsonBatch(batch)) => batch.records.len(),
+                    Some(Batch::AvroBatch(batch)) => batch.records.len(),
+                    None => 0,
+                };
+                (batch.offset_id, count as u64)
+            }
+            _ => return,
+        };
+        if let Some(offset) = offset {
+            let mut max = self.server.max_offset_sent.lock().await;
+            *max = (*max).max(offset);
+        }
+        *self.server.write_count.lock().await += count;
+    }
+}
+
+pub(super) struct ScriptedPolicy {
+    server: MockZerobusServer,
+    first: bool,
+    table_name: String,
+    responses: Vec<MockResponse>,
+    index: usize,
+    last_offset: Option<i64>,
+}
+
+impl ScriptedPolicy {
+    pub(super) fn new(server: MockZerobusServer) -> Self {
+        Self {
+            server,
+            first: true,
+            table_name: String::new(),
+            responses: Vec::new(),
+            index: 0,
+            last_offset: None,
+        }
+    }
+
+    async fn create(&mut self, create: CreateIngestStreamRequest, tx: &ResponseSender) -> bool {
+        self.table_name = create.table_name.unwrap_or_default();
+        info!(
+            "Received CreateStream request for table: {}",
+            self.table_name
+        );
+        let stream_id = {
+            let mut counter = self.server.stream_counter.lock().await;
+            *counter += 1;
+            format!("test_stream_{}", *counter)
+        };
+        debug!("Generated stream ID: {}", stream_id);
+        self.responses = match self.server.responses.lock().await.get(&self.table_name) {
+            Some(responses) => responses.clone(),
+            None => {
+                warn!(
+                    "No configured responses found for table: {}",
+                    self.table_name
+                );
+                Vec::new()
+            }
+        };
+        self.index = *self
+            .server
+            .response_indices
+            .lock()
+            .await
+            .get(&self.table_name)
+            .unwrap_or(&0);
+        for idx in self.index..self.responses.len() {
+            match &self.responses[idx] {
+                MockResponse::CreateStream {
+                    stream_id,
+                    delay_ms,
+                } => {
+                    self.index = idx;
+                    if *delay_ms > 0 {
+                        sleep(Duration::from_millis(*delay_ms)).await;
+                    }
+                    info!(
+                        "Sending CreateStream response with stream_id: {} at index {}",
+                        stream_id, idx
+                    );
+                    let response = EphemeralStreamResponse {
+                        payload: Some(ResponsePayload::CreateStreamResponse(
+                            CreateIngestStreamResponse {
+                                stream_id: Some(stream_id.clone()),
+                            },
+                        )),
+                    };
+                    if tx.send(Ok(response)).await.is_err() {
+                        return false;
+                    }
+                    self.index += 1;
+                    self.server
+                        .response_indices
+                        .lock()
+                        .await
+                        .insert(self.table_name.clone(), self.index);
+                    return true;
+                }
+                MockResponse::Error { status, delay_ms } => {
+                    if *delay_ms > 0 {
+                        self.server.delayed_setup_armed.notify_one();
+                        sleep(Duration::from_millis(*delay_ms)).await;
+                    }
+                    info!("Sending error response at index {}: {:?}", idx, status);
+                    self.server
+                        .response_indices
+                        .lock()
+                        .await
+                        .insert(self.table_name.clone(), idx + 1);
+                    let _ = tx.send(Err(status.clone())).await;
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        let response = EphemeralStreamResponse {
+            payload: Some(ResponsePayload::CreateStreamResponse(
+                CreateIngestStreamResponse {
+                    stream_id: Some(stream_id),
+                },
+            )),
+        };
+        tx.send(Ok(response)).await.is_ok()
+    }
+
+    async fn ingest(&mut self, offset: Option<i64>, kind: &str, tx: &ResponseSender) -> bool {
+        if let Some(offset) = offset {
+            self.last_offset = Some(offset);
+        }
+        if let Some(response) = self.responses.get(self.index) {
+            let (keep_going, index) =
+                handle_mock_response(response, offset, kind, tx, self.index).await;
+            self.index = index;
+            self.server
+                .response_indices
+                .lock()
+                .await
+                .insert(self.table_name.clone(), index);
+            keep_going
+        } else {
+            true
+        }
+    }
+}
+
+#[tonic::async_trait]
+impl ResponsePolicy for ScriptedPolicy {
+    type Request = EphemeralStreamRequest;
+    type Response = EphemeralStreamResponse;
+
+    async fn on_event(&mut self, event: StreamEvent, tx: &ResponseSender) -> bool {
+        match event {
+            StreamEvent::Error(status) => {
+                let _ = tx.send(Err(status)).await;
+                false
+            }
+            StreamEvent::HalfClose => {
+                let delay = *self.server.half_close_ack_delay_ms.lock().await;
+                if let (Some(delay_ms), Some(offset)) = (delay, self.last_offset) {
+                    if delay_ms > 0 {
+                        sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                    info!(
+                        "Sending final RecordAck after client half-close with ack_up_to_offset: {}",
+                        offset
+                    );
+                    let response = EphemeralStreamResponse {
+                        payload: Some(ResponsePayload::IngestRecordResponse(
+                            IngestRecordResponse {
+                                durability_ack_up_to_offset: Some(offset),
+                            },
+                        )),
+                    };
+                    let _ = tx.send(Ok(response)).await;
+                }
+                false
+            }
+            StreamEvent::Message(request) => {
+                if self.first {
+                    self.first = false;
+                    return match request.payload {
+                        Some(RequestPayload::CreateStream(create)) => self.create(create, tx).await,
+                        _ => true,
+                    };
+                }
+                match request.payload {
+                    Some(RequestPayload::IngestRecord(record)) => {
+                        self.ingest(record.offset_id, "single record", tx).await
+                    }
+                    Some(RequestPayload::IngestRecordBatch(batch)) => {
+                        self.ingest(batch.offset_id, "batch", tx).await
+                    }
+                    _ => true,
+                }
+            }
+        }
+    }
+}
