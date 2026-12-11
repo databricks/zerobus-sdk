@@ -1,6 +1,7 @@
 #ifndef ZEROBUS_SDK_HPP
 #define ZEROBUS_SDK_HPP
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -9,6 +10,7 @@
 #include "zerobus/arrow_stream.hpp"
 #include "zerobus/config.hpp"
 #include "zerobus/headers_provider.hpp"
+#include "zerobus/multiplexed_stream.hpp"
 #include "zerobus/stream.hpp"
 
 namespace zerobus {
@@ -99,6 +101,26 @@ class Sdk {
   Stream create_stream(const TableProperties& table,
                        std::shared_ptr<HeadersProvider> headers_provider,
                        const StreamOptions& options = {});
+
+  /// Create a multiplexed proto/JSON stream (Beta): @p stream_count
+  /// sub-streams (1 to 64) to one table behind one handle. See
+  /// `MultiplexedStream`.
+  ///
+  /// `options.options` applies to every sub-stream, as for `create_stream`,
+  /// except that its `ack_callback` must be null: set `options.ack_callback`
+  /// instead. `max_inflight_requests` is a budget for the whole stream: each
+  /// sub-stream gets `max_inflight_requests / stream_count`, so it must be at
+  /// least @p stream_count.
+  ///
+  /// @throws ZerobusException (non-retryable) before any native call if
+  ///         @p stream_count is not 1 to 64, `max_inflight_requests` is less
+  ///         than @p stream_count, `options.options.ack_callback` is set, the
+  ///         headers provider is null, or @p auth holds no value. Also throws
+  ///         if a sub-stream cannot be opened; check `is_retryable()` for
+  ///         that.
+  MultiplexedStream create_multiplexed_stream(
+      const TableProperties& table, MultiplexedAuth auth,
+      std::size_t stream_count, const MultiplexedStreamOptions& options = {});
 
   /// Create an Arrow Flight stream authenticated with OAuth client
   /// credentials. `schema_ipc_bytes` is an Arrow IPC stream encoding only the
