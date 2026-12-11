@@ -55,7 +55,7 @@
 
 ### Internal Changes
 
-- Update the result mirror for native ABI 4.
+- Initialize the result size for native ABI 4.
 
 - Tracks the FFI's growable `CStreamConfigurationOptions` and
   `CArrowStreamConfigurationOptions`: the SDK sets `struct_size`, passes

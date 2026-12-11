@@ -8,7 +8,7 @@ use crate::common::{
 };
 use crate::{
     c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key, validate_sdk_ptr,
-    validate_stream_ptr, write_error_result, write_success_result, zerobus_alloc_cstring,
+    validate_stream_ptr, write_invalid_argument, write_success_result, zerobus_alloc_cstring,
     zerobus_alloc_retryable_error_message, zerobus_arrow_get_default_config,
     zerobus_ffi_abi_version, zerobus_ffi_features, zerobus_ffi_struct_size, zerobus_ffi_version,
     zerobus_free_error_message, zerobus_free_record_array, zerobus_get_default_config,
@@ -82,7 +82,7 @@ fn test_write_error_result() {
         is_retryable: false,
     };
 
-    write_error_result(&mut result as *mut CResult, "Test error", true);
+    write_invalid_argument(&mut result as *mut CResult, "Test error", true);
 
     assert!(!result.success);
     assert!(!result.error_message.is_null());
@@ -117,7 +117,7 @@ fn test_write_success_result() {
 #[test]
 fn test_write_error_result_with_null_pointer() {
     // Should not panic when result pointer is null
-    write_error_result(ptr::null_mut(), "Test error", false);
+    write_invalid_argument(ptr::null_mut(), "Test error", false);
     // If we get here, test passed
 }
 

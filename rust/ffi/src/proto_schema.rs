@@ -99,7 +99,7 @@ pub extern "C" fn zerobus_proto_schema_from_uc_json(
                 Box::into_raw(Box::new(schema)) as *mut CZerobusProtoSchema
             }
             Err(err) => {
-                write_error_result(result, &err, false);
+                write_invalid_argument(result, &err, false);
                 ptr::null_mut()
             }
         }
@@ -213,12 +213,12 @@ pub extern "C" fn zerobus_proto_schema_encode_json(
         ) {
             Ok(m) => m,
             Err(e) => {
-                write_error_result(result, &format!("failed to encode record: {e}"), false);
+                write_invalid_argument(result, &format!("failed to encode record: {e}"), false);
                 return false;
             }
         };
         if let Err(e) = deserializer.end() {
-            write_error_result(
+            write_invalid_argument(
                 result,
                 &format!("unexpected trailing content in record JSON: {e}"),
                 false,
@@ -230,7 +230,7 @@ pub extern "C" fn zerobus_proto_schema_encode_json(
         // reject a record missing one here rather than emit bytes the server rejects.
         let missing = databricks_zerobus_ingest_sdk::missing_required_fields(&message);
         if !missing.is_empty() {
-            write_error_result(
+            write_invalid_argument(
                 result,
                 &format!("record missing required field(s): {}", missing.join(", ")),
                 false,

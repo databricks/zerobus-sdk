@@ -120,28 +120,34 @@ pub const ZEROBUS_ERROR_UNARY_INGEST: i32 = 17;
 pub const ZEROBUS_ERROR_INVALID_POINTER: i32 = 18;
 /// The FFI caught a panic.
 pub const ZEROBUS_ERROR_PANIC: i32 = 19;
-/// Reserved for concurrent headers callbacks; unused.
+/// Reserved for concurrent headers callbacks; currently returned as INVALID_ARGUMENT.
 pub const ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK: i32 = 20;
 /// Reserved for blocking calls in multiplexed ack callbacks; unused.
 pub const ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK: i32 = 21;
-/// The error kind is unknown.
+/// An error kind with no code in this library.
 pub const ZEROBUS_ERROR_UNKNOWN: i32 = 22;
 
-/// Result of an FFI call. Zero-initialize it and set `struct_size` to `sizeof(CResult)` before the call.
-/// An invalid `struct_size` fails the call before any work and writes nothing.
-/// Appended fields have a zero default.
+/// Result of an FFI call. Zero-initialize it and set `struct_size` to
+/// `sizeof(CResult)` before the call. The minimum is the end of `grpc_code`.
+/// Larger sizes are accepted; fields are written and remaining bytes zeroed.
+/// A smaller size fails without writing; owned callback data is still freed.
+/// Async callbacks receive the library's `sizeof(CResult)` in `struct_size`;
+/// check it before reading fields from a newer header.
 #[repr(C)]
 pub struct CResult {
     pub struct_size: usize,
     pub success: bool,
     pub error_message: *mut c_char,
     pub is_retryable: bool,
-    /// Stable `ZEROBUS_ERROR_*` value; values are never reused.
+    /// Stable `ZEROBUS_ERROR_*` value; values may be added and are never reused.
+    /// Treat unrecognized values as `ZEROBUS_ERROR_UNKNOWN`.
     pub error_code: i32,
-    /// gRPC status code, or -1 when no status is available.
+    /// Standard gRPC status (0-16) for CREATE_STREAM, STREAM_CLOSED, or
+    /// UNARY_INGEST; -1 for other errors or when no status is available.
     pub grpc_code: i32,
 }
 
+/// End of `grpc_code` at ABI 4; keep this minimum when appending fields.
 pub(crate) const CRESULT_MIN_SIZE: usize =
     offset_of!(CResult, grpc_code) + std::mem::size_of::<i32>();
 
@@ -187,6 +193,7 @@ impl CResult {
         }
     }
 
+    /// Classify null input pointers separately from other invalid arguments.
     pub(crate) fn error_with_pointers(err: ZerobusError, pointers: &[*const c_char]) -> Self {
         let mut result = Self::error(err);
         if result.error_code == ZEROBUS_ERROR_INVALID_ARGUMENT
@@ -244,7 +251,7 @@ impl CResult {
                 GrpcCode::Unavailable => 14,
                 GrpcCode::DataLoss => 15,
                 GrpcCode::Unauthenticated => 16,
-                _ => 2,
+                _ => 2, // Future gRPC codes map to UNKNOWN.
             },
             _ => -1,
         };
@@ -473,15 +480,21 @@ pub(crate) unsafe fn read_sized_struct<T: Copy>(
 
 /// Writes `value` into a caller struct whose first field is `uintptr_t
 /// struct_size`, leaving that field as the caller set it. Writes the first
-/// `min(struct_size, size_of::<T>())` bytes and zeroes the rest of
-/// `struct_size`, so a newer caller struct passes the unknown-bytes check.
+/// `min(struct_size, fields_end)` bytes and zeroes the rest of `struct_size`.
+/// Grow `fields_end` when appending fields; keep `min_size` unchanged.
 /// Touches nothing past `struct_size`. Returns false and writes nothing when
 /// `out` is NULL or `struct_size` is below `min_size`.
 ///
 /// # Safety
 /// `T` must be `#[repr(C)]` with a `usize` first field. A non-null `out` must
-/// point to at least `struct_size` writable bytes.
-pub(crate) unsafe fn write_sized_struct<T>(out: *mut T, min_size: usize, value: &T) -> bool {
+/// point to at least `struct_size` writable bytes. `fields_end` must be between
+/// `size_of::<usize>()` and `size_of::<T>()`, inclusive.
+pub(crate) unsafe fn write_sized_struct<T>(
+    out: *mut T,
+    min_size: usize,
+    fields_end: usize,
+    value: &T,
+) -> bool {
     if out.is_null() {
         return false;
     }
@@ -490,7 +503,7 @@ pub(crate) unsafe fn write_sized_struct<T>(out: *mut T, min_size: usize, value: 
         return false;
     }
     let header = std::mem::size_of::<usize>();
-    let len = given.min(std::mem::size_of::<T>());
+    let len = given.min(fields_end);
     ptr::copy_nonoverlapping(
         (value as *const T).cast::<u8>().add(header),
         out.cast::<u8>().add(header),
@@ -1010,6 +1023,7 @@ pub(crate) fn result_size_valid(result: *mut CResult) -> bool {
     result.is_null() || unsafe { ptr::read(result.cast::<usize>()) >= CRESULT_MIN_SIZE }
 }
 
+/// Write a result, or free its message if no result was requested.
 pub(crate) fn write_result(result: *mut CResult, value: CResult) {
     if result.is_null() {
         if !value.error_message.is_null() {
@@ -1020,10 +1034,11 @@ pub(crate) fn write_result(result: *mut CResult, value: CResult) {
         return;
     }
     unsafe {
-        write_sized_struct(result, CRESULT_MIN_SIZE, &value);
+        write_sized_struct(result, CRESULT_MIN_SIZE, CRESULT_MIN_SIZE, &value);
     }
 }
 
+/// Write a message with an explicit error code.
 pub(crate) fn write_error_code(
     result: *mut CResult,
     message: &str,
@@ -1041,6 +1056,7 @@ pub(crate) fn write_error_code(
     }
 }
 
+/// Classify a null input pointer separately from invalid input.
 pub(crate) fn input_error_code(is_null: bool) -> i32 {
     if is_null {
         ZEROBUS_ERROR_INVALID_POINTER
@@ -1049,7 +1065,8 @@ pub(crate) fn input_error_code(is_null: bool) -> i32 {
     }
 }
 
-pub(crate) fn write_error_result(result: *mut CResult, message: &str, is_retryable: bool) {
+/// Write an invalid-argument error.
+pub(crate) fn write_invalid_argument(result: *mut CResult, message: &str, is_retryable: bool) {
     write_error_code(
         result,
         message,
@@ -1077,6 +1094,7 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 /// `extern "C"` boundary. On a caught panic it writes a non-retryable error to
 /// `result` and returns `sentinel`, the function's normal failure value. Pass a
 /// null `result` for entry points that have no `CResult` out-parameter.
+/// A result smaller than `CRESULT_MIN_SIZE` returns the sentinel without running or writing.
 pub(crate) fn ffi_guard<R>(result: *mut CResult, sentinel: R, body: impl FnOnce() -> R) -> R {
     if !result_size_valid(result) {
         return sentinel;

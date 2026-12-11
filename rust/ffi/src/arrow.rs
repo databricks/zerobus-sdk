@@ -743,7 +743,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data(
         let schema = unsafe { FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()) };
 
         if array.is_released() || schema.release().is_none() {
-            write_error_result(
+            write_invalid_argument(
                 result,
                 "Arrow C Data input has already been released",
                 false,
@@ -978,7 +978,7 @@ pub extern "C" fn zerobus_arrow_stream_get_unacked_batches(
                             Ok(bytes) => owned.push(bytes.into_boxed_slice()),
                             Err(e) => {
                                 // `owned` drops here, freeing already-converted batches.
-                                write_error_result(result, &e.to_string(), false);
+                                write_result(result, CResult::error(e));
                                 return empty;
                             }
                         }
@@ -1082,6 +1082,7 @@ pub extern "C" fn zerobus_arrow_get_default_config(
     unsafe {
         write_sized_struct(
             out,
+            ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
             ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
             &default_arrow_stream_configuration_options(),
         )

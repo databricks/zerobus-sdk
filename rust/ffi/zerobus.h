@@ -119,7 +119,7 @@ namespace zerobus {
 #define ZEROBUS_ERROR_PANIC 19
 
 /**
- * Reserved for concurrent headers callbacks; unused.
+ * Reserved for concurrent headers callbacks; currently returned as INVALID_ARGUMENT.
  */
 #define ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK 20
 
@@ -129,7 +129,7 @@ namespace zerobus {
 #define ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK 21
 
 /**
- * The error kind is unknown.
+ * An error kind with no code in this library.
  */
 #define ZEROBUS_ERROR_UNKNOWN 22
 
@@ -306,9 +306,12 @@ typedef struct CArrowStreamConfigurationOptions {
 } CArrowStreamConfigurationOptions;
 
 /**
- * Result of an FFI call. Zero-initialize it and set `struct_size` to `sizeof(CResult)` before the call.
- * An invalid `struct_size` fails the call before any work and writes nothing.
- * Appended fields have a zero default.
+ * Result of an FFI call. Zero-initialize it and set `struct_size` to
+ * `sizeof(CResult)` before the call. The minimum is the end of `grpc_code`.
+ * Larger sizes are accepted; fields are written and remaining bytes zeroed.
+ * A smaller size fails without writing; owned callback data is still freed.
+ * Async callbacks receive the library's `sizeof(CResult)` in `struct_size`;
+ * check it before reading fields from a newer header.
  */
 typedef struct CResult {
   uintptr_t struct_size;
@@ -316,11 +319,13 @@ typedef struct CResult {
   char *error_message;
   bool is_retryable;
   /**
-   * Stable `ZEROBUS_ERROR_*` value; values are never reused.
+   * Stable `ZEROBUS_ERROR_*` value; values may be added and are never reused.
+   * Treat unrecognized values as `ZEROBUS_ERROR_UNKNOWN`.
    */
   int32_t error_code;
   /**
-   * gRPC status code, or -1 when no status is available.
+   * Standard gRPC status (0-16) for CREATE_STREAM, STREAM_CLOSED, or
+   * UNARY_INGEST; -1 for other errors or when no status is available.
    */
   int32_t grpc_code;
 } CResult;
@@ -944,7 +949,7 @@ bool zerobus_sdk_create_stream_async(struct CZerobusSdk *sdk,
  * `descriptor_proto_bytes` must point to `descriptor_proto_len` readable bytes,
  * `options` to a valid `CStreamConfigurationOptions`, and `result` to a
  * writable `CResult` whose `error_message` is NULL (for example
- * `CResult r = {0};`).
+ * `CResult r = { .struct_size = sizeof(CResult) };`).
  */
 struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sdk,
                                                           const char *table_name,
@@ -991,9 +996,9 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sd
  * rejected with an error). When non-null, `descriptor_proto_bytes` must point
  * to `descriptor_proto_len` readable bytes, `options` to a valid
  * `CStreamConfigurationOptions`, and `result` to a writable `CResult` whose
- * `error_message` is NULL (for example `CResult r = {0};`). `user_data` is
- * passed to `callback` unchanged; keeping it valid is the caller's
- * responsibility.
+ * `error_message` is NULL (for example
+ * `CResult r = { .struct_size = sizeof(CResult) };`). `user_data` is passed to
+ * `callback` unchanged; keeping it valid is the caller's responsibility.
  */
 bool zerobus_sdk_create_stream_with_pat_async(struct CZerobusSdk *sdk,
                                               const char *table_name,

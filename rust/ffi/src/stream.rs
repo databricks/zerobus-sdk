@@ -429,7 +429,7 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
             match prost_types::DescriptorProto::decode(bytes) {
                 Ok(desc) => Some(desc),
                 Err(e) => {
-                    write_error_result(result, &e.to_string(), false);
+                    write_invalid_argument(result, &e.to_string(), false);
                     return false;
                 }
             }
@@ -440,7 +440,7 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
         let c_opts = match unsafe { read_stream_configuration_options(options) } {
             Ok(c_opts) => c_opts,
             Err(err) => {
-                write_error_result(result, &err.to_string(), false);
+                write_result(result, CResult::error(err));
                 return false;
             }
         };
@@ -526,7 +526,7 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
 /// `descriptor_proto_bytes` must point to `descriptor_proto_len` readable bytes,
 /// `options` to a valid `CStreamConfigurationOptions`, and `result` to a
 /// writable `CResult` whose `error_message` is NULL (for example
-/// `CResult r = {0};`).
+/// `CResult r = { .struct_size = sizeof(CResult) };`).
 #[cfg(feature = "pat-auth")]
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_pat(
@@ -631,9 +631,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
 /// rejected with an error). When non-null, `descriptor_proto_bytes` must point
 /// to `descriptor_proto_len` readable bytes, `options` to a valid
 /// `CStreamConfigurationOptions`, and `result` to a writable `CResult` whose
-/// `error_message` is NULL (for example `CResult r = {0};`). `user_data` is
-/// passed to `callback` unchanged; keeping it valid is the caller's
-/// responsibility.
+/// `error_message` is NULL (for example
+/// `CResult r = { .struct_size = sizeof(CResult) };`). `user_data` is passed to
+/// `callback` unchanged; keeping it valid is the caller's responsibility.
 #[cfg(feature = "pat-auth")]
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
@@ -674,7 +674,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
             match prost_types::DescriptorProto::decode(bytes) {
                 Ok(desc) => Some(desc),
                 Err(e) => {
-                    write_error_result(result, &e.to_string(), false);
+                    write_invalid_argument(result, &e.to_string(), false);
                     return false;
                 }
             }
@@ -685,7 +685,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
         let c_opts = match unsafe { read_stream_configuration_options(options) } {
             Ok(c_opts) => c_opts,
             Err(err) => {
-                write_error_result(result, &err.to_string(), false);
+                write_result(result, CResult::error(err));
                 return false;
             }
         };
@@ -924,7 +924,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
             match prost_types::DescriptorProto::decode(bytes) {
                 Ok(desc) => Some(desc),
                 Err(e) => {
-                    write_error_result(result, &e.to_string(), false);
+                    write_invalid_argument(result, &e.to_string(), false);
                     return false;
                 }
             }
@@ -935,7 +935,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
         let c_opts = match unsafe { read_stream_configuration_options(options) } {
             Ok(c_opts) => c_opts,
             Err(err) => {
-                write_error_result(result, &err.to_string(), false);
+                write_result(result, CResult::error(err));
                 return false;
             }
         };
@@ -2312,6 +2312,7 @@ pub extern "C" fn zerobus_get_default_config(out: *mut CStreamConfigurationOptio
     unsafe {
         write_sized_struct(
             out,
+            STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
             STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
             &default_stream_configuration_options(),
         )
