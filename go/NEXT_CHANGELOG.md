@@ -4,6 +4,14 @@
 
 ### New Features and Improvements
 
+- Added `ProtoSchema`, which builds a table's protobuf descriptor from its Unity
+  Catalog metadata and encodes JSON records into it, so Protocol Buffer streams
+  need no `.proto` file. Build one with `NewProtoSchemaFromUCJSON` from the body of
+  `GET /api/2.1/unity-catalog/tables/{full_name}`, set `DescriptorProto()` as
+  `TableProperties.DescriptorProto`, and ingest the bytes from `EncodeJSON`. It
+  wraps the Rust FFI functions that the C++ `ProtoSchema` uses
+  ([#376](https://github.com/databricks/zerobus-sdk/issues/376)).
+
 ### Deprecations
 
 ### Bug Fixes
