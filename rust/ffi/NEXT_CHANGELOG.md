@@ -124,6 +124,25 @@
 
 ### Breaking Changes
 
+- `CStreamConfigurationOptions` starts with a new `uintptr_t struct_size`
+  field, so a newer header can append fields without breaking an older
+  library. A `struct_size` below the current layout, or a larger struct
+  whose bytes past the current layout are not zero, fails stream creation
+  with a non-retryable error that names the minimum and the given size.
+  `zerobus_get_default_config` now takes a `CStreamConfigurationOptions*`,
+  writes only the first `struct_size` bytes, and returns `false` without
+  writing for NULL or a too-small `struct_size`. `max_inflight_requests` is
+  now `uint64_t`. A `bool` field holding a byte other than 0 or 1 fails
+  stream creation. An unknown `record_type` still fails stream creation;
+  the error now names the value and the accepted
+  `ZEROBUS_RECORD_TYPE_PROTO` and `ZEROBUS_RECORD_TYPE_JSON` constants.
+  `ZEROBUS_FFI_ABI_VERSION` is now 2.
+  Migration: zero-initialize the struct (`= {0}`), set
+  `options.struct_size = sizeof(options)`, and call
+  `zerobus_get_default_config(&options)` instead of assigning its return
+  value; declare `max_inflight_requests` as `uint64_t` in mirrored structs;
+  pass a `ZEROBUS_RECORD_TYPE_*` value; expect ABI version 2.
+
 ### Deprecations
 
 ### API Changes
@@ -151,3 +170,5 @@
   compiled in (unknown bits are reserved); and `zerobus_ffi_struct_size` returns
   the byte size of the public struct selected by a `ZEROBUS_STRUCT_*` kind, or 0
   for an unknown kind. The `zerobus.h` change is additive.
+- Added `ZEROBUS_RECORD_TYPE_PROTO` and `ZEROBUS_RECORD_TYPE_JSON`, the
+  accepted values of `CStreamConfigurationOptions.record_type`.

@@ -87,10 +87,10 @@ void test_wait_policy_maps_to_ffi() {
   // config_defaults_test also pins).
   opts.callback_wait_policy = zerobus::CallbackWaitPolicy::use_default();
   c = zerobus::detail::to_c(opts);
-  check(
-      "default => presence flag left at FFI seed",
-      c.has_callback_max_wait_time_ms ==
-          zerobus::zerobus_get_default_config().has_callback_max_wait_time_ms);
+  check("default => presence flag left at FFI seed",
+        c.has_callback_max_wait_time_ms ==
+            zerobus::detail::default_stream_config()
+                .has_callback_max_wait_time_ms);
 }
 
 void test_trampolines_dispatch() {

@@ -66,7 +66,8 @@ internal struct CZerobusStream
 [StructLayout(LayoutKind.Sequential)]
 internal struct CStreamConfigurationOptions
 {
-    public nuint MaxInflightRequests;
+    public nuint StructSize;
+    public ulong MaxInflightRequests;
 
     [MarshalAs(UnmanagedType.U1)]
     public bool Recovery;
@@ -202,7 +203,7 @@ internal static partial class NativeMethods
     /// TypeInitializationException with that ZerobusException as its inner
     /// exception.
     /// </summary>
-    internal const uint ExpectedFfiAbiVersion = 1;
+    internal const uint ExpectedFfiAbiVersion = 2;
 
     static NativeMethods()
     {
@@ -505,7 +506,8 @@ internal static partial class NativeMethods
     // --- Configuration ---
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_get_default_config")]
-    public static extern CStreamConfigurationOptions GetDefaultConfig();
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool GetDefaultConfig(ref CStreamConfigurationOptions options);
 
     // --- SDK builder ---
 

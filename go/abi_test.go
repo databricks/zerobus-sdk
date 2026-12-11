@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 // TestFfiStructSizesMatchGoMirrors compares the size the native library
@@ -48,5 +49,24 @@ func TestCheckFfiAbiVersionRejectsMismatchedVersion(t *testing.T) {
 		expectedFfiAbiVersion, expectedFfiAbiVersion+1)
 	if !strings.Contains(zerr.Message, want) {
 		t.Errorf("expected the message to contain %q, got %q", want, zerr.Message)
+	}
+}
+
+// TestConvertConfigToCSetsStructSize checks that both conversion paths set
+// struct_size to the mirror's size, and that the nil path reads the native
+// defaults through the out-param call.
+func TestConvertConfigToCSetsStructSize(t *testing.T) {
+	defaults := DefaultStreamConfigurationOptions()
+	for name, opts := range map[string]*StreamConfigurationOptions{"nil": nil, "custom": defaults} {
+		c := convertConfigToC(opts)
+		if got, want := uintptr(c.struct_size), unsafe.Sizeof(c); got != want {
+			t.Errorf("%s: struct_size = %d, want %d", name, got, want)
+		}
+		if got := uint64(c.max_inflight_requests); got != defaults.MaxInflightRequests {
+			t.Errorf("%s: max_inflight_requests = %d, want %d", name, got, defaults.MaxInflightRequests)
+		}
+		if got := RecordType(c.record_type); got != RecordTypeProto {
+			t.Errorf("%s: record_type = %d, want %d", name, got, RecordTypeProto)
+		}
 	}
 }

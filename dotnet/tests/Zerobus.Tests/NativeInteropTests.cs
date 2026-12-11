@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Databricks.Zerobus;
 using Databricks.Zerobus.Native;
 using NUnit.Framework;
@@ -25,7 +26,8 @@ public class NativeInteropTests
 
         var native = NativeInterop.ConvertConfig(options);
 
-        Assert.That(native.MaxInflightRequests, Is.EqualTo((nuint)42));
+        Assert.That(native.StructSize, Is.EqualTo((nuint)Marshal.SizeOf<CStreamConfigurationOptions>()));
+        Assert.That(native.MaxInflightRequests, Is.EqualTo(42UL));
         Assert.That(native.Recovery, Is.False);
         Assert.That(native.RecoveryTimeoutMs, Is.EqualTo(100UL));
         Assert.That(native.RecoveryBackoffMs, Is.EqualTo(200UL));
@@ -35,6 +37,14 @@ public class NativeInteropTests
         Assert.That(native.RecordType, Is.EqualTo((int)RecordType.Json));
         Assert.That(native.StreamPausedMaxWaitTimeMs, Is.EqualTo(500UL));
         Assert.That(native.HasStreamPausedMaxWaitTimeMs, Is.True);
+    }
+
+    [Test]
+    public void ConvertConfig_NullOptions_SetsStructSizeToNativeStructSize()
+    {
+        var native = NativeInterop.ConvertConfig(null);
+
+        Assert.That(native.StructSize, Is.EqualTo((nuint)Marshal.SizeOf<CStreamConfigurationOptions>()));
     }
 
     [Test]
@@ -62,7 +72,7 @@ public class NativeInteropTests
 
         var native = NativeInterop.ConvertConfig(options);
 
-        Assert.That(native.MaxInflightRequests, Is.EqualTo((nuint)0));
+        Assert.That(native.MaxInflightRequests, Is.EqualTo(0UL));
         Assert.That(native.RecoveryTimeoutMs, Is.EqualTo(0UL));
         Assert.That(native.RecoveryBackoffMs, Is.EqualTo(0UL));
         Assert.That(native.RecoveryRetries, Is.EqualTo(0U));
@@ -83,7 +93,7 @@ public class NativeInteropTests
             FlushTimeoutMs = null,
         };
 
-        var nativeDefaults = NativeMethods.GetDefaultConfig();
+        var nativeDefaults = NativeInterop.DefaultConfig();
         var native = NativeInterop.ConvertConfig(options);
 
         Assert.That(native.MaxInflightRequests, Is.EqualTo(nativeDefaults.MaxInflightRequests));
@@ -97,7 +107,7 @@ public class NativeInteropTests
     [Test]
     public void ConvertConfig_DefaultManagedOptions_MatchNativeDefaults()
     {
-        var nativeDefaults = NativeMethods.GetDefaultConfig();
+        var nativeDefaults = NativeInterop.DefaultConfig();
         var converted = NativeInterop.ConvertConfig(StreamConfigurationOptions.Default);
 
         Assert.That(converted.MaxInflightRequests, Is.EqualTo(nativeDefaults.MaxInflightRequests));

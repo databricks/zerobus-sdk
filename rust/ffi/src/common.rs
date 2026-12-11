@@ -8,6 +8,7 @@ use once_cell::sync::Lazy;
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
+use std::mem::offset_of;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -94,7 +95,9 @@ pub struct CRecord {
     pub data_len: usize,
 }
 
-/// Represents an array of records
+/// Represents an array of records.
+///
+/// Its layout is fixed forever; a new field means a new struct and new functions.
 #[repr(C)]
 pub struct CRecordArray {
     pub records: *mut CRecord,
@@ -123,17 +126,32 @@ impl CResult {
     }
 }
 
-// Configuration options
+/// `record_type` value for compiled protobuf records.
+pub const ZEROBUS_RECORD_TYPE_PROTO: i32 = 1;
+/// `record_type` value for JSON records.
+pub const ZEROBUS_RECORD_TYPE_JSON: i32 = 2;
+
+/// Stream configuration options.
+///
+/// Zero-initialize the struct (`= {0}`), set `struct_size` to
+/// `sizeof(CStreamConfigurationOptions)`, then call `zerobus_get_default_config`
+/// before changing fields. New fields are only appended. A library reads the
+/// first `struct_size` bytes. A `struct_size` below `sizeof(CStreamConfigurationOptions)`
+/// of ABI version 2, or a larger struct with non-zero bytes this library does
+/// not know, makes stream creation fail with a non-retryable error. Every
+/// `bool` field must hold 0 or 1.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CStreamConfigurationOptions {
-    pub max_inflight_requests: usize,
+    pub struct_size: usize,
+    pub max_inflight_requests: u64,
     pub recovery: bool,
     pub recovery_timeout_ms: u64,
     pub recovery_backoff_ms: u64,
     pub recovery_retries: u32,
     pub server_lack_of_ack_timeout_ms: u64,
     pub flush_timeout_ms: u64,
+    /// One of the `ZEROBUS_RECORD_TYPE_*` values. Other values are rejected.
     pub record_type: i32,
     pub stream_paused_max_wait_time_ms: u64,
     pub has_stream_paused_max_wait_time_ms: bool,
@@ -179,21 +197,199 @@ pub(crate) unsafe fn c_str_to_string(c_str: *const c_char) -> Result<String, &'s
         .map_err(|_| "Invalid UTF-8 string")
 }
 
+/// Smallest `struct_size` accepted for `CStreamConfigurationOptions`: the end
+/// of `ack_user_data`, its last field when `struct_size` was added. Keep this
+/// value when appending a field, give the new field a default in
+/// `default_stream_configuration_options`, which fills fields a smaller
+/// caller struct does not cover, and add a new `bool` field to the
+/// `bool_fields` list in `read_stream_configuration_options`.
+pub(crate) const STREAM_CONFIGURATION_OPTIONS_MIN_SIZE: usize =
+    std::mem::offset_of!(CStreamConfigurationOptions, ack_user_data)
+        + std::mem::size_of::<*mut std::ffi::c_void>();
+
+/// Returns the default stream options that `zerobus_get_default_config` writes.
+pub(crate) fn default_stream_configuration_options() -> CStreamConfigurationOptions {
+    use databricks_zerobus_ingest_sdk::stream_options::defaults;
+    CStreamConfigurationOptions {
+        struct_size: std::mem::size_of::<CStreamConfigurationOptions>(),
+        max_inflight_requests: 1_000_000,
+        recovery: defaults::RECOVERY,
+        recovery_timeout_ms: defaults::RECOVERY_TIMEOUT_MS,
+        recovery_backoff_ms: defaults::RECOVERY_BACKOFF_MS,
+        recovery_retries: defaults::RECOVERY_RETRIES,
+        server_lack_of_ack_timeout_ms: defaults::SERVER_LACK_OF_ACK_TIMEOUT_MS,
+        flush_timeout_ms: defaults::FLUSH_TIMEOUT_MS,
+        record_type: ZEROBUS_RECORD_TYPE_PROTO,
+        stream_paused_max_wait_time_ms: 0,
+        has_stream_paused_max_wait_time_ms: false,
+        callback_max_wait_time_ms: defaults::CALLBACK_MAX_WAIT_TIME_MS,
+        has_callback_max_wait_time_ms: true,
+        ack_on_ack: None,
+        ack_on_error: None,
+        ack_user_data: ptr::null_mut(),
+    }
+}
+
+impl CStreamConfigurationOptions {
+    /// Returns `max_inflight_requests` as the core's `usize`.
+    pub(crate) fn max_inflight_requests_usize(&self) -> ZerobusResult<usize> {
+        usize::try_from(self.max_inflight_requests).map_err(|_| {
+            ZerobusError::InvalidArgument(format!(
+                "max_inflight_requests {} exceeds the maximum {}",
+                self.max_inflight_requests,
+                usize::MAX
+            ))
+        })
+    }
+}
+
+/// Reads caller stream options. NULL means core defaults and gives `None`.
+///
+/// # Safety
+/// A non-null `options` must point to at least `options->struct_size`
+/// readable bytes.
+pub(crate) unsafe fn read_stream_configuration_options(
+    options: *const CStreamConfigurationOptions,
+) -> ZerobusResult<Option<CStreamConfigurationOptions>> {
+    if options.is_null() {
+        return Ok(None);
+    }
+    read_sized_struct(
+        options,
+        STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+        default_stream_configuration_options(),
+        "CStreamConfigurationOptions",
+        &[
+            (
+                offset_of!(CStreamConfigurationOptions, recovery),
+                "recovery",
+            ),
+            (
+                offset_of!(
+                    CStreamConfigurationOptions,
+                    has_stream_paused_max_wait_time_ms
+                ),
+                "has_stream_paused_max_wait_time_ms",
+            ),
+            (
+                offset_of!(CStreamConfigurationOptions, has_callback_max_wait_time_ms),
+                "has_callback_max_wait_time_ms",
+            ),
+        ],
+    )
+    .map(Some)
+}
+
+/// Reads a caller struct whose first field is `uintptr_t struct_size`.
+///
+/// Copies `min(struct_size, size_of::<T>())` bytes over `defaults`, so a field
+/// the caller's struct does not cover keeps its default. Rejects a
+/// `struct_size` below `min_size`, and a larger struct whose bytes past
+/// `size_of::<T>()` are not all zero. Rejects a byte other than 0 or 1 at each
+/// `bool_fields` offset the caller's struct covers, since another value in a
+/// Rust `bool` is undefined behavior.
+///
+/// # Safety
+/// `T` must be `#[repr(C)]` with a `usize` first field. `ptr` must be non-null
+/// and point to at least `struct_size` readable bytes.
+pub(crate) unsafe fn read_sized_struct<T: Copy>(
+    ptr: *const T,
+    min_size: usize,
+    defaults: T,
+    name: &str,
+    bool_fields: &[(usize, &str)],
+) -> ZerobusResult<T> {
+    let full_size = std::mem::size_of::<T>();
+    let given = ptr::read(ptr.cast::<usize>());
+    if given < min_size {
+        return Err(ZerobusError::InvalidArgument(format!(
+            "{name}.struct_size is {given}; the minimum is {min_size}"
+        )));
+    }
+    if given > full_size {
+        let tail = std::slice::from_raw_parts(ptr.cast::<u8>().add(full_size), given - full_size);
+        if tail.iter().any(|b| *b != 0) {
+            return Err(ZerobusError::InvalidArgument(format!(
+                "{name}.struct_size is {given}, larger than the {full_size} bytes this \
+                 library knows, and the extra bytes are not zero; use a newer library or \
+                 leave the newer fields unset"
+            )));
+        }
+    }
+    let copy_len = given.min(full_size);
+    for (offset, field) in bool_fields {
+        if *offset < copy_len {
+            let byte = ptr::read(ptr.cast::<u8>().add(*offset));
+            if byte > 1 {
+                return Err(ZerobusError::InvalidArgument(format!(
+                    "{name}.{field} is {byte}; expected 0 or 1"
+                )));
+            }
+        }
+    }
+    let mut out = defaults;
+    ptr::copy_nonoverlapping(
+        ptr.cast::<u8>(),
+        (&mut out as *mut T).cast::<u8>(),
+        copy_len,
+    );
+    Ok(out)
+}
+
+/// Writes `value` into a caller struct whose first field is `uintptr_t
+/// struct_size`, leaving that field as the caller set it. Writes the first
+/// `min(struct_size, size_of::<T>())` bytes and zeroes the rest of
+/// `struct_size`, so a newer caller struct passes the unknown-bytes check.
+/// Touches nothing past `struct_size`. Returns false and writes nothing when
+/// `out` is NULL or `struct_size` is below `min_size`.
+///
+/// # Safety
+/// `T` must be `#[repr(C)]` with a `usize` first field. A non-null `out` must
+/// point to at least `struct_size` writable bytes.
+pub(crate) unsafe fn write_sized_struct<T>(out: *mut T, min_size: usize, value: &T) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let given = ptr::read(out.cast::<usize>());
+    if given < min_size {
+        return false;
+    }
+    let header = std::mem::size_of::<usize>();
+    let len = given.min(std::mem::size_of::<T>());
+    ptr::copy_nonoverlapping(
+        (value as *const T).cast::<u8>().add(header),
+        out.cast::<u8>().add(header),
+        len - header,
+    );
+    if given > len {
+        ptr::write_bytes(out.cast::<u8>().add(len), 0, given - len);
+    }
+    true
+}
+
 /// Record type selected through the C API's integer `record_type` option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CRecordType {
-    Unspecified,
     Proto,
     Json,
-    Avro,
 }
 
-pub(crate) fn c_record_type(value: i32) -> CRecordType {
+/// Maps a `record_type` value, rejecting every value but the
+/// `ZEROBUS_RECORD_TYPE_*` ones.
+pub(crate) fn c_record_type(value: i32) -> ZerobusResult<CRecordType> {
     match value {
-        1 => CRecordType::Proto,
-        2 => CRecordType::Json,
-        4 => CRecordType::Avro,
-        _ => CRecordType::Unspecified,
+        ZEROBUS_RECORD_TYPE_PROTO => Ok(CRecordType::Proto),
+        ZEROBUS_RECORD_TYPE_JSON => Ok(CRecordType::Json),
+        0 => Err(ZerobusError::InvalidArgument(
+            "Record type is not specified".to_string(),
+        )),
+        4 => Err(ZerobusError::InvalidArgument(
+            "Avro record type is not supported".to_string(),
+        )),
+        other => Err(ZerobusError::InvalidArgument(format!(
+            "Unknown record_type {other}; use ZEROBUS_RECORD_TYPE_PROTO (1) or \
+             ZEROBUS_RECORD_TYPE_JSON (2)"
+        ))),
     }
 }
 

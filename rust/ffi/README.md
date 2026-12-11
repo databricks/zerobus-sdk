@@ -43,6 +43,29 @@ A caller can verify the library it linked against before using it:
 | `zerobus_ffi_features()` | A bit set of the compiled-in features: `ZEROBUS_FEATURE_PAT_AUTH`, `ZEROBUS_FEATURE_EOS`. Unknown bits are reserved; ignore them. |
 | `zerobus_ffi_struct_size(kind)` | The byte size of the public struct selected by a `ZEROBUS_STRUCT_*` kind, or 0 for an unknown kind — use it to check mirror types against the library's layout. |
 
+## Stream options
+
+`CStreamConfigurationOptions` starts with `struct_size`. Zero-initialize the
+struct, set `struct_size`, fill the struct with the defaults, then change the
+fields you need:
+
+```c
+CStreamConfigurationOptions options = {0};
+options.struct_size = sizeof(options);
+if (!zerobus_get_default_config(&options)) {
+    /* struct_size is below the size this library accepts */
+}
+options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+```
+
+`record_type` accepts `ZEROBUS_RECORD_TYPE_PROTO` and
+`ZEROBUS_RECORD_TYPE_JSON`; other values fail stream creation with a
+non-retryable error. Passing NULL options uses the defaults. A `struct_size`
+below `sizeof(CStreamConfigurationOptions)` of ABI version 2, or a larger
+struct whose extra bytes are not zero, is rejected with a non-retryable error.
+A `bool` field that holds a byte other than 0 or 1 fails stream creation with
+a non-retryable error. `CRecordArray` has a fixed layout and no `struct_size`.
+
 ## Cross-compilation
 
 ```bash
