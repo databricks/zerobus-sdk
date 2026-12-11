@@ -98,15 +98,8 @@ inline CArrowStreamConfigurationOptions to_c(const ArrowStreamOptions& opts) {
   if (opts.max_inflight_batches == 0) {
     throw ZerobusException("max_inflight_batches must be at least 1", false);
   }
-  const std::uint64_t max_inflight_batches =
-      static_cast<std::uint64_t>(opts.max_inflight_batches);
-  if (static_cast<std::size_t>(max_inflight_batches) !=
-      opts.max_inflight_batches) {
-    throw ZerobusException(
-        "max_inflight_batches exceeds the maximum supported value", false);
-  }
   CArrowStreamConfigurationOptions c = default_arrow_stream_config();
-  c.max_inflight_batches = max_inflight_batches;
+  c.max_inflight_batches = opts.max_inflight_batches;
   c.recovery = opts.recovery;
   c.recovery_timeout_ms = opts.recovery_timeout_ms;
   c.recovery_backoff_ms = opts.recovery_backoff_ms;
