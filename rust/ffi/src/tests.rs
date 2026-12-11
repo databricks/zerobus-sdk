@@ -16,7 +16,8 @@ use crate::{
     zerobus_sdk_builder_connection_per_stream, zerobus_sdk_builder_disable_tls,
     zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free, zerobus_sdk_builder_new,
     zerobus_sdk_builder_sdk_identifier, zerobus_sdk_builder_unity_catalog_url,
-    zerobus_sdk_create_arrow_stream, zerobus_sdk_create_stream, zerobus_sdk_create_stream_async,
+    zerobus_sdk_create_arrow_stream, zerobus_sdk_create_arrow_stream_with_headers_provider,
+    zerobus_sdk_create_stream, zerobus_sdk_create_stream_async,
     zerobus_sdk_create_stream_with_headers_provider_async, zerobus_sdk_free,
     zerobus_sdk_recreate_stream_async, zerobus_stream_close_async, zerobus_stream_flush_async,
     zerobus_stream_free, zerobus_stream_get_unacked_records_async,
@@ -591,15 +592,7 @@ fn test_create_arrow_stream_options_struct_size_zero_rejected() {
         &mut result,
     );
     assert!(stream.is_null());
-    assert!(!result.success && !result.is_retryable);
-    let message = unsafe { CStr::from_ptr(result.error_message) }
-        .to_string_lossy()
-        .into_owned();
-    zerobus_free_error_message(result.error_message);
-    assert!(
-        message.contains("struct_size is 0; the minimum is"),
-        "{message}"
-    );
+    assert_zero_struct_size_rejected(&mut result);
     zerobus_sdk_free(sdk);
 }
 
@@ -2895,6 +2888,53 @@ fn test_create_stream_with_headers_provider_rejects_zero_struct_size() {
     zerobus_sdk_free(sdk);
 }
 
+// Same rule for the Arrow headers-provider entry point. It owns `user_data`
+// before the options read, so `free_user_data` must run exactly once even on
+// the rejection path.
+#[test]
+fn test_create_arrow_stream_with_headers_provider_rejects_zero_struct_size() {
+    static FREE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static FREE_SENTINEL: u8 = 0;
+    extern "C" fn free_user_data(user_data: *mut std::ffi::c_void) {
+        if std::ptr::eq(user_data as *const u8, &FREE_SENTINEL) {
+            FREE_COUNT.fetch_add(1, AtomicOrdering::SeqCst);
+        }
+    }
+
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let mut options = default_arrow_config();
+    options.struct_size = 0;
+    let user_data = (&FREE_SENTINEL as *const u8) as *mut std::ffi::c_void;
+
+    let mut result = presumed_success_result();
+    let before = FREE_COUNT.load(AtomicOrdering::SeqCst);
+    let stream = zerobus_sdk_create_arrow_stream_with_headers_provider(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        empty_headers,
+        user_data,
+        Some(free_user_data),
+        &options,
+        &mut result,
+    );
+    let after = FREE_COUNT.load(AtomicOrdering::SeqCst);
+    assert!(
+        stream.is_null(),
+        "a zero struct_size must not create a stream"
+    );
+    assert_eq!(
+        after - before,
+        1,
+        "expected free_user_data to run exactly once on the rejection"
+    );
+    assert_zero_struct_size_rejected(&mut result);
+
+    zerobus_sdk_free(sdk);
+}
+
 // ========================================================================
 // Dynamic protobuf schema tests
 // ========================================================================
@@ -3542,6 +3582,18 @@ fn drain_result(result: &mut CResult) -> (bool, bool, String) {
         s
     };
     (result.success, result.is_retryable, msg)
+}
+
+// Asserts a create call rejected zero-`struct_size` options: failed,
+// non-retryable, and named by the shared sized-struct message.
+fn assert_zero_struct_size_rejected(result: &mut CResult) {
+    let (success, is_retryable, message) = drain_result(result);
+    assert!(!success, "a zero struct_size should fail");
+    assert!(!is_retryable, "a zero struct_size must not be retryable");
+    assert!(
+        message.contains("struct_size is 0; the minimum is"),
+        "unexpected error message: {message}"
+    );
 }
 
 #[test]
