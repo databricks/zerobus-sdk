@@ -115,10 +115,11 @@ impl StreamAuthOwner {
     unsafe fn into_auth(mut self) -> Result<StreamCreateAuth, CResult> {
         let invalid = |msg: &str| CResult::error(ZerobusError::InvalidArgument(msg.to_string()));
         let null = |msg: &str| CResult::message(msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-        let string = |ptr: *const c_char| {
-            c_str_to_string(ptr).map_err(|e| {
-                CResult::error_with_pointers(ZerobusError::InvalidArgument(e.to_string()), &[ptr])
-            })
+        let string = |ptr: *const c_char, null_message: &str| {
+            if ptr.is_null() {
+                return Err(null(null_message));
+            }
+            c_str_to_string(ptr).map_err(invalid)
         };
         let auth = self.0;
         match auth.kind {
@@ -136,8 +137,14 @@ impl StreamAuthOwner {
                 })
             }
             CStreamAuthKind::OAUTH => {
-                let client_id = string(auth.client_id)?;
-                let client_secret = string(auth.client_secret)?;
+                let client_id = string(
+                    auth.client_id,
+                    "CStreamAuth client_id must not be NULL for CStreamAuthKind_OAUTH",
+                )?;
+                let client_secret = string(
+                    auth.client_secret,
+                    "CStreamAuth client_secret must not be NULL for CStreamAuthKind_OAUTH",
+                )?;
                 Ok(StreamCreateAuth::OAuth {
                     client_id,
                     client_secret,
@@ -151,7 +158,10 @@ impl StreamAuthOwner {
                 {
                     return Err(invalid("CStreamAuth headers_callback, client_id and client_secret must be NULL for CStreamAuthKind_PAT"));
                 }
-                let token = string(auth.token)?;
+                let token = string(
+                    auth.token,
+                    "CStreamAuth token must not be NULL for CStreamAuthKind_PAT",
+                )?;
                 Ok(StreamCreateAuth::PersonalAccessToken { token })
             }
             CStreamAuthKind::FEDERATED => {
@@ -636,11 +646,11 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth(
     })
 }
 
-/// Schedules stream creation using `auth`. Returns false on a scheduling error;
-/// otherwise calls `callback` exactly once on an internal thread. The SDK must
-/// remain alive until the callback. Non-null input pointers must be valid until this
-/// call returns. The callback and its user data must remain valid until invoked.
-/// See `CStreamAuth` for ownership.
+/// Schedules stream creation using `auth`. Returns `true` once the request has
+/// been validated and scheduled; then calls `callback` exactly once on an
+/// internal thread. The SDK must remain alive until the callback. Non-null
+/// input pointers must be valid until this call returns. The callback and its
+/// user data must remain valid until invoked. See `CStreamAuth` for ownership.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
     sdk: *mut CZerobusSdk,

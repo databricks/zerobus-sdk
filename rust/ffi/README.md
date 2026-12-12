@@ -166,14 +166,16 @@ and select one kind:
 A null federated `client_id` selects account federation. `cache_identity` must
 be a stable, non-empty identity; never derive it from a pointer. Any kind may
 supply `user_data` and `free_user_data`. An accepted struct transfers ownership,
-even if creation fails; a null or size-rejected struct does not. See
+even if creation fails; a null struct, or one rejected for its size or a
+nonzero unknown field, does not. See
 `CStreamAuth` in the header for sizes, callback lifetime, and threading rules.
 The existing per-auth create functions remain available.
 
 ### Authentication
 
-JSON and protobuf streams have per-auth create entry points, each with a
-synchronous and an asynchronous entry point:
+JSON and protobuf streams have per-auth create entry points. Federated auth
+has only a synchronous one; for async federated auth, use
+`zerobus_sdk_create_stream_with_auth_async` with `CStreamAuthKind_FEDERATED`:
 
 | Authentication | Entry points |
 |----------------|--------------|
