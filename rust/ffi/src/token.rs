@@ -180,7 +180,7 @@ pub extern "C" fn zerobus_free_token(token: *mut CZerobusToken) {
 }
 
 #[cfg(test)]
-mod token_tests {
+pub(crate) mod token_tests {
     use super::*;
     use crate::zerobus_free_error_message;
     use std::ffi::CStr;
@@ -188,7 +188,7 @@ mod token_tests {
     use std::net::TcpListener;
     use std::time::{Duration, SystemTime};
 
-    fn serve_once(status: &str, body: &'static str) -> String {
+    pub(crate) fn serve_once(status: &str, body: &'static str) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let response = format!(
