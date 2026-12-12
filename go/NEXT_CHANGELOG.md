@@ -46,7 +46,8 @@
 - Blocking native stream calls now hold their own reference to the FFI stream handle ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
 - Update the result, headers, and IdP token mirrors for native ABI 5; no API or
   behavior change.
-- Update the options mirror for the new native payload-limit fields and the
+- Update the gRPC options mirror for the payload-limit fields, and the Arrow
+  options mirror for dictionary handling and its constants. Add the
   `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD` define; no API or behavior change.
 
 - Tracks the FFI's growable `CStreamConfigurationOptions` and
