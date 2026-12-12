@@ -615,6 +615,9 @@ typedef uint32_t CStreamAuthKind;
  * `idp_token_callback`, `cache_identity`, and optional `client_id`; a null
  * `client_id` selects account federation. It rejects `headers_callback`,
  * `client_secret`, and `token`. PAT requires the `pat-auth` feature.
+ * A null `auth` or a null required field fails with
+ * `ZEROBUS_ERROR_INVALID_POINTER`; a bad size, an unknown kind or a rejected
+ * field fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`.
  *
  * A null or size-rejected struct leaves `user_data` with the caller. Otherwise
  * the FFI takes it even on failure. When set, `free_user_data` runs exactly
