@@ -737,8 +737,8 @@ impl CStreamAuthKind {
 
 /// Stream authentication (Beta). Zero the struct, including padding, and set
 /// `struct_size` to `sizeof(CStreamAuth)` before setting the kind and fields.
-/// An older size must end at `free_user_data` or `token`. Unknown trailing
-/// bytes must be zero. Sizes above 4096 are rejected.
+/// An older size must end at `free_user_data`, `client_secret` or `token`.
+/// Unknown trailing bytes must be zero. Sizes above 4096 are rejected.
 ///
 /// HEADERS_PROVIDER uses `headers_callback`; OAUTH uses `client_id` and
 /// `client_secret`. Both ignore other kinds' fields. PAT uses `token` and
@@ -779,8 +779,9 @@ pub struct CStreamAuth {
 
 const C_STREAM_AUTH_MIN_SIZE: usize = offset_of!(CStreamAuth, free_user_data)
     + std::mem::size_of::<Option<HeadersProviderFreeCallback>>();
-const C_STREAM_AUTH_VERSION_SIZES: [usize; 2] = [
+const C_STREAM_AUTH_VERSION_SIZES: [usize; 3] = [
     C_STREAM_AUTH_MIN_SIZE,
+    offset_of!(CStreamAuth, client_secret) + std::mem::size_of::<*const c_char>(),
     offset_of!(CStreamAuth, token) + std::mem::size_of::<*const c_char>(),
 ];
 const C_STREAM_AUTH_MAX_SIZE: usize = 4096;
