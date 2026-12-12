@@ -15,7 +15,8 @@ use crate::{
     zerobus_get_default_config, zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
     zerobus_sdk_builder_connection_per_stream, zerobus_sdk_builder_disable_tls,
     zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free, zerobus_sdk_builder_new,
-    zerobus_sdk_builder_sdk_identifier, zerobus_sdk_builder_unity_catalog_url,
+    zerobus_sdk_builder_sdk_identifier, zerobus_sdk_builder_token_cache_enabled,
+    zerobus_sdk_builder_token_refresh_buffer_ms, zerobus_sdk_builder_unity_catalog_url,
     zerobus_sdk_create_arrow_stream, zerobus_sdk_create_arrow_stream_with_headers_provider,
     zerobus_sdk_create_stream, zerobus_sdk_create_stream_async,
     zerobus_sdk_create_stream_with_headers_provider_async, zerobus_sdk_free,
@@ -1274,6 +1275,8 @@ fn test_builder_setters_on_null_are_safe() {
     zerobus_sdk_builder_application_name(ptr::null_mut(), s.as_ptr());
     zerobus_sdk_builder_connection_per_stream(ptr::null_mut(), false);
     zerobus_sdk_builder_disable_tls(ptr::null_mut());
+    zerobus_sdk_builder_token_cache_enabled(ptr::null_mut(), false);
+    zerobus_sdk_builder_token_refresh_buffer_ms(ptr::null_mut(), 0);
 }
 
 #[test]

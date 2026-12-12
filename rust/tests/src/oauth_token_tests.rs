@@ -1640,3 +1640,209 @@ mod arrow_recovery_token_tests {
         );
     }
 }
+
+/// The SDK-level token cache settings through the C ABI builder
+/// (`zerobus_sdk_builder_token_cache_enabled` and
+/// `zerobus_sdk_builder_token_refresh_buffer_ms`).
+///
+/// The FFI blocks on its own tokio runtime, so these are plain `#[test]`
+/// functions; the mock servers run on a separate runtime owned by each test
+/// (same shape as `persistent_ffi_tests`).
+mod ffi_builder_token_cache_tests {
+    use super::*;
+    use mock_oauth::MockOAuthServer;
+    use std::ffi::{CStr, CString};
+    use std::ptr;
+    use tokio::runtime::Runtime;
+    use zerobus_ffi::{
+        zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint,
+        zerobus_sdk_builder_new, zerobus_sdk_builder_token_cache_enabled,
+        zerobus_sdk_builder_token_refresh_buffer_ms, zerobus_sdk_builder_unity_catalog_url,
+        zerobus_sdk_create_stream, zerobus_sdk_free, zerobus_stream_close, zerobus_stream_free,
+        CResult, ZEROBUS_RECORD_TYPE_JSON,
+    };
+    use zerobus_test_support::grpc::MockZerobusServer;
+
+    fn new_result() -> CResult {
+        CResult {
+            struct_size: std::mem::size_of::<CResult>(),
+            error_code: 0,
+            grpc_code: -1,
+            success: true,
+            error_message: ptr::null_mut(),
+            is_retryable: false,
+        }
+    }
+
+    /// Takes and frees the error message in `result`, if one is set.
+    fn take_error(result: &mut CResult) -> Option<String> {
+        if result.error_message.is_null() {
+            return None;
+        }
+        let message = unsafe { CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned();
+        zerobus_ffi::zerobus_free_error_message(result.error_message);
+        result.error_message = ptr::null_mut();
+        Some(message)
+    }
+
+    /// One C-ABI SDK with its own mock OAuth endpoint and mock gRPC server.
+    /// The runtime owns the servers and must outlive them, so it lives here.
+    struct FfiEnv {
+        rt: Runtime,
+        oauth: MockOAuthServer,
+        // Kept only so the mock gRPC server lives as long as the SDK.
+        _grpc: MockZerobusServer,
+        sdk: *mut zerobus_ffi::CZerobusSdk,
+    }
+
+    impl FfiEnv {
+        /// `configure` runs on the C builder just before `build`.
+        fn new(configure: impl FnOnce(*mut zerobus_ffi::CZerobusSdkBuilder)) -> Self {
+            let rt = Runtime::new().expect("mock runtime");
+            let (oauth, uc_url) = rt.block_on(start_mock_oauth_server());
+            let (grpc, grpc_url) = rt
+                .block_on(start_mock_server())
+                .expect("start mock gRPC server");
+            let endpoint = CString::new(grpc_url).unwrap();
+            let workspace = CString::new(uc_url).unwrap();
+            let builder = zerobus_sdk_builder_new();
+            zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+            zerobus_sdk_builder_unity_catalog_url(builder, workspace.as_ptr());
+            zerobus_sdk_builder_disable_tls(builder);
+            configure(builder);
+            let mut result = new_result();
+            let sdk = zerobus_sdk_builder_build(builder, &mut result);
+            assert!(
+                !sdk.is_null(),
+                "SDK build failed: {:?}",
+                take_error(&mut result)
+            );
+            Self {
+                rt,
+                oauth,
+                _grpc: grpc,
+                sdk,
+            }
+        }
+
+        fn set_token_responses(&self, responses: Vec<MockTokenResponse>) {
+            self.rt.block_on(self.oauth.set_responses(responses));
+        }
+
+        /// Creates a JSON stream with OAuth auth; asserts success. A failed
+        /// create also mints a token, so the mint counts need this check.
+        fn create_json_stream(&self) -> *mut zerobus_ffi::CZerobusStream {
+            let mut result = new_result();
+            result.success = false;
+            let table = CString::new(TABLE_NAME).unwrap();
+            let client_id = CString::new(CLIENT_ID).unwrap();
+            let client_secret = CString::new(CLIENT_SECRET).unwrap();
+            let mut options = crate::utils::ffi_default_config();
+            options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+            options.recovery = false;
+            let stream = zerobus_sdk_create_stream(
+                self.sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                client_id.as_ptr(),
+                client_secret.as_ptr(),
+                &options,
+                &mut result,
+            );
+            assert!(
+                result.success && !stream.is_null(),
+                "stream create failed: {:?}",
+                take_error(&mut result)
+            );
+            stream
+        }
+
+        /// Closes and frees the given streams, then frees the SDK.
+        fn teardown(&self, streams: &[*mut zerobus_ffi::CZerobusStream], result: &mut CResult) {
+            for &stream in streams {
+                assert!(
+                    zerobus_stream_close(stream, result),
+                    "stream close failed: {:?}",
+                    take_error(result)
+                );
+                zerobus_stream_free(stream);
+            }
+            zerobus_sdk_free(self.sdk);
+        }
+    }
+
+    #[test]
+    fn ffi_token_cache_enabled_decides_token_reuse_across_creates() {
+        setup_tracing();
+        for cache_enabled in [true, false] {
+            let env = FfiEnv::new(|builder| {
+                zerobus_sdk_builder_token_cache_enabled(builder, cache_enabled);
+            });
+            env.set_token_responses(vec![
+                MockTokenResponse::ok("token-1"),
+                MockTokenResponse::ok("token-2"),
+            ]);
+
+            let first = env.create_json_stream();
+            let second = env.create_json_stream();
+
+            let expected_mints = if cache_enabled { 1 } else { 2 };
+            assert_eq!(
+                env.oauth.mint_count(),
+                expected_mints,
+                "with the cache disabled every create must mint; enabled, both creates share one cached token"
+            );
+
+            let mut result = new_result();
+            env.teardown(&[first, second], &mut result);
+        }
+    }
+
+    #[test]
+    fn ffi_token_refresh_buffer_is_read_in_milliseconds() {
+        setup_tracing();
+        // SDK A keeps the default refresh buffer; SDK B sets 1000 ms.
+        let env_a = FfiEnv::new(|_| {});
+        let env_b = FfiEnv::new(|builder| {
+            zerobus_sdk_builder_token_refresh_buffer_ms(builder, 1000);
+        });
+        for env in [&env_a, &env_b] {
+            // 5 s token lifetime: the refresh lead is capped at ttl/2 = 2.5 s.
+            env.set_token_responses(vec![
+                MockTokenResponse::ok("token-1").with_expires_in(Some("5")),
+                MockTokenResponse::ok("token-2").with_expires_in(Some("5")),
+            ]);
+        }
+
+        let a_first = env_a.create_json_stream();
+        let b_first = env_b.create_json_stream();
+        // The one fixed sleep allowed here: it is the time the 5 s tokens age
+        // before the second create. Afterwards a token's remaining life
+        // (~2.4 s) is below A's default lead of min(300 s, 2.5 s) = 2.5 s but
+        // above B's 1000 ms lead, so A must re-mint and B must serve from
+        // cache. A seconds misread of the buffer would give B a 2.5 s lead and
+        // a second mint, failing the assertion below.
+        std::thread::sleep(Duration::from_millis(2600));
+        // B first: it is the case with the smaller time margin.
+        let b_second = env_b.create_json_stream();
+        let a_second = env_a.create_json_stream();
+
+        assert_eq!(
+            env_a.oauth.mint_count(),
+            2,
+            "the default lead exceeds the token's remaining life, so A re-mints"
+        );
+        assert_eq!(
+            env_b.oauth.mint_count(),
+            1,
+            "a 1000 ms lead is below the remaining life, so B serves the cached token"
+        );
+
+        let mut result = new_result();
+        env_a.teardown(&[a_first, a_second], &mut result);
+        env_b.teardown(&[b_first, b_second], &mut result);
+    }
+}
