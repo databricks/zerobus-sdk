@@ -224,9 +224,9 @@ returns; `result` is already written by then.
 The callback receives a `const CResult*` that is valid only for the duration of
 the call; its `struct_size` is the end of the last field the library writes.
 Read a field only if `struct_size` covers the field's end, and copy
-`error_message` if needed. All string,
-descriptor, and config inputs are copied before the async create call returns,
-but the `CZerobusSdk*` itself must remain valid until the callback fires.
+`error_message` if needed. All string, descriptor, and config inputs are copied
+before the async create call returns, but the `CZerobusSdk*` itself must remain
+valid until the callback fires.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 
