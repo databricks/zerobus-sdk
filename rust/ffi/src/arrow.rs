@@ -46,6 +46,8 @@ pub const ZEROBUS_ARROW_COMPRESSION_NONE: i32 = -1;
 pub const ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME: i32 = 0;
 /// Zstandard IPC compression.
 pub const ZEROBUS_ARROW_COMPRESSION_ZSTD: i32 = 1;
+/// Zstandard compression of each whole gRPC request message.
+pub const ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD: i32 = 2;
 
 /// Configuration options for Arrow Flight streams.
 ///
@@ -68,7 +70,8 @@ pub struct CArrowStreamConfigurationOptions {
     pub server_lack_of_ack_timeout_ms: u64,
     pub flush_timeout_ms: u64,
     pub connection_timeout_ms: u64,
-    /// One of the `ZEROBUS_ARROW_COMPRESSION_*` values. Other values are rejected.
+    /// One of the `ZEROBUS_ARROW_COMPRESSION_*` values: IPC LZ4 or zstd, gRPC zstd,
+    /// or none. Other values are rejected.
     pub ipc_compression: i32,
     /// When false, use the available server pause grace period for acknowledgments.
     pub has_stream_paused_max_wait_time_ms: bool,
@@ -83,9 +86,11 @@ pub(crate) fn c_to_compression(value: i32) -> ZerobusResult<ArrowCompression> {
         ZEROBUS_ARROW_COMPRESSION_NONE => Ok(ArrowCompression::Uncompressed),
         ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME => Ok(ArrowCompression::IpcLz4),
         ZEROBUS_ARROW_COMPRESSION_ZSTD => Ok(ArrowCompression::IpcZstd),
+        ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD => Ok(ArrowCompression::GrpcZstd),
         other => Err(ZerobusError::InvalidArgument(format!(
             "Unknown ipc_compression {other}; use ZEROBUS_ARROW_COMPRESSION_NONE (-1), \
-             ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME (0), or ZEROBUS_ARROW_COMPRESSION_ZSTD (1)"
+             ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME (0), ZEROBUS_ARROW_COMPRESSION_ZSTD (1), \
+             or ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD (2)"
         ))),
     }
 }
