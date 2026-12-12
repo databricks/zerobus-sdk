@@ -112,12 +112,18 @@ impl Drop for StreamAuthOwner {
 }
 
 impl StreamAuthOwner {
-    unsafe fn into_auth(mut self) -> ZerobusResult<StreamCreateAuth> {
-        let invalid = |msg: &str| ZerobusError::InvalidArgument(msg.to_string());
+    unsafe fn into_auth(mut self) -> Result<StreamCreateAuth, CResult> {
+        let invalid = |msg: &str| CResult::error(ZerobusError::InvalidArgument(msg.to_string()));
+        let null = |msg: &str| CResult::message(msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+        let string = |ptr: *const c_char| {
+            c_str_to_string(ptr).map_err(|e| {
+                CResult::error_with_pointers(ZerobusError::InvalidArgument(e.to_string()), &[ptr])
+            })
+        };
         let auth = self.0;
         match auth.kind {
             CStreamAuthKind::HEADERS_PROVIDER => {
-                let callback = auth.headers_callback.ok_or_else(|| invalid(
+                let callback = auth.headers_callback.ok_or_else(|| null(
                     "CStreamAuth headers_callback must not be NULL for CStreamAuthKind_HEADERS_PROVIDER",
                 ))?;
                 let provider = CallbackHeadersProvider::new(
@@ -130,8 +136,8 @@ impl StreamAuthOwner {
                 })
             }
             CStreamAuthKind::OAUTH => {
-                let client_id = c_str_to_string(auth.client_id).map_err(invalid)?;
-                let client_secret = c_str_to_string(auth.client_secret).map_err(invalid)?;
+                let client_id = string(auth.client_id)?;
+                let client_secret = string(auth.client_secret)?;
                 Ok(StreamCreateAuth::OAuth {
                     client_id,
                     client_secret,
@@ -145,7 +151,7 @@ impl StreamAuthOwner {
                 {
                     return Err(invalid("CStreamAuth headers_callback, client_id and client_secret must be NULL for CStreamAuthKind_PAT"));
                 }
-                let token = c_str_to_string(auth.token).map_err(invalid)?;
+                let token = string(auth.token)?;
                 Ok(StreamCreateAuth::PersonalAccessToken { token })
             }
             CStreamAuthKind::FEDERATED => {
@@ -156,20 +162,16 @@ impl StreamAuthOwner {
                     return Err(invalid("CStreamAuth headers_callback, client_secret and token must be NULL for CStreamAuthKind_FEDERATED"));
                 }
                 let callback = auth.idp_token_callback.ok_or_else(|| {
-                    invalid(
-                    "CStreamAuth idp_token_callback must not be NULL for CStreamAuthKind_FEDERATED",
-                )
+                    null("CStreamAuth idp_token_callback must not be NULL for CStreamAuthKind_FEDERATED")
                 })?;
                 let owner = CallbackIdpTokenSupplier::new(
                     callback,
                     auth.user_data,
                     self.0.free_user_data.take(),
                 );
-                Ok(StreamCreateAuth::Federated(federated_auth(
-                    owner,
-                    auth.client_id,
-                    auth.cache_identity,
-                )?))
+                federated_auth(owner, auth.client_id, auth.cache_identity)
+                    .map(StreamCreateAuth::Federated)
+                    .map_err(|err| CResult::error_with_pointers(err, &[auth.cache_identity]))
             }
             _ => Err(invalid(
                 "CStreamAuth kind is not a CStreamAuthKind this library supports",
@@ -579,21 +581,19 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth(
     options: *const CStreamConfigurationOptions,
     result: *mut CResult,
 ) -> *mut CZerobusStream {
+    let auth_is_null = auth.is_null();
     let auth = unsafe { read_stream_auth(auth) }.map(StreamAuthOwner);
     ffi_guard(result, ptr::null_mut(), move || {
         let auth = match auth {
             Ok(auth) => match unsafe { auth.into_auth() } {
                 Ok(auth) => auth,
                 Err(err) => {
-                    write_result(result, CResult::error(err));
+                    write_result(result, err);
                     return ptr::null_mut();
                 }
             },
             Err(msg) => {
-                write_result(
-                    result,
-                    CResult::error(ZerobusError::InvalidArgument(msg.to_string())),
-                );
+                write_error_code(result, msg, false, input_error_code(auth_is_null));
                 return ptr::null_mut();
             }
         };
@@ -653,21 +653,19 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
     callback_user_data: *mut std::ffi::c_void,
     result: *mut CResult,
 ) -> bool {
+    let auth_is_null = auth.is_null();
     let auth = unsafe { read_stream_auth(auth) }.map(StreamAuthOwner);
     ffi_guard(result, false, move || {
         let auth = match auth {
             Ok(auth) => match unsafe { auth.into_auth() } {
                 Ok(auth) => auth,
                 Err(err) => {
-                    write_result(result, CResult::error(err));
+                    write_result(result, err);
                     return false;
                 }
             },
             Err(msg) => {
-                write_result(
-                    result,
-                    CResult::error(ZerobusError::InvalidArgument(msg.to_string())),
-                );
+                write_error_code(result, msg, false, input_error_code(auth_is_null));
                 return false;
             }
         };
