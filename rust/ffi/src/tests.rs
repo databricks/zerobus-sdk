@@ -3,7 +3,7 @@ use crate::arrow::{
     ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
 };
 use crate::common::{
-    default_stream_configuration_options, read_stream_configuration_options,
+    default_stream_configuration_options, read_stream_configuration_options, CHEADERS_MIN_SIZE,
     STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
 };
 use crate::{
@@ -2348,7 +2348,7 @@ fn test_headers_provider_malformed_headers_are_rejected() {
 }
 
 // The callback reports the size in `*user_data` as `struct_size`, with one
-// valid header. Modeled on the malformed-headers test above.
+// valid header.
 extern "C" fn headers_with_reported_size(user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
     let size = unsafe { *(user_data as *const usize) };
     let headers = crate::zerobus_alloc_header_array(1);
@@ -2373,7 +2373,7 @@ extern "C" fn headers_with_reported_size(user_data: *mut std::ffi::c_void, out: 
 fn test_headers_provider_invalid_struct_size_is_rejected() {
     let sizes = [
         0,
-        crate::common::CHEADERS_MIN_SIZE - 1,
+        CHEADERS_MIN_SIZE - 1,
         std::mem::size_of::<CHeaders>() + 1,
         usize::MAX,
     ];
@@ -2439,8 +2439,9 @@ fn test_free_headers_null_is_noop() {
     zerobus_free_headers(ptr::null_mut());
 }
 
+// Only a leak checker sees a missing free; a wrong free crashes here.
 #[test]
-fn test_free_headers_frees_contents_for_covered_and_oversize_struct_size() {
+fn test_free_headers_accepts_covered_and_oversize_struct_size() {
     for struct_size in [std::mem::size_of::<CHeaders>(), usize::MAX] {
         let headers = crate::zerobus_alloc_header_array(1);
         unsafe {
