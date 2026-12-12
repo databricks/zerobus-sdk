@@ -398,7 +398,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
             let single = ingest_json_single(stream, record.as_ptr(), &mut result);
             let records = [record.as_ptr()];
             let batch = ingest_json_batch(stream, records.as_ptr(), records.len(), &mut result);
-            assert_eq!((single, batch), (-1, single));
+            assert_eq!((single, batch), (-1, -1));
             assert_eq!(result.struct_size, 0);
             result.struct_size = std::mem::size_of::<CResult>();
             // The next offset must still be zero: both rejected calls queued nothing.

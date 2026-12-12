@@ -1042,9 +1042,12 @@ fn test_create_stream_async_reports_completion_error_via_callback() {
     );
     assert_create_stream_scheduled(started, user_data, &create_result, "create_stream_async");
 
-    let (stream_is_null, callback_success, callback_retryable, callback_message) = receiver
+    let (stream_is_null, callback_success, callback_retryable, callback_message, fields) = receiver
         .recv_timeout(Duration::from_secs(2))
         .expect("callback should be invoked");
+    // Async callbacks get the library's own size: the end of its last field.
+    let end = crate::common::CRESULT_FIELDS_END;
+    assert_eq!(fields, (end, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, -1));
     assert!(
         stream_is_null,
         "callback should receive a null stream on failure"
@@ -1097,7 +1100,7 @@ fn test_create_stream_with_headers_provider_async_reports_completion_error_via_c
         "create_stream_with_headers_provider_async",
     );
 
-    let (stream_is_null, callback_success, callback_retryable, callback_message) = receiver
+    let (stream_is_null, callback_success, callback_retryable, callback_message, _) = receiver
         .recv_timeout(Duration::from_secs(2))
         .expect("callback should be invoked");
     assert!(
@@ -1135,8 +1138,9 @@ fn build_unreachable_sdk() -> *mut crate::CZerobusSdk {
     sdk
 }
 
-// (stream_is_null, success, is_retryable, error_message) as the create callback saw them.
-type CreateStreamOutcome = (bool, bool, bool, String);
+// (stream_is_null, success, is_retryable, error_message, (struct_size, error_code, grpc_code))
+// as the create callback saw them.
+type CreateStreamOutcome = (bool, bool, bool, String, (usize, i32, i32));
 
 // The callback owns the boxed sender, so it never touches memory the test
 // thread dropped after giving up on the receive.
@@ -1170,6 +1174,11 @@ extern "C" fn send_create_stream_outcome(
         result_ref.success,
         result_ref.is_retryable,
         error_message,
+        (
+            result_ref.struct_size,
+            result_ref.error_code,
+            result_ref.grpc_code,
+        ),
     ));
     if !stream.is_null() {
         zerobus_stream_free(stream);
@@ -1319,7 +1328,7 @@ mod pat_auth {
         let sdk = build_unreachable_sdk();
         let token = CString::new("").unwrap();
 
-        let (stream_is_null, callback_success, callback_retryable, callback_message) =
+        let (stream_is_null, callback_success, callback_retryable, callback_message, _) =
             create_stream_with_pat_async_outcome(sdk, &token);
 
         assert!(
@@ -1346,7 +1355,7 @@ mod pat_auth {
         let sdk = build_unreachable_sdk();
         let token = CString::new("dapi-test-token").unwrap();
 
-        let (stream_is_null, callback_success, callback_retryable, callback_message) =
+        let (stream_is_null, callback_success, callback_retryable, callback_message, _) =
             create_stream_with_pat_async_outcome(sdk, &token);
 
         assert!(
@@ -4179,6 +4188,7 @@ fn result_maps_status_and_ffi_errors() {
     let mut result = unwritten_result();
     assert!(!crate::zerobus_stream_flush(ptr::null_mut(), &mut result));
     assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_POINTER);
+    assert_eq!(result.grpc_code, -1);
     zerobus_free_error_message(result.error_message);
     let mut result = unwritten_result();
     ffi_guard(&mut result, (), || panic!("failure"));
