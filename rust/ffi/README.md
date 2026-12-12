@@ -150,9 +150,29 @@ Pass NULL as `resume_stream_id` to create a stream, or a saved stream ID to
 resume it. A resumed stream numbers its offsets from the resume watermark plus
 one. Only JSON and compiled protobuf records are supported.
 
+### Choosing an auth mode
+
+Use `zerobus_sdk_create_stream_with_auth` or its `_async` variant for JSON and
+protobuf streams. Zero-initialize `CStreamAuth`, set `struct_size` to its size,
+and select one kind:
+
+| Kind | Fields used | Fields rejected |
+|------|-------------|-----------------|
+| `CStreamAuthKind_HEADERS_PROVIDER` | `headers_callback`, `user_data`, `free_user_data` | None; other fields are ignored. |
+| `CStreamAuthKind_OAUTH` | `client_id`, `client_secret` | None; other fields are ignored. |
+| `CStreamAuthKind_PAT` (Private Preview, `pat-auth`) | `token` | `headers_callback`, `client_id`, `client_secret` |
+| `CStreamAuthKind_FEDERATED` | `idp_token_callback`, `cache_identity`, optional `client_id`, `user_data`, `free_user_data` | `headers_callback`, `client_secret`, `token` |
+
+A null federated `client_id` selects account federation. `cache_identity` must
+be a stable, non-empty identity; never derive it from a pointer. Any kind may
+supply `user_data` and `free_user_data`. An accepted struct transfers ownership,
+even if creation fails; a null or size-rejected struct does not. See
+`CStreamAuth` in the header for sizes, callback lifetime, and threading rules.
+The existing per-auth create functions remain available.
+
 ### Authentication
 
-JSON and protobuf streams authenticate in one of three ways, each with a
+JSON and protobuf streams have per-auth create entry points, each with a
 synchronous and an asynchronous entry point:
 
 | Authentication | Entry points |
@@ -160,6 +180,7 @@ synchronous and an asynchronous entry point:
 | OAuth (service principal client ID and secret) | `zerobus_sdk_create_stream`, `zerobus_sdk_create_stream_async` |
 | Custom headers provider callback | `zerobus_sdk_create_stream_with_headers_provider`, `zerobus_sdk_create_stream_with_headers_provider_async` |
 | Personal access token (Private Preview, `pat-auth` feature) | `zerobus_sdk_create_stream_with_pat`, `zerobus_sdk_create_stream_with_pat_async` |
+| Federated token | `zerobus_sdk_create_stream_with_federated_token` |
 
 A headers provider callback receives a pointer to a zeroed `CHeaders` whose
 `struct_size` is the available buffer size. Write only complete fields within

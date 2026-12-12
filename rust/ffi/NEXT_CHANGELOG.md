@@ -9,6 +9,12 @@
 
 ### New Features and Improvements
 
+- Added `CStreamAuth` and `ZEROBUS_STRUCT_STREAM_AUTH` to select and inspect
+  stream authentication. PAT authentication requires the `pat-auth` feature.
+- Added `zerobus_sdk_create_stream_with_auth` and
+  `zerobus_sdk_create_stream_with_auth_async` for JSON and protobuf streams,
+  including asynchronous federated authentication.
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
   `recovery_backoff_ms` interval. The wait is never shorter than `recovery_backoff_ms`;
