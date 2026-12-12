@@ -393,21 +393,12 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 return Err(format!("create: {error:?}"));
             }
             result.struct_size = 0;
-            let rejected = zerobus_ffi::zerobus_stream_ingest_json_record(
-                stream,
-                record.as_ptr(),
-                &mut result,
-            );
-            assert_eq!(rejected, -1);
-            assert_eq!(result.struct_size, 0);
+            use zerobus_ffi::zerobus_stream_ingest_json_record as ingest_json_single;
+            use zerobus_ffi::zerobus_stream_ingest_json_records as ingest_json_batch;
+            let single = ingest_json_single(stream, record.as_ptr(), &mut result);
             let records = [record.as_ptr()];
-            let rejected_batch = zerobus_ffi::zerobus_stream_ingest_json_records(
-                stream,
-                records.as_ptr(),
-                records.len(),
-                &mut result,
-            );
-            assert_eq!(rejected_batch, rejected);
+            let batch = ingest_json_batch(stream, records.as_ptr(), records.len(), &mut result);
+            assert_eq!((single, batch), (-1, single));
             assert_eq!(result.struct_size, 0);
             result.struct_size = std::mem::size_of::<CResult>();
             // The next offset must still be zero: both rejected calls queued nothing.

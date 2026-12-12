@@ -312,12 +312,10 @@ mod tests {
 
     fn result() -> CResult {
         CResult {
-            struct_size: std::mem::size_of::<CResult>(),
-            error_code: 0,
-            grpc_code: -1,
             success: true,
             error_message: ptr::null_mut(),
             is_retryable: false,
+            ..CResult::success()
         }
     }
 
