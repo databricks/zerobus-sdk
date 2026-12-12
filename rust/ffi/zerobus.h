@@ -615,12 +615,13 @@ typedef uint32_t CStreamAuthKind;
  * `idp_token_callback`, `cache_identity`, and optional `client_id`; a null
  * `client_id` selects account federation. It rejects `headers_callback`,
  * `client_secret`, and `token`. PAT requires the `pat-auth` feature.
- * A null `auth` or a null required field fails with
+ * A null `CStreamAuth` pointer or a null required field fails with
  * `ZEROBUS_ERROR_INVALID_POINTER`; a bad size, an unknown kind or a rejected
  * field fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`.
  *
- * A null or size-rejected struct leaves `user_data` with the caller. Otherwise
- * the FFI takes it even on failure. When set, `free_user_data` runs exactly
+ * A null struct, or one rejected for its size or a nonzero unknown field,
+ * leaves `user_data` with the caller. Otherwise the FFI takes it even on
+ * failure. When set, `free_user_data` runs exactly
  * once, after the last callback returns. If no provider takes `user_data`,
  * the hook runs at once. Without it, the caller must keep `user_data` alive
  * until all callbacks finish. Callbacks and the free hook may run on internal
@@ -637,15 +638,15 @@ typedef struct CStreamAuth {
   void *user_data;
   void (*free_user_data)(void *user_data);
   /**
-   * OAuth client ID, or optional federation client ID.
+   * Required for OAUTH; optional federation client ID for FEDERATED.
    */
   const char *client_id;
   /**
-   * OAuth client secret.
+   * Required for OAUTH.
    */
   const char *client_secret;
   /**
-   * Personal access token.
+   * Required for PAT.
    */
   const char *token;
   /**
@@ -1116,11 +1117,11 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_auth(struct CZerobusSdk *s
                                                            struct CResult *result);
 
 /**
- * Schedules stream creation using `auth`. Returns false on a scheduling error;
- * otherwise calls `callback` exactly once on an internal thread. The SDK must
- * remain alive until the callback. Non-null input pointers must be valid until this
- * call returns. The callback and its user data must remain valid until invoked.
- * See `CStreamAuth` for ownership.
+ * Schedules stream creation using `auth`. Returns `true` once the request has
+ * been validated and scheduled; then calls `callback` exactly once on an
+ * internal thread. The SDK must remain alive until the callback. Non-null
+ * input pointers must be valid until this call returns. The callback and its
+ * user data must remain valid until invoked. See `CStreamAuth` for ownership.
  */
 bool zerobus_sdk_create_stream_with_auth_async(struct CZerobusSdk *sdk,
                                                const char *table_name,

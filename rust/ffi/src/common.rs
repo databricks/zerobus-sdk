@@ -746,12 +746,13 @@ impl CStreamAuthKind {
 /// `idp_token_callback`, `cache_identity`, and optional `client_id`; a null
 /// `client_id` selects account federation. It rejects `headers_callback`,
 /// `client_secret`, and `token`. PAT requires the `pat-auth` feature.
-/// A null `auth` or a null required field fails with
+/// A null `CStreamAuth` pointer or a null required field fails with
 /// `ZEROBUS_ERROR_INVALID_POINTER`; a bad size, an unknown kind or a rejected
 /// field fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`.
 ///
-/// A null or size-rejected struct leaves `user_data` with the caller. Otherwise
-/// the FFI takes it even on failure. When set, `free_user_data` runs exactly
+/// A null struct, or one rejected for its size or a nonzero unknown field,
+/// leaves `user_data` with the caller. Otherwise the FFI takes it even on
+/// failure. When set, `free_user_data` runs exactly
 /// once, after the last callback returns. If no provider takes `user_data`,
 /// the hook runs at once. Without it, the caller must keep `user_data` alive
 /// until all callbacks finish. Callbacks and the free hook may run on internal
@@ -767,11 +768,11 @@ pub struct CStreamAuth {
         Option<extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders)>,
     pub user_data: *mut std::ffi::c_void,
     pub free_user_data: Option<extern "C" fn(user_data: *mut std::ffi::c_void)>,
-    /// OAuth client ID, or optional federation client ID.
+    /// Required for OAUTH; optional federation client ID for FEDERATED.
     pub client_id: *const c_char,
-    /// OAuth client secret.
+    /// Required for OAUTH.
     pub client_secret: *const c_char,
-    /// Personal access token.
+    /// Required for PAT.
     pub token: *const c_char,
     /// Required for FEDERATED; follows `IdpTokenSupplierCallback`.
     pub idp_token_callback:
@@ -780,13 +781,39 @@ pub struct CStreamAuth {
     pub cache_identity: *const c_char,
 }
 
+/// The smallest `struct_size` the FFI accepts: the first `CStreamAuth` version,
+/// which ends at `free_user_data`. Fixed, so it does not grow when a field is
+/// appended.
 const C_STREAM_AUTH_MIN_SIZE: usize = offset_of!(CStreamAuth, free_user_data)
     + std::mem::size_of::<Option<HeadersProviderFreeCallback>>();
-const C_STREAM_AUTH_VERSION_SIZES: [usize; 3] = [
+
+/// `sizeof(CStreamAuth)` of every released header, oldest first. A smaller
+/// `struct_size` than the current one must be one of them, so no field is
+/// copied in part. Append the new size when adding fields. Each entry is
+/// fixed (it ends at a named field), so an append does not change it.
+const C_STREAM_AUTH_VERSION_SIZES: [usize; 4] = [
     C_STREAM_AUTH_MIN_SIZE,
     offset_of!(CStreamAuth, client_secret) + std::mem::size_of::<*const c_char>(),
     offset_of!(CStreamAuth, token) + std::mem::size_of::<*const c_char>(),
+    offset_of!(CStreamAuth, cache_identity) + std::mem::size_of::<*const c_char>(),
 ];
+
+// The last entry must be the current size. A field appended without a new
+// entry fails the build here.
+const _: () = assert!(
+    C_STREAM_AUTH_VERSION_SIZES[C_STREAM_AUTH_VERSION_SIZES.len() - 1]
+        == std::mem::size_of::<CStreamAuth>()
+);
+
+// The federated fields follow `token` with no gap, so older callers keep their
+// layout.
+const _: () = assert!(
+    offset_of!(CStreamAuth, idp_token_callback)
+        == offset_of!(CStreamAuth, token) + std::mem::size_of::<*const c_char>()
+);
+
+/// The largest `struct_size` the FFI accepts, so a garbage value cannot make
+/// the unknown-field check read far past the struct.
 const C_STREAM_AUTH_MAX_SIZE: usize = 4096;
 
 pub(crate) const NULL_STREAM_AUTH: &str = "CStreamAuth pointer is null";
@@ -799,8 +826,11 @@ pub(crate) const STREAM_AUTH_TOO_LARGE: &str =
 pub(crate) const STREAM_AUTH_UNKNOWN_FIELDS: &str =
     "CStreamAuth sets fields this library does not support; zero them or use a newer library";
 
-/// Copies only whole known fields. A non-null pointer must address
-/// `struct_size` readable bytes.
+/// Copies `*auth`, reading only its first `struct_size` bytes; fields past
+/// them stay zero. Bytes past the fields this library knows must be zero.
+///
+/// # Safety
+/// A non-null `auth` must point to at least `struct_size` readable bytes.
 pub(crate) unsafe fn read_stream_auth(
     auth: *const CStreamAuth,
 ) -> Result<CStreamAuth, &'static str> {
