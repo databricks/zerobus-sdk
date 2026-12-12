@@ -90,12 +90,11 @@
 
 ### Internal Changes
 
-- Update the result mirror for native ABI 4.
-
-- The SDK expects native ABI version 4 for the new `CResult` layout. Its gRPC
-  native mirror sets `StructSize`, passes
-  `MaxInflightRequests` as `ulong`, and reads defaults through the out-param
-  `zerobus_get_default_config`. No API or behavior change.
+- Updated the result mirror for native ABI 4. The SDK expects native ABI
+  version 4 for the new `CResult` layout; no API or behavior change.
+- The gRPC native mirror sets `StructSize`, passes `MaxInflightRequests` as
+  `ulong`, and reads defaults through the out-param
+  `zerobus_get_default_config`.
 - The SDK now checks the native library's ABI version when the native bindings
   load. If the loaded `zerobus_ffi` library is incompatible, the first SDK call
   throws a `TypeInitializationException` whose inner `ZerobusException` names

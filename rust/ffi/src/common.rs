@@ -131,8 +131,8 @@ pub const ZEROBUS_ERROR_UNKNOWN: i32 = 22;
 /// `sizeof(CResult)` before the call. The minimum is the end of `grpc_code`.
 /// Larger sizes are accepted; fields are written and remaining bytes zeroed.
 /// A smaller size fails without writing; owned callback data is still freed.
-/// Async callbacks receive the library's `sizeof(CResult)` in `struct_size`;
-/// check it before reading fields from a newer header.
+/// Async callbacks receive the end of the last field the library writes in
+/// `struct_size`; read a field only if `struct_size` covers its end.
 #[repr(C)]
 pub struct CResult {
     pub struct_size: usize,
@@ -147,9 +147,15 @@ pub struct CResult {
     pub grpc_code: i32,
 }
 
-/// End of `grpc_code` at ABI 4; keep this minimum when appending fields.
+/// Smallest `struct_size` accepted for `CResult`: the end of `grpc_code`.
+/// Never changes, even when fields are appended.
 pub(crate) const CRESULT_MIN_SIZE: usize =
     offset_of!(CResult, grpc_code) + std::mem::size_of::<i32>();
+
+/// End of the last `CResult` field this library writes; today the same value
+/// as `CRESULT_MIN_SIZE`. Raise this (not the minimum) when appending a field,
+/// and pass it as `fields_end` to `write_sized_struct`.
+pub(crate) const CRESULT_FIELDS_END: usize = CRESULT_MIN_SIZE;
 
 /// Represents a single record (either Proto or JSON)
 #[repr(C)]
@@ -169,9 +175,18 @@ pub struct CRecordArray {
 }
 
 impl CResult {
+    /// Base for library-provided results: every byte zeroed, including tail
+    /// padding, and `struct_size` at `CRESULT_FIELDS_END`, the end of the last
+    /// field the library writes. A caller reads a field only when the
+    /// callback's `struct_size` covers the field's end.
+    pub(crate) fn zeroed() -> Self {
+        let mut result: Self = unsafe { std::mem::zeroed() };
+        result.struct_size = CRESULT_FIELDS_END;
+        result
+    }
+
     pub(crate) fn message(message: &str, is_retryable: bool, error_code: i32) -> Self {
         CResult {
-            struct_size: std::mem::size_of::<Self>(),
             success: false,
             error_message: CString::new(message)
                 .unwrap_or_else(|_| CString::new("Error message contains null byte").unwrap())
@@ -179,17 +194,18 @@ impl CResult {
             is_retryable,
             error_code,
             grpc_code: -1,
+            ..Self::zeroed()
         }
     }
 
     pub(crate) fn success() -> Self {
         CResult {
-            struct_size: std::mem::size_of::<Self>(),
             success: true,
             error_message: ptr::null_mut(),
             is_retryable: false,
             error_code: ZEROBUS_ERROR_NONE,
             grpc_code: -1,
+            ..Self::zeroed()
         }
     }
 
@@ -258,12 +274,12 @@ impl CResult {
         let message = CString::new(err.to_string())
             .unwrap_or_else(|_| CString::new("Unknown error").unwrap());
         CResult {
-            struct_size: std::mem::size_of::<Self>(),
             success: false,
             error_message: message.into_raw(),
             is_retryable,
             error_code,
             grpc_code,
+            ..Self::zeroed()
         }
     }
 }
@@ -340,14 +356,20 @@ pub(crate) unsafe fn c_str_to_string(c_str: *const c_char) -> Result<String, &'s
 }
 
 /// Smallest `struct_size` accepted for `CStreamConfigurationOptions`: the end
-/// of `ack_user_data`, its last field when `struct_size` was added. Keep this
-/// value when appending a field, give the new field a default in
-/// `default_stream_configuration_options`, which fills fields a smaller
-/// caller struct does not cover, and add a new `bool` field to the
-/// `bool_fields` list in `read_stream_configuration_options`.
+/// of `ack_user_data`, its last field when `struct_size` was added. Never
+/// changes, even when fields are appended.
 pub(crate) const STREAM_CONFIGURATION_OPTIONS_MIN_SIZE: usize =
     std::mem::offset_of!(CStreamConfigurationOptions, ack_user_data)
         + std::mem::size_of::<*mut std::ffi::c_void>();
+
+/// End of the last `CStreamConfigurationOptions` field this library writes;
+/// today the same value as the minimum. When appending a field, raise this
+/// (not the minimum), give the new field a default in
+/// `default_stream_configuration_options`, which fills fields a smaller
+/// caller struct does not cover, and add a new `bool` field to the
+/// `bool_fields` list in `read_stream_configuration_options`.
+pub(crate) const STREAM_CONFIGURATION_OPTIONS_FIELDS_END: usize =
+    STREAM_CONFIGURATION_OPTIONS_MIN_SIZE;
 
 /// Returns the default stream options that `zerobus_get_default_config` writes.
 pub(crate) fn default_stream_configuration_options() -> CStreamConfigurationOptions {
@@ -1034,7 +1056,7 @@ pub(crate) fn write_result(result: *mut CResult, value: CResult) {
         return;
     }
     unsafe {
-        write_sized_struct(result, CRESULT_MIN_SIZE, CRESULT_MIN_SIZE, &value);
+        write_sized_struct(result, CRESULT_MIN_SIZE, CRESULT_FIELDS_END, &value);
     }
 }
 

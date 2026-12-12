@@ -94,15 +94,21 @@ pub(crate) fn c_to_stream_paused_ms(c: &CArrowStreamConfigurationOptions) -> Opt
 }
 
 /// Smallest `struct_size` accepted for Arrow options: the end of the last
-/// field when `struct_size` was added. Keep this value when appending a field,
-/// give the new field a default in `default_arrow_stream_configuration_options`,
-/// and add a new `bool` field to the `bool_fields` list in
-/// `read_arrow_stream_configuration_options`.
+/// field when `struct_size` was added. Never changes, even when fields are
+/// appended.
 pub(crate) const ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE: usize = std::mem::offset_of!(
     CArrowStreamConfigurationOptions,
     has_stream_paused_max_wait_time_ms
 ) + std::mem::size_of::<bool>(
 );
+
+/// End of the last Arrow-options field this library writes; today the same
+/// value as the minimum. When appending a field, raise this (not the minimum),
+/// give the new field a default in `default_arrow_stream_configuration_options`,
+/// and add a new `bool` field to the `bool_fields` list in
+/// `read_arrow_stream_configuration_options`.
+pub(crate) const ARROW_STREAM_CONFIGURATION_OPTIONS_FIELDS_END: usize =
+    ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE;
 
 /// Returns the default Arrow stream options written by the default-config function.
 pub(crate) fn default_arrow_stream_configuration_options() -> CArrowStreamConfigurationOptions {
@@ -1083,7 +1089,7 @@ pub extern "C" fn zerobus_arrow_get_default_config(
         write_sized_struct(
             out,
             ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
-            ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+            ARROW_STREAM_CONFIGURATION_OPTIONS_FIELDS_END,
             &default_arrow_stream_configuration_options(),
         )
     }

@@ -476,7 +476,6 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
                     Err(err) => CResult::error(err),
                 },
                 Err(msg) => CResult {
-                    struct_size: std::mem::size_of::<CResult>(),
                     error_code: ZEROBUS_ERROR_INVALID_POINTER,
                     grpc_code: -1,
                     success: false,
@@ -484,6 +483,7 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
                         .unwrap_or_else(|_| CString::new("SDK pointer is invalid").unwrap())
                         .into_raw(),
                     is_retryable: false,
+                    ..CResult::zeroed()
                 },
             };
 
@@ -717,7 +717,6 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
                     Err(err) => CResult::error(err),
                 },
                 Err(msg) => CResult {
-                    struct_size: std::mem::size_of::<CResult>(),
                     error_code: ZEROBUS_ERROR_INVALID_POINTER,
                     grpc_code: -1,
                     success: false,
@@ -725,6 +724,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
                         .unwrap_or_else(|_| CString::new("SDK pointer is invalid").unwrap())
                         .into_raw(),
                     is_retryable: false,
+                    ..CResult::zeroed()
                 },
             };
 
@@ -967,7 +967,6 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
                     Err(err) => CResult::error(err),
                 },
                 Err(msg) => CResult {
-                    struct_size: std::mem::size_of::<CResult>(),
                     error_code: ZEROBUS_ERROR_INVALID_POINTER,
                     grpc_code: -1,
                     success: false,
@@ -975,6 +974,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
                         .unwrap_or_else(|_| CString::new("SDK pointer is invalid").unwrap())
                         .into_raw(),
                     is_retryable: false,
+                    ..CResult::zeroed()
                 },
             };
 
@@ -1183,7 +1183,6 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
                     Err(err) => CResult::error(err),
                 },
                 Err(msg) => CResult {
-                    struct_size: std::mem::size_of::<CResult>(),
                     error_code: ZEROBUS_ERROR_INVALID_POINTER,
                     grpc_code: -1,
                     success: false,
@@ -1191,6 +1190,7 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
                         .unwrap_or_else(|_| CString::new("SDK pointer is invalid").unwrap())
                         .into_raw(),
                     is_retryable: false,
+                    ..CResult::zeroed()
                 },
             };
 
@@ -2252,7 +2252,6 @@ pub extern "C" fn zerobus_stream_close_async(
                     Err(err) => CResult::error(err),
                 },
                 Err(msg) => CResult {
-                    struct_size: std::mem::size_of::<CResult>(),
                     error_code: ZEROBUS_ERROR_INVALID_POINTER,
                     grpc_code: -1,
                     success: false,
@@ -2260,6 +2259,7 @@ pub extern "C" fn zerobus_stream_close_async(
                         .unwrap_or_else(|_| CString::new("Stream pointer is invalid").unwrap())
                         .into_raw(),
                     is_retryable: false,
+                    ..CResult::zeroed()
                 },
             };
 
@@ -2313,7 +2313,7 @@ pub extern "C" fn zerobus_get_default_config(out: *mut CStreamConfigurationOptio
         write_sized_struct(
             out,
             STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
-            STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+            STREAM_CONFIGURATION_OPTIONS_FIELDS_END,
             &default_stream_configuration_options(),
         )
     }

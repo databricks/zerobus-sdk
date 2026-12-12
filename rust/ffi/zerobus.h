@@ -310,8 +310,8 @@ typedef struct CArrowStreamConfigurationOptions {
  * `sizeof(CResult)` before the call. The minimum is the end of `grpc_code`.
  * Larger sizes are accepted; fields are written and remaining bytes zeroed.
  * A smaller size fails without writing; owned callback data is still freed.
- * Async callbacks receive the library's `sizeof(CResult)` in `struct_size`;
- * check it before reading fields from a newer header.
+ * Async callbacks receive the end of the last field the library writes in
+ * `struct_size`; read a field only if `struct_size` covers its end.
  */
 typedef struct CResult {
   uintptr_t struct_size;
