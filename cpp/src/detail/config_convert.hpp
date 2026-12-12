@@ -41,10 +41,12 @@ inline CArrowStreamConfigurationOptions default_arrow_stream_config() {
 
 /// Build the C stream-config struct: seed from the live FFI defaults, then
 /// overwrite every scalar unconditionally (guarded by `config_defaults_test`).
-/// The seed survives only for unknown future fields and for the callback wait
-/// budget when the policy is `use_default()` (below). Ack-callback fields are
-/// set from `opts.ack_callback` and zeroed explicitly when it is unset, so
-/// correctness does not depend on the FFI default seeding them null.
+/// The seed survives only for unknown future fields, for
+/// `has_max_ingest_payload_bytes` / `max_ingest_payload_bytes`, and for the
+/// callback wait budget when the policy is `use_default()` (below).
+/// Ack-callback fields are set from `opts.ack_callback` and zeroed explicitly
+/// when it is unset, so correctness does not depend on the FFI default seeding
+/// them null.
 inline CStreamConfigurationOptions to_c(const StreamOptions& opts) {
   CStreamConfigurationOptions c = default_stream_config();
   c.max_inflight_requests = opts.max_inflight_requests;
