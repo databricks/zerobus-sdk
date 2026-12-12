@@ -51,6 +51,9 @@ typedef struct CArrowStream { uint8_t _private[0]; } CArrowStream;
 #define ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME 0
 #define ZEROBUS_ARROW_COMPRESSION_ZSTD 1
 #define ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD 2
+#define ZEROBUS_ARROW_DICTIONARY_HYDRATE 0
+#define ZEROBUS_ARROW_DICTIONARY_RESEND 1
+#define ZEROBUS_ARROW_DICTIONARY_DELTA 2
 typedef struct CArrowStreamConfigurationOptions {
     uintptr_t struct_size;
     uint64_t  max_inflight_batches;
@@ -64,6 +67,8 @@ typedef struct CArrowStreamConfigurationOptions {
     int32_t   ipc_compression;
     uint64_t  stream_paused_max_wait_time_ms;
     bool      has_stream_paused_max_wait_time_ms;
+    uint8_t   reserved0[7];
+    int32_t   dictionary_handling;
 } CArrowStreamConfigurationOptions;
 
 // Array of Arrow IPC-encoded batches returned by get_unacked_batches.

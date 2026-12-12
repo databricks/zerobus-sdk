@@ -80,8 +80,14 @@ fields it does not cover. Its `stream_paused_max_wait_time_ms` value is
 present only when `has_stream_paused_max_wait_time_ms` is true. `ipc_compression`
 accepts `ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`,
 `ZEROBUS_ARROW_COMPRESSION_ZSTD`, and `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD`;
-other values fail stream creation with a non-retryable error. Passing NULL options uses the defaults. `CRecordArray` and
-`CArrowBatchArray` have fixed layouts and no `struct_size`.
+other values fail stream creation with a non-retryable error. Set `reserved0`
+to zero; the library ignores it. `dictionary_handling` accepts
+`ZEROBUS_ARROW_DICTIONARY_HYDRATE` (the default),
+`ZEROBUS_ARROW_DICTIONARY_RESEND`, and `ZEROBUS_ARROW_DICTIONARY_DELTA`.
+The core documents that Resend or Delta with dictionary-encoded columns fails
+stream creation because the server does not yet support dictionaries. Passing
+NULL options uses the defaults. `CRecordArray` and `CArrowBatchArray` have fixed
+layouts and no `struct_size`.
 
 ## Cross-compilation
 

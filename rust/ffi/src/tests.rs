@@ -481,7 +481,7 @@ fn default_arrow_config() -> CArrowStreamConfigurationOptions {
 }
 
 #[test]
-fn test_arrow_options_min_size_ends_at_last_field() {
+fn test_arrow_options_min_size_ends_at_original_last_field() {
     assert_eq!(
         ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
         std::mem::offset_of!(
@@ -508,7 +508,7 @@ fn test_read_arrow_options_exact_size_accepted() {
 
 #[test]
 fn test_read_arrow_options_smaller_layout_rejected() {
-    let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    let size = ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE;
     for given in [0, std::mem::size_of::<usize>(), size - 8] {
         let mut options = default_arrow_config();
         options.struct_size = given;
@@ -630,7 +630,7 @@ fn test_get_default_arrow_config_writes_only_struct_size_bytes() {
 #[test]
 fn test_get_default_arrow_config_null_or_small_size_returns_false() {
     assert!(!zerobus_arrow_get_default_config(ptr::null_mut()));
-    let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    let size = ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE;
     for struct_size in [0, size - 8] {
         let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(struct_size, 0xAA);
         let before = buf.0;

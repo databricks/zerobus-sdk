@@ -213,5 +213,9 @@
   10,420,224 bytes applies.
 - Added `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD` (2), which compresses each whole gRPC
   request message with zstd. It is accepted by `ipc_compression`.
+- Added `dictionary_handling` to `CArrowStreamConfigurationOptions` with
+  `ZEROBUS_ARROW_DICTIONARY_HYDRATE`, `ZEROBUS_ARROW_DICTIONARY_RESEND`, and
+  `ZEROBUS_ARROW_DICTIONARY_DELTA`. The default is Hydrate. Set `reserved0` to 0;
+  the library ignores it.
 - An older caller struct (`struct_size` at or above the minimum, which is the original
   layout) now gets defaults for the fields it does not cover. ABI stays 5.

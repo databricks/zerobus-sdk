@@ -293,8 +293,9 @@ pub const ZEROBUS_RECORD_TYPE_JSON: i32 = 2;
 ///
 /// Zero-initialize the struct (`= {0}`), set `struct_size` to
 /// `sizeof(CStreamConfigurationOptions)`, then call `zerobus_get_default_config`
-/// before changing fields. New fields are only appended. A library reads the
-/// first `struct_size` bytes. A `struct_size` below the original layout (the
+/// before changing fields. New fields are only appended. An appended field
+/// must start at or after the previous `sizeof`. A library reads the first
+/// `struct_size` bytes. A `struct_size` below the original layout (the
 /// minimum size), or a larger struct with non-zero bytes this library does
 /// not know, makes stream creation fail with a non-retryable error. A struct
 /// from an older header (at least the minimum) gets defaults for the fields it
@@ -481,6 +482,7 @@ pub(crate) unsafe fn read_stream_configuration_options(
                 "has_max_ingest_payload_bytes",
             ),
         ],
+        None,
     )
     .map(Some)
 }
@@ -492,17 +494,20 @@ pub(crate) unsafe fn read_stream_configuration_options(
 /// `struct_size` below `min_size`, and a larger struct whose bytes past
 /// `size_of::<T>()` are not all zero. Rejects a byte other than 0 or 1 at each
 /// `bool_fields` offset the caller's struct covers, since another value in a
-/// Rust `bool` is undefined behavior.
+/// Rust `bool` is undefined behavior. Bytes in `ignored_bytes` keep their
+/// defaults, since an older layout may have uninitialized padding there.
 ///
 /// # Safety
 /// `T` must be `#[repr(C)]` with a `usize` first field. `ptr` must be non-null
-/// and point to at least `struct_size` readable bytes.
+/// and point to at least `struct_size` readable bytes. `ignored_bytes`, if set,
+/// must be an ordered range within `size_of::<T>()`.
 pub(crate) unsafe fn read_sized_struct<T: Copy>(
     ptr: *const T,
     min_size: usize,
     defaults: T,
     name: &str,
     bool_fields: &[(usize, &str)],
+    ignored_bytes: Option<std::ops::Range<usize>>,
 ) -> ZerobusResult<T> {
     let full_size = std::mem::size_of::<T>();
     let given = ptr::read(ptr.cast::<usize>());
@@ -533,10 +538,15 @@ pub(crate) unsafe fn read_sized_struct<T: Copy>(
         }
     }
     let mut out = defaults;
+    let ignored = ignored_bytes.unwrap_or(copy_len..copy_len);
+    let start = ignored.start.min(copy_len);
+    let end = ignored.end.min(copy_len);
+    let out_bytes = (&mut out as *mut T).cast::<u8>();
+    ptr::copy_nonoverlapping(ptr.cast::<u8>(), out_bytes, start);
     ptr::copy_nonoverlapping(
-        ptr.cast::<u8>(),
-        (&mut out as *mut T).cast::<u8>(),
-        copy_len,
+        ptr.cast::<u8>().add(end),
+        out_bytes.add(end),
+        copy_len - end,
     );
     Ok(out)
 }
