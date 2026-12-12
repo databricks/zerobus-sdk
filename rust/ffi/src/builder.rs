@@ -5,6 +5,7 @@ use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusSdk, ZerobusSdkBuilder};
 use std::os::raw::c_char;
 use std::ptr;
 use std::sync::Arc;
+use std::time::Duration;
 
 // ============================================================================
 // ZerobusSdkBuilder FFI
@@ -149,6 +150,37 @@ pub extern "C" fn zerobus_sdk_builder_connection_per_stream(
 ) {
     ffi_guard(ptr::null_mut(), (), move || unsafe {
         with_builder(builder, |b| b.connection_per_stream(enabled))
+    })
+}
+
+/// Enables or disables caching of tokens minted by the built-in OAuth and
+/// federated authentication paths. Enabled by default. Has no effect on
+/// personal access token authentication, which sends a fixed token. No-op on
+/// null.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_token_cache_enabled(
+    builder: *mut CZerobusSdkBuilder,
+    enabled: bool,
+) {
+    ffi_guard(ptr::null_mut(), (), move || unsafe {
+        with_builder(builder, |b| b.token_cache_enabled(enabled))
+    })
+}
+
+/// Sets how long before a cached token's expiry it is refreshed, in
+/// milliseconds. Default 300000 (5 minutes). The actual lead time is capped at
+/// half the cached token's lifetime. Applies to the built-in OAuth and
+/// federated authentication paths; has no effect on personal access token
+/// authentication, or when token caching is disabled. No-op on null.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_token_refresh_buffer_ms(
+    builder: *mut CZerobusSdkBuilder,
+    buffer_ms: u64,
+) {
+    ffi_guard(ptr::null_mut(), (), move || unsafe {
+        with_builder(builder, |b| {
+            b.token_refresh_buffer(Duration::from_millis(buffer_ms))
+        })
     })
 }
 
