@@ -19,6 +19,121 @@ namespace zerobus {
 #endif  // __cplusplus
 
 /**
+ * No error.
+ */
+#define ZEROBUS_ERROR_NONE 0
+
+/**
+ * Channel creation failed.
+ */
+#define ZEROBUS_ERROR_CHANNEL_CREATION 1
+
+/**
+ * Stream creation failed.
+ */
+#define ZEROBUS_ERROR_CREATE_STREAM 2
+
+/**
+ * TLS connection failed.
+ */
+#define ZEROBUS_ERROR_TLS_CONNECTION 3
+
+/**
+ * The Zerobus endpoint is invalid.
+ */
+#define ZEROBUS_ERROR_INVALID_ZEROBUS_ENDPOINT 4
+
+/**
+ * The table name is invalid.
+ */
+#define ZEROBUS_ERROR_INVALID_TABLE_NAME 5
+
+/**
+ * The workspace URL is invalid.
+ */
+#define ZEROBUS_ERROR_INVALID_UC_ENDPOINT 6
+
+/**
+ * The workspace token is invalid.
+ */
+#define ZEROBUS_ERROR_INVALID_UC_TOKEN 7
+
+/**
+ * The stream is closed.
+ */
+#define ZEROBUS_ERROR_STREAM_CLOSED 8
+
+/**
+ * An argument is invalid.
+ */
+#define ZEROBUS_ERROR_INVALID_ARGUMENT 9
+
+/**
+ * The schema is invalid.
+ */
+#define ZEROBUS_ERROR_INVALID_SCHEMA 10
+
+/**
+ * The server response was unexpected.
+ */
+#define ZEROBUS_ERROR_UNEXPECTED_STREAM_RESPONSE 11
+
+/**
+ * The stream state is invalid.
+ */
+#define ZEROBUS_ERROR_INVALID_STATE 12
+
+/**
+ * A connection timed out.
+ */
+#define ZEROBUS_ERROR_CONNECTION_TIMEOUT 13
+
+/**
+ * Token fetch failed.
+ */
+#define ZEROBUS_ERROR_TOKEN_FETCH 14
+
+/**
+ * The token endpoint is temporarily unavailable.
+ */
+#define ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE 15
+
+/**
+ * Schema fetch failed.
+ */
+#define ZEROBUS_ERROR_SCHEMA_FETCH 16
+
+/**
+ * Unary ingest failed.
+ */
+#define ZEROBUS_ERROR_UNARY_INGEST 17
+
+/**
+ * A required pointer or handle is invalid.
+ */
+#define ZEROBUS_ERROR_INVALID_POINTER 18
+
+/**
+ * The FFI caught a panic.
+ */
+#define ZEROBUS_ERROR_PANIC 19
+
+/**
+ * Reserved for concurrent headers callbacks; currently returned as INVALID_ARGUMENT.
+ */
+#define ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK 20
+
+/**
+ * Reserved for blocking calls in multiplexed ack callbacks; unused.
+ */
+#define ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK 21
+
+/**
+ * An error kind with no code in this library.
+ */
+#define ZEROBUS_ERROR_UNKNOWN 22
+
+/**
  * `record_type` value for compiled protobuf records.
  */
 #define ZEROBUS_RECORD_TYPE_PROTO 1
@@ -47,7 +162,7 @@ namespace zerobus {
  * ABI version of the C API. Bumped only on a breaking change to a struct
  * layout or a function signature; additive changes keep the value.
  */
-#define ZEROBUS_FFI_ABI_VERSION 3
+#define ZEROBUS_FFI_ABI_VERSION 4
 
 /**
  * Feature bit for the personal access token entry points (the `pat-auth`
@@ -190,10 +305,29 @@ typedef struct CArrowStreamConfigurationOptions {
   bool has_stream_paused_max_wait_time_ms;
 } CArrowStreamConfigurationOptions;
 
+/**
+ * Result of an FFI call. Zero-initialize it and set `struct_size` to
+ * `sizeof(CResult)` before the call. The minimum is the end of `grpc_code`.
+ * Larger sizes are accepted; fields are written and remaining bytes zeroed.
+ * A smaller size fails without writing; owned callback data is still freed.
+ * Async callbacks receive the end of the last field the library writes in
+ * `struct_size`; read a field only if `struct_size` covers its end.
+ */
 typedef struct CResult {
+  uintptr_t struct_size;
   bool success;
   char *error_message;
   bool is_retryable;
+  /**
+   * Stable `ZEROBUS_ERROR_*` value; values may be added and are never reused.
+   * Treat unrecognized values as `ZEROBUS_ERROR_UNKNOWN`.
+   */
+  int32_t error_code;
+  /**
+   * Standard gRPC status (0-16) for CREATE_STREAM, STREAM_CLOSED, or
+   * UNARY_INGEST; -1 for other errors or when no status is available.
+   */
+  int32_t grpc_code;
 } CResult;
 
 /**
@@ -815,7 +949,7 @@ bool zerobus_sdk_create_stream_async(struct CZerobusSdk *sdk,
  * `descriptor_proto_bytes` must point to `descriptor_proto_len` readable bytes,
  * `options` to a valid `CStreamConfigurationOptions`, and `result` to a
  * writable `CResult` whose `error_message` is NULL (for example
- * `CResult r = {0};`).
+ * `CResult r = { .struct_size = sizeof(CResult) };`).
  */
 struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sdk,
                                                           const char *table_name,
@@ -862,9 +996,9 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sd
  * rejected with an error). When non-null, `descriptor_proto_bytes` must point
  * to `descriptor_proto_len` readable bytes, `options` to a valid
  * `CStreamConfigurationOptions`, and `result` to a writable `CResult` whose
- * `error_message` is NULL (for example `CResult r = {0};`). `user_data` is
- * passed to `callback` unchanged; keeping it valid is the caller's
- * responsibility.
+ * `error_message` is NULL (for example
+ * `CResult r = { .struct_size = sizeof(CResult) };`). `user_data` is passed to
+ * `callback` unchanged; keeping it valid is the caller's responsibility.
  */
 bool zerobus_sdk_create_stream_with_pat_async(struct CZerobusSdk *sdk,
                                               const char *table_name,

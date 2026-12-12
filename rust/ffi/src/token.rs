@@ -36,7 +36,12 @@ pub extern "C" fn zerobus_get_token(
 ) -> bool {
     ffi_guard(result, false, move || {
         if out_token.is_null() {
-            write_error_result(result, "out_token is null", false);
+            write_error_code(
+                result,
+                "out_token is null",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return false;
         }
         unsafe {
@@ -60,11 +65,19 @@ pub extern "C" fn zerobus_get_token(
                 true
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(
+                    result,
+                    CResult::error_with_pointers(
+                        err,
+                        &[
+                            workspace_url,
+                            table_name,
+                            client_id,
+                            client_secret,
+                            workspace_id,
+                        ],
+                    ),
+                );
                 false
             }
         }

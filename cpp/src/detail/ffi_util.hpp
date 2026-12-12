@@ -46,7 +46,7 @@ inline void check_ffi_abi_version(std::uint32_t actual) {
 /// freed (via `zerobus_free_error_message`) before throwing.
 class ResultGuard {
  public:
-  ResultGuard() : result_{} {}
+  ResultGuard() : result_{} { result_.struct_size = sizeof(result_); }
 
   ~ResultGuard() {
     // Defensive: if the message was set but never consumed (e.g. the caller

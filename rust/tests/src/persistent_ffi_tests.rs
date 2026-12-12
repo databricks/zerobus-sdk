@@ -46,6 +46,9 @@ extern "C" fn count_headers_free(_user_data: *mut c_void) {
 
 fn new_result() -> CResult {
     CResult {
+        struct_size: std::mem::size_of::<CResult>(),
+        error_code: 0,
+        grpc_code: -1,
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,

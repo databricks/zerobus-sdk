@@ -168,9 +168,18 @@ pub extern "C" fn zerobus_sdk_builder_build(
     builder: *mut CZerobusSdkBuilder,
     result: *mut CResult,
 ) -> *mut CZerobusSdk {
+    if !result_size_valid(result) {
+        zerobus_sdk_builder_free(builder);
+        return ptr::null_mut();
+    }
     ffi_guard(result, ptr::null_mut(), move || {
         if builder.is_null() {
-            write_error_result(result, "Builder pointer is null", false);
+            write_error_code(
+                result,
+                "Builder pointer is null",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return ptr::null_mut();
         }
         // Reclaim ownership of the builder Box so it is dropped on every path,
@@ -182,11 +191,7 @@ pub extern "C" fn zerobus_sdk_builder_build(
                 Box::into_raw(Box::new(sdk)) as *mut CZerobusSdk
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, CResult::error(err));
                 ptr::null_mut()
             }
         }

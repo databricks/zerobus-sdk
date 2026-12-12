@@ -366,6 +366,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
             let token = CString::new("dapi-test-token").unwrap();
             let record = CString::new(r#"{"id":1}"#).unwrap();
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: ptr::null_mut(),
                 is_retryable: false,
@@ -389,6 +392,16 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 zerobus_sdk_free(sdk);
                 return Err(format!("create: {error:?}"));
             }
+            result.struct_size = 0;
+            use zerobus_ffi::zerobus_stream_ingest_json_record as ingest_json_single;
+            use zerobus_ffi::zerobus_stream_ingest_json_records as ingest_json_batch;
+            let single = ingest_json_single(stream, record.as_ptr(), &mut result);
+            let records = [record.as_ptr()];
+            let batch = ingest_json_batch(stream, records.as_ptr(), records.len(), &mut result);
+            assert_eq!((single, batch), (-1, -1));
+            assert_eq!(result.struct_size, 0);
+            result.struct_size = std::mem::size_of::<CResult>();
+            // The next offset must still be zero: both rejected calls queued nothing.
             let outcome = ffi_ingest_flush_close(stream, &record, &mut result);
 
             zerobus_stream_free(stream);
@@ -471,6 +484,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
             let token = CString::new("dapi-test-token").unwrap();
             let record = CString::new(r#"{"id":1}"#).unwrap();
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: ptr::null_mut(),
                 is_retryable: false,
@@ -571,6 +587,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 let table = CString::new(TABLE_NAME).unwrap();
                 let token = CString::new("dapi-test-token").unwrap();
                 let mut result = CResult {
+                    struct_size: std::mem::size_of::<CResult>(),
+                    error_code: 0,
+                    grpc_code: -1,
                     success: false,
                     error_message: ptr::null_mut(),
                     is_retryable: false,
@@ -3883,6 +3902,9 @@ mod failure_scenarios_tests {
 
             fn empty_result() -> CResult {
                 CResult {
+                    struct_size: std::mem::size_of::<CResult>(),
+                    error_code: 0,
+                    grpc_code: -1,
                     success: false,
                     error_message: ptr::null_mut(),
                     is_retryable: false,

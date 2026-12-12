@@ -95,6 +95,30 @@ mod tests {
     }
 
     #[test]
+    fn ffi_bad_result_size_still_consumes_inputs() {
+        let schema = Schema::new(vec![Field::new("id", arrow_schema::DataType::Int32, false)]);
+        let releases = Arc::new(AtomicUsize::new(0));
+        let (mut array, mut schema_ffi) = export_batch(
+            &schema,
+            vec![Arc::new(Int32Array::from(vec![1]))],
+            Arc::clone(&releases),
+        );
+        let mut result = CResult::success();
+        result.struct_size = 0;
+        let offset = zerobus_arrow_stream_ingest_c_data(
+            std::ptr::null_mut(),
+            (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>(),
+            (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>(),
+            &mut result,
+        );
+        assert_eq!(offset, -1);
+        assert!(array.release().is_none());
+        assert!(schema_ffi.release().is_none());
+        assert_eq!(releases.load(Ordering::SeqCst), 1);
+        assert_eq!(result.struct_size, 0);
+    }
+
+    #[test]
     fn ffi_null_input_does_not_transfer_the_other_input() {
         use std::ptr;
 

@@ -20,9 +20,12 @@ typedef struct CZerobusStream CZerobusStream;
 
 // Define result type
 typedef struct CResult {
+    uintptr_t struct_size;
     bool success;
     char *error_message;
     bool is_retryable;
+    int32_t error_code;
+    int32_t grpc_code;
 } CResult;
 
 typedef struct CRecord {
@@ -348,7 +351,7 @@ import (
 
 // expectedFfiAbiVersion is the ABI version this SDK is built against; it must
 // match the ZEROBUS_FFI_ABI_VERSION define in zerobus.h.
-const expectedFfiAbiVersion = uint32(3)
+const expectedFfiAbiVersion = uint32(4)
 
 var (
 	ffiAbiCheckOnce sync.Once
@@ -399,6 +402,10 @@ func ffiMirrorStructSizes() map[int32]uintptr {
 		int32(C.ZEROBUS_STRUCT_HEADERS):                      uintptr(C.sizeof_CHeaders),
 		int32(C.ZEROBUS_STRUCT_IDP_TOKEN):                    uintptr(C.sizeof_CIdpToken),
 	}
+}
+
+func newCResult() C.CResult {
+	return C.CResult{struct_size: C.uintptr_t(C.sizeof_CResult)}
 }
 
 // ffiResult converts a C.CResult to a Go error
@@ -563,7 +570,7 @@ func sdkNew(zerobusEndpoint, unityCatalogURL string, opts sdkOptions) (unsafe.Po
 		C.zerobus_sdk_builder_connection_per_stream(builder, C.bool(*opts.connectionPerStream))
 	}
 
-	var cres C.CResult
+	cres := newCResult()
 	ptr := C.zerobus_sdk_builder_build(builder, &cres)
 	consumed = true
 
@@ -611,7 +618,7 @@ func sdkCreateStream(
 
 	cOpts := convertConfigToC(options)
 
-	var cres C.CResult
+	cres := newCResult()
 	ptr := C.zerobus_sdk_create_stream(
 		(*C.CZerobusSdk)(sdkPtr),
 		cTableName,
@@ -749,7 +756,7 @@ func sdkCreateStreamWithHeadersProvider(
 
 	cOpts := convertConfigToC(options)
 
-	var cres C.CResult
+	cres := newCResult()
 	ptr := C.createStreamWithHeadersProvider(
 		(*C.CZerobusSdk)(sdkPtr),
 		cTableName,
@@ -868,7 +875,7 @@ func sdkCreateStreamWithFederatedToken(
 
 	cOpts := convertConfigToC(options)
 
-	var cres C.CResult
+	cres := newCResult()
 	ptr := C.createStreamWithFederatedToken(
 		(*C.CZerobusSdk)(sdkPtr),
 		cTableName,
@@ -912,7 +919,7 @@ func streamIngestProtoRecord(streamPtr unsafe.Pointer, data []byte) (int64, erro
 	cData := (*C.uint8_t)(unsafe.SliceData(data))
 	pinner.Pin(cData)
 
-	var cres C.CResult
+	cres := newCResult()
 	offset := C.zerobus_stream_ingest_proto_record(
 		(*C.CZerobusStream)(streamPtr),
 		cData,
@@ -933,7 +940,7 @@ func streamIngestJSONRecord(streamPtr unsafe.Pointer, jsonData string) (int64, e
 	cJSON := C.CString(jsonData)
 	defer C.free(unsafe.Pointer(cJSON))
 
-	var cres C.CResult
+	cres := newCResult()
 	offset := C.zerobus_stream_ingest_json_record(
 		(*C.CZerobusStream)(streamPtr),
 		cJSON,
@@ -960,7 +967,7 @@ func streamIngestProtoRecordNowait(streamPtr unsafe.Pointer, data []byte) error 
 	cData := (*C.uint8_t)(unsafe.SliceData(data))
 	pinner.Pin(cData)
 
-	var cres C.CResult
+	cres := newCResult()
 	C.zerobus_stream_ingest_proto_record_nowait(
 		(*C.CZerobusStream)(streamPtr),
 		cData,
@@ -977,7 +984,7 @@ func streamIngestJSONRecordNowait(streamPtr unsafe.Pointer, jsonData string) err
 	cJSON := C.CString(jsonData)
 	defer C.free(unsafe.Pointer(cJSON))
 
-	var cres C.CResult
+	cres := newCResult()
 	C.zerobus_stream_ingest_json_record_nowait(
 		(*C.CZerobusStream)(streamPtr),
 		cJSON,
@@ -1026,7 +1033,7 @@ func streamIngestProtoRecordsNowait(streamPtr unsafe.Pointer, records [][]byte) 
 		}
 	}
 
-	var cres C.CResult
+	cres := newCResult()
 	C.zerobus_stream_ingest_proto_records_nowait(
 		(*C.CZerobusStream)(streamPtr),
 		(**C.uint8_t)(cPtrArray),
@@ -1064,7 +1071,7 @@ func streamIngestJSONRecordsNowait(streamPtr unsafe.Pointer, records []string) e
 		}
 	}()
 
-	var cres C.CResult
+	cres := newCResult()
 	C.zerobus_stream_ingest_json_records_nowait(
 		(*C.CZerobusStream)(streamPtr),
 		(**C.char)(cPtrArray),
@@ -1117,7 +1124,7 @@ func streamIngestProtoRecords(streamPtr unsafe.Pointer, records [][]byte) (int64
 		}
 	}
 
-	var cres C.CResult
+	cres := newCResult()
 	offset := C.zerobus_stream_ingest_proto_records(
 		(*C.CZerobusStream)(streamPtr),
 		(**C.uint8_t)(cPtrArray),
@@ -1168,7 +1175,7 @@ func streamIngestJSONRecords(streamPtr unsafe.Pointer, records []string) (int64,
 		}
 	}()
 
-	var cres C.CResult
+	cres := newCResult()
 	offset := C.zerobus_stream_ingest_json_records(
 		(*C.CZerobusStream)(streamPtr),
 		(**C.char)(cPtrArray),
@@ -1188,7 +1195,7 @@ func streamIngestJSONRecords(streamPtr unsafe.Pointer, records []string) (int64,
 
 // streamWaitForOffset waits for a specific offset to be acknowledged
 func streamWaitForOffset(streamPtr unsafe.Pointer, offset int64) error {
-	var cres C.CResult
+	cres := newCResult()
 	success := C.zerobus_stream_wait_for_offset(
 		(*C.CZerobusStream)(streamPtr),
 		C.int64_t(offset),
@@ -1203,7 +1210,7 @@ func streamWaitForOffset(streamPtr unsafe.Pointer, offset int64) error {
 
 // streamFlush flushes pending records
 func streamFlush(streamPtr unsafe.Pointer) error {
-	var cres C.CResult
+	cres := newCResult()
 	success := C.zerobus_stream_flush((*C.CZerobusStream)(streamPtr), &cres)
 
 	if !success {
@@ -1215,7 +1222,7 @@ func streamFlush(streamPtr unsafe.Pointer) error {
 
 // streamGetUnackedRecords retrieves all unacknowledged records
 func streamGetUnackedRecords(streamPtr unsafe.Pointer) ([]interface{}, error) {
-	var cres C.CResult
+	cres := newCResult()
 	cArray := C.zerobus_stream_get_unacked_records(
 		(*C.CZerobusStream)(streamPtr),
 		&cres,
@@ -1263,7 +1270,7 @@ func streamGetUnackedRecords(streamPtr unsafe.Pointer) ([]interface{}, error) {
 
 // streamClose closes the stream
 func streamClose(streamPtr unsafe.Pointer) error {
-	var cres C.CResult
+	cres := newCResult()
 	success := C.zerobus_stream_close((*C.CZerobusStream)(streamPtr), &cres)
 
 	if !success {
@@ -1287,7 +1294,7 @@ func persistentIngestProtoRecord(streamPtr unsafe.Pointer, data []byte) (int64, 
 	cData := (*C.uint8_t)(unsafe.SliceData(data))
 	pinner.Pin(cData)
 
-	var cres C.CResult
+	cres := newCResult()
 	offset := C.zerobus_persistent_stream_ingest_proto_record(
 		(*C.CZerobusPersistentStream)(streamPtr),
 		cData,
@@ -1308,7 +1315,7 @@ func persistentIngestJSONRecord(streamPtr unsafe.Pointer, jsonData string) (int6
 	cJSON := C.CString(jsonData)
 	defer C.free(unsafe.Pointer(cJSON))
 
-	var cres C.CResult
+	cres := newCResult()
 	offset := C.zerobus_persistent_stream_ingest_json_record(
 		(*C.CZerobusPersistentStream)(streamPtr),
 		cJSON,
@@ -1364,7 +1371,7 @@ func persistentIngestProtoRecords(streamPtr unsafe.Pointer, records [][]byte) (i
 		}
 	}
 
-	var cres C.CResult
+	cres := newCResult()
 	offset := C.zerobus_persistent_stream_ingest_proto_records(
 		(*C.CZerobusPersistentStream)(streamPtr),
 		(**C.uint8_t)(cPtrArray),
@@ -1415,7 +1422,7 @@ func persistentIngestJSONRecords(streamPtr unsafe.Pointer, records []string) (in
 		}
 	}()
 
-	var cres C.CResult
+	cres := newCResult()
 	offset := C.zerobus_persistent_stream_ingest_json_records(
 		(*C.CZerobusPersistentStream)(streamPtr),
 		(**C.char)(cPtrArray),
@@ -1464,7 +1471,7 @@ func sdkCreatePersistentStream(
 
 	cOpts := convertConfigToC(options)
 
-	var cres C.CResult
+	cres := newCResult()
 	ptr := C.zerobus_sdk_create_persistent_stream(
 		(*C.CZerobusSdk)(sdkPtr),
 		cTableName,
@@ -1514,7 +1521,7 @@ func sdkCreatePersistentStreamWithHeadersProvider(
 
 	cOpts := convertConfigToC(options)
 
-	var cres C.CResult
+	cres := newCResult()
 	ptr := C.createPersistentStreamWithHeadersProvider(
 		(*C.CZerobusSdk)(sdkPtr),
 		cTableName,
@@ -1563,7 +1570,7 @@ func persistentResumeWatermark(streamPtr unsafe.Pointer) (int64, bool) {
 
 // persistentWaitForOffset waits for the server to acknowledge offset.
 func persistentWaitForOffset(streamPtr unsafe.Pointer, offset int64) error {
-	var cres C.CResult
+	cres := newCResult()
 	success := C.zerobus_persistent_stream_wait_for_offset(
 		(*C.CZerobusPersistentStream)(streamPtr),
 		C.int64_t(offset),
@@ -1577,7 +1584,7 @@ func persistentWaitForOffset(streamPtr unsafe.Pointer, offset int64) error {
 
 // persistentFlush waits until every pending record is acknowledged.
 func persistentFlush(streamPtr unsafe.Pointer) error {
-	var cres C.CResult
+	cres := newCResult()
 	if !C.zerobus_persistent_stream_flush((*C.CZerobusPersistentStream)(streamPtr), &cres) {
 		return ffiResult(cres)
 	}
@@ -1592,7 +1599,7 @@ func persistentIsClosed(streamPtr unsafe.Pointer) bool {
 // persistentClose flushes and closes the stream. The handle stays valid until
 // persistentFree.
 func persistentClose(streamPtr unsafe.Pointer) error {
-	var cres C.CResult
+	cres := newCResult()
 	if !C.zerobus_persistent_stream_close((*C.CZerobusPersistentStream)(streamPtr), &cres) {
 		return ffiResult(cres)
 	}

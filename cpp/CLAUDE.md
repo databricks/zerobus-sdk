@@ -137,10 +137,9 @@ When a `StreamOptions::ack_callback` is set:
 
 `detail::to_c` (overloaded for `StreamOptions` and `ArrowStreamOptions`) seeds
 the C config struct from the live FFI defaults (`zerobus_get_default_config` /
-`zerobus_arrow_get_default_config`) and then overrides each known field. The
-`Stream` variant expresses optional fields (e.g. `stream_paused_max_wait_time_ms`)
-with the C struct's `has_*` presence flags; the Arrow variant uses a `-1`
-sentinel for "wait the full server-specified pause duration". `config_defaults_test`
+`zerobus_arrow_get_default_config`) and then overrides each known field. Both
+variants express optional fields (e.g. `stream_paused_max_wait_time_ms`) with
+the C struct's `has_*` presence flags; there is no `-1` sentinel. `config_defaults_test`
 and `arrow_config_defaults_test` fail the build if the hand-kept scalar defaults
 in `StreamOptions` / `ArrowStreamOptions` drift from the FFI defaults.
 

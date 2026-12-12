@@ -315,6 +315,7 @@ mod tests {
             success: true,
             error_message: ptr::null_mut(),
             is_retryable: false,
+            ..CResult::success()
         }
     }
 
