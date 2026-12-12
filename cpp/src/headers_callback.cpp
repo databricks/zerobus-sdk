@@ -14,6 +14,7 @@
 // CHeaders.error_message.
 #include "detail/headers_callback.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -67,15 +68,16 @@ CHeaders make_retryable_error(const std::string& message) {
 // in is null and skipped; `count` need only cover the entries touched so far.
 void free_partial_headers(CHeader* headers, std::size_t count) {
   CHeaders wrapper{};
+  wrapper.struct_size = sizeof(wrapper);
   wrapper.headers = headers;
   wrapper.count = count;
   wrapper.error_message = nullptr;
-  zerobus_free_headers(wrapper);
+  zerobus_free_headers(&wrapper);
 }
 
 }  // namespace
 
-extern "C" CHeaders zerobus_cpp_headers_trampoline(void* user_data) {
+static CHeaders make_headers(void* user_data) {
   if (user_data == nullptr) {
     return make_error("null headers provider");
   }
@@ -139,6 +141,20 @@ extern "C" CHeaders zerobus_cpp_headers_trampoline(void* user_data) {
   result.headers = arr;
   result.count = headers.size();
   return result;
+}
+
+extern "C" void zerobus_cpp_headers_trampoline(void* user_data, CHeaders* out) {
+  if (out == nullptr || out->struct_size < sizeof(out->struct_size)) return;
+  const std::size_t size =
+      out->struct_size < sizeof(CHeaders) ? out->struct_size : sizeof(CHeaders);
+  out->struct_size = size;
+  // The original fields are required; later fields may be absent.
+  if (size < offsetof(CHeaders, error_message) + sizeof(out->error_message))
+    return;
+  CHeaders result = make_headers(user_data);
+  out->headers = result.headers;
+  out->count = result.count;
+  out->error_message = result.error_message;
 }
 
 extern "C" void zerobus_cpp_headers_free(void* user_data) noexcept {
