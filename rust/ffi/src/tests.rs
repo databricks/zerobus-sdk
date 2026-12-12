@@ -1193,7 +1193,22 @@ fn test_recreate_stream_async_null_stream_is_non_retryable_error() {
 
 #[test]
 fn test_create_arrow_stream_failure_preserves_typed_error() {
-    let sdk = build_unreachable_sdk();
+    // The token endpoint answers 500 at once, so the fetch fails with
+    // TokenFetchError well before the attempt deadline. A closed port is not
+    // enough: Windows takes about 2 s to refuse a loopback connect.
+    let token_url = crate::token::token_tests::serve_once("500 Internal Server Error", "{}");
+    let endpoint_c = CString::new("http://127.0.0.1:1").unwrap();
+    let uc_c = CString::new(token_url).unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint_c.as_ptr());
+    zerobus_sdk_builder_unity_catalog_url(builder, uc_c.as_ptr());
+    zerobus_sdk_builder_disable_tls(builder);
+    let mut build_result = unwritten_result();
+    let sdk = zerobus_sdk_builder_build(builder, &mut build_result);
+    assert!(
+        build_result.success && !sdk.is_null(),
+        "SDK build should succeed"
+    );
     let table = CString::new("main.default.events").unwrap();
     let credential = CString::new("credential").unwrap();
     let field = arrow_schema::Field::new("id", arrow_schema::DataType::Int64, false);
