@@ -67,6 +67,13 @@
   stores the returned message in `CHeaders.error_message` to report a
   temporary failure that the SDK retries when recovery is enabled; a message
   from `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
+- Added `zerobus_sdk_builder_token_cache_enabled` and
+  `zerobus_sdk_builder_token_refresh_buffer_ms` to configure token caching on
+  the SDK builder. They apply to the built-in OAuth and federated
+  authentication paths, not to personal access tokens, which are sent as-is.
+  The refresh buffer defaults to 300000 ms; the actual refresh lead time is
+  capped at half the cached token's lifetime. The `zerobus.h` change is
+  additive.
 
 ### Bug Fixes
 
