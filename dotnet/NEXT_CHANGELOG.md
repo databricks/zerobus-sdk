@@ -92,6 +92,8 @@
 
 - Updated the result and headers mirrors for native ABI 5; no API or behavior
   change.
+- Updated the gRPC options mirror for the new native payload-limit fields; no API or
+  behavior change.
 - The gRPC native mirror sets `StructSize`, passes `MaxInflightRequests` as
   `ulong`, and reads defaults through the out-param
   `zerobus_get_default_config`.

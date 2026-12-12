@@ -205,3 +205,13 @@
 - Added `ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`
   and `ZEROBUS_ARROW_COMPRESSION_ZSTD`, the accepted values of
   `CArrowStreamConfigurationOptions.ipc_compression`.
+- Added the payload limit to `CStreamConfigurationOptions`: the new
+  `has_max_ingest_payload_bytes` flag and `max_ingest_payload_bytes` value, appended
+  at the end. The value is the largest total encoded record size per ingest call, in
+  bytes, for JSON and proto records. It applies only when the flag is true; zero is
+  rejected with a non-retryable error. When the flag is false, the core default of
+  10,420,224 bytes applies.
+- Added `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD` (2), which compresses each whole gRPC
+  request message with zstd. It is accepted by `ipc_compression`.
+- An older caller struct (`struct_size` at or above the minimum, which is the original
+  layout) now gets defaults for the fields it does not cover. ABI stays 5.

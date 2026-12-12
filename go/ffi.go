@@ -79,6 +79,8 @@ typedef struct CStreamConfigurationOptions {
     AckOnAckCallback ack_on_ack;
     AckOnErrorCallback ack_on_error;
     void *ack_user_data;
+    bool has_max_ingest_payload_bytes;
+    uint64_t max_ingest_payload_bytes;
 } CStreamConfigurationOptions;
 
 // Forward declare functions we need
@@ -519,6 +521,9 @@ func convertConfigToC(opts *StreamConfigurationOptions) C.CStreamConfigurationOp
 		ack_on_ack:    nil,
 		ack_on_error:  nil,
 		ack_user_data: nil,
+		// No payload-limit option in the Go SDK yet; the core default applies.
+		has_max_ingest_payload_bytes: C.bool(false),
+		max_ingest_payload_bytes:     0,
 	}
 }
 

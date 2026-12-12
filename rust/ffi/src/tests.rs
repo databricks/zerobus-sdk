@@ -4,7 +4,7 @@ use crate::arrow::{
 };
 use crate::common::{
     default_stream_configuration_options, read_stream_configuration_options, CHEADERS_MIN_SIZE,
-    STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+    STREAM_CONFIGURATION_OPTIONS_FIELDS_END, STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
 };
 use crate::{
     c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key, validate_sdk_ptr,
@@ -275,7 +275,7 @@ impl<T> OptionsBuffer<T> {
 #[test]
 fn test_stream_options_min_size_is_full_size() {
     assert_eq!(
-        STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+        STREAM_CONFIGURATION_OPTIONS_FIELDS_END,
         std::mem::size_of::<CStreamConfigurationOptions>()
     );
 }
@@ -301,7 +301,7 @@ fn test_read_stream_options_null_means_defaults() {
 
 #[test]
 fn test_read_stream_options_older_smaller_layout_rejected() {
-    let size = std::mem::size_of::<CStreamConfigurationOptions>();
+    let size = STREAM_CONFIGURATION_OPTIONS_MIN_SIZE;
     for given in [0, std::mem::size_of::<usize>(), size - 8] {
         let mut options = default_config();
         options.struct_size = given;
@@ -349,6 +349,7 @@ fn test_read_stream_options_bool_byte_above_one_rejected() {
         "recovery",
         "has_stream_paused_max_wait_time_ms",
         "has_callback_max_wait_time_ms",
+        "has_max_ingest_payload_bytes",
     ] {
         let offset = match field {
             "recovery" => std::mem::offset_of!(CStreamConfigurationOptions, recovery),
@@ -356,6 +357,9 @@ fn test_read_stream_options_bool_byte_above_one_rejected() {
                 CStreamConfigurationOptions,
                 has_stream_paused_max_wait_time_ms
             ),
+            "has_max_ingest_payload_bytes" => {
+                std::mem::offset_of!(CStreamConfigurationOptions, has_max_ingest_payload_bytes)
+            }
             _ => std::mem::offset_of!(CStreamConfigurationOptions, has_callback_max_wait_time_ms),
         };
         let mut buf = OptionsBuffer::<CStreamConfigurationOptions>::new(size, 0);
@@ -458,7 +462,7 @@ fn test_get_default_config_writes_only_struct_size_bytes() {
 #[test]
 fn test_get_default_config_null_or_small_size_returns_false() {
     assert!(!zerobus_get_default_config(ptr::null_mut()));
-    let size = std::mem::size_of::<CStreamConfigurationOptions>();
+    let size = STREAM_CONFIGURATION_OPTIONS_MIN_SIZE;
     for struct_size in [0, size - 8] {
         let mut buf = OptionsBuffer::<CStreamConfigurationOptions>::new(struct_size, 0xAA);
         let before = buf.0;
