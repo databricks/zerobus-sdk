@@ -291,11 +291,17 @@ mod ffi_c_data_lifetime_tests {
         bytes
     }
 
-    extern "C" fn empty_headers(_user_data: *mut c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn empty_headers(_user_data: *mut c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
 
@@ -593,11 +599,17 @@ mod ffi_c_data_lifetime_tests {
     #[tokio::test]
     async fn ffi_create_retryable_headers_error_stays_retryable(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        extern "C" fn retryable_headers(_user_data: *mut c_void) -> CHeaders {
-            CHeaders {
-                headers: ptr::null_mut(),
-                count: 0,
-                error_message: zerobus_alloc_retryable_error_message(b"boom".as_ptr(), 4),
+        extern "C" fn retryable_headers(_user_data: *mut c_void, out: *mut CHeaders) {
+            unsafe {
+                std::ptr::write(
+                    out,
+                    CHeaders {
+                        struct_size: std::mem::size_of::<CHeaders>(),
+                        headers: ptr::null_mut(),
+                        count: 0,
+                        error_message: zerobus_alloc_retryable_error_message(b"boom".as_ptr(), 4),
+                    },
+                )
             }
         }
         let (_server, url) = start_mock_flight_server().await?;

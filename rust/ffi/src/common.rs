@@ -565,14 +565,25 @@ pub(crate) fn c_record_type(value: i32) -> ZerobusResult<CRecordType> {
 
 /// A single header key-value pair for C FFI.
 ///
+/// Its layout is fixed forever; a new field means a new struct and new functions.
 /// `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
+/// Values for keys ending in `-bin` must be standard base64 text, padded or
+/// unpadded. The SDK decodes them; raw binary values are not supported.
 #[repr(C)]
 pub struct CHeader {
     pub key: *mut c_char,
     pub value: *mut c_char,
 }
 
-/// A collection of headers returned from the headers provider callback.
+/// A collection of headers filled by the headers provider callback.
+///
+/// The SDK zeroes this buffer and sets `struct_size` to its size before the
+/// callback. Write only fields fully covered by that size. Set `struct_size`
+/// to the size written, at most the supplied size; leaving it unchanged means
+/// the whole supplied buffer was written. The minimum is the end of
+/// `error_message`. An invalid returned size fails the call with a
+/// non-retryable error; cleanup uses only complete fields covered by that size,
+/// capped at the supplied buffer size.
 ///
 /// `error_message` is null on success. A plain message reports a permanent
 /// error; a message built by `zerobus_alloc_retryable_error_message` reports a
@@ -582,22 +593,27 @@ pub struct CHeader {
 ///
 /// `headers` must come from `zerobus_alloc_header_array`, and `error_message`
 /// from `zerobus_alloc_cstring` or `zerobus_alloc_retryable_error_message`. The
-/// SDK takes ownership of the whole `CHeaders` and frees it after each call, so
-/// the callback must not free it or return static or shared memory.
+/// SDK owns and frees these contents after each call, not the struct itself.
+/// The callback must not free them or use static or shared memory.
 #[repr(C)]
 pub struct CHeaders {
+    pub struct_size: usize,
     pub headers: *mut CHeader,
     pub count: usize,
     pub error_message: *mut c_char,
 }
 
+/// Smallest accepted size: the end of `error_message`. Never changes.
+pub(crate) const CHEADERS_MIN_SIZE: usize =
+    offset_of!(CHeaders, error_message) + std::mem::size_of::<*mut c_char>();
+
 /// Function pointer type for the headers provider callback.
-/// The callback should return a CHeaders struct.
+/// Fill the SDK-owned `out` buffer using the `CHeaders` size contract.
 /// A plain `error_message` reports a permanent error; one built with
 /// `zerobus_alloc_retryable_error_message` reports a temporary error the SDK
 /// retries when recovery is enabled.
-/// The SDK frees the returned CHeaders (see `CHeaders`); the callback must not.
-pub type HeadersProviderCallback = extern "C" fn(user_data: *mut std::ffi::c_void) -> CHeaders;
+pub type HeadersProviderCallback =
+    extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders);
 
 /// Function pointer type for releasing the headers provider's `user_data`.
 ///
@@ -705,11 +721,37 @@ impl HeadersProvider for CallbackHeadersProvider {
             ));
         }
 
-        // Call the callback synchronously.
-        let c_headers = (self.callback)(self.user_data);
+        // Call the callback synchronously with a zeroed, library-owned buffer.
+        let buffer_size = std::mem::size_of::<CHeaders>();
+        let mut c_headers: CHeaders = unsafe { std::mem::zeroed() };
+        c_headers.struct_size = buffer_size;
+        (self.callback)(self.user_data, &mut c_headers);
 
         // Release the lock before processing
         self.in_use.store(false, Ordering::SeqCst);
+
+        // Do not use read_sized_struct here: an oversize value must not make
+        // us read past the buffer we actually gave to the callback.
+        let returned_size = c_headers.struct_size;
+        if !(CHEADERS_MIN_SIZE..=buffer_size).contains(&returned_size) {
+            zerobus_free_headers(&mut c_headers);
+            return Err(ZerobusError::InvalidArgument(format!(
+                "Headers provider error: CHeaders.struct_size is {returned_size}; \
+                 expected {CHEADERS_MIN_SIZE}..={buffer_size}"
+            )));
+        }
+
+        // Discard any bytes the callback did not claim to write. When fields
+        // are appended, a partially covered field must also keep its default.
+        unsafe {
+            ptr::write_bytes(
+                (&mut c_headers as *mut CHeaders)
+                    .cast::<u8>()
+                    .add(returned_size),
+                0,
+                buffer_size - returned_size,
+            );
+        }
 
         // Check for error
         if !c_headers.error_message.is_null() {
@@ -718,7 +760,7 @@ impl HeadersProvider for CallbackHeadersProvider {
                     .to_string_lossy()
                     .into_owned()
             };
-            zerobus_free_headers(c_headers);
+            zerobus_free_headers(&mut c_headers);
             // A message from `zerobus_alloc_retryable_error_message` carries the
             // marker prefix and reports a temporary failure; strip the marker
             // and surface it as a retryable error.
@@ -757,7 +799,7 @@ impl HeadersProvider for CallbackHeadersProvider {
                     })
             };
             if let Some(problem) = problem {
-                zerobus_free_headers(c_headers);
+                zerobus_free_headers(&mut c_headers);
                 return Err(ZerobusError::InvalidArgument(format!(
                     "Headers provider error: callback returned {problem}; \
                      return a header array from zerobus_alloc_header_array \
@@ -784,13 +826,13 @@ impl HeadersProvider for CallbackHeadersProvider {
             }
         }
 
-        zerobus_free_headers(c_headers);
+        zerobus_free_headers(&mut c_headers);
         Ok(headers)
     }
 }
 
 /// Allocate a zeroed `CHeader` array of `count` elements for a headers callback
-/// to populate and return in a `CHeaders`.
+/// to store in the `CHeaders` it fills.
 ///
 /// Uses the same allocator `zerobus_free_headers` frees with (`libc::calloc` /
 /// `libc::free`), keeping the alloc/free pair on one heap — needed on Windows,
@@ -871,27 +913,43 @@ pub extern "C" fn zerobus_alloc_retryable_error_message(
     }
 }
 
-/// Free headers returned from callback
+/// Free the contents of `headers`, not the caller-owned struct. Null is a no-op.
+/// Read only complete fields covered by `struct_size`, capped at this library's
+/// struct size even if the reported size is invalid. Without a complete count,
+/// the array itself is freed but its elements cannot be identified and are leaked.
+/// The caller must supply valid pointers in each covered field.
 #[no_mangle]
-pub extern "C" fn zerobus_free_headers(headers: CHeaders) {
+pub extern "C" fn zerobus_free_headers(headers: *mut CHeaders) {
     ffi_guard(ptr::null_mut(), (), move || {
-        if !headers.headers.is_null() {
-            unsafe {
-                let headers_slice = std::slice::from_raw_parts_mut(headers.headers, headers.count);
-                for header in headers_slice {
-                    if !header.key.is_null() {
-                        let _ = CString::from_raw(header.key);
-                    }
-                    if !header.value.is_null() {
-                        let _ = CString::from_raw(header.value);
-                    }
-                }
-                libc::free(headers.headers as *mut std::ffi::c_void);
-            }
+        if headers.is_null() {
+            return;
         }
-        if !headers.error_message.is_null() {
-            unsafe {
-                let _ = CString::from_raw(headers.error_message);
+        unsafe {
+            let size = ptr::read(headers.cast::<usize>()).min(std::mem::size_of::<CHeaders>());
+            let headers_end = offset_of!(CHeaders, headers) + std::mem::size_of::<*mut CHeader>();
+            let count_end = offset_of!(CHeaders, count) + std::mem::size_of::<usize>();
+            if size >= headers_end {
+                let array = (*headers).headers;
+                if !array.is_null() {
+                    let count = if size >= count_end {
+                        (*headers).count
+                    } else {
+                        0
+                    };
+                    let headers_slice = std::slice::from_raw_parts_mut(array, count);
+                    for header in headers_slice {
+                        if !header.key.is_null() {
+                            let _ = CString::from_raw(header.key);
+                        }
+                        if !header.value.is_null() {
+                            let _ = CString::from_raw(header.value);
+                        }
+                    }
+                    libc::free(array as *mut std::ffi::c_void);
+                }
+            }
+            if size >= CHEADERS_MIN_SIZE && !(*headers).error_message.is_null() {
+                let _ = CString::from_raw((*headers).error_message);
             }
         }
     })

@@ -89,8 +89,8 @@
 
 ### Documentation
 
-- Documented that the SDK frees the `CHeaders` a headers provider callback
-  returns, and which allocation helpers its array and strings must come from.
+- Documented that the SDK frees the contents a headers provider callback puts
+  in `CHeaders`, and which allocation helpers its array and strings must use.
 
 ### Internal Changes
 
@@ -118,14 +118,20 @@
   ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
 - A headers provider callback result with `count` above 0 and a null `headers`
   array, or with a null key or value, now fails with `InvalidArgument` instead
-  of being accepted. Migration: a raw C callback must return an array from
-  `zerobus_alloc_header_array` with every key and value set, or return a
-  `count` of 0.
+  of being accepted. Migration: a raw C callback must store an array from
+  `zerobus_alloc_header_array` with every key and value set in `out`, or set
+  `count` to 0.
 
 ### Breaking Changes
 
+- `CHeaders` now starts with `struct_size`; the headers callback writes to an
+  output pointer, and `zerobus_free_headers` takes a pointer. Migration: write
+  only fields covered by the supplied size, set `struct_size` to the size
+  written, and pass the struct address to `zerobus_free_headers`; expect ABI 5.
+  `CHeader` keeps its layout.
+
 - `CResult` now starts with `struct_size`. Migration: zero-initialize each
-  result and set `struct_size = sizeof(CResult)` before each call; expect ABI 4.
+  result and set `struct_size = sizeof(CResult)` before each call; expect ABI 5.
   A too-small size fails without writing. Mirrors must append `int32_t error_code;`
   and `int32_t grpc_code;` after `is_retryable`; async callback results use the new layout.
 
@@ -164,7 +170,7 @@
   `zerobus_arrow_get_default_config(&options)`; declare
   `max_inflight_batches` as `uint64_t`; replace the `-1` sentinel with the
   presence flag and value; use one of the `ZEROBUS_ARROW_COMPRESSION_*`
-  constants; expect ABI version 4.
+  constants; expect ABI version 5.
 
 ### Deprecations
 
@@ -185,8 +191,7 @@
 - Added the opaque `CZerobusPersistentStream` type and the persistent stream functions
   listed above, behind the new off-by-default `eos` feature. `zerobus.h` declares them
   under `#if defined(ZEROBUS_EOS)`, and no existing declaration changes.
-- Added `zerobus_alloc_retryable_error_message`. The `zerobus.h` change is
-  additive; `CHeaders` keeps its layout.
+- Added `zerobus_alloc_retryable_error_message` to mark temporary errors.
 - Added version and layout queries: `zerobus_ffi_version` returns the library
   version as a static string; `zerobus_ffi_abi_version` returns the ABI version
   (`ZEROBUS_FFI_ABI_VERSION`, starting at 1, bumped only on a breaking struct

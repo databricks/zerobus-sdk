@@ -13,6 +13,8 @@ namespace Databricks.Zerobus.Native;
 internal sealed class HeadersProviderBridge
 {
     private readonly IHeadersProvider _provider;
+    private static readonly nuint HeadersMinSize =
+        (nuint)Marshal.OffsetOf<CHeaders>(nameof(CHeaders.ErrorMessage)) + (nuint)IntPtr.Size;
 
     // Delegate instances are held here so their native thunks stay alive exactly
     // as long as this bridge does. On the ownership-transfer (sync) path the
@@ -63,9 +65,25 @@ internal sealed class HeadersProviderBridge
     /// The native callback that can be passed as a function pointer to Rust.
     /// Called from native code on the Rust runtime thread.
     /// </summary>
-    public unsafe CHeaders NativeCallback(IntPtr userData)
+    public unsafe void NativeCallback(IntPtr userData, IntPtr output)
     {
-        var result = new CHeaders();
+        if (output == IntPtr.Zero) return;
+        var outHeaders = (CHeaders*)output;
+        nuint size = outHeaders->StructSize;
+        if (size < (nuint)sizeof(nuint)) return;
+        if (size > (nuint)sizeof(CHeaders)) size = (nuint)sizeof(CHeaders);
+        outHeaders->StructSize = size;
+        // The original fields are required; later fields may be absent.
+        if (size < HeadersMinSize) return;
+        var result = BuildHeaders();
+        outHeaders->Headers = result.Headers;
+        outHeaders->Count = result.Count;
+        outHeaders->ErrorMessage = result.ErrorMessage;
+    }
+
+    private unsafe CHeaders BuildHeaders()
+    {
+        var result = new CHeaders { StructSize = (nuint)sizeof(CHeaders) };
         IntPtr arrayPtr = IntPtr.Zero;
         nuint arrayCount = 0;
         int filledCount = 0;
@@ -140,12 +158,14 @@ internal sealed class HeadersProviderBridge
             {
                 // Free only the slots that hold a key, not the entire allocated count.
                 // A slot whose value failed keeps a null value, which the native free skips.
-                NativeMethods.FreeHeaders(new CHeaders
+                var partial = new CHeaders
                 {
+                    StructSize = (nuint)sizeof(CHeaders),
                     Headers = arrayPtr,
                     Count = (nuint)filledCount,
                     ErrorMessage = IntPtr.Zero,
-                });
+                };
+                NativeMethods.FreeHeaders(ref partial);
             }
 
             result.Headers = IntPtr.Zero;

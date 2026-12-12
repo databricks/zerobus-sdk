@@ -32,11 +32,14 @@ const RECORD_TYPE_AVRO: i32 = 4;
 /// Number of times the headers provider's `free_user_data` ran.
 static HEADERS_FREE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-extern "C" fn empty_headers(_user_data: *mut c_void) -> CHeaders {
-    CHeaders {
-        headers: ptr::null_mut(),
-        count: 0,
-        error_message: ptr::null_mut(),
+extern "C" fn empty_headers(_user_data: *mut c_void, out: *mut CHeaders) {
+    unsafe {
+        *out = CHeaders {
+            struct_size: std::mem::size_of::<CHeaders>(),
+            headers: ptr::null_mut(),
+            count: 0,
+            error_message: ptr::null_mut(),
+        };
     }
 }
 

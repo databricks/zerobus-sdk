@@ -13,18 +13,19 @@ import (
 // cgo mirror declared in ffi.go and arrow_ffi.go, so a layout drift fails
 // here instead of corrupting the native call.
 func TestFfiStructSizesMatchGoMirrors(t *testing.T) {
-	mirrors := ffiMirrorStructSizes()
-	for kind, size := range ffiArrowMirrorStructSizes() {
-		mirrors[kind] = size
-	}
-	if len(mirrors) == 0 {
-		t.Fatal("no mirror struct sizes were collected")
-	}
-	for kind, mirrorSize := range mirrors {
-		nativeSize := ffiStructSize(kind)
-		if nativeSize != mirrorSize {
-			t.Errorf("struct kind %d: native reports size %d, cgo mirror is %d",
-				kind, nativeSize, mirrorSize)
+	for name, mirrors := range map[string]map[int32]uintptr{
+		"stream": ffiMirrorStructSizes(),
+		"arrow":  ffiArrowMirrorStructSizes(),
+	} {
+		if len(mirrors) == 0 {
+			t.Fatalf("no %s mirror struct sizes were collected", name)
+		}
+		for kind, mirrorSize := range mirrors {
+			nativeSize := ffiStructSize(kind)
+			if nativeSize != mirrorSize {
+				t.Errorf("%s struct kind %d: native reports size %d, cgo mirror is %d",
+					name, kind, nativeSize, mirrorSize)
+			}
 		}
 	}
 }

@@ -136,6 +136,17 @@ synchronous and an asynchronous entry point:
 | Custom headers provider callback | `zerobus_sdk_create_stream_with_headers_provider`, `zerobus_sdk_create_stream_with_headers_provider_async` |
 | Personal access token (Private Preview, `pat-auth` feature) | `zerobus_sdk_create_stream_with_pat`, `zerobus_sdk_create_stream_with_pat_async` |
 
+A headers provider callback receives a pointer to a zeroed `CHeaders` whose
+`struct_size` is the available buffer size. Write only complete fields within
+that size. Set `struct_size` to the size written, at most the supplied size;
+leaving it unchanged means the full buffer was written. The minimum is the end
+of `error_message`; an invalid returned size fails the call with a
+non-retryable error. The SDK frees what the callback stores in `out`; use
+`zerobus_free_headers(&headers)` only for a struct the callback builds and
+discards itself. `CHeader` has a frozen layout: a new field requires a
+new struct and new functions. Values of keys ending in `-bin` must be standard
+base64 text, padded or unpadded; the SDK decodes it. Raw binary is not supported.
+
 A headers provider callback reports a temporary failure when it stores the
 message from `zerobus_alloc_retryable_error_message` in `CHeaders.error_message`;
 the SDK retries it when recovery is enabled. A message from
