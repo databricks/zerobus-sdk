@@ -33,8 +33,10 @@ use crate::{
     ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_TOKEN,
 };
 use crate::{
-    ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME, ZEROBUS_ARROW_COMPRESSION_NONE,
-    ZEROBUS_ARROW_COMPRESSION_ZSTD, ZEROBUS_RECORD_TYPE_JSON, ZEROBUS_RECORD_TYPE_PROTO,
+    ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD, ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME,
+    ZEROBUS_ARROW_COMPRESSION_NONE, ZEROBUS_ARROW_COMPRESSION_ZSTD, ZEROBUS_ARROW_DICTIONARY_DELTA,
+    ZEROBUS_ARROW_DICTIONARY_HYDRATE, ZEROBUS_ARROW_DICTIONARY_RESEND, ZEROBUS_RECORD_TYPE_JSON,
+    ZEROBUS_RECORD_TYPE_PROTO,
 };
 use databricks_zerobus_ingest_sdk::{EncodedRecord, HeadersProvider, ZerobusResult};
 use std::ffi::{CStr, CString};
@@ -285,11 +287,70 @@ fn test_read_stream_options_exact_size_accepted() {
     let mut options = default_config();
     options.max_inflight_requests = 42;
     options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+    options.has_max_ingest_payload_bytes = true;
+    options.max_ingest_payload_bytes = 654_321;
     let read = unsafe { read_stream_configuration_options(&options) }
         .unwrap()
         .unwrap();
     assert_eq!(read.max_inflight_requests, 42);
     assert_eq!(read.record_type, ZEROBUS_RECORD_TYPE_JSON);
+    assert!(read.has_max_ingest_payload_bytes);
+    assert_eq!(read.max_ingest_payload_bytes, 654_321);
+}
+
+#[test]
+fn test_read_stream_options_min_size_gets_payload_defaults() {
+    let mut buf =
+        OptionsBuffer::<CStreamConfigurationOptions>::new(STREAM_CONFIGURATION_OPTIONS_MIN_SIZE, 0);
+    buf.set(
+        std::mem::offset_of!(CStreamConfigurationOptions, max_inflight_requests),
+        7u64,
+    );
+    let read = unsafe { read_stream_configuration_options(buf.as_options()) }
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.max_inflight_requests, 7);
+    assert!(
+        !read.has_max_ingest_payload_bytes,
+        "a field past struct_size keeps the default"
+    );
+    assert_eq!(
+        read.max_ingest_payload_bytes,
+        databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INGEST_PAYLOAD_BYTES as u64
+    );
+    assert_eq!(
+        read.max_ingest_payload_bytes_usize().unwrap(),
+        None,
+        "an unset limit must keep the core default"
+    );
+}
+
+#[test]
+fn test_stream_max_ingest_payload_bytes_presence_uses_default_or_value() {
+    let mut options = default_config();
+    assert_eq!(options.max_ingest_payload_bytes_usize().unwrap(), None);
+    options.has_max_ingest_payload_bytes = true;
+    options.max_ingest_payload_bytes = 12_345;
+    assert_eq!(
+        options.max_ingest_payload_bytes_usize().unwrap(),
+        Some(12_345)
+    );
+}
+
+#[test]
+fn test_stream_max_ingest_payload_bytes_zero_rejected() {
+    let mut options = default_config();
+    options.has_max_ingest_payload_bytes = true;
+    options.max_ingest_payload_bytes = 0;
+    let message = invalid_argument_message(options.max_ingest_payload_bytes_usize());
+    assert!(
+        message.contains("max_ingest_payload_bytes must be at least 1"),
+        "{message}"
+    );
+    assert!(
+        !ZerobusError::InvalidArgument(message).is_retryable(),
+        "a zero payload limit must be permanent"
+    );
 }
 
 #[test]
@@ -498,12 +559,74 @@ fn test_read_arrow_options_exact_size_accepted() {
     options.ipc_compression = ZEROBUS_ARROW_COMPRESSION_NONE;
     options.has_stream_paused_max_wait_time_ms = true;
     options.stream_paused_max_wait_time_ms = 321;
+    options.dictionary_handling = ZEROBUS_ARROW_DICTIONARY_RESEND;
     let read = unsafe { read_arrow_stream_configuration_options(&options) }
         .unwrap()
         .unwrap();
     assert_eq!(read.max_inflight_batches, 42);
     assert_eq!(read.ipc_compression, ZEROBUS_ARROW_COMPRESSION_NONE);
     assert_eq!(crate::arrow::c_to_stream_paused_ms(&read), Some(321));
+    assert_eq!(read.dictionary_handling, ZEROBUS_ARROW_DICTIONARY_RESEND);
+}
+
+// The ABI-5 sizeof: an old caller's `reserved0` tail padding may hold garbage.
+#[test]
+fn test_read_arrow_options_abi5_size_with_garbage_padding_accepted() {
+    let size = 96; // ARROW_STREAM_CONFIGURATION_OPTIONS_ABI5_SIZE
+    let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(size, 0);
+    let padding = std::mem::offset_of!(CArrowStreamConfigurationOptions, reserved0);
+    buf.0[padding..padding + 7].fill(0xAA);
+    buf.set(
+        std::mem::offset_of!(CArrowStreamConfigurationOptions, max_inflight_batches),
+        7_u64,
+    );
+    let read = unsafe { read_arrow_stream_configuration_options(buf.as_options()) }
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.max_inflight_batches, 7);
+    assert_eq!(read.reserved0, [0; 7], "padding garbage keeps the default");
+    assert_eq!(
+        read.dictionary_handling, ZEROBUS_ARROW_DICTIONARY_HYDRATE,
+        "a field past struct_size keeps the default"
+    );
+}
+
+#[test]
+fn test_arrow_dictionary_handling_constants_map_to_core_values() {
+    assert_eq!(
+        crate::arrow::c_to_dictionary_handling(ZEROBUS_ARROW_DICTIONARY_HYDRATE).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowDictionaryHandling::Hydrate
+    );
+    assert_eq!(
+        crate::arrow::c_to_dictionary_handling(ZEROBUS_ARROW_DICTIONARY_RESEND).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowDictionaryHandling::Resend
+    );
+    assert_eq!(
+        crate::arrow::c_to_dictionary_handling(ZEROBUS_ARROW_DICTIONARY_DELTA).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowDictionaryHandling::Delta
+    );
+}
+
+#[test]
+fn test_arrow_dictionary_handling_unknown_value_rejected() {
+    let message = invalid_argument_message(crate::arrow::c_to_dictionary_handling(3));
+    assert!(message.contains("3"), "{message}");
+    assert!(
+        message.contains("ZEROBUS_ARROW_DICTIONARY_HYDRATE (0)"),
+        "{message}"
+    );
+    assert!(
+        message.contains("ZEROBUS_ARROW_DICTIONARY_RESEND (1)"),
+        "{message}"
+    );
+    assert!(
+        message.contains("ZEROBUS_ARROW_DICTIONARY_DELTA (2)"),
+        "{message}"
+    );
+    assert!(
+        !ZerobusError::InvalidArgument(message).is_retryable(),
+        "unknown dictionary_handling must be permanent"
+    );
 }
 
 #[test]
@@ -653,6 +776,10 @@ fn test_arrow_compression_unknown_value_rejected() {
         crate::arrow::c_to_compression(ZEROBUS_ARROW_COMPRESSION_ZSTD).unwrap(),
         databricks_zerobus_ingest_sdk::ArrowCompression::IpcZstd
     );
+    assert_eq!(
+        crate::arrow::c_to_compression(ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowCompression::GrpcZstd
+    );
     let message = invalid_argument_message(crate::arrow::c_to_compression(999));
     assert!(message.contains("999"), "{message}");
     assert!(
@@ -665,6 +792,10 @@ fn test_arrow_compression_unknown_value_rejected() {
     );
     assert!(
         message.contains("ZEROBUS_ARROW_COMPRESSION_ZSTD"),
+        "{message}"
+    );
+    assert!(
+        message.contains("ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD"),
         "{message}"
     );
 }
