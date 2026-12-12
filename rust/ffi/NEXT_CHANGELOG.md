@@ -118,9 +118,9 @@
   ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
 - A headers provider callback result with `count` above 0 and a null `headers`
   array, or with a null key or value, now fails with `InvalidArgument` instead
-  of being accepted. Migration: a raw C callback must return an array from
-  `zerobus_alloc_header_array` with every key and value set, or return a
-  `count` of 0.
+  of being accepted. Migration: a raw C callback must store an array from
+  `zerobus_alloc_header_array` with every key and value set in `out`, or set
+  `count` to 0.
 
 ### Breaking Changes
 
@@ -128,9 +128,10 @@
   output pointer, and `zerobus_free_headers` takes a pointer. Migration: write
   only fields covered by the supplied size, set `struct_size` to the size
   written, and pass the struct address to `zerobus_free_headers`; expect ABI 5.
+  `CHeader` keeps its layout.
 
 - `CResult` now starts with `struct_size`. Migration: zero-initialize each
-  result and set `struct_size = sizeof(CResult)` before each call; expect ABI 4.
+  result and set `struct_size = sizeof(CResult)` before each call; expect ABI 5.
   A too-small size fails without writing. Mirrors must append `int32_t error_code;`
   and `int32_t grpc_code;` after `is_retryable`; async callback results use the new layout.
 
@@ -169,14 +170,11 @@
   `zerobus_arrow_get_default_config(&options)`; declare
   `max_inflight_batches` as `uint64_t`; replace the `-1` sentinel with the
   presence flag and value; use one of the `ZEROBUS_ARROW_COMPRESSION_*`
-  constants; expect ABI version 4.
+  constants; expect ABI version 5.
 
 ### Deprecations
 
 ### API Changes
-
-- Headers callbacks use a size-bounded output buffer, allowing fields to be
-  appended. `CHeader` remains fixed because it is stored in arrays.
 
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 

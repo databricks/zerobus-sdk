@@ -607,9 +607,6 @@ pub struct CHeaders {
 pub(crate) const CHEADERS_MIN_SIZE: usize =
     offset_of!(CHeaders, error_message) + std::mem::size_of::<*mut c_char>();
 
-/// End of the last known field. Raise this, not the minimum, when appending.
-pub(crate) const CHEADERS_FIELDS_END: usize = CHEADERS_MIN_SIZE;
-
 /// Function pointer type for the headers provider callback.
 /// Fill the SDK-owned `out` buffer using the `CHeaders` size contract.
 /// A plain `error_message` reports a permanent error; one built with
@@ -726,7 +723,6 @@ impl HeadersProvider for CallbackHeadersProvider {
 
         // Call the callback synchronously with a zeroed, library-owned buffer.
         let buffer_size = std::mem::size_of::<CHeaders>();
-        debug_assert!(CHEADERS_FIELDS_END <= buffer_size);
         let mut c_headers: CHeaders = unsafe { std::mem::zeroed() };
         c_headers.struct_size = buffer_size;
         (self.callback)(self.user_data, &mut c_headers);

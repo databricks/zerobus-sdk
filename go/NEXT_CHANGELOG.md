@@ -12,9 +12,8 @@
 
 ### Internal Changes
 
-- Update the headers mirror for native ABI 5; no API or behavior change.
-
-- Update the result mirror for native ABI 4.
+- Update the result and headers mirrors for native ABI 5; no API or behavior
+  change.
 
 - Tracks the FFI's growable `CStreamConfigurationOptions` and
   `CArrowStreamConfigurationOptions`: the cgo mirrors set `struct_size` and

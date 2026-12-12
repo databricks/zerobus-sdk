@@ -55,9 +55,8 @@
 
 ### Internal Changes
 
-- Update the headers callback for native ABI 5; no API or behavior change.
-
-- Initialize the result size for native ABI 4.
+- Initialize the result size and update the headers callback for native ABI 5;
+  no API or behavior change.
 
 - Tracks the FFI's growable `CStreamConfigurationOptions` and
   `CArrowStreamConfigurationOptions`: the SDK sets `struct_size`, passes
