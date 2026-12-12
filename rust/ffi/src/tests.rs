@@ -2533,6 +2533,55 @@ fn test_headers_provider_invalid_struct_size_is_rejected() {
     }
 }
 
+// The callback reports an invalid struct_size and a retryable error message;
+// the size gate must win. `get_headers` frees the message itself before
+// returning the error.
+extern "C" fn headers_with_invalid_size_and_retryable_error(
+    user_data: *mut std::ffi::c_void,
+    out: *mut CHeaders,
+) {
+    let size = unsafe { *(user_data as *const usize) };
+    unsafe {
+        std::ptr::write(
+            out,
+            CHeaders {
+                struct_size: size,
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: zerobus_alloc_retryable_error_message(ptr::null(), 0),
+            },
+        )
+    }
+}
+
+#[test]
+fn test_headers_provider_invalid_struct_size_is_checked_before_error_message() {
+    let size = std::mem::size_of::<CHeaders>() + 1;
+    let provider = CallbackHeadersProvider::new(
+        headers_with_invalid_size_and_retryable_error,
+        (&size as *const usize).cast_mut().cast(),
+        None,
+    );
+    let error = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(provider.get_headers())
+        .expect_err("an invalid struct_size must be rejected even with an error message");
+    assert!(
+        !error.is_retryable(),
+        "an invalid struct_size must be permanent even with a retryable message: {error:?}"
+    );
+    match error {
+        ZerobusError::InvalidArgument(message) => assert!(
+            message.contains(&format!(
+                "CHeaders.struct_size is {size}; expected {CHEADERS_MIN_SIZE}..={}",
+                std::mem::size_of::<CHeaders>()
+            )),
+            "{message}"
+        ),
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+}
+
 // The callback leaves `struct_size` as the SDK set it and writes only the
 // fields. A `-bin` value is base64 text and must pass through as given.
 #[test]
@@ -2600,7 +2649,7 @@ fn test_free_headers_does_not_touch_fields_past_struct_size() {
     let headers_offset = std::mem::offset_of!(CHeaders, headers);
     let count_offset = std::mem::offset_of!(CHeaders, count);
     // (struct_size, frees the array) for sizes that cover less than the whole struct.
-    for (struct_size, frees_array) in [(0, false), (headers_offset, false), (count_offset, true)] {
+    for (struct_size, frees_array) in [(headers_offset, false), (count_offset, true)] {
         // A zeroed element, so a read of the uncovered `count` would loop out of bounds.
         let array = crate::zerobus_alloc_header_array(1);
         let mut c_headers = CHeaders {
@@ -2617,7 +2666,37 @@ fn test_free_headers_does_not_touch_fields_past_struct_size() {
         if !frees_array {
             unsafe { libc::free(array.cast()) };
         }
+        assert_eq!(
+            c_headers.error_message as usize, UNTOUCHED_PTR,
+            "error_message below CHEADERS_MIN_SIZE must not be freed"
+        );
     }
+}
+
+// A size covering the count but not `error_message` frees the counted array;
+// the message gate is CHEADERS_MIN_SIZE, not the end of `count`. Freeing the
+// `UNTOUCHED_PTR` message would crash, so the test proves the gate.
+#[test]
+fn test_free_headers_size_covers_count_but_not_error_message() {
+    let count_end = std::mem::offset_of!(CHeaders, count) + std::mem::size_of::<usize>();
+    let array = crate::zerobus_alloc_header_array(1);
+    unsafe {
+        *array = CHeader {
+            key: zerobus_alloc_cstring(b"key".as_ptr(), 3),
+            value: zerobus_alloc_cstring(b"value".as_ptr(), 5),
+        };
+    }
+    let mut c_headers = CHeaders {
+        struct_size: count_end,
+        headers: array,
+        count: 1,
+        error_message: UNTOUCHED_PTR as *mut std::ffi::c_char,
+    };
+    zerobus_free_headers(&mut c_headers);
+    assert_eq!(
+        c_headers.error_message as usize, UNTOUCHED_PTR,
+        "error_message below CHEADERS_MIN_SIZE must not be freed"
+    );
 }
 
 // ========================================================================
