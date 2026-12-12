@@ -164,6 +164,21 @@ namespace zerobus {
 #define ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD 2
 
 /**
+ * Decode dictionary-encoded columns to plain values before sending.
+ */
+#define ZEROBUS_ARROW_DICTIONARY_HYDRATE 0
+
+/**
+ * Resend dictionaries when their values change.
+ */
+#define ZEROBUS_ARROW_DICTIONARY_RESEND 1
+
+/**
+ * Send dictionary deltas when possible.
+ */
+#define ZEROBUS_ARROW_DICTIONARY_DELTA 2
+
+/**
  * ABI version of the C API. Bumped only on a breaking change to a struct
  * layout or a function signature; additive changes keep the value.
  */
@@ -292,10 +307,12 @@ typedef struct CZerobusSdk {
  * Zero-initialize the struct (`= {0}`), set `struct_size` to
  * `sizeof(CArrowStreamConfigurationOptions)`, then call
  * `zerobus_arrow_get_default_config` before changing fields. New fields are
- * only appended. A `struct_size` smaller than the end of
+ * only appended. An appended field must start at or after the previous
+ * `sizeof`. A `struct_size` smaller than the end of
  * `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), above 4096
  * bytes, or a larger struct with non-zero unknown bytes, fails stream creation
- * with a non-retryable error. Every `bool` field must hold 0 or 1.
+ * with a non-retryable error. Older sizes get defaults for fields they do not
+ * cover. Every `bool` field must hold 0 or 1.
  */
 typedef struct CArrowStreamConfigurationOptions {
   uintptr_t struct_size;
@@ -322,6 +339,16 @@ typedef struct CArrowStreamConfigurationOptions {
    * Bounded transport cleanup still runs when the value is 0.
    */
   uint64_t stream_paused_max_wait_time_ms;
+  /**
+   * Set to 0; ignored. Keeps `dictionary_handling` past the end of the older layout.
+   */
+  uint8_t reserved0[7];
+  /**
+   * One of the `ZEROBUS_ARROW_DICTIONARY_*` values; defaults to Hydrate.
+   * The core documents that Resend or Delta with dictionary-encoded columns
+   * fails stream creation because the server does not yet support dictionaries.
+   */
+  int32_t dictionary_handling;
 } CArrowStreamConfigurationOptions;
 
 /**
@@ -464,8 +491,9 @@ typedef struct CZerobusStream {
  *
  * Zero-initialize the struct (`= {0}`), set `struct_size` to
  * `sizeof(CStreamConfigurationOptions)`, then call `zerobus_get_default_config`
- * before changing fields. New fields are only appended. A library reads the
- * first `struct_size` bytes. A `struct_size` smaller than the end of
+ * before changing fields. New fields are only appended. An appended field
+ * must start at or after the previous `sizeof`. A library reads the first
+ * `struct_size` bytes. A `struct_size` smaller than the end of
  * `ack_user_data` (128 bytes on 64-bit targets), above 4096 bytes, or a larger
  * struct with non-zero bytes this library does not know, makes stream
  * creation fail with a non-retryable error. A struct from an older header (at
