@@ -88,8 +88,9 @@ pub struct CArrowStreamConfigurationOptions {
     /// Set to 0; ignored. Keeps `dictionary_handling` past the end of the older layout.
     pub reserved0: [u8; 7],
     /// One of the `ZEROBUS_ARROW_DICTIONARY_*` values; defaults to Hydrate.
-    /// The core documents that Resend or Delta with dictionary-encoded columns
-    /// fails stream creation because the server does not yet support dictionaries.
+    /// Zerobus does not support Arrow dictionaries yet; Resend or Delta with
+    /// dictionary-encoded columns fails stream creation with
+    /// `ZEROBUS_ERROR_INVALID_SCHEMA`.
     pub dictionary_handling: i32,
 }
 

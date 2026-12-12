@@ -343,8 +343,9 @@ typedef struct CArrowStreamConfigurationOptions {
   uint8_t reserved0[7];
   /**
    * One of the `ZEROBUS_ARROW_DICTIONARY_*` values; defaults to Hydrate.
-   * The core documents that Resend or Delta with dictionary-encoded columns
-   * fails stream creation because the server does not yet support dictionaries.
+   * Zerobus does not support Arrow dictionaries yet; Resend or Delta with
+   * dictionary-encoded columns fails stream creation with
+   * `ZEROBUS_ERROR_INVALID_SCHEMA`.
    */
   int32_t dictionary_handling;
 } CArrowStreamConfigurationOptions;

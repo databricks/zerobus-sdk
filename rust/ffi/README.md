@@ -85,8 +85,9 @@ other values fail stream creation with a non-retryable error. Set `reserved0`
 to zero; the library ignores it. `dictionary_handling` accepts
 `ZEROBUS_ARROW_DICTIONARY_HYDRATE` (the default),
 `ZEROBUS_ARROW_DICTIONARY_RESEND`, and `ZEROBUS_ARROW_DICTIONARY_DELTA`.
-The core documents that Resend or Delta with dictionary-encoded columns fails
-stream creation because the server does not yet support dictionaries. Passing
+Zerobus does not support Arrow dictionaries yet; Resend or Delta with
+dictionary-encoded columns fails stream creation with
+`ZEROBUS_ERROR_INVALID_SCHEMA`. Passing
 NULL options uses the defaults. `CRecordArray` and `CArrowBatchArray` have fixed
 layouts and no `struct_size`.
 

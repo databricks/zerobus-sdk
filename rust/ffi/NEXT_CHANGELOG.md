@@ -217,5 +217,7 @@
   request message with zstd. It is accepted by `ipc_compression`.
 - Added `dictionary_handling` to `CArrowStreamConfigurationOptions` with
   `ZEROBUS_ARROW_DICTIONARY_HYDRATE`, `ZEROBUS_ARROW_DICTIONARY_RESEND`, and
-  `ZEROBUS_ARROW_DICTIONARY_DELTA`. The default is Hydrate. Set `reserved0` to 0;
-  the library ignores it.
+  `ZEROBUS_ARROW_DICTIONARY_DELTA`. The default is Hydrate. Zerobus does not
+  support Arrow dictionaries yet; Resend or Delta with dictionary-encoded
+  columns fails stream creation with `ZEROBUS_ERROR_INVALID_SCHEMA`. Set
+  `reserved0` to 0; the library ignores it.
