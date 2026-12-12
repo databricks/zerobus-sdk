@@ -581,8 +581,9 @@ pub struct CHeader {
 /// callback. Write only fields fully covered by that size. Set `struct_size`
 /// to the size written, at most the supplied size; leaving it unchanged means
 /// the whole supplied buffer was written. The minimum is the end of
-/// `error_message`. An invalid returned size fails the callback; cleanup uses
-/// only complete fields covered by that size, capped at the supplied buffer size.
+/// `error_message`. An invalid returned size fails the call with a
+/// non-retryable error; cleanup uses only complete fields covered by that size,
+/// capped at the supplied buffer size.
 ///
 /// `error_message` is null on success. A plain message reports a permanent
 /// error; a message built by `zerobus_alloc_retryable_error_message` reports a
@@ -835,7 +836,7 @@ impl HeadersProvider for CallbackHeadersProvider {
 }
 
 /// Allocate a zeroed `CHeader` array of `count` elements for a headers callback
-/// to populate and return in a `CHeaders`.
+/// to store in the `CHeaders` it fills.
 ///
 /// Uses the same allocator `zerobus_free_headers` frees with (`libc::calloc` /
 /// `libc::free`), keeping the alloc/free pair on one heap — needed on Windows,

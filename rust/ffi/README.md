@@ -140,7 +140,8 @@ A headers provider callback receives a pointer to a zeroed `CHeaders` whose
 `struct_size` is the available buffer size. Write only complete fields within
 that size. Set `struct_size` to the size written, at most the supplied size;
 leaving it unchanged means the full buffer was written. The minimum is the end
-of `error_message`. Use `zerobus_free_headers(&headers)` to free the contents
+of `error_message`; an invalid returned size fails the call with a
+non-retryable error. Use `zerobus_free_headers(&headers)` to free the contents
 of a caller-owned struct. `CHeader` has a frozen layout: a new field requires a
 new struct and new functions. Values of keys ending in `-bin` must be standard
 base64 text, padded or unpadded; the SDK decodes it. Raw binary is not supported.
