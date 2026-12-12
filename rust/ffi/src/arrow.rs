@@ -14,8 +14,8 @@ use databricks_zerobus_ingest_sdk::internal::{
     mark_arrow_stream_c_data_ingested,
 };
 use databricks_zerobus_ingest_sdk::{
-    ArrowCompression, HeadersProvider, RecordBatch, StreamBuilder, ZerobusArrowStream,
-    ZerobusError, ZerobusResult,
+    ArrowCompression, ArrowDictionaryHandling, HeadersProvider, RecordBatch, StreamBuilder,
+    ZerobusArrowStream, ZerobusError, ZerobusResult,
 };
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -49,15 +49,24 @@ pub const ZEROBUS_ARROW_COMPRESSION_ZSTD: i32 = 1;
 /// Zstandard compression of each whole gRPC request message.
 pub const ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD: i32 = 2;
 
+/// Decode dictionary-encoded columns to plain values before sending.
+pub const ZEROBUS_ARROW_DICTIONARY_HYDRATE: i32 = 0;
+/// Resend dictionaries when their values change.
+pub const ZEROBUS_ARROW_DICTIONARY_RESEND: i32 = 1;
+/// Send dictionary deltas when possible.
+pub const ZEROBUS_ARROW_DICTIONARY_DELTA: i32 = 2;
+
 /// Configuration options for Arrow Flight streams.
 ///
 /// Zero-initialize the struct (`= {0}`), set `struct_size` to
 /// `sizeof(CArrowStreamConfigurationOptions)`, then call
 /// `zerobus_arrow_get_default_config` before changing fields. New fields are
-/// only appended. A `struct_size` smaller than the end of
+/// only appended. An appended field must start at or after the previous
+/// `sizeof`. A `struct_size` smaller than the end of
 /// `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), above 4096
 /// bytes, or a larger struct with non-zero unknown bytes, fails stream creation
-/// with a non-retryable error. Every `bool` field must hold 0 or 1.
+/// with a non-retryable error. Older sizes get defaults for fields they do not
+/// cover. Every `bool` field must hold 0 or 1.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CArrowStreamConfigurationOptions {
@@ -79,6 +88,12 @@ pub struct CArrowStreamConfigurationOptions {
     /// 0 skips the ACK wait; a positive value caps it within the server grace period.
     /// Bounded transport cleanup still runs when the value is 0.
     pub stream_paused_max_wait_time_ms: u64,
+    /// Set to 0; ignored. Keeps `dictionary_handling` past the end of the older layout.
+    pub reserved0: [u8; 7],
+    /// One of the `ZEROBUS_ARROW_DICTIONARY_*` values; defaults to Hydrate.
+    /// The core documents that Resend or Delta with dictionary-encoded columns
+    /// fails stream creation because the server does not yet support dictionaries.
+    pub dictionary_handling: i32,
 }
 
 pub(crate) fn c_to_compression(value: i32) -> ZerobusResult<ArrowCompression> {
@@ -91,6 +106,18 @@ pub(crate) fn c_to_compression(value: i32) -> ZerobusResult<ArrowCompression> {
             "Unknown ipc_compression {other}; use ZEROBUS_ARROW_COMPRESSION_NONE (-1), \
              ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME (0), ZEROBUS_ARROW_COMPRESSION_ZSTD (1), \
              or ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD (2)"
+        ))),
+    }
+}
+
+pub(crate) fn c_to_dictionary_handling(value: i32) -> ZerobusResult<ArrowDictionaryHandling> {
+    match value {
+        ZEROBUS_ARROW_DICTIONARY_HYDRATE => Ok(ArrowDictionaryHandling::Hydrate),
+        ZEROBUS_ARROW_DICTIONARY_RESEND => Ok(ArrowDictionaryHandling::Resend),
+        ZEROBUS_ARROW_DICTIONARY_DELTA => Ok(ArrowDictionaryHandling::Delta),
+        other => Err(ZerobusError::InvalidArgument(format!(
+            "Unknown dictionary_handling {other}; use ZEROBUS_ARROW_DICTIONARY_HYDRATE (0), \
+             ZEROBUS_ARROW_DICTIONARY_RESEND (1), or ZEROBUS_ARROW_DICTIONARY_DELTA (2)"
         ))),
     }
 }
@@ -113,13 +140,25 @@ pub(crate) const ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE: usize = std::mem::
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE == 88);
 
-/// End of the last Arrow-options field this library writes; today the same
-/// value as the minimum. When appending a field, raise this (not the minimum),
-/// give the new field a default in `default_arrow_stream_configuration_options`,
-/// and add a new `bool` field to the `bool_fields` list in
-/// `read_arrow_stream_configuration_options`.
+// The old sizeof; it ends at the last field, with no tail padding.
+const ARROW_STREAM_CONFIGURATION_OPTIONS_ABI5_SIZE: usize = 88;
+const _: () = assert!(
+    std::mem::offset_of!(CArrowStreamConfigurationOptions, reserved0)
+        == ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE
+);
+const _: () = assert!(
+    std::mem::offset_of!(CArrowStreamConfigurationOptions, dictionary_handling)
+        >= ARROW_STREAM_CONFIGURATION_OPTIONS_ABI5_SIZE
+);
+
+/// End of the last Arrow-options field this library writes. When appending a
+/// field, raise this to its end (not the minimum), give it a default in
+/// `default_arrow_stream_configuration_options`, and add any new `bool` to
+/// `bool_fields` in `read_arrow_stream_configuration_options`. An appended
+/// field must start at or after the previous `sizeof`.
 pub(crate) const ARROW_STREAM_CONFIGURATION_OPTIONS_FIELDS_END: usize =
-    ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE;
+    std::mem::offset_of!(CArrowStreamConfigurationOptions, dictionary_handling)
+        + std::mem::size_of::<i32>();
 
 /// Returns the default Arrow stream options written by the default-config function.
 pub(crate) fn default_arrow_stream_configuration_options() -> CArrowStreamConfigurationOptions {
@@ -137,6 +176,8 @@ pub(crate) fn default_arrow_stream_configuration_options() -> CArrowStreamConfig
         ipc_compression: ZEROBUS_ARROW_COMPRESSION_ZSTD,
         has_stream_paused_max_wait_time_ms: false,
         stream_paused_max_wait_time_ms: 0,
+        reserved0: [0; 7],
+        dictionary_handling: ZEROBUS_ARROW_DICTIONARY_HYDRATE,
     }
 }
 
@@ -181,6 +222,11 @@ pub(crate) unsafe fn read_arrow_stream_configuration_options(
                 "has_stream_paused_max_wait_time_ms",
             ),
         ],
+        // Older callers may leave their tail padding uninitialized.
+        Some(
+            ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE
+                ..ARROW_STREAM_CONFIGURATION_OPTIONS_ABI5_SIZE,
+        ),
     )
     .map(Some)
 }
@@ -264,6 +310,7 @@ fn apply_c_arrow_stream_options<'a>(
         .flush_timeout_ms(c.flush_timeout_ms)
         .connection_timeout_ms(c.connection_timeout_ms)
         .compression(c_to_compression(c.ipc_compression)?)
+        .dictionary_handling(c_to_dictionary_handling(c.dictionary_handling)?)
         .stream_paused_max_wait_time_ms(c_to_stream_paused_ms(c)))
 }
 
