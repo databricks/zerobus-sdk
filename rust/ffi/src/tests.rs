@@ -1278,6 +1278,8 @@ fn test_builder_setters_on_null_are_safe() {
     zerobus_sdk_builder_application_name(ptr::null_mut(), s.as_ptr());
     zerobus_sdk_builder_connection_per_stream(ptr::null_mut(), false);
     zerobus_sdk_builder_disable_tls(ptr::null_mut());
+    crate::zerobus_sdk_builder_token_cache_enabled(ptr::null_mut(), false);
+    crate::zerobus_sdk_builder_token_refresh_buffer_ms(ptr::null_mut(), 0);
 }
 
 #[test]
