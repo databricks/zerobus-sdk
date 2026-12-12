@@ -273,7 +273,7 @@ impl<T> OptionsBuffer<T> {
 }
 
 #[test]
-fn test_stream_options_min_size_is_full_size() {
+fn test_stream_options_fields_end_is_full_size() {
     assert_eq!(
         STREAM_CONFIGURATION_OPTIONS_FIELDS_END,
         std::mem::size_of::<CStreamConfigurationOptions>()

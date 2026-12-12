@@ -137,9 +137,11 @@
 
 - `CStreamConfigurationOptions` starts with a new `uintptr_t struct_size`
   field, so a newer header can append fields without breaking an older
-  library. A `struct_size` below the current layout, or a larger struct
-  whose bytes past the current layout are not zero, fails stream creation
-  with a non-retryable error that names the minimum and the given size.
+  library. A `struct_size` below the original layout, or a larger struct
+  whose bytes past the known layout are not zero, fails stream creation
+  with a non-retryable error that names the minimum and the given size. A
+  struct from an older header (at least the minimum) gets defaults for the
+  fields it does not cover.
   `zerobus_get_default_config` now takes a `CStreamConfigurationOptions*`,
   writes only the first `struct_size` bytes, and returns `false` without
   writing for NULL or a too-small `struct_size`. `max_inflight_requests` is
@@ -160,8 +162,7 @@
   `CArrowStreamConfigurationOptions*`, writes only the first `struct_size`
   bytes, and returns `false` for NULL or a too-small `struct_size`.
   `max_inflight_batches` is now `uint64_t`; `ipc_compression` accepts only
-  `ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`,
-  or `ZEROBUS_ARROW_COMPRESSION_ZSTD`. Unknown compression values are rejected
+  the `ZEROBUS_ARROW_COMPRESSION_*` values. Unknown compression values are rejected
   instead of falling back to uncompressed. The `-1` sentinel for
   `stream_paused_max_wait_time_ms` is replaced by
   `has_stream_paused_max_wait_time_ms` and a `uint64_t` value. Migration:
@@ -209,13 +210,12 @@
   `has_max_ingest_payload_bytes` flag and `max_ingest_payload_bytes` value, appended
   at the end. The value is the largest total encoded record size per ingest call, in
   bytes, for JSON and proto records. It applies only when the flag is true; zero is
-  rejected with a non-retryable error. When the flag is false, the core default of
-  10,420,224 bytes applies.
+  rejected with a non-retryable error. A larger ingest call fails with a
+  non-retryable error before any send. When the flag is false, the core
+  default of 10,420,224 bytes applies.
 - Added `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD` (2), which compresses each whole gRPC
   request message with zstd. It is accepted by `ipc_compression`.
 - Added `dictionary_handling` to `CArrowStreamConfigurationOptions` with
   `ZEROBUS_ARROW_DICTIONARY_HYDRATE`, `ZEROBUS_ARROW_DICTIONARY_RESEND`, and
   `ZEROBUS_ARROW_DICTIONARY_DELTA`. The default is Hydrate. Set `reserved0` to 0;
   the library ignores it.
-- An older caller struct (`struct_size` at or above the minimum, which is the original
-  layout) now gets defaults for the fields it does not cover. ABI stays 5.

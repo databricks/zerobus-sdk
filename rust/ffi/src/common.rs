@@ -344,6 +344,7 @@ pub struct CStreamConfigurationOptions {
     pub has_max_ingest_payload_bytes: bool,
     /// Maximum total encoded record bytes per ingest call, for JSON and proto
     /// records. Must be at least 1 when `has_max_ingest_payload_bytes` is true.
+    /// A larger ingest call fails with a non-retryable error before any send.
     pub max_ingest_payload_bytes: u64,
 }
 

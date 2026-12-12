@@ -69,8 +69,9 @@ with a non-retryable error.
 
 `max_ingest_payload_bytes` applies only when `has_max_ingest_payload_bytes` is
 true. It is the largest total encoded record size, in bytes, per ingest call
-for JSON and proto records. Zero is rejected with a non-retryable error. When
-the flag is false, the core default of 10,420,224 bytes applies.
+for JSON and proto records. Zero is rejected with a non-retryable error. A
+larger ingest call fails with a non-retryable error before any send. When the
+flag is false, the core default of 10,420,224 bytes applies.
 
 Zero-initialize `CArrowStreamConfigurationOptions`, set `struct_size`, then
 use `zerobus_arrow_get_default_config` to fill its defaults. The struct follows
