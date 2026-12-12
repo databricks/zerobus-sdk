@@ -38,6 +38,10 @@ fn apply_c_stream_options<'a>(
         } else {
             None
         });
+    let builder = match c.max_ingest_payload_bytes_usize()? {
+        Some(bytes) => builder.max_ingest_payload_bytes(bytes),
+        None => builder,
+    };
 
     // Register the ack callback only when the caller supplied a function pointer.
     if c.ack_on_ack.is_some() || c.ack_on_error.is_some() {

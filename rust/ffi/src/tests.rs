@@ -4,7 +4,7 @@ use crate::arrow::{
 };
 use crate::common::{
     default_stream_configuration_options, read_stream_configuration_options, CHEADERS_MIN_SIZE,
-    STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+    STREAM_CONFIGURATION_OPTIONS_FIELDS_END, STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
 };
 use crate::{
     c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key, validate_sdk_ptr,
@@ -33,8 +33,10 @@ use crate::{
     ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_TOKEN,
 };
 use crate::{
-    ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME, ZEROBUS_ARROW_COMPRESSION_NONE,
-    ZEROBUS_ARROW_COMPRESSION_ZSTD, ZEROBUS_RECORD_TYPE_JSON, ZEROBUS_RECORD_TYPE_PROTO,
+    ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD, ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME,
+    ZEROBUS_ARROW_COMPRESSION_NONE, ZEROBUS_ARROW_COMPRESSION_ZSTD, ZEROBUS_ARROW_DICTIONARY_DELTA,
+    ZEROBUS_ARROW_DICTIONARY_HYDRATE, ZEROBUS_ARROW_DICTIONARY_RESEND, ZEROBUS_RECORD_TYPE_JSON,
+    ZEROBUS_RECORD_TYPE_PROTO,
 };
 use databricks_zerobus_ingest_sdk::{EncodedRecord, HeadersProvider, ZerobusResult};
 use std::ffi::{CStr, CString};
@@ -273,9 +275,9 @@ impl<T> OptionsBuffer<T> {
 }
 
 #[test]
-fn test_stream_options_min_size_is_full_size() {
+fn test_stream_options_fields_end_is_full_size() {
     assert_eq!(
-        STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+        STREAM_CONFIGURATION_OPTIONS_FIELDS_END,
         std::mem::size_of::<CStreamConfigurationOptions>()
     );
 }
@@ -285,11 +287,100 @@ fn test_read_stream_options_exact_size_accepted() {
     let mut options = default_config();
     options.max_inflight_requests = 42;
     options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+    options.has_max_ingest_payload_bytes = true;
+    options.max_ingest_payload_bytes = 654_321;
     let read = unsafe { read_stream_configuration_options(&options) }
         .unwrap()
         .unwrap();
     assert_eq!(read.max_inflight_requests, 42);
     assert_eq!(read.record_type, ZEROBUS_RECORD_TYPE_JSON);
+    assert!(read.has_max_ingest_payload_bytes);
+    assert_eq!(read.max_ingest_payload_bytes, 654_321);
+}
+
+#[test]
+fn test_read_stream_options_min_size_gets_payload_defaults() {
+    let mut buf =
+        OptionsBuffer::<CStreamConfigurationOptions>::new(STREAM_CONFIGURATION_OPTIONS_MIN_SIZE, 0);
+    buf.set(
+        std::mem::offset_of!(CStreamConfigurationOptions, max_inflight_requests),
+        7u64,
+    );
+    buf.set(
+        std::mem::offset_of!(CStreamConfigurationOptions, has_max_ingest_payload_bytes),
+        1u8,
+    );
+    let read = unsafe { read_stream_configuration_options(buf.as_options()) }
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.max_inflight_requests, 7);
+    assert!(
+        !read.has_max_ingest_payload_bytes,
+        "a field past struct_size keeps the default"
+    );
+    assert_eq!(
+        read.max_ingest_payload_bytes,
+        databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INGEST_PAYLOAD_BYTES as u64
+    );
+    assert_eq!(
+        read.max_ingest_payload_bytes_usize().unwrap(),
+        None,
+        "an unset limit must keep the core default"
+    );
+}
+
+#[test]
+fn test_read_sized_struct_does_not_validate_bool_at_size_boundary() {
+    // Use u8 so the invalid byte cannot become a Rust bool.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Bytes {
+        struct_size: usize,
+        flag: u8,
+    }
+
+    let size = std::mem::offset_of!(Bytes, flag);
+    let input = Bytes {
+        struct_size: size,
+        flag: 2,
+    };
+    let defaults = Bytes {
+        struct_size: 0,
+        flag: 0,
+    };
+    let read = unsafe {
+        crate::common::read_sized_struct(&input, size, defaults, "Bytes", &[(size, "flag")], None)
+    }
+    .unwrap();
+    assert_eq!(read.flag, 0);
+}
+
+#[test]
+fn test_stream_max_ingest_payload_bytes_presence_uses_default_or_value() {
+    let mut options = default_config();
+    assert_eq!(options.max_ingest_payload_bytes_usize().unwrap(), None);
+    options.has_max_ingest_payload_bytes = true;
+    options.max_ingest_payload_bytes = 12_345;
+    assert_eq!(
+        options.max_ingest_payload_bytes_usize().unwrap(),
+        Some(12_345)
+    );
+}
+
+#[test]
+fn test_stream_max_ingest_payload_bytes_zero_rejected() {
+    let mut options = default_config();
+    options.has_max_ingest_payload_bytes = true;
+    options.max_ingest_payload_bytes = 0;
+    let message = invalid_argument_message(options.max_ingest_payload_bytes_usize());
+    assert!(
+        message.contains("max_ingest_payload_bytes must be at least 1"),
+        "{message}"
+    );
+    assert!(
+        !ZerobusError::InvalidArgument(message).is_retryable(),
+        "a zero payload limit must be permanent"
+    );
 }
 
 #[test]
@@ -301,7 +392,7 @@ fn test_read_stream_options_null_means_defaults() {
 
 #[test]
 fn test_read_stream_options_older_smaller_layout_rejected() {
-    let size = std::mem::size_of::<CStreamConfigurationOptions>();
+    let size = STREAM_CONFIGURATION_OPTIONS_MIN_SIZE;
     for given in [0, std::mem::size_of::<usize>(), size - 8] {
         let mut options = default_config();
         options.struct_size = given;
@@ -349,6 +440,7 @@ fn test_read_stream_options_bool_byte_above_one_rejected() {
         "recovery",
         "has_stream_paused_max_wait_time_ms",
         "has_callback_max_wait_time_ms",
+        "has_max_ingest_payload_bytes",
     ] {
         let offset = match field {
             "recovery" => std::mem::offset_of!(CStreamConfigurationOptions, recovery),
@@ -356,6 +448,9 @@ fn test_read_stream_options_bool_byte_above_one_rejected() {
                 CStreamConfigurationOptions,
                 has_stream_paused_max_wait_time_ms
             ),
+            "has_max_ingest_payload_bytes" => {
+                std::mem::offset_of!(CStreamConfigurationOptions, has_max_ingest_payload_bytes)
+            }
             _ => std::mem::offset_of!(CStreamConfigurationOptions, has_callback_max_wait_time_ms),
         };
         let mut buf = OptionsBuffer::<CStreamConfigurationOptions>::new(size, 0);
@@ -430,6 +525,60 @@ fn test_create_stream_options_struct_size_zero_rejected() {
 }
 
 #[test]
+fn test_create_stream_zero_max_ingest_payload_bytes_rejected() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let credential = CString::new("credential").unwrap();
+    let mut options = default_config();
+    options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+    options.recovery = false;
+    options.has_max_ingest_payload_bytes = true;
+    options.max_ingest_payload_bytes = 0;
+    let mut result = presumed_success_result();
+    let stream = zerobus_sdk_create_stream(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        credential.as_ptr(),
+        credential.as_ptr(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert_create_invalid_argument(&mut result, "max_ingest_payload_bytes must be at least 1");
+    zerobus_sdk_free(sdk);
+}
+
+#[cfg(feature = "eos")]
+#[test]
+fn test_create_persistent_stream_zero_max_ingest_payload_bytes_rejected() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let credential = CString::new("credential").unwrap();
+    let mut options = default_config();
+    options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+    options.recovery = false;
+    options.has_max_ingest_payload_bytes = true;
+    options.max_ingest_payload_bytes = 0;
+    let mut result = presumed_success_result();
+    let stream = crate::zerobus_sdk_create_persistent_stream(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        credential.as_ptr(),
+        credential.as_ptr(),
+        ptr::null(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert_create_invalid_argument(&mut result, "max_ingest_payload_bytes must be at least 1");
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
 fn test_get_default_config_writes_only_struct_size_bytes() {
     let size = std::mem::size_of::<CStreamConfigurationOptions>();
     let defaults = default_stream_configuration_options();
@@ -458,7 +607,7 @@ fn test_get_default_config_writes_only_struct_size_bytes() {
 #[test]
 fn test_get_default_config_null_or_small_size_returns_false() {
     assert!(!zerobus_get_default_config(ptr::null_mut()));
-    let size = std::mem::size_of::<CStreamConfigurationOptions>();
+    let size = STREAM_CONFIGURATION_OPTIONS_MIN_SIZE;
     for struct_size in [0, size - 8] {
         let mut buf = OptionsBuffer::<CStreamConfigurationOptions>::new(struct_size, 0xAA);
         let before = buf.0;
@@ -477,7 +626,7 @@ fn default_arrow_config() -> CArrowStreamConfigurationOptions {
 }
 
 #[test]
-fn test_arrow_options_min_size_ends_at_last_field() {
+fn test_arrow_options_min_size_ends_at_original_last_field() {
     assert_eq!(
         ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
         std::mem::offset_of!(
@@ -494,17 +643,102 @@ fn test_read_arrow_options_exact_size_accepted() {
     options.ipc_compression = ZEROBUS_ARROW_COMPRESSION_NONE;
     options.has_stream_paused_max_wait_time_ms = true;
     options.stream_paused_max_wait_time_ms = 321;
+    options.dictionary_handling = ZEROBUS_ARROW_DICTIONARY_RESEND;
     let read = unsafe { read_arrow_stream_configuration_options(&options) }
         .unwrap()
         .unwrap();
     assert_eq!(read.max_inflight_batches, 42);
     assert_eq!(read.ipc_compression, ZEROBUS_ARROW_COMPRESSION_NONE);
     assert_eq!(crate::arrow::c_to_stream_paused_ms(&read), Some(321));
+    assert_eq!(read.dictionary_handling, ZEROBUS_ARROW_DICTIONARY_RESEND);
+}
+
+// The ABI-5 sizeof: an old caller's `reserved0` tail padding may hold garbage.
+#[test]
+fn test_read_arrow_options_abi5_size_with_garbage_padding_accepted() {
+    let size = 96; // ARROW_STREAM_CONFIGURATION_OPTIONS_ABI5_SIZE
+    let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(size, 0);
+    let padding = std::mem::offset_of!(CArrowStreamConfigurationOptions, reserved0);
+    buf.0[padding..padding + 7].fill(0xAA);
+    buf.set(
+        std::mem::offset_of!(CArrowStreamConfigurationOptions, max_inflight_batches),
+        7_u64,
+    );
+    buf.set(
+        std::mem::offset_of!(CArrowStreamConfigurationOptions, dictionary_handling),
+        ZEROBUS_ARROW_DICTIONARY_RESEND,
+    );
+    let read = unsafe { read_arrow_stream_configuration_options(buf.as_options()) }
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.max_inflight_batches, 7);
+    assert_eq!(read.reserved0, [0; 7], "padding garbage keeps the default");
+    assert_eq!(
+        read.dictionary_handling, ZEROBUS_ARROW_DICTIONARY_HYDRATE,
+        "a field past struct_size keeps the default"
+    );
+}
+
+#[test]
+fn test_read_arrow_options_partial_padding_keeps_defaults() {
+    for size in [
+        ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+        ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE + 3,
+    ] {
+        let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(size, 0);
+        buf.set(
+            std::mem::offset_of!(CArrowStreamConfigurationOptions, max_inflight_batches),
+            7_u64,
+        );
+        let read = unsafe { read_arrow_stream_configuration_options(buf.as_options()) }
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.max_inflight_batches, 7);
+        assert_eq!(read.dictionary_handling, ZEROBUS_ARROW_DICTIONARY_HYDRATE);
+    }
+}
+
+#[test]
+fn test_arrow_dictionary_handling_constants_map_to_core_values() {
+    assert_eq!(
+        crate::arrow::c_to_dictionary_handling(ZEROBUS_ARROW_DICTIONARY_HYDRATE).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowDictionaryHandling::Hydrate
+    );
+    assert_eq!(
+        crate::arrow::c_to_dictionary_handling(ZEROBUS_ARROW_DICTIONARY_RESEND).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowDictionaryHandling::Resend
+    );
+    assert_eq!(
+        crate::arrow::c_to_dictionary_handling(ZEROBUS_ARROW_DICTIONARY_DELTA).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowDictionaryHandling::Delta
+    );
+}
+
+#[test]
+fn test_arrow_dictionary_handling_unknown_value_rejected() {
+    let message = invalid_argument_message(crate::arrow::c_to_dictionary_handling(3));
+    assert!(message.contains("3"), "{message}");
+    assert!(
+        message.contains("ZEROBUS_ARROW_DICTIONARY_HYDRATE (0)"),
+        "{message}"
+    );
+    assert!(
+        message.contains("ZEROBUS_ARROW_DICTIONARY_RESEND (1)"),
+        "{message}"
+    );
+    assert!(
+        message.contains("ZEROBUS_ARROW_DICTIONARY_DELTA (2)"),
+        "{message}"
+    );
+    assert!(
+        !ZerobusError::InvalidArgument(message).is_retryable(),
+        "unknown dictionary_handling must be permanent"
+    );
 }
 
 #[test]
 fn test_read_arrow_options_smaller_layout_rejected() {
-    let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    let size = ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE;
     for given in [0, std::mem::size_of::<usize>(), size - 8] {
         let mut options = default_arrow_config();
         options.struct_size = given;
@@ -599,6 +833,40 @@ fn test_create_arrow_stream_options_struct_size_zero_rejected() {
 }
 
 #[test]
+fn test_create_arrow_stream_unknown_dictionary_handling_rejected() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let credential = CString::new("credential").unwrap();
+    let schema = arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "id",
+        arrow_schema::DataType::Int64,
+        false,
+    )]);
+    let mut schema_bytes = Vec::new();
+    arrow_ipc::writer::StreamWriter::try_new(&mut schema_bytes, &schema)
+        .unwrap()
+        .finish()
+        .unwrap();
+    let mut options = default_arrow_config();
+    options.recovery = false;
+    options.dictionary_handling = 3;
+    let mut result = presumed_success_result();
+    let stream = zerobus_sdk_create_arrow_stream(
+        sdk,
+        table.as_ptr(),
+        schema_bytes.as_ptr(),
+        schema_bytes.len(),
+        credential.as_ptr(),
+        credential.as_ptr(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert_create_invalid_argument(&mut result, "Unknown dictionary_handling 3");
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
 fn test_get_default_arrow_config_writes_only_struct_size_bytes() {
     let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
     let defaults = default_arrow_stream_configuration_options();
@@ -626,7 +894,7 @@ fn test_get_default_arrow_config_writes_only_struct_size_bytes() {
 #[test]
 fn test_get_default_arrow_config_null_or_small_size_returns_false() {
     assert!(!zerobus_arrow_get_default_config(ptr::null_mut()));
-    let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
+    let size = ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE;
     for struct_size in [0, size - 8] {
         let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(struct_size, 0xAA);
         let before = buf.0;
@@ -649,6 +917,10 @@ fn test_arrow_compression_unknown_value_rejected() {
         crate::arrow::c_to_compression(ZEROBUS_ARROW_COMPRESSION_ZSTD).unwrap(),
         databricks_zerobus_ingest_sdk::ArrowCompression::IpcZstd
     );
+    assert_eq!(
+        crate::arrow::c_to_compression(ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD).unwrap(),
+        databricks_zerobus_ingest_sdk::ArrowCompression::GrpcZstd
+    );
     let message = invalid_argument_message(crate::arrow::c_to_compression(999));
     assert!(message.contains("999"), "{message}");
     assert!(
@@ -661,6 +933,10 @@ fn test_arrow_compression_unknown_value_rejected() {
     );
     assert!(
         message.contains("ZEROBUS_ARROW_COMPRESSION_ZSTD"),
+        "{message}"
+    );
+    assert!(
+        message.contains("ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD"),
         "{message}"
     );
 }
@@ -2398,6 +2674,55 @@ fn test_headers_provider_invalid_struct_size_is_rejected() {
     }
 }
 
+// The callback reports an invalid struct_size and a retryable error message;
+// the size gate must win. `get_headers` frees the message itself before
+// returning the error.
+extern "C" fn headers_with_invalid_size_and_retryable_error(
+    user_data: *mut std::ffi::c_void,
+    out: *mut CHeaders,
+) {
+    let size = unsafe { *(user_data as *const usize) };
+    unsafe {
+        std::ptr::write(
+            out,
+            CHeaders {
+                struct_size: size,
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: zerobus_alloc_retryable_error_message(ptr::null(), 0),
+            },
+        )
+    }
+}
+
+#[test]
+fn test_headers_provider_invalid_struct_size_is_checked_before_error_message() {
+    let size = std::mem::size_of::<CHeaders>() + 1;
+    let provider = CallbackHeadersProvider::new(
+        headers_with_invalid_size_and_retryable_error,
+        (&size as *const usize).cast_mut().cast(),
+        None,
+    );
+    let error = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(provider.get_headers())
+        .expect_err("an invalid struct_size must be rejected even with an error message");
+    assert!(
+        !error.is_retryable(),
+        "an invalid struct_size must be permanent even with a retryable message: {error:?}"
+    );
+    match error {
+        ZerobusError::InvalidArgument(message) => assert!(
+            message.contains(&format!(
+                "CHeaders.struct_size is {size}; expected {CHEADERS_MIN_SIZE}..={}",
+                std::mem::size_of::<CHeaders>()
+            )),
+            "{message}"
+        ),
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+}
+
 // The callback leaves `struct_size` as the SDK set it and writes only the
 // fields. A `-bin` value is base64 text and must pass through as given.
 #[test]
@@ -2465,7 +2790,7 @@ fn test_free_headers_does_not_touch_fields_past_struct_size() {
     let headers_offset = std::mem::offset_of!(CHeaders, headers);
     let count_offset = std::mem::offset_of!(CHeaders, count);
     // (struct_size, frees the array) for sizes that cover less than the whole struct.
-    for (struct_size, frees_array) in [(0, false), (headers_offset, false), (count_offset, true)] {
+    for (struct_size, frees_array) in [(headers_offset, false), (count_offset, true)] {
         // A zeroed element, so a read of the uncovered `count` would loop out of bounds.
         let array = crate::zerobus_alloc_header_array(1);
         let mut c_headers = CHeaders {
@@ -2482,7 +2807,37 @@ fn test_free_headers_does_not_touch_fields_past_struct_size() {
         if !frees_array {
             unsafe { libc::free(array.cast()) };
         }
+        assert_eq!(
+            c_headers.error_message as usize, UNTOUCHED_PTR,
+            "error_message below CHEADERS_MIN_SIZE must not be freed"
+        );
     }
+}
+
+// A size covering the count but not `error_message` frees the counted array;
+// the message gate is CHEADERS_MIN_SIZE, not the end of `count`. Freeing the
+// `UNTOUCHED_PTR` message would crash, so the test proves the gate.
+#[test]
+fn test_free_headers_size_covers_count_but_not_error_message() {
+    let count_end = std::mem::offset_of!(CHeaders, count) + std::mem::size_of::<usize>();
+    let array = crate::zerobus_alloc_header_array(1);
+    unsafe {
+        *array = CHeader {
+            key: zerobus_alloc_cstring(b"key".as_ptr(), 3),
+            value: zerobus_alloc_cstring(b"value".as_ptr(), 5),
+        };
+    }
+    let mut c_headers = CHeaders {
+        struct_size: count_end,
+        headers: array,
+        count: 1,
+        error_message: UNTOUCHED_PTR as *mut std::ffi::c_char,
+    };
+    zerobus_free_headers(&mut c_headers);
+    assert_eq!(
+        c_headers.error_message as usize, UNTOUCHED_PTR,
+        "error_message below CHEADERS_MIN_SIZE must not be freed"
+    );
 }
 
 // ========================================================================
@@ -3870,6 +4225,17 @@ fn drain_result(result: &mut CResult) -> (bool, bool, String) {
         s
     };
     (result.success, result.is_retryable, msg)
+}
+
+fn assert_create_invalid_argument(result: &mut CResult, expected: &str) {
+    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+    let (success, is_retryable, message) = drain_result(result);
+    assert!(!success);
+    assert!(!is_retryable);
+    assert!(
+        message.contains(expected),
+        "unexpected error message: {message}"
+    );
 }
 
 // Asserts a create call rejected zero-`struct_size` options: failed,
