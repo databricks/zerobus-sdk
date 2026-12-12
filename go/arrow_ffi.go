@@ -134,7 +134,8 @@ typedef struct CIdpToken {
 
 typedef CIdpToken (*IdpTokenSupplierCallback)(void *user_data);
 
-// Struct kinds for the structs mirrored above; values must match zerobus.h.
+// Struct kinds for the C structs mirrored in this preamble; values must match
+// zerobus.h.
 #define ZEROBUS_STRUCT_RESULT 1
 #define ZEROBUS_STRUCT_HEADER 5
 #define ZEROBUS_STRUCT_HEADERS 6
@@ -221,8 +222,8 @@ import (
 	"unsafe"
 )
 
-// ffiArrowMirrorStructSizes returns the compile-time sizes of the Arrow C
-// structs mirrored in arrow_ffi.go's cgo preamble, keyed by their
+// ffiArrowMirrorStructSizes returns the compile-time sizes of the C structs
+// mirrored in arrow_ffi.go's cgo preamble, keyed by their
 // ZEROBUS_STRUCT_* kind. The mirror-size test compares them with what the
 // native library reports, so a preamble drift fails instead of corrupting the
 // native call.
