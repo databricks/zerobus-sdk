@@ -35,8 +35,9 @@ using zerobus::HeadersProvider;
 // a provider wrapped that way, then release it via the FFI's free trampoline.
 zerobus::CHeaders run_trampoline(std::shared_ptr<HeadersProvider> provider) {
   auto* owned = new std::shared_ptr<HeadersProvider>(std::move(provider));
-  zerobus::CHeaders out =
-      zerobus::detail::zerobus_cpp_headers_trampoline(owned);
+  zerobus::CHeaders out{};
+  out.struct_size = sizeof(out);
+  zerobus::detail::zerobus_cpp_headers_trampoline(owned, &out);
   zerobus::detail::zerobus_cpp_headers_free(owned);
   return out;
 }
@@ -105,7 +106,7 @@ int main() {
       }
     }
     // Freed by the Rust core's allocator, exactly as in production.
-    zerobus_free_headers(out);
+    zerobus_free_headers(&out);
   }
 
   // Empty map: null array, zero count, no error.
@@ -116,7 +117,7 @@ int main() {
         out.error_message != nullptr) {
       fail("empty provider did not yield an empty, error-free CHeaders");
     }
-    zerobus_free_headers(out);
+    zerobus_free_headers(&out);
   }
 
   // Retryable ZerobusException: the message goes through
@@ -149,7 +150,7 @@ int main() {
       fail("retryable provider still returned a header array");
     }
     zerobus_free_error_message(marked);
-    zerobus_free_headers(out);
+    zerobus_free_headers(&out);
   }
 
   // Non-retryable ZerobusException: the message passes through unchanged, so
@@ -165,7 +166,7 @@ int main() {
     if (out.headers != nullptr) {
       fail("non-retryable provider still returned a header array");
     }
-    zerobus_free_headers(out);
+    zerobus_free_headers(&out);
   }
 
   // Throwing provider: message surfaces via error_message, no exception
@@ -180,7 +181,7 @@ int main() {
     if (out.headers != nullptr) {
       fail("throwing provider still returned a header array");
     }
-    zerobus_free_headers(out);
+    zerobus_free_headers(&out);
   }
 
   // Embedded-NUL header value is rejected, not truncated.
@@ -194,16 +195,18 @@ int main() {
     if (out.headers != nullptr) {
       fail("embedded-NUL header still returned a header array");
     }
-    zerobus_free_headers(out);
+    zerobus_free_headers(&out);
   }
 
   // Null user_data: error, not a crash.
   {
-    CHeaders out = zerobus_cpp_headers_trampoline(nullptr);
+    CHeaders out{};
+    out.struct_size = sizeof(out);
+    zerobus_cpp_headers_trampoline(nullptr, &out);
     if (out.error_message == nullptr) {
       fail("null user_data did not set an error_message");
     }
-    zerobus_free_headers(out);
+    zerobus_free_headers(&out);
   }
 
   if (g_failures != 0) {

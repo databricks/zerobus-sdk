@@ -59,12 +59,13 @@ void test_trampoline_dispatches_and_free_destroys() {
   provider.reset();  // Only the heap copy keeps it alive now.
   check("provider alive while FFI owns it", *destroyed == false);
 
-  zerobus::CHeaders headers =
-      zerobus::detail::zerobus_cpp_headers_trampoline(user_data);
+  zerobus::CHeaders headers{};
+  headers.struct_size = sizeof(headers);
+  zerobus::detail::zerobus_cpp_headers_trampoline(user_data, &headers);
   check("trampoline reported no error", headers.error_message == nullptr);
   check("trampoline returned one header", headers.count == 1);
   check("get_headers was called", raw->calls == 1);
-  zerobus::zerobus_free_headers(headers);
+  zerobus::zerobus_free_headers(&headers);
 
   // The FFI's free callback destroys the provider (last owner dropped).
   zerobus::detail::zerobus_cpp_headers_free(user_data);
@@ -73,10 +74,11 @@ void test_trampoline_dispatches_and_free_destroys() {
 
 // A null user_data must be handled, not dereferenced.
 void test_null_user_data() {
-  zerobus::CHeaders headers =
-      zerobus::detail::zerobus_cpp_headers_trampoline(nullptr);
+  zerobus::CHeaders headers{};
+  headers.struct_size = sizeof(headers);
+  zerobus::detail::zerobus_cpp_headers_trampoline(nullptr, &headers);
   check("null user_data => error reported", headers.error_message != nullptr);
-  zerobus::zerobus_free_headers(headers);
+  zerobus::zerobus_free_headers(&headers);
 
   // Freeing null is a no-op (delete nullptr); reaching the end is the
   // assertion.

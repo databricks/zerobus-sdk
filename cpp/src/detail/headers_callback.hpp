@@ -13,7 +13,7 @@ namespace detail {
 /// `zerobus_free_headers` can release them (keys/values via the C string
 /// allocator, the array via `malloc`). Exceptions are caught and reported via
 /// `CHeaders.error_message`.
-extern "C" CHeaders zerobus_cpp_headers_trampoline(void* user_data);
+extern "C" void zerobus_cpp_headers_trampoline(void* user_data, CHeaders* out);
 
 /// C trampoline matching the FFI's provider `free_user_data` callback. Deletes
 /// the heap-allocated `std::shared_ptr<HeadersProvider>` that `user_data`

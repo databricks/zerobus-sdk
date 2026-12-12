@@ -90,6 +90,8 @@
 
 ### Internal Changes
 
+- The SDK now mirrors the native ABI 5 headers layout; no API or behavior change.
+
 - Updated the result mirror for native ABI 4. The SDK expects native ABI
   version 4 for the new `CResult` layout; no API or behavior change.
 - The gRPC native mirror sets `StructSize`, passes `MaxInflightRequests` as

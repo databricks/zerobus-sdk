@@ -10,6 +10,7 @@ package zerobus
 
 #include <stdlib.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include <string.h>
 
@@ -33,12 +34,13 @@ typedef struct CHeader {
 } CHeader;
 
 typedef struct CHeaders {
+    uintptr_t struct_size;
     CHeader *headers;
     uintptr_t count;
     char *error_message;
 } CHeaders;
 
-typedef CHeaders (*HeadersProviderCallback)(void *user_data);
+typedef void (*HeadersProviderCallback)(void *user_data, CHeaders *out);
 typedef void (*HeadersProviderFreeCallback)(void *user_data);
 
 // Arrow stream opaque handle.
@@ -78,16 +80,21 @@ extern void goFreeHeadersProvider(uintptr_t handle);
 // C callback wrapper for arrow streams — calls the same Go function as the
 // regular stream callback. We define it here as a static so it exists in this
 // translation unit without conflicting with ffi.go's cHeadersCallback.
-static CHeaders cArrowHeadersCallback(void *userData) {
-    CHeader   *headers = NULL;
-    uintptr_t  count   = 0;
-    char      *error   = NULL;
+static void cArrowHeadersCallback(void *userData, CHeaders *out) {
+    if (out == NULL) return;
+    uintptr_t size = out->struct_size;
+    if (size < sizeof(out->struct_size)) return;
+    if (size > sizeof(CHeaders)) size = sizeof(CHeaders);
+    out->struct_size = size;
+    // The original fields are required; later fields may be absent.
+    if (size < offsetof(CHeaders, error_message) + sizeof(out->error_message)) return;
+    CHeader *headers = NULL;
+    uintptr_t count = 0;
+    char *error = NULL;
     goGetHeaders((uintptr_t)userData, &headers, &count, &error);
-    CHeaders result;
-    result.headers       = headers;
-    result.count         = count;
-    result.error_message = error;
-    return result;
+    out->headers = headers;
+    out->count = count;
+    out->error_message = error;
 }
 
 // Same as ffi.go's cFreeHeadersProvider; a distinct static keeps this
@@ -129,6 +136,8 @@ typedef CIdpToken (*IdpTokenSupplierCallback)(void *user_data);
 
 // Struct kinds for the Arrow structs mirrored above; values must match
 // zerobus.h.
+#define ZEROBUS_STRUCT_HEADER 5
+#define ZEROBUS_STRUCT_HEADERS 6
 #define ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS 7
 #define ZEROBUS_STRUCT_ARROW_BATCH_ARRAY 8
 extern uintptr_t zerobus_ffi_struct_size(int32_t kind);
@@ -218,6 +227,8 @@ import (
 // native call.
 func ffiArrowMirrorStructSizes() map[int32]uintptr {
 	return map[int32]uintptr{
+		int32(C.ZEROBUS_STRUCT_HEADER):                             uintptr(C.sizeof_CHeader),
+		int32(C.ZEROBUS_STRUCT_HEADERS):                            uintptr(C.sizeof_CHeaders),
 		int32(C.ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS): uintptr(C.sizeof_CArrowStreamConfigurationOptions),
 		int32(C.ZEROBUS_STRUCT_ARROW_BATCH_ARRAY):                  uintptr(C.sizeof_CArrowBatchArray),
 	}

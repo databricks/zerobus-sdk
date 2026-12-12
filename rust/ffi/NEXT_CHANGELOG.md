@@ -89,8 +89,8 @@
 
 ### Documentation
 
-- Documented that the SDK frees the `CHeaders` a headers provider callback
-  returns, and which allocation helpers its array and strings must come from.
+- Documented that the SDK frees the contents a headers provider callback puts
+  in `CHeaders`, and which allocation helpers its array and strings must use.
 
 ### Internal Changes
 
@@ -123,6 +123,11 @@
   `count` of 0.
 
 ### Breaking Changes
+
+- `CHeaders` now starts with `struct_size`; the headers callback writes to an
+  output pointer, and `zerobus_free_headers` takes a pointer. Migration: write
+  only fields covered by the supplied size, set `struct_size` to the size
+  written, and pass the struct address to `zerobus_free_headers`; expect ABI 5.
 
 - `CResult` now starts with `struct_size`. Migration: zero-initialize each
   result and set `struct_size = sizeof(CResult)` before each call; expect ABI 4.
@@ -170,6 +175,9 @@
 
 ### API Changes
 
+- Headers callbacks use a size-bounded output buffer, allowing fields to be
+  appended. `CHeader` remains fixed because it is stored in arrays.
+
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 
 - Added the additive `zerobus_sdk_create_stream_with_pat` and
@@ -185,8 +193,7 @@
 - Added the opaque `CZerobusPersistentStream` type and the persistent stream functions
   listed above, behind the new off-by-default `eos` feature. `zerobus.h` declares them
   under `#if defined(ZEROBUS_EOS)`, and no existing declaration changes.
-- Added `zerobus_alloc_retryable_error_message`. The `zerobus.h` change is
-  additive; `CHeaders` keeps its layout.
+- Added `zerobus_alloc_retryable_error_message` to mark temporary errors.
 - Added version and layout queries: `zerobus_ffi_version` returns the library
   version as a static string; `zerobus_ffi_abi_version` returns the ABI version
   (`ZEROBUS_FFI_ABI_VERSION`, starting at 1, bumped only on a breaking struct

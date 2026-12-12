@@ -10,6 +10,7 @@ package zerobus
 
 #include <stdlib.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include <string.h>
 
@@ -46,12 +47,13 @@ typedef struct CHeader {
 } CHeader;
 
 typedef struct CHeaders {
+    uintptr_t struct_size;
     struct CHeader *headers;
     uintptr_t count;
     char *error_message;
 } CHeaders;
 
-typedef struct CHeaders (*HeadersProviderCallback)(void *user_data);
+typedef void (*HeadersProviderCallback)(void *user_data, CHeaders *out);
 
 // Ack callback function pointers, mirroring the C FFI struct. The Go SDK has no
 // ack-callback API yet and leaves these null; they exist only to keep the struct
@@ -180,7 +182,7 @@ extern bool zerobus_get_default_config(CStreamConfigurationOptions* out);
 
 extern char* zerobus_alloc_cstring(const uint8_t* data, uintptr_t len);
 extern CHeader* zerobus_alloc_header_array(uintptr_t count);
-extern void zerobus_free_headers(CHeaders headers);
+extern void zerobus_free_headers(CHeaders *headers);
 
 // Go functions exported to C. Each takes the cgo.Handle as an integer: Go must
 // never hold a handle in a pointer-typed variable (see the runtime/cgo docs), so
@@ -189,19 +191,21 @@ extern void goGetHeaders(uintptr_t handle, CHeader** headers, uintptr_t* count, 
 extern void goFreeHeadersProvider(uintptr_t handle);
 
 // C callback that matches the HeadersProviderCallback signature
-static CHeaders cHeadersCallback(void* userData) {
-    CHeader* headers = NULL;
+static void cHeadersCallback(void *userData, CHeaders *out) {
+    if (out == NULL) return;
+    uintptr_t size = out->struct_size;
+    if (size < sizeof(out->struct_size)) return;
+    if (size > sizeof(CHeaders)) size = sizeof(CHeaders);
+    out->struct_size = size;
+    // The original fields are required; later fields may be absent.
+    if (size < offsetof(CHeaders, error_message) + sizeof(out->error_message)) return;
+    CHeader *headers = NULL;
     uintptr_t count = 0;
-    char* error = NULL;
-
-    // Call Go function
+    char *error = NULL;
     goGetHeaders((uintptr_t)userData, &headers, &count, &error);
-
-    CHeaders result;
-    result.headers = headers;
-    result.count = count;
-    result.error_message = error;
-    return result;
+    out->headers = headers;
+    out->count = count;
+    out->error_message = error;
 }
 
 // C callback matching HeadersProviderFreeCallback; deletes the cgo.Handle so the
@@ -351,7 +355,7 @@ import (
 
 // expectedFfiAbiVersion is the ABI version this SDK is built against; it must
 // match the ZEROBUS_FFI_ABI_VERSION define in zerobus.h.
-const expectedFfiAbiVersion = uint32(4)
+const expectedFfiAbiVersion = uint32(5)
 
 var (
 	ffiAbiCheckOnce sync.Once
@@ -675,7 +679,8 @@ func goGetHeaders(handle C.uintptr_t, headers **C.CHeader, count *C.uintptr_t, e
 			// that were set. C.CString would have cut the string at the NUL and
 			// sent the rest, so reject it. The message names only the key: the
 			// value may be a credential.
-			C.zerobus_free_headers(C.CHeaders{headers: cHeaders, count: C.uintptr_t(idx)})
+			partial := C.CHeaders{struct_size: C.sizeof_CHeaders, headers: cHeaders, count: C.uintptr_t(idx)}
+			C.zerobus_free_headers(&partial)
 			*errorMsg = ffiErrorCString(fmt.Sprintf("HeadersProvider returned header %q with a NUL byte in its name or value", key))
 			return
 		}

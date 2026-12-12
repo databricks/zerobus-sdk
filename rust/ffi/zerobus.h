@@ -162,7 +162,7 @@ namespace zerobus {
  * ABI version of the C API. Bumped only on a breaking change to a struct
  * layout or a function signature; additive changes keep the value.
  */
-#define ZEROBUS_FFI_ABI_VERSION 4
+#define ZEROBUS_FFI_ABI_VERSION 5
 
 /**
  * Feature bit for the personal access token entry points (the `pat-auth`
@@ -228,7 +228,10 @@ namespace zerobus {
 /**
  * A single header key-value pair for C FFI.
  *
+ * Its layout is fixed forever; a new field means a new struct and new functions.
  * `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
+ * Values for keys ending in `-bin` must be standard base64 text, padded or
+ * unpadded. The SDK decodes them; raw binary values are not supported.
  */
 typedef struct CHeader {
   char *key;
@@ -236,7 +239,14 @@ typedef struct CHeader {
 } CHeader;
 
 /**
- * A collection of headers returned from the headers provider callback.
+ * A collection of headers filled by the headers provider callback.
+ *
+ * The SDK zeroes this buffer and sets `struct_size` to its size before the
+ * callback. Write only fields fully covered by that size. Set `struct_size`
+ * to the size written, at most the supplied size; leaving it unchanged means
+ * the whole supplied buffer was written. The minimum is the end of
+ * `error_message`. An invalid returned size fails the callback; cleanup uses
+ * only complete fields covered by that size, capped at the supplied buffer size.
  *
  * `error_message` is null on success. A plain message reports a permanent
  * error; a message built by `zerobus_alloc_retryable_error_message` reports a
@@ -246,10 +256,11 @@ typedef struct CHeader {
  *
  * `headers` must come from `zerobus_alloc_header_array`, and `error_message`
  * from `zerobus_alloc_cstring` or `zerobus_alloc_retryable_error_message`. The
- * SDK takes ownership of the whole `CHeaders` and frees it after each call, so
- * the callback must not free it or return static or shared memory.
+ * SDK owns and frees these contents after each call, not the struct itself.
+ * The callback must not free them or use static or shared memory.
  */
 typedef struct CHeaders {
+  uintptr_t struct_size;
   struct CHeader *headers;
   uintptr_t count;
   char *error_message;
@@ -332,13 +343,12 @@ typedef struct CResult {
 
 /**
  * Function pointer type for the headers provider callback.
- * The callback should return a CHeaders struct.
+ * Fill the SDK-owned `out` buffer using the `CHeaders` size contract.
  * A plain `error_message` reports a permanent error; one built with
  * `zerobus_alloc_retryable_error_message` reports a temporary error the SDK
  * retries when recovery is enabled.
- * The SDK frees the returned CHeaders (see `CHeaders`); the callback must not.
  */
-typedef struct CHeaders (*HeadersProviderCallback)(void *user_data);
+typedef void (*HeadersProviderCallback)(void *user_data, struct CHeaders *out);
 
 /**
  * The result of an IdP token callback.
@@ -614,9 +624,13 @@ char *zerobus_alloc_cstring(const uint8_t *data, uintptr_t len);
 char *zerobus_alloc_retryable_error_message(const uint8_t *data, uintptr_t len);
 
 /**
- * Free headers returned from callback
+ * Free the contents of `headers`, not the caller-owned struct. Null is a no-op.
+ * Read only complete fields covered by `struct_size`, capped at this library's
+ * struct size even if the reported size is invalid. Without a complete count,
+ * the array itself is freed but its elements cannot be identified and are leaked.
+ * The caller must supply valid pointers in each covered field.
  */
-void zerobus_free_headers(struct CHeaders headers);
+void zerobus_free_headers(struct CHeaders *headers);
 
 /**
  * Creates an Arrow Flight stream authenticated with OAuth client credentials.
