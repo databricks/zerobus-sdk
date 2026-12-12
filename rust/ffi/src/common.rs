@@ -175,10 +175,10 @@ pub struct CRecordArray {
 }
 
 impl CResult {
-    /// Base for library-provided results: every byte zeroed, including tail
-    /// padding, and `struct_size` at `CRESULT_FIELDS_END`, the end of the last
-    /// field the library writes. A caller reads a field only when the
-    /// callback's `struct_size` covers the field's end.
+    /// Base for library-provided results: all fields zeroed and `struct_size`
+    /// at `CRESULT_FIELDS_END`, the end of the last field the library writes.
+    /// Padding is not part of the contract: a caller reads a field only when
+    /// the callback's `struct_size` covers the field's end.
     pub(crate) fn zeroed() -> Self {
         let mut result: Self = unsafe { std::mem::zeroed() };
         result.struct_size = CRESULT_FIELDS_END;
