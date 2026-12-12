@@ -42,6 +42,15 @@ zerobus::CHeaders run_trampoline(std::shared_ptr<HeadersProvider> provider) {
   return out;
 }
 
+// Same as run_trampoline, but the caller owns `out`, so it can set any
+// struct_size.
+void run_trampoline_into(std::shared_ptr<HeadersProvider> provider,
+                         zerobus::CHeaders* out) {
+  auto* owned = new std::shared_ptr<HeadersProvider>(std::move(provider));
+  zerobus::detail::zerobus_cpp_headers_trampoline(owned, out);
+  zerobus::detail::zerobus_cpp_headers_free(owned);
+}
+
 // Returns a caller-set map.
 class MapProvider : public HeadersProvider {
  public:
@@ -207,6 +216,53 @@ int main() {
       fail("null user_data did not set an error_message");
     }
     zerobus_free_headers(&out);
+  }
+
+  // Larger struct_size (a newer core): the wrapper clamps it to sizeof, fills
+  // its own fields, and leaves the extra bytes zero.
+  {
+    struct Oversized {
+      CHeaders headers;
+      unsigned char tail[16];
+    };
+    static_assert(offsetof(Oversized, tail) == sizeof(CHeaders),
+                  "tail must follow CHeaders");
+    Oversized buf{};
+    buf.headers.struct_size = sizeof(CHeaders) + sizeof(buf.tail);
+    auto provider = std::make_shared<MapProvider>();
+    provider->headers = {{"X-Custom", "v1"}};
+    run_trampoline_into(provider, &buf.headers);
+    if (buf.headers.struct_size != sizeof(CHeaders)) {
+      fail("oversized struct_size was not clamped to sizeof(CHeaders)");
+    }
+    if (buf.headers.count != 1 || buf.headers.headers == nullptr ||
+        buf.headers.error_message != nullptr) {
+      fail("oversized struct_size did not fill the known fields");
+    }
+    for (unsigned char b : buf.tail) {
+      if (b != 0) {
+        fail("trampoline wrote past sizeof(CHeaders)");
+        break;
+      }
+    }
+    zerobus_free_headers(&buf.headers);
+  }
+
+  // Smaller struct_size, ending before error_message: the wrapper reports that
+  // size back and leaves the fields untouched.
+  {
+    CHeaders out{};
+    out.struct_size = offsetof(CHeaders, error_message);
+    auto provider = std::make_shared<MapProvider>();
+    provider->headers = {{"X-Custom", "v1"}};
+    run_trampoline_into(provider, &out);
+    if (out.struct_size != offsetof(CHeaders, error_message)) {
+      fail("undersized struct_size was not reported back unchanged");
+    }
+    if (out.headers != nullptr || out.count != 0 ||
+        out.error_message != nullptr) {
+      fail("undersized struct_size still wrote fields");
+    }
   }
 
   if (g_failures != 0) {
