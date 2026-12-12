@@ -50,6 +50,7 @@ typedef struct CArrowStream { uint8_t _private[0]; } CArrowStream;
 #define ZEROBUS_ARROW_COMPRESSION_NONE -1
 #define ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME 0
 #define ZEROBUS_ARROW_COMPRESSION_ZSTD 1
+#define ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD 2
 typedef struct CArrowStreamConfigurationOptions {
     uintptr_t struct_size;
     uint64_t  max_inflight_batches;
