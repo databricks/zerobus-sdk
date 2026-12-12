@@ -1068,11 +1068,14 @@ fn test_sdk_arc_survives_handle_free() {
 // the SDK it cloned and call back exactly once.
 #[test]
 fn test_async_creates_call_back_after_sdk_free() {
-    extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            *out = CHeaders {
+                struct_size: std::mem::size_of::<CHeaders>(),
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: ptr::null_mut(),
+            };
         }
     }
 
@@ -1316,11 +1319,17 @@ fn test_create_arrow_stream_failure_preserves_typed_error() {
 
 #[test]
 fn test_arrow_create_empty_schema_is_non_retryable() {
-    extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
     let (sdk, result) = build_via_c_builder("http://127.0.0.1:1", "http://127.0.0.1:1", None, None);
@@ -1427,11 +1436,17 @@ fn test_create_stream_async_reports_completion_error_via_callback() {
 
 #[test]
 fn test_create_stream_with_headers_provider_async_reports_completion_error_via_callback() {
-    extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
 
@@ -1957,11 +1972,17 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     ) {
     }
 
-    extern "C" fn headers_cb(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn headers_cb(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
 
@@ -2353,11 +2374,17 @@ fn test_zerobus_free_error_message_valid() {
 
 #[test]
 fn test_callback_headers_provider_sequential() {
-    extern "C" fn test_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn test_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
 
@@ -2374,7 +2401,7 @@ fn test_callback_headers_provider_sequential() {
 
 #[test]
 fn test_callback_headers_provider_returns_headers() {
-    extern "C" fn test_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
+    extern "C" fn test_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
         // Allocate with the FFI helpers, so zerobus_free_headers frees them
         // with the matching allocator.
         let key = b"Authorization";
@@ -2387,10 +2414,16 @@ fn test_callback_headers_provider_returns_headers() {
             };
         }
 
-        CHeaders {
-            headers,
-            count: 1,
-            error_message: ptr::null_mut(),
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers,
+                    count: 1,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
 
@@ -2412,16 +2445,22 @@ fn test_headers_provider_concurrent_callback_returns_thread_safety_error() {
         release: AtomicBool,
     }
 
-    extern "C" fn blocking_callback(user_data: *mut std::ffi::c_void) -> CHeaders {
+    extern "C" fn blocking_callback(user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
         let input = unsafe { &*(user_data as *const BlockingInput) };
         input.entered.store(true, AtomicOrdering::SeqCst);
         while !input.release.load(AtomicOrdering::SeqCst) {
             std::thread::yield_now();
         }
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
 
@@ -2486,11 +2525,17 @@ fn test_headers_provider_free_user_data_called_on_drop() {
     static FREE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static FREE_SENTINEL: u8 = 0;
 
-    extern "C" fn callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
     extern "C" fn free_user_data(user_data: *mut std::ffi::c_void) {
@@ -2536,15 +2581,21 @@ fn test_headers_provider_free_deferred_until_in_flight_callback_returns() {
 
     // Blocks in-flight until the main thread releases it, mirroring a slow
     // get_headers on a worker thread during recovery.
-    extern "C" fn blocking_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
+    extern "C" fn blocking_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
         ENTERED.store(true, AtomicOrdering::SeqCst);
         while !RELEASE.load(AtomicOrdering::SeqCst) {
             std::thread::yield_now();
         }
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
     extern "C" fn free_user_data(user_data: *mut std::ffi::c_void) {
@@ -2592,11 +2643,17 @@ fn test_headers_provider_free_deferred_until_in_flight_callback_returns() {
 // A null free_user_data opts out of ownership: Drop must not call anything.
 #[test]
 fn test_headers_provider_no_free_callback_is_noop_on_drop() {
-    extern "C" fn callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
     // No free callback: dropping must be a no-op (and must not deref user_data).
@@ -2615,7 +2672,7 @@ struct HeadersErrorCallbackInput {
     returned_non_null: AtomicBool,
 }
 
-extern "C" fn headers_error_callback(user_data: *mut std::ffi::c_void) -> CHeaders {
+extern "C" fn headers_error_callback(user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
     let input = unsafe { &*(user_data as *const HeadersErrorCallbackInput) };
     let error_message = if input.retryable {
         zerobus_alloc_retryable_error_message(input.data, input.len)
@@ -2625,10 +2682,16 @@ extern "C" fn headers_error_callback(user_data: *mut std::ffi::c_void) -> CHeade
     input
         .returned_non_null
         .store(!error_message.is_null(), AtomicOrdering::SeqCst);
-    CHeaders {
-        headers: ptr::null_mut(),
-        count: 0,
-        error_message,
+    unsafe {
+        std::ptr::write(
+            out,
+            CHeaders {
+                struct_size: std::mem::size_of::<CHeaders>(),
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message,
+            },
+        )
     }
 }
 
@@ -2708,14 +2771,20 @@ fn test_headers_provider_error_classification() {
 
 #[test]
 fn test_headers_provider_malformed_headers_are_rejected() {
-    extern "C" fn malformed(user_data: *mut std::ffi::c_void) -> CHeaders {
+    extern "C" fn malformed(user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
         // The case index selects the malformed shape, in the order of cases below.
         let case = unsafe { *(user_data as *const usize) };
         if case == 0 {
-            return CHeaders {
-                headers: ptr::null_mut(),
-                count: 2,
-                error_message: ptr::null_mut(),
+            return unsafe {
+                std::ptr::write(
+                    out,
+                    CHeaders {
+                        struct_size: std::mem::size_of::<CHeaders>(),
+                        headers: ptr::null_mut(),
+                        count: 2,
+                        error_message: ptr::null_mut(),
+                    },
+                )
             };
         }
         if case == 1 {
@@ -2731,10 +2800,16 @@ fn test_headers_provider_malformed_headers_are_rejected() {
                     value: zerobus_alloc_cstring(b"value".as_ptr(), 5),
                 };
             }
-            return CHeaders {
-                headers,
-                count: 2,
-                error_message: ptr::null_mut(),
+            return unsafe {
+                std::ptr::write(
+                    out,
+                    CHeaders {
+                        struct_size: std::mem::size_of::<CHeaders>(),
+                        headers,
+                        count: 2,
+                        error_message: ptr::null_mut(),
+                    },
+                )
             };
         }
         let headers = crate::zerobus_alloc_header_array(1);
@@ -2744,10 +2819,16 @@ fn test_headers_provider_malformed_headers_are_rejected() {
                 value: ptr::null_mut(),
             };
         }
-        CHeaders {
-            headers,
-            count: 1,
-            error_message: ptr::null_mut(),
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers,
+                    count: 1,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
     let cases = [
@@ -3275,11 +3356,17 @@ fn json_config_with_ack_callback() -> crate::CStreamConfigurationOptions {
 }
 
 // Headers callback for the with-headers-provider path; never invoked (create fails first).
-extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void) -> CHeaders {
-    CHeaders {
-        headers: ptr::null_mut(),
-        count: 0,
-        error_message: ptr::null_mut(),
+extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+    unsafe {
+        std::ptr::write(
+            out,
+            CHeaders {
+                struct_size: std::mem::size_of::<CHeaders>(),
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: ptr::null_mut(),
+            },
+        )
     }
 }
 
@@ -4657,8 +4744,8 @@ fn ffi_version_matches_the_package_version_and_is_nul_terminated() {
 }
 
 #[test]
-fn ffi_abi_version_is_four() {
-    assert_eq!(zerobus_ffi_abi_version(), 4);
+fn ffi_abi_version_is_five() {
+    assert_eq!(zerobus_ffi_abi_version(), 5);
     assert_eq!(zerobus_ffi_abi_version(), ZEROBUS_FFI_ABI_VERSION);
 }
 
