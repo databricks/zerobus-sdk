@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using Grpc.Core;
 using NUnit.Framework;
 
@@ -115,25 +116,70 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         Assert.That(stream, Is.Not.Null);
     }
 
-    [Test]
-    public async Task SuccessfulStreamCreation_AsyncApi()
+    [TestCase("generic", false)]
+    [TestCase("generic", true)]
+    [TestCase("json", false)]
+    [TestCase("json", true)]
+    [TestCase("proto", false)]
+    [TestCase("proto", true)]
+    public async Task CreateStream_DeprecatedOAuth_CreatesStreamAndSendsMintedToken(string format, bool useAsync)
     {
+        const string clientId = "id-ü";
+        const string clientSecret = "sécret-ß";
+        await using var endpoint = await TokenEndpointFixture.StartAsync(
+            200, """{"access_token":"token-value","token_type":"Bearer","expires_in":3600}""");
         await using var fixture = await MockServerFixture.StartAsync();
-
         fixture.MockServer.InjectResponses(TestTableName,
         [
-            MockResponses.CreateStreamResponse("test_stream_async_success"),
+            MockResponses.CreateStreamResponse("deprecated_oauth_stream"),
+            MockResponses.RecordAckResponse(0),
         ]);
-
-        using var sdk = CreateDefaultSdk(fixture);
-        var tableProps = CreateTableProperties();
-        var options = CreateDefaultOptions();
-
+        using var sdk = ZerobusSdk.CreateBuilder().Endpoint(fixture.ServerUrl)
+            .UnityCatalogUrl(endpoint.WorkspaceUrl).DisableTls().Build();
+        var options = CreateDefaultOptions() with { Recovery = false };
+        switch (format)
+        {
+            case "generic":
 #pragma warning disable CS0618
-        await using var stream = await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options);
+                using (var stream = useAsync
+                    ? await sdk.CreateStreamAsync(CreateTableProperties(), clientId, clientSecret, options)
+                    : sdk.CreateStream(CreateTableProperties(), clientId, clientSecret, options))
 #pragma warning restore CS0618
-
-        Assert.That(stream, Is.Not.Null);
+                {
+                    stream.IngestRecord("proto-payload"u8.ToArray());
+                    stream.Flush();
+                }
+                break;
+            case "json":
+#pragma warning disable CS0618
+                using (var stream = useAsync
+                    ? await sdk.CreateJsonStreamAsync(TestTableName, clientId, clientSecret, options)
+                    : sdk.CreateJsonStream(TestTableName, clientId, clientSecret, options))
+#pragma warning restore CS0618
+                {
+                    stream.IngestRecord("{\"message\":\"json\"}");
+                    stream.Flush();
+                }
+                break;
+            case "proto":
+#pragma warning disable CS0618
+                using (var stream = useAsync
+                    ? await sdk.CreateProtoStreamAsync(TestTableName, TestDescriptor.CreateTestDescriptorProto(), clientId, clientSecret, options)
+                    : sdk.CreateProtoStream(TestTableName, TestDescriptor.CreateTestDescriptorProto(), clientId, clientSecret, options))
+#pragma warning restore CS0618
+                {
+                    stream.IngestRecord("proto-payload"u8.ToArray());
+                    stream.Flush();
+                }
+                break;
+        }
+        Assert.That(fixture.MockServer.GetLastRequestHeaders(TestTableName), Does.ContainKey("authorization").WithValue("Bearer token-value"));
+        if ((format == "generic" && !useAsync) || (format == "json" && useAsync))
+        {
+            var authorization = endpoint.LastAuthorization;
+            Assert.That(authorization, Does.StartWith("Basic "));
+            Assert.That(Encoding.UTF8.GetString(Convert.FromBase64String(authorization![6..])), Is.EqualTo($"{clientId}:{clientSecret}"));
+        }
     }
 
     [Test]
