@@ -535,7 +535,8 @@ var custom = StreamAuth.Headers(new CustomHeadersProvider());
 ```
 
 A value is immutable and can be used for several streams. Then the SDK can call one headers
-provider from several threads at the same time. `ToString()` never shows the client secret. The set of variants is fixed: code outside the SDK cannot add new ones.
+provider from several threads at the same time. `ToString()` never shows the client
+secret. The set of variants is fixed: code outside the SDK cannot add new ones.
 
 ### `StreamConfigurationOptions`
 

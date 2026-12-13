@@ -1,6 +1,7 @@
 // Bridges the managed IHeadersProvider interface to the native callback expected by Rust.
 // This is the .NET equivalent of the goGetHeaders / cHeadersCallback pattern in ffi.go.
 
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -13,6 +14,17 @@ namespace Databricks.Zerobus.Native;
 internal sealed class HeadersProviderBridge
 {
     private readonly IHeadersProvider _provider;
+
+    // Handles from AllocHandle not yet freed, with their provider, and frees of
+    // unknown handles; tests read them to check that each handle is freed
+    // exactly once.
+    private static readonly ConcurrentDictionary<IntPtr, IHeadersProvider> LiveHandles = new();
+    private static int _unmatchedFrees;
+
+    internal static int UnmatchedFrees => Volatile.Read(ref _unmatchedFrees);
+
+    internal static int LiveHandleCount(IHeadersProvider provider) =>
+        LiveHandles.Values.Count(p => ReferenceEquals(p, provider));
     private static readonly nuint HeadersMinSize =
         (nuint)Marshal.OffsetOf<CHeaders>(nameof(CHeaders.ErrorMessage)) + (nuint)IntPtr.Size;
 
@@ -47,6 +59,11 @@ internal sealed class HeadersProviderBridge
             return;
         }
 
+        if (!LiveHandles.TryRemove(userData, out _))
+        {
+            Interlocked.Increment(ref _unmatchedFrees);
+        }
+
         try
         {
             var handle = GCHandle.FromIntPtr(userData);
@@ -59,6 +76,18 @@ internal sealed class HeadersProviderBridge
         {
             // Never let an exception unwind across the native boundary.
         }
+    }
+
+    /// <summary>
+    /// Allocates the <see cref="GCHandle"/> to <paramref name="bridge"/> that a
+    /// create passes to the FFI as <c>user_data</c>; <see cref="NativeFree"/>
+    /// releases it.
+    /// </summary>
+    internal static IntPtr AllocHandle(HeadersProviderBridge bridge)
+    {
+        var ptr = GCHandle.ToIntPtr(GCHandle.Alloc(bridge));
+        LiveHandles[ptr] = bridge._provider;
+        return ptr;
     }
 
     /// <summary>
