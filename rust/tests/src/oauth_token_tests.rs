@@ -1848,9 +1848,16 @@ mod ffi_builder_token_cache_tests {
 mod ffi_stream_auth_tests {
     use super::*;
     use mock_oauth::MockOAuthServer;
-    use std::ffi::{CStr, CString};
+    use std::ffi::{c_void, CStr, CString};
+    use std::os::raw::c_char;
     use std::ptr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::runtime::Runtime;
+    use zerobus_ffi::{
+        zerobus_alloc_cstring, zerobus_alloc_header_array, zerobus_sdk_create_stream_with_auth,
+        zerobus_sdk_create_stream_with_auth_async, CHeader, CHeaders, CIdpToken, CStreamAuth,
+        CStreamAuthKind as Kind, CZerobusStream,
+    };
     use zerobus_ffi::{
         zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint,
         zerobus_sdk_builder_new, zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_free,
@@ -1887,7 +1894,7 @@ mod ffi_stream_auth_tests {
     struct FfiEnv {
         rt: Runtime,
         oauth: MockOAuthServer,
-        // Kept only so the mock gRPC server lives as long as the SDK.
+        // The mock gRPC server; it must live as long as the SDK.
         grpc: MockZerobusServer,
         sdk: *mut zerobus_ffi::CZerobusSdk,
     }
@@ -1937,21 +1944,13 @@ mod ffi_stream_auth_tests {
             zerobus_sdk_free(self.sdk);
         }
     }
-    use std::ffi::c_void;
-    use std::os::raw::c_char;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use zerobus_ffi::{
-        zerobus_alloc_cstring, zerobus_alloc_header_array, zerobus_sdk_create_stream_with_auth,
-        zerobus_sdk_create_stream_with_auth_async, CHeader, CHeaders, CIdpToken, CStreamAuth,
-        CStreamAuthKind as Kind, CZerobusStream,
-    };
 
     const PAT_TOKEN: &str = "dapi-test-token";
     const IDP_TOKEN: &str = "idp-jwt-token";
     const EXCHANGED_TOKEN: &str = "dbx-exchanged-token";
     const MINTED_TOKEN: &str = "minted-token";
     const FEDERATED_CLIENT_ID: &str = "sp-client-id";
+    /// `Basic` + base64("test-client-id:test-client-secret").
     const MINT_BASIC_AUTH: &str = "Basic dGVzdC1jbGllbnQtaWQ6dGVzdC1jbGllbnQtc2VjcmV0";
 
     fn alloc(text: &str) -> *mut c_char {
@@ -1983,13 +1982,13 @@ mod ffi_stream_auth_tests {
                 key: alloc("authorization"),
                 value: alloc("Bearer from-callback"),
             };
-            std::ptr::write(
+            ptr::write(
                 out,
                 CHeaders {
                     struct_size: std::mem::size_of::<CHeaders>(),
                     headers,
                     count: 1,
-                    error_message: std::ptr::null_mut(),
+                    error_message: ptr::null_mut(),
                 },
             );
         }
@@ -1998,7 +1997,7 @@ mod ffi_stream_auth_tests {
     extern "C" fn idp_token_callback(_user_data: *mut c_void) -> CIdpToken {
         CIdpToken {
             token: alloc(IDP_TOKEN),
-            error_message: std::ptr::null_mut(),
+            error_message: ptr::null_mut(),
             is_retryable: false,
         }
     }
@@ -2023,6 +2022,7 @@ mod ffi_stream_auth_tests {
         let _ = sender.send((stream as usize, result.success, message));
     }
 
+    /// Also proves the create copies the credential strings before the free hook spoils them.
     #[test]
     fn create_stream_with_auth_reaches_each_auth_kind() {
         setup_tracing();
@@ -2031,7 +2031,7 @@ mod ffi_stream_auth_tests {
         options.record_type = ZEROBUS_RECORD_TYPE_JSON;
         options.recovery = false;
 
-        for (kind, bearer, minted) in [
+        for (kind, bearer, token_response) in [
             (Kind::HEADERS_PROVIDER, "Bearer from-callback", None),
             (Kind::OAUTH, "Bearer minted-token", Some(MINTED_TOKEN)),
             (Kind::PAT, "Bearer dapi-test-token", None),
@@ -2051,7 +2051,7 @@ mod ffi_stream_auth_tests {
                         delay_ms: 0,
                     }],
                 ));
-                if let Some(token) = minted {
+                if let Some(token) = token_response {
                     env.set_token_responses(vec![MockTokenResponse::ok(token)]);
                 }
                 let keeps_credentials = matches!(kind, Kind::OAUTH | Kind::PAT);
@@ -2092,14 +2092,15 @@ mod ffi_stream_auth_tests {
                 }
 
                 let (sender, receiver) = std::sync::mpsc::channel::<AuthCreateOutcome>();
-                let completion = Box::new((sender, AtomicUsize::new(0)));
+                // Leaked: a late callback after a failed assert must not touch freed memory.
+                let completion: &_ = Box::leak(Box::new((sender, AtomicUsize::new(0))));
                 let stream = if !asynchronous {
                     let mut result = new_result();
                     result.success = false;
                     let created = zerobus_sdk_create_stream_with_auth(
                         env.sdk,
                         table.as_ptr(),
-                        std::ptr::null(),
+                        ptr::null(),
                         0,
                         &auth,
                         &options,
@@ -2113,12 +2114,13 @@ mod ffi_stream_auth_tests {
                     assert!(result.success, "{what}");
                     created
                 } else {
-                    let callback_user_data = &*completion as *const _ as *mut c_void;
+                    let callback_user_data = completion as *const _ as *mut c_void;
                     let mut result = new_result();
+                    result.success = false;
                     let started = zerobus_sdk_create_stream_with_auth_async(
                         env.sdk,
                         table.as_ptr(),
-                        std::ptr::null(),
+                        ptr::null(),
                         0,
                         &auth,
                         &options,
