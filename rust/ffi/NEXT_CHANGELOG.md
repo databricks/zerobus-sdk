@@ -9,6 +9,11 @@
 
 ### New Features and Improvements
 
+- Added `zerobus_arrow_stream_ingest_batch_async`,
+  `zerobus_arrow_stream_ingest_c_data_async`,
+  `zerobus_arrow_stream_wait_for_offset_async`, `zerobus_arrow_stream_flush_async`,
+  and `zerobus_arrow_stream_close_async` for callback-based Arrow operations.
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
   `recovery_backoff_ms` interval. The wait is never shorter than `recovery_backoff_ms`;
@@ -150,6 +155,10 @@
   reaches this path today. No ABI change; `zerobus.h` is unchanged.
 
 ### Behavior Changes
+
+- Already scheduled async Arrow operations keep the stream alive after
+  `zerobus_arrow_stream_free`. C Data streams still wait for foreign buffer releases.
+  Do not race free with a blocking call or with scheduling an operation.
 
 - Arrow stream creation now reports whether the error is retryable, as
   ordinary stream creation does. A temporary failure, such as a retryable
