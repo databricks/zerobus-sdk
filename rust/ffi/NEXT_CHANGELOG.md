@@ -21,9 +21,11 @@
   (`eos`, in development). PAT requires the `pat-auth` feature; federated
   authentication is not supported.
 
-- Added `zerobus_arrow_stream_ingest_batch_async` and
-  `zerobus_arrow_stream_ingest_c_data_async` for callback-based Arrow ingestion.
-  `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call decodes
+- Added `zerobus_arrow_stream_ingest_batch_async`,
+  `zerobus_arrow_stream_ingest_c_data_async`,
+  `zerobus_arrow_stream_wait_for_offset_async`, `zerobus_arrow_stream_flush_async`,
+  and `zerobus_arrow_stream_close_async` for callback-based Arrow operations.
+  `max_inflight_batches` bounds admitted batches, not scheduled calls. Each ingest decodes
   IPC bytes or imports C Data before the capacity wait and retains the batch
   until admission. Bound the scheduling window, for example by waiting for callbacks
   and flushing every N batches.
@@ -195,7 +197,8 @@
   `zerobus_arrow_stream_free`. For IPC-only streams they still complete. For C Data
   streams, free aborts them. Free drops unacknowledged batches for both kinds. To
   keep the data, wait for every ingest callback, then call
-  `zerobus_arrow_stream_close`, then free; if close fails, read
+  `zerobus_arrow_stream_close` or wait for a successful
+  `zerobus_arrow_stream_close_async` callback, then free; if close fails, read
   `zerobus_arrow_stream_get_unacked_batches` first. Do not race free with a
   blocking call or with scheduling an operation.
 
