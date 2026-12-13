@@ -12,7 +12,7 @@ use databricks_zerobus_ingest_sdk::internal::arrow_c_data::{
     import_c_data_record_batch, FFI_ArrowArray, FFI_ArrowSchema,
 };
 use databricks_zerobus_ingest_sdk::internal::{
-    abort_arrow_stream_and_wait, arrow_stream_has_ingested_c_data,
+    abort_arrow_stream_and_wait, arrow_stream_has_ingested_c_data, close_arrow_stream,
     mark_arrow_stream_c_data_ingested,
 };
 use databricks_zerobus_ingest_sdk::{
@@ -597,6 +597,8 @@ fn abort_and_drop_arrow_stream(stream: Arc<ZerobusArrowStream>) {
             let shutdown = async {
                 abort_arrow_stream_and_wait(stream_ref).await;
                 // Pending operations release their batches before their stream reference.
+                // This wait keeps the release fence while a pending operation still holds
+                // its clone after the abort, for example a pending C Data ingest.
                 while Arc::strong_count(stream_ref) != 1 {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
@@ -658,29 +660,35 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ZerobusArrowStream>) {
     }
 }
 
-/// Frees an Arrow Flight stream instance.
+/// Frees an Arrow Flight stream instance. Free does not flush.
 ///
-/// IPC-only streams preserve best-effort, nonblocking destruction. Once a stream accepts an
-/// Arrow C Data batch, this call instead blocks until background shutdown completes, every Flight
-/// request body reaches EOF or is dropped, and all retained foreign owners are released. If that
-/// shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while continuing to
-/// wait; it does not return on a timeout.
-/// When the calling restrictions below are respected, no Arrow C Data release callback for that
+/// IPC-only streams: free does not block. Pending async operations still complete, and each
+/// callback runs once. A callback can run after free returns.
+///
+/// C Data streams: once the stream accepts an Arrow C Data batch, free aborts it and blocks
+/// until background shutdown completes, every Flight request body reaches EOF or is dropped,
+/// and all retained foreign owners are released. Unacknowledged batches are dropped. Pending
+/// async operations fail, except an ingest that already queued its batch: it still reports its
+/// offset. Each callback runs once and can run after free returns. To keep the data, wait for
+/// the `zerobus_arrow_stream_close_async` callback before free.
+/// If shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while
+/// continuing to wait; it does not return on a timeout.
+/// When the calling restrictions below are respected, no C Data release callback for that
 /// stream can run after this function returns. During required C Data shutdown, an internal
 /// shutdown panic, a required helper-thread spawn failure, or a helper-thread panic terminates the
 /// process rather than returning without that guarantee.
 ///
-/// Do not call this function from the only thread, event loop, or runtime lock that a release
-/// callback needs in order to complete. For example, a caller must not hold the Python GIL if a
-/// release callback must reacquire it, or block a single-threaded event loop/runtime used by that
-/// callback. Offload this synchronous function to a blocking or OS thread, release any required
-/// runtime locks, and continue servicing the event loop until the call completes.
+/// Do not call this function from the only thread, event loop, or runtime lock that a C Data
+/// release, headers-provider, or token callback needs in order to complete. For example, a
+/// caller must not hold the Python GIL if a release callback must reacquire it, or block a
+/// single-threaded event loop/runtime used by that callback. Offload this synchronous function
+/// to a blocking or OS thread, release any required runtime locks, and continue servicing the
+/// event loop until the call completes.
 ///
-/// Do not race this function with a blocking operation, another free, or the scheduling
-/// of an async operation on the same handle. Already scheduled async operations keep the
-/// stream alive and still complete. An async completion callback may free its stream.
-/// After C Data import, freeing this stream from a callback that shutdown must wait for
-/// is unsupported.
+/// Do not race this function with a blocking operation, another free, or the scheduling of an
+/// async operation on the same handle. An async completion callback may free its stream. After
+/// C Data import, do not call free from a C Data release, headers-provider, or token callback of
+/// this stream: shutdown waits for those callbacks, so the call would wait on itself.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_free(stream: *mut CArrowStream) {
     ffi_guard(ptr::null_mut(), (), move || {
@@ -977,7 +985,7 @@ pub extern "C" fn zerobus_arrow_stream_close(
             }
         };
 
-        let res = RUNTIME.block_on(async { stream_ref.close_for_ffi().await });
+        let res = RUNTIME.block_on(async { close_arrow_stream(stream_ref).await });
 
         match res {
             Ok(()) => {
@@ -1160,6 +1168,7 @@ pub extern "C" fn zerobus_arrow_get_default_config(
 // A completed future is dropped before the callback, so a callback may free its stream.
 pub(crate) fn spawn_arrow_offset(
     future: impl Future<Output = ZerobusResult<i64>> + Send + 'static,
+    table_name: String,
     callback: OffsetAsyncCallback,
     user_data: *mut c_void,
 ) {
@@ -1169,16 +1178,10 @@ pub(crate) fn spawn_arrow_offset(
         let (offset, result) = match outcome {
             Ok(Ok(offset)) => (offset, CResult::success()),
             Ok(Err(error)) => (-1, CResult::error(error)),
-            Err(_) => {
-                error!("Arrow async operation panicked");
-                (
-                    -1,
-                    CResult::message(
-                        "Rust panic caught in Arrow async operation",
-                        false,
-                        ZEROBUS_ERROR_PANIC,
-                    ),
-                )
+            Err(payload) => {
+                let message = panic_message(payload.as_ref());
+                error!(table_name = %table_name, panic = %message, "Arrow async operation panicked");
+                (-1, CResult::message(&message, false, ZEROBUS_ERROR_PANIC))
             }
         };
         invoke_offset_async_callback(callback, offset, result, user_data.get());
@@ -1187,6 +1190,7 @@ pub(crate) fn spawn_arrow_offset(
 
 pub(crate) fn spawn_arrow_bool(
     future: impl Future<Output = ZerobusResult<()>> + Send + 'static,
+    table_name: String,
     callback: BoolAsyncCallback,
     user_data: *mut c_void,
 ) {
@@ -1196,16 +1200,10 @@ pub(crate) fn spawn_arrow_bool(
         let (value, result) = match outcome {
             Ok(Ok(())) => (true, CResult::success()),
             Ok(Err(error)) => (false, CResult::error(error)),
-            Err(_) => {
-                error!("Arrow async operation panicked");
-                (
-                    false,
-                    CResult::message(
-                        "Rust panic caught in Arrow async operation",
-                        false,
-                        ZEROBUS_ERROR_PANIC,
-                    ),
-                )
+            Err(payload) => {
+                let message = panic_message(payload.as_ref());
+                error!(table_name = %table_name, panic = %message, "Arrow async operation panicked");
+                (false, CResult::message(&message, false, ZEROBUS_ERROR_PANIC))
             }
         };
         invoke_bool_async_callback(callback, value, result, user_data.get());
@@ -1217,6 +1215,8 @@ pub(crate) fn spawn_arrow_bool(
 /// Copies `ipc_bytes` before returning. On success, the callback runs once on an SDK
 /// runtime thread, possibly before this function returns. On validation failure, returns
 /// false without a callback. `user_data` must remain valid until the callback returns.
+/// Calls run concurrently, so offsets can be assigned in a different order than the
+/// calls were made.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
     stream: *mut CArrowStream,
@@ -1243,9 +1243,11 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
         let bytes =
             Bytes::copy_from_slice(unsafe { std::slice::from_raw_parts(ipc_bytes, ipc_len) });
         let stream = unsafe { clone_arrow_stream_arc(stream) };
+        let table_name = stream.table_name().to_owned();
         write_success_result(result);
         spawn_arrow_offset(
             async move { stream.ingest_ipc_batch(bytes).await },
+            table_name,
             callback,
             user_data,
         );
@@ -1260,6 +1262,8 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
 /// the callback runs once on an SDK runtime thread, possibly before this function
 /// returns. On validation failure, returns false without a callback. `user_data` must
 /// remain valid until the callback returns.
+/// Calls run concurrently, so offsets can be assigned in a different order than the
+/// calls were made.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
     stream: *mut CArrowStream,
@@ -1314,9 +1318,11 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
         };
         mark_arrow_stream_c_data_ingested(stream_ref);
         let stream = unsafe { clone_arrow_stream_arc(stream) };
+        let table_name = stream.table_name().to_owned();
         write_success_result(result);
         spawn_arrow_offset(
             async move { stream.ingest_batch(batch).await },
+            table_name,
             callback,
             user_data,
         );
@@ -1343,9 +1349,11 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
             return false;
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
+        let table_name = stream.table_name().to_owned();
         write_success_result(result);
         spawn_arrow_bool(
             async move { stream.wait_for_offset(offset).await },
+            table_name,
             callback,
             user_data,
         );
@@ -1358,6 +1366,8 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
 /// Returns false without a callback on validation failure. Otherwise the callback runs
 /// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
 /// until the callback returns.
+/// Calls run concurrently. Covers only ingests that already have an offset when this
+/// operation starts; an earlier ingest call may not be included.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_flush_async(
     stream: *mut CArrowStream,
@@ -1371,8 +1381,14 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
             return false;
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
+        let table_name = stream.table_name().to_owned();
         write_success_result(result);
-        spawn_arrow_bool(async move { stream.flush().await }, callback, user_data);
+        spawn_arrow_bool(
+            async move { stream.flush().await },
+            table_name,
+            callback,
+            user_data,
+        );
         true
     })
 }
@@ -1382,6 +1398,8 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 /// Returns false without a callback on validation failure. Otherwise the callback runs
 /// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
 /// until the callback returns.
+/// Calls run concurrently. Covers only ingests that already have an offset when this
+/// operation starts; an earlier ingest call may not be included.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_close_async(
     stream: *mut CArrowStream,
@@ -1395,9 +1413,11 @@ pub extern "C" fn zerobus_arrow_stream_close_async(
             return false;
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
+        let table_name = stream.table_name().to_owned();
         write_success_result(result);
         spawn_arrow_bool(
-            async move { stream.close_for_ffi().await },
+            async move { close_arrow_stream(&stream).await },
+            table_name,
             callback,
             user_data,
         );
