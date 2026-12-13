@@ -2744,6 +2744,7 @@ struct ArrowAsyncOutcome {
     error_code: i32,
     grpc_code: i32,
     is_retryable: bool,
+    message: String,
 }
 
 // Counts and copies Arrow async completion outcomes. The recorder lives in a
@@ -2788,6 +2789,9 @@ extern "C" fn record_arrow_offset_outcome(
         error_code: result.error_code,
         grpc_code: result.grpc_code,
         is_retryable: result.is_retryable,
+        message: unsafe { CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned(),
     });
     // Ownership returns to the caller for the next callback.
     std::mem::forget(recorder);
@@ -2807,6 +2811,9 @@ extern "C" fn record_arrow_bool_outcome(
         error_code: result.error_code,
         grpc_code: result.grpc_code,
         is_retryable: result.is_retryable,
+        message: unsafe { CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned(),
     });
     // Ownership returns to the caller for the next callback.
     std::mem::forget(recorder);
@@ -2865,6 +2872,7 @@ fn test_arrow_async_spawn_wrappers_report_panic_in_callback() {
     let (offset_calls, offset_user_data, offset_receiver) = arrow_async_recorder();
     crate::arrow::spawn_arrow_offset(
         panicking_offset_future(),
+        "panic_table".to_string(),
         record_arrow_offset_outcome,
         offset_user_data,
     );
@@ -2876,6 +2884,10 @@ fn test_arrow_async_spawn_wrappers_report_panic_in_callback() {
     assert_eq!(outcome.error_code, ZEROBUS_ERROR_PANIC);
     assert_eq!(outcome.grpc_code, -1, "a panic carries no gRPC status");
     assert!(!outcome.is_retryable);
+    assert_eq!(
+        outcome.message,
+        "Rust panic caught at FFI boundary: arrow async offset task boom"
+    );
     // Settle before asserting the callback ran exactly once.
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(offset_calls.load(Ordering::SeqCst), 1);
@@ -2884,6 +2896,7 @@ fn test_arrow_async_spawn_wrappers_report_panic_in_callback() {
     let (bool_calls, bool_user_data, bool_receiver) = arrow_async_recorder();
     crate::arrow::spawn_arrow_bool(
         panicking_bool_future(),
+        "panic_table".to_string(),
         record_arrow_bool_outcome,
         bool_user_data,
     );
@@ -2895,6 +2908,10 @@ fn test_arrow_async_spawn_wrappers_report_panic_in_callback() {
     assert_eq!(outcome.error_code, ZEROBUS_ERROR_PANIC);
     assert_eq!(outcome.grpc_code, -1, "a panic carries no gRPC status");
     assert!(!outcome.is_retryable);
+    assert_eq!(
+        outcome.message,
+        "Rust panic caught at FFI boundary: arrow async bool task boom"
+    );
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(bool_calls.load(Ordering::SeqCst), 1);
     drop_arrow_async_recorder(bool_user_data);

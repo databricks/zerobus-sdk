@@ -1008,10 +1008,10 @@ impl ZerobusArrowStream {
         self.close_internal().await
     }
 
-    /// Closes the stream through a shared reference for native bindings.
+    /// Closes the stream through a shared reference for `internal::close_arrow_stream`.
     #[cfg(feature = "internal-arrow-c-data")]
-    #[doc(hidden)]
-    pub async fn close_for_ffi(&self) -> ZerobusResult<()> {
+    #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
+    pub(crate) async fn close_for_ffi(&self) -> ZerobusResult<()> {
         self.close_internal().await
     }
 

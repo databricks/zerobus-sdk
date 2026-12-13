@@ -18,6 +18,13 @@ pub async fn abort_arrow_stream_and_wait(stream: &crate::ZerobusArrowStream) {
     stream.abort_and_wait().await;
 }
 
+/// Closes an Arrow stream through a shared reference, flushing pending batches first.
+#[cfg(feature = "internal-arrow-c-data")]
+#[doc(hidden)]
+pub async fn close_arrow_stream(stream: &crate::ZerobusArrowStream) -> crate::ZerobusResult<()> {
+    stream.close_for_ffi().await
+}
+
 /// Marks that an Arrow stream may retain foreign Arrow C Data owners.
 #[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]

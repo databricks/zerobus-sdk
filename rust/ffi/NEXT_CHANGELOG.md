@@ -187,8 +187,10 @@
 ### Behavior Changes
 
 - Already scheduled async Arrow operations keep the stream alive after
-  `zerobus_arrow_stream_free`. C Data streams still wait for foreign buffer releases.
-  Do not race free with a blocking call or with scheduling an operation.
+  `zerobus_arrow_stream_free`. For IPC-only streams they still complete. For C Data
+  streams, free aborts them and drops unacknowledged batches; await
+  `zerobus_arrow_stream_close_async` before free to keep the data. Do not race free with
+  a blocking call or with scheduling an operation.
 
 - Arrow stream creation now reports whether the error is retryable, as
   ordinary stream creation does. A temporary failure, such as a retryable

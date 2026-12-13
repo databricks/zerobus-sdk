@@ -864,29 +864,35 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct
                                                                           struct CResult *result);
 
 /**
- * Frees an Arrow Flight stream instance.
+ * Frees an Arrow Flight stream instance. Free does not flush.
  *
- * IPC-only streams preserve best-effort, nonblocking destruction. Once a stream accepts an
- * Arrow C Data batch, this call instead blocks until background shutdown completes, every Flight
- * request body reaches EOF or is dropped, and all retained foreign owners are released. If that
- * shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while continuing to
- * wait; it does not return on a timeout.
- * When the calling restrictions below are respected, no Arrow C Data release callback for that
+ * IPC-only streams: free does not block. Pending async operations still complete, and each
+ * callback runs once. A callback can run after free returns.
+ *
+ * C Data streams: once the stream accepts an Arrow C Data batch, free aborts it and blocks
+ * until background shutdown completes, every Flight request body reaches EOF or is dropped,
+ * and all retained foreign owners are released. Unacknowledged batches are dropped. Pending
+ * async operations fail, except an ingest that already queued its batch: it still reports its
+ * offset. Each callback runs once and can run after free returns. To keep the data, wait for
+ * the `zerobus_arrow_stream_close_async` callback before free.
+ * If shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while
+ * continuing to wait; it does not return on a timeout.
+ * When the calling restrictions below are respected, no C Data release callback for that
  * stream can run after this function returns. During required C Data shutdown, an internal
  * shutdown panic, a required helper-thread spawn failure, or a helper-thread panic terminates the
  * process rather than returning without that guarantee.
  *
- * Do not call this function from the only thread, event loop, or runtime lock that a release
- * callback needs in order to complete. For example, a caller must not hold the Python GIL if a
- * release callback must reacquire it, or block a single-threaded event loop/runtime used by that
- * callback. Offload this synchronous function to a blocking or OS thread, release any required
- * runtime locks, and continue servicing the event loop until the call completes.
+ * Do not call this function from the only thread, event loop, or runtime lock that a C Data
+ * release, headers-provider, or token callback needs in order to complete. For example, a
+ * caller must not hold the Python GIL if a release callback must reacquire it, or block a
+ * single-threaded event loop/runtime used by that callback. Offload this synchronous function
+ * to a blocking or OS thread, release any required runtime locks, and continue servicing the
+ * event loop until the call completes.
  *
- * Do not race this function with a blocking operation, another free, or the scheduling
- * of an async operation on the same handle. Already scheduled async operations keep the
- * stream alive and still complete. An async completion callback may free its stream.
- * After C Data import, freeing this stream from a callback that shutdown must wait for
- * is unsupported.
+ * Do not race this function with a blocking operation, another free, or the scheduling of an
+ * async operation on the same handle. An async completion callback may free its stream. After
+ * C Data import, do not call free from a C Data release, headers-provider, or token callback of
+ * this stream: shutdown waits for those callbacks, so the call would wait on itself.
  */
 void zerobus_arrow_stream_free(struct CArrowStream *stream);
 
@@ -997,6 +1003,8 @@ bool zerobus_arrow_get_default_config(struct CArrowStreamConfigurationOptions *o
  * Copies `ipc_bytes` before returning. On success, the callback runs once on an SDK
  * runtime thread, possibly before this function returns. On validation failure, returns
  * false without a callback. `user_data` must remain valid until the callback returns.
+ * Calls run concurrently, so offsets can be assigned in a different order than the
+ * calls were made.
  */
 bool zerobus_arrow_stream_ingest_batch_async(struct CArrowStream *stream,
                                              const uint8_t *ipc_bytes,
@@ -1013,6 +1021,8 @@ bool zerobus_arrow_stream_ingest_batch_async(struct CArrowStream *stream,
  * the callback runs once on an SDK runtime thread, possibly before this function
  * returns. On validation failure, returns false without a callback. `user_data` must
  * remain valid until the callback returns.
+ * Calls run concurrently, so offsets can be assigned in a different order than the
+ * calls were made.
  */
 bool zerobus_arrow_stream_ingest_c_data_async(struct CArrowStream *stream,
                                               struct CArrowArray *array,
@@ -1040,6 +1050,8 @@ bool zerobus_arrow_stream_wait_for_offset_async(struct CArrowStream *stream,
  * Returns false without a callback on validation failure. Otherwise the callback runs
  * once on an SDK runtime thread, possibly before return. `user_data` must remain valid
  * until the callback returns.
+ * Calls run concurrently. Covers only ingests that already have an offset when this
+ * operation starts; an earlier ingest call may not be included.
  */
 bool zerobus_arrow_stream_flush_async(struct CArrowStream *stream,
                                       BoolAsyncCallback callback,
@@ -1052,6 +1064,8 @@ bool zerobus_arrow_stream_flush_async(struct CArrowStream *stream,
  * Returns false without a callback on validation failure. Otherwise the callback runs
  * once on an SDK runtime thread, possibly before return. `user_data` must remain valid
  * until the callback returns.
+ * Calls run concurrently. Covers only ingests that already have an offset when this
+ * operation starts; an earlier ingest call may not be included.
  */
 bool zerobus_arrow_stream_close_async(struct CArrowStream *stream,
                                       BoolAsyncCallback callback,
