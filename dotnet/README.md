@@ -119,11 +119,11 @@ application names use `<product>/<version>`. `SdkIdentifier` replaces the
 `zerobus-sdk-dotnet/<version>` part; it is meant for SDKs that wrap this one. An
 empty or whitespace-only `SdkIdentifier` keeps the default.
 
+#### `CreateJsonStream`
+
 The overloads that take `clientId` and `clientSecret` directly, and their
 `Async` versions, are deprecated and will be removed in 1.0.0. Use the
 `StreamAuth.OAuth(clientId, clientSecret)` overloads shown below.
-
-#### `CreateJsonStream`
 
 Creates a JSON-only stream with OAuth 2.0 client credentials authentication.
 
@@ -165,7 +165,7 @@ using var stream = sdk.CreateStream(
 deprecated and will be removed in 1.0.0. Use `CreateJsonStream` or `CreateJsonStreamAsync`
 with `StreamAuth.Headers(provider)`.
 
-Creates a JSON-only stream with custom authentication headers.
+Replacement:
 
 ```csharp
 using var stream = sdk.CreateJsonStream(
@@ -180,7 +180,7 @@ using var stream = sdk.CreateJsonStream(
 deprecated and will be removed in 1.0.0. Use `CreateProtoStream` or `CreateProtoStreamAsync`
 with `StreamAuth.Headers(provider)`.
 
-Creates a protobuf-only stream with custom authentication headers.
+Replacement:
 
 ```csharp
 using var stream = sdk.CreateProtoStream(
@@ -196,7 +196,7 @@ using var stream = sdk.CreateProtoStream(
 deprecated and will be removed in 1.0.0. Use `CreateStream` or `CreateStreamAsync`
 with `StreamAuth.Headers(provider)`.
 
-Creates a stream with custom authentication headers.
+Replacement:
 
 ```csharp
 using var stream = sdk.CreateStream(
