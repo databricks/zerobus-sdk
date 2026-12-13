@@ -338,7 +338,7 @@ public class StreamAuthOwnershipTests
     [TestCase("json", true, 0ul)]
     [TestCase("proto", false, 0ul)]
     [TestCase("proto", true, 0ul)]
-    [TestCase("generic", false, 4ul)]
+    [TestCase("generic", false, 2ul)]
     public void CreateStream_PatFeatureOff_RejectsBeforeNativeEntry(string format, bool useAsync, ulong features)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
@@ -377,6 +377,26 @@ public class StreamAuthOwnershipTests
             Assert.That(ex!.IsRetryable, Is.False);
             Assert.That(ex.Message, Does.Contain("pat-auth").And.Not.Contain("dapi-secret"));
             Assert.That(reachedNativeCall, Is.False);
+        }
+        finally
+        {
+            NativeInterop.FfiFeaturesOverrideForTest = null;
+            NativeInterop.BeforeStreamAuthCreateCallForTest = null;
+        }
+    }
+
+    [TestCase("pat", 1ul)]
+    [TestCase("federated", 0ul)]
+    public void CreateStream_PatFeatureCheck_LetsSupportedCreatesThrough(string kind, ulong features)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        try
+        {
+            NativeInterop.FfiFeaturesOverrideForTest = features;
+            NativeInterop.BeforeStreamAuthCreateCallForTest = () => throw new InvalidOperationException("reached native call");
+            var auth = kind == "pat" ? StreamAuth.PersonalAccessToken("dapi-secret") : StreamAuth.Federated(() => "jwt");
+            var ex = Assert.Throws<InvalidOperationException>(() => sdk.CreateStream(new TableProperties("table", [1]), auth));
+            Assert.That(ex!.Message, Is.EqualTo("reached native call"));
         }
         finally
         {
