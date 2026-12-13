@@ -2228,7 +2228,7 @@ mod ffi_stream_auth_tests {
         ] {
             let what = format!("kind {}", kind.0);
             // Each row has its own FfiEnv, so the mock captures only this open.
-            let table = CString::new(format!("{TABLE_NAME}-{}", kind.0)).unwrap();
+            let table = CString::new(TABLE_NAME).unwrap();
             let env = FfiEnv::new();
             if let Some(token) = token_response {
                 env.set_token_responses(vec![MockTokenResponse::ok(token)]);
@@ -2320,19 +2320,17 @@ mod ffi_stream_auth_tests {
                 take_error(&mut close_result)
             );
             zerobus_persistent_stream_free(stream);
-            if kind == Kind::HEADERS_PROVIDER {
-                // The free hook runs when the closed stream drops the provider,
-                // possibly just after free returns.
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while owned.frees.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                assert_eq!(
-                    owned.frees.load(Ordering::SeqCst),
-                    1,
-                    "{what}: free after close"
-                );
+            // The free hook runs when the closed stream drops the provider,
+            // possibly just after free returns. Every kind must free once only.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while owned.frees.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
             }
+            assert_eq!(
+                owned.frees.load(Ordering::SeqCst),
+                1,
+                "{what}: free after close"
+            );
             zerobus_sdk_free(env.sdk);
         }
     }
