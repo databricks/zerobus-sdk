@@ -604,6 +604,18 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
     })
 }
 
+/// Logs a fatal reason and aborts the process. While a log callback is set,
+/// `error!` only queues the record and stderr output is off, so the reason is
+/// also printed to stderr. Without a callback, the fmt layer already printed
+/// the line and the repeat is skipped.
+fn fatal(message: &str) -> ! {
+    error!(message = %message);
+    if crate::logging::callback_active() {
+        eprintln!("{message}");
+    }
+    std::process::abort();
+}
+
 fn abort_and_drop_arrow_stream(stream: Arc<ZerobusArrowStream>) {
     let mut stream = Some(stream);
     let shutdown = catch_unwind(AssertUnwindSafe(|| {
@@ -639,8 +651,7 @@ fn abort_and_drop_arrow_stream(stream: Arc<ZerobusArrowStream>) {
     }));
 
     if shutdown.is_err() {
-        error!("Arrow stream shutdown or destruction panicked; aborting process");
-        std::process::abort();
+        fatal("Arrow stream shutdown or destruction panicked; aborting process");
     }
 }
 
@@ -667,13 +678,17 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ZerobusArrowStream>) {
             // can already have moved the last SDK-owned batch into the request body,
             // which may release it after this function returns.
             error!(%error, "Unable to start Arrow stream shutdown thread; aborting process");
+            if crate::logging::callback_active() {
+                eprintln!(
+                    "Unable to start Arrow stream shutdown thread; aborting process error={error}"
+                );
+            }
             std::process::abort();
         }
     };
 
     if worker.join().is_err() {
-        error!("Arrow stream shutdown thread panicked; aborting process");
-        std::process::abort();
+        fatal("Arrow stream shutdown thread panicked; aborting process");
     }
 }
 

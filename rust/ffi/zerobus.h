@@ -2231,6 +2231,9 @@ void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
  * callback, the running call is the old one; it is not called again after it
  * returns. Queued events go to the callback current at delivery.
  *
+ * A call from another thread waits for a running callback; do not hold a lock
+ * that the callback takes while you call this function.
+ *
  * Returns false with a non-retryable error: `ZEROBUS_ERROR_INVALID_ARGUMENT` for an
  * invalid level; `ZEROBUS_ERROR_INVALID_STATE` when another global tracing
  * subscriber is installed or the forwarder thread cannot start.

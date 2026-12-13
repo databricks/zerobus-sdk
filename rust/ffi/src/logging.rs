@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::{c_char, c_void, CString};
 use std::fmt::{self, Debug, Write};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context as TaskContext, Poll, Wake, Waker};
 use std::thread::{self, Thread};
@@ -30,6 +30,8 @@ const REPORT_INTERVAL: Duration = Duration::from_secs(1);
 static LEVEL: AtomicU8 = AtomicU8::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static INSTALL: OnceLock<Result<(), String>> = OnceLock::new();
+/// True when the SDK installed the `log` bridge; only then may it set the `log` maximum level.
+static LOG_BRIDGE: AtomicBool = AtomicBool::new(false);
 static FORWARDER: OnceLock<Forwarder> = OnceLock::new();
 static DELIVERY: Mutex<()> = Mutex::new(());
 static REGISTRATION: Mutex<Option<Registration>> = Mutex::new(None);
@@ -85,13 +87,16 @@ struct LogRecord {
 pub(crate) fn init_logging() -> Result<(), &'static str> {
     INSTALL
         .get_or_init(|| {
-            let stderr = tracing_subscriber::fmt::layer().with_writer(std::io::stderr);
+            let stderr = tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                .log_internal_errors(true);
             let subscriber = tracing_subscriber::registry()
                 .with(RoutingLayer { stderr })
                 .with(ModeFilter(EnvFilter::from_default_env()));
             tracing::subscriber::set_global_default(subscriber)
                 .map_err(|error| format!("logging initialization failed: another global tracing subscriber is installed: {error}"))?;
             if tracing_log::LogTracer::init().is_ok() {
+                LOG_BRIDGE.store(true, Ordering::Release);
                 log::set_max_level(LevelFilter::current().as_log());
             }
             Ok(())
@@ -99,6 +104,11 @@ pub(crate) fn init_logging() -> Result<(), &'static str> {
         .as_ref()
         .map_err(String::as_str)
         .copied()
+}
+
+/// True while a log callback is registered and replaces stderr output.
+pub(crate) fn callback_active() -> bool {
+    LEVEL.load(Ordering::Relaxed) != 0
 }
 
 fn level_code(level: &Level) -> u8 {
@@ -137,12 +147,17 @@ struct ModeFilter(EnvFilter);
 
 impl<S: Subscriber> Layer<S> for ModeFilter {
     fn register_callsite(&self, meta: &'static Metadata<'static>) -> Interest {
-        // Register spans even in callback mode so directives can track them after a switch.
-        let stderr_interest = <EnvFilter as Layer<S>>::register_callsite(&self.0, meta);
         let level = LEVEL.load(Ordering::Acquire);
         if level == 0 {
-            stderr_interest
-        } else if allowed_target(meta.target()) && level_code(meta.level()) <= level {
+            return <EnvFilter as Layer<S>>::register_callsite(&self.0, meta);
+        }
+        // With a callback set, nothing reads spans: the stderr layer is off and
+        // events carry their own target and level. Dropping spans here also
+        // saves the per-span work of the stderr layer.
+        if meta.is_span() {
+            return Interest::never();
+        }
+        if allowed_target(meta.target()) && level_code(meta.level()) <= level {
             Interest::always()
         } else {
             Interest::never()
@@ -154,7 +169,7 @@ impl<S: Subscriber> Layer<S> for ModeFilter {
         if level == 0 {
             self.0.enabled(meta, ctx)
         } else {
-            allowed_target(meta.target()) && level_code(meta.level()) <= level
+            !meta.is_span() && allowed_target(meta.target()) && level_code(meta.level()) <= level
         }
     }
 
@@ -229,11 +244,22 @@ impl<S: Subscriber> Layer<S> for ForwardLayer {
         if IS_FORWARDER.with(Cell::get) {
             return;
         }
+        // A callsite can hold a stale interest, for example one registered while
+        // the mode switched, so re-check the filter here. A filtered event is
+        // not a queue drop: do not count it in DROPPED.
+        let level = LEVEL.load(Ordering::Acquire);
+        if level == 0 {
+            return;
+        }
         let normalized = event.normalized_metadata();
-        if let Some(meta) = normalized.as_ref() {
-            if !allowed_target(meta.target()) {
-                return;
-            }
+        // The final target: the normalized one for events bridged from `log`,
+        // the metadata target otherwise. This matches the record we send.
+        let target = match normalized.as_ref() {
+            Some(meta) => meta.target(),
+            None => event.metadata().target(),
+        };
+        if !allowed_target(target) || level_code(event.metadata().level()) > level {
+            return;
         }
         let Some(forwarder) = FORWARDER.get() else {
             return;
@@ -416,6 +442,9 @@ fn ensure_forwarder() -> Result<(), String> {
 /// callback, the running call is the old one; it is not called again after it
 /// returns. Queued events go to the callback current at delivery.
 ///
+/// A call from another thread waits for a running callback; do not hold a lock
+/// that the callback takes while you call this function.
+///
 /// Returns false with a non-retryable error: `ZEROBUS_ERROR_INVALID_ARGUMENT` for an
 /// invalid level; `ZEROBUS_ERROR_INVALID_STATE` when another global tracing
 /// subscriber is installed or the forwarder thread cannot start.
@@ -474,7 +503,10 @@ pub extern "C" fn zerobus_set_log_callback(
             );
             drop(registration);
             tracing::callsite::rebuild_interest_cache();
-            log::set_max_level(LevelFilter::current().as_log());
+            // A host-owned `log` logger keeps its own maximum level.
+            if LOG_BRIDGE.load(Ordering::Acquire) {
+                log::set_max_level(LevelFilter::current().as_log());
+            }
             true
         };
         let success = if IS_FORWARDER.with(Cell::get) {

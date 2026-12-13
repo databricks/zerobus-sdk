@@ -47,12 +47,13 @@ or let an exception escape. Record strings are valid only during the call.
 Keep `user_data` valid until a later registration from another thread returns.
 When registration changes inside the callback, keep the old `user_data` valid
 until that call returns. Queued events use the registration and level current at
-delivery. Registration fails with `ZEROBUS_ERROR_INVALID_ARGUMENT` for an invalid
-level, and with `ZEROBUS_ERROR_INVALID_STATE` when a foreign global tracing
-subscriber is installed or the forwarder thread cannot start; both are
-non-retryable. If the host owns the `log` logger, registration still succeeds,
-but those logs stay with the host. Each callback change also updates the
-process-wide `log` maximum level, including when the host owns the logger.
+delivery. A call from another thread waits for a running callback; do not hold a
+lock that the callback takes while you call this function. Registration fails
+with `ZEROBUS_ERROR_INVALID_ARGUMENT` for an invalid level, and with
+`ZEROBUS_ERROR_INVALID_STATE` when a foreign global tracing subscriber is
+installed or the forwarder thread cannot start; both are non-retryable. If the
+host owns the `log` logger, registration still succeeds, but those logs stay
+with the host, and the SDK does not change the `log` maximum level.
 
 ## Version checks
 
