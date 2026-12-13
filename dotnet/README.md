@@ -100,6 +100,11 @@ aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, call `ConnectionPerStream(false)`; shared
 multiplexing is recommended there to reduce connection overhead.
 
+The `CreateJsonStream`, `CreateProtoStream` and `CreateStream` overloads that
+take `clientId` and `clientSecret` directly, and their `Async` versions, are
+deprecated and will be removed in 1.0.0. Use the overloads that take
+`StreamAuth.OAuth(clientId, clientSecret)`, shown below.
+
 #### User agent
 
 Every Zerobus request carries `zerobus-sdk-dotnet/<version>` in its `user-agent`
@@ -138,10 +143,6 @@ returned by an `IHeadersProvider` is sent before the SDK value in the same
 header.
 
 #### `CreateJsonStream`
-
-The overloads that take `clientId` and `clientSecret` directly, and their
-`Async` versions, are deprecated and will be removed in 1.0.0. Use the
-`StreamAuth.OAuth(clientId, clientSecret)` overloads shown below.
 
 Creates a JSON-only stream with OAuth 2.0 client credentials authentication.
 
