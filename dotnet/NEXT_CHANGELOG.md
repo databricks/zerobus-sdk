@@ -17,6 +17,14 @@
   overloads, and their `Async` versions, that take a `StreamAuth`. A call that
   passes `null` for both the client ID and the secret now selects the
   `StreamAuth` overload, so its `ArgumentNullException` names `auth`.
+- Added `StreamAuth.PersonalAccessToken(token)` (Private Preview) for
+  personal access token authentication. The NuGet native library is built with
+  the `pat-auth` feature.
+- Added `StreamAuth.Federated(idpTokenSupplier)` and
+  `StreamAuth.Federated(idpTokenSupplier, clientId)` for federated
+  authentication (account federation, and workload identity with a client ID).
+  The supplier returns an identity-provider token and must be thread-safe.
+  See `examples/JsonFederated`.
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.

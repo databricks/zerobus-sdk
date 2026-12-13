@@ -445,6 +445,7 @@ internal static class NativeInterop
         ref CStreamConfigurationOptions options)
     {
         CheckStreamAuthSize();
+        CheckPatSupport(auth);
         var result = CResult.Create();
         var nativeAuth = default(CStreamAuth);
         var tableNamePtr = IntPtr.Zero;
@@ -478,7 +479,7 @@ internal static class NativeInterop
         }
         catch (Exception e) when (NotEntered(entered, e))
         {
-            HeadersProviderBridge.NativeFree(nativeAuth.UserData);
+            FreeUserDataBeforeEntry(in nativeAuth);
             throw;
         }
         finally
@@ -507,6 +508,7 @@ internal static class NativeInterop
         ref CStreamConfigurationOptions options)
     {
         CheckStreamAuthSize();
+        CheckPatSupport(auth);
         var tcs = new TaskCompletionSource<IntPtr>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         CreateStreamAsyncCallback completionCallback = (stream, result, _) =>
@@ -553,7 +555,7 @@ internal static class NativeInterop
         }
         catch (Exception e) when (NotEntered(entered, e))
         {
-            HeadersProviderBridge.NativeFree(nativeAuth.UserData);
+            FreeUserDataBeforeEntry(in nativeAuth);
             callbackHandle.Free();
 #if DEBUG
             Interlocked.Decrement(ref LiveStreamAuthCompletionHandles);
@@ -600,6 +602,50 @@ internal static class NativeInterop
             TaskScheduler.Default);
 
         return tcs.Task;
+    }
+
+    // Read once: the native features cannot change while the library is loaded.
+    private static readonly Lazy<ulong> NativeFfiFeatures = new(() => NativeMethods.FfiFeatures());
+
+#if DEBUG
+    // A feature bit set that replaces the queried one.
+    internal static ulong? FfiFeaturesOverrideForTest;
+#endif
+
+    // The NuGet native library is always built with pat-auth; a library from
+    // another source may not be.
+    private static void CheckPatSupport(StreamAuth auth)
+    {
+        if (auth is not StreamAuth.PersonalAccessTokenAuth)
+        {
+            return;
+        }
+
+#if DEBUG
+        var features = FfiFeaturesOverrideForTest ?? NativeFfiFeatures.Value;
+#else
+        var features = NativeFfiFeatures.Value;
+#endif
+        if ((features & FfiFeature.PatAuth) == 0)
+        {
+            throw new ZerobusException(
+                "The native Zerobus library was built without the 'pat-auth' feature; personal access token authentication is not available.",
+                isRetryable: false);
+        }
+    }
+
+    // Before native entry .NET owns user_data: free it with the bridge that made it.
+    private static void FreeUserDataBeforeEntry(in CStreamAuth native)
+    {
+        switch (native.Kind)
+        {
+            case CStreamAuthKind.HeadersProvider:
+                HeadersProviderBridge.NativeFree(native.UserData);
+                break;
+            case CStreamAuthKind.Federated:
+                IdpTokenBridge.NativeFree(native.UserData);
+                break;
+        }
     }
 
     // A library without CStreamAuth, or with a smaller one, cannot read every
@@ -650,6 +696,25 @@ internal static class NativeInterop
                     native.FreeUserData = Marshal.GetFunctionPointerForDelegate(bridge.FreeCallback);
                     native.UserData = HeadersProviderBridge.AllocHandle(bridge);
                     break;
+                case StreamAuth.PersonalAccessTokenAuth pat:
+                    native.Kind = CStreamAuthKind.PersonalAccessToken;
+                    native.Token = Marshal.StringToCoTaskMemUTF8(pat.Token);
+                    break;
+                case StreamAuth.FederatedAuth federated:
+                    native.Kind = CStreamAuthKind.Federated;
+                    native.IdpTokenCallback = Marshal.GetFunctionPointerForDelegate(IdpTokenBridge.Callback);
+                    native.FreeUserData = Marshal.GetFunctionPointerForDelegate(IdpTokenBridge.FreeCallback);
+                    if (federated.ClientId is not null)
+                    {
+                        native.ClientId = Marshal.StringToCoTaskMemUTF8(federated.ClientId);
+                    }
+
+                    native.CacheIdentity = Marshal.StringToCoTaskMemUTF8(federated.CacheIdentity);
+                    // Last: nothing after it can fail, so the handle is not leaked.
+                    native.UserData = IdpTokenBridge.AllocHandle(
+                        new IdpTokenBridge(federated.IdpTokenSupplier),
+                        federated.IdpTokenSupplier);
+                    break;
                 default:
                     throw new ArgumentException($"Unsupported StreamAuth: {auth}", nameof(auth));
             }
@@ -667,6 +732,8 @@ internal static class NativeInterop
     {
         Marshal.FreeCoTaskMem(native.ClientId);
         Marshal.ZeroFreeCoTaskMemUTF8(native.ClientSecret);
+        Marshal.ZeroFreeCoTaskMemUTF8(native.Token);
+        Marshal.FreeCoTaskMem(native.CacheIdentity);
     }
 
     /// <summary>

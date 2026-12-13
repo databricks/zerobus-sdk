@@ -363,6 +363,30 @@ foreach (var json in records)
 stream.Flush();
 ```
 
+Personal access token (Private Preview) and federated authentication use the same creates:
+
+```csharp
+var pat = StreamAuth.PersonalAccessToken(token);
+
+// Account federation. The supplier returns an identity-provider token and
+// must be thread-safe: the SDK calls it on its own threads, when its token
+// cache has no valid token.
+var federated = StreamAuth.Federated(() => File.ReadAllText(idpTokenPath).Trim());
+
+using var stream = sdk.CreateJsonStream(tableName, federated);
+
+foreach (var json in records)
+{
+    stream.IngestRecord(json);
+}
+stream.Flush();
+```
+
+For workload identity, pass the client ID as well:
+`StreamAuth.Federated(supplier, clientId)`. See
+[`examples/JsonFederated`](examples/JsonFederated). Find the endpoint and workspace URL
+formats in the [Connection URLs table](../README.md#1-connection-urls-and-workspace-id).
+
 #### `RecreateStream`
 
 Recreates a stream for recovery after the original stream has failed or closed.
@@ -550,18 +574,29 @@ attempts remain (`RecoveryRetries`). When recovery is off or retries are spent,
 
 ### `StreamAuth`
 
-The authentication value for the stream create functions that take one, with two
-variants. `StreamAuth.OAuth` mints its token from the SDK's workspace URL, so the SDK needs
-`ZerobusSdkBuilder.UnityCatalogUrl`.
+The authentication value for the stream create functions that take one, with four
+variants. `StreamAuth.OAuth` and `StreamAuth.Federated` get their token through the SDK's
+workspace URL, so the SDK needs `ZerobusSdkBuilder.UnityCatalogUrl`.
 
 ```csharp
 var oauth = StreamAuth.OAuth(clientId, clientSecret);
 var custom = StreamAuth.Headers(new CustomHeadersProvider());
+var pat = StreamAuth.PersonalAccessToken(token);       // Private Preview
+var account = StreamAuth.Federated(() => GetIdpToken());
+var workload = StreamAuth.Federated(() => GetIdpToken(), clientId);
 ```
 
+`PersonalAccessToken` is Private Preview: the server must enable it for your workspace.
+`Federated` exchanges an identity-provider token for a Databricks token. The supplier
+must be thread-safe. The SDK calls it on internal native threads, only when its token
+cache has no valid token or must refresh one, and can call it from several threads at the
+same time. If it throws, the create or recovery fails. The error is retryable, unless the
+exception is a `ZerobusException` with `IsRetryable` false. Without a client ID, `Federated`
+uses account federation.
+
 A value is immutable and can be used for several streams. Then the SDK can call one headers
-provider from several threads at the same time. `ToString()` never shows the client
-secret. The set of variants is fixed: code outside the SDK cannot add new ones.
+provider or token supplier from several threads at the same time. `ToString()` never shows
+the client secret or the token. The set of variants is fixed: code outside the SDK cannot add new ones.
 
 ### `StreamConfigurationOptions`
 
