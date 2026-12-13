@@ -38,7 +38,8 @@ cargo build -p zerobus-ffi --release --features eos
 level. It replaces stderr output while set; pass NULL to restore stderr output
 controlled by `RUST_LOG`. Invalid levels are rejected even when unregistering.
 Only SDK targets reach the callback. It receives logs on the `zerobus-ffi-log`
-thread. A full queue drops events and reports the count at most once per second.
+thread. The queue holds 4096 events; when it is full, new events are dropped and
+the count is reported at most once per second.
 
 The callback may call any SDK function, including `zerobus_set_log_callback`.
 Events emitted on the callback thread are not forwarded. The callback must not unwind
@@ -46,10 +47,12 @@ or let an exception escape. Record strings are valid only during the call.
 Keep `user_data` valid until a later registration from another thread returns.
 When registration changes inside the callback, keep the old `user_data` valid
 until that call returns. Queued events use the registration and level current at
-delivery. A foreign global tracing subscriber prevents registration and returns
-a non-retryable error. If the host owns the `log` logger, registration still
-succeeds, but those logs stay with the host. Each callback change also updates
-the process-wide `log` maximum level, including when the host owns the logger.
+delivery. Registration fails with `ZEROBUS_ERROR_INVALID_ARGUMENT` for an invalid
+level, and with `ZEROBUS_ERROR_INVALID_STATE` when a foreign global tracing
+subscriber is installed or the forwarder thread cannot start; both are
+non-retryable. If the host owns the `log` logger, registration still succeeds,
+but those logs stay with the host. Each callback change also updates the
+process-wide `log` maximum level, including when the host owns the logger.
 
 ## Version checks
 

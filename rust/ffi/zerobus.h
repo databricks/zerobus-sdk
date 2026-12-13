@@ -1817,16 +1817,18 @@ void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
  *
  * The callback runs on the `zerobus-ffi-log` thread. It may call any SDK function,
  * including this one; events emitted on that thread are not forwarded. It must not
- * unwind or let an exception escape. A full queue drops events; the count is
- * reported as one WARN record at most once per second.
+ * unwind or let an exception escape. The queue holds 4096 events; when it is
+ * full, new events are dropped and the count is reported as one WARN record at
+ * most once per second.
  *
  * When this function returns on another thread, the old callback is not running
  * and is not called again, so its `user_data` may be freed. When called from the
  * callback, the running call is the old one; it is not called again after it
  * returns. Queued events go to the callback current at delivery.
  *
- * Returns false with a non-retryable error for an invalid level, or when another
- * global tracing subscriber is installed.
+ * Returns false with a non-retryable error: `ZEROBUS_ERROR_INVALID_ARGUMENT` for an
+ * invalid level; `ZEROBUS_ERROR_INVALID_STATE` when another global tracing
+ * subscriber is installed or the forwarder thread cannot start.
  */
 bool zerobus_set_log_callback(CLogCallback callback,
                               CLogLevel min_level,
