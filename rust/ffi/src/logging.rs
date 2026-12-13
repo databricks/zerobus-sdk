@@ -72,7 +72,7 @@ struct Registration {
 }
 
 struct Forwarder {
-    sender: mpsc::Sender<Option<LogRecord>>,
+    sender: mpsc::Sender<LogRecord>,
     thread: Thread,
 }
 
@@ -240,28 +240,16 @@ impl<S: Subscriber> Layer<S> for ForwardLayer {
         };
         match forwarder.sender.try_reserve() {
             Ok(permit) => {
-                // A dropped permit can lock Tokio's semaphore wait list.
-                let record = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let mut visitor = MessageVisitor::default();
-                    event.record(&mut visitor);
-                    LogRecord {
-                        level: level_code(event.metadata().level()),
-                        target: match normalized.as_ref() {
-                            Some(meta) => Cow::Owned(meta.target().to_owned()),
-                            None => Cow::Borrowed(event.metadata().target()),
-                        },
-                        message: visitor.finish(),
-                    }
-                }));
-                match record {
-                    Ok(record) => {
-                        permit.send(Some(record));
-                    }
-                    Err(panic) => {
-                        permit.send(None);
-                        std::panic::resume_unwind(panic);
-                    }
-                }
+                let mut visitor = MessageVisitor::default();
+                event.record(&mut visitor);
+                permit.send(LogRecord {
+                    level: level_code(event.metadata().level()),
+                    target: match normalized.as_ref() {
+                        Some(meta) => Cow::Owned(meta.target().to_owned()),
+                        None => Cow::Borrowed(event.metadata().target()),
+                    },
+                    message: visitor.finish(),
+                });
             }
             Err(mpsc::error::TrySendError::Full(_)) => {
                 if DROPPED.fetch_add(1, Ordering::Relaxed) == 0 {
@@ -360,18 +348,17 @@ pub(crate) fn take_drop_report(
     Some((count, now))
 }
 
-fn run_forwarder(mut receiver: mpsc::Receiver<Option<LogRecord>>) {
+fn run_forwarder(mut receiver: mpsc::Receiver<LogRecord>) {
     IS_FORWARDER.with(|flag| flag.set(true));
     let waker = Waker::from(Arc::new(ThreadWake(thread::current())));
     let mut context = TaskContext::from_waker(&waker);
     let mut last = Instant::now();
     loop {
         let ready = match receiver.poll_recv(&mut context) {
-            Poll::Ready(Some(Some(record))) => {
+            Poll::Ready(Some(record)) => {
                 deliver(record);
                 true
             }
-            Poll::Ready(Some(None)) => true,
             Poll::Ready(None) => return,
             Poll::Pending => false,
         };
@@ -409,14 +396,27 @@ fn ensure_forwarder() -> Result<(), String> {
     Ok(())
 }
 
-/// Sets or clears the process-wide log callback. `min_level` must be ERROR through TRACE.
-/// While set, the callback replaces stderr output. A foreign global tracing subscriber
-/// makes registration fail. Only SDK targets reach the callback. It runs on
-/// `zerobus-ffi-log`; record strings are valid only during the call. It may call any SDK function, including this one;
-/// events from that thread are not forwarded. It must not unwind or let exceptions escape.
-/// `user_data` must remain valid until a later set from another thread returns, or,
-/// when set from the callback, until the running callback returns. Queued events use
-/// the callback and level current at delivery. Passing NULL restores stderr output.
+/// Sets or clears the process-wide log callback. `min_level` must be ERROR through
+/// TRACE, also when `callback` is NULL. While a callback is set, it replaces stderr
+/// output; NULL restores stderr output controlled by `RUST_LOG`. Calling again
+/// replaces the callback, level and `user_data`.
+///
+/// Only SDK targets reach the callback. `target` is the event target and `message`
+/// is the event message followed by its fields as `key=value`. Both strings are
+/// NUL-terminated and valid only during the call.
+///
+/// The callback runs on the `zerobus-ffi-log` thread. It may call any SDK function,
+/// including this one; events emitted on that thread are not forwarded. It must not
+/// unwind or let an exception escape. A full queue drops events; the count is
+/// reported as one WARN record at most once per second.
+///
+/// When this function returns on another thread, the old callback is not running
+/// and is not called again, so its `user_data` may be freed. When called from the
+/// callback, the running call is the old one; it is not called again after it
+/// returns. Queued events go to the callback current at delivery.
+///
+/// Returns false with a non-retryable error for an invalid level, or when another
+/// global tracing subscriber is installed.
 #[no_mangle]
 pub extern "C" fn zerobus_set_log_callback(
     callback: CLogCallback,

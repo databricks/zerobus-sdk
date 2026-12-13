@@ -1806,14 +1806,27 @@ void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 #endif
 
 /**
- * Sets or clears the process-wide log callback. `min_level` must be ERROR through TRACE.
- * While set, the callback replaces stderr output. A foreign global tracing subscriber
- * makes registration fail. Only SDK targets reach the callback. It runs on
- * `zerobus-ffi-log`; record strings are valid only during the call. It may call any SDK function, including this one;
- * events from that thread are not forwarded. It must not unwind or let exceptions escape.
- * `user_data` must remain valid until a later set from another thread returns, or,
- * when set from the callback, until the running callback returns. Queued events use
- * the callback and level current at delivery. Passing NULL restores stderr output.
+ * Sets or clears the process-wide log callback. `min_level` must be ERROR through
+ * TRACE, also when `callback` is NULL. While a callback is set, it replaces stderr
+ * output; NULL restores stderr output controlled by `RUST_LOG`. Calling again
+ * replaces the callback, level and `user_data`.
+ *
+ * Only SDK targets reach the callback. `target` is the event target and `message`
+ * is the event message followed by its fields as `key=value`. Both strings are
+ * NUL-terminated and valid only during the call.
+ *
+ * The callback runs on the `zerobus-ffi-log` thread. It may call any SDK function,
+ * including this one; events emitted on that thread are not forwarded. It must not
+ * unwind or let an exception escape. A full queue drops events; the count is
+ * reported as one WARN record at most once per second.
+ *
+ * When this function returns on another thread, the old callback is not running
+ * and is not called again, so its `user_data` may be freed. When called from the
+ * callback, the running call is the old one; it is not called again after it
+ * returns. Queued events go to the callback current at delivery.
+ *
+ * Returns false with a non-retryable error for an invalid level, or when another
+ * global tracing subscriber is installed.
  */
 bool zerobus_set_log_callback(CLogCallback callback,
                               CLogLevel min_level,
