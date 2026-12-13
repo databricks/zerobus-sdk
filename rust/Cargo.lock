@@ -3149,6 +3149,7 @@ dependencies = [
  "bytes",
  "databricks-zerobus-ingest-sdk",
  "futures",
+ "log",
  "prost",
  "prost-reflect",
  "prost-types",
