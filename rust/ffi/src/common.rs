@@ -16,32 +16,10 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use tokio::runtime::Runtime;
-use tracing_subscriber::{fmt, EnvFilter};
 
 // Global Tokio runtime for handling async Rust calls
 pub(crate) static RUNTIME: Lazy<Runtime> =
     Lazy::new(|| Runtime::new().expect("Failed to create Tokio runtime"));
-
-// Flag to track if logging has been initialized
-static LOGGING_INITIALIZED: AtomicBool = AtomicBool::new(false);
-
-/// Initialize tracing subscriber for Rust logs
-/// Can be controlled via RUST_LOG environment variable
-/// Examples:
-///   RUST_LOG=info           - Show info and above
-///   RUST_LOG=debug          - Show debug and above
-///   RUST_LOG=trace          - Show all logs
-///   RUST_LOG=databricks_zerobus_ingest_sdk=debug - Show only SDK logs at debug level
-pub(crate) fn init_logging() {
-    if LOGGING_INITIALIZED.swap(true, Ordering::SeqCst) {
-        return;
-    }
-
-    let _ = fmt()
-        .with_env_filter(EnvFilter::from_default_env())
-        .with_writer(std::io::stderr)
-        .try_init();
-}
 
 // Global cache for header keys to prevent memory leaks
 // Header keys are typically a small set of constant strings (e.g., "Authorization", "Content-Type")

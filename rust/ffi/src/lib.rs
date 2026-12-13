@@ -38,6 +38,8 @@ mod token;
 // persistent_stream follows token.
 #[cfg(feature = "eos")]
 mod persistent_stream;
+// logging follows the existing entry points.
+mod logging;
 // version is declared last so its functions append to the generated header
 // and existing ones stay put. cbindgen puts its constants at the top.
 mod version;
@@ -51,6 +53,7 @@ pub use arrow_c_data::*;
 pub use builder::*;
 pub use common::*;
 pub use federated::{CIdpToken, IdpTokenSupplierCallback};
+pub use logging::*;
 // Re-exported SDK types referenced via `crate::` paths by the test module.
 #[cfg(test)]
 pub(crate) use databricks_zerobus_ingest_sdk::ZerobusError;

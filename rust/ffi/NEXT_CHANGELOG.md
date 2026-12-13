@@ -33,6 +33,8 @@
   `zerobus_sdk_recreate_arrow_stream_async`, and
   `CreateArrowStreamAsyncCallback` to recreate closed Arrow streams. Recreation
   rejects sources that imported C Data.
+- Added `zerobus_set_log_callback` to route native logs to a callback with a
+  configurable level.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed

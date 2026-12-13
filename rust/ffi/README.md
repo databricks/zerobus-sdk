@@ -32,6 +32,25 @@ feature. It is off by default. The Go SDK build turns it on:
 cargo build -p zerobus-ffi --release --features eos
 ```
 
+## Logging and threads
+
+`zerobus_set_log_callback` registers a process-wide log callback and minimum
+level. It replaces stderr output while set; pass NULL to restore stderr output
+controlled by `RUST_LOG`. Invalid levels are rejected even when unregistering.
+Only SDK targets reach the callback. It receives logs on the `zerobus-ffi-log`
+thread. A full queue drops events and reports the count at most once per second.
+
+The callback may call any SDK function, including `zerobus_set_log_callback`.
+Events emitted on the callback thread are not forwarded. The callback must not unwind
+or let an exception escape. Record strings are valid only during the call.
+Keep `user_data` valid until a later registration from another thread returns.
+When registration changes inside the callback, keep the old `user_data` valid
+until that call returns. Queued events use the registration and level current at
+delivery. A foreign global tracing subscriber prevents registration and returns
+a non-retryable error. If the host owns the `log` logger, registration still
+succeeds, but those logs stay with the host. Each callback change also updates
+the process-wide `log` maximum level, including when the host owns the logger.
+
 ## Version checks
 
 A caller can verify the library it linked against before using it:
