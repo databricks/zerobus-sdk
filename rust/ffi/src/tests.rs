@@ -44,7 +44,9 @@ use crate::{
     ZEROBUS_ARROW_DICTIONARY_HYDRATE, ZEROBUS_ARROW_DICTIONARY_RESEND, ZEROBUS_RECORD_TYPE_JSON,
     ZEROBUS_RECORD_TYPE_PROTO,
 };
-use databricks_zerobus_ingest_sdk::{EncodedRecord, HeadersProvider, ZerobusResult};
+use databricks_zerobus_ingest_sdk::{
+    EncodedRecord, HeadersProvider, ZerobusArrowStream, ZerobusResult,
+};
 use std::ffi::{CStr, CString};
 use std::ptr;
 use std::sync::mpsc;
@@ -2877,8 +2879,7 @@ async fn panicking_bool_future() -> ZerobusResult<()> {
     panic!("arrow async bool task boom");
 }
 
-async fn panicking_create_future(
-) -> Result<std::sync::Arc<databricks_zerobus_ingest_sdk::ZerobusArrowStream>, CResult> {
+async fn panicking_create_future() -> Result<Arc<ZerobusArrowStream>, CResult> {
     panic!("arrow async create task boom");
 }
 
@@ -6249,13 +6250,23 @@ fn bad_result_size_still_releases_callback_user_data() {
 fn arrow_recreate_rejects_null_pointers_before_scheduling() {
     let sdk = build_unreachable_sdk();
     let (completions, receiver) = ArrowCreateCompletions::new();
-    for sdk in [ptr::null_mut(), sdk] {
+    // Each row pins its own message. The null-SDK row also passes a null stream,
+    // so a missing SDK check would surface as the stream message instead.
+    for (sdk, expected) in [
+        (ptr::null_mut(), "SDK pointer is null"),
+        (sdk, "Arrow stream pointer is null"),
+    ] {
         let mut result = unwritten_result();
         assert!(zerobus_sdk_recreate_arrow_stream(sdk, ptr::null_mut(), &mut result).is_null());
         assert_eq!(
             (result.success, result.is_retryable, result.error_code),
             (false, false, crate::ZEROBUS_ERROR_INVALID_POINTER)
         );
+        assert!(!result.error_message.is_null());
+        let message = unsafe { CStr::from_ptr(result.error_message) }
+            .to_str()
+            .unwrap();
+        assert_eq!(message, expected, "sync recreate message");
         zerobus_free_error_message(result.error_message);
         let mut result = unwritten_result();
         assert!(!zerobus_sdk_recreate_arrow_stream_async(
@@ -6269,6 +6280,11 @@ fn arrow_recreate_rejects_null_pointers_before_scheduling() {
             (result.success, result.is_retryable, result.error_code),
             (false, false, crate::ZEROBUS_ERROR_INVALID_POINTER)
         );
+        assert!(!result.error_message.is_null());
+        let message = unsafe { CStr::from_ptr(result.error_message) }
+            .to_str()
+            .unwrap();
+        assert_eq!(message, expected, "async recreate message");
         zerobus_free_error_message(result.error_message);
     }
     completions.assert_no_more(&receiver, 0);

@@ -455,6 +455,11 @@ mod ffi_c_data_lifetime_tests {
         }
     }
 
+    pub(crate) extern "C" fn free_counter(user_data: *mut c_void) {
+        let counter = unsafe { Arc::from_raw(user_data as *const AtomicUsize) };
+        counter.fetch_add(1, Ordering::SeqCst);
+    }
+
     // A `-bin` header: the mock decodes the base64 wire value.
     pub(crate) fn write_bin_header(out: *mut CHeaders) {
         let headers = zerobus_alloc_header_array(1);
@@ -473,6 +478,10 @@ mod ffi_c_data_lifetime_tests {
                 },
             );
         }
+    }
+
+    pub(crate) extern "C" fn bin_header_callback(_user_data: *mut c_void, out: *mut CHeaders) {
+        write_bin_header(out);
     }
 
     fn take_result_error(result: &mut CResult) -> Option<String> {
@@ -1440,15 +1449,15 @@ mod ffi_async_tests {
         zerobus_arrow_stream_ingest_c_data_async, zerobus_arrow_stream_is_closed,
         zerobus_arrow_stream_wait_for_offset_async, zerobus_free_error_message, zerobus_sdk_free,
         zerobus_sdk_recreate_arrow_stream, zerobus_sdk_recreate_arrow_stream_async, CArrowStream,
-        CHeaders, CResult, ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_POINTER,
+        CResult, ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_POINTER,
         ZEROBUS_ERROR_INVALID_STATE, ZEROBUS_ERROR_NONE, ZEROBUS_ERROR_STREAM_CLOSED,
     };
 
     use super::ffi_c_data_lifetime_tests::{
-        batch_ipc_bytes, close_ffi_stream, create_ffi_stream, create_ffi_stream_with,
-        create_ffi_stream_with_user_data, default_arrow_options, empty_headers,
-        exported_counting_batch, flush_ffi_stream, free_ffi_handles, ingest_ffi_batch,
-        ingest_ffi_ipc_batch, wait_for_release_count, write_bin_header, CountedBatch,
+        batch_ipc_bytes, bin_header_callback, close_ffi_stream, create_ffi_stream,
+        create_ffi_stream_with, create_ffi_stream_with_user_data, default_arrow_options,
+        empty_headers, exported_counting_batch, flush_ffi_stream, free_counter, free_ffi_handles,
+        ingest_ffi_batch, ingest_ffi_ipc_batch, wait_for_release_count, CountedBatch,
         TestBarrierGuard,
     };
     use super::{
@@ -1886,33 +1895,10 @@ mod ffi_async_tests {
     }
 
     #[tokio::test]
-    async fn ffi_recreate_replays_unacked_ipc_and_keeps_source_alive(
+    async fn ffi_recreate_replays_unacked_ipc_and_user_data_outlives_source(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use std::sync::{Condvar, Mutex};
-        // Holds recreate in the headers callback so the test can free the source while the task runs.
-        struct Gate {
-            armed: std::sync::atomic::AtomicBool,
-            entered: tokio::sync::mpsc::UnboundedSender<()>,
-            open: Mutex<bool>,
-            ready: Condvar,
-            frees: AtomicUsize,
-        }
-        extern "C" fn free_gate(data: *mut c_void) {
-            let gate = unsafe { Arc::from_raw(data as *const Gate) };
-            gate.frees.fetch_add(1, Ordering::SeqCst);
-        }
-        extern "C" fn headers(data: *mut c_void, out: *mut CHeaders) {
-            let gate = unsafe { &*(data as *const Gate) };
-            if gate.armed.load(Ordering::SeqCst) {
-                let _ = gate.entered.send(());
-                let _ = gate.ready.wait_timeout_while(
-                    gate.open.lock().unwrap(),
-                    Duration::from_secs(10),
-                    |open| !*open,
-                );
-            }
-            write_bin_header(out);
-        }
+        // Sync and async recreate both free the source before the new stream
+        // sends. The source's user_data must outlive that free.
         for asynchronous in [false, true] {
             let (server, url) = start_mock_flight_server().await?;
             server
@@ -1932,22 +1918,15 @@ mod ffi_async_tests {
                 )
                 .await;
             let schema = create_test_arrow_schema();
-            let (entered, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-            let gate = Arc::new(Gate {
-                armed: std::sync::atomic::AtomicBool::new(false),
-                entered,
-                open: Mutex::new(false),
-                ready: Condvar::new(),
-                frees: AtomicUsize::new(0),
-            });
+            let frees = Arc::new(AtomicUsize::new(0));
             let mut options = default_arrow_options();
             options.recovery = false;
             let (sdk, source) = create_ffi_stream_with_user_data(
                 url,
                 Arc::clone(&schema),
-                headers,
-                Arc::into_raw(Arc::clone(&gate)) as usize,
-                free_gate,
+                bin_header_callback,
+                Arc::into_raw(Arc::clone(&frees)) as usize,
+                free_counter,
                 options,
             )
             .await
@@ -1991,20 +1970,11 @@ mod ffi_async_tests {
             let batch = create_test_record_batch(schema, vec![2], vec![Some("b")]);
             ingest_ffi_ipc_batch(source, batch_ipc_bytes(&batch)).await?;
             assert!(flush_ffi_stream(source).await.is_err());
-            let _ = close_ffi_stream(source).await;
+            assert!(close_ffi_stream(source).await.is_err());
             let before = server.get_do_put_times().await.len();
-            server
-                .inject_responses(
-                    TABLE_NAME,
-                    vec![MockFlightResponse::BatchAck {
-                        ack_up_to_offset: 0,
-                        delay_ms: 0,
-                        ack_up_to_records: 1,
-                    }],
-                )
-                .await;
+            // No second script: the mock index persists per table, so past the
+            // scripted BatchAck/Error entries the replay connection auto-acks.
             let stream = if asynchronous {
-                gate.armed.store(true, Ordering::SeqCst);
                 let mut recorder = Recorder::new();
                 let mut result = async_scheduling_result();
                 assert!(zerobus_sdk_recreate_arrow_stream_async(
@@ -2015,13 +1985,6 @@ mod ffi_async_tests {
                     &mut result
                 ));
                 assert_scheduled(&result);
-                tokio::time::timeout(Duration::from_secs(5), receiver.recv())
-                    .await?
-                    .ok_or("gate closed")?;
-                tokio::task::spawn_blocking(move || zerobus_arrow_stream_free(source as *mut _))
-                    .await?;
-                *gate.open.lock().unwrap() = true;
-                gate.ready.notify_all();
                 let outcome = next_outcome(&mut recorder.receiver).await;
                 assert!(outcome.success && !outcome.is_retryable);
                 assert_eq!(outcome.error_code, ZEROBUS_ERROR_NONE);
@@ -2029,6 +1992,8 @@ mod ffi_async_tests {
                 let ArrowAsyncValue::Stream(stream) = outcome.value else {
                     panic!("expected stream")
                 };
+                tokio::task::spawn_blocking(move || zerobus_arrow_stream_free(source as *mut _))
+                    .await?;
                 stream
             } else {
                 let (stream, success, _, code) = recreate_sync(sdk, source).await;
@@ -2055,10 +2020,10 @@ mod ffi_async_tests {
                 server.get_test_bin_headers().await.last(),
                 Some(&Some(b"\0\xff\r\n".to_vec()))
             );
-            assert_eq!(gate.frees.load(Ordering::SeqCst), 0);
+            assert_eq!(frees.load(Ordering::SeqCst), 0);
             close_ffi_stream(stream).await?;
             free_ffi_handles(sdk, stream).await;
-            wait_for_release_count(&gate.frees, 1).await;
+            wait_for_release_count(&frees, 1).await;
         }
         Ok(())
     }
