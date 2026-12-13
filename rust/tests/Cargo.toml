@@ -52,6 +52,10 @@ path = "src/arrow_c_data_ffi_tests.rs"
 name = "persistent_ffi_tests"
 path = "src/persistent_ffi_tests.rs"
 
+[[test]]
+name = "log_callback_ffi_tests"
+path = "src/log_callback_ffi_tests.rs"
+
 [dependencies]
 async-trait.workspace = true
 prost.workspace = true
@@ -87,4 +91,5 @@ tokio-rustls.workspace = true
 # `eos`; as a normal dependency it would also turn them on in
 # `cargo build --workspace`.
 [dev-dependencies]
+log.workspace = true
 zerobus-ffi = { path = "../ffi", features = ["pat-auth", "eos"] }
