@@ -410,6 +410,200 @@ internal static class NativeInterop
         return tcs.Task;
     }
 
+    private static readonly nuint StreamAuthSize = (nuint)Marshal.SizeOf<CStreamAuth>();
+
+    // Read once: the native size cannot change while the library is loaded.
+    private static readonly Lazy<nuint> NativeStreamAuthSize =
+        new(() => NativeMethods.FfiStructSize(FfiStructKind.StreamAuth));
+
+    /// <summary>
+    /// Creates a stream with a <see cref="StreamAuth"/>.
+    /// </summary>
+    public static unsafe IntPtr SdkCreateStreamWithAuth(
+        IntPtr sdkPtr,
+        string tableName,
+        ReadOnlySpan<byte> descriptorProto,
+        StreamAuth auth,
+        ref CStreamConfigurationOptions options)
+    {
+        CheckStreamAuthSize();
+        var result = CResult.Create();
+        var nativeAuth = default(CStreamAuth);
+        var tableNamePtr = IntPtr.Zero;
+        var entered = false;
+        IntPtr ptr;
+        try
+        {
+            nativeAuth = ToNativeStreamAuth(auth);
+            // Marshaled here, not in the stub, so a failure comes before entry
+            // and the bridge handle is freed.
+            tableNamePtr = Marshal.StringToCoTaskMemUTF8(tableName);
+            fixed (byte* descPtr = descriptorProto)
+            {
+                // From here the FFI owns nativeAuth.UserData, also on failure.
+                entered = true;
+                ptr = NativeMethods.SdkCreateStreamWithAuth(
+                    sdkPtr,
+                    tableNamePtr,
+                    descPtr,
+                    (nuint)descriptorProto.Length,
+                    ref nativeAuth,
+                    ref options,
+                    ref result);
+            }
+        }
+        catch (Exception e) when (NotEntered(entered, e))
+        {
+            HeadersProviderBridge.NativeFree(nativeAuth.UserData);
+            throw;
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(tableNamePtr);
+            FreeStreamAuthStrings(in nativeAuth);
+        }
+
+        if (ptr == IntPtr.Zero)
+        {
+            var ex = ToException(ref result);
+            throw ex ?? new ZerobusException("Failed to create stream with auth", isRetryable: false);
+        }
+
+        return ptr;
+    }
+
+    /// <summary>
+    /// Creates a stream with a <see cref="StreamAuth"/> asynchronously.
+    /// </summary>
+    public static unsafe Task<IntPtr> SdkCreateStreamWithAuthAsync(
+        IntPtr sdkPtr,
+        string tableName,
+        ReadOnlySpan<byte> descriptorProto,
+        StreamAuth auth,
+        ref CStreamConfigurationOptions options)
+    {
+        CheckStreamAuthSize();
+        var tcs = new TaskCompletionSource<IntPtr>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        CreateStreamAsyncCallback completionCallback = (stream, result, _) =>
+        {
+            ApplyResult(tcs, (CResult*)result, stream);
+        };
+
+        var callbackHandle = GCHandle.Alloc(completionCallback);
+        var nativeAuth = default(CStreamAuth);
+        var tableNamePtr = IntPtr.Zero;
+        var entered = false;
+        try
+        {
+            nativeAuth = ToNativeStreamAuth(auth);
+            // Marshaled here, not in the stub, so a failure comes before entry
+            // and the bridge handle is freed.
+            tableNamePtr = Marshal.StringToCoTaskMemUTF8(tableName);
+            fixed (byte* descPtr = descriptorProto)
+            {
+                var result = CResult.Create();
+                // From here the FFI owns nativeAuth.UserData, also on failure.
+                entered = true;
+                if (!NativeMethods.SdkCreateStreamWithAuthAsync(
+                        sdkPtr,
+                        tableNamePtr,
+                        descPtr,
+                        (nuint)descriptorProto.Length,
+                        ref nativeAuth,
+                        ref options,
+                        completionCallback,
+                        IntPtr.Zero,
+                        ref result))
+                {
+                    var ex = ToException(ref result)
+                             ?? new ZerobusException("Failed to schedule async stream creation with auth", isRetryable: false);
+                    tcs.TrySetException(ex);
+                }
+            }
+        }
+        catch (Exception e) when (NotEntered(entered, e))
+        {
+            HeadersProviderBridge.NativeFree(nativeAuth.UserData);
+            callbackHandle.Free();
+            throw;
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(tableNamePtr);
+            FreeStreamAuthStrings(in nativeAuth);
+        }
+
+        _ = tcs.Task.ContinueWith(
+            _ =>
+            {
+                if (callbackHandle.IsAllocated)
+                    callbackHandle.Free();
+            },
+            TaskContinuationOptions.ExecuteSynchronously);
+
+        return tcs.Task;
+    }
+
+    // A library with another CStreamAuth layout would read the wrong fields.
+    private static void CheckStreamAuthSize()
+    {
+        var nativeSize = NativeStreamAuthSize.Value;
+        if (nativeSize != StreamAuthSize)
+        {
+            throw new ZerobusException(
+                $"The loaded zerobus_ffi native library is incompatible: expected CStreamAuth size {StreamAuthSize}, found {nativeSize}. Install the native library that matches this SDK version.",
+                isRetryable: false);
+        }
+    }
+
+    // A missing export or library fails at binding, before the native call
+    // starts, so the FFI has not taken user_data.
+    private static bool NotEntered(bool entered, Exception e) =>
+        !entered || e is EntryPointNotFoundException or DllNotFoundException;
+
+    // Frees its own allocations if it throws. On success the caller frees the
+    // strings with FreeStreamAuthStrings and owns UserData until the FFI call.
+    private static CStreamAuth ToNativeStreamAuth(StreamAuth auth)
+    {
+        var native = new CStreamAuth { StructSize = StreamAuthSize };
+        try
+        {
+            switch (auth)
+            {
+                case StreamAuth.OAuthCredentials oauth:
+                    native.Kind = CStreamAuthKind.OAuth;
+                    native.ClientId = Marshal.StringToCoTaskMemUTF8(oauth.ClientId);
+                    native.ClientSecret = Marshal.StringToCoTaskMemUTF8(oauth.ClientSecret);
+                    break;
+                case StreamAuth.HeadersProviderAuth headers:
+                    // The handle roots the bridge, and with it both delegates,
+                    // until the FFI calls FreeUserData.
+                    var bridge = new HeadersProviderBridge(headers.Provider);
+                    native.Kind = CStreamAuthKind.HeadersProvider;
+                    native.HeadersCallback = Marshal.GetFunctionPointerForDelegate(bridge.Callback);
+                    native.FreeUserData = Marshal.GetFunctionPointerForDelegate(bridge.FreeCallback);
+                    native.UserData = GCHandle.ToIntPtr(GCHandle.Alloc(bridge));
+                    break;
+                default:
+                    throw new ArgumentException($"Unsupported StreamAuth: {auth}", nameof(auth));
+            }
+        }
+        catch
+        {
+            FreeStreamAuthStrings(in native);
+            throw;
+        }
+
+        return native;
+    }
+
+    private static void FreeStreamAuthStrings(in CStreamAuth native)
+    {
+        Marshal.FreeCoTaskMem(native.ClientId);
+        Marshal.ZeroFreeCoTaskMemUTF8(native.ClientSecret);
+    }
+
     /// <summary>
     /// Recreates a stream from an existing stream.
     /// </summary>

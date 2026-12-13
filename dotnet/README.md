@@ -295,6 +295,29 @@ failed.Dispose();
 
 Records that reached the server before the failure can be written twice by the replay.
 
+#### Creates with `StreamAuth` (Beta)
+
+`CreateJsonStream`, `CreateProtoStream` and `CreateStream`, and their `Async` versions,
+also take a [`StreamAuth`](#streamauth) in place of the client ID and secret or the
+headers provider. The other parameters are the same.
+
+```csharp
+var auth = StreamAuth.OAuth(
+    Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_ID")!,
+    Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_SECRET")!);
+
+using var stream = sdk.CreateJsonStream(
+    Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")!,
+    auth,
+    options);  // optional
+
+foreach (var json in records)
+{
+    stream.IngestRecord(json);
+}
+stream.Flush();
+```
+
 #### `RecreateStream`
 
 Recreates a stream for recovery after the original stream has failed or closed.
@@ -481,6 +504,20 @@ To report a temporary failure, throw `ZerobusException` with
 attempts remain (`RecoveryRetries`). When recovery is off or retries are spent,
 `RawMessage` is `Token fetch failed: Headers provider error: <msg>`
 (retryable), not `Invalid argument: Headers provider error: <msg>.`.
+
+### `StreamAuth`
+
+The authentication value for the stream create functions that take one (Beta), with two
+variants. `StreamAuth.OAuth` mints its token from the SDK's workspace URL, so the SDK needs
+`ZerobusSdkBuilder.UnityCatalogUrl`.
+
+```csharp
+var oauth = StreamAuth.OAuth(clientId, clientSecret);
+var custom = StreamAuth.Headers(new CustomHeadersProvider());
+```
+
+A value is immutable and can be used for several streams. Then the SDK can call one headers
+provider from several threads at the same time. `ToString()` never shows the client secret. The set of variants is fixed: code outside the SDK cannot add new ones.
 
 ### `StreamConfigurationOptions`
 
@@ -683,6 +720,7 @@ dotnet/
 │       ├── ZerobusStream.cs                   # Stream for record ingestion (IDisposable)
 │       ├── ZerobusException.cs                # Error type with IsRetryable
 │       ├── IHeadersProvider.cs                # Custom auth interface
+│       ├── StreamAuth.cs                      # OAuth / headers-provider auth (Beta)
 │       ├── RecordType.cs                      # Proto / Json / Unspecified enum
 │       ├── StreamConfigurationOptions.cs      # Config record with defaults
 │       ├── TableProperties.cs                 # Table name + optional descriptor
