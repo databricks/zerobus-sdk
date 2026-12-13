@@ -153,7 +153,9 @@ impl<S: Subscriber> Layer<S> for ModeFilter {
         }
         // With a callback set, nothing reads spans: the stderr layer is off and
         // events carry their own target and level. Dropping spans here also
-        // saves the per-span work of the stderr layer.
+        // saves the per-span work of the stderr layer. A span created now never
+        // exists, so after a switch back to stderr its events print without span
+        // context, and `RUST_LOG` span directives do not match them.
         if meta.is_span() {
             return Interest::never();
         }
