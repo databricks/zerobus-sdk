@@ -210,6 +210,19 @@ pub(crate) fn default_config() -> CStreamConfigurationOptions {
     config
 }
 
+/// IPC stream bytes for a one-field (`id: Int64`) schema, so an Arrow create
+/// gets past schema parsing.
+pub(crate) fn one_field_schema_ipc_bytes() -> Vec<u8> {
+    let field = arrow_schema::Field::new("id", arrow_schema::DataType::Int64, false);
+    let schema = arrow_schema::Schema::new(vec![field]);
+    let mut bytes = Vec::new();
+    arrow_ipc::writer::StreamWriter::try_new(&mut bytes, &schema)
+        .unwrap()
+        .finish()
+        .unwrap();
+    bytes
+}
+
 fn invalid_argument_message(result: ZerobusResult<impl Sized>) -> String {
     match result {
         Err(ZerobusError::InvalidArgument(message)) => message,
@@ -1006,16 +1019,7 @@ fn test_create_arrow_stream_unknown_dictionary_handling_rejected() {
     let sdk = build_unreachable_sdk();
     let table = CString::new("main.default.events").unwrap();
     let credential = CString::new("credential").unwrap();
-    let schema = arrow_schema::Schema::new(vec![arrow_schema::Field::new(
-        "id",
-        arrow_schema::DataType::Int64,
-        false,
-    )]);
-    let mut schema_bytes = Vec::new();
-    arrow_ipc::writer::StreamWriter::try_new(&mut schema_bytes, &schema)
-        .unwrap()
-        .finish()
-        .unwrap();
+    let schema_bytes = one_field_schema_ipc_bytes();
     let mut options = default_arrow_config();
     options.recovery = false;
     options.dictionary_handling = 3;
@@ -1600,53 +1604,74 @@ fn test_recreate_stream_async_null_stream_is_non_retryable_error() {
 
 #[test]
 fn test_create_arrow_stream_failure_preserves_typed_error() {
-    // The token endpoint answers 500 at once, so the fetch fails with
-    // TokenFetchError well before the attempt deadline. A closed port is not
-    // enough: Windows takes about 2 s to refuse a loopback connect.
-    let token_url = crate::token::token_tests::serve_once("500 Internal Server Error", "{}");
-    let endpoint_c = CString::new("http://127.0.0.1:1").unwrap();
-    let uc_c = CString::new(token_url).unwrap();
-    let builder = zerobus_sdk_builder_new();
-    zerobus_sdk_builder_endpoint(builder, endpoint_c.as_ptr());
-    zerobus_sdk_builder_unity_catalog_url(builder, uc_c.as_ptr());
-    zerobus_sdk_builder_disable_tls(builder);
-    let mut build_result = unwritten_result();
-    let sdk = zerobus_sdk_builder_build(builder, &mut build_result);
-    assert!(
-        build_result.success && !sdk.is_null(),
-        "SDK build should succeed"
-    );
     let table = CString::new("main.default.events").unwrap();
     let credential = CString::new("credential").unwrap();
-    let field = arrow_schema::Field::new("id", arrow_schema::DataType::Int64, false);
-    let schema = arrow_schema::Schema::new(vec![field]);
-    let mut schema_bytes = Vec::new();
-    arrow_ipc::writer::StreamWriter::try_new(&mut schema_bytes, &schema)
-        .unwrap()
-        .finish()
-        .unwrap();
+    let schema_bytes = one_field_schema_ipc_bytes();
     let mut options = default_arrow_config();
     options.recovery = false;
     options.recovery_timeout_ms = 2_000;
-    let mut result = presumed_success_result();
-    let stream = zerobus_sdk_create_arrow_stream(
-        sdk,
-        table.as_ptr(),
-        schema_bytes.as_ptr(),
-        schema_bytes.len(),
-        credential.as_ptr(),
-        credential.as_ptr(),
-        &options,
-        &mut result,
-    );
-    assert!(stream.is_null());
-    assert!(!result.success);
-    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_TOKEN_FETCH);
-    let fetch_is_retryable = ZerobusError::TokenFetchError(String::new()).is_retryable();
-    assert_eq!(result.is_retryable, fetch_is_retryable);
-    assert_eq!(result.grpc_code, -1);
-    zerobus_free_error_message(result.error_message);
-    zerobus_sdk_free(sdk);
+    let mut auth: crate::CStreamAuth = unsafe { std::mem::zeroed() };
+    auth.struct_size = std::mem::size_of::<crate::CStreamAuth>();
+    auth.kind = crate::CStreamAuthKind::OAUTH;
+    auth.client_id = credential.as_ptr();
+    auth.client_secret = credential.as_ptr();
+
+    // The plain create and the auth-based OAuth create keep the same typed error.
+    for with_auth in [false, true] {
+        // The token endpoint answers 500 at once, so the fetch fails with
+        // TokenFetchError well before the attempt deadline. A closed port is not
+        // enough: Windows takes about 2 s to refuse a loopback connect. It
+        // answers once, so each create gets its own endpoint and SDK.
+        let token_url = crate::token::token_tests::serve_once("500 Internal Server Error", "{}");
+        let endpoint_c = CString::new("http://127.0.0.1:1").unwrap();
+        let uc_c = CString::new(token_url).unwrap();
+        let builder = zerobus_sdk_builder_new();
+        zerobus_sdk_builder_endpoint(builder, endpoint_c.as_ptr());
+        zerobus_sdk_builder_unity_catalog_url(builder, uc_c.as_ptr());
+        zerobus_sdk_builder_disable_tls(builder);
+        let mut build_result = unwritten_result();
+        let sdk = zerobus_sdk_builder_build(builder, &mut build_result);
+        assert!(
+            build_result.success && !sdk.is_null(),
+            "SDK build should succeed"
+        );
+        let mut result = presumed_success_result();
+        let stream = if with_auth {
+            crate::zerobus_sdk_create_arrow_stream_with_auth(
+                sdk,
+                table.as_ptr(),
+                schema_bytes.as_ptr(),
+                schema_bytes.len(),
+                &auth,
+                &options,
+                &mut result,
+            )
+        } else {
+            zerobus_sdk_create_arrow_stream(
+                sdk,
+                table.as_ptr(),
+                schema_bytes.as_ptr(),
+                schema_bytes.len(),
+                credential.as_ptr(),
+                credential.as_ptr(),
+                &options,
+                &mut result,
+            )
+        };
+        let what = format!("with_auth: {with_auth}");
+        assert!(stream.is_null(), "{what}");
+        assert!(!result.success, "{what}");
+        assert_eq!(
+            result.error_code,
+            crate::ZEROBUS_ERROR_TOKEN_FETCH,
+            "{what}"
+        );
+        let fetch_is_retryable = ZerobusError::TokenFetchError(String::new()).is_retryable();
+        assert_eq!(result.is_retryable, fetch_is_retryable, "{what}");
+        assert_eq!(result.grpc_code, -1, "{what}");
+        zerobus_free_error_message(result.error_message);
+        zerobus_sdk_free(sdk);
+    }
 }
 
 #[test]
@@ -6261,7 +6286,7 @@ mod stream_auth {
         let mut zero_auth: CStreamAuth = unsafe { std::mem::zeroed() };
         zero_auth.struct_size = 0;
         for auth_ptr in [ptr::null(), &zero_auth as *const CStreamAuth] {
-            for (entry, entry_name) in [(Entry::Sync, "sync"), (Entry::Async, "async")] {
+            for (entry, entry_name) in all_entries() {
                 let what = format!(
                     "too-small CResult, auth null: {}, entry: {entry_name}",
                     auth_ptr.is_null()
@@ -6498,7 +6523,7 @@ mod stream_auth {
                             BadArg::BadDescriptor | BadArg::ZeroOptions => {
                                 Some(crate::ZEROBUS_ERROR_INVALID_ARGUMENT)
                             }
-                            _ => None,
+                            BadArg::Valid => None,
                         };
                         if let Some(code) = code {
                             assert_eq!(result.error_code, code, "{what}");
@@ -6506,6 +6531,9 @@ mod stream_auth {
                         let (_, retryable, _) = drain_result(&mut result);
                         if code.is_some() {
                             assert!(!retryable, "{what}");
+                        } else {
+                            // Valid arguments reach the connect, which fails.
+                            assert!(retryable, "{what}: a connection failure is retryable");
                         }
                     }
                     // Runtime tasks can release the provider just after the call.
@@ -6516,78 +6544,13 @@ mod stream_auth {
         zerobus_sdk_free(fixture.sdk);
     }
 
-    /// Builds IPC stream bytes that encode only this one-field schema, so an
-    /// Arrow create gets past schema parsing before it fails.
-    fn arrow_schema_ipc_bytes() -> Vec<u8> {
-        let field = arrow_schema::Field::new("id", arrow_schema::DataType::Int64, false);
-        let schema = arrow_schema::Schema::new(vec![field]);
-        let mut bytes = Vec::new();
-        arrow_ipc::writer::StreamWriter::try_new(&mut bytes, &schema)
-            .unwrap()
-            .finish()
-            .unwrap();
-        bytes
-    }
-
-    #[test]
-    fn arrow_create_with_auth_preserves_the_typed_token_fetch_error() {
-        use crate::zerobus_sdk_create_arrow_stream_with_auth;
-        // The token endpoint answers 500 at once, so the fetch fails with
-        // TokenFetchError well before the attempt deadline. A closed port is not
-        // enough: Windows takes about 2 s to refuse a loopback connect.
-        let token_url = crate::token::token_tests::serve_once("500 Internal Server Error", "{}");
-        let endpoint_c = CString::new("http://127.0.0.1:1").unwrap();
-        let uc_c = CString::new(token_url).unwrap();
-        let builder = zerobus_sdk_builder_new();
-        zerobus_sdk_builder_endpoint(builder, endpoint_c.as_ptr());
-        zerobus_sdk_builder_unity_catalog_url(builder, uc_c.as_ptr());
-        zerobus_sdk_builder_disable_tls(builder);
-        let mut build_result = unwritten_result();
-        let sdk = zerobus_sdk_builder_build(builder, &mut build_result);
-        assert!(
-            build_result.success && !sdk.is_null(),
-            "SDK build should succeed"
-        );
-
-        let table = CString::new("main.default.events").unwrap();
-        let credential = CString::new("credential").unwrap();
-        let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
-        auth.struct_size = std::mem::size_of::<CStreamAuth>();
-        auth.kind = Kind::OAUTH;
-        auth.client_id = credential.as_ptr();
-        auth.client_secret = credential.as_ptr();
-        let mut options = default_arrow_config();
-        options.recovery = false;
-        options.recovery_timeout_ms = 2_000;
-        let schema_bytes = arrow_schema_ipc_bytes();
-
-        let mut result = presumed_success_result();
-        let stream = zerobus_sdk_create_arrow_stream_with_auth(
-            sdk,
-            table.as_ptr(),
-            schema_bytes.as_ptr(),
-            schema_bytes.len(),
-            &auth,
-            &options,
-            &mut result,
-        );
-        assert!(stream.is_null());
-        assert!(!result.success);
-        assert_eq!(result.error_code, crate::ZEROBUS_ERROR_TOKEN_FETCH);
-        let fetch_is_retryable = ZerobusError::TokenFetchError(String::new()).is_retryable();
-        assert_eq!(result.is_retryable, fetch_is_retryable);
-        assert_eq!(result.grpc_code, -1);
-        zerobus_free_error_message(result.error_message);
-        zerobus_sdk_free(sdk);
-    }
-
     #[cfg(feature = "pat-auth")]
     #[test]
     fn arrow_create_with_auth_rejects_pat_as_invalid_argument() {
         use crate::zerobus_sdk_create_arrow_stream_with_auth;
         let sdk = build_unreachable_sdk();
         let table = CString::new("main.default.events").unwrap();
-        let schema_bytes = arrow_schema_ipc_bytes();
+        let schema_bytes = one_field_schema_ipc_bytes();
         let (user_data, frees) = counted_user_data();
         let auth = base_auth(Kind::PAT, user_data);
         let mut result = presumed_success_result();
@@ -6630,18 +6593,18 @@ mod stream_auth {
             empty_headers(user_data, out);
         }
 
-        fn accepted_headers_auth(counts: &Arc<ArrowCounts>) -> CStreamAuth {
+        fn accepted_headers_auth(counts: &'static ArrowCounts) -> CStreamAuth {
             let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
             auth.struct_size = std::mem::size_of::<CStreamAuth>();
             auth.kind = Kind::HEADERS_PROVIDER;
-            auth.user_data = Arc::as_ptr(counts) as *mut c_void;
+            auth.user_data = counts as *const ArrowCounts as *mut c_void;
             auth.free_user_data = Some(free_counts);
             auth.headers_callback = Some(counting_empty_headers);
             auth
         }
 
         let fixture = Fixture::new();
-        let schema_bytes = arrow_schema_ipc_bytes();
+        let schema_bytes = one_field_schema_ipc_bytes();
 
         // A rejected auth is checked first: even with a null SDK, a null table,
         // a zero-size options struct and an empty schema, its error wins.
@@ -6739,11 +6702,12 @@ mod stream_auth {
         ];
         for (bad, code) in rows {
             let what = format!("{bad:?}");
-            let counts = Arc::new(ArrowCounts {
+            // Leaked, so a late or extra free hook never writes freed memory.
+            let counts: &'static ArrowCounts = Box::leak(Box::new(ArrowCounts {
                 frees: AtomicUsize::new(0),
                 callbacks: AtomicUsize::new(0),
-            });
-            let auth = accepted_headers_auth(&counts);
+            }));
+            let auth = accepted_headers_auth(counts);
             let mut zero_arrow_options = default_arrow_stream_configuration_options();
             zero_arrow_options.struct_size = 0;
             let (options, schema_ptr, schema_len) = match bad {

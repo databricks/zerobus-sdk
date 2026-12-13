@@ -435,6 +435,7 @@ mod ffi_c_data_lifetime_tests {
                 zerobus_sdk_free(sdk);
                 return Err((error, result.success, result.is_retryable));
             }
+            assert!(result.success, "a non-NULL stream must report success");
             Ok((sdk as usize, stream as usize))
         })
         .await

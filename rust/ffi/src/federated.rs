@@ -301,9 +301,10 @@ fn supplier_retryable_error(message: impl Into<String>) -> ZerobusError {
 mod tests {
     use super::*;
     use crate::{
-        tests::default_config, zerobus_free_error_message, zerobus_sdk_builder_build,
-        zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
-        zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_arrow_stream_with_auth,
+        tests::{default_config, one_field_schema_ipc_bytes},
+        zerobus_free_error_message, zerobus_sdk_builder_build, zerobus_sdk_builder_endpoint,
+        zerobus_sdk_builder_new, zerobus_sdk_builder_unity_catalog_url,
+        zerobus_sdk_create_arrow_stream_with_auth,
         zerobus_sdk_create_arrow_stream_with_federated_token,
         zerobus_sdk_create_stream_with_auth_async, zerobus_sdk_create_stream_with_federated_token,
         zerobus_sdk_free, CResult, CStreamAuth, CStreamAuthKind, CZerobusSdk, CZerobusStream,
@@ -769,13 +770,7 @@ mod tests {
         let table = CString::new("catalog.schema.table").unwrap();
         let sdk = sdk("http://127.0.0.1:9");
 
-        let field = arrow_schema::Field::new("id", arrow_schema::DataType::Int64, false);
-        let schema = arrow_schema::Schema::new(vec![field]);
-        let mut schema_bytes = Vec::new();
-        arrow_ipc::writer::StreamWriter::try_new(&mut schema_bytes, &schema)
-            .unwrap()
-            .finish()
-            .unwrap();
+        let schema_bytes = one_field_schema_ipc_bytes();
 
         let mut options = crate::arrow::default_arrow_stream_configuration_options();
         options.recovery = false;
@@ -810,10 +805,7 @@ mod tests {
             // This failure happens inside the stream's supervisor task, which
             // drops its reference to the supplier as it shuts down, possibly
             // just after create returns. Wait for that single free.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while frees.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
+            wait_until(|| frees.load(Ordering::SeqCst) != 0);
             assert_eq!(
                 frees.load(Ordering::SeqCst),
                 1,
