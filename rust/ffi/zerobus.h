@@ -1771,11 +1771,16 @@ void zerobus_free_token(struct CZerobusToken *token);
 
 #if defined(ZEROBUS_EOS)
 /**
- * Creates or resumes a persistent stream using `auth`. A FEDERATED auth fails
- * with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` is
- * still freed. See `CStreamAuth` for ownership and
- * `zerobus_sdk_create_persistent_stream` for the other arguments. The SDK
- * must remain alive for the call; non-null input pointers must be valid.
+ * Creates or resumes a persistent stream using `auth`.
+ *
+ * Blocks until the stream opens. A FEDERATED auth fails with non-retryable
+ * `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` is still freed. See
+ * `CStreamAuth` for ownership and `zerobus_sdk_create_persistent_stream` for
+ * the other arguments. The SDK must remain alive for the call; non-null input
+ * pointers must be valid.
+ *
+ * Returns NULL on error; see `result`. Free the handle with
+ * `zerobus_persistent_stream_free`.
  */
 struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream_with_auth(struct CZerobusSdk *sdk,
                                                                                 const char *table_name,

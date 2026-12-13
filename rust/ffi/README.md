@@ -141,7 +141,7 @@ FFI release libraries do not include them.
 
 | Operation | Entry points |
 |-----------|--------------|
-| Create or resume | `zerobus_sdk_create_persistent_stream`, `zerobus_sdk_create_persistent_stream_with_headers_provider` |
+| Create or resume | `zerobus_sdk_create_persistent_stream`, `zerobus_sdk_create_persistent_stream_with_headers_provider`, `zerobus_sdk_create_persistent_stream_with_auth` |
 | Ingest | `zerobus_persistent_stream_ingest_{proto,json}_record`, `zerobus_persistent_stream_ingest_{proto,json}_records` |
 | Confirm and close | `zerobus_persistent_stream_flush`, `zerobus_persistent_stream_wait_for_offset`, `zerobus_persistent_stream_close`, `zerobus_persistent_stream_is_closed`, `zerobus_persistent_stream_free` |
 | Identity | `zerobus_persistent_stream_id`, `zerobus_persistent_stream_resume_watermark` |
@@ -267,8 +267,9 @@ one-shot credential-refresh retry that OAuth streams get at creation is
 skipped, because a PAT cannot be refreshed. The workspace URL is not used for
 PAT streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
 passed as `zerobus_sdk_new`'s `unity_catalog_url`). PATs are not available for
-Arrow Flight streams yet: use `zerobus_sdk_create_arrow_stream` (OAuth) or
-`zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+Arrow Flight streams yet: use `zerobus_sdk_create_arrow_stream` (OAuth),
+`zerobus_sdk_create_arrow_stream_with_headers_provider`, or
+`zerobus_sdk_create_arrow_stream_with_auth` with another kind for those.
 
 Token caching applies to the built-in OAuth and federated authentication paths
 only; a PAT is sent as-is and is never cached. Configure it on the SDK builder
