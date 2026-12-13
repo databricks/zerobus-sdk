@@ -304,8 +304,8 @@ mod tests {
         zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
         zerobus_sdk_builder_unity_catalog_url,
         zerobus_sdk_create_arrow_stream_with_federated_token,
-        zerobus_sdk_create_stream_with_federated_token, zerobus_sdk_free, CResult, CZerobusSdk,
-        CZerobusStream,
+        zerobus_sdk_create_stream_with_auth_async, zerobus_sdk_create_stream_with_federated_token,
+        zerobus_sdk_free, CResult, CStreamAuth, CStreamAuthKind, CZerobusSdk, CZerobusStream,
     };
     use std::collections::VecDeque;
     use std::ptr;
@@ -686,6 +686,7 @@ mod tests {
         zerobus_sdk_free(sdk);
     }
 
+    /// Per completion: (stream_is_null, success, is_retryable, error_code).
     #[derive(Default)]
     struct AuthCompletions(Mutex<Vec<(bool, bool, bool, i32)>>);
 
@@ -713,8 +714,6 @@ mod tests {
 
     #[test]
     fn create_stream_with_auth_async_surfaces_supplier_error_once() {
-        use crate::{zerobus_sdk_create_stream_with_auth_async, CStreamAuth, CStreamAuthKind};
-
         let table = CString::new("catalog.schema.table").unwrap();
         let sdk = sdk("http://127.0.0.1:9");
         let mut options = default_config();
@@ -730,8 +729,10 @@ mod tests {
         auth.free_user_data = Some(free_state);
         auth.cache_identity = c"go:abc".as_ptr();
 
-        let completions = AuthCompletions::default();
+        // Leaked: a late callback after a failed assert must not touch freed memory.
+        let completions: &AuthCompletions = Box::leak(Box::default());
         let mut res = result();
+        res.success = false;
         let scheduled = zerobus_sdk_create_stream_with_auth_async(
             sdk,
             table.as_ptr(),
@@ -740,21 +741,21 @@ mod tests {
             &auth,
             &options,
             record_auth_completion,
-            &completions as *const AuthCompletions as *mut c_void,
+            completions as *const AuthCompletions as *mut c_void,
             &mut res,
         );
         assert!(scheduled, "the async create should schedule");
         assert!(res.success, "scheduling should succeed");
 
         wait_until(|| !completions.0.lock().unwrap().is_empty());
+        assert_eq!(state.calls.load(Ordering::SeqCst), 1, "one supplier call");
+        wait_until(|| frees.load(Ordering::SeqCst) > 0);
+        assert_eq!(frees.load(Ordering::SeqCst), 1, "free_user_data");
+        // Checked after the free, so a late second completion also fails.
         assert_eq!(
             *completions.0.lock().unwrap(),
             vec![(true, false, false, crate::ZEROBUS_ERROR_INVALID_ARGUMENT)]
         );
-
-        assert_eq!(state.calls.load(Ordering::SeqCst), 1, "one supplier call");
-        wait_until(|| frees.load(Ordering::SeqCst) > 0);
-        assert_eq!(frees.load(Ordering::SeqCst), 1, "free_user_data");
         zerobus_sdk_free(sdk);
     }
 }

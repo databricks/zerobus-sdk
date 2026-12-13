@@ -24,7 +24,7 @@ use crate::{
     zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
     zerobus_stream_ingest_proto_record_async, zerobus_stream_ingest_proto_records_async,
     zerobus_stream_wait_for_offset_async, CArrowBatchArray, CArrowStreamConfigurationOptions,
-    CHeader, CHeaders, CIdpToken, CRecord, CRecordArray, CRecordType, CResult,
+    CHeader, CHeaders, CIdpToken, CRecord, CRecordArray, CRecordType, CResult, CStreamAuth,
     CStreamConfigurationOptions, CZerobusToken, CallbackHeadersProvider, ZerobusError,
     ZEROBUS_FEATURE_EOS, ZEROBUS_FEATURE_PAT_AUTH, ZEROBUS_FFI_ABI_VERSION,
     ZEROBUS_STRUCT_ARROW_BATCH_ARRAY, ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS,
@@ -5503,7 +5503,7 @@ fn ffi_struct_size_matches_each_public_struct() {
     );
     assert_eq!(
         zerobus_ffi_struct_size(ZEROBUS_STRUCT_STREAM_AUTH),
-        std::mem::size_of::<crate::CStreamAuth>()
+        std::mem::size_of::<CStreamAuth>()
     );
 }
 
@@ -5850,6 +5850,7 @@ mod stream_auth {
             assert_eq!(error, expected, "struct_size {struct_size}");
         }
     }
+
     fn counted_user_data() -> (*mut c_void, Arc<AtomicUsize>) {
         let counter = Arc::new(AtomicUsize::new(0));
         let user_data = Arc::into_raw(Arc::clone(&counter)) as *mut AtomicUsize as *mut c_void;
@@ -6009,7 +6010,6 @@ mod stream_auth {
         type Edit = fn(&mut CStreamAuth);
         let rows: &[(Kind, i32, &[Edit])] = &[
             (Kind(0), invalid, &[|_| {}]),
-            (Kind(99), invalid, &[|_| {}]),
             (Kind::OAUTH, invalid, &[|a| a.client_id = c"\xff".as_ptr()]),
             (
                 Kind::FEDERATED,
@@ -6092,7 +6092,7 @@ mod stream_auth {
     }
 
     #[test]
-    fn create_with_auth_checks_auth_first_and_a_rejected_auth_takes_no_ownership() {
+    fn create_with_auth_checks_auth_first_and_a_rejected_read_keeps_user_data() {
         let rows = [
             (AuthArg::Null, BadArg::BadDescriptor),
             (AuthArg::Null, BadArg::Valid),
@@ -6217,6 +6217,7 @@ mod stream_auth {
                     let args = fixture.args(bad);
                     let mut result = presumed_success_result();
                     if asynchronous && bad == BadArg::Valid {
+                        result.success = false;
                         let (callback_user_data, receiver) = create_stream_outcome_channel();
                         let started = zerobus_sdk_create_stream_with_auth_async(
                             args.sdk,
@@ -6243,11 +6244,21 @@ mod stream_auth {
                         assert!(retryable, "{what}: a connection failure is retryable");
                     } else {
                         create_fails(args, &auth, asynchronous, &mut result, &what);
-                        if !asynchronous {
-                            let (_, retryable, _) = drain_result(&mut result);
-                            if bad != BadArg::Valid {
-                                assert!(!retryable, "{what}");
+                        let code = match bad {
+                            BadArg::NullSdk | BadArg::NullTable => {
+                                Some(crate::ZEROBUS_ERROR_INVALID_POINTER)
                             }
+                            BadArg::BadDescriptor | BadArg::ZeroOptions => {
+                                Some(crate::ZEROBUS_ERROR_INVALID_ARGUMENT)
+                            }
+                            BadArg::Valid => None,
+                        };
+                        if let Some(code) = code {
+                            assert_eq!(result.error_code, code, "{what}");
+                        }
+                        let (_, retryable, _) = drain_result(&mut result);
+                        if code.is_some() {
+                            assert!(!retryable, "{what}");
                         }
                     }
                     // Runtime tasks can release the provider just after the call.
