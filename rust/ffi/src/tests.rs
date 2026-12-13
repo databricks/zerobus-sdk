@@ -2835,12 +2835,7 @@ fn assert_panic_outcome(outcome: &PanicOutcome, payload: &str) {
 #[test]
 fn test_arrow_async_spawn_wrappers_report_panic_in_callback() {
     let (user_data, receiver) = panic_recorder();
-    crate::arrow::spawn_arrow_offset(
-        panicking_offset_future(),
-        "panic_table".to_string(),
-        record_offset_panic,
-        user_data,
-    );
+    crate::arrow::spawn_arrow_offset(panicking_offset_future(), record_offset_panic, user_data);
     let outcome = receiver
         .recv_timeout(Duration::from_secs(10))
         .expect("a panicking task must still invoke the offset callback");
@@ -2848,12 +2843,7 @@ fn test_arrow_async_spawn_wrappers_report_panic_in_callback() {
     drop(unsafe { Box::from_raw(user_data as *mut PanicRecorder) });
 
     let (user_data, receiver) = panic_recorder();
-    crate::arrow::spawn_arrow_bool(
-        panicking_bool_future(),
-        "panic_table".to_string(),
-        record_bool_panic,
-        user_data,
-    );
+    crate::arrow::spawn_arrow_bool(panicking_bool_future(), record_bool_panic, user_data);
     let outcome = receiver
         .recv_timeout(Duration::from_secs(10))
         .expect("a panicking task must still invoke the bool callback");
