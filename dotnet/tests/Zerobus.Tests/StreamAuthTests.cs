@@ -46,25 +46,75 @@ public class StreamAuthTests
         Assert.That(constructors.Any(c => c.IsPublic || c.IsFamily || c.IsFamilyOrAssembly), Is.False);
     }
 
-    [TestCase("generic", false)]
-    [TestCase("generic", true)]
-    [TestCase("json", false)]
-    [TestCase("proto", false)]
-    public void CreateStream_NullAuth_ThrowsSynchronously(string format, bool useAsync)
+    [Test]
+    public void CreateStream_DeprecatedOverloads_HaveObsoleteAttributes()
     {
-        using var sdk = new ZerobusSdk(IntPtr.Zero);
-        var ex = Assert.Throws<ArgumentNullException>(() => InvokeSync(sdk, format, useAsync, null!));
-        Assert.That(ex!.ParamName, Is.EqualTo("auth"));
+        var obsoleteMethods = new List<MethodInfo>();
+        foreach (var (prefix, firstParameters) in new (string, Type[])[]
+        {
+            ("CreateStream", [typeof(TableProperties)]),
+            ("CreateJsonStream", [typeof(string)]),
+            ("CreateProtoStream", [typeof(string), typeof(byte[])]),
+        })
+        {
+            foreach (var suffix in new[] { "", "Async" })
+            {
+                var replacementName = prefix + suffix;
+                var oauthParameters = firstParameters.Concat([typeof(string), typeof(string), typeof(StreamConfigurationOptions)]).ToArray();
+                var headersParameters = firstParameters.Concat([typeof(IHeadersProvider), typeof(StreamConfigurationOptions)]).ToArray();
+                var authParameters = firstParameters.Concat([typeof(StreamAuth), typeof(StreamConfigurationOptions)]).ToArray();
+                var oauth = typeof(ZerobusSdk).GetMethod(replacementName, oauthParameters);
+                var headers = typeof(ZerobusSdk).GetMethod(prefix + "WithHeadersProvider" + suffix, headersParameters);
+                var auth = typeof(ZerobusSdk).GetMethod(replacementName, authParameters);
+                Assert.That(oauth, Is.Not.Null);
+                Assert.That(headers, Is.Not.Null);
+                Assert.That(auth, Is.Not.Null);
+                foreach (var method in new[] { oauth!, headers! })
+                {
+                    var attribute = method.GetCustomAttribute<ObsoleteAttribute>();
+                    Assert.That(attribute, Is.Not.Null);
+                    Assert.That(attribute!.Message, Does.StartWith($"Use {replacementName}("));
+                    Assert.That(attribute.Message, Does.Contain("1.0.0"));
+                    obsoleteMethods.Add(method);
+                }
+                Assert.That(auth!.GetCustomAttribute<ObsoleteAttribute>(), Is.Null);
+            }
+        }
+        var actual = typeof(ZerobusSdk).GetMethods(BindingFlags.Public | BindingFlags.Instance)
+            .Where(method => method.GetCustomAttribute<ObsoleteAttribute>() != null).ToArray();
+        Assert.That(actual, Has.Length.EqualTo(12));
+        Assert.That(actual, Is.EquivalentTo(obsoleteMethods));
     }
 
-    [TestCase("json")]
-    [TestCase("proto")]
-    public void CreateStreamAsync_NullAuth_ReturnsFaultedTask(string format)
+    [TestCase("generic", false, "auth")]
+    [TestCase("generic", true, "auth")]
+    [TestCase("json", false, "auth")]
+    [TestCase("proto", false, "auth")]
+    [TestCase("generic", false, "tableProperties")]
+    [TestCase("generic", true, "tableProperties")]
+    [TestCase("json", false, "tableName")]
+    [TestCase("proto", false, "tableName")]
+    [TestCase("proto", false, "descriptorProto")]
+    public void CreateStream_NullArgument_ThrowsSynchronously(string format, bool useAsync, string parameter)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
-        var task = InvokeAsync(sdk, format, null!);
+        var auth = parameter == "auth" ? null! : StreamAuth.OAuth("id", "secret");
+        var ex = Assert.Throws<ArgumentNullException>(() => InvokeSync(sdk, format, useAsync, auth, parameter));
+        Assert.That(ex!.ParamName, Is.EqualTo(parameter));
+    }
+
+    [TestCase("json", "auth")]
+    [TestCase("proto", "auth")]
+    [TestCase("json", "tableName")]
+    [TestCase("proto", "tableName")]
+    [TestCase("proto", "descriptorProto")]
+    public void CreateStreamAsync_NullArgument_ReturnsFaultedTask(string format, string parameter)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var auth = parameter == "auth" ? null! : StreamAuth.OAuth("id", "secret");
+        var task = InvokeAsync(sdk, format, auth, parameter);
         var ex = Assert.ThrowsAsync<ArgumentNullException>(async () => await task);
-        Assert.That(ex!.ParamName, Is.EqualTo("auth"));
+        Assert.That(ex!.ParamName, Is.EqualTo(parameter));
     }
 
     [TestCase("generic", false)]
@@ -88,23 +138,31 @@ public class StreamAuthTests
         Assert.ThrowsAsync<ObjectDisposedException>(async () => await task);
     }
 
-    private static void InvokeSync(ZerobusSdk sdk, string format, bool useAsync, StreamAuth auth)
+    private static void InvokeSync(ZerobusSdk sdk, string format, bool useAsync, StreamAuth auth, string? nullParameter = null)
     {
+        var tableProperties = nullParameter == "tableProperties" ? null! : new TableProperties("table");
+        var tableName = nullParameter == "tableName" ? null! : "table";
+        byte[] descriptor = nullParameter == "descriptorProto" ? null! : [1];
         switch (format)
         {
-            case "generic" when useAsync: _ = sdk.CreateStreamAsync(new TableProperties("table"), auth); break;
-            case "generic": sdk.CreateStream(new TableProperties("table"), auth); break;
-            case "json": sdk.CreateJsonStream("table", auth); break;
-            case "proto": sdk.CreateProtoStream("table", [1], auth); break;
+            case "generic" when useAsync: _ = sdk.CreateStreamAsync(tableProperties, auth); break;
+            case "generic": sdk.CreateStream(tableProperties, auth); break;
+            case "json": sdk.CreateJsonStream(tableName, auth); break;
+            case "proto": sdk.CreateProtoStream(tableName, descriptor, auth); break;
         }
     }
 
-    private static Task InvokeAsync(ZerobusSdk sdk, string format, StreamAuth auth) => format switch
+    private static Task InvokeAsync(ZerobusSdk sdk, string format, StreamAuth auth, string? nullParameter = null)
     {
-        "json" => sdk.CreateJsonStreamAsync("table", auth),
-        "proto" => sdk.CreateProtoStreamAsync("table", [1], auth),
-        _ => throw new ArgumentOutOfRangeException(nameof(format)),
-    };
+        var tableName = nullParameter == "tableName" ? null! : "table";
+        byte[] descriptor = nullParameter == "descriptorProto" ? null! : [1];
+        return format switch
+        {
+            "json" => sdk.CreateJsonStreamAsync(tableName, auth),
+            "proto" => sdk.CreateProtoStreamAsync(tableName, descriptor, auth),
+            _ => throw new ArgumentOutOfRangeException(nameof(format)),
+        };
+    }
 }
 
 // The ownership hooks and counters exist only in Debug builds.
