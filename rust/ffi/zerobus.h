@@ -1677,6 +1677,20 @@ void zerobus_free_error_message(char *message);
 bool zerobus_get_default_config(struct CStreamConfigurationOptions *out);
 
 /**
+ * Creates an Arrow Flight stream using `auth`. `schema_ipc_bytes` must encode
+ * an IPC stream with only a schema. PAT is rejected by the core. See
+ * `CStreamAuth` for ownership. The SDK must remain alive for the call;
+ * non-null input pointers must be valid.
+ */
+struct CArrowStream *zerobus_sdk_create_arrow_stream_with_auth(struct CZerobusSdk *sdk,
+                                                               const char *table_name,
+                                                               const uint8_t *schema_ipc_bytes,
+                                                               uintptr_t schema_ipc_len,
+                                                               const struct CStreamAuth *auth,
+                                                               const struct CArrowStreamConfigurationOptions *options,
+                                                               struct CResult *result);
+
+/**
  * Build a protobuf schema from Unity Catalog table metadata JSON.
  * Returns NULL on error; free with `zerobus_proto_schema_free`.
  */
@@ -1753,6 +1767,23 @@ bool zerobus_get_token(const char *workspace_url,
  * Free a token and zero it. Accepts null and an already-freed token.
  */
 void zerobus_free_token(struct CZerobusToken *token);
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Creates or resumes a persistent stream using `auth`. FEDERATED is not
+ * supported. See `CStreamAuth` for ownership and
+ * `zerobus_sdk_create_persistent_stream` for the other arguments. The SDK
+ * must remain alive for the call; non-null input pointers must be valid.
+ */
+struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream_with_auth(struct CZerobusSdk *sdk,
+                                                                                const char *table_name,
+                                                                                const uint8_t *descriptor_proto_bytes,
+                                                                                uintptr_t descriptor_proto_len,
+                                                                                const struct CStreamAuth *auth,
+                                                                                const char *resume_stream_id,
+                                                                                const struct CStreamConfigurationOptions *options,
+                                                                                struct CResult *result);
+#endif
 
 #if defined(ZEROBUS_EOS)
 /**

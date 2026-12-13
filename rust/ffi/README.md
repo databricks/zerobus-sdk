@@ -165,6 +165,11 @@ when fields are appended.
 | `CStreamAuthKind_PAT` (Private Preview, `pat-auth`) | `token` | `headers_callback`, `client_id`, `client_secret`, `idp_token_callback`, `cache_identity` |
 | `CStreamAuthKind_FEDERATED` | `idp_token_callback`, `cache_identity`, optional `client_id`, `user_data`, `free_user_data` | `headers_callback`, `client_secret`, `token` |
 
+`zerobus_sdk_create_arrow_stream_with_auth` accepts headers provider, OAuth,
+and federated auth. The core rejects PAT for Arrow. With `eos`,
+`zerobus_sdk_create_persistent_stream_with_auth` accepts headers provider,
+OAuth, and PAT (with `pat-auth`), but not federated auth.
+
 A null federated `client_id` selects account federation. `cache_identity` is a
 stable, non-empty id for one logical federated identity. For account-level
 federation, streams on the same SDK that write the same table with the same id
