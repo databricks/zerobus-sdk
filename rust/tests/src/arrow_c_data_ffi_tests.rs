@@ -245,7 +245,55 @@ mod ffi_c_data_lifetime_tests {
         (array, schema)
     }
 
-    pub(crate) fn exported_counting_batch(
+    /// An array release that blocks until the gate sender is dropped, then
+    /// counts. Runs on the FFI runtime worker that drops the batch, so a test
+    /// can observe free waiting for it.
+    struct GatedArrayRelease {
+        inner_release: Option<unsafe extern "C" fn(*mut FFI_ArrowArray)>,
+        inner_private_data: *mut c_void,
+        gate: mpsc::Receiver<()>,
+        releases: Arc<AtomicUsize>,
+    }
+
+    unsafe extern "C" fn gated_array_release(array: *mut FFI_ArrowArray) {
+        let array = unsafe { &mut *array };
+        let state = unsafe { Box::from_raw(array.private_data().cast::<GatedArrayRelease>()) };
+        let _ = state.gate.recv_timeout(Duration::from_secs(5));
+        state.releases.fetch_add(1, Ordering::SeqCst);
+        unsafe {
+            array.set_release(state.inner_release);
+            array.set_private_data(state.inner_private_data);
+        }
+        if let Some(release) = state.inner_release {
+            unsafe { release(array) };
+        }
+    }
+
+    fn wrap_counting_array(array: &mut FFI_ArrowArray, releases: Arc<AtomicUsize>) {
+        let state = Box::new(CountingArrayRelease {
+            inner_release: array.release(),
+            inner_private_data: array.private_data(),
+            releases,
+        });
+        unsafe {
+            array.set_release(Some(counting_array_release));
+            array.set_private_data(Box::into_raw(state).cast());
+        }
+    }
+
+    fn wrap_counting_schema(schema: &mut FFI_ArrowSchema, releases: Arc<AtomicUsize>) {
+        let state = Box::new(CountingSchemaRelease {
+            inner_release: schema.release(),
+            inner_private_data: schema.private_data(),
+            releases,
+        });
+        unsafe {
+            schema.set_release(Some(counting_schema_release));
+            schema.set_private_data(Box::into_raw(state).cast());
+        }
+    }
+
+    fn exported_counting_batch(
         batch: RecordBatch,
         array_releases: Arc<AtomicUsize>,
         schema_releases: Arc<AtomicUsize>,
@@ -253,71 +301,130 @@ mod ffi_c_data_lifetime_tests {
         let schema = batch.schema();
         let struct_array = StructArray::from(batch);
         let mut array = FFI_ArrowArray::new(&struct_array.to_data());
-        let array_state = Box::new(CountingArrayRelease {
-            inner_release: array.release(),
-            inner_private_data: array.private_data(),
-            releases: array_releases,
-        });
-        unsafe {
-            array.set_release(Some(counting_array_release));
-            array.set_private_data(Box::into_raw(array_state).cast());
-        }
-
+        wrap_counting_array(&mut array, array_releases);
         let mut schema = FFI_ArrowSchema::try_from(schema.as_ref()).unwrap();
-        let schema_state = Box::new(CountingSchemaRelease {
-            inner_release: schema.release(),
-            inner_private_data: schema.private_data(),
-            releases: schema_releases,
-        });
-        unsafe {
-            schema.set_release(Some(counting_schema_release));
-            schema.set_private_data(Box::into_raw(schema_state).cast());
-        }
+        wrap_counting_schema(&mut schema, schema_releases);
         (array, schema)
     }
 
-    /// Like `exported_counting_batch`, but the struct array carries a null
-    /// top-level row, which the importer must reject. Mirrors the core's
-    /// `import_rejects_nullable_top_level_rows` test setup.
-    pub(crate) fn exported_null_top_level_row_counting_batch(
-        schema: Arc<Schema>,
+    /// An exported batch whose release callbacks count into shared counters, so
+    /// a test can pin exactly when the SDK releases it.
+    pub(crate) struct CountedBatch {
+        array: FFI_ArrowArray,
+        schema: FFI_ArrowSchema,
         array_releases: Arc<AtomicUsize>,
         schema_releases: Arc<AtomicUsize>,
-    ) -> (FFI_ArrowArray, FFI_ArrowSchema) {
-        let mut nulls = arrow_array::builder::NullBufferBuilder::new(1);
-        nulls.append_null();
-        let struct_array = StructArray::new(
-            schema.fields().clone(),
-            vec![
-                Arc::new(arrow_array::Int64Array::from(vec![1])),
-                Arc::new(arrow_array::StringArray::from(vec![Option::<String>::None])),
-            ],
-            nulls.finish(),
-        );
-        let mut array = FFI_ArrowArray::new(&struct_array.to_data());
-        let array_state = Box::new(CountingArrayRelease {
-            inner_release: array.release(),
-            inner_private_data: array.private_data(),
-            releases: array_releases,
-        });
-        unsafe {
-            array.set_release(Some(counting_array_release));
-            array.set_private_data(Box::into_raw(array_state).cast());
-        }
-        let mut schema = FFI_ArrowSchema::try_from(schema.as_ref()).unwrap();
-        let schema_state = Box::new(CountingSchemaRelease {
-            inner_release: schema.release(),
-            inner_private_data: schema.private_data(),
-            releases: schema_releases,
-        });
-        unsafe {
-            schema.set_release(Some(counting_schema_release));
-            schema.set_private_data(Box::into_raw(schema_state).cast());
-        }
-        (array, schema)
     }
 
-    pub(crate) fn schema_ipc_bytes(schema: &Schema) -> Vec<u8> {
+    impl CountedBatch {
+        pub(crate) fn new(
+            batch: RecordBatch,
+            array_releases: Arc<AtomicUsize>,
+            schema_releases: Arc<AtomicUsize>,
+        ) -> Self {
+            let (array, schema) = exported_counting_batch(
+                batch,
+                Arc::clone(&array_releases),
+                Arc::clone(&schema_releases),
+            );
+            Self {
+                array,
+                schema,
+                array_releases,
+                schema_releases,
+            }
+        }
+
+        /// Like `new`, but the struct array carries a null top-level row, which
+        /// the importer must reject. Mirrors the core's
+        /// `import_rejects_nullable_top_level_rows` test setup.
+        pub(crate) fn unimportable(
+            schema: Arc<Schema>,
+            array_releases: Arc<AtomicUsize>,
+            schema_releases: Arc<AtomicUsize>,
+        ) -> Self {
+            let mut nulls = arrow_array::builder::NullBufferBuilder::new(1);
+            nulls.append_null();
+            let struct_array = StructArray::new(
+                schema.fields().clone(),
+                vec![
+                    Arc::new(arrow_array::Int64Array::from(vec![1])),
+                    Arc::new(arrow_array::StringArray::from(vec![Option::<String>::None])),
+                ],
+                nulls.finish(),
+            );
+            let mut array = FFI_ArrowArray::new(&struct_array.to_data());
+            wrap_counting_array(&mut array, Arc::clone(&array_releases));
+            let mut schema = FFI_ArrowSchema::try_from(schema.as_ref()).unwrap();
+            wrap_counting_schema(&mut schema, Arc::clone(&schema_releases));
+            Self {
+                array,
+                schema,
+                array_releases,
+                schema_releases,
+            }
+        }
+
+        /// Like `new`, but the array release blocks until the gate sender is
+        /// dropped (5 s bound), so a test can hold the SDK while it observes
+        /// free. The gate only ever parks the FFI runtime worker that drops the
+        /// batch, never the test thread.
+        pub(crate) fn with_gated_array_release(
+            batch: RecordBatch,
+            array_releases: Arc<AtomicUsize>,
+            schema_releases: Arc<AtomicUsize>,
+            gate: mpsc::Receiver<()>,
+        ) -> Self {
+            let schema = batch.schema();
+            let struct_array = StructArray::from(batch);
+            let mut array = FFI_ArrowArray::new(&struct_array.to_data());
+            let state = Box::new(GatedArrayRelease {
+                inner_release: array.release(),
+                inner_private_data: array.private_data(),
+                gate,
+                releases: Arc::clone(&array_releases),
+            });
+            unsafe {
+                array.set_release(Some(gated_array_release));
+                array.set_private_data(Box::into_raw(state).cast());
+            }
+            let mut schema = FFI_ArrowSchema::try_from(schema.as_ref()).unwrap();
+            wrap_counting_schema(&mut schema, Arc::clone(&schema_releases));
+            Self {
+                array,
+                schema,
+                array_releases,
+                schema_releases,
+            }
+        }
+
+        pub(crate) fn array_ptr(&mut self) -> *mut CArrowArray {
+            (&mut self.array as *mut FFI_ArrowArray).cast::<CArrowArray>()
+        }
+
+        pub(crate) fn schema_ptr(&mut self) -> *mut CArrowSchema {
+            (&mut self.schema as *mut FFI_ArrowSchema).cast::<CArrowSchema>()
+        }
+
+        /// Whether the caller's release fields were consumed by an import.
+        pub(crate) fn consumed(&self) -> (bool, bool) {
+            (
+                self.array.release().is_none(),
+                self.schema.release().is_none(),
+            )
+        }
+
+        pub(crate) fn assert_releases(&self, array: usize, schema: usize) {
+            assert_eq!(self.array_releases.load(Ordering::SeqCst), array);
+            assert_eq!(self.schema_releases.load(Ordering::SeqCst), schema);
+        }
+
+        pub(crate) async fn wait_for_array_release(&self, expected: usize) {
+            wait_for_release_count(&self.array_releases, expected).await;
+        }
+    }
+
+    fn schema_ipc_bytes(schema: &Schema) -> Vec<u8> {
         let mut bytes = Vec::new();
         let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut bytes, schema).unwrap();
         writer.finish().unwrap();
@@ -347,7 +454,7 @@ mod ffi_c_data_lifetime_tests {
         }
     }
 
-    pub(crate) fn take_result_error(result: &mut CResult) -> Option<String> {
+    fn take_result_error(result: &mut CResult) -> Option<String> {
         if result.error_message.is_null() {
             return None;
         }
@@ -483,7 +590,7 @@ mod ffi_c_data_lifetime_tests {
         .unwrap()
     }
 
-    pub(crate) async fn ingest_ffi_batch(
+    async fn ingest_ffi_batch(
         stream: usize,
         mut array: FFI_ArrowArray,
         mut schema: FFI_ArrowSchema,
@@ -543,7 +650,7 @@ mod ffi_c_data_lifetime_tests {
         .unwrap()
     }
 
-    pub(crate) async fn flush_ffi_stream(stream: usize) -> Result<(), String> {
+    async fn flush_ffi_stream(stream: usize) -> Result<(), String> {
         tokio::task::spawn_blocking(move || {
             let mut result = CResult {
                 struct_size: std::mem::size_of::<CResult>(),
@@ -565,7 +672,7 @@ mod ffi_c_data_lifetime_tests {
         .unwrap()
     }
 
-    pub(crate) async fn close_ffi_stream(stream: usize) -> Result<(), String> {
+    async fn close_ffi_stream(stream: usize) -> Result<(), String> {
         tokio::task::spawn_blocking(move || {
             let mut result = CResult {
                 struct_size: std::mem::size_of::<CResult>(),
@@ -621,7 +728,7 @@ mod ffi_c_data_lifetime_tests {
         }
     }
 
-    pub(crate) async fn wait_for_free_completion(
+    async fn wait_for_free_completion(
         completion: &mut mpsc::Receiver<()>,
     ) -> Result<(), &'static str> {
         loop {
@@ -1255,21 +1362,26 @@ mod ffi_async_tests {
         zerobus_arrow_stream_close_async, zerobus_arrow_stream_flush_async,
         zerobus_arrow_stream_free, zerobus_arrow_stream_ingest_batch_async,
         zerobus_arrow_stream_ingest_c_data_async, zerobus_arrow_stream_is_closed,
-        zerobus_arrow_stream_wait_for_offset_async, zerobus_sdk_free, CArrowArray, CArrowSchema,
+        zerobus_arrow_stream_wait_for_offset_async, zerobus_free_error_message, zerobus_sdk_free,
         CArrowStream, CResult, ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_NONE,
         ZEROBUS_ERROR_STREAM_CLOSED,
     };
 
     use super::ffi_c_data_lifetime_tests::{
-        batch_ipc_bytes, close_ffi_stream, create_ffi_stream, create_ffi_stream_with,
-        default_arrow_options, empty_headers, exported_counting_batch,
-        exported_null_top_level_row_counting_batch, free_ffi_handles, ingest_ffi_ipc_batch,
-        wait_for_release_count, TestBarrierGuard,
+        batch_ipc_bytes, create_ffi_stream, create_ffi_stream_with, default_arrow_options,
+        empty_headers, free_ffi_handles, ingest_ffi_ipc_batch, CountedBatch, TestBarrierGuard,
     };
     use super::{
         create_test_arrow_schema, create_test_record_batch, start_mock_flight_server,
-        FFI_ArrowArray, FFI_ArrowSchema, MockFlightResponse, RecordBatch, TABLE_NAME,
+        MockFlightResponse, RecordBatch, TABLE_NAME,
     };
+    use crate::scripted::MockFlightServer;
+
+    /// The `grpc_code` value of the standard `InvalidArgument` status.
+    const GRPC_CODE_INVALID_ARGUMENT: i32 = 3;
+
+    /// The `grpc_code` of the core's closed-stream error (`INTERNAL`).
+    const GRPC_CODE_INTERNAL: i32 = 13;
 
     /// An unwritten scheduling `CResult`: a scheduling success must flip
     /// `success` to true, so a prefilled success could hide a missing write.
@@ -1302,28 +1414,58 @@ mod ffi_async_tests {
         is_retryable: bool,
     }
 
-    /// Counts and copies Arrow async completion outcomes. The recorder lives in
-    /// a boxed `user_data`; the callback re-boxes it so a later callback on the
-    /// same pointer finds it, and the test frees it after the last callback.
-    /// Callbacks run on SDK runtime threads, so everything it touches is
-    /// thread-safe. Each pending callback gets its own recorder.
+    /// Counts and copies Arrow async completion outcomes. Lives in a boxed
+    /// `user_data`; callbacks run on SDK runtime threads, so everything it
+    /// touches is thread-safe. Each pending callback gets its own recorder.
     struct AsyncOutcomeRecorder {
         calls: Arc<AtomicUsize>,
         sender: tokio::sync::mpsc::UnboundedSender<ArrowAsyncOutcome>,
     }
 
-    fn async_outcome_recorder() -> (
-        Arc<AtomicUsize>,
-        *mut c_void,
-        tokio::sync::mpsc::UnboundedReceiver<ArrowAsyncOutcome>,
+    /// A test's handle on one pending callback: the count, the boxed
+    /// `user_data` (freed on drop, after the last callback), and the outcomes.
+    struct Recorder {
+        calls: Arc<AtomicUsize>,
+        user_data: *mut c_void,
+        receiver: tokio::sync::mpsc::UnboundedReceiver<ArrowAsyncOutcome>,
+    }
+
+    impl Recorder {
+        fn new() -> Self {
+            let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let user_data = Box::into_raw(Box::new(AsyncOutcomeRecorder {
+                calls: Arc::clone(&calls),
+                sender,
+            }));
+            Self {
+                calls,
+                user_data: user_data.cast(),
+                receiver,
+            }
+        }
+    }
+
+    impl Drop for Recorder {
+        fn drop(&mut self) {
+            // Each callback re-boxes the pointer and hands ownership back, so
+            // this drop is the only one.
+            drop(unsafe { Box::from_raw(self.user_data as *mut AsyncOutcomeRecorder) });
+        }
+    }
+
+    fn copy_outcome(
+        value: ArrowAsyncValue,
+        result: &CResult,
+        sender: &tokio::sync::mpsc::UnboundedSender<ArrowAsyncOutcome>,
     ) {
-        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let user_data = Box::into_raw(Box::new(AsyncOutcomeRecorder {
-            calls: Arc::clone(&calls),
-            sender,
-        }));
-        (calls, user_data.cast(), receiver)
+        let _ = sender.send(ArrowAsyncOutcome {
+            value,
+            success: result.success,
+            error_code: result.error_code,
+            grpc_code: result.grpc_code,
+            is_retryable: result.is_retryable,
+        });
     }
 
     extern "C" fn record_arrow_offset_outcome(
@@ -1333,14 +1475,11 @@ mod ffi_async_tests {
     ) {
         let recorder = unsafe { Box::from_raw(user_data as *mut AsyncOutcomeRecorder) };
         recorder.calls.fetch_add(1, Ordering::SeqCst);
-        let result = unsafe { &*result };
-        let _ = recorder.sender.send(ArrowAsyncOutcome {
-            value: ArrowAsyncValue::Offset(offset),
-            success: result.success,
-            error_code: result.error_code,
-            grpc_code: result.grpc_code,
-            is_retryable: result.is_retryable,
-        });
+        copy_outcome(
+            ArrowAsyncValue::Offset(offset),
+            unsafe { &*result },
+            &recorder.sender,
+        );
         // Ownership returns to the caller for the next callback.
         std::mem::forget(recorder);
     }
@@ -1352,14 +1491,11 @@ mod ffi_async_tests {
     ) {
         let recorder = unsafe { Box::from_raw(user_data as *mut AsyncOutcomeRecorder) };
         recorder.calls.fetch_add(1, Ordering::SeqCst);
-        let result = unsafe { &*result };
-        let _ = recorder.sender.send(ArrowAsyncOutcome {
-            value: ArrowAsyncValue::Bool(value),
-            success: result.success,
-            error_code: result.error_code,
-            grpc_code: result.grpc_code,
-            is_retryable: result.is_retryable,
-        });
+        copy_outcome(
+            ArrowAsyncValue::Bool(value),
+            unsafe { &*result },
+            &recorder.sender,
+        );
         // Ownership returns to the caller for the next callback.
         std::mem::forget(recorder);
     }
@@ -1373,15 +1509,623 @@ mod ffi_async_tests {
             .expect("async outcome channel closed")
     }
 
-    // The settle only catches a duplicate or unrequested callback; no test
-    // correctness depends on the wait itself.
-    async fn assert_callback_count(calls: &AtomicUsize, expected: usize) {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(calls.load(Ordering::SeqCst), expected);
+    /// Waits for the next outcome and asserts the pinned value, success and
+    /// error code. Only rows that pin them assert `grpc_code`/`is_retryable`.
+    async fn expect_once(
+        receiver: &mut tokio::sync::mpsc::UnboundedReceiver<ArrowAsyncOutcome>,
+        value: ArrowAsyncValue,
+        success: bool,
+        error_code: i32,
+    ) -> ArrowAsyncOutcome {
+        let outcome = next_outcome(receiver).await;
+        assert_eq!(outcome.value, value);
+        assert_eq!(outcome.success, success);
+        assert_eq!(outcome.error_code, error_code);
+        outcome
     }
 
-    fn drop_recorder(user_data: *mut c_void) {
-        drop(unsafe { Box::from_raw(user_data as *mut AsyncOutcomeRecorder) });
+    /// Success variants of [`expect_once`]: the callback reports the value with
+    /// `ERROR_NONE`.
+    async fn expect_offset_ok(
+        receiver: &mut tokio::sync::mpsc::UnboundedReceiver<ArrowAsyncOutcome>,
+        offset: i64,
+    ) -> ArrowAsyncOutcome {
+        expect_once(
+            receiver,
+            ArrowAsyncValue::Offset(offset),
+            true,
+            ZEROBUS_ERROR_NONE,
+        )
+        .await
+    }
+
+    async fn expect_bool_ok(
+        receiver: &mut tokio::sync::mpsc::UnboundedReceiver<ArrowAsyncOutcome>,
+        value: bool,
+    ) -> ArrowAsyncOutcome {
+        expect_once(
+            receiver,
+            ArrowAsyncValue::Bool(value),
+            true,
+            ZEROBUS_ERROR_NONE,
+        )
+        .await
+    }
+
+    /// Failure variants: the offset rows report -1, the bool rows false.
+    async fn expect_offset_err(
+        receiver: &mut tokio::sync::mpsc::UnboundedReceiver<ArrowAsyncOutcome>,
+        error_code: i32,
+    ) -> ArrowAsyncOutcome {
+        expect_once(receiver, ArrowAsyncValue::Offset(-1), false, error_code).await
+    }
+
+    async fn expect_bool_err(
+        receiver: &mut tokio::sync::mpsc::UnboundedReceiver<ArrowAsyncOutcome>,
+        error_code: i32,
+    ) -> ArrowAsyncOutcome {
+        expect_once(receiver, ArrowAsyncValue::Bool(false), false, error_code).await
+    }
+
+    // The settle only catches a duplicate or unrequested callback; no test
+    // correctness depends on the wait itself.
+    async fn assert_callback_count(calls: &AtomicUsize, expected: usize, label: &str) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            expected,
+            "{label} callback count"
+        );
+    }
+
+    /// Recorded scheduling helpers: each creates the [`Recorder`], schedules
+    /// the op with the recording callback and the sentinel result, asserts the
+    /// call reported success with `ERROR_NONE`, and returns the recorder.
+    fn assert_scheduled(result: &CResult) {
+        assert!(
+            result.success,
+            "scheduling must write success over the sentinel"
+        );
+        assert_eq!(result.error_code, ZEROBUS_ERROR_NONE);
+    }
+
+    fn schedule_ingest_ipc_recorded(stream: usize, ipc: &[u8]) -> Recorder {
+        let recorder = Recorder::new();
+        let mut result = async_scheduling_result();
+        assert!(zerobus_arrow_stream_ingest_batch_async(
+            stream as *mut _,
+            ipc.as_ptr(),
+            ipc.len(),
+            record_arrow_offset_outcome,
+            recorder.user_data,
+            &mut result,
+        ));
+        assert_scheduled(&result);
+        recorder
+    }
+
+    fn schedule_ingest_c_data_recorded(stream: usize, batch: &mut CountedBatch) -> Recorder {
+        let recorder = Recorder::new();
+        let mut result = async_scheduling_result();
+        assert!(zerobus_arrow_stream_ingest_c_data_async(
+            stream as *mut _,
+            batch.array_ptr(),
+            batch.schema_ptr(),
+            record_arrow_offset_outcome,
+            recorder.user_data,
+            &mut result,
+        ));
+        assert_scheduled(&result);
+        recorder
+    }
+
+    fn schedule_wait_recorded(stream: usize, offset: i64) -> Recorder {
+        let recorder = Recorder::new();
+        let mut result = async_scheduling_result();
+        assert!(zerobus_arrow_stream_wait_for_offset_async(
+            stream as *mut _,
+            offset,
+            record_arrow_bool_outcome,
+            recorder.user_data,
+            &mut result,
+        ));
+        assert_scheduled(&result);
+        recorder
+    }
+
+    fn schedule_flush_recorded(stream: usize) -> Recorder {
+        let recorder = Recorder::new();
+        let mut result = async_scheduling_result();
+        assert!(zerobus_arrow_stream_flush_async(
+            stream as *mut _,
+            record_arrow_bool_outcome,
+            recorder.user_data,
+            &mut result,
+        ));
+        assert_scheduled(&result);
+        recorder
+    }
+
+    fn schedule_close_recorded(stream: usize) -> Recorder {
+        let recorder = Recorder::new();
+        let mut result = async_scheduling_result();
+        assert!(zerobus_arrow_stream_close_async(
+            stream as *mut _,
+            record_arrow_bool_outcome,
+            recorder.user_data,
+            &mut result,
+        ));
+        assert_scheduled(&result);
+        recorder
+    }
+
+    /// Runs `zerobus_arrow_stream_free` on its own thread and reports
+    /// completion, so a hanging free fails a bounded wait instead of blocking
+    /// the test runtime.
+    fn free_stream_on_thread(stream: usize) -> tokio::sync::mpsc::UnboundedReceiver<()> {
+        let (free_done_tx, free_done_rx) = tokio::sync::mpsc::unbounded_channel();
+        drop(std::thread::spawn(move || {
+            zerobus_arrow_stream_free(stream as *mut _);
+            let _ = free_done_tx.send(());
+        }));
+        free_done_rx
+    }
+
+    async fn wait_free(
+        free_done: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
+        within: Duration,
+        message: &str,
+    ) {
+        tokio::time::timeout(within, free_done.recv())
+            .await
+            .expect(message)
+            .expect("free thread panicked before signaling");
+    }
+
+    async fn free_sdk(sdk: usize) {
+        tokio::task::spawn_blocking(move || zerobus_sdk_free(sdk as *mut _))
+            .await
+            .expect("sdk free task panicked");
+    }
+
+    /// A stream with an IPC batch queued, whose request body parks before the
+    /// batch poll until the returned guard is released. This mirrors the
+    /// opaque-handle cast in arrow.rs and must change with it.
+    async fn ingest_and_hold(
+        stream: usize,
+        ipc: Vec<u8>,
+    ) -> Result<TestBarrierGuard, Box<dyn std::error::Error>> {
+        let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
+        let (reached, proceed) = stream_ref
+            .arm_request_body_before_batch_poll_barrier()
+            .await;
+        assert_eq!(ingest_ffi_ipc_batch(stream, ipc).await?, 0);
+        tokio::time::timeout(Duration::from_secs(5), reached.notified())
+            .await
+            .expect("request body must park before consuming the queued batch");
+        Ok(TestBarrierGuard(Some(proceed)))
+    }
+
+    /// A mock server plus a live IPC-mode stream and its schema.
+    async fn async_ipc_stream() -> Result<
+        (MockFlightServer, usize, usize, Arc<arrow_schema::Schema>),
+        Box<dyn std::error::Error>,
+    > {
+        let (mock_server, server_url) = start_mock_flight_server().await?;
+        let schema = create_test_arrow_schema();
+        let (sdk, stream) = create_ffi_stream(server_url, Arc::clone(&schema)).await?;
+        Ok((mock_server, sdk, stream, schema))
+    }
+
+    #[tokio::test]
+    async fn ffi_async_ingest_batch_reports_each_offset() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (_mock_server, sdk, stream, schema) = async_ipc_stream().await?;
+
+        for (id, letter, offset) in [(1, "a", 0), (2, "b", 1)] {
+            let batch = create_test_record_batch(Arc::clone(&schema), vec![id], vec![Some(letter)]);
+            let ipc = batch_ipc_bytes(&batch);
+            let mut ingest = schedule_ingest_ipc_recorded(stream, &ipc);
+            expect_offset_ok(&mut ingest.receiver, offset).await;
+            assert_callback_count(&ingest.calls, 1, "ingest").await;
+        }
+
+        free_ffi_handles(sdk, stream).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ffi_async_wait_flush_close_drain_held_batch_then_closed_ingest_fails(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_mock_server, sdk, stream, schema) = async_ipc_stream().await?;
+        let ipc = batch_ipc_bytes(&create_test_record_batch(
+            Arc::clone(&schema),
+            vec![1],
+            vec![Some("a")],
+        ));
+        let mut gate = ingest_and_hold(stream, ipc.clone()).await?;
+
+        // Wait and flush stay pending while the batch is held. Close is only
+        // scheduled after that is proven: once a close starts, the core fails
+        // pending wait/flush calls with the closing error instead of waiting.
+        let mut wait = schedule_wait_recorded(stream, 0);
+        let mut flush = schedule_flush_recorded(stream);
+        assert_callback_count(&wait.calls, 0, "wait").await;
+        assert_callback_count(&flush.calls, 0, "flush").await;
+
+        let mut close = schedule_close_recorded(stream);
+        assert_callback_count(&close.calls, 0, "close").await;
+
+        gate.release();
+        expect_bool_ok(&mut wait.receiver, true).await;
+        expect_bool_ok(&mut flush.receiver, true).await;
+        expect_bool_ok(&mut close.receiver, true).await;
+        assert_callback_count(&wait.calls, 1, "wait").await;
+        assert_callback_count(&flush.calls, 1, "flush").await;
+        assert_callback_count(&close.calls, 1, "close").await;
+        assert!(
+            zerobus_arrow_stream_is_closed(stream as *mut _),
+            "close_async must close the stream"
+        );
+
+        // A second close still reports success.
+        let mut second = schedule_close_recorded(stream);
+        expect_bool_ok(&mut second.receiver, true).await;
+        assert_callback_count(&second.calls, 1, "second close").await;
+
+        // Scheduling succeeds even on a closed stream; the task reports the
+        // failure with the core's INTERNAL gRPC status.
+        let mut ingest = schedule_ingest_ipc_recorded(stream, &ipc);
+        let outcome = expect_offset_err(&mut ingest.receiver, ZEROBUS_ERROR_STREAM_CLOSED).await;
+        assert_eq!(
+            outcome.grpc_code, GRPC_CODE_INTERNAL,
+            "the core's closed-stream error carries gRPC INTERNAL"
+        );
+        assert_callback_count(&ingest.calls, 1, "ingest").await;
+
+        free_ffi_handles(sdk, stream).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ffi_async_server_error_reaches_pending_callbacks_with_pinned_values(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_flight_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockFlightResponse::Error {
+                    status: Status::invalid_argument("terminal async error test failure"),
+                    delay_ms: 50,
+                }],
+            )
+            .await;
+        let schema = create_test_arrow_schema();
+        let ipc = batch_ipc_bytes(&create_test_record_batch(
+            Arc::clone(&schema),
+            vec![1],
+            vec![Some("a")],
+        ));
+        let (sdk, stream) = create_ffi_stream(server_url, schema).await?;
+
+        // Hold the only batch so it is still in flight when flush and wait are
+        // scheduled: the request body parks before the batch poll, so the
+        // server error cannot land until the gate is released. This mirrors
+        // the opaque-handle cast in arrow.rs and must change with it.
+        let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
+        let (reached, proceed) = stream_ref
+            .arm_request_body_before_batch_poll_barrier()
+            .await;
+        let mut gate = TestBarrierGuard(Some(proceed));
+        let mut ingest = schedule_ingest_ipc_recorded(stream, &ipc);
+        tokio::time::timeout(Duration::from_secs(5), reached.notified())
+            .await
+            .expect("request body must park before consuming the queued batch");
+        expect_offset_ok(&mut ingest.receiver, 0).await;
+        assert_callback_count(&ingest.calls, 1, "ingest").await;
+
+        let mut flush = schedule_flush_recorded(stream);
+        let mut wait = schedule_wait_recorded(stream, 0);
+        assert_callback_count(&flush.calls, 0, "flush").await;
+        assert_callback_count(&wait.calls, 0, "wait").await;
+
+        gate.release();
+        for op in [&mut flush, &mut wait] {
+            let outcome = expect_bool_err(&mut op.receiver, ZEROBUS_ERROR_STREAM_CLOSED).await;
+            assert_eq!(
+                outcome.grpc_code, GRPC_CODE_INVALID_ARGUMENT,
+                "the server's InvalidArgument status must be preserved"
+            );
+            assert!(!outcome.is_retryable);
+        }
+        assert_callback_count(&flush.calls, 1, "flush").await;
+        assert_callback_count(&wait.calls, 1, "wait").await;
+
+        // Close only after the pending callbacks settled, so it is the only op
+        // scheduled on the failed stream.
+        let mut close = schedule_close_recorded(stream);
+        let outcome = expect_bool_err(&mut close.receiver, ZEROBUS_ERROR_STREAM_CLOSED).await;
+        assert_eq!(outcome.grpc_code, GRPC_CODE_INVALID_ARGUMENT);
+        assert!(!outcome.is_retryable);
+        assert_callback_count(&close.calls, 1, "close").await;
+
+        free_ffi_handles(sdk, stream).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ffi_async_c_data_import_consumes_before_return_and_the_task_rejects_mismatch(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use arrow_array::Int32Array;
+        use arrow_schema::{DataType, Field, Schema};
+
+        let (_mock_server, sdk, stream, stream_schema) = async_ipc_stream().await?;
+        // A valid C Data batch whose schema does not match the stream schema.
+        let mismatch_schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int32, false)]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&mismatch_schema),
+            vec![Arc::new(Int32Array::from(vec![1]))],
+        )?;
+        let mut mismatched = CountedBatch::new(
+            batch,
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+
+        let mut ingest = schedule_ingest_c_data_recorded(stream, &mut mismatched);
+        expect_offset_err(&mut ingest.receiver, ZEROBUS_ERROR_INVALID_ARGUMENT).await;
+        assert_callback_count(&ingest.calls, 1, "ingest").await;
+        // The task drops the batch before it calls the callback.
+        mismatched.assert_releases(1, 1);
+
+        // The stream still accepts a matching C Data batch afterwards: the
+        // import consumes both release fields before return and releases the
+        // schema at once, while the array owner stays pending until the ack.
+        let batch = create_test_record_batch(stream_schema, vec![1], vec![Some("a")]);
+        let mut valid = CountedBatch::new(
+            batch,
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let mut second = schedule_ingest_c_data_recorded(stream, &mut valid);
+        let (array_consumed, schema_consumed) = valid.consumed();
+        assert!(
+            array_consumed,
+            "the import must consume the array before return"
+        );
+        assert!(
+            schema_consumed,
+            "the import must consume the schema before return"
+        );
+        valid.assert_releases(0, 1);
+
+        expect_offset_ok(&mut second.receiver, 0).await;
+        assert_callback_count(&second.calls, 1, "second ingest").await;
+
+        valid.wait_for_array_release(1).await;
+        free_ffi_handles(sdk, stream).await;
+        valid.assert_releases(1, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ffi_async_result_out_param_is_validated_and_null_is_accepted(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_mock_server, sdk, stream, schema) = async_ipc_stream().await?;
+        let ipc = batch_ipc_bytes(&create_test_record_batch(schema, vec![1], vec![Some("a")]));
+
+        // The shared size guard rejects the call before any op is scheduled.
+        let rejected = Recorder::new();
+        let mut result = async_scheduling_result();
+        result.struct_size = 0;
+        assert!(!zerobus_arrow_stream_flush_async(
+            stream as *mut _,
+            record_arrow_bool_outcome,
+            rejected.user_data,
+            &mut result,
+        ));
+        assert_callback_count(&rejected.calls, 0, "rejected flush").await;
+
+        // A NULL result pointer is accepted and both callbacks still run.
+        let mut ingest = Recorder::new();
+        assert!(zerobus_arrow_stream_ingest_batch_async(
+            stream as *mut _,
+            ipc.as_ptr(),
+            ipc.len(),
+            record_arrow_offset_outcome,
+            ingest.user_data,
+            ptr::null_mut(),
+        ));
+        let mut flush = Recorder::new();
+        assert!(zerobus_arrow_stream_flush_async(
+            stream as *mut _,
+            record_arrow_bool_outcome,
+            flush.user_data,
+            ptr::null_mut(),
+        ));
+        expect_offset_ok(&mut ingest.receiver, 0).await;
+        expect_bool_ok(&mut flush.receiver, true).await;
+        assert_callback_count(&ingest.calls, 1, "ingest").await;
+        assert_callback_count(&flush.calls, 1, "flush").await;
+
+        free_ffi_handles(sdk, stream).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ffi_async_import_failure_keeps_free_ipc_only() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (_mock_server, sdk, stream, schema) = async_ipc_stream().await?;
+        let mut batch = CountedBatch::unimportable(
+            Arc::clone(&schema),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let rejected = Recorder::new();
+
+        let mut result = async_scheduling_result();
+        assert!(!zerobus_arrow_stream_ingest_c_data_async(
+            stream as *mut _,
+            batch.array_ptr(),
+            batch.schema_ptr(),
+            record_arrow_offset_outcome,
+            rejected.user_data,
+            &mut result,
+        ));
+        assert!(!result.success);
+        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
+        assert!(!result.is_retryable);
+        zerobus_free_error_message(result.error_message);
+        let (array_consumed, schema_consumed) = batch.consumed();
+        assert!(
+            array_consumed,
+            "the failed import must still consume the array"
+        );
+        assert!(
+            schema_consumed,
+            "the failed import must still consume the schema"
+        );
+        batch.assert_releases(1, 1);
+        assert_callback_count(&rejected.calls, 0, "rejected ingest").await;
+
+        // The mark comes after the import, so an import failure leaves the
+        // stream in IPC-only free mode even though a C Data call was made.
+        let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
+        assert!(!arrow_stream_has_ingested_c_data(stream_ref));
+        let ipc = batch_ipc_bytes(&create_test_record_batch(schema, vec![1], vec![Some("a")]));
+        assert_eq!(ingest_ffi_ipc_batch(stream, ipc).await?, 0);
+
+        free_ffi_handles(sdk, stream).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ffi_async_ipc_only_free_returns_during_pending_flush(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_mock_server, sdk, stream, schema) = async_ipc_stream().await?;
+        let ipc = batch_ipc_bytes(&create_test_record_batch(schema, vec![1], vec![Some("a")]));
+        let mut gate = ingest_and_hold(stream, ipc).await?;
+
+        let mut flush = schedule_flush_recorded(stream);
+        assert_callback_count(&flush.calls, 0, "flush").await;
+
+        // The pending flush holds the only other reference, so the IPC-only
+        // free drops the handle and returns while the batch is still held.
+        let mut free_done = free_stream_on_thread(stream);
+        wait_free(
+            &mut free_done,
+            Duration::from_secs(2),
+            "IPC-only free must return while the flush is pending",
+        )
+        .await;
+        assert_callback_count(&flush.calls, 0, "flush").await;
+
+        gate.release();
+        expect_bool_ok(&mut flush.receiver, true).await;
+        assert_callback_count(&flush.calls, 1, "flush").await;
+
+        free_sdk(sdk).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ffi_async_c_data_free_waits_for_gated_release_then_fences_pending_ops(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_flight_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockFlightResponse::BatchAck {
+                    ack_up_to_offset: 0,
+                    delay_ms: 5_000,
+                    ack_up_to_records: 3,
+                }],
+            )
+            .await;
+        let schema = create_test_arrow_schema();
+        let mut options = default_arrow_options();
+        options.max_inflight_batches = 1;
+        let (sdk, stream) =
+            match create_ffi_stream_with(server_url, Arc::clone(&schema), empty_headers, options)
+                .await
+            {
+                Ok(handles) => handles,
+                Err((message, _, _)) => panic!("stream create failed: {message}"),
+            };
+        let first_batch = create_test_record_batch(Arc::clone(&schema), vec![1], vec![Some("a")]);
+        let mut first = CountedBatch::new(
+            first_batch,
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+
+        let mut ingest = schedule_ingest_c_data_recorded(stream, &mut first);
+        expect_offset_ok(&mut ingest.receiver, 0).await;
+        assert_callback_count(&ingest.calls, 1, "ingest").await;
+
+        // A pending flush.
+        let mut flush = schedule_flush_recorded(stream);
+        assert_callback_count(&flush.calls, 0, "flush").await;
+
+        // With one inflight permit taken, a second C-Data ingest waits in
+        // reserve_capacity. Its array release is gated, so the abort during
+        // free parks the FFI runtime worker that drops the batch - only that
+        // worker, never this test thread.
+        let (gate_tx, gate_rx) = std::sync::mpsc::sync_channel::<()>(0);
+        let batch = create_test_record_batch(schema, vec![2], vec![Some("b")]);
+        let mut second = CountedBatch::with_gated_array_release(
+            batch,
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+            gate_rx,
+        );
+        let mut second_ingest = schedule_ingest_c_data_recorded(stream, &mut second);
+        assert_callback_count(&second_ingest.calls, 0, "second ingest").await;
+        // The import already released the schema; the array stays pending in
+        // reserve_capacity.
+        second.assert_releases(0, 1);
+
+        let mut free_done = free_stream_on_thread(stream);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), free_done.recv())
+                .await
+                .is_err(),
+            "free must wait for the gated array release"
+        );
+        drop(gate_tx);
+        wait_free(
+            &mut free_done,
+            Duration::from_secs(20),
+            "free did not complete after the gate opened",
+        )
+        .await;
+
+        // The tasks drop their batches before they call the callbacks, so free
+        // returns once every release has run; the callbacks may still follow.
+        first.assert_releases(1, 1);
+        second.assert_releases(1, 1);
+        // The flush fails with the stream's terminal error, whose code depends
+        // on whether the abort's finalizer already published (INVALID_STATE) or
+        // the close path won (STREAM_CLOSED); only the failure is pinned.
+        let flush_outcome = next_outcome(&mut flush.receiver).await;
+        assert_eq!(flush_outcome.value, ArrowAsyncValue::Bool(false));
+        assert!(
+            !flush_outcome.success,
+            "the pending flush must fail after free"
+        );
+        assert_callback_count(&flush.calls, 1, "flush").await;
+        // The second ingest waits in reserve_capacity, so its failure is the
+        // deterministic closed-stream error.
+        expect_offset_err(&mut second_ingest.receiver, ZEROBUS_ERROR_STREAM_CLOSED).await;
+        assert_callback_count(&second_ingest.calls, 1, "second ingest").await;
+
+        // No release callback may run after free returns.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        first.assert_releases(1, 1);
+        second.assert_releases(1, 1);
+
+        free_sdk(sdk).await;
+        Ok(())
     }
 
     /// A bool completion callback that frees its own stream and reports the
@@ -1417,990 +2161,77 @@ mod ffi_async_tests {
         let _ = state.completed.send(offset);
     }
 
-    /// The `grpc_code` value of the standard `InvalidArgument` status.
-    const GRPC_CODE_INVALID_ARGUMENT: i32 = 3;
-
-    #[tokio::test]
-    async fn ffi_async_ingest_batch_reports_each_offset() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let (_mock_server, server_url) = start_mock_flight_server().await?;
-        let schema = create_test_arrow_schema();
-        let (sdk, stream) = create_ffi_stream(server_url, Arc::clone(&schema)).await?;
-        let (calls, user_data, mut receiver) = async_outcome_recorder();
-
-        let batch = create_test_record_batch(Arc::clone(&schema), vec![1], vec![Some("a")]);
-        let ipc = batch_ipc_bytes(&batch);
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_ingest_batch_async(
-            stream as *mut _,
-            ipc.as_ptr(),
-            ipc.len(),
-            record_arrow_offset_outcome,
-            user_data,
-            &mut result,
-        ));
-        assert!(
-            result.success,
-            "scheduling must write success over the sentinel"
-        );
-        assert_eq!(result.error_code, ZEROBUS_ERROR_NONE);
-
-        let outcome = next_outcome(&mut receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Offset(0));
-        assert!(outcome.success, "a queued batch must report success");
-        assert_eq!(outcome.error_code, ZEROBUS_ERROR_NONE);
-        assert_callback_count(&calls, 1).await;
-
-        let batch = create_test_record_batch(Arc::clone(&schema), vec![2], vec![Some("b")]);
-        let ipc = batch_ipc_bytes(&batch);
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_ingest_batch_async(
-            stream as *mut _,
-            ipc.as_ptr(),
-            ipc.len(),
-            record_arrow_offset_outcome,
-            user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-
-        let outcome = next_outcome(&mut receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Offset(1));
-        assert!(outcome.success);
-        assert_callback_count(&calls, 2).await;
-
-        free_ffi_handles(sdk, stream).await;
-        drop_recorder(user_data);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn ffi_async_ingest_c_data_imports_before_return_and_releases_once(
+    /// F3: a completion callback may free its own stream. Each variant signals
+    /// within 2 s (no deadlock) and proves every release ran at the signal.
+    async fn run_free_in_callback_case(
+        free_in_ingest: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let (_mock_server, server_url) = start_mock_flight_server().await?;
-        let schema = create_test_arrow_schema();
-        let (sdk, stream) = create_ffi_stream(server_url, Arc::clone(&schema)).await?;
-        let array_releases = Arc::new(AtomicUsize::new(0));
-        let schema_releases = Arc::new(AtomicUsize::new(0));
+        let (_mock_server, sdk, stream, schema) = async_ipc_stream().await?;
         let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
-        let (mut array, mut schema_ffi) = exported_counting_batch(
+        let mut batch = CountedBatch::new(
             batch,
-            Arc::clone(&array_releases),
-            Arc::clone(&schema_releases),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
         );
-        let (calls, user_data, mut receiver) = async_outcome_recorder();
-
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_ingest_c_data_async(
-            stream as *mut _,
-            (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>(),
-            (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>(),
-            record_arrow_offset_outcome,
-            user_data,
-            &mut result,
-        ));
-        assert!(
-            result.success,
-            "scheduling must write success over the sentinel"
-        );
-        assert!(
-            array.release().is_none(),
-            "the import must consume the array before return"
-        );
-        assert!(
-            schema_ffi.release().is_none(),
-            "the import must consume the schema before return"
-        );
-        assert_eq!(schema_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            array_releases.load(Ordering::SeqCst),
-            0,
-            "the array owner must stay alive while the batch is pending"
-        );
-
-        let outcome = next_outcome(&mut receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Offset(0));
-        assert!(outcome.success);
-        assert_callback_count(&calls, 1).await;
-
-        wait_for_release_count(&array_releases, 1).await;
-        free_ffi_handles(sdk, stream).await;
-        assert_eq!(array_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(schema_releases.load(Ordering::SeqCst), 1);
-        drop_recorder(user_data);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn ffi_async_wait_for_offset_and_flush_wait_for_the_held_batch_ack(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (_mock_server, server_url) = start_mock_flight_server().await?;
-        let schema = create_test_arrow_schema();
-        let batch = create_test_record_batch(Arc::clone(&schema), vec![1], vec![Some("a")]);
-        let ipc = batch_ipc_bytes(&batch);
-        let (sdk, stream) = create_ffi_stream(server_url, schema).await?;
-
-        // This mirrors the opaque-handle cast in arrow.rs and must change with it.
-        let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
-        let (before_batch_poll_reached, before_batch_poll_proceed) = stream_ref
-            .arm_request_body_before_batch_poll_barrier()
-            .await;
-        let mut before_batch_poll_guard = TestBarrierGuard(Some(before_batch_poll_proceed));
-        assert_eq!(ingest_ffi_ipc_batch(stream, ipc).await?, 0);
-        tokio::time::timeout(Duration::from_secs(5), before_batch_poll_reached.notified())
-            .await
-            .expect("request body must park before consuming the queued batch");
-
-        let (wait_calls, wait_user_data, mut wait_receiver) = async_outcome_recorder();
-        let mut wait_result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_wait_for_offset_async(
-            stream as *mut _,
-            0,
-            record_arrow_bool_outcome,
-            wait_user_data,
-            &mut wait_result,
-        ));
-        assert!(wait_result.success);
-        let (flush_calls, flush_user_data, mut flush_receiver) = async_outcome_recorder();
-        let mut flush_result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_flush_async(
-            stream as *mut _,
-            record_arrow_bool_outcome,
-            flush_user_data,
-            &mut flush_result,
-        ));
-        assert!(flush_result.success);
-
-        assert_callback_count(&wait_calls, 0).await;
-        assert_callback_count(&flush_calls, 0).await;
-
-        before_batch_poll_guard.release();
-        for outcome in [
-            next_outcome(&mut wait_receiver).await,
-            next_outcome(&mut flush_receiver).await,
-        ] {
-            assert_eq!(outcome.value, ArrowAsyncValue::Bool(true));
-            assert!(outcome.success, "the ack must complete both waits");
-            assert_eq!(outcome.error_code, ZEROBUS_ERROR_NONE);
-        }
-        assert_callback_count(&wait_calls, 1).await;
-        assert_callback_count(&flush_calls, 1).await;
-
-        free_ffi_handles(sdk, stream).await;
-        drop_recorder(wait_user_data);
-        drop_recorder(flush_user_data);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn ffi_async_close_waits_for_held_batch_and_second_close_is_ok(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (_mock_server, server_url) = start_mock_flight_server().await?;
-        let schema = create_test_arrow_schema();
-        let batch = create_test_record_batch(Arc::clone(&schema), vec![1], vec![Some("a")]);
-        let ipc = batch_ipc_bytes(&batch);
-        let (sdk, stream) = create_ffi_stream(server_url, schema).await?;
-
-        // This mirrors the opaque-handle cast in arrow.rs and must change with it.
-        let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
-        let (before_batch_poll_reached, before_batch_poll_proceed) = stream_ref
-            .arm_request_body_before_batch_poll_barrier()
-            .await;
-        let mut before_batch_poll_guard = TestBarrierGuard(Some(before_batch_poll_proceed));
-        assert_eq!(ingest_ffi_ipc_batch(stream, ipc).await?, 0);
-        tokio::time::timeout(Duration::from_secs(5), before_batch_poll_reached.notified())
-            .await
-            .expect("request body must park before consuming the queued batch");
-
-        let (close_calls, close_user_data, mut close_receiver) = async_outcome_recorder();
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_close_async(
-            stream as *mut _,
-            record_arrow_bool_outcome,
-            close_user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-        assert_callback_count(&close_calls, 0).await;
-
-        before_batch_poll_guard.release();
-        let outcome = next_outcome(&mut close_receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Bool(true));
-        assert!(outcome.success, "close must drain the held batch");
-        assert_callback_count(&close_calls, 1).await;
-        assert!(
-            zerobus_arrow_stream_is_closed(stream as *mut _),
-            "close_async must close the stream"
-        );
-
-        let (second_calls, second_user_data, mut second_receiver) = async_outcome_recorder();
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_close_async(
-            stream as *mut _,
-            record_arrow_bool_outcome,
-            second_user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-        let outcome = next_outcome(&mut second_receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Bool(true));
-        assert!(outcome.success, "a second close must still report success");
-        assert_callback_count(&second_calls, 1).await;
-
-        free_ffi_handles(sdk, stream).await;
-        drop_recorder(close_user_data);
-        drop_recorder(second_user_data);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn ffi_async_ingest_after_close_reports_stream_closed(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (_mock_server, server_url) = start_mock_flight_server().await?;
-        let schema = create_test_arrow_schema();
-        let batch = create_test_record_batch(Arc::clone(&schema), vec![1], vec![Some("a")]);
-        let ipc = batch_ipc_bytes(&batch);
-        let (sdk, stream) = create_ffi_stream(server_url, schema).await?;
-        assert_eq!(ingest_ffi_ipc_batch(stream, ipc.clone()).await?, 0);
-        close_ffi_stream(stream).await?;
-
-        let (calls, user_data, mut receiver) = async_outcome_recorder();
-        let mut result = async_scheduling_result();
-        assert!(
-            zerobus_arrow_stream_ingest_batch_async(
+        if free_in_ingest {
+            let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel();
+            let user_data = Box::into_raw(Box::new(OffsetFreeInCallbackState {
+                stream,
+                completed: completed_tx,
+            }))
+            .cast::<c_void>();
+            let mut result = async_scheduling_result();
+            assert!(zerobus_arrow_stream_ingest_c_data_async(
                 stream as *mut _,
-                ipc.as_ptr(),
-                ipc.len(),
-                record_arrow_offset_outcome,
+                batch.array_ptr(),
+                batch.schema_ptr(),
+                free_stream_in_offset_callback,
                 user_data,
                 &mut result,
-            ),
-            "scheduling succeeds even on a closed stream; the task reports the failure"
-        );
-        assert!(result.success);
-
-        let outcome = next_outcome(&mut receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Offset(-1));
-        assert!(!outcome.success);
-        assert_eq!(outcome.error_code, ZEROBUS_ERROR_STREAM_CLOSED);
-        assert_callback_count(&calls, 1).await;
-
-        free_ffi_handles(sdk, stream).await;
-        drop_recorder(user_data);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn ffi_async_server_error_reaches_each_callback_once_with_pinned_values(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (mock_server, server_url) = start_mock_flight_server().await?;
-        mock_server
-            .inject_responses(
-                TABLE_NAME,
-                vec![MockFlightResponse::Error {
-                    status: Status::invalid_argument("terminal async error test failure"),
-                    delay_ms: 50,
-                }],
-            )
-            .await;
-        let schema = create_test_arrow_schema();
-        let batch = create_test_record_batch(Arc::clone(&schema), vec![1], vec![Some("a")]);
-        let ipc = batch_ipc_bytes(&batch);
-        let (sdk, stream) = create_ffi_stream(server_url, schema).await?;
-        let (ingest_calls, ingest_user_data, mut ingest_receiver) = async_outcome_recorder();
-        let (flush_calls, flush_user_data, mut flush_receiver) = async_outcome_recorder();
-        let (wait_calls, wait_user_data, mut wait_receiver) = async_outcome_recorder();
-        let (close_calls, close_user_data, mut close_receiver) = async_outcome_recorder();
-
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_ingest_batch_async(
-            stream as *mut _,
-            ipc.as_ptr(),
-            ipc.len(),
-            record_arrow_offset_outcome,
-            ingest_user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-        let outcome = next_outcome(&mut ingest_receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Offset(0));
-        assert!(
-            outcome.success,
-            "the ingest must queue before the error lands"
-        );
-        assert_callback_count(&ingest_calls, 1).await;
-
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_flush_async(
-            stream as *mut _,
-            record_arrow_bool_outcome,
-            flush_user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_wait_for_offset_async(
-            stream as *mut _,
-            0,
-            record_arrow_bool_outcome,
-            wait_user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_close_async(
-            stream as *mut _,
-            record_arrow_bool_outcome,
-            close_user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-
-        let outcome = next_outcome(&mut flush_receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Bool(false));
-        assert!(!outcome.success);
-        assert_eq!(
-            outcome.error_code, ZEROBUS_ERROR_STREAM_CLOSED,
-            "the terminal server error must surface with the core's code"
-        );
-        assert_eq!(
-            outcome.grpc_code, GRPC_CODE_INVALID_ARGUMENT,
-            "the server's InvalidArgument status must be preserved"
-        );
-        assert!(!outcome.is_retryable);
-        assert_callback_count(&flush_calls, 1).await;
-
-        let outcome = next_outcome(&mut wait_receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Bool(false));
-        assert!(!outcome.success);
-        assert_eq!(outcome.error_code, ZEROBUS_ERROR_STREAM_CLOSED);
-        assert_eq!(outcome.grpc_code, GRPC_CODE_INVALID_ARGUMENT);
-        assert!(!outcome.is_retryable);
-        assert_callback_count(&wait_calls, 1).await;
-
-        let outcome = next_outcome(&mut close_receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Bool(false));
-        assert!(
-            !outcome.success,
-            "close on a failed stream reports the terminal error"
-        );
-        assert_eq!(outcome.error_code, ZEROBUS_ERROR_STREAM_CLOSED);
-        assert_eq!(outcome.grpc_code, GRPC_CODE_INVALID_ARGUMENT);
-        assert!(!outcome.is_retryable);
-        assert_callback_count(&close_calls, 1).await;
-
-        free_ffi_handles(sdk, stream).await;
-        drop_recorder(ingest_user_data);
-        drop_recorder(flush_user_data);
-        drop_recorder(wait_user_data);
-        drop_recorder(close_user_data);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn ffi_async_core_rejects_mismatched_c_data_schema_in_the_task(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        use arrow_array::Int32Array;
-        use arrow_schema::{DataType, Field, Schema};
-
-        let (_mock_server, server_url) = start_mock_flight_server().await?;
-        let stream_schema = create_test_arrow_schema();
-        let (sdk, stream) = create_ffi_stream(server_url, Arc::clone(&stream_schema)).await?;
-        let array_releases = Arc::new(AtomicUsize::new(0));
-        let schema_releases = Arc::new(AtomicUsize::new(0));
-        // A valid C Data batch whose schema does not match the stream schema.
-        let mismatch_schema = Arc::new(Schema::new(vec![Field::new("id", DataType::Int32, false)]));
-        let batch = RecordBatch::try_new(
-            Arc::clone(&mismatch_schema),
-            vec![Arc::new(Int32Array::from(vec![1]))],
-        )?;
-        let (mut array, mut schema_ffi) = exported_counting_batch(
-            batch,
-            Arc::clone(&array_releases),
-            Arc::clone(&schema_releases),
-        );
-        let (calls, user_data, mut receiver) = async_outcome_recorder();
-
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_ingest_c_data_async(
-            stream as *mut _,
-            (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>(),
-            (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>(),
-            record_arrow_offset_outcome,
-            user_data,
-            &mut result,
-        ));
-        assert!(
-            result.success,
-            "scheduling succeeds; the core rejects the batch in the task"
-        );
-
-        let outcome = next_outcome(&mut receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Offset(-1));
-        assert!(!outcome.success);
-        assert_eq!(outcome.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
-        assert!(!outcome.is_retryable);
-        assert_callback_count(&calls, 1).await;
-        wait_for_release_count(&array_releases, 1).await;
-        wait_for_release_count(&schema_releases, 1).await;
-
-        // The stream still accepts a matching C Data batch afterwards.
-        let batch = create_test_record_batch(stream_schema, vec![1], vec![Some("a")]);
-        let (mut array, mut schema_ffi) = exported_counting_batch(
-            batch,
-            Arc::new(AtomicUsize::new(0)),
-            Arc::new(AtomicUsize::new(0)),
-        );
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_ingest_c_data_async(
-            stream as *mut _,
-            (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>(),
-            (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>(),
-            record_arrow_offset_outcome,
-            user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-        let outcome = next_outcome(&mut receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Offset(0));
-        assert!(outcome.success);
-        assert_callback_count(&calls, 2).await;
-
-        free_ffi_handles(sdk, stream).await;
-        drop_recorder(user_data);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn ffi_async_too_small_result_size_fails_without_callback(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (_mock_server, server_url) = start_mock_flight_server().await?;
-        let schema = create_test_arrow_schema();
-        let (sdk, stream) = create_ffi_stream(server_url, schema).await?;
-        let (calls, user_data, _receiver) = async_outcome_recorder();
-
-        let mut result = async_scheduling_result();
-        result.struct_size = 0;
-        assert!(!zerobus_arrow_stream_flush_async(
-            stream as *mut _,
-            record_arrow_bool_outcome,
-            user_data,
-            &mut result,
-        ));
-        assert_callback_count(&calls, 0).await;
-
-        free_ffi_handles(sdk, stream).await;
-        drop_recorder(user_data);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn ffi_async_import_failure_keeps_free_ipc_only() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let (_mock_server, server_url) = start_mock_flight_server().await?;
-        let schema = create_test_arrow_schema();
-        let (sdk, stream) = create_ffi_stream(server_url, Arc::clone(&schema)).await?;
-        let array_releases = Arc::new(AtomicUsize::new(0));
-        let schema_releases = Arc::new(AtomicUsize::new(0));
-        let (mut array, mut schema_ffi) = exported_null_top_level_row_counting_batch(
-            Arc::clone(&schema),
-            Arc::clone(&array_releases),
-            Arc::clone(&schema_releases),
-        );
-        let (calls, user_data, _receiver) = async_outcome_recorder();
-
-        let mut result = async_scheduling_result();
-        assert!(!zerobus_arrow_stream_ingest_c_data_async(
-            stream as *mut _,
-            (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>(),
-            (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>(),
-            record_arrow_offset_outcome,
-            user_data,
-            &mut result,
-        ));
-        assert!(!result.success);
-        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
-        assert!(!result.is_retryable);
-        assert!(
-            array.release().is_none(),
-            "the failed import must still consume the array"
-        );
-        assert!(
-            schema_ffi.release().is_none(),
-            "the failed import must still consume the schema"
-        );
-        assert_eq!(array_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(schema_releases.load(Ordering::SeqCst), 1);
-        assert_callback_count(&calls, 0).await;
-
-        // The mark comes after the import, so an import failure leaves the
-        // stream in IPC-only free mode even though a C Data call was made.
-        // This mirrors the opaque-handle cast in arrow.rs and must change with it.
-        let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
-        assert!(!arrow_stream_has_ingested_c_data(stream_ref));
-        let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
-        let ipc = batch_ipc_bytes(&batch);
-        assert_eq!(ingest_ffi_ipc_batch(stream, ipc).await?, 0);
-
-        let (_shutdown_reached, shutdown_proceed) =
-            stream_ref.arm_free_shutdown_complete_barrier().await;
-        let mut shutdown_guard = TestBarrierGuard(Some(shutdown_proceed));
-        let (free_done_tx, mut free_done_rx) = tokio::sync::mpsc::unbounded_channel();
-        drop(std::thread::spawn(move || {
-            zerobus_arrow_stream_free(stream as *mut _);
-            let _ = free_done_tx.send(());
-        }));
-        tokio::time::timeout(Duration::from_secs(2), free_done_rx.recv())
-            .await
-            .expect("free must not wait for the complete shutdown it never needs")
-            .expect("free thread panicked before signaling");
-        shutdown_guard.release();
-
-        tokio::task::spawn_blocking(move || zerobus_sdk_free(sdk as *mut _))
-            .await
-            .expect("sdk free task panicked");
-        drop_recorder(user_data);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn ffi_async_null_result_pointer_is_accepted() -> Result<(), Box<dyn std::error::Error>> {
-        let (_mock_server, server_url) = start_mock_flight_server().await?;
-        let schema = create_test_arrow_schema();
-        let batch = create_test_record_batch(Arc::clone(&schema), vec![1], vec![Some("a")]);
-        let ipc = batch_ipc_bytes(&batch);
-        let (sdk, stream) = create_ffi_stream(server_url, schema).await?;
-
-        let (ingest_calls, ingest_user_data, mut ingest_receiver) = async_outcome_recorder();
-        assert!(zerobus_arrow_stream_ingest_batch_async(
-            stream as *mut _,
-            ipc.as_ptr(),
-            ipc.len(),
-            record_arrow_offset_outcome,
-            ingest_user_data,
-            ptr::null_mut(),
-        ));
-        let (flush_calls, flush_user_data, mut flush_receiver) = async_outcome_recorder();
-        assert!(zerobus_arrow_stream_flush_async(
-            stream as *mut _,
-            record_arrow_bool_outcome,
-            flush_user_data,
-            ptr::null_mut(),
-        ));
-
-        let outcome = next_outcome(&mut ingest_receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Offset(0));
-        assert!(outcome.success);
-        let outcome = next_outcome(&mut flush_receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Bool(true));
-        assert!(outcome.success);
-        assert_callback_count(&ingest_calls, 1).await;
-        assert_callback_count(&flush_calls, 1).await;
-
-        free_ffi_handles(sdk, stream).await;
-        drop_recorder(ingest_user_data);
-        drop_recorder(flush_user_data);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn ffi_async_ipc_only_free_returns_during_pending_flush(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (_mock_server, server_url) = start_mock_flight_server().await?;
-        let schema = create_test_arrow_schema();
-        let batch = create_test_record_batch(Arc::clone(&schema), vec![1], vec![Some("a")]);
-        let ipc = batch_ipc_bytes(&batch);
-        let (sdk, stream) = create_ffi_stream(server_url, schema).await?;
-
-        // This mirrors the opaque-handle cast in arrow.rs and must change with it.
-        let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
-        let (before_batch_poll_reached, before_batch_poll_proceed) = stream_ref
-            .arm_request_body_before_batch_poll_barrier()
-            .await;
-        let mut before_batch_poll_guard = TestBarrierGuard(Some(before_batch_poll_proceed));
-        assert_eq!(ingest_ffi_ipc_batch(stream, ipc).await?, 0);
-        tokio::time::timeout(Duration::from_secs(5), before_batch_poll_reached.notified())
-            .await
-            .expect("request body must park before consuming the queued batch");
-
-        let (flush_calls, flush_user_data, mut flush_receiver) = async_outcome_recorder();
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_flush_async(
-            stream as *mut _,
-            record_arrow_bool_outcome,
-            flush_user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-        assert_callback_count(&flush_calls, 0).await;
-
-        // The pending flush holds the only other reference, so the IPC-only
-        // free drops the handle and returns while the batch is still held.
-        zerobus_arrow_stream_free(stream as *mut _);
-        assert_callback_count(&flush_calls, 0).await;
-
-        before_batch_poll_guard.release();
-        let outcome = next_outcome(&mut flush_receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Bool(true));
-        assert!(outcome.success, "the scheduled flush must still complete");
-        assert_callback_count(&flush_calls, 1).await;
-
-        tokio::task::spawn_blocking(move || zerobus_sdk_free(sdk as *mut _))
-            .await
-            .expect("sdk free task panicked");
-        drop_recorder(flush_user_data);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn ffi_async_c_data_free_during_pending_flush_releases_before_callback(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (mock_server, server_url) = start_mock_flight_server().await?;
-        mock_server
-            .inject_responses(
-                TABLE_NAME,
-                vec![MockFlightResponse::BatchAck {
-                    ack_up_to_offset: 0,
-                    delay_ms: 5_000,
-                    ack_up_to_records: 3,
-                }],
-            )
-            .await;
-        let schema = create_test_arrow_schema();
-        let mut options = default_arrow_options();
-        options.max_inflight_batches = 1;
-        let (sdk, stream) =
-            match create_ffi_stream_with(server_url, Arc::clone(&schema), empty_headers, options)
+            ));
+            assert!(result.success);
+            let offset = tokio::time::timeout(Duration::from_secs(2), completed_rx.recv())
                 .await
-            {
-                Ok(handles) => handles,
-                Err((message, _, _)) => panic!("stream create failed: {message}"),
-            };
-        let array_releases = Arc::new(AtomicUsize::new(0));
-        let schema_releases = Arc::new(AtomicUsize::new(0));
-        let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
-        let (mut array, mut schema_ffi) = exported_counting_batch(
-            batch,
-            Arc::clone(&array_releases),
-            Arc::clone(&schema_releases),
-        );
-        let (ingest_calls, ingest_user_data, mut ingest_receiver) = async_outcome_recorder();
-
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_ingest_c_data_async(
-            stream as *mut _,
-            (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>(),
-            (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>(),
-            record_arrow_offset_outcome,
-            ingest_user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-        let outcome = next_outcome(&mut ingest_receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Offset(0));
-        assert!(outcome.success);
-        assert_callback_count(&ingest_calls, 1).await;
-
-        let (flush_calls, flush_user_data, mut flush_receiver) = async_outcome_recorder();
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_flush_async(
-            stream as *mut _,
-            record_arrow_bool_outcome,
-            flush_user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-        assert_callback_count(&flush_calls, 0).await;
-
-        let (free_done_tx, mut free_done_rx) = tokio::sync::mpsc::unbounded_channel();
-        drop(std::thread::spawn(move || {
-            zerobus_arrow_stream_free(stream as *mut _);
-            let _ = free_done_tx.send(());
-        }));
-        tokio::time::timeout(Duration::from_secs(20), free_done_rx.recv())
-            .await
-            .expect("free did not complete while the flush was pending")
-            .expect("free thread panicked before signaling");
-
-        // The task drops its reference before it calls the callback, so free
-        // returns once every release has run; the callback may still follow.
-        assert_eq!(array_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(schema_releases.load(Ordering::SeqCst), 1);
-        let outcome = next_outcome(&mut flush_receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Bool(false));
-        assert!(!outcome.success, "the pending flush must fail after free");
-        assert_callback_count(&flush_calls, 1).await;
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(
-            array_releases.load(Ordering::SeqCst),
-            1,
-            "no release callback may run after free returns"
-        );
-        assert_eq!(schema_releases.load(Ordering::SeqCst), 1);
-
-        tokio::task::spawn_blocking(move || zerobus_sdk_free(sdk as *mut _))
-            .await
-            .expect("sdk free task panicked");
-        drop_recorder(ingest_user_data);
-        drop_recorder(flush_user_data);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn ffi_async_c_data_free_during_pending_second_ingest_reports_stream_closed(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (mock_server, server_url) = start_mock_flight_server().await?;
-        mock_server
-            .inject_responses(
-                TABLE_NAME,
-                vec![MockFlightResponse::BatchAck {
-                    ack_up_to_offset: 0,
-                    delay_ms: 5_000,
-                    ack_up_to_records: 3,
-                }],
-            )
-            .await;
-        let schema = create_test_arrow_schema();
-        let mut options = default_arrow_options();
-        options.max_inflight_batches = 1;
-        let (sdk, stream) =
-            match create_ffi_stream_with(server_url, Arc::clone(&schema), empty_headers, options)
+                .expect("the ingest callback must free its own stream without deadlock")
+                .expect("callback signal");
+            assert_eq!(offset, 0);
+        } else {
+            let mut ingest = schedule_ingest_c_data_recorded(stream, &mut batch);
+            expect_offset_ok(&mut ingest.receiver, 0).await;
+            assert_callback_count(&ingest.calls, 1, "ingest").await;
+            let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel();
+            let user_data = Box::into_raw(Box::new(BoolFreeInCallbackState {
+                stream,
+                completed: completed_tx,
+            }))
+            .cast::<c_void>();
+            let mut result = async_scheduling_result();
+            assert!(zerobus_arrow_stream_flush_async(
+                stream as *mut _,
+                free_stream_in_bool_callback,
+                user_data,
+                &mut result,
+            ));
+            assert!(result.success);
+            let flushed = tokio::time::timeout(Duration::from_secs(2), completed_rx.recv())
                 .await
-            {
-                Ok(handles) => handles,
-                Err((message, _, _)) => panic!("stream create failed: {message}"),
-            };
-        let array_releases = Arc::new(AtomicUsize::new(0));
-        let schema_releases = Arc::new(AtomicUsize::new(0));
-        let batch = create_test_record_batch(Arc::clone(&schema), vec![1], vec![Some("a")]);
-        let (mut array, mut schema_ffi) = exported_counting_batch(
-            batch,
-            Arc::clone(&array_releases),
-            Arc::clone(&schema_releases),
-        );
-        let (ingest_calls, ingest_user_data, mut ingest_receiver) = async_outcome_recorder();
-
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_ingest_c_data_async(
-            stream as *mut _,
-            (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>(),
-            (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>(),
-            record_arrow_offset_outcome,
-            ingest_user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-        let outcome = next_outcome(&mut ingest_receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Offset(0));
-        assert!(outcome.success);
-        assert_callback_count(&ingest_calls, 1).await;
-
-        // With one inflight permit taken, the second ingest waits in
-        // reserve_capacity until free aborts the stream.
-        let second_array_releases = Arc::new(AtomicUsize::new(0));
-        let second_schema_releases = Arc::new(AtomicUsize::new(0));
-        let batch = create_test_record_batch(schema, vec![2], vec![Some("b")]);
-        let (mut array, mut schema_ffi) = exported_counting_batch(
-            batch,
-            Arc::clone(&second_array_releases),
-            Arc::clone(&second_schema_releases),
-        );
-        let (second_calls, second_user_data, mut second_receiver) = async_outcome_recorder();
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_ingest_c_data_async(
-            stream as *mut _,
-            (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>(),
-            (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>(),
-            record_arrow_offset_outcome,
-            second_user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-        assert_callback_count(&second_calls, 0).await;
-        assert_eq!(
-            second_array_releases.load(Ordering::SeqCst),
-            0,
-            "the second batch must wait in reserve_capacity"
-        );
-
-        let (free_done_tx, mut free_done_rx) = tokio::sync::mpsc::unbounded_channel();
-        drop(std::thread::spawn(move || {
-            zerobus_arrow_stream_free(stream as *mut _);
-            let _ = free_done_tx.send(());
-        }));
-        tokio::time::timeout(Duration::from_secs(20), free_done_rx.recv())
-            .await
-            .expect("free did not complete while the second ingest was pending")
-            .expect("free thread panicked before signaling");
-
-        assert_eq!(array_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(schema_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(second_array_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(second_schema_releases.load(Ordering::SeqCst), 1);
-        let outcome = next_outcome(&mut second_receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Offset(-1));
-        assert!(!outcome.success);
-        assert_eq!(outcome.error_code, ZEROBUS_ERROR_STREAM_CLOSED);
-        assert_callback_count(&second_calls, 1).await;
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(second_array_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(second_schema_releases.load(Ordering::SeqCst), 1);
-
-        tokio::task::spawn_blocking(move || zerobus_sdk_free(sdk as *mut _))
-            .await
-            .expect("sdk free task panicked");
-        drop_recorder(ingest_user_data);
-        drop_recorder(second_user_data);
+                .expect("the flush callback must free its own stream without deadlock")
+                .expect("callback signal");
+            assert!(flushed);
+        }
+        batch.assert_releases(1, 1);
+        free_sdk(sdk).await;
         Ok(())
     }
 
     #[tokio::test]
-    async fn ffi_async_flush_callback_frees_ipc_only_stream(
+    async fn ffi_async_completion_callback_frees_its_own_stream(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let (_mock_server, server_url) = start_mock_flight_server().await?;
-        let schema = create_test_arrow_schema();
-        let batch = create_test_record_batch(Arc::clone(&schema), vec![1], vec![Some("a")]);
-        let ipc = batch_ipc_bytes(&batch);
-        let (sdk, stream) = create_ffi_stream(server_url, schema).await?;
-        assert_eq!(ingest_ffi_ipc_batch(stream, ipc).await?, 0);
-
-        let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel();
-        let user_data = Box::into_raw(Box::new(BoolFreeInCallbackState {
-            stream,
-            completed: completed_tx,
-        }))
-        .cast::<c_void>();
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_flush_async(
-            stream as *mut _,
-            free_stream_in_bool_callback,
-            user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-
-        let flushed = tokio::time::timeout(Duration::from_secs(2), completed_rx.recv())
-            .await
-            .expect("the flush callback must free its own stream without deadlock")
-            .expect("callback signal");
-        assert!(
-            flushed,
-            "the flush must have succeeded before the callback freed the stream"
-        );
-
-        tokio::task::spawn_blocking(move || zerobus_sdk_free(sdk as *mut _))
-            .await
-            .expect("sdk free task panicked");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn ffi_async_flush_callback_frees_c_data_stream() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let (_mock_server, server_url) = start_mock_flight_server().await?;
-        let schema = create_test_arrow_schema();
-        let (sdk, stream) = create_ffi_stream(server_url, Arc::clone(&schema)).await?;
-        let array_releases = Arc::new(AtomicUsize::new(0));
-        let schema_releases = Arc::new(AtomicUsize::new(0));
-        let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
-        let (mut array, mut schema_ffi) = exported_counting_batch(
-            batch,
-            Arc::clone(&array_releases),
-            Arc::clone(&schema_releases),
-        );
-        let (ingest_calls, ingest_user_data, mut ingest_receiver) = async_outcome_recorder();
-
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_ingest_c_data_async(
-            stream as *mut _,
-            (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>(),
-            (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>(),
-            record_arrow_offset_outcome,
-            ingest_user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-        let outcome = next_outcome(&mut ingest_receiver).await;
-        assert_eq!(outcome.value, ArrowAsyncValue::Offset(0));
-        assert!(outcome.success);
-        assert_callback_count(&ingest_calls, 1).await;
-        wait_for_release_count(&array_releases, 1).await;
-
-        let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel();
-        let user_data = Box::into_raw(Box::new(BoolFreeInCallbackState {
-            stream,
-            completed: completed_tx,
-        }))
-        .cast::<c_void>();
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_flush_async(
-            stream as *mut _,
-            free_stream_in_bool_callback,
-            user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-
-        let flushed = tokio::time::timeout(Duration::from_secs(2), completed_rx.recv())
-            .await
-            .expect("the flush callback must free its own stream without deadlock")
-            .expect("callback signal");
-        assert!(flushed);
-        assert_eq!(array_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(schema_releases.load(Ordering::SeqCst), 1);
-
-        tokio::task::spawn_blocking(move || zerobus_sdk_free(sdk as *mut _))
-            .await
-            .expect("sdk free task panicked");
-        drop_recorder(ingest_user_data);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn ffi_async_ingest_callback_frees_c_data_stream(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (_mock_server, server_url) = start_mock_flight_server().await?;
-        let schema = create_test_arrow_schema();
-        let (sdk, stream) = create_ffi_stream(server_url, Arc::clone(&schema)).await?;
-        let array_releases = Arc::new(AtomicUsize::new(0));
-        let schema_releases = Arc::new(AtomicUsize::new(0));
-        let batch = create_test_record_batch(schema, vec![1], vec![Some("a")]);
-        let (mut array, mut schema_ffi) = exported_counting_batch(
-            batch,
-            Arc::clone(&array_releases),
-            Arc::clone(&schema_releases),
-        );
-
-        let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel();
-        let user_data = Box::into_raw(Box::new(OffsetFreeInCallbackState {
-            stream,
-            completed: completed_tx,
-        }))
-        .cast::<c_void>();
-        let mut result = async_scheduling_result();
-        assert!(zerobus_arrow_stream_ingest_c_data_async(
-            stream as *mut _,
-            (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>(),
-            (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>(),
-            free_stream_in_offset_callback,
-            user_data,
-            &mut result,
-        ));
-        assert!(result.success);
-
-        let offset = tokio::time::timeout(Duration::from_secs(2), completed_rx.recv())
-            .await
-            .expect("the ingest callback must free its own stream without deadlock")
-            .expect("callback signal");
-        assert_eq!(offset, 0);
-        assert_eq!(array_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(schema_releases.load(Ordering::SeqCst), 1);
-
-        tokio::task::spawn_blocking(move || zerobus_sdk_free(sdk as *mut _))
-            .await
-            .expect("sdk free task panicked");
+        for (name, free_in_ingest) in [("C Data flush", false), ("C Data ingest", true)] {
+            run_free_in_callback_case(free_in_ingest)
+                .await
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
         Ok(())
     }
 }

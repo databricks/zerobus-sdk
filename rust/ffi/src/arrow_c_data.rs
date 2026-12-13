@@ -195,7 +195,7 @@ mod tests {
     }
 
     // The async C Data calls below all fail before they can schedule a task,
-    // so the callbacks never run and the counters must stay at zero.
+    // so the callbacks never run and the counter must stay at zero.
     static ASYNC_CALLBACK_CALLS: AtomicUsize = AtomicUsize::new(0);
 
     extern "C" fn unused_offset_callback(
@@ -206,216 +206,182 @@ mod tests {
         ASYNC_CALLBACK_CALLS.fetch_add(1, Ordering::SeqCst);
     }
 
-    #[test]
-    fn ffi_async_bad_result_size_still_consumes_inputs() {
-        let schema = Schema::new(vec![Field::new("id", arrow_schema::DataType::Int32, false)]);
-        let array_releases = Arc::new(AtomicUsize::new(0));
-        let schema_releases = Arc::new(AtomicUsize::new(0));
-        let (mut array, mut schema_ffi) = export_counting_batch(
-            &schema,
-            vec![Arc::new(Int32Array::from(vec![1]))],
-            Arc::clone(&array_releases),
-            Arc::clone(&schema_releases),
-        );
-        let mut result = CResult::success();
-        result.struct_size = 0;
-
-        let scheduled = zerobus_arrow_stream_ingest_c_data_async(
-            std::ptr::null_mut(),
-            (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>(),
-            (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>(),
-            unused_offset_callback,
-            std::ptr::null_mut(),
-            &mut result,
-        );
-
-        assert!(!scheduled);
-        assert!(array.release().is_none());
-        assert!(schema_ffi.release().is_none());
-        assert_eq!(array_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(schema_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(result.struct_size, 0);
-        assert_eq!(ASYNC_CALLBACK_CALLS.load(Ordering::SeqCst), 0);
+    /// The state each bad C Data argument is in at the call.
+    enum CDataInput {
+        Null,
+        Valid,
+        Released,
     }
 
+    /// (name, array state, schema state, too-small result, error code (None: a
+    /// too-small result must not be written at all), expected array/schema
+    /// release counts).
+    type BadAsyncCDataCase = (
+        &'static str,
+        CDataInput,
+        CDataInput,
+        bool,
+        Option<i32>,
+        usize,
+        usize,
+    );
+
+    /// Bad C Data arguments follow the blocking consume rules: a null input
+    /// leaves the other input alone, a released input consumes the valid one
+    /// once, and a too-small result consumes both and writes nothing.
     #[test]
-    fn ffi_async_null_array_leaves_schema_unconsumed() {
+    fn ffi_async_bad_c_data_arguments_follow_blocking_consume_rules() {
         let schema = Schema::new(vec![Field::new("id", arrow_schema::DataType::Int32, false)]);
-        let array_releases = Arc::new(AtomicUsize::new(0));
-        let schema_releases = Arc::new(AtomicUsize::new(0));
-        let (array, mut schema_ffi) = export_counting_batch(
-            &schema,
-            vec![Arc::new(Int32Array::from(vec![1]))],
-            Arc::clone(&array_releases),
-            Arc::clone(&schema_releases),
-        );
-        let mut result = CResult::success();
+        let cases: [BadAsyncCDataCase; 6] = [
+            (
+                "too-small result",
+                CDataInput::Valid,
+                CDataInput::Valid,
+                true,
+                None,
+                1,
+                1,
+            ),
+            (
+                "null array",
+                CDataInput::Null,
+                CDataInput::Valid,
+                false,
+                Some(ZEROBUS_ERROR_INVALID_POINTER),
+                0,
+                0,
+            ),
+            (
+                "null schema",
+                CDataInput::Valid,
+                CDataInput::Null,
+                false,
+                Some(ZEROBUS_ERROR_INVALID_POINTER),
+                0,
+                0,
+            ),
+            (
+                "released array",
+                CDataInput::Released,
+                CDataInput::Valid,
+                false,
+                Some(ZEROBUS_ERROR_INVALID_ARGUMENT),
+                1,
+                1,
+            ),
+            (
+                "released schema",
+                CDataInput::Valid,
+                CDataInput::Released,
+                false,
+                Some(ZEROBUS_ERROR_INVALID_ARGUMENT),
+                1,
+                1,
+            ),
+            (
+                "valid pair, null stream",
+                CDataInput::Valid,
+                CDataInput::Valid,
+                false,
+                Some(ZEROBUS_ERROR_INVALID_POINTER),
+                1,
+                1,
+            ),
+        ];
+        for (
+            name,
+            array_state,
+            schema_state,
+            too_small_result,
+            error_code,
+            expected_array,
+            expected_schema,
+        ) in cases
+        {
+            // A null input returns before any import, so the other input's
+            // release field stays with the caller; any reached import consumes
+            // both fields.
+            let imported = !matches!(array_state, CDataInput::Null)
+                && !matches!(schema_state, CDataInput::Null);
+            let array_releases = Arc::new(AtomicUsize::new(0));
+            let schema_releases = Arc::new(AtomicUsize::new(0));
+            let (mut array, mut schema_ffi) = export_counting_batch(
+                &schema,
+                vec![Arc::new(Int32Array::from(vec![1]))],
+                Arc::clone(&array_releases),
+                Arc::clone(&schema_releases),
+            );
+            // Mirror a caller-side release before the call.
+            if matches!(array_state, CDataInput::Released) {
+                if let Some(release) = array.release() {
+                    unsafe { release(&mut array) };
+                }
+            }
+            if matches!(schema_state, CDataInput::Released) {
+                if let Some(release) = schema_ffi.release() {
+                    unsafe { release(&mut schema_ffi) };
+                }
+            }
+            let array_ptr = if matches!(array_state, CDataInput::Null) {
+                std::ptr::null_mut()
+            } else {
+                (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>()
+            };
+            let schema_ptr = if matches!(schema_state, CDataInput::Null) {
+                std::ptr::null_mut()
+            } else {
+                (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>()
+            };
+            let mut result = CResult::success();
+            if too_small_result {
+                result.struct_size = 0;
+            }
 
-        let scheduled = zerobus_arrow_stream_ingest_c_data_async(
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>(),
-            unused_offset_callback,
-            std::ptr::null_mut(),
-            &mut result,
-        );
+            let scheduled = zerobus_arrow_stream_ingest_c_data_async(
+                std::ptr::null_mut(),
+                array_ptr,
+                schema_ptr,
+                unused_offset_callback,
+                std::ptr::null_mut(),
+                &mut result,
+            );
 
-        assert!(!scheduled);
-        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_POINTER);
-        assert!(
-            schema_ffi.release().is_some(),
-            "the schema must not be consumed"
-        );
-        assert_eq!(schema_releases.load(Ordering::SeqCst), 0);
-        drop(array);
-        drop(schema_ffi);
-        assert_eq!(ASYNC_CALLBACK_CALLS.load(Ordering::SeqCst), 0);
-        crate::zerobus_free_error_message(result.error_message);
-    }
-
-    #[test]
-    fn ffi_async_null_schema_leaves_array_unconsumed() {
-        let schema = Schema::new(vec![Field::new("id", arrow_schema::DataType::Int32, false)]);
-        let array_releases = Arc::new(AtomicUsize::new(0));
-        let schema_releases = Arc::new(AtomicUsize::new(0));
-        let (mut array, schema_ffi) = export_counting_batch(
-            &schema,
-            vec![Arc::new(Int32Array::from(vec![1]))],
-            Arc::clone(&array_releases),
-            Arc::clone(&schema_releases),
-        );
-        let mut result = CResult::success();
-
-        let scheduled = zerobus_arrow_stream_ingest_c_data_async(
-            std::ptr::null_mut(),
-            (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>(),
-            std::ptr::null_mut(),
-            unused_offset_callback,
-            std::ptr::null_mut(),
-            &mut result,
-        );
-
-        assert!(!scheduled);
-        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_POINTER);
-        assert!(array.release().is_some(), "the array must not be consumed");
-        assert_eq!(array_releases.load(Ordering::SeqCst), 0);
-        drop(array);
-        drop(schema_ffi);
-        assert_eq!(ASYNC_CALLBACK_CALLS.load(Ordering::SeqCst), 0);
-        crate::zerobus_free_error_message(result.error_message);
-    }
-
-    #[test]
-    fn ffi_async_released_array_consumes_valid_schema_once() {
-        let schema = Schema::new(vec![Field::new("id", arrow_schema::DataType::Int32, false)]);
-        let array_releases = Arc::new(AtomicUsize::new(0));
-        let schema_releases = Arc::new(AtomicUsize::new(0));
-        let (mut array, mut schema_ffi) = export_counting_batch(
-            &schema,
-            vec![Arc::new(Int32Array::from(vec![1]))],
-            Arc::clone(&array_releases),
-            Arc::clone(&schema_releases),
-        );
-        // Release the array before the call, mirroring a caller-side release.
-        if let Some(release) = array.release() {
-            unsafe { release(&mut array) };
+            assert!(!scheduled, "{name} must not schedule a callback");
+            match error_code {
+                Some(code) => {
+                    assert_eq!(result.error_code, code, "{name}");
+                    crate::zerobus_free_error_message(result.error_message);
+                }
+                None => assert_eq!(
+                    result.struct_size, 0,
+                    "{name}: an invalid result size must not be written"
+                ),
+            }
+            if matches!(array_state, CDataInput::Valid) {
+                assert_eq!(
+                    array.release().is_none(),
+                    imported,
+                    "{name}: array consumption"
+                );
+            }
+            if matches!(schema_state, CDataInput::Valid) {
+                assert_eq!(
+                    schema_ffi.release().is_none(),
+                    imported,
+                    "{name}: schema consumption"
+                );
+            }
+            assert_eq!(
+                array_releases.load(Ordering::SeqCst),
+                expected_array,
+                "{name}: array releases"
+            );
+            assert_eq!(
+                schema_releases.load(Ordering::SeqCst),
+                expected_schema,
+                "{name}: schema releases"
+            );
         }
-        assert_eq!(array_releases.load(Ordering::SeqCst), 1);
-        let mut result = CResult::success();
-
-        let scheduled = zerobus_arrow_stream_ingest_c_data_async(
-            std::ptr::null_mut(),
-            (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>(),
-            (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>(),
-            unused_offset_callback,
-            std::ptr::null_mut(),
-            &mut result,
-        );
-
-        assert!(!scheduled);
-        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
-        assert!(
-            array.release().is_none(),
-            "the released array must still be consumed"
-        );
-        assert!(
-            schema_ffi.release().is_none(),
-            "the valid schema must be consumed"
-        );
-        assert_eq!(array_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(schema_releases.load(Ordering::SeqCst), 1);
         assert_eq!(ASYNC_CALLBACK_CALLS.load(Ordering::SeqCst), 0);
-        crate::zerobus_free_error_message(result.error_message);
-    }
-
-    #[test]
-    fn ffi_async_released_schema_consumes_valid_array_once() {
-        let schema = Schema::new(vec![Field::new("id", arrow_schema::DataType::Int32, false)]);
-        let array_releases = Arc::new(AtomicUsize::new(0));
-        let schema_releases = Arc::new(AtomicUsize::new(0));
-        let (mut array, mut schema_ffi) = export_counting_batch(
-            &schema,
-            vec![Arc::new(Int32Array::from(vec![1]))],
-            Arc::clone(&array_releases),
-            Arc::clone(&schema_releases),
-        );
-        // Release the schema before the call, mirroring a caller-side release.
-        if let Some(release) = schema_ffi.release() {
-            unsafe { release(&mut schema_ffi) };
-        }
-        assert_eq!(schema_releases.load(Ordering::SeqCst), 1);
-        let mut result = CResult::success();
-
-        let scheduled = zerobus_arrow_stream_ingest_c_data_async(
-            std::ptr::null_mut(),
-            (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>(),
-            (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>(),
-            unused_offset_callback,
-            std::ptr::null_mut(),
-            &mut result,
-        );
-
-        assert!(!scheduled);
-        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
-        assert!(
-            array.release().is_none(),
-            "the valid array must be consumed"
-        );
-        assert_eq!(array_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(schema_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(ASYNC_CALLBACK_CALLS.load(Ordering::SeqCst), 0);
-        crate::zerobus_free_error_message(result.error_message);
-    }
-
-    #[test]
-    fn ffi_async_valid_pair_with_null_stream_consumes_both_once() {
-        let schema = Schema::new(vec![Field::new("id", arrow_schema::DataType::Int32, false)]);
-        let array_releases = Arc::new(AtomicUsize::new(0));
-        let schema_releases = Arc::new(AtomicUsize::new(0));
-        let (mut array, mut schema_ffi) = export_counting_batch(
-            &schema,
-            vec![Arc::new(Int32Array::from(vec![1]))],
-            Arc::clone(&array_releases),
-            Arc::clone(&schema_releases),
-        );
-        let mut result = CResult::success();
-
-        let scheduled = zerobus_arrow_stream_ingest_c_data_async(
-            std::ptr::null_mut(),
-            (&mut array as *mut FFI_ArrowArray).cast::<CArrowArray>(),
-            (&mut schema_ffi as *mut FFI_ArrowSchema).cast::<CArrowSchema>(),
-            unused_offset_callback,
-            std::ptr::null_mut(),
-            &mut result,
-        );
-
-        assert!(!scheduled);
-        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_POINTER);
-        assert!(array.release().is_none());
-        assert!(schema_ffi.release().is_none());
-        assert_eq!(array_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(schema_releases.load(Ordering::SeqCst), 1);
-        assert_eq!(ASYNC_CALLBACK_CALLS.load(Ordering::SeqCst), 0);
-        crate::zerobus_free_error_message(result.error_message);
     }
 }

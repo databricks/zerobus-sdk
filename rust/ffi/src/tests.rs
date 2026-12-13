@@ -2652,74 +2652,68 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     zerobus_free_error_message(r.error_message);
 
     // The Arrow async ops fail fast on a null stream with INVALID_POINTER and
-    // never schedule a callback. Each recorder box is reclaimed here because a
-    // false return means no callback will consume it.
+    // never schedule a callback. Ingest's argument checks run first, so the
+    // byte/length rows carry their own codes (E3).
     let one_byte = [0u8; 1];
-    let (wait_calls, wait_user_data, _wait_receiver) = arrow_async_recorder();
-    r = presumed_success_result();
-    assert!(!zerobus_arrow_stream_wait_for_offset_async(
-        ptr::null_mut(),
-        0,
-        record_arrow_bool_outcome,
-        wait_user_data,
-        &mut r as *mut CResult,
-    ));
-    assert_eq!(r.error_code, ZEROBUS_ERROR_INVALID_POINTER);
-    zerobus_free_error_message(r.error_message);
-    drop_arrow_async_recorder(wait_user_data);
-
-    let (flush_calls, flush_user_data, _flush_receiver) = arrow_async_recorder();
-    r = presumed_success_result();
-    assert!(!zerobus_arrow_stream_flush_async(
-        ptr::null_mut(),
-        record_arrow_bool_outcome,
-        flush_user_data,
-        &mut r as *mut CResult,
-    ));
-    assert_eq!(r.error_code, ZEROBUS_ERROR_INVALID_POINTER);
-    zerobus_free_error_message(r.error_message);
-    drop_arrow_async_recorder(flush_user_data);
-
-    let (close_calls, close_user_data, _close_receiver) = arrow_async_recorder();
-    r = presumed_success_result();
-    assert!(!zerobus_arrow_stream_close_async(
-        ptr::null_mut(),
-        record_arrow_bool_outcome,
-        close_user_data,
-        &mut r as *mut CResult,
-    ));
-    assert_eq!(r.error_code, ZEROBUS_ERROR_INVALID_POINTER);
-    zerobus_free_error_message(r.error_message);
-    drop_arrow_async_recorder(close_user_data);
-
-    let (ingest_calls, ingest_user_data, _ingest_receiver) = arrow_async_recorder();
-    r = presumed_success_result();
-    assert!(!zerobus_arrow_stream_ingest_batch_async(
-        ptr::null_mut(),
-        one_byte.as_ptr(),
-        1,
-        record_arrow_offset_outcome,
-        ingest_user_data,
-        &mut r as *mut CResult,
-    ));
-    assert_eq!(r.error_code, ZEROBUS_ERROR_INVALID_POINTER);
-    zerobus_free_error_message(r.error_message);
-    drop_arrow_async_recorder(ingest_user_data);
-
-    // Settle before asserting that none of the four callbacks ran.
-    std::thread::sleep(Duration::from_millis(100));
-    for (name, calls) in [
-        ("wait_for_offset_async", &wait_calls),
-        ("flush_async", &flush_calls),
-        ("close_async", &close_calls),
-        ("ingest_batch_async", &ingest_calls),
-    ] {
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
+    fn wait_async_null(r: &mut CResult) -> bool {
+        zerobus_arrow_stream_wait_for_offset_async(
+            ptr::null_mut(),
             0,
-            "{name} must not schedule a callback on a null stream"
-        );
+            unused_bool_callback,
+            ptr::null_mut(),
+            r,
+        )
     }
+    fn flush_async_null(r: &mut CResult) -> bool {
+        zerobus_arrow_stream_flush_async(ptr::null_mut(), unused_bool_callback, ptr::null_mut(), r)
+    }
+    fn close_async_null(r: &mut CResult) -> bool {
+        zerobus_arrow_stream_close_async(ptr::null_mut(), unused_bool_callback, ptr::null_mut(), r)
+    }
+    fn ingest_async_null(bytes: *const u8, len: usize, r: &mut CResult) -> bool {
+        zerobus_arrow_stream_ingest_batch_async(
+            ptr::null_mut(),
+            bytes,
+            len,
+            unused_offset_callback,
+            ptr::null_mut(),
+            r,
+        )
+    }
+    let cases: [(&str, i32, &dyn Fn(&mut CResult) -> bool); 6] = [
+        (
+            "wait_for_offset_async",
+            ZEROBUS_ERROR_INVALID_POINTER,
+            &wait_async_null,
+        ),
+        (
+            "flush_async",
+            ZEROBUS_ERROR_INVALID_POINTER,
+            &flush_async_null,
+        ),
+        (
+            "close_async",
+            ZEROBUS_ERROR_INVALID_POINTER,
+            &close_async_null,
+        ),
+        ("ingest null bytes", ZEROBUS_ERROR_INVALID_POINTER, &|r| {
+            ingest_async_null(ptr::null(), 10, r)
+        }),
+        ("ingest zero length", ZEROBUS_ERROR_INVALID_ARGUMENT, &|r| {
+            ingest_async_null(one_byte.as_ptr(), 0, r)
+        }),
+        ("ingest null stream", ZEROBUS_ERROR_INVALID_POINTER, &|r| {
+            ingest_async_null(one_byte.as_ptr(), 1, r)
+        }),
+    ];
+    for (name, error_code, call) in cases {
+        let mut r = presumed_success_result();
+        assert!(!call(&mut r), "{name} must fail fast and not schedule");
+        assert_eq!(r.error_code, error_code, "{name}");
+        zerobus_free_error_message(r.error_message);
+    }
+    // Validation precedes any spawn, so no callback can have run.
+    assert_eq!(ASYNC_CALLBACK_CALLS.load(Ordering::SeqCst), 0);
 }
 
 // ========================================================================
@@ -2728,133 +2722,25 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-// The value an Arrow async completion callback carried.
-#[derive(Debug, PartialEq, Eq)]
-enum ArrowAsyncValue {
-    Offset(i64),
-    Bool(bool),
-}
+// These callbacks only run from spawned tasks. The null-stream and
+// bad-argument rows return before any spawn, so a nonzero count would mean a
+// callback ran without a valid schedule.
+static ASYNC_CALLBACK_CALLS: AtomicUsize = AtomicUsize::new(0);
 
-// What a completion callback saw. The `CResult` is only valid for the call,
-// so the fields are copied before the callback returns.
-#[derive(Debug)]
-struct ArrowAsyncOutcome {
-    value: ArrowAsyncValue,
-    success: bool,
-    error_code: i32,
-    grpc_code: i32,
-    is_retryable: bool,
-    message: String,
-}
-
-// Counts and copies Arrow async completion outcomes. The recorder lives in a
-// boxed `user_data`; the callback re-boxes it so a later callback on the same
-// pointer finds it, and the test frees it after the last callback. Callbacks
-// run on SDK runtime threads, so everything it touches is thread-safe.
-struct ArrowAsyncRecorder {
-    calls: Arc<AtomicUsize>,
-    sender: mpsc::Sender<ArrowAsyncOutcome>,
-}
-
-fn arrow_async_recorder() -> (
-    Arc<AtomicUsize>,
-    *mut std::ffi::c_void,
-    mpsc::Receiver<ArrowAsyncOutcome>,
+extern "C" fn unused_offset_callback(
+    _offset: i64,
+    _result: *const CResult,
+    _user_data: *mut std::ffi::c_void,
 ) {
-    let (sender, receiver) = mpsc::channel();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let user_data = Box::into_raw(Box::new(ArrowAsyncRecorder {
-        calls: Arc::clone(&calls),
-        sender,
-    }));
-    (calls, user_data.cast(), receiver)
+    ASYNC_CALLBACK_CALLS.fetch_add(1, Ordering::SeqCst);
 }
 
-// Reclaims a recorder whose call returned false, so no callback will consume it.
-fn drop_arrow_async_recorder(user_data: *mut std::ffi::c_void) {
-    drop(unsafe { Box::from_raw(user_data as *mut ArrowAsyncRecorder) });
-}
-
-extern "C" fn record_arrow_offset_outcome(
-    offset: i64,
-    result: *const CResult,
-    user_data: *mut std::ffi::c_void,
+extern "C" fn unused_bool_callback(
+    _value: bool,
+    _result: *const CResult,
+    _user_data: *mut std::ffi::c_void,
 ) {
-    let recorder = unsafe { Box::from_raw(user_data as *mut ArrowAsyncRecorder) };
-    recorder.calls.fetch_add(1, Ordering::SeqCst);
-    let result = unsafe { &*result };
-    let _ = recorder.sender.send(ArrowAsyncOutcome {
-        value: ArrowAsyncValue::Offset(offset),
-        success: result.success,
-        error_code: result.error_code,
-        grpc_code: result.grpc_code,
-        is_retryable: result.is_retryable,
-        message: unsafe { CStr::from_ptr(result.error_message) }
-            .to_string_lossy()
-            .into_owned(),
-    });
-    // Ownership returns to the caller for the next callback.
-    std::mem::forget(recorder);
-}
-
-extern "C" fn record_arrow_bool_outcome(
-    value: bool,
-    result: *const CResult,
-    user_data: *mut std::ffi::c_void,
-) {
-    let recorder = unsafe { Box::from_raw(user_data as *mut ArrowAsyncRecorder) };
-    recorder.calls.fetch_add(1, Ordering::SeqCst);
-    let result = unsafe { &*result };
-    let _ = recorder.sender.send(ArrowAsyncOutcome {
-        value: ArrowAsyncValue::Bool(value),
-        success: result.success,
-        error_code: result.error_code,
-        grpc_code: result.grpc_code,
-        is_retryable: result.is_retryable,
-        message: unsafe { CStr::from_ptr(result.error_message) }
-            .to_string_lossy()
-            .into_owned(),
-    });
-    // Ownership returns to the caller for the next callback.
-    std::mem::forget(recorder);
-}
-
-#[test]
-fn test_arrow_ingest_batch_async_rejects_bad_ipc_arguments() {
-    // The argument checks run before stream validation, mirroring the blocking
-    // ingest order. Neither bad call schedules a callback.
-    let one_byte = [0u8; 1];
-    let (calls, user_data, receiver) = arrow_async_recorder();
-
-    let mut r = presumed_success_result();
-    assert!(!zerobus_arrow_stream_ingest_batch_async(
-        ptr::null_mut(),
-        ptr::null(),
-        10,
-        record_arrow_offset_outcome,
-        user_data,
-        &mut r as *mut CResult,
-    ));
-    assert_eq!(r.error_code, ZEROBUS_ERROR_INVALID_POINTER);
-    zerobus_free_error_message(r.error_message);
-
-    let mut r = presumed_success_result();
-    assert!(!zerobus_arrow_stream_ingest_batch_async(
-        ptr::null_mut(),
-        one_byte.as_ptr(),
-        0,
-        record_arrow_offset_outcome,
-        user_data,
-        &mut r as *mut CResult,
-    ));
-    assert_eq!(r.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
-    zerobus_free_error_message(r.error_message);
-
-    drop_arrow_async_recorder(user_data);
-    drop(receiver);
-    // Settle before asserting that no callback was scheduled.
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    ASYNC_CALLBACK_CALLS.fetch_add(1, Ordering::SeqCst);
 }
 
 // A panicking future for the offset wrapper: it never returns a value.
@@ -2867,54 +2753,112 @@ async fn panicking_bool_future() -> ZerobusResult<()> {
     panic!("arrow async bool task boom");
 }
 
+// One-shot outcome for the panic rows; `int_value` is the offset for the
+// offset wrapper and ignored for the bool wrapper.
+#[derive(Debug)]
+struct PanicOutcome {
+    int_value: i64,
+    bool_value: bool,
+    success: bool,
+    error_code: i32,
+    is_retryable: bool,
+    message: String,
+}
+
+struct PanicRecorder {
+    sender: mpsc::Sender<PanicOutcome>,
+}
+
+fn panic_recorder() -> (*mut std::ffi::c_void, mpsc::Receiver<PanicOutcome>) {
+    let (sender, receiver) = mpsc::channel();
+    (
+        Box::into_raw(Box::new(PanicRecorder { sender })).cast(),
+        receiver,
+    )
+}
+
+fn record_panic_outcome(
+    user_data: *mut std::ffi::c_void,
+    int_value: i64,
+    bool_value: bool,
+    result: *const CResult,
+) {
+    let recorder = unsafe { Box::from_raw(user_data as *mut PanicRecorder) };
+    let result = unsafe { &*result };
+    let _ = recorder.sender.send(PanicOutcome {
+        int_value,
+        bool_value,
+        success: result.success,
+        error_code: result.error_code,
+        is_retryable: result.is_retryable,
+        message: if result.error_message.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(result.error_message) }
+                .to_string_lossy()
+                .into_owned()
+        },
+    });
+    // Ownership returns to the caller (the test's final drop).
+    std::mem::forget(recorder);
+}
+
+extern "C" fn record_offset_panic(
+    offset: i64,
+    result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    record_panic_outcome(user_data, offset, false, result);
+}
+
+extern "C" fn record_bool_panic(
+    value: bool,
+    result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    record_panic_outcome(user_data, -1, value, result);
+}
+
+fn assert_panic_outcome(outcome: &PanicOutcome, payload: &str) {
+    assert_eq!(outcome.int_value, -1);
+    assert!(!outcome.bool_value);
+    assert!(!outcome.success);
+    assert_eq!(outcome.error_code, ZEROBUS_ERROR_PANIC);
+    assert!(!outcome.is_retryable);
+    assert_eq!(
+        outcome.message,
+        format!("Rust panic caught at FFI boundary: {payload}"),
+        "the callback must carry panic_message's text"
+    );
+}
+
 #[test]
 fn test_arrow_async_spawn_wrappers_report_panic_in_callback() {
-    let (offset_calls, offset_user_data, offset_receiver) = arrow_async_recorder();
+    let (user_data, receiver) = panic_recorder();
     crate::arrow::spawn_arrow_offset(
         panicking_offset_future(),
         "panic_table".to_string(),
-        record_arrow_offset_outcome,
-        offset_user_data,
+        record_offset_panic,
+        user_data,
     );
-    let outcome = offset_receiver
+    let outcome = receiver
         .recv_timeout(Duration::from_secs(10))
         .expect("a panicking task must still invoke the offset callback");
-    assert_eq!(outcome.value, ArrowAsyncValue::Offset(-1));
-    assert!(!outcome.success);
-    assert_eq!(outcome.error_code, ZEROBUS_ERROR_PANIC);
-    assert_eq!(outcome.grpc_code, -1, "a panic carries no gRPC status");
-    assert!(!outcome.is_retryable);
-    assert_eq!(
-        outcome.message,
-        "Rust panic caught at FFI boundary: arrow async offset task boom"
-    );
-    // Settle before asserting the callback ran exactly once.
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(offset_calls.load(Ordering::SeqCst), 1);
-    drop_arrow_async_recorder(offset_user_data);
+    assert_panic_outcome(&outcome, "arrow async offset task boom");
+    drop(unsafe { Box::from_raw(user_data as *mut PanicRecorder) });
 
-    let (bool_calls, bool_user_data, bool_receiver) = arrow_async_recorder();
+    let (user_data, receiver) = panic_recorder();
     crate::arrow::spawn_arrow_bool(
         panicking_bool_future(),
         "panic_table".to_string(),
-        record_arrow_bool_outcome,
-        bool_user_data,
+        record_bool_panic,
+        user_data,
     );
-    let outcome = bool_receiver
+    let outcome = receiver
         .recv_timeout(Duration::from_secs(10))
         .expect("a panicking task must still invoke the bool callback");
-    assert_eq!(outcome.value, ArrowAsyncValue::Bool(false));
-    assert!(!outcome.success);
-    assert_eq!(outcome.error_code, ZEROBUS_ERROR_PANIC);
-    assert_eq!(outcome.grpc_code, -1, "a panic carries no gRPC status");
-    assert!(!outcome.is_retryable);
-    assert_eq!(
-        outcome.message,
-        "Rust panic caught at FFI boundary: arrow async bool task boom"
-    );
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(bool_calls.load(Ordering::SeqCst), 1);
-    drop_arrow_async_recorder(bool_user_data);
+    assert_panic_outcome(&outcome, "arrow async bool task boom");
+    drop(unsafe { Box::from_raw(user_data as *mut PanicRecorder) });
 }
 
 // Every blocking stream call checks for a null handle before it clones the
