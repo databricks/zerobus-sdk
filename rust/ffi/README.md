@@ -36,7 +36,9 @@ cargo build -p zerobus-ffi --release --features eos
 
 `zerobus_set_log_callback` registers a process-wide log callback and minimum
 level. It replaces stderr output while set; pass NULL to restore stderr output
-controlled by `RUST_LOG`. Invalid levels are rejected even when unregistering.
+controlled by `RUST_LOG`. Spans are not recorded while a callback is set, so
+after NULL, logs inside those spans print without span context, and `RUST_LOG`
+span filters do not match them. Invalid levels are rejected even when unregistering.
 Only SDK targets reach the callback. It receives logs on the `zerobus-ffi-log`
 thread. The queue holds 4096 events; when it is full, new events are dropped and
 the count is reported at most once per second.
