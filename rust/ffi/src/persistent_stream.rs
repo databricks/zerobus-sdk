@@ -277,11 +277,16 @@ fn finish_open(
     }
 }
 
-/// Creates or resumes a persistent stream using `auth`. A FEDERATED auth fails
-/// with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` is
-/// still freed. See `CStreamAuth` for ownership and
-/// `zerobus_sdk_create_persistent_stream` for the other arguments. The SDK
-/// must remain alive for the call; non-null input pointers must be valid.
+/// Creates or resumes a persistent stream using `auth`.
+///
+/// Blocks until the stream opens. A FEDERATED auth fails with non-retryable
+/// `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` is still freed. See
+/// `CStreamAuth` for ownership and `zerobus_sdk_create_persistent_stream` for
+/// the other arguments. The SDK must remain alive for the call; non-null input
+/// pointers must be valid.
+///
+/// Returns NULL on error; see `result`. Free the handle with
+/// `zerobus_persistent_stream_free`.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
     sdk: *mut CZerobusSdk,

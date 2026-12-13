@@ -18,7 +18,7 @@
 - Added `zerobus_sdk_create_arrow_stream_with_auth` for Arrow streams. The core
   rejects PAT authentication for Arrow.
 - Added `zerobus_sdk_create_persistent_stream_with_auth` for persistent streams
-  (`eos`); federated authentication is not supported.
+  (`eos`, in development); federated authentication is not supported.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
