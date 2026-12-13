@@ -24,10 +24,16 @@ public class IdpTokenBridgeTests
         }
     }
 
-    [TestCase(null)]
-    [TestCase("")]
-    [TestCase("a\0b")]
-    public void NativeCallback_InvalidToken_ReturnsNonRetryableError(string? token)
+    private static IEnumerable<TestCaseData> InvalidTokens()
+    {
+        // Names avoid embedding a raw NUL byte in the discovered test name.
+        yield return new TestCaseData(null, Array.Empty<string>()).SetArgDisplayNames("null");
+        yield return new TestCaseData(string.Empty, Array.Empty<string>()).SetArgDisplayNames("empty");
+        yield return new TestCaseData("s3cret\0tail", new[] { "s3cret", "tail" }).SetArgDisplayNames("interior NUL");
+    }
+
+    [TestCaseSource(nameof(InvalidTokens))]
+    public void NativeCallback_InvalidToken_ReturnsNonRetryableError(string? token, string[] tokenParts)
     {
         var result = InvokeCallback(() => token!);
         try
@@ -35,8 +41,8 @@ public class IdpTokenBridgeTests
             Assert.That(result.Token, Is.EqualTo(IntPtr.Zero));
             Assert.That(result.ErrorMessage, Is.Not.EqualTo(IntPtr.Zero));
             Assert.That(result.IsRetryable, Is.Zero);
-            if (!string.IsNullOrEmpty(token))
-                Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Does.Not.Contain(token));
+            foreach (var part in tokenParts)
+                Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Does.Not.Contain(part));
         }
         finally
         {
@@ -44,11 +50,11 @@ public class IdpTokenBridgeTests
         }
     }
 
-    [TestCase("retryable", true)]
-    [TestCase("permanent", false)]
-    [TestCase("ordinary", true)]
-    [TestCase("nul", true)]
-    public void NativeCallback_Exception_ReturnsErrorAndRetryFlag(string kind, bool retryable)
+    [TestCase("retryable", true, "idp down")]
+    [TestCase("permanent", false, "idp down")]
+    [TestCase("ordinary", true, "idp down")]
+    [TestCase("nul", true, "The identity-provider token supplier failed.")]
+    public void NativeCallback_Exception_ReturnsErrorAndRetryFlag(string kind, bool retryable, string expectedMessage)
     {
         Exception exception = kind switch
         {
@@ -61,7 +67,7 @@ public class IdpTokenBridgeTests
         try
         {
             Assert.That(result.Token, Is.EqualTo(IntPtr.Zero));
-            Assert.That(result.ErrorMessage, Is.Not.EqualTo(IntPtr.Zero));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Is.EqualTo(expectedMessage));
             Assert.That(result.IsRetryable, Is.EqualTo(retryable ? (byte)1 : (byte)0));
         }
         finally

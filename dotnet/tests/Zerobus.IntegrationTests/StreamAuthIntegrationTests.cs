@@ -162,7 +162,11 @@ public class StreamAuthIntegrationTests : IntegrationTestBase
         var ex = Assert.Throws<ZerobusException>(() => sdk.CreateStream(
             CreateTableProperties(), StreamAuth.Federated(supplier), CreateDefaultOptions() with { Recovery = false }));
         Assert.That(ex!.IsRetryable, Is.EqualTo(ordinary));
-        if (ordinary) Assert.That(ex.Message, Does.Contain("idp down"));
+        // The IdP part carries the supplier's raw message once, without the
+        // "ZerobusException: " prefix of a ZerobusException supplier failure.
+        var raw = ex.RawMessage;
+        Assert.That(raw.Split("idp down").Length - 1, Is.EqualTo(1), raw);
+        Assert.That(raw, Does.Not.Contain("ZerobusException"));
     }
 
     [Test]
