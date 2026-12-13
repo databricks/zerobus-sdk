@@ -416,6 +416,15 @@ internal static class NativeInterop
     private static readonly Lazy<nuint> NativeStreamAuthSize =
         new(() => NativeMethods.FfiStructSize(FfiStructKind.StreamAuth));
 
+    // Test hooks for the StreamAuth creates: a throw right before the native
+    // call, and a native size that replaces the queried one.
+    internal static Action? BeforeStreamAuthCreateCallForTest;
+    internal static nuint? StreamAuthSizeOverrideForTest;
+
+    // Completion handles of the async StreamAuth create not yet freed; tests
+    // read it to check that each is freed exactly once.
+    internal static int LiveStreamAuthCompletionHandles;
+
     /// <summary>
     /// Creates a stream with a <see cref="StreamAuth"/>.
     /// </summary>
@@ -440,6 +449,7 @@ internal static class NativeInterop
             tableNamePtr = Marshal.StringToCoTaskMemUTF8(tableName);
             fixed (byte* descPtr = descriptorProto)
             {
+                BeforeStreamAuthCreateCallForTest?.Invoke();
                 // From here the FFI owns nativeAuth.UserData, also on failure.
                 entered = true;
                 ptr = NativeMethods.SdkCreateStreamWithAuth(
@@ -491,6 +501,7 @@ internal static class NativeInterop
         };
 
         var callbackHandle = GCHandle.Alloc(completionCallback);
+        Interlocked.Increment(ref LiveStreamAuthCompletionHandles);
         var nativeAuth = default(CStreamAuth);
         var tableNamePtr = IntPtr.Zero;
         var entered = false;
@@ -503,6 +514,7 @@ internal static class NativeInterop
             fixed (byte* descPtr = descriptorProto)
             {
                 var result = CResult.Create();
+                BeforeStreamAuthCreateCallForTest?.Invoke();
                 // From here the FFI owns nativeAuth.UserData, also on failure.
                 entered = true;
                 if (!NativeMethods.SdkCreateStreamWithAuthAsync(
@@ -526,6 +538,7 @@ internal static class NativeInterop
         {
             HeadersProviderBridge.NativeFree(nativeAuth.UserData);
             callbackHandle.Free();
+            Interlocked.Decrement(ref LiveStreamAuthCompletionHandles);
             throw;
         }
         finally
@@ -538,7 +551,10 @@ internal static class NativeInterop
             _ =>
             {
                 if (callbackHandle.IsAllocated)
+                {
                     callbackHandle.Free();
+                    Interlocked.Decrement(ref LiveStreamAuthCompletionHandles);
+                }
             },
             TaskContinuationOptions.ExecuteSynchronously);
 
@@ -548,7 +564,7 @@ internal static class NativeInterop
     // A library with another CStreamAuth layout would read the wrong fields.
     private static void CheckStreamAuthSize()
     {
-        var nativeSize = NativeStreamAuthSize.Value;
+        var nativeSize = StreamAuthSizeOverrideForTest ?? NativeStreamAuthSize.Value;
         if (nativeSize != StreamAuthSize)
         {
             throw new ZerobusException(
@@ -564,7 +580,7 @@ internal static class NativeInterop
 
     // Frees its own allocations if it throws. On success the caller frees the
     // strings with FreeStreamAuthStrings and owns UserData until the FFI call.
-    private static CStreamAuth ToNativeStreamAuth(StreamAuth auth)
+    internal static CStreamAuth ToNativeStreamAuth(StreamAuth auth)
     {
         var native = new CStreamAuth { StructSize = StreamAuthSize };
         try
@@ -583,7 +599,7 @@ internal static class NativeInterop
                     native.Kind = CStreamAuthKind.HeadersProvider;
                     native.HeadersCallback = Marshal.GetFunctionPointerForDelegate(bridge.Callback);
                     native.FreeUserData = Marshal.GetFunctionPointerForDelegate(bridge.FreeCallback);
-                    native.UserData = GCHandle.ToIntPtr(GCHandle.Alloc(bridge));
+                    native.UserData = HeadersProviderBridge.AllocHandle(bridge);
                     break;
                 default:
                     throw new ArgumentException($"Unsupported StreamAuth: {auth}", nameof(auth));
@@ -598,7 +614,7 @@ internal static class NativeInterop
         return native;
     }
 
-    private static void FreeStreamAuthStrings(in CStreamAuth native)
+    internal static void FreeStreamAuthStrings(in CStreamAuth native)
     {
         Marshal.FreeCoTaskMem(native.ClientId);
         Marshal.ZeroFreeCoTaskMemUTF8(native.ClientSecret);

@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using Databricks.Zerobus.Native;
 
 namespace Databricks.Zerobus;
@@ -456,8 +455,7 @@ public sealed class ZerobusSdk : IDisposable
         // exactly once — after any in-flight GetHeaders has returned — which
         // closes the recovery-vs-teardown use-after-free. The stream therefore
         // owns nothing and never frees this handle itself.
-        var handle = GCHandle.Alloc(bridge);
-        var handlePtr = GCHandle.ToIntPtr(handle);
+        var handlePtr = HeadersProviderBridge.AllocHandle(bridge);
         var tableName = tableProperties.TableName;
         var descriptorProto = tableProperties.DescriptorProto ?? [];
 
@@ -497,8 +495,7 @@ public sealed class ZerobusSdk : IDisposable
 
         var bridge = new HeadersProviderBridge(headersProvider);
 
-        var handle = GCHandle.Alloc(bridge);
-        var handlePtr = GCHandle.ToIntPtr(handle);
+        var handlePtr = HeadersProviderBridge.AllocHandle(bridge);
         var tableName = tableProperties.TableName;
         var descriptorProto = tableProperties.DescriptorProto ?? [];
 
@@ -906,6 +903,7 @@ public sealed class ZerobusSdk : IDisposable
         StreamAuth auth,
         StreamConfigurationOptions? options = null)
     {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableName);
         ArgumentNullException.ThrowIfNull(auth);
 
@@ -938,6 +936,7 @@ public sealed class ZerobusSdk : IDisposable
         StreamAuth auth,
         StreamConfigurationOptions? options = null)
     {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableName);
         ArgumentNullException.ThrowIfNull(auth);
 
@@ -973,6 +972,7 @@ public sealed class ZerobusSdk : IDisposable
         StreamAuth auth,
         StreamConfigurationOptions? options = null)
     {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableName);
         ArgumentNullException.ThrowIfNull(descriptorProto);
         ArgumentNullException.ThrowIfNull(auth);
@@ -1009,6 +1009,7 @@ public sealed class ZerobusSdk : IDisposable
         StreamAuth auth,
         StreamConfigurationOptions? options = null)
     {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableName);
         ArgumentNullException.ThrowIfNull(descriptorProto);
         ArgumentNullException.ThrowIfNull(auth);
