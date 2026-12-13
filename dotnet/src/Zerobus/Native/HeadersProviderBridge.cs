@@ -1,7 +1,9 @@
 // Bridges the managed IHeadersProvider interface to the native callback expected by Rust.
 // This is the .NET equivalent of the goGetHeaders / cHeadersCallback pattern in ffi.go.
 
+#if DEBUG
 using System.Collections.Concurrent;
+#endif
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -14,7 +16,10 @@ namespace Databricks.Zerobus.Native;
 internal sealed class HeadersProviderBridge
 {
     private readonly IHeadersProvider _provider;
+    private static readonly nuint HeadersMinSize =
+        (nuint)Marshal.OffsetOf<CHeaders>(nameof(CHeaders.ErrorMessage)) + (nuint)IntPtr.Size;
 
+#if DEBUG
     // Handles from AllocHandle not yet freed, with their provider, and frees of
     // unknown handles; tests read them to check that each handle is freed
     // exactly once.
@@ -25,8 +30,7 @@ internal sealed class HeadersProviderBridge
 
     internal static int LiveHandleCount(IHeadersProvider provider) =>
         LiveHandles.Values.Count(p => ReferenceEquals(p, provider));
-    private static readonly nuint HeadersMinSize =
-        (nuint)Marshal.OffsetOf<CHeaders>(nameof(CHeaders.ErrorMessage)) + (nuint)IntPtr.Size;
+#endif
 
     // Delegate instances are held here so their native thunks stay alive exactly
     // as long as this bridge does. On the ownership-transfer (sync) path the
@@ -59,10 +63,12 @@ internal sealed class HeadersProviderBridge
             return;
         }
 
+#if DEBUG
         if (!LiveHandles.TryRemove(userData, out _))
         {
             Interlocked.Increment(ref _unmatchedFrees);
         }
+#endif
 
         try
         {
@@ -86,7 +92,9 @@ internal sealed class HeadersProviderBridge
     internal static IntPtr AllocHandle(HeadersProviderBridge bridge)
     {
         var ptr = GCHandle.ToIntPtr(GCHandle.Alloc(bridge));
+#if DEBUG
         LiveHandles[ptr] = bridge._provider;
+#endif
         return ptr;
     }
 
