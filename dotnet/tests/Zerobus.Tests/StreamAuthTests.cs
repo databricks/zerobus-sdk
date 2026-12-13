@@ -31,10 +31,10 @@ public class StreamAuthTests
     [Test]
     public void ToString_OAuth_HidesSecret()
     {
-        var text = StreamAuth.OAuth("id", "s3cr3t-value").ToString();
+        var text = StreamAuth.OAuth("client-1", "s3cr3t-value").ToString();
         Assert.Multiple(() =>
         {
-            Assert.That(text, Does.Contain("id"));
+            Assert.That(text, Does.Contain("ClientId = client-1"));
             Assert.That(text, Does.Not.Contain("s3cr3t-value"));
         });
     }
@@ -50,10 +50,10 @@ public class StreamAuthTests
     [TestCase("generic", true)]
     [TestCase("json", false)]
     [TestCase("proto", false)]
-    public void CreateStream_NullAuth_ThrowsSynchronously(string format, bool async)
+    public void CreateStream_NullAuth_ThrowsSynchronously(string format, bool useAsync)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
-        var ex = Assert.Throws<ArgumentNullException>(() => InvokeSync(sdk, format, async, null!));
+        var ex = Assert.Throws<ArgumentNullException>(() => InvokeSync(sdk, format, useAsync, null!));
         Assert.That(ex!.ParamName, Is.EqualTo("auth"));
     }
 
@@ -71,11 +71,11 @@ public class StreamAuthTests
     [TestCase("generic", true)]
     [TestCase("json", false)]
     [TestCase("proto", false)]
-    public void CreateStream_Disposed_ThrowsSynchronously(string format, bool async)
+    public void CreateStream_Disposed_ThrowsSynchronously(string format, bool useAsync)
     {
         var sdk = new ZerobusSdk(IntPtr.Zero);
         sdk.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => InvokeSync(sdk, format, async, StreamAuth.OAuth("id", "secret")));
+        Assert.Throws<ObjectDisposedException>(() => InvokeSync(sdk, format, useAsync, StreamAuth.OAuth("id", "secret")));
     }
 
     [TestCase("json")]
@@ -88,11 +88,11 @@ public class StreamAuthTests
         Assert.ThrowsAsync<ObjectDisposedException>(async () => await task);
     }
 
-    private static void InvokeSync(ZerobusSdk sdk, string format, bool async, StreamAuth auth)
+    private static void InvokeSync(ZerobusSdk sdk, string format, bool useAsync, StreamAuth auth)
     {
         switch (format)
         {
-            case "generic" when async: _ = sdk.CreateStreamAsync(new TableProperties("table"), auth); break;
+            case "generic" when useAsync: _ = sdk.CreateStreamAsync(new TableProperties("table"), auth); break;
             case "generic": sdk.CreateStream(new TableProperties("table"), auth); break;
             case "json": sdk.CreateJsonStream("table", auth); break;
             case "proto": sdk.CreateProtoStream("table", [1], auth); break;
@@ -107,6 +107,7 @@ public class StreamAuthTests
     };
 }
 
+// The ownership hooks and counters exist only in Debug builds.
 #if DEBUG
 [TestFixture]
 [NonParallelizable]
@@ -126,7 +127,6 @@ public class StreamAuthOwnershipTests
     [TestCase(true)]
     public void ToNativeStreamAuth_OAuthOrHeaders_SetsOnlyVariantFields(bool headers)
     {
-        var baseline = HeadersProviderBridge.UnmatchedFrees;
         var provider = new CountingProvider();
         var auth = headers ? StreamAuth.Headers(provider) : StreamAuth.OAuth("id", "secret");
         var native = NativeInterop.ToNativeStreamAuth(auth);
@@ -155,23 +155,26 @@ public class StreamAuthOwnershipTests
             HeadersProviderBridge.NativeFree(native.UserData);
         }
         Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
-        Assert.That(HeadersProviderBridge.UnmatchedFrees, Is.EqualTo(baseline));
+        Assert.That(HeadersProviderBridge.UnmatchedFrees, Is.Zero);
     }
 
     [TestCase(false)]
     [TestCase(true)]
-    public void CreateStream_SizeMismatch_RejectsBeforeAllocating(bool async)
+    public void CreateStream_SizeMismatch_RejectsBeforeAllocating(bool useAsync)
     {
-        var baseline = HeadersProviderBridge.UnmatchedFrees;
         var provider = new CountingProvider();
         using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var reachedNativeCall = false;
         try
         {
+            // A NULL SDK also fails in the FFI after it frees the handle, so
+            // only the hook shows that the size check stopped the create.
+            NativeInterop.BeforeStreamAuthCreateCallForTest = () => reachedNativeCall = true;
             NativeInterop.StreamAuthSizeOverrideForTest = (nuint)Marshal.SizeOf<CStreamAuth>() + 8;
             var auth = StreamAuth.Headers(provider);
             var table = new TableProperties("table", [1]);
             ZerobusException? ex;
-            if (async)
+            if (useAsync)
             {
                 var task = sdk.CreateStreamAsync(table, auth);
                 ex = Assert.ThrowsAsync<ZerobusException>(async () => await task);
@@ -183,15 +186,17 @@ public class StreamAuthOwnershipTests
             Assert.Multiple(() =>
             {
                 Assert.That(ex!.IsRetryable, Is.False);
+                Assert.That(reachedNativeCall, Is.False);
                 Assert.That(provider.CallCount, Is.Zero);
                 Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
-                Assert.That(HeadersProviderBridge.UnmatchedFrees, Is.EqualTo(baseline));
+                Assert.That(HeadersProviderBridge.UnmatchedFrees, Is.Zero);
                 Assert.That(NativeInterop.LiveStreamAuthCompletionHandles, Is.Zero);
             });
         }
         finally
         {
             NativeInterop.StreamAuthSizeOverrideForTest = null;
+            NativeInterop.BeforeStreamAuthCreateCallForTest = null;
         }
     }
 }

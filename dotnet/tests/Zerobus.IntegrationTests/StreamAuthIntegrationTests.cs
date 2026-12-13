@@ -60,7 +60,7 @@ public class StreamAuthIntegrationTests : IntegrationTestBase
         Assert.Multiple(() =>
         {
             Assert.That(provider.CallCount, Is.GreaterThanOrEqualTo(1));
-            Assert.That(fixture.MockServer.GetLastRequestHeaders(TestTableName)["x-test"], Is.EqualTo("v"));
+            Assert.That(fixture.MockServer.GetLastRequestHeaders(TestTableName), Does.ContainKey("x-test").WithValue("v"));
         });
     }
 
@@ -78,7 +78,7 @@ public class StreamAuthIntegrationTests : IntegrationTestBase
         using var stream = useAsync
             ? await sdk.CreateStreamAsync(CreateTableProperties(), auth, CreateDefaultOptions())
             : sdk.CreateStream(CreateTableProperties(), auth, CreateDefaultOptions());
-        Assert.That(fixture.MockServer.GetLastRequestHeaders(TestTableName)["authorization"], Is.EqualTo("Bearer token-value"));
+        Assert.That(fixture.MockServer.GetLastRequestHeaders(TestTableName), Does.ContainKey("authorization").WithValue("Bearer token-value"));
     }
 
     [Test]
@@ -97,6 +97,7 @@ public class StreamAuthIntegrationTests : IntegrationTestBase
     }
 }
 
+// The ownership hooks and counters exist only in Debug builds.
 #if DEBUG
 [TestFixture]
 [NonParallelizable]
@@ -130,8 +131,8 @@ public class StreamAuthOwnershipIntegrationTests : IntegrationTestBase
             if (headers) Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.EqualTo(2));
             var key = headers ? "x-test" : "authorization";
             var expected = headers ? "v" : "Bearer token-value";
-            Assert.That(fixture.MockServer.GetLastRequestHeaders(tableB)[key], Is.EqualTo(expected));
-            Assert.That(fixture.MockServer.GetLastRequestHeaders(tableC)[key], Is.EqualTo(expected));
+            Assert.That(fixture.MockServer.GetLastRequestHeaders(tableB), Does.ContainKey(key).WithValue(expected));
+            Assert.That(fixture.MockServer.GetLastRequestHeaders(tableC), Does.ContainKey(key).WithValue(expected));
         }
         if (headers)
         {
@@ -186,6 +187,7 @@ public class StreamAuthOwnershipIntegrationTests : IntegrationTestBase
         using var sdk = CreateDefaultSdk(fixture);
         var provider = new CountingHeadersProvider(new Dictionary<string, string>());
         var auth = StreamAuth.Headers(provider);
+        // Not a valid descriptor: the FFI fails after it takes the handle.
         var descriptor = new byte[] { 0xFF, 0xFF };
         ZerobusException? ex;
         if (useAsync)
