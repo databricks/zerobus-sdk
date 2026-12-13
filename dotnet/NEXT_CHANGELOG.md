@@ -61,6 +61,12 @@
 
 ### Deprecations
 
+- Deprecated the OAuth client-credentials and `WithHeadersProvider` create
+  functions and their async versions. Use the `StreamAuth` creates instead; the
+  old functions will be removed in 1.0.0.
+  Migration: `CreateStream(table, StreamAuth.OAuth(clientId, clientSecret))` or
+  `CreateStream(table, StreamAuth.Headers(provider))`.
+
 ### Bug Fixes
 
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now

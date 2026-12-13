@@ -27,8 +27,7 @@ var options = StreamConfigurationOptions.Default with
 // Create JSON stream.
 using var stream = sdk.CreateJsonStream(
     tableName,
-    clientId,
-    clientSecret,
+    StreamAuth.OAuth(clientId, clientSecret),
     options);
 
 Console.WriteLine("Ingesting batch of records...");

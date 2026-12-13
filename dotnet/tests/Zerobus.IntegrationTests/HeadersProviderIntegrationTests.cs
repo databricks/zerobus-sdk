@@ -7,7 +7,7 @@ namespace Databricks.Zerobus.IntegrationTests;
 public class HeadersProviderIntegrationTests : IntegrationTestBase
 {
     [Test]
-    public async Task CreateStreamWithHeadersProvider_InvokesCallbackAndSendsHeaders()
+    public async Task CreateStream_WithHeaders_InvokesCallbackAndSendsHeaders()
     {
         await using var fixture = await MockServerFixture.StartAsync();
 
@@ -27,9 +27,9 @@ public class HeadersProviderIntegrationTests : IntegrationTestBase
 
         var tableProps = CreateTableProperties();
 
-        using var stream = sdk.CreateStreamWithHeadersProvider(
+        using var stream = sdk.CreateStream(
             tableProps,
-            provider,
+            StreamAuth.Headers(provider),
             StreamConfigurationOptions.Default with { Recovery = false });
 
         Assert.That(provider.CallCount, Is.GreaterThan(0));
@@ -42,7 +42,7 @@ public class HeadersProviderIntegrationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task CreateStreamWithHeadersProviderAsync_InvokesCallbackAndSendsHeaders()
+    public async Task CreateStreamAsync_WithHeaders_InvokesCallbackAndSendsHeaders()
     {
         await using var fixture = await MockServerFixture.StartAsync();
 
@@ -62,9 +62,9 @@ public class HeadersProviderIntegrationTests : IntegrationTestBase
 
         var tableProps = CreateTableProperties();
 
-        await using var stream = await sdk.CreateStreamWithHeadersProviderAsync(
+        await using var stream = await sdk.CreateStreamAsync(
             tableProps,
-            provider,
+            StreamAuth.Headers(provider),
             StreamConfigurationOptions.Default with { Recovery = false });
 
         Assert.That(provider.CallCount, Is.GreaterThan(0));

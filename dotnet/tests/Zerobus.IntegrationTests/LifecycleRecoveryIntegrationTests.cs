@@ -23,7 +23,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+        var stream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         var testRecord = "test record data"u8.ToArray();
         var offsetId = stream.IngestRecord(testRecord);
@@ -54,7 +54,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        var stream = await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options);
+        var stream = await sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         var testRecord = "test record data"u8.ToArray();
         var offsetId = await stream.IngestRecordAsync(testRecord);
@@ -85,7 +85,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        await using (var stream = await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options))
+        await using (var stream = await sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options))
         {
             var testRecord = "test record data"u8.ToArray();
             var offsetId = await stream.IngestRecordAsync(testRecord);
@@ -114,7 +114,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+        var stream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         stream.Close();
         stream.Close();
@@ -134,7 +134,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        var stream = await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options);
+        var stream = await sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         await stream.CloseAsync();
         await stream.CloseAsync();
@@ -154,7 +154,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+        var stream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         stream.Close();
 
         Assert.That(() => stream.IngestRecord("test record data"u8.ToArray()),
@@ -175,7 +175,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        var stream = await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options);
+        var stream = await sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         await stream.CloseAsync();
 
         var ex = Assert.ThrowsAsync<ZerobusException>(async () =>
@@ -210,7 +210,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        using var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+        using var stream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         var startGate = new ManualResetEventSlim(false);
         var unexpected = new ConcurrentBag<Exception>();
@@ -290,7 +290,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+        var stream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         var startGate = new ManualResetEventSlim(false);
         var unexpected = new ConcurrentBag<Exception>();
@@ -370,7 +370,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        var currentStream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+        var currentStream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         var sync = new object();
         var startGate = new ManualResetEventSlim(false);
         var unexpected = new ConcurrentBag<Exception>();
@@ -460,7 +460,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+        var stream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         stream.Close();
 
         var unacked = stream.GetUnackedRecords();
@@ -502,7 +502,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        var stream = await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options);
+        var stream = await sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         await stream.CloseAsync();
 
         var unacked = await stream.GetUnackedRecordsAsync();
@@ -545,9 +545,9 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         using var sdk = CreateDefaultSdk(fixture);
         var options = CreateDefaultOptions();
 
-        var stream = sdk.CreateJsonStreamWithHeadersProvider(
+        var stream = sdk.CreateJsonStream(
             TestTableName,
-            new TestHeadersProvider(),
+            StreamAuth.Headers(new TestHeadersProvider()),
             options);
         stream.Close();
 
@@ -574,9 +574,9 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         using var sdk = CreateDefaultSdk(fixture);
         var options = CreateDefaultOptions();
 
-        var stream = await sdk.CreateJsonStreamWithHeadersProviderAsync(
+        var stream = await sdk.CreateJsonStreamAsync(
             TestTableName,
-            new TestHeadersProvider(),
+            StreamAuth.Headers(new TestHeadersProvider()),
             options);
         await stream.CloseAsync();
 
@@ -606,7 +606,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+        var stream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         var failedPayload = "failed-before-flush"u8.ToArray();
         _ = stream.IngestRecord(failedPayload);
@@ -639,7 +639,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        using var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+        using var stream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         stream.Close();
 
         var ex = Assert.Throws<ZerobusException>(() => sdk.RecreateStream(stream));
@@ -663,7 +663,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        await using var stream = await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options);
+        await using var stream = await sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         await stream.CloseAsync();
 
         var ex = Assert.ThrowsAsync<ZerobusException>(async () => await sdk.RecreateStreamAsync(stream));
@@ -685,7 +685,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        using var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+        using var stream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         var ex = Assert.Throws<ZerobusException>(() => sdk.RecreateStream(stream));
         Assert.That(ex!.Message, Does.Contain("active stream"));
@@ -705,7 +705,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        await using var stream = await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options);
+        await using var stream = await sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         var ex = Assert.ThrowsAsync<ZerobusException>(async () => await sdk.RecreateStreamAsync(stream));
         Assert.That(ex!.Message, Does.Contain("active stream"));
