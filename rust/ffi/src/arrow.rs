@@ -1168,7 +1168,6 @@ pub extern "C" fn zerobus_arrow_get_default_config(
 // A completed future is dropped before the callback, so a callback may free its stream.
 pub(crate) fn spawn_arrow_offset(
     future: impl Future<Output = ZerobusResult<i64>> + Send + 'static,
-    table_name: String,
     callback: OffsetAsyncCallback,
     user_data: *mut c_void,
 ) {
@@ -1180,7 +1179,7 @@ pub(crate) fn spawn_arrow_offset(
             Ok(Err(error)) => (-1, CResult::error(error)),
             Err(payload) => {
                 let message = panic_message(payload.as_ref());
-                error!(table_name = %table_name, panic = %message, "Arrow async operation panicked");
+                error!(panic = %message, "Arrow async operation panicked");
                 (-1, CResult::message(&message, false, ZEROBUS_ERROR_PANIC))
             }
         };
@@ -1190,7 +1189,6 @@ pub(crate) fn spawn_arrow_offset(
 
 pub(crate) fn spawn_arrow_bool(
     future: impl Future<Output = ZerobusResult<()>> + Send + 'static,
-    table_name: String,
     callback: BoolAsyncCallback,
     user_data: *mut c_void,
 ) {
@@ -1202,8 +1200,11 @@ pub(crate) fn spawn_arrow_bool(
             Ok(Err(error)) => (false, CResult::error(error)),
             Err(payload) => {
                 let message = panic_message(payload.as_ref());
-                error!(table_name = %table_name, panic = %message, "Arrow async operation panicked");
-                (false, CResult::message(&message, false, ZEROBUS_ERROR_PANIC))
+                error!(panic = %message, "Arrow async operation panicked");
+                (
+                    false,
+                    CResult::message(&message, false, ZEROBUS_ERROR_PANIC),
+                )
             }
         };
         invoke_bool_async_callback(callback, value, result, user_data.get());
@@ -1243,11 +1244,9 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
         let bytes =
             Bytes::copy_from_slice(unsafe { std::slice::from_raw_parts(ipc_bytes, ipc_len) });
         let stream = unsafe { clone_arrow_stream_arc(stream) };
-        let table_name = stream.table_name().to_owned();
         write_success_result(result);
         spawn_arrow_offset(
             async move { stream.ingest_ipc_batch(bytes).await },
-            table_name,
             callback,
             user_data,
         );
@@ -1318,11 +1317,9 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
         };
         mark_arrow_stream_c_data_ingested(stream_ref);
         let stream = unsafe { clone_arrow_stream_arc(stream) };
-        let table_name = stream.table_name().to_owned();
         write_success_result(result);
         spawn_arrow_offset(
             async move { stream.ingest_batch(batch).await },
-            table_name,
             callback,
             user_data,
         );
@@ -1349,11 +1346,9 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
             return false;
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
-        let table_name = stream.table_name().to_owned();
         write_success_result(result);
         spawn_arrow_bool(
             async move { stream.wait_for_offset(offset).await },
-            table_name,
             callback,
             user_data,
         );
@@ -1381,14 +1376,8 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
             return false;
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
-        let table_name = stream.table_name().to_owned();
         write_success_result(result);
-        spawn_arrow_bool(
-            async move { stream.flush().await },
-            table_name,
-            callback,
-            user_data,
-        );
+        spawn_arrow_bool(async move { stream.flush().await }, callback, user_data);
         true
     })
 }
@@ -1413,11 +1402,9 @@ pub extern "C" fn zerobus_arrow_stream_close_async(
             return false;
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
-        let table_name = stream.table_name().to_owned();
         write_success_result(result);
         spawn_arrow_bool(
             async move { close_arrow_stream(&stream).await },
-            table_name,
             callback,
             user_data,
         );
