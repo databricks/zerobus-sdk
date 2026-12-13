@@ -185,10 +185,10 @@ internal struct CIdpToken
 
 /// <summary>
 /// Callback signature for the federated identity-provider token supplier.
-/// Matches: CIdpToken (*IdpTokenCallback)(void* user_data)
+/// Matches: CIdpToken (*IdpTokenSupplierCallback)(void* user_data)
 /// </summary>
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-internal delegate CIdpToken IdpTokenCallback(IntPtr userData);
+internal delegate CIdpToken IdpTokenSupplierCallback(IntPtr userData);
 
 /// <summary>
 /// Bits of zerobus_ffi_features().
@@ -259,6 +259,7 @@ internal static class FfiStructKind
     internal const int Header = 5;
     internal const int Headers = 6;
     internal const int Token = 9;
+    internal const int IdpToken = 10;
     internal const int StreamAuth = 11;
 }
 

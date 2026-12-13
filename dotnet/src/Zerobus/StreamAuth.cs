@@ -72,7 +72,8 @@ public abstract class StreamAuth
     /// <summary>
     /// Federated authentication with account federation. The SDK exchanges
     /// the identity-provider token from <paramref name="idpTokenSupplier"/>
-    /// for a Databricks token. See
+    /// for a Databricks token at its workspace URL, set with
+    /// <see cref="ZerobusSdkBuilder.UnityCatalogUrl"/>. See
     /// <see cref="Federated(Func{string}, string)"/> for workload identity.
     /// </summary>
     /// <param name="idpTokenSupplier">
@@ -94,7 +95,8 @@ public abstract class StreamAuth
 
     /// <summary>
     /// Federated authentication with workload identity. Like
-    /// <see cref="Federated(Func{string})"/>, and the token exchange also
+    /// <see cref="Federated(Func{string})"/>, and the token exchange at the
+    /// workspace URL (<see cref="ZerobusSdkBuilder.UnityCatalogUrl"/>) also
     /// sends <paramref name="clientId"/>.
     /// </summary>
     /// <param name="idpTokenSupplier">

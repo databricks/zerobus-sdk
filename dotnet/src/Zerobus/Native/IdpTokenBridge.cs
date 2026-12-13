@@ -1,5 +1,4 @@
-// Bridges the managed federated token supplier to the native IdpTokenCallback.
-// This is the .NET equivalent of the Go federated bridge in go/federated.go.
+// Bridges the managed federated token supplier to the native IdpTokenSupplierCallback.
 
 #if DEBUG
 using System.Collections.Concurrent;
@@ -11,7 +10,7 @@ namespace Databricks.Zerobus.Native;
 
 /// <summary>
 /// Bridges a managed identity-provider token supplier to the native
-/// <see cref="IdpTokenCallback"/> function pointer.
+/// <see cref="IdpTokenSupplierCallback"/> function pointer.
 /// </summary>
 internal sealed class IdpTokenBridge
 {
@@ -32,7 +31,7 @@ internal sealed class IdpTokenBridge
 
     // The delegates are static, so their native thunks live as long as the
     // process. The user_data handle roots only the bridge.
-    internal static readonly IdpTokenCallback Callback = NativeCallback;
+    internal static readonly IdpTokenSupplierCallback Callback = NativeCallback;
     internal static readonly HeadersProviderFreeCallback FreeCallback = NativeFree;
 
     public IdpTokenBridge(Func<string> supplier)
@@ -118,22 +117,33 @@ internal sealed class IdpTokenBridge
 
             var native = AllocUtf8String(token);
             return native == IntPtr.Zero
-                ? default
+                ? Error("The identity-provider token supplier returned a token that is not valid.", retryable: false)
                 : new CIdpToken { Token = native };
         }
         catch (Exception ex)
         {
-            // As in Go and Java: a supplier failure is retryable unless the
-            // supplier says it is not.
-            return Error(ex.Message, ex is not ZerobusException { IsRetryable: false });
+            // A supplier failure is usually transient (for example, the
+            // identity provider is unreachable); the supplier marks a
+            // permanent one with a non-retryable ZerobusException.
+            var message = ex is ZerobusException zerobus ? zerobus.RawMessage : ex.Message;
+            return Error(message, ex is not ZerobusException { IsRetryable: false });
         }
     }
 
+    private const string FallbackErrorMessage = "The identity-provider token supplier failed.";
+
     // An empty message would read as success to a reader that tests for null
-    // only, so the message is never empty.
+    // only, so the message is never empty. A message that cannot be copied
+    // (for example, one with a NUL) falls back to a fixed text, so the retry
+    // flag is kept.
     private static CIdpToken Error(string message, bool retryable)
     {
-        var native = AllocUtf8String(string.IsNullOrEmpty(message) ? "The identity-provider token supplier failed." : message);
+        var native = string.IsNullOrEmpty(message) ? IntPtr.Zero : AllocUtf8String(message);
+        if (native == IntPtr.Zero)
+        {
+            native = AllocUtf8String(FallbackErrorMessage);
+        }
+
         return native == IntPtr.Zero
             ? default
             : new CIdpToken { ErrorMessage = native, IsRetryable = retryable ? (byte)1 : (byte)0 };
