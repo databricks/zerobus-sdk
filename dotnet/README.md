@@ -307,7 +307,7 @@ failed.Dispose();
 
 Records that reached the server before the failure can be written twice by the replay.
 
-#### Creates with `StreamAuth` (Beta)
+#### Creates with `StreamAuth`
 
 `CreateJsonStream`, `CreateProtoStream` and `CreateStream`, and their `Async` versions,
 take a [`StreamAuth`](#streamauth). The same value can be reused across creates.
@@ -516,7 +516,7 @@ attempts remain (`RecoveryRetries`). When recovery is off or retries are spent,
 
 ### `StreamAuth`
 
-The authentication value for the stream create functions that take one (Beta), with two
+The authentication value for the stream create functions that take one, with two
 variants. `StreamAuth.OAuth` mints its token from the SDK's workspace URL, so the SDK needs
 `ZerobusSdkBuilder.UnityCatalogUrl`.
 
@@ -731,7 +731,7 @@ dotnet/
 │       ├── ZerobusStream.cs                   # Stream for record ingestion (IDisposable)
 │       ├── ZerobusException.cs                # Error type with IsRetryable
 │       ├── IHeadersProvider.cs                # Custom auth interface
-│       ├── StreamAuth.cs                      # OAuth / headers-provider auth (Beta)
+│       ├── StreamAuth.cs                      # OAuth / headers-provider auth
 │       ├── RecordType.cs                      # Proto / Json / Unspecified enum
 │       ├── StreamConfigurationOptions.cs      # Config record with defaults
 │       ├── TableProperties.cs                 # Table name + optional descriptor
