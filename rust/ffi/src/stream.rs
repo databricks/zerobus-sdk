@@ -2368,7 +2368,7 @@ pub type CreateArrowStreamAsyncCallback =
 
 // The completed future, with the recreate source clone in it, is dropped before
 // the callback, so a callback may free the source stream.
-fn spawn_arrow_create(
+pub(crate) fn spawn_arrow_create(
     future: impl Future<Output = Result<Arc<ZerobusArrowStream>, CResult>> + Send + 'static,
     callback: CreateArrowStreamAsyncCallback,
     user_data: *mut c_void,
