@@ -7557,34 +7557,30 @@ mod log_callback {
 
     #[test]
     fn log_callback_receives_ffi_event_with_fields() {
-        extern "C" fn complete(_: *mut CArrowStream, _: *const CResult, data: *mut c_void) {
-            let sender = unsafe { &*data.cast::<Mutex<mpsc::Sender<()>>>() };
-            let _ = sender.lock().unwrap_or_else(|e| e.into_inner()).send(());
-        }
         let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let sink = LogSink::new(None);
         register(&sink, LEVEL_ERROR);
-        let (sender, receiver) = mpsc::channel::<()>();
-        let user_data = Box::into_raw(Box::new(Mutex::new(sender)));
+        let (user_data, receiver) = panic_recorder();
         spawn_arrow_create(
             async { panic!("l2-create-panic") },
-            complete,
-            user_data.cast(),
+            record_create_panic,
+            user_data,
         );
         let rec = sink.wait_for(|r| r.message.contains("l2-create-panic"));
         assert_eq!(rec.level, LEVEL_ERROR);
         assert_eq!(rec.target, "zerobus_ffi::stream");
-        assert_eq!(rec.message, "Arrow async creation panicked panic=Rust panic caught at FFI boundary: l2-create-panic");
-        receiver
+        assert_eq!(
+            rec.message,
+            concat!(
+                "Arrow async creation panicked ",
+                "panic=Rust panic caught at FFI boundary: l2-create-panic"
+            )
+        );
+        let outcome = receiver
             .recv_timeout(WAIT)
             .expect("create callback must run");
-        // Acquiring the lock ensures the callback has finished with user_data.
-        drop(
-            unsafe { &*user_data }
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
-        );
-        drop(unsafe { Box::from_raw(user_data) });
+        assert_panic_outcome(&outcome, "l2-create-panic");
+        drop(unsafe { Box::from_raw(user_data as *mut PanicRecorder) });
     }
 
     #[test]
@@ -7635,15 +7631,24 @@ mod log_callback {
         for m in ["l4-m2", "l4-m3", "l4-m4"] {
             tracing::warn!(target: "zerobus_ffi::test", "{m}");
         }
+        let (calling_tx, calling_rx) = mpsc::channel();
         let setter = thread::spawn({
             let state = state.clone();
             move || {
+                let _ = calling_tx.send(());
                 let outcome = set_log(None, LEVEL_WARN, ptr::null_mut());
                 let in_call_at_return = state.in_call.load(Ordering::SeqCst);
                 state.returned.store(true, Ordering::SeqCst);
                 (outcome, in_call_at_return)
             }
         });
+        calling_rx
+            .recv_timeout(WAIT)
+            .expect("setter thread started");
+        // No observable "blocked in set" state: give the setter time to reach
+        // the lock, then check that it is still waiting for the callback.
+        thread::sleep(Duration::from_millis(200));
+        assert!(!setter.is_finished(), "set returned while a callback ran");
         state.gate.open();
         let (outcome, in_call_at_return) = setter.join().expect("setter thread");
         assert_ok(&outcome);
@@ -7786,12 +7791,11 @@ mod log_callback {
             let (delivered, dropped) = flood_totals(recs);
             dropped >= 100 && delivered + dropped >= FLOOD
         });
-        let (delivered, dropped) = flood_totals(&recs);
-        assert!(dropped >= 100, "drop report must count the overflow");
-        assert!(
-            delivered + dropped >= FLOOD,
-            "every event is delivered or counted"
-        );
+        // The drop report comes from the forwarder, not from the flooding thread.
+        assert!(recs
+            .iter()
+            .filter(|r| r.message.starts_with("dropped "))
+            .all(|r| r.thread == "zerobus-ffi-log"));
     }
 
     #[test]

@@ -79,6 +79,8 @@ fn log_callback_registers_before_builder_and_host_logger_keeps_records() {
     // A host logger does not fail registration.
     let ok = zerobus_set_log_callback(Some(send_record), CLogLevel::DEBUG, user_data, &mut result);
     assert!(ok && result.success && result.error_code == 0);
+    // The host keeps its `log` level: registration does not lower it.
+    assert_eq!(log::max_level(), log::LevelFilter::Trace);
     // Registered before any builder: DEBUG passes although RUST_LOG=error.
     tracing::debug!(target: "zerobus_ffi::test", "o1-m1");
     let m1 = expect(&receiver, "o1-m1");
@@ -96,5 +98,6 @@ fn log_callback_registers_before_builder_and_host_logger_keeps_records() {
     assert!(ok && result.success && result.error_code == 0);
     assert!(tracing::enabled!(target: "h2", Level::ERROR));
     assert!(!tracing::enabled!(target: "zerobus_ffi::test", Level::DEBUG));
+    assert_eq!(log::max_level(), log::LevelFilter::Trace);
     drop(unsafe { Box::from_raw(user_data as *mut mpsc::Sender<Rec>) });
 }
