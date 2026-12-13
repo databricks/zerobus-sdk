@@ -69,11 +69,13 @@ public class StreamAuthTests
                 Assert.That(oauth, Is.Not.Null);
                 Assert.That(headers, Is.Not.Null);
                 Assert.That(auth, Is.Not.Null);
-                foreach (var method in new[] { oauth!, headers! })
+                foreach (var (method, authHint) in new[] { (oauth!, "StreamAuth.OAuth("), (headers!, "StreamAuth.Headers(") })
                 {
                     var attribute = method.GetCustomAttribute<ObsoleteAttribute>();
                     Assert.That(attribute, Is.Not.Null);
-                    Assert.That(attribute!.Message, Does.StartWith($"Use {replacementName}("));
+                    Assert.That(attribute!.IsError, Is.False);
+                    Assert.That(attribute.Message, Does.StartWith($"Use {replacementName}("));
+                    Assert.That(attribute.Message, Does.Contain(authHint));
                     Assert.That(attribute.Message, Does.Contain("1.0.0"));
                     obsoleteMethods.Add(method);
                 }

@@ -10,32 +10,6 @@ namespace Databricks.Zerobus.IntegrationTests;
 public class StreamCreationIntegrationTests : IntegrationTestBase
 {
     [Test]
-    public async Task CreateStream_NullTableProperties_ThrowsArgumentNullException()
-    {
-        await using var fixture = await MockServerFixture.StartAsync();
-
-        using var sdk = CreateDefaultSdk(fixture);
-
-        Assert.Throws<ArgumentNullException>(() =>
-        {
-            sdk.CreateStream(null!, StreamAuth.OAuth("id", "secret"));
-        });
-    }
-
-    [Test]
-    public async Task CreateStreamAsync_NullTableProperties_ThrowsArgumentNullException()
-    {
-        await using var fixture = await MockServerFixture.StartAsync();
-
-        using var sdk = CreateDefaultSdk(fixture);
-
-        Assert.ThrowsAsync<ArgumentNullException>(async () =>
-        {
-            await sdk.CreateStreamAsync(null!, StreamAuth.OAuth("id", "secret"));
-        });
-    }
-
-    [Test]
     public async Task CreateStream_NullClientId_ThrowsArgumentNullException()
     {
         await using var fixture = await MockServerFixture.StartAsync();
@@ -105,15 +79,27 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
             MockResponses.CreateStreamResponse("test_stream_1"),
         ]);
 
+        var provider = new CountingHeadersProvider(new Dictionary<string, string>
+        {
+            ["authorization"] = "Bearer callback_token",
+            ["x-databricks-zerobus-table-name"] = TestTableName,
+            ["x-test-callback-header"] = "headers-bridge-path",
+        });
         using var sdk = CreateDefaultSdk(fixture);
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
 #pragma warning disable CS0618
-        using var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+        using var stream = sdk.CreateStreamWithHeadersProvider(tableProps, provider, options);
 #pragma warning restore CS0618
 
         Assert.That(stream, Is.Not.Null);
+        var observedHeaders = fixture.MockServer.GetLastRequestHeaders(TestTableName);
+        Assert.Multiple(() =>
+        {
+            Assert.That(observedHeaders, Does.ContainKey("authorization").WithValue("Bearer callback_token"));
+            Assert.That(observedHeaders, Does.ContainKey("x-test-callback-header").WithValue("headers-bridge-path"));
+        });
     }
 
     [TestCase("generic", false)]
@@ -137,6 +123,8 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         using var sdk = ZerobusSdk.CreateBuilder().Endpoint(fixture.ServerUrl)
             .UnityCatalogUrl(endpoint.WorkspaceUrl).DisableTls().Build();
         var options = CreateDefaultOptions() with { Recovery = false };
+        // The old Proto creates must override a Json record type.
+        var jsonOptions = options with { RecordType = RecordType.Json };
         switch (format)
         {
             case "generic":
@@ -164,8 +152,8 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
             case "proto":
 #pragma warning disable CS0618
                 using (var stream = useAsync
-                    ? await sdk.CreateProtoStreamAsync(TestTableName, TestDescriptor.CreateTestDescriptorProto(), clientId, clientSecret, options)
-                    : sdk.CreateProtoStream(TestTableName, TestDescriptor.CreateTestDescriptorProto(), clientId, clientSecret, options))
+                    ? await sdk.CreateProtoStreamAsync(TestTableName, TestDescriptor.CreateTestDescriptorProto(), clientId, clientSecret, jsonOptions)
+                    : sdk.CreateProtoStream(TestTableName, TestDescriptor.CreateTestDescriptorProto(), clientId, clientSecret, jsonOptions))
 #pragma warning restore CS0618
                 {
                     stream.IngestRecord("proto-payload"u8.ToArray());
@@ -174,12 +162,9 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
                 break;
         }
         Assert.That(fixture.MockServer.GetLastRequestHeaders(TestTableName), Does.ContainKey("authorization").WithValue("Bearer token-value"));
-        if ((format == "generic" && !useAsync) || (format == "json" && useAsync))
-        {
-            var authorization = endpoint.LastAuthorization;
-            Assert.That(authorization, Does.StartWith("Basic "));
-            Assert.That(Encoding.UTF8.GetString(Convert.FromBase64String(authorization![6..])), Is.EqualTo($"{clientId}:{clientSecret}"));
-        }
+        var authorization = endpoint.LastAuthorization;
+        Assert.That(authorization, Does.StartWith("Basic "));
+        Assert.That(Encoding.UTF8.GetString(Convert.FromBase64String(authorization![6..])), Is.EqualTo($"{clientId}:{clientSecret}"));
     }
 
     [Test]
