@@ -1758,6 +1758,7 @@ mod ffi_async_tests {
     async fn ffi_recreate_replays_unacked_ipc_and_keeps_source_alive(
     ) -> Result<(), Box<dyn std::error::Error>> {
         use std::sync::{Condvar, Mutex};
+        // Holds recreate in the headers callback so the test can free the source while the task runs.
         struct Gate {
             armed: std::sync::atomic::AtomicBool,
             entered: tokio::sync::mpsc::UnboundedSender<()>,
