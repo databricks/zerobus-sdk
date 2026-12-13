@@ -1781,6 +1781,8 @@ mod ffi_async_tests {
             outcome.grpc_code, GRPC_CODE_INTERNAL,
             "the core's closed-stream error carries gRPC INTERNAL"
         );
+        // Current core behavior for a closed stream; a core fix would make it non-retryable.
+        assert!(outcome.is_retryable);
         assert_callback_count(&ingest.calls, 1, "ingest").await;
 
         free_ffi_handles(sdk, stream).await;
