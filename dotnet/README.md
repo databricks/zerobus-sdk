@@ -174,7 +174,7 @@ The SDK now validates the `RecordType`/`DescriptorProto` combination before call
 using var stream = sdk.CreateStream(
     new TableProperties("catalog.schema.table"),
     StreamAuth.OAuth(clientId, clientSecret),
-    options with { RecordType = RecordType.Json });, defaults if null
+    StreamConfigurationOptions.Default with { RecordType = RecordType.Json });
 ```
 
 #### `CreateJsonStreamWithHeadersProvider`
@@ -220,7 +220,7 @@ Creates a stream with custom authentication headers.
 using var stream = sdk.CreateStream(
     new TableProperties("catalog.schema.table"),
     StreamAuth.Headers(new MyHeadersProvider()),
-    options with { RecordType = RecordType.Json });
+    StreamConfigurationOptions.Default with { RecordType = RecordType.Json });
 ```
 
 #### Personal access token (Private Preview)
