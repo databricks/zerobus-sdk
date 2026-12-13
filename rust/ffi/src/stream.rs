@@ -356,7 +356,7 @@ pub(crate) fn invoke_offset_async_callback(
     }
 }
 
-pub(crate) fn invoke_bool_async_callback(
+fn invoke_bool_async_callback(
     callback: BoolAsyncCallback,
     value: bool,
     result: CResult,

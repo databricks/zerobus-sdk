@@ -101,19 +101,17 @@ columns fails stream creation with `ZEROBUS_ERROR_INVALID_SCHEMA`. Passing NULL
 options uses the defaults. `CRecord`, `CRecordArray`, and `CArrowBatchArray`
 have fixed layouts and no `struct_size`.
 
-Arrow stream operations also have callback-based asynchronous forms:
-`zerobus_arrow_stream_ingest_batch_async`, `zerobus_arrow_stream_ingest_c_data_async`,
-`zerobus_arrow_stream_wait_for_offset_async`, `zerobus_arrow_stream_flush_async`, and
-`zerobus_arrow_stream_close_async`. A successfully scheduled operation invokes its
-callback once. A validation failure returns false without a callback. The IPC bytes are
-copied, and C Data ownership is transferred, before the call returns. Calls run
-concurrently, so offsets can follow a different order than the calls. Flush and close cover
-only ingests that already have an offset when they start.
+Arrow ingestion also has callback-based asynchronous forms:
+`zerobus_arrow_stream_ingest_batch_async` and `zerobus_arrow_stream_ingest_c_data_async`.
+A successfully scheduled operation invokes its callback once. A validation failure returns
+false without a callback. The IPC bytes are copied, and C Data ownership is transferred,
+before the call returns. Calls run concurrently, so offsets can follow a different order
+than the calls.
 
 Free does not flush. For an IPC-only stream, pending operations still complete. For a C Data
 stream, free aborts them: pending operations fail, except an ingest that already queued its
-batch, which still reports its offset; unacknowledged batches are dropped. Await
-`zerobus_arrow_stream_close_async` before free to keep the data. Do not race free with a
+batch, which still reports its offset; unacknowledged batches are dropped. Call
+`zerobus_arrow_stream_close` before free to keep the data. Do not race free with a
 blocking call or with scheduling another operation. The header describes the C Data shutdown
 requirements.
 
