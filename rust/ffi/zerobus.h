@@ -661,6 +661,31 @@ typedef struct CZerobusPersistentStream {
 } CZerobusPersistentStream;
 #endif
 
+/**
+ * Log severity. Lower values are more severe.
+ */
+typedef int32_t CLogLevel;
+#define CLogLevel_ERROR 1
+#define CLogLevel_WARN 2
+#define CLogLevel_INFO 3
+#define CLogLevel_DEBUG 4
+#define CLogLevel_TRACE 5
+
+/**
+ * A log record. Read only complete fields covered by `struct_size`.
+ */
+typedef struct CLogRecord {
+  uintptr_t struct_size;
+  CLogLevel level;
+  const char *target;
+  const char *message;
+} CLogRecord;
+
+/**
+ * Called with a log record and the registered user data.
+ */
+typedef void (*CLogCallback)(const struct CLogRecord*, void*);
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -1779,6 +1804,21 @@ bool zerobus_persistent_stream_resume_watermark(struct CZerobusPersistentStream 
  */
 void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 #endif
+
+/**
+ * Sets or clears the process-wide log callback. `min_level` must be ERROR through TRACE.
+ * While set, the callback replaces stderr output. A foreign global tracing subscriber
+ * makes registration fail. Only SDK targets reach the callback. It runs on
+ * `zerobus-ffi-log`; record strings are valid only during the call. It may call any SDK function, including this one;
+ * events from that thread are not forwarded. It must not unwind or let exceptions escape.
+ * `user_data` must remain valid until a later set from another thread returns, or,
+ * when set from the callback, until the running callback returns. Queued events use
+ * the callback and level current at delivery. Passing NULL restores stderr output.
+ */
+bool zerobus_set_log_callback(CLogCallback callback,
+                              CLogLevel min_level,
+                              void *user_data,
+                              struct CResult *result);
 
 /**
  * Returns the library version as a static NUL-terminated string. The caller

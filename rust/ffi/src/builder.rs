@@ -1,6 +1,7 @@
 //! `ZerobusSdkBuilder` FFI surface.
 
 use crate::common::*;
+use crate::logging::init_logging;
 use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusSdk, ZerobusSdkBuilder};
 use std::os::raw::c_char;
 use std::ptr;
@@ -55,7 +56,7 @@ where
 pub extern "C" fn zerobus_sdk_builder_new() -> *mut CZerobusSdkBuilder {
     // No CResult out-param: a caught panic surfaces as a NULL handle.
     ffi_guard(ptr::null_mut(), ptr::null_mut(), || {
-        init_logging();
+        let _ = init_logging();
         let boxed: Box<SdkBuilderAlloc> = Box::new(ZerobusSdk::builder());
         Box::into_raw(boxed) as *mut CZerobusSdkBuilder
     })

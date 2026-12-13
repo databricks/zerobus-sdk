@@ -9,6 +9,9 @@
 
 ### New Features and Improvements
 
+- Added `zerobus_set_log_callback` to route native logs to a callback with a
+  configurable level.
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
   `recovery_backoff_ms` interval. The wait is never shorter than `recovery_backoff_ms`;
