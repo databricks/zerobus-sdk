@@ -1678,7 +1678,8 @@ bool zerobus_get_default_config(struct CStreamConfigurationOptions *out);
 
 /**
  * Creates an Arrow Flight stream using `auth`. `schema_ipc_bytes` must encode
- * an IPC stream with only a schema. PAT is rejected by the core. See
+ * an IPC stream with only a schema. A PAT auth fails with non-retryable
+ * `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` is still freed. See
  * `CStreamAuth` for ownership. The SDK must remain alive for the call;
  * non-null input pointers must be valid.
  */
@@ -1770,8 +1771,9 @@ void zerobus_free_token(struct CZerobusToken *token);
 
 #if defined(ZEROBUS_EOS)
 /**
- * Creates or resumes a persistent stream using `auth`. FEDERATED is not
- * supported. See `CStreamAuth` for ownership and
+ * Creates or resumes a persistent stream using `auth`. A FEDERATED auth fails
+ * with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` is
+ * still freed. See `CStreamAuth` for ownership and
  * `zerobus_sdk_create_persistent_stream` for the other arguments. The SDK
  * must remain alive for the call; non-null input pointers must be valid.
  */
