@@ -28,8 +28,7 @@ namespace Databricks.Zerobus;
 ///
 /// using var stream = sdk.CreateJsonStream(
 ///     "catalog.schema.table",
-///     clientId,
-///     clientSecret);
+///     StreamAuth.OAuth(clientId, clientSecret));
 /// </code>
 /// </example>
 public sealed class ZerobusSdk : IDisposable
@@ -105,10 +104,11 @@ public sealed class ZerobusSdk : IDisposable
     /// <code>
     /// using var stream = sdk.CreateStream(
     ///     new TableProperties("catalog.schema.table"),
-    ///     clientId,
-    ///     clientSecret);
+    ///     StreamAuth.OAuth(clientId, clientSecret),
+    ///     StreamConfigurationOptions.Default with { RecordType = RecordType.Json });
     /// </code>
     /// </example>
+    [Obsolete("Use CreateStream(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 1.0.0.")]
     public ZerobusStream CreateStream(
         TableProperties tableProperties,
         string clientId,
@@ -126,6 +126,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <summary>
     /// Creates a new JSON or Protocol Buffer stream asynchronously.
     /// </summary>
+    [Obsolete("Use CreateStreamAsync(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 1.0.0.")]
     public Task<ZerobusStream> CreateStreamAsync(
         TableProperties tableProperties,
         string clientId,
@@ -151,6 +152,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="clientSecret">OAuth 2.0 client secret.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <returns>A new <see cref="JsonZerobusStream"/> ready for JSON ingestion.</returns>
+    [Obsolete("Use CreateJsonStream(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 1.0.0.")]
     public JsonZerobusStream CreateJsonStream(
         string tableName,
         string clientId,
@@ -173,6 +175,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <summary>
     /// Creates a JSON-only stream asynchronously.
     /// </summary>
+    [Obsolete("Use CreateJsonStreamAsync(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 1.0.0.")]
     public async Task<JsonZerobusStream> CreateJsonStreamAsync(
         string tableName,
         string clientId,
@@ -205,6 +208,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="clientSecret">OAuth 2.0 client secret.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <returns>A new <see cref="ProtoZerobusStream"/> ready for protobuf ingestion.</returns>
+    [Obsolete("Use CreateProtoStream(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 1.0.0.")]
     public ProtoZerobusStream CreateProtoStream(
         string tableName,
         byte[] descriptorProto,
@@ -229,6 +233,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <summary>
     /// Creates a protobuf-only stream asynchronously.
     /// </summary>
+    [Obsolete("Use CreateProtoStreamAsync(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 1.0.0.")]
     public async Task<ProtoZerobusStream> CreateProtoStreamAsync(
         string tableName,
         byte[] descriptorProto,
@@ -313,11 +318,13 @@ public sealed class ZerobusSdk : IDisposable
     /// <example>
     /// <code>
     /// var provider = new CustomHeadersProvider();
-    /// using var stream = sdk.CreateStreamWithHeadersProvider(
+    /// using var stream = sdk.CreateStream(
     ///     new TableProperties("catalog.schema.table"),
-    ///     provider);
+    ///     StreamAuth.Headers(provider),
+    ///     StreamConfigurationOptions.Default with { RecordType = RecordType.Json });
     /// </code>
     /// </example>
+    [Obsolete("Use CreateStream(..., StreamAuth.Headers(provider)). This method will be removed in 1.0.0.")]
     public ZerobusStream CreateStreamWithHeadersProvider(
         TableProperties tableProperties,
         IHeadersProvider headersProvider,
@@ -333,6 +340,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <summary>
     /// Creates a new JSON or Protocol Buffer stream using a custom headers provider asynchronously.
     /// </summary>
+    [Obsolete("Use CreateStreamAsync(..., StreamAuth.Headers(provider)). This method will be removed in 1.0.0.")]
     public Task<ZerobusStream> CreateStreamWithHeadersProviderAsync(
         TableProperties tableProperties,
         IHeadersProvider headersProvider,
@@ -352,6 +360,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="headersProvider">Custom authentication headers provider.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <returns>A new <see cref="JsonZerobusStream"/> ready for JSON ingestion.</returns>
+    [Obsolete("Use CreateJsonStream(..., StreamAuth.Headers(provider)). This method will be removed in 1.0.0.")]
     public JsonZerobusStream CreateJsonStreamWithHeadersProvider(
         string tableName,
         IHeadersProvider headersProvider,
@@ -371,6 +380,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <summary>
     /// Creates a JSON-only stream using a custom headers provider asynchronously.
     /// </summary>
+    [Obsolete("Use CreateJsonStreamAsync(..., StreamAuth.Headers(provider)). This method will be removed in 1.0.0.")]
     public async Task<JsonZerobusStream> CreateJsonStreamWithHeadersProviderAsync(
         string tableName,
         IHeadersProvider headersProvider,
@@ -396,6 +406,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="headersProvider">Custom authentication headers provider.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <returns>A new <see cref="ProtoZerobusStream"/> ready for protobuf ingestion.</returns>
+    [Obsolete("Use CreateProtoStream(..., StreamAuth.Headers(provider)). This method will be removed in 1.0.0.")]
     public ProtoZerobusStream CreateProtoStreamWithHeadersProvider(
         string tableName,
         byte[] descriptorProto,
@@ -417,6 +428,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <summary>
     /// Creates a protobuf-only stream using a custom headers provider asynchronously.
     /// </summary>
+    [Obsolete("Use CreateProtoStreamAsync(..., StreamAuth.Headers(provider)). This method will be removed in 1.0.0.")]
     public async Task<ProtoZerobusStream> CreateProtoStreamWithHeadersProviderAsync(
         string tableName,
         byte[] descriptorProto,
