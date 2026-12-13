@@ -303,7 +303,7 @@ mod tests {
     use crate::{
         tests::default_config, zerobus_free_error_message, zerobus_sdk_builder_build,
         zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
-        zerobus_sdk_builder_unity_catalog_url,
+        zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_arrow_stream_with_auth,
         zerobus_sdk_create_arrow_stream_with_federated_token,
         zerobus_sdk_create_stream_with_auth_async, zerobus_sdk_create_stream_with_federated_token,
         zerobus_sdk_free, CResult, CStreamAuth, CStreamAuthKind, CZerobusSdk, CZerobusStream,
@@ -757,6 +757,69 @@ mod tests {
             *completions.0.lock().unwrap(),
             vec![(true, false, false, crate::ZEROBUS_ERROR_INVALID_ARGUMENT)]
         );
+        zerobus_sdk_free(sdk);
+    }
+
+    /// The Arrow create with a `CStreamAuth` reaches the federated supplier
+    /// too, and reports its permanent error the same way.
+    #[test]
+    fn create_arrow_stream_with_auth_surfaces_supplier_error() {
+        let identity = CString::new("go:abc").unwrap();
+        let sp = CString::new("sp-client-id").unwrap();
+        let table = CString::new("catalog.schema.table").unwrap();
+        let sdk = sdk("http://127.0.0.1:9");
+
+        let field = arrow_schema::Field::new("id", arrow_schema::DataType::Int64, false);
+        let schema = arrow_schema::Schema::new(vec![field]);
+        let mut schema_bytes = Vec::new();
+        arrow_ipc::writer::StreamWriter::try_new(&mut schema_bytes, &schema)
+            .unwrap()
+            .finish()
+            .unwrap();
+
+        let mut options = crate::arrow::default_arrow_stream_configuration_options();
+        options.recovery = false;
+
+        for client_id in [ptr::null(), sp.as_ptr()] {
+            let (user_data, state, frees) = hand_over(vec![Reply::Error("idp unavailable", false)]);
+            let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+            auth.struct_size = std::mem::size_of::<CStreamAuth>();
+            auth.kind = CStreamAuthKind::FEDERATED;
+            auth.idp_token_callback = Some(scripted);
+            auth.user_data = user_data;
+            auth.free_user_data = Some(free_state);
+            auth.cache_identity = identity.as_ptr();
+            auth.client_id = client_id;
+
+            let mut res = result();
+            let stream = zerobus_sdk_create_arrow_stream_with_auth(
+                sdk,
+                table.as_ptr(),
+                schema_bytes.as_ptr(),
+                schema_bytes.len(),
+                &auth,
+                &options,
+                &mut res,
+            );
+            assert!(stream.is_null());
+            assert_eq!(res.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+            assert!(!res.is_retryable);
+            assert_eq!(res.grpc_code, -1);
+            take_message(&mut res);
+            assert_eq!(state.calls.load(Ordering::SeqCst), 1);
+            // This failure happens inside the stream's supervisor task, which
+            // drops its reference to the supplier as it shuts down, possibly
+            // just after create returns. Wait for that single free.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while frees.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(
+                frees.load(Ordering::SeqCst),
+                1,
+                "free_user_data must run exactly once"
+            );
+        }
         zerobus_sdk_free(sdk);
     }
 }
