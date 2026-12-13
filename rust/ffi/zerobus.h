@@ -482,14 +482,6 @@ typedef struct CArrowBatchArray {
 typedef void (*OffsetAsyncCallback)(int64_t offset, const struct CResult *result, void *user_data);
 
 /**
- * Function pointer type for async bool-returning operations.
- *
- * `result` points to a `CResult` valid only for the duration of the call; copy
- * any error text during the callback if you need to retain it.
- */
-typedef void (*BoolAsyncCallback)(bool value, const struct CResult *result, void *user_data);
-
-/**
  * Opaque handle for an SDK builder. Allocated by `_new`, consumed by
  * `_build`, or dropped by `_free`. Must not be used after either finalizer.
  */
@@ -587,6 +579,14 @@ typedef struct CStreamConfigurationOptions {
 typedef void (*CreateStreamAsyncCallback)(struct CZerobusStream *stream,
                                           const struct CResult *result,
                                           void *user_data);
+
+/**
+ * Function pointer type for async bool-returning operations.
+ *
+ * `result` points to a `CResult` valid only for the duration of the call; copy
+ * any error text during the callback if you need to retain it.
+ */
+typedef void (*BoolAsyncCallback)(bool value, const struct CResult *result, void *user_data);
 
 /**
  * Represents a single record (either Proto or JSON)
@@ -779,8 +779,8 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct
  * until background shutdown completes, every Flight request body reaches EOF or is dropped,
  * and all retained foreign owners are released. Unacknowledged batches are dropped. Pending
  * async operations fail, except an ingest that already queued its batch: it still reports its
- * offset. Each callback runs once and can run after free returns. To keep the data, wait for
- * the `zerobus_arrow_stream_close_async` callback before free.
+ * offset. Each callback runs once and can run after free returns. To keep the data, call
+ * `zerobus_arrow_stream_close` before free.
  * If shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while
  * continuing to wait; it does not return on a timeout.
  * When the calling restrictions below are respected, no C Data release callback for that
@@ -936,47 +936,6 @@ bool zerobus_arrow_stream_ingest_c_data_async(struct CArrowStream *stream,
                                               OffsetAsyncCallback callback,
                                               void *user_data,
                                               struct CResult *result);
-
-/**
- * Schedules a wait for an Arrow batch offset.
- *
- * Returns false without a callback on validation failure. Otherwise the callback runs
- * once on an SDK runtime thread, possibly before return. `user_data` must remain valid
- * until the callback returns.
- */
-bool zerobus_arrow_stream_wait_for_offset_async(struct CArrowStream *stream,
-                                                int64_t offset,
-                                                BoolAsyncCallback callback,
-                                                void *user_data,
-                                                struct CResult *result);
-
-/**
- * Schedules a flush of pending Arrow batches.
- *
- * Returns false without a callback on validation failure. Otherwise the callback runs
- * once on an SDK runtime thread, possibly before return. `user_data` must remain valid
- * until the callback returns.
- * Calls run concurrently. Covers only ingests that already have an offset when this
- * operation starts; an earlier ingest call may not be included.
- */
-bool zerobus_arrow_stream_flush_async(struct CArrowStream *stream,
-                                      BoolAsyncCallback callback,
-                                      void *user_data,
-                                      struct CResult *result);
-
-/**
- * Schedules a graceful close of the Arrow stream.
- *
- * Returns false without a callback on validation failure. Otherwise the callback runs
- * once on an SDK runtime thread, possibly before return. `user_data` must remain valid
- * until the callback returns.
- * Calls run concurrently. Covers only ingests that already have an offset when this
- * operation starts; an earlier ingest call may not be included.
- */
-bool zerobus_arrow_stream_close_async(struct CArrowStream *stream,
-                                      BoolAsyncCallback callback,
-                                      void *user_data,
-                                      struct CResult *result);
 
 /**
  * Allocates a new SDK builder. Must be terminated by exactly one of
