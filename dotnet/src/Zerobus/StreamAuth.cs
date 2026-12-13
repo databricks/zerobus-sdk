@@ -1,14 +1,18 @@
+using System.Security.Cryptography;
+
 namespace Databricks.Zerobus;
 
 /// <summary>
 /// The authentication value for the stream create functions that take one.
-/// Create it with <see cref="OAuth"/> or <see cref="Headers"/>.
+/// Create it with <see cref="OAuth"/>, <see cref="Headers"/>,
+/// <see cref="PersonalAccessToken"/>, or <see cref="Federated(Func{string})"/>.
 /// </summary>
 /// <remarks>
 /// The variants are fixed: code outside the SDK cannot add new ones. A value is
 /// immutable and can be used for several streams; then the SDK can call a
-/// headers provider from several threads at the same time.
-/// <see cref="object.ToString"/> never shows the client secret.
+/// headers provider or an identity-provider token supplier from several
+/// threads at the same time.
+/// <see cref="object.ToString"/> never shows the client secret or the token.
 /// </remarks>
 public abstract class StreamAuth
 {
@@ -50,6 +54,73 @@ public abstract class StreamAuth
         return new HeadersProviderAuth(provider);
     }
 
+    /// <summary>
+    /// Authentication with a personal access token (PAT). Private Preview:
+    /// the server must enable it for your workspace. The SDK sends the token
+    /// as it is and does not refresh it. The token cache settings do not
+    /// apply.
+    /// </summary>
+    /// <param name="token">The personal access token.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="token"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="token"/> is empty.</exception>
+    public static StreamAuth PersonalAccessToken(string token)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(token);
+        return new PersonalAccessTokenAuth(token);
+    }
+
+    /// <summary>
+    /// Federated authentication with account federation. The SDK exchanges
+    /// the identity-provider token from <paramref name="idpTokenSupplier"/>
+    /// for a Databricks token. See
+    /// <see cref="Federated(Func{string}, string)"/> for workload identity.
+    /// </summary>
+    /// <param name="idpTokenSupplier">
+    /// Returns an identity-provider token. It must be thread-safe: the SDK
+    /// calls it on internal native threads, only when its token cache has no
+    /// valid token or must refresh one, and can call it from several threads
+    /// at the same time (for example, for several tables). An exception
+    /// becomes a create or recovery error. The error is retryable, unless the
+    /// exception is a <see cref="ZerobusException"/> with
+    /// <see cref="ZerobusException.IsRetryable"/> false. A null or empty
+    /// result is a non-retryable error.
+    /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="idpTokenSupplier"/> is null.</exception>
+    public static StreamAuth Federated(Func<string> idpTokenSupplier)
+    {
+        ArgumentNullException.ThrowIfNull(idpTokenSupplier);
+        return new FederatedAuth(idpTokenSupplier, null);
+    }
+
+    /// <summary>
+    /// Federated authentication with workload identity. Like
+    /// <see cref="Federated(Func{string})"/>, and the token exchange also
+    /// sends <paramref name="clientId"/>.
+    /// </summary>
+    /// <param name="idpTokenSupplier">
+    /// Returns an identity-provider token. It must be thread-safe: the SDK
+    /// calls it on internal native threads, only when its token cache has no
+    /// valid token or must refresh one, and can call it from several threads
+    /// at the same time (for example, for several tables). An exception
+    /// becomes a create or recovery error. The error is retryable, unless the
+    /// exception is a <see cref="ZerobusException"/> with
+    /// <see cref="ZerobusException.IsRetryable"/> false. A null or empty
+    /// result is a non-retryable error.
+    /// </param>
+    /// <param name="clientId">The service principal's client ID.</param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="idpTokenSupplier"/> or <paramref name="clientId"/> is null.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="clientId"/> is empty or only white space.
+    /// </exception>
+    public static StreamAuth Federated(Func<string> idpTokenSupplier, string clientId)
+    {
+        ArgumentNullException.ThrowIfNull(idpTokenSupplier);
+        ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
+        return new FederatedAuth(idpTokenSupplier, clientId);
+    }
+
     /// <summary>The <see cref="OAuth"/> variant.</summary>
     internal sealed class OAuthCredentials : StreamAuth
     {
@@ -79,5 +150,41 @@ public abstract class StreamAuth
 
         /// <inheritdoc />
         public override string ToString() => "StreamAuth.Headers";
+    }
+
+    /// <summary>The <see cref="PersonalAccessToken"/> variant.</summary>
+    internal sealed class PersonalAccessTokenAuth : StreamAuth
+    {
+        internal PersonalAccessTokenAuth(string token)
+        {
+            Token = token;
+        }
+
+        internal string Token { get; }
+
+        /// <inheritdoc />
+        public override string ToString() => "StreamAuth.PersonalAccessToken(Token = ***)";
+    }
+
+    /// <summary>The <see cref="Federated(Func{string})"/> variant.</summary>
+    internal sealed class FederatedAuth : StreamAuth
+    {
+        internal FederatedAuth(Func<string> idpTokenSupplier, string? clientId)
+        {
+            IdpTokenSupplier = idpTokenSupplier;
+            ClientId = clientId;
+            // The SDK keys its token cache by this value, once per StreamAuth value.
+            CacheIdentity = "dotnet:" + Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+        }
+
+        internal Func<string> IdpTokenSupplier { get; }
+
+        internal string? ClientId { get; }
+
+        internal string CacheIdentity { get; }
+
+        /// <inheritdoc />
+        public override string ToString() =>
+            ClientId is null ? "StreamAuth.Federated" : $"StreamAuth.Federated(ClientId = {ClientId})";
     }
 }

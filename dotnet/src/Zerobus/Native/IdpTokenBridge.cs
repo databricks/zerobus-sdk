@@ -1,0 +1,158 @@
+// Bridges the managed federated token supplier to the native IdpTokenCallback.
+// This is the .NET equivalent of the Go federated bridge in go/federated.go.
+
+#if DEBUG
+using System.Collections.Concurrent;
+#endif
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace Databricks.Zerobus.Native;
+
+/// <summary>
+/// Bridges a managed identity-provider token supplier to the native
+/// <see cref="IdpTokenCallback"/> function pointer.
+/// </summary>
+internal sealed class IdpTokenBridge
+{
+    private readonly Func<string> _supplier;
+
+#if DEBUG
+    // Handles from AllocHandle not yet freed, with their supplier, and frees of
+    // unknown handles; tests read them to check that each handle is freed
+    // exactly once.
+    private static readonly ConcurrentDictionary<IntPtr, Func<string>> LiveHandles = new();
+    private static int _unmatchedFrees;
+
+    internal static int UnmatchedFrees => Volatile.Read(ref _unmatchedFrees);
+
+    internal static int LiveHandleCount(Func<string> supplier) =>
+        LiveHandles.Values.Count(s => ReferenceEquals(s, supplier));
+#endif
+
+    // The delegates are static, so their native thunks live as long as the
+    // process. The user_data handle roots only the bridge.
+    internal static readonly IdpTokenCallback Callback = NativeCallback;
+    internal static readonly HeadersProviderFreeCallback FreeCallback = NativeFree;
+
+    public IdpTokenBridge(Func<string> supplier)
+    {
+        _supplier = supplier;
+    }
+
+    /// <summary>
+    /// Native destroy callback. The FFI owns <paramref name="userData"/> (a
+    /// <see cref="GCHandle"/> to the bridge) and invokes this exactly once,
+    /// after any in-flight <see cref="NativeCallback"/> has returned. Must not
+    /// throw across the native boundary.
+    /// </summary>
+    public static void NativeFree(IntPtr userData)
+    {
+        if (userData == IntPtr.Zero)
+        {
+            return;
+        }
+
+#if DEBUG
+        if (!LiveHandles.TryRemove(userData, out _))
+        {
+            Interlocked.Increment(ref _unmatchedFrees);
+        }
+#endif
+
+        try
+        {
+            var handle = GCHandle.FromIntPtr(userData);
+            if (handle.IsAllocated)
+            {
+                handle.Free();
+            }
+        }
+        catch
+        {
+            // Never let an exception unwind across the native boundary.
+        }
+    }
+
+    /// <summary>
+    /// Allocates the <see cref="GCHandle"/> to <paramref name="bridge"/> that a
+    /// create passes to the FFI as <c>user_data</c>; <see cref="NativeFree"/>
+    /// releases it.
+    /// </summary>
+    internal static IntPtr AllocHandle(IdpTokenBridge bridge, Func<string> supplier)
+    {
+        var ptr = GCHandle.ToIntPtr(GCHandle.Alloc(bridge));
+#if DEBUG
+        LiveHandles[ptr] = supplier;
+#endif
+        return ptr;
+    }
+
+    /// <summary>
+    /// The native callback. Called from a native blocking thread. It catches
+    /// every exception: the native side cannot handle an unwind.
+    /// </summary>
+    internal static CIdpToken NativeCallback(IntPtr userData)
+    {
+        try
+        {
+            var bridge = (IdpTokenBridge)GCHandle.FromIntPtr(userData).Target!;
+            return bridge.GetToken();
+        }
+        catch
+        {
+            // Both strings null: the FFI reports an invalid-argument error.
+            return default;
+        }
+    }
+
+    private CIdpToken GetToken()
+    {
+        try
+        {
+            var token = _supplier();
+            if (string.IsNullOrEmpty(token))
+            {
+                return Error("The identity-provider token supplier returned no token.", retryable: false);
+            }
+
+            var native = AllocUtf8String(token);
+            return native == IntPtr.Zero
+                ? default
+                : new CIdpToken { Token = native };
+        }
+        catch (Exception ex)
+        {
+            // As in Go and Java: a supplier failure is retryable unless the
+            // supplier says it is not.
+            return Error(ex.Message, ex is not ZerobusException { IsRetryable: false });
+        }
+    }
+
+    // An empty message would read as success to a reader that tests for null
+    // only, so the message is never empty.
+    private static CIdpToken Error(string message, bool retryable)
+    {
+        var native = AllocUtf8String(string.IsNullOrEmpty(message) ? "The identity-provider token supplier failed." : message);
+        return native == IntPtr.Zero
+            ? default
+            : new CIdpToken { ErrorMessage = native, IsRetryable = retryable ? (byte)1 : (byte)0 };
+    }
+
+    // Returns NULL if the allocation fails or the text has an interior NUL.
+    private static unsafe IntPtr AllocUtf8String(string s)
+    {
+        try
+        {
+            var utf8 = Encoding.UTF8.GetBytes(s);
+            fixed (byte* ptr = utf8)
+            {
+                return NativeMethods.AllocCString(ptr, (nuint)utf8.Length);
+            }
+        }
+        catch
+        {
+            return IntPtr.Zero;
+        }
+    }
+}
