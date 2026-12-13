@@ -26,6 +26,12 @@ public class NativeAbiTests
     }
 
     [Test]
+    public void NativeFeatures_IncludePatAuth()
+    {
+        Assert.That(NativeMethods.FfiFeatures() & 1ul, Is.EqualTo(1ul));
+    }
+
+    [Test]
     public void CheckAbiVersion_AcceptsExpectedAndRejectsMismatchedVersion()
     {
         Assert.DoesNotThrow(() => NativeMethods.CheckAbiVersion(NativeMethods.ExpectedFfiAbiVersion));
