@@ -3,7 +3,10 @@
 use crate::arrow_c_data::{CArrowArray, CArrowSchema};
 use crate::common::*;
 use crate::federated::{federated_auth, CallbackIdpTokenSupplier, IdpTokenSupplierCallback};
-use crate::stream::{clone_sdk_arc, StreamCreateAuth};
+use crate::stream::{
+    clone_sdk_arc, invoke_bool_async_callback, invoke_offset_async_callback, SendPtr,
+    StreamCreateAuth,
+};
 use arrow_ipc::{reader::StreamReader, writer::StreamWriter};
 use bytes::Bytes;
 use databricks_zerobus_ingest_sdk::internal::arrow_c_data::{
@@ -17,7 +20,9 @@ use databricks_zerobus_ingest_sdk::{
     ArrowCompression, ArrowDictionaryHandling, ArrowSchema, HeadersProvider, RecordBatch,
     StreamBuilder, ZerobusArrowStream, ZerobusError, ZerobusResult, ZerobusSdk,
 };
-use std::os::raw::c_char;
+use futures::FutureExt;
+use std::future::Future;
+use std::os::raw::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -32,9 +37,6 @@ use tracing::{error, warn};
 const ARROW_STREAM_SHUTDOWN_WARNING_AFTER: Duration = Duration::from_secs(30);
 
 /// Opaque handle for an Arrow Flight stream.
-///
-/// FFI pointers are `Box<ZerobusArrowStream>` addresses cast to this type.
-/// Creation, validation, test-hook casts, and `Box::from_raw` must stay coupled.
 #[repr(C)]
 pub struct CArrowStream {
     _private: [u8; 0],
@@ -260,13 +262,13 @@ fn validate_arrow_stream_ptr<'a>(
     unsafe { Ok(&*(stream as *const ZerobusArrowStream)) }
 }
 
-fn validate_arrow_stream_ptr_mut<'a>(
-    stream: *mut CArrowStream,
-) -> Result<&'a mut ZerobusArrowStream, &'static str> {
-    if stream.is_null() {
-        return Err("Arrow stream pointer is null");
-    }
-    unsafe { Ok(&mut *(stream as *mut ZerobusArrowStream)) }
+/// Clones the reference held by a live Arrow stream handle.
+///
+/// # Safety
+/// `stream` must be a live pointer returned by an Arrow stream create function.
+unsafe fn clone_arrow_stream_arc(stream: *mut CArrowStream) -> Arc<ZerobusArrowStream> {
+    Arc::increment_strong_count(stream as *const ZerobusArrowStream);
+    Arc::from_raw(stream as *const ZerobusArrowStream)
 }
 
 // ---- Arrow IPC helpers ----
@@ -401,8 +403,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
 
             let stream = builder.build_arrow().await.map_err(CResult::error)?;
 
-            let boxed = Box::new(stream);
-            Ok::<*mut CArrowStream, CResult>(Box::into_raw(boxed) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, CResult>(Arc::into_raw(Arc::new(stream)) as *mut CArrowStream)
         });
 
         match res {
@@ -498,8 +499,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
 
             let stream = builder.build_arrow().await.map_err(CResult::error)?;
 
-            let boxed = Box::new(stream);
-            Ok::<*mut CArrowStream, CResult>(Box::into_raw(boxed) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, CResult>(Arc::into_raw(Arc::new(stream)) as *mut CArrowStream)
         });
 
         match res {
@@ -588,7 +588,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
 
             // Keep the typed error so a transient IdP failure stays retryable.
             let stream = builder.build_arrow().await.map_err(CResult::error)?;
-            Ok::<*mut CArrowStream, CResult>(Box::into_raw(Box::new(stream)) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, CResult>(Arc::into_raw(Arc::new(stream)) as *mut CArrowStream)
         });
 
         match res {
@@ -604,14 +604,20 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
     })
 }
 
-fn abort_and_drop_arrow_stream(stream: Box<ZerobusArrowStream>) {
+fn abort_and_drop_arrow_stream(stream: Arc<ZerobusArrowStream>) {
     let mut stream = Some(stream);
     let shutdown = catch_unwind(AssertUnwindSafe(|| {
         let stream_ref = stream
             .as_ref()
             .expect("Arrow stream must remain owned during shutdown");
         RUNTIME.block_on(async {
-            let shutdown = abort_arrow_stream_and_wait(stream_ref);
+            let shutdown = async {
+                abort_arrow_stream_and_wait(stream_ref).await;
+                // Pending operations release their batches before their stream reference.
+                while Arc::strong_count(stream_ref) != 1 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
             tokio::pin!(shutdown);
             while tokio::time::timeout(ARROW_STREAM_SHUTDOWN_WARNING_AFTER, &mut shutdown)
                 .await
@@ -636,7 +642,7 @@ fn abort_and_drop_arrow_stream(stream: Box<ZerobusArrowStream>) {
     }
 }
 
-fn abort_and_drop_arrow_stream_on_thread(stream: Box<ZerobusArrowStream>) {
+fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ZerobusArrowStream>) {
     let stream_slot = Arc::new(StdMutex::new(Some(stream)));
     let worker_slot = Arc::clone(&stream_slot);
     let worker = thread::Builder::new()
@@ -687,17 +693,17 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Box<ZerobusArrowStream>) {
 /// callback. Offload this synchronous function to a blocking or OS thread, release any required
 /// runtime locks, and continue servicing the event loop until the call completes.
 ///
-/// Do not race this function with another operation on the same stream handle. After C Data import,
-/// freeing this same stream reentrantly from one of its SDK callbacks is unsupported because
-/// complete shutdown would wait for the callback making the call. IPC-only concurrent or reentrant
-/// free remains invalid because the opaque handle has single ownership. Freeing a different stream
-/// from a callback remains supported.
+/// Do not race this function with a blocking operation, another free, or the scheduling
+/// of an async operation on the same handle. Already scheduled async operations keep the
+/// stream alive and still complete. An async completion callback may free its stream.
+/// After C Data import, freeing this stream from a callback that shutdown must wait for
+/// is unsupported.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_free(stream: *mut CArrowStream) {
     ffi_guard(ptr::null_mut(), (), move || {
         if !stream.is_null() {
             unsafe {
-                let stream = Box::from_raw(stream as *mut ZerobusArrowStream);
+                let stream = Arc::from_raw(stream as *const ZerobusArrowStream);
                 if !arrow_stream_has_ingested_c_data(&stream) {
                     drop(stream);
                     return;
@@ -980,7 +986,7 @@ pub extern "C" fn zerobus_arrow_stream_close(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
-        let stream_ref = match validate_arrow_stream_ptr_mut(stream) {
+        let stream_ref = match validate_arrow_stream_ptr(stream) {
             Ok(s) => s,
             Err(msg) => {
                 write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
@@ -988,7 +994,7 @@ pub extern "C" fn zerobus_arrow_stream_close(
             }
         };
 
-        let res = RUNTIME.block_on(async { stream_ref.close().await });
+        let res = RUNTIME.block_on(async { stream_ref.close_for_ffi().await });
 
         match res {
             Ok(()) => {
@@ -1166,4 +1172,252 @@ pub extern "C" fn zerobus_arrow_get_default_config(
             &default_arrow_stream_configuration_options(),
         )
     }
+}
+
+// A completed future is dropped before the callback, so a callback may free its stream.
+pub(crate) fn spawn_arrow_offset(
+    future: impl Future<Output = ZerobusResult<i64>> + Send + 'static,
+    callback: OffsetAsyncCallback,
+    user_data: *mut c_void,
+) {
+    let user_data = SendPtr::new(user_data);
+    RUNTIME.spawn(async move {
+        let outcome = AssertUnwindSafe(future).catch_unwind().await;
+        let (offset, result) = match outcome {
+            Ok(Ok(offset)) => (offset, CResult::success()),
+            Ok(Err(error)) => (-1, CResult::error(error)),
+            Err(_) => {
+                error!("Arrow async operation panicked");
+                (
+                    -1,
+                    CResult::message(
+                        "Rust panic caught in Arrow async operation",
+                        false,
+                        ZEROBUS_ERROR_PANIC,
+                    ),
+                )
+            }
+        };
+        invoke_offset_async_callback(callback, offset, result, user_data.get());
+    });
+}
+
+pub(crate) fn spawn_arrow_bool(
+    future: impl Future<Output = ZerobusResult<()>> + Send + 'static,
+    callback: BoolAsyncCallback,
+    user_data: *mut c_void,
+) {
+    let user_data = SendPtr::new(user_data);
+    RUNTIME.spawn(async move {
+        let outcome = AssertUnwindSafe(future).catch_unwind().await;
+        let (value, result) = match outcome {
+            Ok(Ok(())) => (true, CResult::success()),
+            Ok(Err(error)) => (false, CResult::error(error)),
+            Err(_) => {
+                error!("Arrow async operation panicked");
+                (
+                    false,
+                    CResult::message(
+                        "Rust panic caught in Arrow async operation",
+                        false,
+                        ZEROBUS_ERROR_PANIC,
+                    ),
+                )
+            }
+        };
+        invoke_bool_async_callback(callback, value, result, user_data.get());
+    });
+}
+
+/// Schedules ingestion of an Arrow IPC stream containing one record batch.
+///
+/// Copies `ipc_bytes` before returning. On success, the callback runs once on an SDK
+/// runtime thread, possibly before this function returns. On validation failure, returns
+/// false without a callback. `user_data` must remain valid until the callback returns.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
+    stream: *mut CArrowStream,
+    ipc_bytes: *const u8,
+    ipc_len: usize,
+    callback: OffsetAsyncCallback,
+    user_data: *mut c_void,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        if ipc_bytes.is_null() || ipc_len == 0 {
+            write_error_code(
+                result,
+                "IPC bytes are required",
+                false,
+                input_error_code(ipc_bytes.is_null()),
+            );
+            return false;
+        }
+        if let Err(message) = validate_arrow_stream_ptr(stream) {
+            write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return false;
+        }
+        let bytes =
+            Bytes::copy_from_slice(unsafe { std::slice::from_raw_parts(ipc_bytes, ipc_len) });
+        let stream = unsafe { clone_arrow_stream_arc(stream) };
+        write_success_result(result);
+        spawn_arrow_offset(
+            async move { stream.ingest_ipc_batch(bytes).await },
+            callback,
+            user_data,
+        );
+        true
+    })
+}
+
+/// Schedules ingestion of one Arrow C Data RecordBatch.
+///
+/// The pair is imported before return and follows the ownership and release rules of
+/// `zerobus_arrow_stream_ingest_c_data`, including on validation failure. On success,
+/// the callback runs once on an SDK runtime thread, possibly before this function
+/// returns. On validation failure, returns false without a callback. `user_data` must
+/// remain valid until the callback returns.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
+    stream: *mut CArrowStream,
+    array: *mut CArrowArray,
+    schema: *mut CArrowSchema,
+    callback: OffsetAsyncCallback,
+    user_data: *mut c_void,
+    result: *mut CResult,
+) -> bool {
+    if !result_size_valid(result) {
+        if !array.is_null() && !schema.is_null() {
+            unsafe {
+                drop(FFI_ArrowArray::from_raw(array.cast::<FFI_ArrowArray>()));
+                drop(FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()));
+            }
+        }
+        return false;
+    }
+    ffi_guard(result, false, move || {
+        if array.is_null() || schema.is_null() {
+            write_error_code(
+                result,
+                "ArrowArray and ArrowSchema pointers are required",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
+            return false;
+        }
+        let array = unsafe { FFI_ArrowArray::from_raw(array.cast::<FFI_ArrowArray>()) };
+        let schema = unsafe { FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()) };
+        if array.is_released() || schema.release().is_none() {
+            write_invalid_argument(
+                result,
+                "Arrow C Data input has already been released",
+                false,
+            );
+            return false;
+        }
+        let stream_ref = match validate_arrow_stream_ptr(stream) {
+            Ok(stream) => stream,
+            Err(message) => {
+                write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
+        let batch = match unsafe { import_c_data_record_batch(array, schema) } {
+            Ok(batch) => batch,
+            Err(error) => {
+                write_result(result, CResult::error(error));
+                return false;
+            }
+        };
+        mark_arrow_stream_c_data_ingested(stream_ref);
+        let stream = unsafe { clone_arrow_stream_arc(stream) };
+        write_success_result(result);
+        spawn_arrow_offset(
+            async move { stream.ingest_batch(batch).await },
+            callback,
+            user_data,
+        );
+        true
+    })
+}
+
+/// Schedules a wait for an Arrow batch offset.
+///
+/// Returns false without a callback on validation failure. Otherwise the callback runs
+/// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
+/// until the callback returns.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
+    stream: *mut CArrowStream,
+    offset: i64,
+    callback: BoolAsyncCallback,
+    user_data: *mut c_void,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        if let Err(message) = validate_arrow_stream_ptr(stream) {
+            write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return false;
+        }
+        let stream = unsafe { clone_arrow_stream_arc(stream) };
+        write_success_result(result);
+        spawn_arrow_bool(
+            async move { stream.wait_for_offset(offset).await },
+            callback,
+            user_data,
+        );
+        true
+    })
+}
+
+/// Schedules a flush of pending Arrow batches.
+///
+/// Returns false without a callback on validation failure. Otherwise the callback runs
+/// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
+/// until the callback returns.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_flush_async(
+    stream: *mut CArrowStream,
+    callback: BoolAsyncCallback,
+    user_data: *mut c_void,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        if let Err(message) = validate_arrow_stream_ptr(stream) {
+            write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return false;
+        }
+        let stream = unsafe { clone_arrow_stream_arc(stream) };
+        write_success_result(result);
+        spawn_arrow_bool(async move { stream.flush().await }, callback, user_data);
+        true
+    })
+}
+
+/// Schedules a graceful close of the Arrow stream.
+///
+/// Returns false without a callback on validation failure. Otherwise the callback runs
+/// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
+/// until the callback returns.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_close_async(
+    stream: *mut CArrowStream,
+    callback: BoolAsyncCallback,
+    user_data: *mut c_void,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        if let Err(message) = validate_arrow_stream_ptr(stream) {
+            write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return false;
+        }
+        let stream = unsafe { clone_arrow_stream_arc(stream) };
+        write_success_result(result);
+        spawn_arrow_bool(
+            async move { stream.close_for_ffi().await },
+            callback,
+            user_data,
+        );
+        true
+    })
 }

@@ -43,6 +43,8 @@
   Both getters are `#[doc(hidden)]` and for the bindings only, not user API. The native ABI
   is now 7; release a `jni/v*` build from this source before the next Java release.
 
+- Added an internal shared-reference Arrow close for native bindings.
+
 ### Breaking Changes
 
 ### Deprecations

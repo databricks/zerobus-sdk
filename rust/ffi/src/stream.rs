@@ -61,14 +61,14 @@ fn apply_c_stream_options<'a>(
 }
 
 #[derive(Clone, Copy)]
-struct SendPtr<T>(*mut T);
+pub(crate) struct SendPtr<T>(*mut T);
 
 impl<T> SendPtr<T> {
-    const fn new(ptr: *mut T) -> Self {
+    pub(crate) const fn new(ptr: *mut T) -> Self {
         Self(ptr)
     }
 
-    const fn get(self) -> *mut T {
+    pub(crate) const fn get(self) -> *mut T {
         self.0
     }
 }
@@ -329,7 +329,7 @@ fn invoke_create_stream_async_callback(
     }
 }
 
-fn invoke_offset_async_callback(
+pub(crate) fn invoke_offset_async_callback(
     callback: OffsetAsyncCallback,
     offset: i64,
     result: CResult,
@@ -356,7 +356,7 @@ fn invoke_offset_async_callback(
     }
 }
 
-fn invoke_bool_async_callback(
+pub(crate) fn invoke_bool_async_callback(
     callback: BoolAsyncCallback,
     value: bool,
     result: CResult,
@@ -2728,7 +2728,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
             )
             .await
             .map_err(CResult::error)?;
-            Ok::<*mut CArrowStream, CResult>(Box::into_raw(Box::new(stream)) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, CResult>(Arc::into_raw(Arc::new(stream)) as *mut CArrowStream)
         });
         match res {
             Ok(stream) => {

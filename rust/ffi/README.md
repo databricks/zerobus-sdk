@@ -101,6 +101,15 @@ columns fails stream creation with `ZEROBUS_ERROR_INVALID_SCHEMA`. Passing NULL
 options uses the defaults. `CRecord`, `CRecordArray`, and `CArrowBatchArray`
 have fixed layouts and no `struct_size`.
 
+Arrow stream operations also have callback-based asynchronous forms:
+`zerobus_arrow_stream_ingest_batch_async`, `zerobus_arrow_stream_ingest_c_data_async`,
+`zerobus_arrow_stream_wait_for_offset_async`, `zerobus_arrow_stream_flush_async`, and
+`zerobus_arrow_stream_close_async`. A successfully scheduled operation invokes its
+callback once. A validation failure returns false without a callback. The IPC bytes are
+copied, and C Data ownership is transferred, before the call returns. Already scheduled
+operations keep the stream alive if it is freed; do not race free with a blocking call or
+with scheduling another operation. The header describes the C Data shutdown requirements.
+
 ## Cross-compilation
 
 ```bash
