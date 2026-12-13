@@ -277,8 +277,9 @@ fn finish_open(
     }
 }
 
-/// Creates or resumes a persistent stream using `auth`. FEDERATED is not
-/// supported. See `CStreamAuth` for ownership and
+/// Creates or resumes a persistent stream using `auth`. A FEDERATED auth fails
+/// with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` is
+/// still freed. See `CStreamAuth` for ownership and
 /// `zerobus_sdk_create_persistent_stream` for the other arguments. The SDK
 /// must remain alive for the call; non-null input pointers must be valid.
 #[no_mangle]

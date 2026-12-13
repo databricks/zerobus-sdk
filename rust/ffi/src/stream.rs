@@ -2660,7 +2660,8 @@ pub extern "C" fn zerobus_get_default_config(out: *mut CStreamConfigurationOptio
 
 // Keep this after the gRPC creates to preserve cbindgen type declaration order.
 /// Creates an Arrow Flight stream using `auth`. `schema_ipc_bytes` must encode
-/// an IPC stream with only a schema. PAT is rejected by the core. See
+/// an IPC stream with only a schema. A PAT auth fails with non-retryable
+/// `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` is still freed. See
 /// `CStreamAuth` for ownership. The SDK must remain alive for the call;
 /// non-null input pointers must be valid.
 #[no_mangle]
