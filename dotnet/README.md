@@ -415,9 +415,11 @@ See [`examples/JsonTls`](https://github.com/databricks/zerobus-sdk/tree/main/dot
 #### Token cache
 
 Tokens minted by the built-in OAuth and federated authentication paths are
-cached and reused until near expiry. This is enabled by default; call
-`TokenCacheEnabled(false)` to mint a fresh token for every stream creation.
-Personal access token authentication is unaffected.
+cached per table and reused across stream creations and recoveries until near
+expiry. Tokens are shared only across streams of the same `ZerobusSdk`, so reuse
+the SDK. This is enabled by default; call `TokenCacheEnabled(false)` to mint a
+fresh token for every stream creation and recovery. Personal access token
+authentication and `IHeadersProvider` streams are unaffected.
 
 By default a cached token is refreshed 5 minutes before its expiry. Call
 `TokenRefreshBuffer` with a `TimeSpan` to change the lead time. The real lead

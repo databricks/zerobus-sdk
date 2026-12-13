@@ -194,10 +194,13 @@ public sealed class ZerobusSdkBuilder : IDisposable
 
     /// <summary>
     /// Controls whether tokens minted by the built-in OAuth and federated
-    /// authentication paths are cached and reused until near expiry. This is
-    /// enabled by default. Pass <see langword="false"/> to mint a fresh token
-    /// for every stream creation. Has no effect on personal access token
-    /// authentication, which sends a fixed token.
+    /// authentication paths are cached per table and reused across stream
+    /// creations and recoveries until near expiry. This is enabled by default.
+    /// Pass <see langword="false"/> to mint a fresh token for every stream
+    /// creation and recovery. Tokens are shared only across streams of the
+    /// same <see cref="ZerobusSdk"/>, so reuse the SDK. Has no effect on
+    /// personal access token authentication or <see cref="IHeadersProvider"/>
+    /// streams.
     /// </summary>
     /// <param name="enabled">Whether to cache authentication tokens.</param>
     /// <returns>This builder, for chaining.</returns>
@@ -214,7 +217,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// default is 5 minutes. The real lead time is capped at half the cached
     /// token's lifetime, and only applies when token caching is enabled.
     /// Sub-millisecond parts are truncated. Has no effect on personal access
-    /// token authentication.
+    /// token authentication or <see cref="IHeadersProvider"/> streams.
     /// </summary>
     /// <param name="buffer">The refresh lead time. Must be zero or greater; zero refreshes only at expiry.</param>
     /// <returns>This builder, for chaining.</returns>
