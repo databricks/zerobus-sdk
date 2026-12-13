@@ -832,7 +832,7 @@ public sealed class ZerobusSdk : IDisposable
 
     /// <summary>
     /// Creates a new JSON or Protocol Buffer stream that authenticates with
-    /// <paramref name="auth"/> (Beta).
+    /// <paramref name="auth"/>.
     /// </summary>
     /// <param name="tableProperties">Table properties including name and optional protobuf descriptor.</param>
     /// <param name="auth">How the stream authenticates.</param>
@@ -885,7 +885,7 @@ public sealed class ZerobusSdk : IDisposable
 
     /// <summary>
     /// Asynchronously creates a new JSON or Protocol Buffer stream that
-    /// authenticates with <paramref name="auth"/> (Beta).
+    /// authenticates with <paramref name="auth"/>.
     /// </summary>
     /// <param name="tableProperties">Table properties including name and optional protobuf descriptor.</param>
     /// <param name="auth">How the stream authenticates.</param>
@@ -918,7 +918,7 @@ public sealed class ZerobusSdk : IDisposable
     }
 
     /// <summary>
-    /// Creates a JSON-only stream that authenticates with <paramref name="auth"/> (Beta).
+    /// Creates a JSON-only stream that authenticates with <paramref name="auth"/>.
     /// This factory sets <see cref="StreamConfigurationOptions.RecordType"/> to
     /// <see cref="RecordType.Json"/> automatically.
     /// </summary>
@@ -952,7 +952,7 @@ public sealed class ZerobusSdk : IDisposable
 
     /// <summary>
     /// Asynchronously creates a JSON-only stream that authenticates with
-    /// <paramref name="auth"/> (Beta). This factory sets
+    /// <paramref name="auth"/>. This factory sets
     /// <see cref="StreamConfigurationOptions.RecordType"/> to
     /// <see cref="RecordType.Json"/> automatically.
     /// </summary>
@@ -986,7 +986,7 @@ public sealed class ZerobusSdk : IDisposable
     }
 
     /// <summary>
-    /// Creates a protobuf-only stream that authenticates with <paramref name="auth"/> (Beta).
+    /// Creates a protobuf-only stream that authenticates with <paramref name="auth"/>.
     /// This factory sets <see cref="StreamConfigurationOptions.RecordType"/> to
     /// <see cref="RecordType.Proto"/> automatically.
     /// </summary>
@@ -1025,7 +1025,7 @@ public sealed class ZerobusSdk : IDisposable
 
     /// <summary>
     /// Asynchronously creates a protobuf-only stream that authenticates with
-    /// <paramref name="auth"/> (Beta). This factory sets
+    /// <paramref name="auth"/>. This factory sets
     /// <see cref="StreamConfigurationOptions.RecordType"/> to
     /// <see cref="RecordType.Proto"/> automatically.
     /// </summary>
