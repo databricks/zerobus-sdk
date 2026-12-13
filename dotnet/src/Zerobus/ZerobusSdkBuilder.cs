@@ -46,6 +46,8 @@ public sealed class ZerobusSdkBuilder : IDisposable
     private string? _applicationName;
     private string? _producerId;
     private bool? _connectionPerStream;
+    private bool? _tokenCacheEnabled;
+    private TimeSpan? _tokenRefreshBuffer;
     // TLS calls in call order, so the last call between DisableTls and a TLS setter wins.
     private readonly List<TlsStep> _tlsSteps = [];
 
@@ -187,6 +189,43 @@ public sealed class ZerobusSdkBuilder : IDisposable
     {
         ThrowIfConsumed();
         _connectionPerStream = enabled;
+        return this;
+    }
+
+    /// <summary>
+    /// Controls whether tokens minted by the built-in OAuth and federated
+    /// authentication paths are cached and reused until near expiry. This is
+    /// enabled by default. Pass <see langword="false"/> to mint a fresh token
+    /// for every stream creation. Has no effect on personal access token
+    /// authentication, which sends a fixed token.
+    /// </summary>
+    /// <param name="enabled">Whether to cache authentication tokens.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
+    public ZerobusSdkBuilder TokenCacheEnabled(bool enabled)
+    {
+        ThrowIfConsumed();
+        _tokenCacheEnabled = enabled;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets how long before a cached token's expiry it is refreshed. The
+    /// default is 5 minutes. The real lead time is capped at half the cached
+    /// token's lifetime, and only applies when token caching is enabled.
+    /// Sub-millisecond parts are truncated. Has no effect on personal access
+    /// token authentication.
+    /// </summary>
+    /// <param name="buffer">The refresh lead time. Must be zero or greater; zero refreshes only at expiry.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown if <paramref name="buffer"/> is negative.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
+    public ZerobusSdkBuilder TokenRefreshBuffer(TimeSpan buffer)
+    {
+        ThrowIfConsumed();
+        if (buffer < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(buffer), buffer, "The token refresh buffer must be zero or greater.");
+        _tokenRefreshBuffer = buffer;
         return this;
     }
 
@@ -427,6 +466,12 @@ public sealed class ZerobusSdkBuilder : IDisposable
                 NativeMethods.SdkBuilderProducerId(builderPtr, _producerId);
             if (_connectionPerStream.HasValue)
                 NativeMethods.SdkBuilderConnectionPerStream(builderPtr, _connectionPerStream.Value);
+            if (_tokenCacheEnabled.HasValue)
+                NativeMethods.SdkBuilderTokenCacheEnabled(builderPtr, _tokenCacheEnabled.Value);
+            if (_tokenRefreshBuffer.HasValue)
+                NativeMethods.SdkBuilderTokenRefreshBufferMs(
+                    builderPtr,
+                    (ulong)(_tokenRefreshBuffer.Value.Ticks / TimeSpan.TicksPerMillisecond));
             foreach (var step in _tlsSteps)
                 ApplyTlsStep(builderPtr, step);
         }

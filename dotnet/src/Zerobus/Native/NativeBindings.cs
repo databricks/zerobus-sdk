@@ -1069,6 +1069,16 @@ internal static partial class NativeMethods
         IntPtr builder,
         [MarshalAs(UnmanagedType.I1)] bool enabled);
 
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_token_cache_enabled")]
+    public static extern void SdkBuilderTokenCacheEnabled(
+        IntPtr builder,
+        [MarshalAs(UnmanagedType.I1)] bool enabled);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_token_refresh_buffer_ms")]
+    public static extern void SdkBuilderTokenRefreshBufferMs(
+        IntPtr builder,
+        ulong bufferMs);
+
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_disable_tls")]
     public static extern void SdkBuilderDisableTls(IntPtr builder);
 

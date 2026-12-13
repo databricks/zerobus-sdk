@@ -290,6 +290,8 @@ await using var sdk = ZerobusSdk.CreateBuilder()
 | `ApplicationName(name)` | Not set | Adds the application name to the `User-Agent`. See [User agent](#user-agent). |
 | `ProducerId(id)` | Not set | Adds a `producer/<id>` token to the `User-Agent`. See [User agent](#user-agent). |
 | `ConnectionPerStream(enabled)` | `true` | Gives each JSON or protobuf stream its own connection. See the text below. |
+| `TokenCacheEnabled(enabled)` | `true` | Caches OAuth and federated tokens and reuses them until near expiry. See [Token cache](#token-cache). |
+| `TokenRefreshBuffer(buffer)` | 5 minutes | Sets how long before expiry a cached token is refreshed. See [Token cache](#token-cache). |
 | `DisableTls()` | TLS on | Turns TLS off for the gRPC connection. See [TLS settings](#tls-settings). |
 | `TlsCaCertificatePem`, `TlsCaCertificateFile`, `TlsClientIdentityPem`, `TlsClientIdentityFiles`, `TlsDomainName`, `TlsWithoutNativeRoots` | System CA certificates | Set the CA certificates, client identity, server name and trust roots. See [TLS settings](#tls-settings). |
 
@@ -409,6 +411,18 @@ settings the SDK cannot read or use still fail stream creation.
 With TLS disabled, stream creation works only for an `http://` endpoint. An
 endpoint with no scheme becomes `https://` at build, so stream creation fails.
 See [`examples/JsonTls`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonTls) for a runnable version.
+
+#### Token cache
+
+Tokens minted by the built-in OAuth and federated authentication paths are
+cached and reused until near expiry. This is enabled by default; call
+`TokenCacheEnabled(false)` to mint a fresh token for every stream creation.
+Personal access token authentication is unaffected.
+
+By default a cached token is refreshed 5 minutes before its expiry. Call
+`TokenRefreshBuffer` with a `TimeSpan` to change the lead time. The real lead
+time is capped at half the cached token's lifetime; `TimeSpan.Zero` refreshes
+only at expiry.
 
 #### `CreateJsonStream`
 

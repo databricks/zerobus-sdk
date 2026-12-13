@@ -175,6 +175,11 @@
   removes reconnect retries) or disabling recovery (no reconnects). Temporary
   headers-provider errors on the first open use this limit too, even when recovery
   is off.
+- Added `ZerobusSdkBuilder.TokenCacheEnabled(bool)` and
+  `ZerobusSdkBuilder.TokenRefreshBuffer(TimeSpan)` to control caching of tokens
+  minted by the built-in OAuth and federated authentication paths. Caching is
+  enabled by default with a 5-minute refresh lead time, capped at half the
+  token's lifetime. Personal access token authentication is unaffected.
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
