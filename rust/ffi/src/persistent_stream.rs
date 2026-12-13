@@ -14,7 +14,7 @@
 //! `ZEROBUS_EOS` before including `zerobus.h` to declare these items.
 
 use crate::common::*;
-use crate::stream::clone_sdk_arc;
+use crate::stream::{clone_sdk_arc, StreamAuthOwner, StreamCreateAuth};
 use databricks_zerobus_ingest_sdk::{
     EncodedRecord, HeadersProvider, OffsetId, PersistentStream, PersistentStreamBuilder,
     ZerobusError, ZerobusResult, ZerobusSdk,
@@ -62,6 +62,8 @@ enum PersistentAuth {
         client_secret: String,
     },
     HeadersProvider(Arc<dyn HeadersProvider>),
+    #[cfg(feature = "pat-auth")]
+    PersonalAccessToken(String),
 }
 
 /// Parsed inputs for a persistent stream open.
@@ -178,6 +180,8 @@ async fn open_persistent_stream(
             client_secret,
         } => base.oauth(client_id, client_secret),
         PersistentAuth::HeadersProvider(provider) => base.headers_provider(provider),
+        #[cfg(feature = "pat-auth")]
+        PersistentAuth::PersonalAccessToken(token) => base.personal_access_token(token),
     };
 
     let builder = match record_type {
@@ -271,6 +275,86 @@ fn finish_open(
             ptr::null_mut()
         }
     }
+}
+
+/// Creates or resumes a persistent stream using `auth`. FEDERATED is not
+/// supported. See `CStreamAuth` for ownership and
+/// `zerobus_sdk_create_persistent_stream` for the other arguments. The SDK
+/// must remain alive for the call; non-null input pointers must be valid.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
+    sdk: *mut CZerobusSdk,
+    table_name: *const c_char,
+    descriptor_proto_bytes: *const u8,
+    descriptor_proto_len: usize,
+    auth: *const CStreamAuth,
+    resume_stream_id: *const c_char,
+    options: *const CStreamConfigurationOptions,
+    result: *mut CResult,
+) -> *mut CZerobusPersistentStream {
+    let auth_is_null = auth.is_null();
+    let auth = unsafe { StreamAuthOwner::read(auth) };
+    ffi_guard(result, ptr::null_mut(), move || {
+        let mut auth_owner = match auth {
+            Ok(auth) => auth,
+            Err(msg) => {
+                write_error_code(result, msg, false, input_error_code(auth_is_null));
+                return ptr::null_mut();
+            }
+        };
+        let auth = match unsafe { auth_owner.prepare_auth() } {
+            Ok(auth) => auth,
+            Err(err) => {
+                write_result(result, err);
+                return ptr::null_mut();
+            }
+        };
+        let auth = match auth {
+            StreamCreateAuth::OAuth {
+                client_id,
+                client_secret,
+            } => PersistentAuth::OAuth {
+                client_id,
+                client_secret,
+            },
+            StreamCreateAuth::HeadersProvider { headers_provider } => {
+                PersistentAuth::HeadersProvider(headers_provider)
+            }
+            #[cfg(feature = "pat-auth")]
+            StreamCreateAuth::PersonalAccessToken { token } => {
+                PersistentAuth::PersonalAccessToken(token)
+            }
+            StreamCreateAuth::Federated(_) => {
+                write_invalid_argument(
+                    result,
+                    "federated auth is not supported for persistent streams",
+                    false,
+                );
+                return ptr::null_mut();
+            }
+        };
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(sdk) => sdk,
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return ptr::null_mut();
+            }
+        };
+        let res = RUNTIME.block_on(async {
+            let request = unsafe {
+                parse_open_request(
+                    table_name,
+                    descriptor_proto_bytes,
+                    descriptor_proto_len,
+                    resume_stream_id,
+                    options,
+                )
+            }?;
+            drop(auth_owner);
+            open_persistent_stream(sdk_ref, request, auth).await
+        });
+        finish_open(result, res, &[table_name])
+    })
 }
 
 /// Creates a persistent stream with OAuth client credentials, or resumes one.
