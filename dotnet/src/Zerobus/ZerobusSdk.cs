@@ -822,6 +822,246 @@ public sealed class ZerobusSdk : IDisposable
     }
 
     /// <summary>
+    /// Creates a new JSON or Protocol Buffer stream that authenticates with
+    /// <paramref name="auth"/> (Beta).
+    /// </summary>
+    /// <param name="tableProperties">Table properties including name and optional protobuf descriptor.</param>
+    /// <param name="auth">How the stream authenticates.</param>
+    /// <param name="options">
+    /// Stream configuration options. Pass <c>null</c> or omit to use defaults.
+    /// </param>
+    /// <returns>A new <see cref="ZerobusStream"/> ready for record ingestion.</returns>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the stream cannot be created (auth failure, invalid table, etc.).
+    /// </exception>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="tableProperties"/> or <paramref name="auth"/> is null.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    /// <example>
+    /// <code>
+    /// using var stream = sdk.CreateStream(
+    ///     new TableProperties("catalog.schema.table"),
+    ///     StreamAuth.OAuth(clientId, clientSecret));
+    /// </code>
+    /// </example>
+    public ZerobusStream CreateStream(
+        TableProperties tableProperties,
+        StreamAuth auth,
+        StreamConfigurationOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(auth);
+
+        return CreateStreamWithAuthCore(tableProperties, auth, options);
+    }
+
+    /// <summary>
+    /// Asynchronously creates a new JSON or Protocol Buffer stream that
+    /// authenticates with <paramref name="auth"/> (Beta).
+    /// </summary>
+    /// <param name="tableProperties">Table properties including name and optional protobuf descriptor.</param>
+    /// <param name="auth">How the stream authenticates.</param>
+    /// <param name="options">
+    /// Stream configuration options. Pass <c>null</c> or omit to use defaults.
+    /// </param>
+    /// <returns>A task that completes with a new <see cref="ZerobusStream"/>.</returns>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the stream cannot be created (auth failure, invalid table, etc.).
+    /// </exception>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="tableProperties"/> or <paramref name="auth"/> is null.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    public Task<ZerobusStream> CreateStreamAsync(
+        TableProperties tableProperties,
+        StreamAuth auth,
+        StreamConfigurationOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(auth);
+
+        return CreateStreamWithAuthCoreAsync(tableProperties, auth, options);
+    }
+
+    /// <summary>
+    /// Creates a JSON-only stream that authenticates with <paramref name="auth"/> (Beta).
+    /// This factory sets <see cref="StreamConfigurationOptions.RecordType"/> to
+    /// <see cref="RecordType.Json"/> automatically.
+    /// </summary>
+    /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
+    /// <param name="auth">How the stream authenticates.</param>
+    /// <param name="options">Optional stream configuration overrides.</param>
+    /// <returns>A new <see cref="JsonZerobusStream"/> ready for JSON ingestion.</returns>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the stream cannot be created (auth failure, invalid table, etc.).
+    /// </exception>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="tableName"/> or <paramref name="auth"/> is null.
+    /// </exception>
+    public JsonZerobusStream CreateJsonStream(
+        string tableName,
+        StreamAuth auth,
+        StreamConfigurationOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(tableName);
+        ArgumentNullException.ThrowIfNull(auth);
+
+        var stream = CreateStreamWithAuthCore(
+            new TableProperties(tableName),
+            auth,
+            NormalizeStreamOptions(options, RecordType.Json));
+
+        return new JsonZerobusStream(stream);
+    }
+
+    /// <summary>
+    /// Asynchronously creates a JSON-only stream that authenticates with
+    /// <paramref name="auth"/> (Beta). This factory sets
+    /// <see cref="StreamConfigurationOptions.RecordType"/> to
+    /// <see cref="RecordType.Json"/> automatically.
+    /// </summary>
+    /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
+    /// <param name="auth">How the stream authenticates.</param>
+    /// <param name="options">Optional stream configuration overrides.</param>
+    /// <returns>A task that completes with a new <see cref="JsonZerobusStream"/>.</returns>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the stream cannot be created (auth failure, invalid table, etc.).
+    /// </exception>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="tableName"/> or <paramref name="auth"/> is null.
+    /// </exception>
+    public async Task<JsonZerobusStream> CreateJsonStreamAsync(
+        string tableName,
+        StreamAuth auth,
+        StreamConfigurationOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(tableName);
+        ArgumentNullException.ThrowIfNull(auth);
+
+        var stream = await CreateStreamWithAuthCoreAsync(
+                new TableProperties(tableName),
+                auth,
+                NormalizeStreamOptions(options, RecordType.Json))
+            .ConfigureAwait(false);
+
+        return new JsonZerobusStream(stream);
+    }
+
+    /// <summary>
+    /// Creates a protobuf-only stream that authenticates with <paramref name="auth"/> (Beta).
+    /// This factory sets <see cref="StreamConfigurationOptions.RecordType"/> to
+    /// <see cref="RecordType.Proto"/> automatically.
+    /// </summary>
+    /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
+    /// <param name="descriptorProto">Serialized protobuf descriptor for the target table schema.</param>
+    /// <param name="auth">How the stream authenticates.</param>
+    /// <param name="options">Optional stream configuration overrides.</param>
+    /// <returns>A new <see cref="ProtoZerobusStream"/> ready for protobuf ingestion.</returns>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the stream cannot be created (auth failure, invalid table, etc.).
+    /// </exception>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="tableName"/>, <paramref name="descriptorProto"/> or
+    /// <paramref name="auth"/> is null.
+    /// </exception>
+    public ProtoZerobusStream CreateProtoStream(
+        string tableName,
+        byte[] descriptorProto,
+        StreamAuth auth,
+        StreamConfigurationOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(tableName);
+        ArgumentNullException.ThrowIfNull(descriptorProto);
+        ArgumentNullException.ThrowIfNull(auth);
+
+        var stream = CreateStreamWithAuthCore(
+            new TableProperties(tableName, descriptorProto),
+            auth,
+            NormalizeStreamOptions(options, RecordType.Proto));
+
+        return new ProtoZerobusStream(stream);
+    }
+
+    /// <summary>
+    /// Asynchronously creates a protobuf-only stream that authenticates with
+    /// <paramref name="auth"/> (Beta). This factory sets
+    /// <see cref="StreamConfigurationOptions.RecordType"/> to
+    /// <see cref="RecordType.Proto"/> automatically.
+    /// </summary>
+    /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
+    /// <param name="descriptorProto">Serialized protobuf descriptor for the target table schema.</param>
+    /// <param name="auth">How the stream authenticates.</param>
+    /// <param name="options">Optional stream configuration overrides.</param>
+    /// <returns>A task that completes with a new <see cref="ProtoZerobusStream"/>.</returns>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the stream cannot be created (auth failure, invalid table, etc.).
+    /// </exception>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="tableName"/>, <paramref name="descriptorProto"/> or
+    /// <paramref name="auth"/> is null.
+    /// </exception>
+    public async Task<ProtoZerobusStream> CreateProtoStreamAsync(
+        string tableName,
+        byte[] descriptorProto,
+        StreamAuth auth,
+        StreamConfigurationOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(tableName);
+        ArgumentNullException.ThrowIfNull(descriptorProto);
+        ArgumentNullException.ThrowIfNull(auth);
+
+        var stream = await CreateStreamWithAuthCoreAsync(
+                new TableProperties(tableName, descriptorProto),
+                auth,
+                NormalizeStreamOptions(options, RecordType.Proto))
+            .ConfigureAwait(false);
+
+        return new ProtoZerobusStream(stream);
+    }
+
+    private ZerobusStream CreateStreamWithAuthCore(
+        TableProperties tableProperties,
+        StreamAuth auth,
+        StreamConfigurationOptions? options)
+    {
+        ValidateStreamConfiguration(tableProperties, options);
+
+        var nativeOpts = NativeInterop.ConvertConfig(options);
+
+        var streamPtr = NativeInterop.SdkCreateStreamWithAuth(
+            _ptr,
+            tableProperties.TableName,
+            tableProperties.DescriptorProto ?? [],
+            auth,
+            ref nativeOpts);
+
+        return new ZerobusStream(streamPtr);
+    }
+
+    private async Task<ZerobusStream> CreateStreamWithAuthCoreAsync(
+        TableProperties tableProperties,
+        StreamAuth auth,
+        StreamConfigurationOptions? options)
+    {
+        ValidateStreamConfiguration(tableProperties, options);
+
+        var nativeOpts = NativeInterop.ConvertConfig(options);
+
+        var streamPtr = await NativeInterop.SdkCreateStreamWithAuthAsync(
+                _ptr,
+                tableProperties.TableName,
+                tableProperties.DescriptorProto ?? [],
+                auth,
+                ref nativeOpts)
+            .ConfigureAwait(false);
+
+        return new ZerobusStream(streamPtr);
+    }
+
+    /// <summary>
     /// Recreates a JSON or Protocol Buffer stream from an existing stream.
     /// This is used for recovery scenarios where a stream needs to be re-established
     /// using the existing stream's configuration and state.
