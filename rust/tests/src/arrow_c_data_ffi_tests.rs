@@ -1766,8 +1766,8 @@ mod ffi_async_tests {
     #[tokio::test]
     async fn ffi_recreate_replays_unacked_ipc_and_user_data_outlives_source(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Sync and async recreate both free the source before the new stream
-        // sends. The source's user_data must outlive that free.
+        // Both runs free the source before flushing the new stream. The
+        // source's user_data must outlive that free.
         for asynchronous in [false, true] {
             let (server, url) = start_mock_flight_server().await?;
             server
