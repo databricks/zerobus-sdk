@@ -74,7 +74,8 @@ public sealed class ZerobusSdk : IDisposable
     /// The native log callback is one per process, so the factory is
     /// process-wide too. Do not set it per SDK instance or per stream. When this
     /// call returns, the old factory gets no more log calls; you may then
-    /// dispose it. Records still queued go to the factory current at delivery;
+    /// dispose it. Call <c>SetLoggerFactory(null)</c> before you dispose the
+    /// factory that is set. Records still queued go to the factory current at delivery;
     /// after an unset they are dropped. Spans made while a factory was set
     /// print their later events without span context.
     /// </para>

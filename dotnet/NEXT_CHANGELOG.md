@@ -59,8 +59,9 @@
 - Added `ZerobusSdk.SetLoggerFactory(ILoggerFactory?)` to route the Rust core
   logs into your `Microsoft.Extensions.Logging` pipeline. The factory is
   process-wide; pass `null` to go back to stderr and `RUST_LOG`. This adds a
-  dependency on Microsoft.Extensions.Logging.Abstractions 10.x. Apps on an
-  older version move up to 10.x for Microsoft.Extensions.Logging.Abstractions,
+  dependency on Microsoft.Extensions.Logging.Abstractions 10.x. Apps on older
+  versions of these packages move up to 10.x:
+  Microsoft.Extensions.Logging.Abstractions,
   Microsoft.Extensions.DependencyInjection.Abstractions and, on .NET 8,
   System.Diagnostics.DiagnosticSource.
 - JSON and protobuf streams now use a dedicated gRPC connection by default.

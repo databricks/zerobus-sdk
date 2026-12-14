@@ -764,6 +764,7 @@ Error. Two consequences:
   There are no scopes and no structured state.
 - When `SetLoggerFactory` returns, the old factory gets no more calls; you may
   then dispose it.
+- Call `SetLoggerFactory(null)` before you dispose the factory that is set.
 - The call waits for a running log call. Do not call it while you hold a lock
   that your provider takes, or from a thread that your provider waits for.
 - After an unset, queued records are dropped. Spans made while a factory was
@@ -941,7 +942,8 @@ dotnet/
 │           ├── NativeBindings.cs              # Raw DllImport declarations
 │           ├── NativeInterop.cs               # Safe wrappers + marshalling
 │           ├── HeadersProviderBridge.cs       # Managed→native callback bridge
-│           └── IdpTokenBridge.cs              # Managed→native IdP token bridge
+│           ├── IdpTokenBridge.cs              # Managed→native IdP token bridge
+│           └── NativeLogBridge.cs             # Native logs → ILoggerFactory
 ├── tests/
 │   ├── Zerobus.Tests/                         # Unit tests (NUnit)
 │   └── Zerobus.IntegrationTests/              # Integration tests (NUnit + gRPC mock)
