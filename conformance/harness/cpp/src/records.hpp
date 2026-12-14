@@ -19,10 +19,12 @@ namespace zb_harness {
 
 class RecordSchema {
  public:
-  // Decodes a serialized google.protobuf.DescriptorProto and builds a message
-  // type from it. Returns nullptr and sets *error on failure.
-  static std::unique_ptr<RecordSchema> FromDescriptorProto(
-      const std::string& descriptor_proto_bytes, std::string* error);
+  // Resolve the first message in a serialized google.protobuf.FileDescriptorProto.
+  static std::unique_ptr<RecordSchema> FromFileDescriptorProto(
+      const std::string& file_descriptor_proto_bytes, std::string* error);
+
+  // The SDK requires the bare message descriptor.
+  std::string DescriptorProtoBytes() const;
 
   ~RecordSchema();
   RecordSchema(const RecordSchema&) = delete;

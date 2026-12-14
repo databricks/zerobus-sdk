@@ -57,7 +57,7 @@ message CreateStreamRequest {
   string server_endpoint = 3;
   string table_path = 4;
   // Schema artifact, populated per format:
-  bytes descriptor_proto_bytes = 5;  // PROTO: serialized google.protobuf.DescriptorProto
+  bytes file_descriptor_proto_bytes = 5;  // PROTO: serialized google.protobuf.FileDescriptorProto for the schema's whole file (package + syntax=proto3)
   string avro_schema_json = 6;       // AVRO: Avro writer schema JSON
   bytes arrow_schema_ipc = 7;        // ARROW: an Arrow IPC stream carrying just the schema (schema message + EOS)
 }
