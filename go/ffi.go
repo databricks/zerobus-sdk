@@ -321,6 +321,19 @@ extern const char* zerobus_persistent_stream_id(CZerobusPersistentStream* stream
 extern bool zerobus_persistent_stream_resume_watermark(CZerobusPersistentStream* stream, int64_t* out);
 extern void zerobus_persistent_stream_free(CZerobusPersistentStream* stream);
 
+// Protobuf schema built from Unity Catalog table metadata.
+typedef struct CZerobusProtoSchema CZerobusProtoSchema;
+
+extern CZerobusProtoSchema* zerobus_proto_schema_from_uc_json(const char* uc_table_json, CResult* result);
+extern const uint8_t* zerobus_proto_schema_descriptor_bytes(const CZerobusProtoSchema* schema, uintptr_t* out_len);
+extern bool zerobus_proto_schema_encode_json(const CZerobusProtoSchema* schema,
+                                             const char* record_json,
+                                             uint8_t** out_data,
+                                             uintptr_t* out_len,
+                                             CResult* result);
+extern void zerobus_free_proto_bytes(uint8_t* data, uintptr_t len);
+extern void zerobus_proto_schema_free(CZerobusProtoSchema* schema);
+
 */
 import "C"
 import (
@@ -819,25 +832,35 @@ func streamFree(ptr unsafe.Pointer) {
 	}
 }
 
+// emptyProtoRecord gives a zero-length protobuf record an address. A message
+// with every field unset encodes to zero bytes, and the single-record FFI calls
+// take a nil data pointer as an error.
+var emptyProtoRecord byte
+
+// pinnedProtoRecord returns the pointer and length of one protobuf record for a
+// single-record FFI call, and pins the record in pinner.
+func pinnedProtoRecord(data []byte, pinner *runtime.Pinner) (*C.uint8_t, C.size_t) {
+	if len(data) == 0 {
+		return (*C.uint8_t)(unsafe.Pointer(&emptyProtoRecord)), 0
+	}
+	cData := (*C.uint8_t)(unsafe.SliceData(data))
+	pinner.Pin(cData)
+	return cData, C.size_t(len(data))
+}
+
 // streamIngestProtoRecord ingests a protobuf record
 // Returns the offset directly
 func streamIngestProtoRecord(streamPtr unsafe.Pointer, data []byte) (int64, error) {
-	if len(data) == 0 {
-		return -1, &ZerobusError{Message: "empty data", IsRetryable: false}
-	}
-
 	// Pin the data to prevent GC from moving it while Rust reads it
 	var pinner runtime.Pinner
 	defer pinner.Unpin()
-
-	cData := (*C.uint8_t)(unsafe.SliceData(data))
-	pinner.Pin(cData)
+	cData, cLen := pinnedProtoRecord(data, &pinner)
 
 	var cres C.CResult
 	offset := C.zerobus_stream_ingest_proto_record(
 		(*C.CZerobusStream)(streamPtr),
 		cData,
-		C.size_t(len(data)),
+		cLen,
 		&cres,
 	)
 
@@ -871,21 +894,15 @@ func streamIngestJSONRecord(streamPtr unsafe.Pointer, jsonData string) (int64, e
 // streamIngestProtoRecordNowait ingests a protobuf record without waiting (fire-and-forget).
 // Returns immediately; ingestion errors are silently ignored by the background task.
 func streamIngestProtoRecordNowait(streamPtr unsafe.Pointer, data []byte) error {
-	if len(data) == 0 {
-		return &ZerobusError{Message: "empty data", IsRetryable: false}
-	}
-
 	var pinner runtime.Pinner
 	defer pinner.Unpin()
-
-	cData := (*C.uint8_t)(unsafe.SliceData(data))
-	pinner.Pin(cData)
+	cData, cLen := pinnedProtoRecord(data, &pinner)
 
 	var cres C.CResult
 	C.zerobus_stream_ingest_proto_record_nowait(
 		(*C.CZerobusStream)(streamPtr),
 		cData,
-		C.size_t(len(data)),
+		cLen,
 		&cres,
 	)
 
@@ -1197,22 +1214,16 @@ func streamClose(streamPtr unsafe.Pointer) error {
 // persistentIngestProtoRecord ingests a protobuf record
 // Returns the offset directly
 func persistentIngestProtoRecord(streamPtr unsafe.Pointer, data []byte) (int64, error) {
-	if len(data) == 0 {
-		return -1, &ZerobusError{Message: "empty data", IsRetryable: false}
-	}
-
 	// Pin the data to prevent GC from moving it while Rust reads it
 	var pinner runtime.Pinner
 	defer pinner.Unpin()
-
-	cData := (*C.uint8_t)(unsafe.SliceData(data))
-	pinner.Pin(cData)
+	cData, cLen := pinnedProtoRecord(data, &pinner)
 
 	var cres C.CResult
 	offset := C.zerobus_persistent_stream_ingest_proto_record(
 		(*C.CZerobusPersistentStream)(streamPtr),
 		cData,
-		C.size_t(len(data)),
+		cLen,
 		&cres,
 	)
 
@@ -1525,4 +1536,75 @@ func persistentFree(streamPtr unsafe.Pointer) {
 	if streamPtr != nil {
 		C.zerobus_persistent_stream_free((*C.CZerobusPersistentStream)(streamPtr))
 	}
+}
+
+// protoSchemaFromUCJSON builds a native protobuf schema from Unity Catalog
+// table metadata JSON. Free the handle with protoSchemaFree.
+func protoSchemaFromUCJSON(ucTableJSON string) (unsafe.Pointer, error) {
+	cJSON, err := cStringNoNUL(ucTableJSON, "Unity Catalog table JSON")
+	if err != nil {
+		return nil, err
+	}
+	defer C.free(unsafe.Pointer(cJSON))
+
+	var cres C.CResult
+	ptr := C.zerobus_proto_schema_from_uc_json(cJSON, &cres)
+	if ptr == nil {
+		if err := ffiResult(cres); err != nil {
+			return nil, err
+		}
+		return nil, &ZerobusError{Message: "failed to build proto schema from Unity Catalog JSON", IsRetryable: false}
+	}
+	return unsafe.Pointer(ptr), nil
+}
+
+// protoSchemaDescriptorBytes copies the serialized DescriptorProto out of the
+// native schema, which owns the original.
+func protoSchemaDescriptorBytes(schemaPtr unsafe.Pointer) []byte {
+	var n C.uintptr_t
+	data := C.zerobus_proto_schema_descriptor_bytes((*C.CZerobusProtoSchema)(schemaPtr), &n)
+	if data == nil || n == 0 {
+		return nil
+	}
+	return C.GoBytes(unsafe.Pointer(data), C.int(n))
+}
+
+// protoSchemaEncodeJSON encodes one JSON record to protobuf bytes, copied into
+// Go memory. The FFI buffer is freed before returning.
+func protoSchemaEncodeJSON(schemaPtr unsafe.Pointer, recordJSON string) ([]byte, error) {
+	cJSON, err := cStringNoNUL(recordJSON, "JSON record")
+	if err != nil {
+		return nil, err
+	}
+	defer C.free(unsafe.Pointer(cJSON))
+
+	var data *C.uint8_t
+	var n C.uintptr_t
+	var cres C.CResult
+	ok := C.zerobus_proto_schema_encode_json((*C.CZerobusProtoSchema)(schemaPtr), cJSON, &data, &n, &cres)
+	if !ok {
+		if err := ffiResult(cres); err != nil {
+			return nil, err
+		}
+		return nil, &ZerobusError{Message: "failed to encode JSON record", IsRetryable: false}
+	}
+	// An all-default record encodes to zero bytes, and its buffer must still be freed.
+	defer C.zerobus_free_proto_bytes(data, n)
+	return C.GoBytes(unsafe.Pointer(data), C.int(n)), nil
+}
+
+// protoSchemaFree releases a native protobuf schema.
+func protoSchemaFree(schemaPtr unsafe.Pointer) {
+	if schemaPtr != nil {
+		C.zerobus_proto_schema_free((*C.CZerobusProtoSchema)(schemaPtr))
+	}
+}
+
+// cStringNoNUL is C.CString for input that must reach the FFI whole. C.CString
+// would end the string at a NUL byte and pass on only its prefix.
+func cStringNoNUL(s, what string) (*C.char, error) {
+	if strings.IndexByte(s, 0) >= 0 {
+		return nil, &ZerobusError{Message: what + " contains a NUL byte", IsRetryable: false}
+	}
+	return C.CString(s), nil
 }
