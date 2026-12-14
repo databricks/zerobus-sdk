@@ -209,6 +209,34 @@ internal static class FfiFeature
 }
 
 /// <summary>
+/// Log severity values passed to <c>zerobus_set_log_callback</c> and carried in
+/// <see cref="CLogRecord"/>. Lower values are more severe.
+/// Matches the CLogLevel_* defines in zerobus.h.
+/// </summary>
+internal static class CLogLevel
+{
+    internal const int Error = 1;
+    internal const int Warn = 2;
+    internal const int Info = 3;
+    internal const int Debug = 4;
+    internal const int Trace = 5;
+}
+
+/// <summary>
+/// A log record delivered to the log callback. The <c>target</c> and
+/// <c>message</c> strings are valid only during the callback.
+/// Matches: typedef struct CLogRecord { uintptr_t struct_size; CLogLevel level; const char* target; const char* message; }
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct CLogRecord
+{
+    public nuint StructSize;
+    public int Level;
+    public IntPtr Target;   // const char*
+    public IntPtr Message;  // const char*
+}
+
+/// <summary>
 /// Callback signature for the headers provider.
 /// Matches: void (*HeadersProviderCallback)(void* user_data, CHeaders* out)
 /// </summary>
@@ -732,6 +760,17 @@ internal static partial class NativeMethods
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_free_token")]
     public static extern void FreeToken(ref CZerobusToken token);
+
+    // --- Logging ---
+
+    /// <summary>
+    /// Sets or clears the process-wide log callback. <paramref name="minLevel"/>
+    /// must be a CLogLevel value (1-5), also when <paramref name="callback"/> is
+    /// NULL. Returns false and fills <paramref name="result"/> on failure.
+    /// </summary>
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_set_log_callback")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    internal static extern bool SetLogCallback(IntPtr callback, int minLevel, IntPtr userData, ref CResult result);
 
     // --- Library version and ABI ---
 

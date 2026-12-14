@@ -1,4 +1,5 @@
 using Databricks.Zerobus.Native;
+using Microsoft.Extensions.Logging;
 
 namespace Databricks.Zerobus;
 
@@ -61,6 +62,63 @@ public sealed class ZerobusSdk : IDisposable
     /// </code>
     /// </example>
     public static ZerobusSdkBuilder CreateBuilder() => new();
+
+    /// <summary>
+    /// Routes the Rust core log events of the whole process to
+    /// <paramref name="loggerFactory"/>. Process-wide; the last call wins.
+    /// Pass <c>null</c> to unregister; the native side then goes back to
+    /// stderr output controlled by <c>RUST_LOG</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The native log callback is one per process, so the factory is
+    /// process-wide too. Do not set it per SDK instance or per stream. When this
+    /// call returns, the old factory gets no more log calls; you may then
+    /// dispose it. Records still queued go to the factory current at delivery;
+    /// after an unset they are dropped.
+    /// </para>
+    /// <para>
+    /// Categories: core SDK events log under <c>Databricks.Zerobus.Core</c>
+    /// (with the native module path as suffix, for example
+    /// <c>Databricks.Zerobus.Core.stream.grpc.connection</c>). Native FFI events
+    /// log under <c>Databricks.Zerobus.Native</c> the same way. Any other
+    /// native target logs under <c>Databricks.Zerobus.Native</c> exactly.
+    /// </para>
+    /// <para>
+    /// Levels: native ERROR, WARN, INFO, DEBUG and TRACE map to
+    /// <see cref="LogLevel.Error"/>, <see cref="LogLevel.Warning"/>,
+    /// <see cref="LogLevel.Information"/>, <see cref="LogLevel.Debug"/> and
+    /// <see cref="LogLevel.Trace"/>. The native minimum level is probed once, at
+    /// set time, on the two root categories. Call this method again after a
+    /// logging configuration change. A child category that is more verbose than
+    /// its root has no effect until the root is raised too. If no level is
+    /// enabled, the callback still registers at Error, so stderr output stays
+    /// off.
+    /// </para>
+    /// <para>
+    /// Log calls come from one native thread (zerobus-ffi-log) through a bounded
+    /// queue (4096). A slow provider fills the queue; events then drop, with one
+    /// warning at most once per second. SDK IO threads never block on logging.
+    /// Records are text only: the message holds the event fields as key=value.
+    /// There are no scopes and no structured state.
+    /// </para>
+    /// <para>
+    /// Never call this method from a logging provider; it throws
+    /// <see cref="InvalidOperationException"/> there.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Called from inside a logging provider callback.
+    /// </exception>
+    /// <exception cref="ZerobusException">
+    /// Non-retryable, and permanent for the process: the native set failed. One
+    /// cause is another Rust library in the process that already installed a
+    /// global tracing subscriber. Another cause is a native library on the
+    /// search path without the <c>zerobus_set_log_callback</c> export; the
+    /// message names the zerobus-ffi version needed.
+    /// </exception>
+    public static void SetLoggerFactory(ILoggerFactory? loggerFactory) =>
+        NativeLogBridge.SetLoggerFactory(loggerFactory);
 
     /// <summary>
     /// Fetches the table-scoped OAuth token the SDK uses for its streams, e.g. for a Kafka
