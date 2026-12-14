@@ -15,8 +15,16 @@ import (
 // stream with RecordTypeProto.
 //
 // A ProtoSchema can be used from multiple goroutines. Free must not overlap
-// other calls on it.
+// other calls on it. Copies of a ProtoSchema share one schema, so Free on any
+// of them frees it for all.
 type ProtoSchema struct {
+	// A pointer, so that a copy of the struct cannot keep the native handle
+	// after Free or free it a second time.
+	state *protoSchemaState
+}
+
+// protoSchemaState owns the native schema. The finalizer is set on it.
+type protoSchemaState struct {
 	ptr        unsafe.Pointer
 	descriptor []byte
 }
@@ -51,30 +59,44 @@ type ProtoSchema struct {
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
+//	defer stream.Close()
 //
-//	record, err := schema.EncodeJSON(`{"id": 1, "ts": 1700000000000000}`)
-//	if err != nil {
+//	for _, row := range rows { // each row is one JSON record
+//	    record, err := schema.EncodeJSON(row)
+//	    if err != nil {
+//	        log.Fatal(err)
+//	    }
+//	    if _, err := stream.IngestRecordOffset(record); err != nil {
+//	        log.Fatal(err)
+//	    }
+//	}
+//	if err := stream.Flush(); err != nil {
 //	    log.Fatal(err)
 //	}
-//	offset, err := stream.IngestRecordOffset(record)
 func NewProtoSchemaFromUCJSON(ucTableJSON string) (*ProtoSchema, error) {
 	ptr, err := protoSchemaFromUCJSON(ucTableJSON)
 	if err != nil {
 		return nil, err
 	}
-	schema := &ProtoSchema{ptr: ptr, descriptor: protoSchemaDescriptorBytes(ptr)}
-	runtime.SetFinalizer(schema, (*ProtoSchema).Free)
-	return schema, nil
+	state := &protoSchemaState{ptr: ptr, descriptor: protoSchemaDescriptorBytes(ptr)}
+	runtime.SetFinalizer(state, (*protoSchemaState).free)
+	return &ProtoSchema{state: state}, nil
 }
 
 // DescriptorProto returns the serialized protobuf DescriptorProto of the table.
 // Set it as TableProperties.DescriptorProto. Each call returns a new copy.
 // Returns nil after Free.
+//
+// The descriptor is a proto2 message whose nullable fields also set
+// proto3_optional. protodesc.NewFile rejects that combination. To build a
+// protoreflect descriptor from these bytes, for example for dynamicpb, first
+// clear Proto3Optional on every field, nested messages included. The flag does
+// not change the wire format.
 func (p *ProtoSchema) DescriptorProto() []byte {
-	if p.descriptor == nil {
+	if p.state == nil || p.state.descriptor == nil {
 		return nil
 	}
-	return append([]byte(nil), p.descriptor...)
+	return append([]byte(nil), p.state.descriptor...)
 }
 
 // EncodeJSON encodes one JSON record into protobuf bytes for this schema. JSON
@@ -90,26 +112,36 @@ func (p *ProtoSchema) DescriptorProto() []byte {
 //
 // ARRAY is a JSON array, and MAP and STRUCT are JSON objects.
 //
+// A row with every column null encodes to zero bytes, which the ingest calls
+// accept as a record.
+//
 // Returns a non-retryable error if the record is not valid JSON, has a value
 // of the wrong type, or omits a non-nullable scalar or STRUCT column, at any
 // depth. An omitted non-nullable ARRAY or MAP encodes as empty.
 func (p *ProtoSchema) EncodeJSON(recordJSON string) ([]byte, error) {
-	if p.ptr == nil {
+	state := p.state
+	if state == nil || state.ptr == nil {
 		return nil, &ZerobusError{Message: "proto schema has been freed", IsRetryable: false}
 	}
-	data, err := protoSchemaEncodeJSON(p.ptr, recordJSON)
+	data, err := protoSchemaEncodeJSON(state.ptr, recordJSON)
 	// The FFI reads the schema for the whole call; keep the finalizer from freeing it.
-	runtime.KeepAlive(p)
+	runtime.KeepAlive(state)
 	return data, err
 }
 
 // Free releases the native schema. The schema cannot be used after Free, and
-// calling Free again does nothing. The garbage collector also calls it, but an
-// explicit call releases the memory sooner.
+// calling Free again does nothing. The garbage collector also frees the schema,
+// but an explicit call releases the memory sooner.
 func (p *ProtoSchema) Free() {
-	if p.ptr != nil {
-		protoSchemaFree(p.ptr)
-		p.ptr = nil
-		p.descriptor = nil
+	if p.state != nil {
+		p.state.free()
+	}
+}
+
+func (s *protoSchemaState) free() {
+	if s.ptr != nil {
+		protoSchemaFree(s.ptr)
+		s.ptr = nil
+		s.descriptor = nil
 	}
 }

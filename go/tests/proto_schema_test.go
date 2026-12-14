@@ -196,3 +196,44 @@ func TestProtoSchemaRecordsOnPersistentStream(t *testing.T) {
 		t.Fatalf("committed offset = %d (set %v), want 1", committed, ok)
 	}
 }
+
+// TestProtoSchemaAllNullRowOnPersistentStream checks that a row with every
+// column null, which encodes to zero bytes, can be ingested as a single record.
+func TestProtoSchemaAllNullRowOnPersistentStream(t *testing.T) {
+	env := newPersistentEnv(t)
+	schema, err := zerobus.NewProtoSchemaFromUCJSON(`{"name": "notes", "catalog_name": "main", "schema_name": "shop",
+		"columns": [{"name": "note", "type_name": "STRING", "nullable": true, "position": 0}]}`)
+	if err != nil {
+		t.Fatalf("NewProtoSchemaFromUCJSON: %v", err)
+	}
+	defer schema.Free()
+
+	opts := zerobus.DefaultStreamConfigurationOptions()
+	opts.Recovery = false
+	stream, err := env.sdk.CreatePersistentStreamWithHeadersProvider(
+		zerobus.TableProperties{TableName: testTableName, DescriptorProto: schema.DescriptorProto()},
+		&TestHeadersProvider{},
+		opts,
+	)
+	if err != nil {
+		t.Fatalf("create persistent stream: %v", err)
+	}
+	defer stream.Close()
+
+	record, err := schema.EncodeJSON(`{"note": null}`)
+	if err != nil {
+		t.Fatalf("EncodeJSON: %v", err)
+	}
+	if len(record) != 0 {
+		t.Fatalf("an all-null row encoded to % x; want no bytes", record)
+	}
+	if offset, err := stream.IngestRecordOffset(record); err != nil || offset != 0 {
+		t.Fatalf("ingest all-null row: offset=%d err=%v; want 0, nil", offset, err)
+	}
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	if committed, ok := env.grpc.PersistentCommittedOffset(stream.StreamID()); !ok || committed != 0 {
+		t.Fatalf("committed offset = %d (set %v), want 0", committed, ok)
+	}
+}

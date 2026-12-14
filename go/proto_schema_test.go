@@ -163,6 +163,41 @@ func TestProtoSchemaAfterFree(t *testing.T) {
 	requireNonRetryable(t, err, "freed")
 }
 
+// A copy of the struct must not keep the native handle after Free, or free it
+// a second time.
+func TestProtoSchemaCopySharesOwner(t *testing.T) {
+	schema, err := NewProtoSchemaFromUCJSON(testUCTableJSON)
+	if err != nil {
+		t.Fatalf("NewProtoSchemaFromUCJSON: %v", err)
+	}
+	copied := *schema
+
+	if got, err := copied.EncodeJSON(`{"id": 1}`); err != nil || !bytes.Equal(got, []byte{0x08, 1}) {
+		t.Fatalf("EncodeJSON on a copy = % x, %v; want 08 01, nil", got, err)
+	}
+
+	schema.Free()
+	if d := copied.DescriptorProto(); d != nil {
+		t.Errorf("DescriptorProto on a copy after Free = % x, want nil", d)
+	}
+	got, err := copied.EncodeJSON(`{"id": 1}`)
+	if got != nil {
+		t.Errorf("EncodeJSON on a copy after Free = % x, want nil", got)
+	}
+	requireNonRetryable(t, err, "freed")
+	copied.Free() // already freed through the original
+}
+
+func TestProtoSchemaZeroValue(t *testing.T) {
+	var schema ProtoSchema
+	if d := schema.DescriptorProto(); d != nil {
+		t.Errorf("DescriptorProto = % x, want nil", d)
+	}
+	_, err := schema.EncodeJSON(`{"id": 1}`)
+	requireNonRetryable(t, err, "freed")
+	schema.Free()
+}
+
 func TestProtoSchemaConcurrentEncode(t *testing.T) {
 	schema := newTestProtoSchema(t)
 

@@ -16,6 +16,12 @@
 
 ### Bug Fixes
 
+- `IngestRecordOffset`, `IngestRecordNowait` and the deprecated `IngestRecord` on
+  `ZerobusStream`, and `IngestRecordOffset` on `ZerobusPersistentStream`, now accept a
+  zero-length Protocol Buffer record instead of failing with `empty data`. A
+  message with every field unset encodes to zero bytes, so a row with every column
+  null could be ingested only in a batch.
+
 ### Documentation
 
 ### Internal Changes

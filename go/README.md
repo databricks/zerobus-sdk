@@ -290,12 +290,22 @@ stream, err := sdk.CreateStream(
 if err != nil {
     log.Fatal(err)
 }
+defer stream.Close()
 
-record, err := schema.EncodeJSON(`{"id": 1, "created_at": 1700000000000000}`)
-if err != nil {
+// rows holds one JSON record per row, such as
+// `{"id": 1, "created_at": 1700000000000000}`.
+for _, row := range rows {
+    record, err := schema.EncodeJSON(row)
+    if err != nil {
+        log.Fatal(err)
+    }
+    if _, err := stream.IngestRecordOffset(record); err != nil {
+        log.Fatal(err)
+    }
+}
+if err := stream.Flush(); err != nil {
     log.Fatal(err)
 }
-offset, err := stream.IngestRecordOffset(record)
 ```
 
 It works the same way with a persistent stream. `EncodeJSON` expects these
@@ -312,7 +322,14 @@ JSON forms:
 | `ARRAY`, `MAP`, `STRUCT` | array, object, object |
 
 Keys that are not columns are ignored. A record that omits a non-nullable
-scalar or `STRUCT` column fails to encode.
+scalar or `STRUCT` column fails to encode. A row with every column null encodes
+to zero bytes, which the ingest calls accept as a record.
+
+The descriptor is a proto2 message whose nullable fields also set
+`proto3_optional`, and `protodesc.NewFile` rejects that combination. To build a
+`protoreflect` descriptor from `DescriptorProto()`, for example for `dynamicpb`,
+first clear `Proto3Optional` on every field, nested messages included. The flag
+does not change the wire format.
 
 ### Next Steps
 
@@ -1641,12 +1658,12 @@ type TableProperties struct {
 
 ### `ProtoSchema`
 
-A table's protobuf schema, built from its Unity Catalog metadata. Safe for concurrent use; `Free` must not overlap other calls.
+A table's protobuf schema, built from its Unity Catalog metadata. Safe for concurrent use; `Free` must not overlap other calls. Copies of a `ProtoSchema` share one schema, so `Free` on any of them frees it for all.
 
 | Function or method | Description |
 |--------------------|-------------|
 | `NewProtoSchemaFromUCJSON(ucTableJSON string) (*ProtoSchema, error)` | Builds the schema from the body of `GET /api/2.1/unity-catalog/tables/{full_name}`. |
-| `DescriptorProto() []byte` | Returns a copy of the serialized `DescriptorProto`. Set it as `TableProperties.DescriptorProto`. |
+| `DescriptorProto() []byte` | Returns a copy of the serialized `DescriptorProto`. Set it as `TableProperties.DescriptorProto`. Nullable fields set `proto3_optional` in a proto2 message, which `protodesc.NewFile` rejects; clear `Proto3Optional` on every field before you build a `protoreflect` descriptor from it. |
 | `EncodeJSON(recordJSON string) ([]byte, error)` | Encodes one JSON record to protobuf bytes. See [Protocol Buffers Without a `.proto` File](#protocol-buffers-without-a-proto-file) for the value forms. |
 | `Free()` | Releases the native schema. Calling it again does nothing. |
 

@@ -832,25 +832,35 @@ func streamFree(ptr unsafe.Pointer) {
 	}
 }
 
+// emptyProtoRecord gives a zero-length protobuf record an address. A message
+// with every field unset encodes to zero bytes, and the single-record FFI calls
+// take a nil data pointer as an error.
+var emptyProtoRecord byte
+
+// pinnedProtoRecord returns the pointer and length of one protobuf record for a
+// single-record FFI call, and pins the record in pinner.
+func pinnedProtoRecord(data []byte, pinner *runtime.Pinner) (*C.uint8_t, C.size_t) {
+	if len(data) == 0 {
+		return (*C.uint8_t)(unsafe.Pointer(&emptyProtoRecord)), 0
+	}
+	cData := (*C.uint8_t)(unsafe.SliceData(data))
+	pinner.Pin(cData)
+	return cData, C.size_t(len(data))
+}
+
 // streamIngestProtoRecord ingests a protobuf record
 // Returns the offset directly
 func streamIngestProtoRecord(streamPtr unsafe.Pointer, data []byte) (int64, error) {
-	if len(data) == 0 {
-		return -1, &ZerobusError{Message: "empty data", IsRetryable: false}
-	}
-
 	// Pin the data to prevent GC from moving it while Rust reads it
 	var pinner runtime.Pinner
 	defer pinner.Unpin()
-
-	cData := (*C.uint8_t)(unsafe.SliceData(data))
-	pinner.Pin(cData)
+	cData, cLen := pinnedProtoRecord(data, &pinner)
 
 	var cres C.CResult
 	offset := C.zerobus_stream_ingest_proto_record(
 		(*C.CZerobusStream)(streamPtr),
 		cData,
-		C.size_t(len(data)),
+		cLen,
 		&cres,
 	)
 
@@ -884,21 +894,15 @@ func streamIngestJSONRecord(streamPtr unsafe.Pointer, jsonData string) (int64, e
 // streamIngestProtoRecordNowait ingests a protobuf record without waiting (fire-and-forget).
 // Returns immediately; ingestion errors are silently ignored by the background task.
 func streamIngestProtoRecordNowait(streamPtr unsafe.Pointer, data []byte) error {
-	if len(data) == 0 {
-		return &ZerobusError{Message: "empty data", IsRetryable: false}
-	}
-
 	var pinner runtime.Pinner
 	defer pinner.Unpin()
-
-	cData := (*C.uint8_t)(unsafe.SliceData(data))
-	pinner.Pin(cData)
+	cData, cLen := pinnedProtoRecord(data, &pinner)
 
 	var cres C.CResult
 	C.zerobus_stream_ingest_proto_record_nowait(
 		(*C.CZerobusStream)(streamPtr),
 		cData,
-		C.size_t(len(data)),
+		cLen,
 		&cres,
 	)
 
@@ -1210,22 +1214,16 @@ func streamClose(streamPtr unsafe.Pointer) error {
 // persistentIngestProtoRecord ingests a protobuf record
 // Returns the offset directly
 func persistentIngestProtoRecord(streamPtr unsafe.Pointer, data []byte) (int64, error) {
-	if len(data) == 0 {
-		return -1, &ZerobusError{Message: "empty data", IsRetryable: false}
-	}
-
 	// Pin the data to prevent GC from moving it while Rust reads it
 	var pinner runtime.Pinner
 	defer pinner.Unpin()
-
-	cData := (*C.uint8_t)(unsafe.SliceData(data))
-	pinner.Pin(cData)
+	cData, cLen := pinnedProtoRecord(data, &pinner)
 
 	var cres C.CResult
 	offset := C.zerobus_persistent_stream_ingest_proto_record(
 		(*C.CZerobusPersistentStream)(streamPtr),
 		cData,
-		C.size_t(len(data)),
+		cLen,
 		&cres,
 	)
 
