@@ -134,7 +134,8 @@ internal static unsafe class NativeLogBridge
 
     /// <summary>
     /// Test-only seam around the native set call (Debug builds only; Release
-    /// calls the P/Invoke directly). The default performs the real P/Invoke. Tests may replace it to record arguments, return a failed
+    /// calls the P/Invoke directly). The default performs the real P/Invoke.
+    /// Tests may replace it to record arguments, return a failed
     /// <see cref="CResult"/>, or throw <see cref="EntryPointNotFoundException"/>;
     /// tests must restore the default in finally.
     /// </summary>
