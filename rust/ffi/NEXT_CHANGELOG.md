@@ -65,7 +65,7 @@
   reference, even if `zerobus_stream_free` releases the caller's handle during
   the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
   Freeing the handle while a call is starting, or during close, is still not
-  safe.
+  safe. Other calls on the handle during close are not safe either.
 
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one

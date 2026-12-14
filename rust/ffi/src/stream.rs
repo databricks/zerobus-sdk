@@ -2214,7 +2214,8 @@ pub extern "C" fn zerobus_free_record_array(array: CRecordArray) {
 
 /// Close the stream gracefully
 ///
-/// Do not call `zerobus_stream_free` while close is running.
+/// Do not call `zerobus_stream_free`, or any other function on this handle,
+/// while close is running.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_close(stream: *mut CZerobusStream, result: *mut CResult) -> bool {
     ffi_guard(result, false, move || {
@@ -2247,8 +2248,8 @@ pub extern "C" fn zerobus_stream_close(stream: *mut CZerobusStream, result: *mut
 
 /// Close the stream gracefully on a background task.
 ///
-/// Do not call `zerobus_stream_free` while close is running. The close is
-/// running until its callback fires.
+/// Do not call `zerobus_stream_free`, or any other function on this handle,
+/// while close is running. The close is running until its callback fires.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_close_async(
     stream: *mut CZerobusStream,

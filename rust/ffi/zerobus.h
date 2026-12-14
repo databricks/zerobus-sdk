@@ -1136,15 +1136,16 @@ void zerobus_free_record_array(struct CRecordArray array);
 /**
  * Close the stream gracefully
  *
- * Do not call `zerobus_stream_free` while close is running.
+ * Do not call `zerobus_stream_free`, or any other function on this handle,
+ * while close is running.
  */
 bool zerobus_stream_close(struct CZerobusStream *stream, struct CResult *result);
 
 /**
  * Close the stream gracefully on a background task.
  *
- * Do not call `zerobus_stream_free` while close is running. The close is
- * running until its callback fires.
+ * Do not call `zerobus_stream_free`, or any other function on this handle,
+ * while close is running. The close is running until its callback fires.
  */
 bool zerobus_stream_close_async(struct CZerobusStream *stream,
                                 BoolAsyncCallback callback,
