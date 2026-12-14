@@ -1,0 +1,310 @@
+// Routes native Rust core log events to a Microsoft.Extensions.Logging
+// ILoggerFactory through the FFI log callback (zerobus_set_log_callback).
+
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Loader;
+using Microsoft.Extensions.Logging;
+
+namespace Databricks.Zerobus.Native;
+
+/// <summary>
+/// Bridges the process-wide FFI log callback to an <see cref="ILoggerFactory"/>.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The FFI holds one callback per process, so the factory is process-wide too.
+/// The registration object (<see cref="Registration"/>) is immutable and
+/// published with a volatile write; each callback invocation reads
+/// it once, so a running callback never mixes old and new factories.
+/// </para>
+/// <para>
+/// <see cref="SetLoggerFactory"/> serializes setters with a lock held over the
+/// swap and the native set. If the native set fails, the previous registration
+/// is put back.
+/// </para>
+/// <para>
+/// The native side delivers records on one thread (zerobus-ffi-log) through a
+/// bounded queue (4096). The trampoline never throws across the native
+/// boundary; a throwing provider or trace listener only loses that record.
+/// </para>
+/// </remarks>
+internal static unsafe class NativeLogBridge
+{
+    /// <summary>Root category for core SDK targets (databricks_zerobus_ingest_sdk).</summary>
+    internal const string CoreCategory = "Databricks.Zerobus.Core";
+
+    /// <summary>Root category for FFI targets (zerobus_ffi) and for unknown targets.</summary>
+    internal const string NativeCategory = "Databricks.Zerobus.Native";
+
+    /// <summary>The FFI version that added zerobus_set_log_callback.</summary>
+    internal const string RequiredFfiVersion = "1.10.0";
+
+    private const string CoreTargetPrefix = "databricks_zerobus_ingest_sdk::";
+    private const string NativeTargetPrefix = "zerobus_ffi::";
+
+    private static readonly object s_lock = new();
+    private static Registration? s_registration;
+    private static bool s_unloadHandlerRegistered;
+
+    /// <summary>
+    /// True while a trampoline runs on this thread. Logging providers must not
+    /// call <see cref="SetLoggerFactory"/> from a callback; the native set
+    /// cannot keep its "the old callback is not called again" promise for the
+    /// call that is still running.
+    /// </summary>
+    [ThreadStatic]
+    private static bool s_inCallback;
+
+    /// <summary>
+    /// One immutable registration: the factory and a per-category logger cache.
+    /// A new registration on every set clears the cache.
+    /// </summary>
+    private sealed class Registration
+    {
+        public Registration(ILoggerFactory factory) => Factory = factory;
+
+        public ILoggerFactory Factory { get; }
+
+        public ConcurrentDictionary<string, ILogger> Loggers { get; } = new();
+    }
+
+    /// <summary>
+    /// Routes native log events to <paramref name="loggerFactory"/>. Process-wide;
+    /// the last call wins. <c>null</c> unregisters. See
+    /// <see cref="ZerobusSdk.SetLoggerFactory(ILoggerFactory?)"/> for the full
+    /// behavior contract.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// Called from inside a logging provider callback.
+    /// </exception>
+    /// <exception cref="ZerobusException">
+    /// Non-retryable: the native set failed, or the loaded native library does
+    /// not export zerobus_set_log_callback.
+    /// </exception>
+    internal static void SetLoggerFactory(ILoggerFactory? loggerFactory)
+    {
+        if (s_inCallback)
+        {
+            throw new InvalidOperationException(
+                "ZerobusSdk.SetLoggerFactory must not be called from a logging provider. Call it from application code instead.");
+        }
+
+        EnsureUnloadHandler();
+
+        lock (s_lock)
+        {
+            var old = Volatile.Read(ref s_registration);
+
+            // The probe runs before any swap, so a throwing probe leaves the
+            // registration unchanged.
+            var minLevel = loggerFactory is null ? CLogLevel.Error : ComputeMinLevel(loggerFactory);
+
+            Volatile.Write(ref s_registration, loggerFactory is null ? null : new Registration(loggerFactory));
+
+            CResult result;
+            try
+            {
+                result = NativeSetHook(loggerFactory is null ? IntPtr.Zero : (IntPtr)NativeCallback, minLevel);
+            }
+            catch (EntryPointNotFoundException ex)
+            {
+                Volatile.Write(ref s_registration, old);
+                throw LogCallbackRequiresNewerFfi(ex);
+            }
+
+            if (!result.Success)
+            {
+                Volatile.Write(ref s_registration, old);
+                var ex = NativeInterop.ToException(ref result)
+                         ?? new ZerobusException("zerobus_set_log_callback failed", isRetryable: false);
+                throw ex;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Test-only seam around the native set call. The default performs the real
+    /// P/Invoke. Tests may replace it to record arguments, return a failed
+    /// <see cref="CResult"/>, or throw <see cref="EntryPointNotFoundException"/>;
+    /// tests must restore the default in finally.
+    /// </summary>
+    internal static Func<IntPtr, int, CResult> NativeSetHook { get; set; } = RealNativeSet;
+
+    private static CResult RealNativeSet(IntPtr callback, int minLevel)
+    {
+        var result = CResult.Create();
+        _ = NativeMethods.SetLogCallback(callback, minLevel, IntPtr.Zero, ref result);
+        return result;
+    }
+
+    /// <summary>
+    /// Maps a missing zerobus_set_log_callback export (an older native library
+    /// on the search path) to a non-retryable <see cref="ZerobusException"/> that
+    /// names the FFI version needed. Same pattern as
+    /// <see cref="NativeMethods.CheckAbiVersion"/>.
+    /// </summary>
+    internal static ZerobusException LogCallbackRequiresNewerFfi(EntryPointNotFoundException exception) =>
+        new(
+            $"The loaded zerobus_ffi native library does not export zerobus_set_log_callback: {exception.Message}. zerobus_set_log_callback needs zerobus-ffi {RequiredFfiVersion} or later. Install the native library that matches this SDK version.",
+            isRetryable: false);
+
+    /// <summary>
+    /// Picks the most verbose level enabled on either root category
+    /// (Databricks.Zerobus.Core or Databricks.Zerobus.Native). If none is
+    /// enabled, returns CLogLevel.Error, so the callback still replaces stderr
+    /// output. Probe exceptions propagate to the caller; the registration stays
+    /// unchanged.
+    /// </summary>
+    internal static int ComputeMinLevel(ILoggerFactory factory)
+    {
+        var best = 0; // 0 = nothing enabled
+        foreach (var root in new[] { CoreCategory, NativeCategory })
+        {
+            var logger = factory.CreateLogger(root);
+            // Most verbose first; the first enabled level wins.
+            for (var level = CLogLevel.Trace; level >= CLogLevel.Error; level--)
+            {
+                if (logger.IsEnabled(MapLevel(level)!.Value))
+                {
+                    best = Math.Max(best, level);
+                    break;
+                }
+            }
+        }
+
+        return best == 0 ? CLogLevel.Error : best;
+    }
+
+    /// <summary>Maps an FFI log level to <see cref="LogLevel"/>; unknown values drop the record.</summary>
+    internal static LogLevel? MapLevel(int level) => level switch
+    {
+        CLogLevel.Error => LogLevel.Error,
+        CLogLevel.Warn => LogLevel.Warning,
+        CLogLevel.Info => LogLevel.Information,
+        CLogLevel.Debug => LogLevel.Debug,
+        CLogLevel.Trace => LogLevel.Trace,
+        _ => null,
+    };
+
+    /// <summary>
+    /// Maps a native event target to an ILogger category. The target must match
+    /// at a :: boundary. Any other target maps to <see cref="NativeCategory"/>
+    /// exactly (no suffix), so unknown targets land under the FFI root filter.
+    /// </summary>
+    internal static string MapTargetToCategory(string target)
+    {
+        if (target == "databricks_zerobus_ingest_sdk")
+            return CoreCategory;
+        if (target == "zerobus_ffi")
+            return NativeCategory;
+        if (target.StartsWith(CoreTargetPrefix, StringComparison.Ordinal))
+            return CoreCategory + "." + target[CoreTargetPrefix.Length..].Replace("::", ".");
+        if (target.StartsWith(NativeTargetPrefix, StringComparison.Ordinal))
+            return NativeCategory + "." + target[NativeTargetPrefix.Length..].Replace("::", ".");
+        return NativeCategory;
+    }
+
+    /// <summary>
+    /// The trampoline function pointer, the same pointer passed to the native
+    /// set. Exposed so tests can invoke the trampoline with a test-built record.
+    /// </summary>
+    internal static unsafe delegate* unmanaged[Cdecl]<CLogRecord*, void*, void> NativeCallback =>
+        (delegate* unmanaged[Cdecl]<CLogRecord*, void*, void>)&OnLogNative;
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static unsafe void OnLogNative(CLogRecord* record, void* userData)
+    {
+        s_inCallback = true;
+        try
+        {
+            DispatchLog(record);
+        }
+        catch (Exception ex)
+        {
+            // Never let an exception unwind across the native boundary: it
+            // would end the process. Report through Trace instead, inside its
+            // own try/catch so a throwing trace listener cannot escape either.
+            try
+            {
+                Trace.TraceError($"Zerobus: native log callback threw: {ex}");
+            }
+            catch
+            {
+                // A failing trace listener must not unwind either.
+            }
+        }
+        finally
+        {
+            s_inCallback = false;
+        }
+    }
+
+    private static unsafe void DispatchLog(CLogRecord* record)
+    {
+        var registration = Volatile.Read(ref s_registration);
+        if (registration is null || record is null)
+            return;
+
+        if (record->StructSize < (nuint)sizeof(CLogRecord))
+            return;
+
+        var level = MapLevel(record->Level);
+        if (level is null)
+            return;
+
+        var target = record->Target == IntPtr.Zero
+            ? string.Empty
+            : Marshal.PtrToStringUTF8(record->Target) ?? string.Empty;
+        var logger = registration.Loggers.GetOrAdd(
+            MapTargetToCategory(target),
+            static (category, factory) => factory.CreateLogger(category),
+            registration.Factory);
+
+        // Per-category gate; skip the message copy for a filtered category.
+        if (!logger.IsEnabled(level.Value))
+            return;
+
+        // The native strings are valid only during this call, so copy now.
+        var message = record->Message == IntPtr.Zero
+            ? string.Empty
+            : Marshal.PtrToStringUTF8(record->Message) ?? string.Empty;
+        logger.Log(level.Value, message);
+    }
+
+    /// <summary>
+    /// On a collectible AssemblyLoadContext unload, unregister the callback so
+    /// the native side never calls freed code. Registered once.
+    /// </summary>
+    private static void EnsureUnloadHandler()
+    {
+        if (s_unloadHandlerRegistered)
+            return;
+
+        lock (s_lock)
+        {
+            if (s_unloadHandlerRegistered)
+                return;
+
+            var context = AssemblyLoadContext.GetLoadContext(typeof(NativeLogBridge).Assembly);
+            if (context is not null)
+            {
+                context.Unloading += _ =>
+                {
+                    try
+                    {
+                        SetLoggerFactory(null);
+                    }
+                    catch
+                    {
+                        // An unload must not throw; stderr output stays as it is.
+                    }
+                };
+            }
+
+            s_unloadHandlerRegistered = true;
+        }
+    }
+}

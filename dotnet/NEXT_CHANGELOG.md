@@ -9,6 +9,12 @@
   non-retryable `ZerobusException` naming the expected and actual version, or
   explaining that the library has no ABI version. Failed checks are retried on
   later calls.
+- Added `ZerobusSdk.SetLoggerFactory(ILoggerFactory?)` to route the Rust core
+  logs into your `Microsoft.Extensions.Logging` pipeline. The factory is
+  process-wide; pass `null` to go back to stderr and `RUST_LOG`. This adds a
+  dependency on Microsoft.Extensions.Logging.Abstractions 10.x. Apps that
+  already use Microsoft.Extensions.Logging 8.x move up to 10.x, because NuGet
+  unifies the versions.
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.

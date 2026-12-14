@@ -309,6 +309,11 @@ is a no-op.
 Static. Mints a table-scoped OAuth token and its expiry. See
 [OAuth tokens for other clients](#oauth-tokens-for-other-clients).
 
+#### `SetLoggerFactory`
+
+Static. Routes the Rust core logs to your `Microsoft.Extensions.Logging`
+pipeline. Process-wide. See [Logging](#logging).
+
 ### `JsonZerobusStream` and `ProtoZerobusStream`
 
 Typed stream wrappers expose only the matching ingest overloads while preserving the
@@ -532,6 +537,70 @@ catch (ZerobusException ex)
     // Fatal error — manual intervention needed.
     Console.WriteLine($"Fatal error: {ex.RawMessage}");
 }
+```
+
+## Logging
+
+The Rust core logs through the native `log`/`tracing` stack. By default it writes
+to stderr, filtered by the `RUST_LOG` environment variable. To route those events
+into your own `Microsoft.Extensions.Logging` pipeline, call
+`ZerobusSdk.SetLoggerFactory`:
+
+```csharp
+using Microsoft.Extensions.Logging;
+
+var factory = LoggerFactory.Create(b => b
+    .AddConsole()
+    .AddFilter("Databricks.Zerobus", LogLevel.Information));
+
+ZerobusSdk.SetLoggerFactory(factory);
+```
+
+Call it once at startup. The setting is process-wide; the last call wins.
+
+### Categories and levels
+
+| Native target                                        | ILogger category                                   |
+| ---------------------------------------------------- | -------------------------------------------------- |
+| `databricks_zerobus_ingest_sdk`                      | `Databricks.Zerobus.Core`                          |
+| `databricks_zerobus_ingest_sdk::stream::grpc::close` | `Databricks.Zerobus.Core.stream.grpc.close`        |
+| `zerobus_ffi`                                        | `Databricks.Zerobus.Native`                        |
+| `zerobus_ffi::logging`                               | `Databricks.Zerobus.Native.logging`                |
+| any other target                                     | `Databricks.Zerobus.Native`                        |
+
+Native ERROR, WARN, INFO, DEBUG and TRACE map to `LogLevel` Error, Warning,
+Information, Debug and Trace.
+
+The native minimum level is probed once, at set time, on the two root categories
+(`Databricks.Zerobus.Core` and `Databricks.Zerobus.Native`); the most verbose
+enabled level wins. If no level is enabled, the callback still registers at
+Error. Two consequences:
+
+- Call `ZerobusSdk.SetLoggerFactory` again after a logging configuration change.
+- A child category that is more verbose than its root has no effect until the
+  root is raised too.
+
+### Rules
+
+- Log calls come from one native thread (`zerobus-ffi-log`) through a bounded
+  queue (4096). SDK IO threads never block on logging.
+- A slow provider fills the queue. Events then drop, with one warning at most
+  once per second.
+- Records are text only. The message holds the event fields as `key=value`.
+  There are no scopes and no structured state.
+- When `SetLoggerFactory` returns, the old factory gets no more calls; you may
+  then dispose it.
+- Never call `SetLoggerFactory` from a logging provider. It throws
+  `InvalidOperationException` there.
+- `SetLoggerFactory` throws a non-retryable `ZerobusException` when another Rust
+  library in the process already installed a global `tracing` subscriber, or
+  when the loaded native library is too old. A failed install is permanent for
+  the process.
+
+To stop routing, pass `null`:
+
+```csharp
+ZerobusSdk.SetLoggerFactory(null);
 ```
 
 ## OAuth tokens for other clients
