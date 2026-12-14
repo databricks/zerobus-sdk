@@ -544,7 +544,9 @@ catch (ZerobusException ex)
 The Rust core logs through the native `log`/`tracing` stack. By default it writes
 to stderr, filtered by the `RUST_LOG` environment variable. To route those events
 into your own `Microsoft.Extensions.Logging` pipeline, call
-`ZerobusSdk.SetLoggerFactory`:
+`ZerobusSdk.SetLoggerFactory`. The SDK brings only
+Microsoft.Extensions.Logging.Abstractions. This example also needs the
+Microsoft.Extensions.Logging and Microsoft.Extensions.Logging.Console packages:
 
 ```csharp
 using Microsoft.Extensions.Logging;
@@ -585,11 +587,16 @@ Error. Two consequences:
 - Log calls come from one native thread (`zerobus-ffi-log`) through a bounded
   queue (4096). SDK IO threads never block on logging.
 - A slow provider fills the queue. Events then drop, with one warning at most
-  once per second.
+  once per second. The warning arrives only when Warning is enabled on
+  `Databricks.Zerobus.Native`.
 - Records are text only. The message holds the event fields as `key=value`.
   There are no scopes and no structured state.
 - When `SetLoggerFactory` returns, the old factory gets no more calls; you may
   then dispose it.
+- The call waits for a running log call. Do not call it while you hold a lock
+  that your provider takes, or from a thread that your provider waits for.
+- After an unset, queued records are dropped. Spans made while a factory was
+  set print their later events without span context.
 - Never call `SetLoggerFactory` from a logging provider. It throws
   `InvalidOperationException` there.
 - `SetLoggerFactory` throws a non-retryable `ZerobusException` when another Rust

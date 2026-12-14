@@ -77,7 +77,13 @@ public sealed class ZerobusSdk : IDisposable
     /// process-wide too. Do not set it per SDK instance or per stream. When this
     /// call returns, the old factory gets no more log calls; you may then
     /// dispose it. Records still queued go to the factory current at delivery;
-    /// after an unset they are dropped.
+    /// after an unset they are dropped. Spans made while a factory was set
+    /// print their later events without span context.
+    /// </para>
+    /// <para>
+    /// The call waits for a running log call. Do not call it while you hold a
+    /// lock that your provider takes, or from a thread that your provider waits
+    /// for.
     /// </para>
     /// <para>
     /// Categories: core SDK events log under <c>Databricks.Zerobus.Core</c>
@@ -100,7 +106,9 @@ public sealed class ZerobusSdk : IDisposable
     /// <para>
     /// Log calls come from one native thread (zerobus-ffi-log) through a bounded
     /// queue (4096). A slow provider fills the queue; events then drop, with one
-    /// warning at most once per second. SDK IO threads never block on logging.
+    /// warning at most once per second. The warning arrives only when Warning is
+    /// enabled on <c>Databricks.Zerobus.Native</c>. SDK IO threads never block
+    /// on logging.
     /// Records are text only: the message holds the event fields as key=value.
     /// There are no scopes and no structured state.
     /// </para>
