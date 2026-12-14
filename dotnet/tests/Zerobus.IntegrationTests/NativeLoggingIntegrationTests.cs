@@ -65,6 +65,7 @@ public class NativeLoggingIntegrationTests : IntegrationTestBase
         using var entered = new ManualResetEventSlim();
         using var gate = new ManualResetEventSlim();
         using var started = new ManualResetEventSlim();
+        using var reentryReturned = new ManualResetEventSlim();
         var returned = 0;
         var lateCalls = 0;
         var blocked = 0;
@@ -78,6 +79,7 @@ public class NativeLoggingIntegrationTests : IntegrationTestBase
             gate.Wait();
             try { ZerobusSdk.SetLoggerFactory(null); }
             catch (Exception ex) { reentry = ex; }
+            reentryReturned.Set();
         };
         first.OnLog = () => { if (Volatile.Read(ref returned) != 0) Interlocked.Increment(ref lateCalls); };
         var second = new RecordingLoggerProvider();
@@ -98,8 +100,13 @@ public class NativeLoggingIntegrationTests : IntegrationTestBase
                 Volatile.Write(ref returned, 1);
             });
             Assert.That(started.Wait(TimeSpan.FromSeconds(5)), Is.True);
+            // No observable "setter is blocked" state: a setter that returns
+            // early would complete inside this window.
             Assert.That(setter.Wait(TimeSpan.FromMilliseconds(300)), Is.False);
             gate.Set();
+            // Without the re-entry guard, the callback blocks on the lock the
+            // setter holds while it waits for the callback.
+            if (!reentryReturned.Wait(TimeSpan.FromSeconds(5))) Assert.Fail("callback deadlocked");
             await setter.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.That(reentry, Is.TypeOf<InvalidOperationException>());
             CreateAndDispose(fixture, sdk, "logging-replaced");
@@ -109,14 +116,10 @@ public class NativeLoggingIntegrationTests : IntegrationTestBase
         finally
         {
             gate.Set();
-            try
-            {
-                if (setter is not null) await setter.WaitAsync(TimeSpan.FromSeconds(5));
-            }
-            finally
-            {
-                ZerobusSdk.SetLoggerFactory(null);
-            }
+            // A deadlocked setter holds the bridge lock, so unsetting would hang the run.
+            if (setter is not null && !SpinWait.SpinUntil(() => setter.IsCompleted, TimeSpan.FromSeconds(5)))
+                Assert.Fail("SetLoggerFactory deadlocked");
+            ZerobusSdk.SetLoggerFactory(null);
         }
     }
 
@@ -126,6 +129,8 @@ public class NativeLoggingIntegrationTests : IntegrationTestBase
         using var stream = sdk.CreateStreamWithHeadersProvider(CreateTableProperties(), new TestHeadersProvider(), CreateDefaultOptions());
     }
 
+    // The native forwarder delivers in FIFO order, so a leaked record of the
+    // tested stream arrives before the barrier stream's close event.
     private static void Barrier(MockServerFixture fixture, ZerobusSdk sdk, RecordingLoggerProvider tested, string testedId, string barrierId)
     {
         var sentinel = new RecordingLoggerProvider();
