@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use databricks_zerobus_ingest_sdk::{
-    AckCallback, HeadersProvider, OffsetId, ZerobusError, ZerobusResult, ZerobusSdk, ZerobusStream,
+    AckCallback, HeadersProvider, OffsetId, ZerobusError, ZerobusResult, ZerobusStream,
 };
 use once_cell::sync::Lazy;
 use std::any::Any;
@@ -629,12 +629,11 @@ impl Drop for CallbackAckCallback {
 }
 
 /// Safe wrapper to validate SDK pointer
-pub(crate) fn validate_sdk_ptr<'a>(sdk: *mut CZerobusSdk) -> Result<&'a ZerobusSdk, &'static str> {
+pub(crate) fn validate_sdk_ptr(sdk: *mut CZerobusSdk) -> Result<(), &'static str> {
     if sdk.is_null() {
         return Err("SDK pointer is null");
     }
-    // Still unsafe, but centralized and validated
-    unsafe { Ok(&*(sdk as *const ZerobusSdk)) }
+    Ok(())
 }
 
 /// Borrows the bytes of one record in a batch.

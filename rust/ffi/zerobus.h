@@ -614,7 +614,9 @@ struct CZerobusSdk *zerobus_sdk_new(const char *zerobus_endpoint,
                                     struct CResult *result);
 
 /**
- * Free the SDK instance
+ * Frees the SDK handle. Pending creates are not cancelled and may return a stream.
+ * The handle must be valid throughout each call. Do not free it while a call
+ * is starting on the same handle.
  */
 void zerobus_sdk_free(struct CZerobusSdk *sdk);
 
@@ -645,7 +647,9 @@ struct CZerobusStream *zerobus_sdk_create_stream(struct CZerobusSdk *sdk,
  * Returns `true` once the request has been validated and scheduled. The
  * callback is invoked exactly once with either a non-null stream pointer and a
  * success result, or a null stream pointer and a failure result. The SDK
- * handle must remain valid until the callback runs.
+ * handle must be valid during this call; free must not race its start. Free
+ * does not cancel pending creates, which may still return a stream. The caller
+ * must keep callback `user_data` valid until the callback runs.
  */
 bool zerobus_sdk_create_stream_async(struct CZerobusSdk *sdk,
                                      const char *table_name,
@@ -707,7 +711,9 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sd
  * Returns `true` once the request has been validated and scheduled. The
  * callback is invoked exactly once with either a non-null stream pointer and a
  * success result, or a null stream pointer and a failure result. The SDK
- * handle must remain valid until the callback runs.
+ * handle must be valid during this call; free must not race its start. Free
+ * does not cancel pending creates, which may still return a stream. The caller
+ * must keep callback `user_data` valid until the callback runs.
  *
  * Private Preview: PAT authentication for Zerobus requires server-side
  * enablement. The PAT must be created with the `zerobus` API scope in the
@@ -730,7 +736,7 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sd
  * error.
  *
  * # Safety
- * `sdk` must be a valid, unfreed SDK handle until the callback runs.
+ * `sdk` must be a valid, unfreed SDK handle during this call.
  * `table_name` and `token` must be NUL-terminated UTF-8 strings (null is
  * rejected with an error). When non-null, `descriptor_proto_bytes` must point
  * to `descriptor_proto_len` readable bytes, `options` to a valid
@@ -785,7 +791,9 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_headers_provider(struct CZ
  * Returns `true` once the request has been validated and scheduled. The
  * callback is invoked exactly once with either a non-null stream pointer and a
  * success result, or a null stream pointer and a failure result. The SDK
- * handle must remain valid until the callback runs.
+ * handle must be valid during this call; free must not race its start. Free
+ * does not cancel pending creates, which may still return a stream. The caller
+ * must keep `callback_user_data` valid until the callback runs.
  *
  * Ownership follows the synchronous `zerobus_sdk_create_stream_with_headers_provider`:
  * once this function is called, the FFI owns `user_data`. When `free_user_data`
@@ -869,6 +877,9 @@ struct CZerobusStream *zerobus_sdk_recreate_stream(struct CZerobusSdk *sdk,
 
 /**
  * Recreate a stream from an existing stream on a background task.
+ * The SDK handle must be valid during this call; free must not race its start.
+ * Free does not cancel pending creates, which may still return a stream. The
+ * caller must keep callback `user_data` valid until the callback runs.
  */
 bool zerobus_sdk_recreate_stream_async(struct CZerobusSdk *sdk,
                                        struct CZerobusStream *stream,

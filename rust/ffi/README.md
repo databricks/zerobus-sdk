@@ -171,8 +171,11 @@ returns; `result` is already written by then.
 
 The callback receives a `const CResult*` that is valid only for the duration of
 the call, so copy `error_message` if you need to keep it. All string,
-descriptor, and config inputs are copied before the async create call returns,
-but the `CZerobusSdk*` itself must remain valid until the callback fires.
+descriptor, and config inputs are copied before the async create call returns.
+The SDK handle must be valid during each create call; do not free it while a
+call is starting. Free does not cancel pending creates, which may still return
+a stream. Keep callback user data valid until the callback runs (`callback_user_data`
+for headers-provider creates).
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 
