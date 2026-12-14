@@ -331,6 +331,12 @@ The descriptor is a proto2 message whose nullable fields also set
 first clear `Proto3Optional` on every field, nested messages included. The flag
 does not change the wire format.
 
+A `MAP` inside a `STRUCT` needs one more step. Its map entry message is named
+after the struct path, such as `AddressTagsEntry` for the field `tags` of the
+column `address`, and `protodesc.NewFile` accepts only the field name plus
+`Entry`, here `TagsEntry`. Rename the entry message, and set the field's type
+name to the new name. A top-level `MAP` column needs no rename.
+
 ### Next Steps
 
 - See [Usage Guide](#usage-guide) for detailed step-by-step documentation
@@ -1663,7 +1669,7 @@ A table's protobuf schema, built from its Unity Catalog metadata. Safe for concu
 | Function or method | Description |
 |--------------------|-------------|
 | `NewProtoSchemaFromUCJSON(ucTableJSON string) (*ProtoSchema, error)` | Builds the schema from the body of `GET /api/2.1/unity-catalog/tables/{full_name}`. |
-| `DescriptorProto() []byte` | Returns a copy of the serialized `DescriptorProto`. Set it as `TableProperties.DescriptorProto`. Nullable fields set `proto3_optional` in a proto2 message, which `protodesc.NewFile` rejects; clear `Proto3Optional` on every field before you build a `protoreflect` descriptor from it. |
+| `DescriptorProto() []byte` | Returns a copy of the serialized `DescriptorProto`. Set it as `TableProperties.DescriptorProto`. Nullable fields set `proto3_optional` in a proto2 message, which `protodesc.NewFile` rejects; clear `Proto3Optional` on every field before you build a `protoreflect` descriptor from it. A `MAP` inside a `STRUCT` also needs its map entry renamed; see [Protocol Buffers Without a `.proto` File](#protocol-buffers-without-a-proto-file). |
 | `EncodeJSON(recordJSON string) ([]byte, error)` | Encodes one JSON record to protobuf bytes. See [Protocol Buffers Without a `.proto` File](#protocol-buffers-without-a-proto-file) for the value forms. |
 | `Free()` | Releases the native schema. Calling it again does nothing. |
 

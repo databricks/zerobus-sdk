@@ -92,6 +92,12 @@ func NewProtoSchemaFromUCJSON(ucTableJSON string) (*ProtoSchema, error) {
 // protoreflect descriptor from these bytes, for example for dynamicpb, first
 // clear Proto3Optional on every field, nested messages included. The flag does
 // not change the wire format.
+//
+// A MAP inside a STRUCT needs one more step. Its map entry message is named
+// after the struct path, such as AddressTagsEntry for the field tags of the
+// column address, and protodesc.NewFile accepts only the field name plus Entry,
+// here TagsEntry. Rename the entry message, and set the field's type name to
+// the new name. A top-level MAP column needs no rename.
 func (p *ProtoSchema) DescriptorProto() []byte {
 	if p.state == nil || p.state.descriptor == nil {
 		return nil
