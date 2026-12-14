@@ -1,0 +1,293 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Databricks.Zerobus.Native;
+using Microsoft.Extensions.Logging;
+using NUnit.Framework;
+
+namespace Databricks.Zerobus.Tests;
+
+[TestFixture]
+[NonParallelizable]
+public class NativeLogBridgeTests
+{
+    private const string Core = NativeLogBridge.CoreCategory;
+    private const string Native = NativeLogBridge.NativeCategory;
+
+    [TestCase(1, LogLevel.Error)]
+    [TestCase(2, LogLevel.Warning)]
+    [TestCase(3, LogLevel.Information)]
+    [TestCase(4, LogLevel.Debug)]
+    [TestCase(5, LogLevel.Trace)]
+    [TestCase(0, null)]
+    [TestCase(6, null)]
+    public void Levels_MapAndUnknownLevelsDrop(int level, LogLevel? expected) => WithCleanup(() =>
+    {
+        Assert.That(NativeLogBridge.MapLevel(level), Is.EqualTo(expected));
+        var factory = new StubLoggerFactory();
+        ZerobusSdk.SetLoggerFactory(factory);
+        Invoke(level, "levels", "level-message");
+        Assert.That(factory.Entries.Where(e => e.Category == Core + ".levels"),
+            Is.EqualTo(expected is null ? Array.Empty<(string, LogLevel, string)>() :
+                new[] { (Core + ".levels", expected.Value, "level-message") }));
+    });
+
+    private static IEnumerable<TestCaseData> Targets()
+    {
+        yield return new("databricks_zerobus_ingest_sdk::stream::grpc::connection", Core + ".stream.grpc.connection");
+        yield return new("databricks_zerobus_ingest_sdk", Core);
+        yield return new("zerobus_ffi::logging", Native + ".logging");
+        yield return new("zerobus_ffi", Native);
+        yield return new("databricks_zerobus_ingest_sdk_x::a", Native);
+        yield return new("other::a", Native);
+    }
+
+    [TestCaseSource(nameof(Targets))]
+    public void Target_MapsToExpectedCategory(string target, string expected) => WithCleanup(() =>
+        Assert.That(NativeLogBridge.MapTargetToCategory(target), Is.EqualTo(expected)));
+
+    [TestCase(LogLevel.Information, LogLevel.None, false, CLogLevel.Info)]
+    [TestCase(LogLevel.Warning, LogLevel.Trace, false, CLogLevel.Trace)]
+    [TestCase(LogLevel.Debug, LogLevel.Information, false, CLogLevel.Debug)]
+    [TestCase(LogLevel.Critical, LogLevel.Critical, false, CLogLevel.Error)]
+    [TestCase(LogLevel.Warning, LogLevel.Warning, true, CLogLevel.Warn)]
+    [TestCase(LogLevel.None, LogLevel.None, false, CLogLevel.Error)]
+    public void MinimumLevel_ProbesBothRootsOnly(LogLevel core, LogLevel native, bool childDebug, int expected) => WithCleanup(() =>
+    {
+        var factory = new StubLoggerFactory((category, level) =>
+        {
+            var min = category == Core ? core : category == Native ? native : childDebug ? LogLevel.Debug : LogLevel.None;
+            return level >= min && min != LogLevel.None;
+        });
+        Assert.That(NativeLogBridge.ComputeMinLevel(factory), Is.EqualTo(expected));
+        Assert.That(factory.Created.Keys, Is.EquivalentTo(new[] { Core, Native }));
+    });
+
+    [Test]
+    public void Callback_MapsRecordAndHonorsCategoryFilter() => WithCleanup(() =>
+    {
+        var enabled = new StubLoggerFactory();
+        ZerobusSdk.SetLoggerFactory(enabled);
+        Invoke(CLogLevel.Debug, "t4", "m");
+        Assert.That(enabled.Entries, Does.Contain((Core + ".t4", LogLevel.Debug, "m")));
+        var disabled = new StubLoggerFactory((category, _) => category != Core + ".t4");
+        ZerobusSdk.SetLoggerFactory(disabled);
+        Invoke(CLogLevel.Debug, "t4", "m");
+        Assert.That(disabled.Entries.Any(e => e.Category == Core + ".t4"), Is.False);
+    });
+
+    [TestCase("CreateLogger")]
+    [TestCase("IsEnabled")]
+    [TestCase("Log")]
+    public void Callback_ContainsProviderAndTraceListenerExceptions(string stage) => WithCleanup(() =>
+    {
+        var factory = new StubLoggerFactory();
+        var listener = new CountingThrowingTraceListener();
+        Trace.Listeners.Add(listener);
+        try
+        {
+            ZerobusSdk.SetLoggerFactory(factory);
+            factory.ThrowCategory = Core + ".t5";
+            factory.ThrowStage = stage;
+            Assert.DoesNotThrow(() => Invoke(CLogLevel.Info, "t5", "first"));
+            Assert.That(listener.Count, Is.GreaterThanOrEqualTo(1));
+            Invoke(CLogLevel.Info, "t5", "second");
+            Assert.That(factory.Entries, Does.Contain((Core + ".t5", LogLevel.Information, "second")));
+        }
+        finally
+        {
+            Trace.Listeners.Remove(listener);
+        }
+    });
+
+    [Test]
+    public void Callback_RejectsSetterAndKeepsRegistration() => WithCleanup(() =>
+    {
+        Exception? captured = null;
+        var factory = new StubLoggerFactory
+        {
+            OnLog = category =>
+            {
+                if (category != Core + ".t6") return;
+                try { ZerobusSdk.SetLoggerFactory(null); }
+                catch (Exception ex) { captured = ex; }
+            },
+        };
+        ZerobusSdk.SetLoggerFactory(factory);
+        Invoke(CLogLevel.Info, "t6", "first");
+        Assert.That(captured, Is.TypeOf<InvalidOperationException>());
+        Invoke(CLogLevel.Info, "t6", "second");
+        Assert.That(factory.Entries.Count(e => e.Category == Core + ".t6"), Is.EqualTo(2));
+    });
+
+    [Test]
+    public void Callback_AfterProviderThrowsSetterWorksOnSameThread() => WithCleanup(() =>
+    {
+        var factory = new StubLoggerFactory();
+        ZerobusSdk.SetLoggerFactory(factory);
+        factory.ThrowCategory = Core + ".t7";
+        factory.ThrowStage = "Log";
+        Invoke(CLogLevel.Info, "t7", "first");
+        Assert.DoesNotThrow(() => ZerobusSdk.SetLoggerFactory(new StubLoggerFactory()));
+    });
+
+    [Test]
+    public void Unset_TwiceStopsCallbackDelivery() => WithCleanup(() =>
+    {
+        var factory = new StubLoggerFactory();
+        ZerobusSdk.SetLoggerFactory(factory);
+        ZerobusSdk.SetLoggerFactory(null);
+        Assert.DoesNotThrow(() => ZerobusSdk.SetLoggerFactory(null));
+        Assert.DoesNotThrow(() => Invoke(CLogLevel.Info, "t8", "message"));
+        Assert.That(factory.Entries.Any(e => e.Category == Core + ".t8"), Is.False);
+    });
+
+    [Test]
+    public void Replace_DropsOldLoggerCache() => WithCleanup(() =>
+    {
+        var first = new StubLoggerFactory();
+        var second = new StubLoggerFactory();
+        ZerobusSdk.SetLoggerFactory(first);
+        Invoke(CLogLevel.Info, "t9", "first");
+        ZerobusSdk.SetLoggerFactory(second);
+        Invoke(CLogLevel.Info, "t9", "second");
+        Assert.That(first.Entries.Count(e => e.Category == Core + ".t9"), Is.EqualTo(1));
+        Assert.That(second.Entries, Does.Contain((Core + ".t9", LogLevel.Information, "second")));
+        Assert.That(second.Created[Core + ".t9"], Is.EqualTo(1));
+    });
+
+    [Test]
+    public void ProbeFailure_PropagatesAndKeepsRegistration() => WithCleanup(() =>
+    {
+        var first = new StubLoggerFactory();
+        ZerobusSdk.SetLoggerFactory(first);
+        var second = new StubLoggerFactory { ThrowCategory = Core, ThrowStage = "IsEnabled" };
+        Assert.Throws<InvalidOperationException>(() => ZerobusSdk.SetLoggerFactory(second));
+        Invoke(CLogLevel.Info, "probe", "message");
+        Assert.That(first.Entries, Does.Contain((Core + ".probe", LogLevel.Information, "message")));
+    });
+
+    [Test]
+    public void SetAndUnset_PassCallbackThenNullToNative() => WithCleanup(() =>
+    {
+        var calls = new List<(IntPtr Callback, int Level)>();
+        NativeLogBridge.NativeSetHook = (callback, level) => { calls.Add((callback, level)); return new CResult { Success = true }; };
+        ZerobusSdk.SetLoggerFactory(new StubLoggerFactory());
+        ZerobusSdk.SetLoggerFactory(null);
+        Assert.That(calls.Count, Is.EqualTo(2));
+        Assert.That(calls[0].Callback, Is.Not.EqualTo(IntPtr.Zero));
+        Assert.That(calls[1].Callback, Is.EqualTo(IntPtr.Zero));
+    });
+
+    [Test]
+    public void NoLevelsEnabled_StillRegistersAtError() => WithCleanup(() =>
+    {
+        IntPtr callback = IntPtr.Zero;
+        var level = 0;
+        NativeLogBridge.NativeSetHook = (cb, min) => { callback = cb; level = min; return new CResult { Success = true }; };
+        ZerobusSdk.SetLoggerFactory(new StubLoggerFactory((_, _) => false));
+        Assert.That(callback, Is.Not.EqualTo(IntPtr.Zero));
+        Assert.That(level, Is.EqualTo(CLogLevel.Error));
+    });
+
+    [Test]
+    public void FailedNativeSet_ThrowsAndKeepsOldFactory() => WithCleanup(() =>
+    {
+        var first = new StubLoggerFactory();
+        var second = new StubLoggerFactory();
+        ZerobusSdk.SetLoggerFactory(first);
+        var real = NativeLogBridge.NativeSetHook;
+        NativeLogBridge.NativeSetHook = (_, _) => new CResult { Success = false, IsRetryable = false, ErrorCode = 12 };
+        var ex = Assert.Throws<ZerobusException>(() => ZerobusSdk.SetLoggerFactory(second));
+        Assert.That(ex!.IsRetryable, Is.False);
+        NativeLogBridge.NativeSetHook = real;
+        Invoke(CLogLevel.Info, "failed", "message");
+        Assert.That(first.Entries, Does.Contain((Core + ".failed", LogLevel.Information, "message")));
+        Assert.That(second.Entries.Any(e => e.Category == Core + ".failed"), Is.False);
+    });
+
+    [Test]
+    public void MissingNativeExport_ThrowsNonRetryableVersionError() => WithCleanup(() =>
+    {
+        NativeLogBridge.NativeSetHook = (_, _) => throw new EntryPointNotFoundException();
+        var ex = Assert.Throws<ZerobusException>(() => ZerobusSdk.SetLoggerFactory(new StubLoggerFactory()));
+        Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.Message, Does.Contain(NativeLogBridge.RequiredFfiVersion));
+    });
+
+    private static void WithCleanup(Action action)
+    {
+        var hook = NativeLogBridge.NativeSetHook;
+        try { action(); }
+        finally
+        {
+            NativeLogBridge.NativeSetHook = hook;
+            ZerobusSdk.SetLoggerFactory(null);
+        }
+    }
+
+    private static unsafe void Invoke(int level, string suffix, string message)
+    {
+        var target = Marshal.StringToCoTaskMemUTF8("databricks_zerobus_ingest_sdk::" + suffix);
+        var text = Marshal.StringToCoTaskMemUTF8(message);
+        try
+        {
+            var record = new CLogRecord { StructSize = (nuint)sizeof(CLogRecord), Level = level, Target = target, Message = text };
+            NativeLogBridge.NativeCallback(&record, null);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(target);
+            Marshal.FreeCoTaskMem(text);
+        }
+    }
+
+    private sealed class StubLoggerFactory(Func<string, LogLevel, bool>? enabled = null) : ILoggerFactory
+    {
+        private readonly Func<string, LogLevel, bool>? _enabled = enabled;
+        public ConcurrentQueue<(string Category, LogLevel Level, string Message)> Entries { get; } = new();
+        public ConcurrentDictionary<string, int> Created { get; } = new();
+        public string? ThrowCategory { get; set; }
+        public string? ThrowStage { get; set; }
+        public Action<string>? OnLog { get; set; }
+        public void AddProvider(ILoggerProvider provider) { }
+        public void Dispose() { }
+        public ILogger CreateLogger(string categoryName)
+        {
+            Created.AddOrUpdate(categoryName, 1, (_, n) => n + 1);
+            MaybeThrow(categoryName, "CreateLogger");
+            return new StubLogger(this, categoryName);
+        }
+        private void MaybeThrow(string category, string stage)
+        {
+            if (category == ThrowCategory && stage == ThrowStage)
+            {
+                ThrowStage = null;
+                throw new InvalidOperationException();
+            }
+        }
+        private sealed class StubLogger(StubLoggerFactory factory, string category) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(LogLevel level)
+            {
+                factory.MaybeThrow(category, "IsEnabled");
+                return factory._enabled?.Invoke(category, level) ?? true;
+            }
+            public void Log<TState>(LogLevel level, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                factory.MaybeThrow(category, "Log");
+                factory.OnLog?.Invoke(category);
+                factory.Entries.Enqueue((category, level, formatter(state, exception)));
+            }
+        }
+    }
+
+    private sealed class CountingThrowingTraceListener : TraceListener
+    {
+        private int _count;
+        public int Count => Volatile.Read(ref _count);
+        public override void Write(string? message) { Interlocked.Increment(ref _count); throw new InvalidOperationException(); }
+        public override void WriteLine(string? message) => Write(message);
+    }
+}
