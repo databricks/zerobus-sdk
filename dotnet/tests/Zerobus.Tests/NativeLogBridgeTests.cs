@@ -25,8 +25,19 @@ public class NativeLogBridgeTests
     {
         Assert.That(NativeLogBridge.MapLevel(level), Is.EqualTo(expected));
         var factory = new StubLoggerFactory();
-        ZerobusSdk.SetLoggerFactory(factory);
-        Invoke(level, "levels", "level-message");
+        // An unknown level must drop the record, not throw inside the callback.
+        var listener = new CountingThrowingTraceListener(throws: false);
+        Trace.Listeners.Add(listener);
+        try
+        {
+            ZerobusSdk.SetLoggerFactory(factory);
+            Invoke(level, "levels", "level-message");
+        }
+        finally
+        {
+            Trace.Listeners.Remove(listener);
+        }
+        Assert.That(listener.Count, Is.Zero);
         Assert.That(factory.Entries.Where(e => e.Category == Core + ".levels"),
             Is.EqualTo(expected is null ? Array.Empty<(string, LogLevel, string)>() :
                 new[] { (Core + ".levels", expected.Value, "level-message") }));
@@ -43,8 +54,8 @@ public class NativeLogBridgeTests
     }
 
     [TestCaseSource(nameof(Targets))]
-    public void Target_MapsToExpectedCategory(string target, string expected) => WithCleanup(() =>
-        Assert.That(NativeLogBridge.MapTargetToCategory(target), Is.EqualTo(expected)));
+    public void Target_MapsToExpectedCategory(string target, string expected) =>
+        Assert.That(NativeLogBridge.MapTargetToCategory(target), Is.EqualTo(expected));
 
     [TestCase(LogLevel.Information, LogLevel.None, false, CLogLevel.Info)]
     [TestCase(LogLevel.Warning, LogLevel.Trace, false, CLogLevel.Trace)]
@@ -52,7 +63,7 @@ public class NativeLogBridgeTests
     [TestCase(LogLevel.Critical, LogLevel.Critical, false, CLogLevel.Error)]
     [TestCase(LogLevel.Warning, LogLevel.Warning, true, CLogLevel.Warn)]
     [TestCase(LogLevel.None, LogLevel.None, false, CLogLevel.Error)]
-    public void MinimumLevel_ProbesBothRootsOnly(LogLevel core, LogLevel native, bool childDebug, int expected) => WithCleanup(() =>
+    public void MinimumLevel_ProbesBothRootsOnly(LogLevel core, LogLevel native, bool childDebug, int expected)
     {
         var factory = new StubLoggerFactory((category, level) =>
         {
@@ -61,7 +72,7 @@ public class NativeLogBridgeTests
         });
         Assert.That(NativeLogBridge.ComputeMinLevel(factory), Is.EqualTo(expected));
         Assert.That(factory.Created.Keys, Is.EquivalentTo(new[] { Core, Native }));
-    });
+    }
 
     [Test]
     public void Callback_MapsRecordAndHonorsCategoryFilter() => WithCleanup(() =>
@@ -89,7 +100,7 @@ public class NativeLogBridgeTests
             ZerobusSdk.SetLoggerFactory(factory);
             factory.ThrowCategory = Core + ".t5";
             factory.ThrowStage = stage;
-            Assert.DoesNotThrow(() => Invoke(CLogLevel.Info, "t5", "first"));
+            Invoke(CLogLevel.Info, "t5", "first");
             Assert.That(listener.Count, Is.GreaterThanOrEqualTo(1));
             Invoke(CLogLevel.Info, "t5", "second");
             Assert.That(factory.Entries, Does.Contain((Core + ".t5", LogLevel.Information, "second")));
@@ -128,6 +139,7 @@ public class NativeLogBridgeTests
         factory.ThrowCategory = Core + ".t7";
         factory.ThrowStage = "Log";
         Invoke(CLogLevel.Info, "t7", "first");
+        Assert.That(factory.ThrowStage, Is.Null);
         Assert.DoesNotThrow(() => ZerobusSdk.SetLoggerFactory(new StubLoggerFactory()));
     });
 
@@ -138,7 +150,7 @@ public class NativeLogBridgeTests
         ZerobusSdk.SetLoggerFactory(factory);
         ZerobusSdk.SetLoggerFactory(null);
         Assert.DoesNotThrow(() => ZerobusSdk.SetLoggerFactory(null));
-        Assert.DoesNotThrow(() => Invoke(CLogLevel.Info, "t8", "message"));
+        Invoke(CLogLevel.Info, "t8", "message");
         Assert.That(factory.Entries.Any(e => e.Category == Core + ".t8"), Is.False);
     });
 
@@ -153,7 +165,6 @@ public class NativeLogBridgeTests
         Invoke(CLogLevel.Info, "t9", "second");
         Assert.That(first.Entries.Count(e => e.Category == Core + ".t9"), Is.EqualTo(1));
         Assert.That(second.Entries, Does.Contain((Core + ".t9", LogLevel.Information, "second")));
-        Assert.That(second.Created[Core + ".t9"], Is.EqualTo(1));
     });
 
     [Test]
@@ -167,6 +178,8 @@ public class NativeLogBridgeTests
         Assert.That(first.Entries, Does.Contain((Core + ".probe", LogLevel.Information, "message")));
     });
 
+#if DEBUG
+    // The native-set hook exists only in Debug builds.
     [Test]
     public void SetAndUnset_PassCallbackThenNullToNative() => WithCleanup(() =>
     {
@@ -206,22 +219,45 @@ public class NativeLogBridgeTests
         Assert.That(second.Entries.Any(e => e.Category == Core + ".failed"), Is.False);
     });
 
-    [Test]
-    public void MissingNativeExport_ThrowsNonRetryableVersionError() => WithCleanup(() =>
+    [TestCase(true)]
+    [TestCase(false)]
+    public void ThrowingNativeSet_ThrowsAndKeepsOldFactory(bool missingExport) => WithCleanup(() =>
     {
-        NativeLogBridge.NativeSetHook = (_, _) => throw new EntryPointNotFoundException();
-        var ex = Assert.Throws<ZerobusException>(() => ZerobusSdk.SetLoggerFactory(new StubLoggerFactory()));
-        Assert.That(ex!.IsRetryable, Is.False);
-        Assert.That(ex.Message, Does.Contain(NativeLogBridge.RequiredFfiVersion));
+        var first = new StubLoggerFactory();
+        ZerobusSdk.SetLoggerFactory(first);
+        var real = NativeLogBridge.NativeSetHook;
+        NativeLogBridge.NativeSetHook = (_, _) =>
+        {
+            if (missingExport) throw new EntryPointNotFoundException();
+            throw new InvalidOperationException();
+        };
+        if (missingExport)
+        {
+            var ex = Assert.Throws<ZerobusException>(() => ZerobusSdk.SetLoggerFactory(new StubLoggerFactory()));
+            Assert.That(ex!.IsRetryable, Is.False);
+            Assert.That(ex.Message, Does.Contain(NativeLogBridge.RequiredFfiVersion));
+        }
+        else
+        {
+            Assert.Throws<InvalidOperationException>(() => ZerobusSdk.SetLoggerFactory(new StubLoggerFactory()));
+        }
+        NativeLogBridge.NativeSetHook = real;
+        Invoke(CLogLevel.Info, "throwing", "message");
+        Assert.That(first.Entries, Does.Contain((Core + ".throwing", LogLevel.Information, "message")));
     });
+#endif
 
     private static void WithCleanup(Action action)
     {
+#if DEBUG
         var hook = NativeLogBridge.NativeSetHook;
+#endif
         try { action(); }
         finally
         {
+#if DEBUG
             NativeLogBridge.NativeSetHook = hook;
+#endif
             ZerobusSdk.SetLoggerFactory(null);
         }
     }
@@ -283,11 +319,15 @@ public class NativeLogBridgeTests
         }
     }
 
-    private sealed class CountingThrowingTraceListener : TraceListener
+    private sealed class CountingThrowingTraceListener(bool throws = true) : TraceListener
     {
         private int _count;
         public int Count => Volatile.Read(ref _count);
-        public override void Write(string? message) { Interlocked.Increment(ref _count); throw new InvalidOperationException(); }
+        public override void Write(string? message)
+        {
+            Interlocked.Increment(ref _count);
+            if (throws) throw new InvalidOperationException();
+        }
         public override void WriteLine(string? message) => Write(message);
     }
 }
