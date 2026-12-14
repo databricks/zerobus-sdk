@@ -65,7 +65,7 @@ tonic-types.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 databricks-zerobus-ingest-sdk = { path = "../sdk", features = ["testing", "test-hooks", "arrow-flight", "internal-arrow-c-data", "zeroparser", "eos", "pat-auth"] }
-zerobus-test-support = { path = "../test-support" }
+zerobus-test-support = { path = "../test-support", features = ["arrow-flight"] }
 
 # Arrow Flight test dependencies
 arrow-flight.workspace = true
