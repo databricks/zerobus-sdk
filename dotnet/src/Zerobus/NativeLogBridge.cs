@@ -114,6 +114,13 @@ internal static unsafe class NativeLogBridge
                 Volatile.Write(ref s_registration, old);
                 throw LogCallbackRequiresNewerFfi(ex);
             }
+            catch
+            {
+                // For example a TypeInitializationException when the native
+                // library is missing or has a different ABI.
+                Volatile.Write(ref s_registration, old);
+                throw;
+            }
 
             if (!result.Success)
             {
@@ -126,12 +133,16 @@ internal static unsafe class NativeLogBridge
     }
 
     /// <summary>
-    /// Test-only seam around the native set call. The default performs the real
-    /// P/Invoke. Tests may replace it to record arguments, return a failed
+    /// Test-only seam around the native set call (Debug builds only; Release
+    /// calls the P/Invoke directly). The default performs the real P/Invoke. Tests may replace it to record arguments, return a failed
     /// <see cref="CResult"/>, or throw <see cref="EntryPointNotFoundException"/>;
     /// tests must restore the default in finally.
     /// </summary>
+#if DEBUG
     internal static Func<IntPtr, int, CResult> NativeSetHook { get; set; } = RealNativeSet;
+#else
+    private static CResult NativeSetHook(IntPtr callback, int minLevel) => RealNativeSet(callback, minLevel);
+#endif
 
     private static CResult RealNativeSet(IntPtr callback, int minLevel)
     {
@@ -276,7 +287,8 @@ internal static unsafe class NativeLogBridge
 
     /// <summary>
     /// On a collectible AssemblyLoadContext unload, unregister the callback so
-    /// the native side never calls freed code. Registered once.
+    /// the native side never calls freed code. Registered once. The default
+    /// context is not collectible, so an app keeps its factory until exit.
     /// </summary>
     private static void EnsureUnloadHandler()
     {
@@ -289,7 +301,7 @@ internal static unsafe class NativeLogBridge
                 return;
 
             var context = AssemblyLoadContext.GetLoadContext(typeof(NativeLogBridge).Assembly);
-            if (context is not null)
+            if (context is { IsCollectible: true })
             {
                 context.Unloading += _ =>
                 {
