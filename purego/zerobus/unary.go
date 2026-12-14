@@ -260,8 +260,9 @@ func (c *UnaryClient) IngestRecord(ctx context.Context, record []byte) (*UnaryIn
 //   - validation: a record that is not valid UTF-8 or not exactly one JSON
 //     object (the message names its 0-based index), or a body larger than the
 //     payload limit. Non-retryable; nothing was sent. The cause is a
-//     *ValidationError, which names the failed check and, except for the
-//     payload size, the index of the bad record.
+//     *ValidationError, which names the failed check and the 0-based index
+//     of the bad record (for a size error, the first record that takes the
+//     body over the limit).
 //   - the server's gRPC status, a connection failure, or an attempt timeout:
 //     at once if not retryable, else after retries are exhausted. One
 //     Unauthenticated or PermissionDenied rejection invalidates the credential
