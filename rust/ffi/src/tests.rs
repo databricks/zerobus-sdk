@@ -1,15 +1,16 @@
 use crate::{
     c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key, validate_sdk_ptr,
     validate_stream_ptr, write_error_result, write_success_result, zerobus_alloc_cstring,
-    zerobus_alloc_retryable_error_message, zerobus_free_error_message, zerobus_free_record_array,
-    zerobus_get_default_config, zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
+    zerobus_alloc_retryable_error_message, zerobus_arrow_get_default_config,
+    zerobus_free_error_message, zerobus_free_record_array, zerobus_get_default_config,
+    zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
     zerobus_sdk_builder_connection_per_stream, zerobus_sdk_builder_disable_tls,
     zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free, zerobus_sdk_builder_new,
     zerobus_sdk_builder_sdk_identifier, zerobus_sdk_builder_unity_catalog_url,
-    zerobus_sdk_create_stream, zerobus_sdk_create_stream_async,
+    zerobus_sdk_create_arrow_stream, zerobus_sdk_create_stream, zerobus_sdk_create_stream_async,
     zerobus_sdk_create_stream_with_headers_provider_async, zerobus_sdk_free,
-    zerobus_sdk_recreate_stream_async, zerobus_stream_close_async, zerobus_stream_flush_async,
-    zerobus_stream_free, zerobus_stream_get_unacked_records_async,
+    zerobus_sdk_recreate_stream, zerobus_sdk_recreate_stream_async, zerobus_stream_close_async,
+    zerobus_stream_flush_async, zerobus_stream_free, zerobus_stream_get_unacked_records_async,
     zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
     zerobus_stream_ingest_proto_record_async, zerobus_stream_ingest_proto_records_async,
     zerobus_stream_wait_for_offset_async, CHeaders, CRecordArray, CRecordType, CResult,
@@ -417,6 +418,216 @@ fn test_create_stream_retryable_error_sets_retryable_flag() {
     zerobus_sdk_free(sdk);
 }
 
+// A clone taken at create entry keeps the SDK alive when the caller frees
+// its handle; the free drops only the caller's reference.
+#[test]
+fn test_sdk_arc_survives_handle_free() {
+    let sdk = build_unreachable_sdk();
+    let sdk_arc = unsafe { crate::stream::clone_sdk_arc(sdk) };
+    assert_eq!(std::sync::Arc::strong_count(&sdk_arc), 2);
+    zerobus_sdk_free(sdk);
+    assert_eq!(std::sync::Arc::strong_count(&sdk_arc), 1);
+    assert_eq!(sdk_arc.zerobus_endpoint, "http://127.0.0.1:1");
+}
+
+// The caller frees the SDK right after scheduling. The task must still run on
+// the SDK it cloned and call back exactly once.
+#[test]
+fn test_async_creates_call_back_after_sdk_free() {
+    extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
+        CHeaders {
+            headers: ptr::null_mut(),
+            count: 0,
+            error_message: ptr::null_mut(),
+        }
+    }
+
+    for with_headers in [false, true] {
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("main.default.events").unwrap();
+        let client_id = CString::new("client-id").unwrap();
+        let client_secret = CString::new("client-secret").unwrap();
+        let opts = json_stream_config();
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
+        let (started, entry_point) = if with_headers {
+            (
+                zerobus_sdk_create_stream_with_headers_provider_async(
+                    sdk,
+                    table.as_ptr(),
+                    ptr::null(),
+                    0,
+                    headers_callback,
+                    ptr::null_mut(),
+                    None,
+                    &opts as *const _,
+                    send_create_stream_outcome,
+                    user_data,
+                    &mut create_result as *mut CResult,
+                ),
+                "create_stream_with_headers_provider_async",
+            )
+        } else {
+            (
+                zerobus_sdk_create_stream_async(
+                    sdk,
+                    table.as_ptr(),
+                    ptr::null(),
+                    0,
+                    client_id.as_ptr(),
+                    client_secret.as_ptr(),
+                    &opts as *const _,
+                    send_create_stream_outcome,
+                    user_data,
+                    &mut create_result as *mut CResult,
+                ),
+                "create_stream_async",
+            )
+        };
+        assert_create_stream_scheduled(started, user_data, &create_result, entry_point);
+        zerobus_sdk_free(sdk);
+
+        let (stream_is_null, callback_success, callback_retryable, _) = receiver
+            .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+            .expect("callback should run after SDK free");
+        assert!(
+            stream_is_null,
+            "{entry_point}: callback should receive a null stream on failure"
+        );
+        assert!(
+            !callback_success,
+            "{entry_point}: callback result should indicate failure"
+        );
+        assert!(
+            callback_retryable,
+            "{entry_point}: a connection failure should be reported as retryable"
+        );
+        assert!(
+            matches!(
+                receiver.recv_timeout(Duration::from_secs(1)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            ),
+            "{entry_point}: callback should run only once"
+        );
+    }
+}
+
+// The blocking Arrow create runs on the SDK it cloned and reports the
+// network failure as retryable.
+#[test]
+fn test_create_arrow_stream_unreachable_reports_retryable_error() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let client_id = CString::new("client-id").unwrap();
+    let client_secret = CString::new("client-secret").unwrap();
+    let schema = arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "id",
+        arrow_schema::DataType::Int64,
+        false,
+    )]);
+    let mut schema_bytes = Vec::new();
+    let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut schema_bytes, &schema).unwrap();
+    writer.finish().unwrap();
+    drop(writer);
+    let mut opts = zerobus_arrow_get_default_config();
+    opts.recovery = false;
+    opts.recovery_timeout_ms = 2_000;
+    let mut create_result = presumed_success_result();
+    let probe = unsafe { crate::stream::clone_sdk_arc(sdk) };
+
+    let stream = zerobus_sdk_create_arrow_stream(
+        sdk,
+        table.as_ptr(),
+        schema_bytes.as_ptr(),
+        schema_bytes.len(),
+        client_id.as_ptr(),
+        client_secret.as_ptr(),
+        &opts as *const _,
+        &mut create_result as *mut CResult,
+    );
+
+    assert!(stream.is_null(), "create_arrow_stream should fail");
+    assert!(!create_result.success, "result should indicate failure");
+    assert!(
+        create_result.is_retryable,
+        "retryable create failures must set is_retryable=true"
+    );
+    assert_eq!(
+        std::sync::Arc::strong_count(&probe),
+        2,
+        "create should drop its SDK clone"
+    );
+
+    drop(probe);
+    zerobus_free_error_message(create_result.error_message);
+    zerobus_sdk_free(sdk);
+}
+
+// Sync recreate clones the SDK before it checks the stream, so a null stream
+// must fail cleanly and leave the caller's handle valid to free.
+#[test]
+fn test_recreate_stream_null_stream_is_non_retryable_error() {
+    let sdk = build_unreachable_sdk();
+    let mut r = presumed_success_result();
+    let probe = unsafe { crate::stream::clone_sdk_arc(sdk) };
+
+    let stream = zerobus_sdk_recreate_stream(sdk, ptr::null_mut(), &mut r as *mut CResult);
+
+    assert!(stream.is_null(), "a null stream must not be recreated");
+    assert!(!r.success, "result should indicate failure");
+    assert!(!r.is_retryable, "a null stream is a caller error");
+    assert_eq!(
+        std::sync::Arc::strong_count(&probe),
+        2,
+        "recreate should drop its SDK clone"
+    );
+
+    drop(probe);
+    zerobus_free_error_message(r.error_message);
+    zerobus_sdk_free(sdk);
+}
+
+// Async recreate also clones the SDK before it checks the stream. A null
+// stream must fail before any spawn and drop that clone.
+#[test]
+fn test_recreate_stream_async_null_stream_is_non_retryable_error() {
+    extern "C" fn unscheduled_callback(
+        _stream: *mut crate::CZerobusStream,
+        _result: *const CResult,
+        _user_data: *mut std::ffi::c_void,
+    ) {
+    }
+
+    let sdk = build_unreachable_sdk();
+    let mut r = CResult {
+        success: true,
+        error_message: ptr::null_mut(),
+        is_retryable: true,
+    };
+    let probe = unsafe { crate::stream::clone_sdk_arc(sdk) };
+
+    let started = zerobus_sdk_recreate_stream_async(
+        sdk,
+        ptr::null_mut(),
+        unscheduled_callback,
+        ptr::null_mut(),
+        &mut r as *mut CResult,
+    );
+
+    assert!(!started, "a null stream must not be scheduled");
+    assert!(!r.success, "result should indicate failure");
+    assert!(!r.is_retryable, "a null stream is a caller error");
+    assert_eq!(
+        std::sync::Arc::strong_count(&probe),
+        2,
+        "recreate should drop its SDK clone"
+    );
+
+    drop(probe);
+    zerobus_free_error_message(r.error_message);
+    zerobus_sdk_free(sdk);
+}
+
 #[test]
 fn test_arrow_create_empty_schema_is_non_retryable() {
     extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void) -> CHeaders {
@@ -655,25 +866,25 @@ fn assert_create_stream_scheduled(
     assert!(create_result.success, "scheduling result should succeed");
 }
 
+// Upper bound on waiting for a create callback.
+const CREATE_CALLBACK_RECV_TIMEOUT: Duration = Duration::from_secs(10);
+
+// JSON keeps the descriptor check out of the way, so a create reaches the
+// network. Recovery is off and the 2 s `recovery_timeout_ms` cap is well below
+// `CREATE_CALLBACK_RECV_TIMEOUT`, so a create that reaches the closed port
+// always fails in time.
+fn json_stream_config() -> crate::CStreamConfigurationOptions {
+    let mut opts = zerobus_get_default_config();
+    opts.record_type = 2; // CRecordType::Json
+    opts.recovery = false;
+    opts.recovery_timeout_ms = 2_000;
+    opts
+}
+
 #[cfg(feature = "pat-auth")]
 mod pat_auth {
     use super::*;
     use crate::{zerobus_sdk_create_stream_with_pat, zerobus_sdk_create_stream_with_pat_async};
-
-    // Upper bound on waiting for a create callback in `create_stream_with_pat_async_outcome`.
-    const CREATE_CALLBACK_RECV_TIMEOUT: Duration = Duration::from_secs(10);
-
-    // JSON keeps the descriptor check out of the way, so the token is what's validated.
-    // Recovery is off and the 2 s `recovery_timeout_ms` cap is well below the
-    // `CREATE_CALLBACK_RECV_TIMEOUT` that `create_stream_with_pat_async_outcome`
-    // waits, so a create that reaches the closed port always fails in time.
-    fn json_stream_config() -> crate::CStreamConfigurationOptions {
-        let mut opts = zerobus_get_default_config();
-        opts.record_type = 2; // CRecordType::Json
-        opts.recovery = false;
-        opts.recovery_timeout_ms = 2_000;
-        opts
-    }
 
     // Schedules a PAT create on `sdk` and returns what its callback reported.
     fn create_stream_with_pat_async_outcome(
@@ -831,6 +1042,57 @@ mod pat_auth {
         );
 
         zerobus_sdk_free(sdk);
+    }
+
+    // As `test_async_creates_call_back_after_sdk_free`, for the PAT entry point.
+    // Inline, because `create_stream_with_pat_async_outcome` waits before the free.
+    #[test]
+    fn test_create_stream_with_pat_async_calls_back_after_sdk_free() {
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("main.default.events").unwrap();
+        let token = CString::new("dapi-test").unwrap();
+        let opts = json_stream_config();
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
+
+        let started = zerobus_sdk_create_stream_with_pat_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            token.as_ptr(),
+            &opts as *const _,
+            send_create_stream_outcome,
+            user_data,
+            &mut create_result as *mut CResult,
+        );
+        assert_create_stream_scheduled(
+            started,
+            user_data,
+            &create_result,
+            "create_stream_with_pat_async",
+        );
+        zerobus_sdk_free(sdk);
+
+        let (stream_is_null, callback_success, callback_retryable, _) = receiver
+            .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+            .expect("callback should run after SDK free");
+        assert!(
+            stream_is_null,
+            "callback should receive a null stream on failure"
+        );
+        assert!(!callback_success, "callback result should indicate failure");
+        assert!(
+            callback_retryable,
+            "a connection failure should be reported as retryable"
+        );
+        assert!(
+            matches!(
+                receiver.recv_timeout(Duration::from_secs(1)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            ),
+            "callback should run only once"
+        );
     }
 
     #[test]
