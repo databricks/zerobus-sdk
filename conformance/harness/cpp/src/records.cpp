@@ -13,34 +13,31 @@ RecordSchema::RecordSchema()
 
 RecordSchema::~RecordSchema() = default;
 
-std::unique_ptr<RecordSchema> RecordSchema::FromDescriptorProto(
-    const std::string& descriptor_proto_bytes, std::string* error) {
-  google::protobuf::DescriptorProto descriptor_proto;
-  if (!descriptor_proto.ParseFromString(descriptor_proto_bytes)) {
-    *error = "descriptor_proto_bytes is not a DescriptorProto";
+std::unique_ptr<RecordSchema> RecordSchema::FromFileDescriptorProto(
+    const std::string& file_descriptor_proto_bytes, std::string* error) {
+  google::protobuf::FileDescriptorProto file_proto;
+  if (!file_proto.ParseFromString(file_descriptor_proto_bytes)) {
+    *error = "file_descriptor_proto_bytes is not a FileDescriptorProto";
     return nullptr;
   }
-  // No package, so the bare message name is the fully-qualified name. An
-  // unnamed message gets the same fallback name as the Rust side.
-  if (descriptor_proto.name().empty()) {
-    descriptor_proto.set_name("ZerobusDynamicMessage");
-  }
-  google::protobuf::FileDescriptorProto file_proto;
-  file_proto.set_name("zerobus_dynamic.proto");
-  file_proto.set_syntax("proto3");
-  *file_proto.add_message_type() = descriptor_proto;
 
   std::unique_ptr<RecordSchema> schema(new RecordSchema());
   const google::protobuf::FileDescriptor* file =
       schema->pool_->BuildFile(file_proto);
   if (file == nullptr || file->message_type_count() == 0) {
-    *error = "descriptor_proto_bytes does not describe a valid message";
+    *error = "file_descriptor_proto_bytes does not describe a valid message";
     return nullptr;
   }
   schema->descriptor_ = file->message_type(0);
   schema->factory_ =
       std::make_unique<google::protobuf::DynamicMessageFactory>(schema->pool_.get());
   return schema;
+}
+
+std::string RecordSchema::DescriptorProtoBytes() const {
+  google::protobuf::DescriptorProto proto;
+  descriptor_->CopyTo(&proto);
+  return proto.SerializeAsString();
 }
 
 bool RecordSchema::EncodeJsonRecord(const std::string& record_json,

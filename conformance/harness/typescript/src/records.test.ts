@@ -10,6 +10,7 @@ import {
   arrowSchemaFromIpc,
   messageTypeFromDescriptor,
   protoMessageFromJson,
+  sdkDescriptorFromFile,
 } from "./records";
 import * as descriptor from "protobufjs/ext/descriptor";
 import * as arrow from "apache-arrow";
@@ -29,8 +30,48 @@ function simpleRecordDescriptor(): Buffer {
       { name: "message", number: 2, type: TYPE_STRING, label: LABEL_OPTIONAL, jsonName: "message" },
     ],
   });
-  return Buffer.from(desc.DescriptorProto.encode(proto).finish());
+  const file = desc.FileDescriptorProto.create({name: "schema.proto", package: "zerobus.conformance.fixtures", syntax: "proto3", messageType: [proto]});
+  return Buffer.from(desc.FileDescriptorProto.encode(file).finish());
 }
+
+test("PROTO: packaged nested message resolves and encodes", () => {
+  const desc: any = descriptor;
+  const file = desc.FileDescriptorProto.create({
+    name: "schema.proto", package: "zerobus.conformance.fixtures", syntax: "proto3",
+    messageType: [{
+      name: "NestedRecord",
+      field: [{name: "inner", number: 1, label: 1, type: 11, typeName: ".zerobus.conformance.fixtures.NestedRecord.Inner"}],
+      nestedType: [{name: "Inner", field: [{name: "value", number: 1, label: 1, type: TYPE_STRING}]}],
+    }],
+  });
+  const bytes = Buffer.from(desc.FileDescriptorProto.encode(file).finish());
+  const type = messageTypeFromDescriptor(bytes);
+  const message = protoMessageFromJson(type, '{"inner":{"value":"hi"}}');
+  assert.deepEqual(Buffer.from(type.encode(message).finish()), Buffer.from([10, 4, 10, 2, 104, 105]));
+  assert.equal(desc.DescriptorProto.decode(sdkDescriptorFromFile(bytes)).name, "NestedRecord");
+  assert.throws(() => protoMessageFromJson(type, '{"inner":{"value":"hi","bad":1}}'), /unknown field 'bad'/);
+});
+
+test("PROTO: nested enums and int64 values convert", () => {
+  const desc: any = descriptor;
+  const file = desc.FileDescriptorProto.create({
+    name: "schema.proto", package: "example", syntax: "proto3",
+    messageType: [{
+      name: "Row",
+      enumType: [{name: "Status", value: [{name: "UNKNOWN", number: 0}, {name: "ACTIVE", number: 1}]}],
+      nestedType: [{name: "Inner", field: [{name: "id", number: 1, label: 1, type: TYPE_INT64}]}],
+      field: [
+        {name: "inner", number: 1, label: 1, type: 11, typeName: ".example.Row.Inner"},
+        {name: "status", number: 2, label: 1, type: 14, typeName: ".example.Row.Status"},
+      ],
+    }],
+  });
+  const type = messageTypeFromDescriptor(Buffer.from(desc.FileDescriptorProto.encode(file).finish()));
+  const message = protoMessageFromJson(type, '{"inner":{"id":9007199254740993},"status":"ACTIVE"}');
+  const decoded = type.toObject(type.decode(type.encode(message).finish()), {longs: String});
+  assert.equal(decoded.inner.id, "9007199254740993");
+  assert.equal(decoded.status, 1);
+});
 
 test("PROTO: SimpleRecord descriptor builds a type and encodes a record", () => {
   const type = messageTypeFromDescriptor(simpleRecordDescriptor());

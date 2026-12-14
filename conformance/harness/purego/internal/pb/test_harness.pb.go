@@ -197,11 +197,11 @@ type CreateStreamRequest struct {
 	ServerEndpoint string `protobuf:"bytes,3,opt,name=server_endpoint,json=serverEndpoint,proto3" json:"server_endpoint,omitempty"`
 	TablePath      string `protobuf:"bytes,4,opt,name=table_path,json=tablePath,proto3" json:"table_path,omitempty"`
 	// Schema artifact, populated per format:
-	DescriptorProtoBytes []byte `protobuf:"bytes,5,opt,name=descriptor_proto_bytes,json=descriptorProtoBytes,proto3" json:"descriptor_proto_bytes,omitempty"` // PROTO: serialized google.protobuf.DescriptorProto
-	AvroSchemaJson       string `protobuf:"bytes,6,opt,name=avro_schema_json,json=avroSchemaJson,proto3" json:"avro_schema_json,omitempty"`                   // AVRO: Avro writer schema JSON
-	ArrowSchemaIpc       []byte `protobuf:"bytes,7,opt,name=arrow_schema_ipc,json=arrowSchemaIpc,proto3" json:"arrow_schema_ipc,omitempty"`                   // ARROW: an Arrow IPC stream carrying just the schema (schema message + EOS)
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	FileDescriptorProtoBytes []byte `protobuf:"bytes,5,opt,name=file_descriptor_proto_bytes,json=fileDescriptorProtoBytes,proto3" json:"file_descriptor_proto_bytes,omitempty"` // PROTO: serialized google.protobuf.FileDescriptorProto for the schema's whole file (package + syntax=proto3)
+	AvroSchemaJson           string `protobuf:"bytes,6,opt,name=avro_schema_json,json=avroSchemaJson,proto3" json:"avro_schema_json,omitempty"`                                 // AVRO: Avro writer schema JSON
+	ArrowSchemaIpc           []byte `protobuf:"bytes,7,opt,name=arrow_schema_ipc,json=arrowSchemaIpc,proto3" json:"arrow_schema_ipc,omitempty"`                                 // ARROW: an Arrow IPC stream carrying just the schema (schema message + EOS)
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *CreateStreamRequest) Reset() {
@@ -262,9 +262,9 @@ func (x *CreateStreamRequest) GetTablePath() string {
 	return ""
 }
 
-func (x *CreateStreamRequest) GetDescriptorProtoBytes() []byte {
+func (x *CreateStreamRequest) GetFileDescriptorProtoBytes() []byte {
 	if x != nil {
-		return x.DescriptorProtoBytes
+		return x.FileDescriptorProtoBytes
 	}
 	return nil
 }
@@ -818,14 +818,14 @@ const file_test_harness_proto_rawDesc = "" +
 	"\x12test_harness.proto\x12\x1bzerobus.conformance.harness\"B\n" +
 	"\bSdkError\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x1c\n" +
-	"\tretryable\x18\x02 \x01(\bR\tretryable\"\xed\x02\n" +
+	"\tretryable\x18\x02 \x01(\bR\tretryable\"\xf6\x02\n" +
 	"\x13CreateStreamRequest\x12A\n" +
 	"\bprotocol\x18\x01 \x01(\x0e2%.zerobus.conformance.harness.ProtocolR\bprotocol\x12A\n" +
 	"\x06format\x18\x02 \x01(\x0e2).zerobus.conformance.harness.RecordFormatR\x06format\x12'\n" +
 	"\x0fserver_endpoint\x18\x03 \x01(\tR\x0eserverEndpoint\x12\x1d\n" +
 	"\n" +
-	"table_path\x18\x04 \x01(\tR\ttablePath\x124\n" +
-	"\x16descriptor_proto_bytes\x18\x05 \x01(\fR\x14descriptorProtoBytes\x12(\n" +
+	"table_path\x18\x04 \x01(\tR\ttablePath\x12=\n" +
+	"\x1bfile_descriptor_proto_bytes\x18\x05 \x01(\fR\x18fileDescriptorProtoBytes\x12(\n" +
 	"\x10avro_schema_json\x18\x06 \x01(\tR\x0eavroSchemaJson\x12(\n" +
 	"\x10arrow_schema_ipc\x18\a \x01(\fR\x0earrowSchemaIpc\"p\n" +
 	"\x14CreateStreamResponse\x12\x1b\n" +
