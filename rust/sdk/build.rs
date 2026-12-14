@@ -11,7 +11,13 @@ fn main() {
     // the service proto here or a proto change goes unnoticed.
     println!("cargo:rerun-if-changed=zerobus_service.proto");
     println!("cargo:rerun-if-changed=build.rs");
-    env::set_var("PROTOC", protoc_bin_vendored::protoc_bin_path().unwrap());
+    if env::var_os("PROTOC").is_none() {
+        if let Ok(protoc) = protoc_bin_vendored::protoc_bin_path() {
+            unsafe {
+                env::set_var("PROTOC", protoc);
+            }
+        }
+    }
     tonic_prost_build::configure()
         .build_server(false)
         // Unary retries clone the request; `Bytes` shares the body instead of copying it.

@@ -6,6 +6,11 @@
 
 ### New Features and Improvements
 
+- Improve support for using platform `protoc` binaries. On platforms where
+  vendored `protoc` is not available, fallback to trying `protoc` on `PATH`.
+  Add support specifying a `PROTOC` environment variable override at build time.
+  This is required for platforms that Google does not publish pre-built
+  `protoc` binaries (FreeBSD, NetBSD, illumos, etc).
 - Behavior change (no API change): stream creation and recovery retries, and unary
   `InsertRecords` retries, now wait `recovery_backoff_ms` plus random jitter of up to
   the same amount, instead of a fixed `recovery_backoff_ms` interval. The wait is never
