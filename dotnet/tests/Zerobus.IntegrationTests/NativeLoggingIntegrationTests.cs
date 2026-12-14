@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using Databricks.Zerobus.Native;
 using Microsoft.Extensions.Logging;
 using NUnit.Framework;
 
@@ -16,7 +15,6 @@ public class NativeLoggingIntegrationTests : IntegrationTestBase
     [Test]
     public async Task NativeEvents_ReachFactoryAndUnsetStopsDelivery()
     {
-        var hook = NativeLogBridge.NativeSetHook;
         var provider = new RecordingLoggerProvider();
         using var factory = LoggerFactory.Create(b => b.AddProvider(provider).AddFilter(Core, LogLevel.Information));
         await using var fixture = await MockServerFixture.StartAsync();
@@ -35,7 +33,6 @@ public class NativeLoggingIntegrationTests : IntegrationTestBase
         }
         finally
         {
-            NativeLogBridge.NativeSetHook = hook;
             ZerobusSdk.SetLoggerFactory(null);
         }
     }
@@ -43,7 +40,6 @@ public class NativeLoggingIntegrationTests : IntegrationTestBase
     [Test]
     public async Task NativeMinimumLevel_UsesRootsRatherThanChildFilters()
     {
-        var hook = NativeLogBridge.NativeSetHook;
         var provider = new RecordingLoggerProvider();
         using var factory = LoggerFactory.Create(b => b.AddProvider(provider)
             .AddFilter(Core, LogLevel.Warning)
@@ -59,7 +55,6 @@ public class NativeLoggingIntegrationTests : IntegrationTestBase
         }
         finally
         {
-            NativeLogBridge.NativeSetHook = hook;
             ZerobusSdk.SetLoggerFactory(null);
         }
     }
@@ -67,7 +62,6 @@ public class NativeLoggingIntegrationTests : IntegrationTestBase
     [Test]
     public async Task Replacement_WaitsForCallbackAndRejectsContendedReentry()
     {
-        var hook = NativeLogBridge.NativeSetHook;
         using var entered = new ManualResetEventSlim();
         using var gate = new ManualResetEventSlim();
         using var started = new ManualResetEventSlim();
@@ -121,7 +115,6 @@ public class NativeLoggingIntegrationTests : IntegrationTestBase
             }
             finally
             {
-                NativeLogBridge.NativeSetHook = hook;
                 ZerobusSdk.SetLoggerFactory(null);
             }
         }
