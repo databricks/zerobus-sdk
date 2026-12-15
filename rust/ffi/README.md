@@ -146,8 +146,8 @@ synchronous and an asynchronous entry point:
 | Personal access token (Private Preview, `pat-auth` feature) | `zerobus_sdk_create_stream_with_pat`, `zerobus_sdk_create_stream_with_pat_async` |
 
 A headers provider callback receives a pointer to a zeroed `CHeaders` whose
-`struct_size` is the available buffer size. Write only complete fields within
-that size. Set `struct_size` to the size written, at most the supplied size;
+`struct_size` is the available buffer size, at most 4096 bytes. Write only
+complete fields within that size. Set `struct_size` to the size written, at most the supplied size;
 leaving it unchanged means the full buffer was written. The minimum is the end
 of `error_message`; an invalid returned size fails the call with a
 non-retryable error. The SDK frees what the callback stores in `out`; use

@@ -241,10 +241,10 @@ typedef struct CHeader {
 /**
  * A collection of headers filled by the headers provider callback.
  *
- * The SDK zeroes this buffer and sets `struct_size` to its size before the
- * callback. Write only fields fully covered by that size. Set `struct_size`
- * to the size written, at most the supplied size; leaving it unchanged means
- * the whole supplied buffer was written. The minimum is the end of
+ * The SDK zeroes this buffer and sets `struct_size` to its size, at most 4096
+ * bytes, before the callback. Write only fields fully covered by that size.
+ * Set `struct_size` to the size written, at most the supplied size; leaving it
+ * unchanged means the whole supplied buffer was written. The minimum is the end of
  * `error_message`. An invalid returned size fails the call with a
  * non-retryable error; cleanup uses only complete fields covered by that size,
  * capped at the supplied buffer size.
