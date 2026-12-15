@@ -1616,6 +1616,10 @@ func persistentFree(streamPtr unsafe.Pointer) {
 // protoSchemaFromUCJSON builds a native protobuf schema from Unity Catalog
 // table metadata JSON. Free the handle with protoSchemaFree.
 func protoSchemaFromUCJSON(ucTableJSON string) (unsafe.Pointer, error) {
+	// May be the program's first FFI call, before any SDK is created.
+	if err := checkFfiAbi(); err != nil {
+		return nil, err
+	}
 	cJSON, err := cStringNoNUL(ucTableJSON, "Unity Catalog table JSON")
 	if err != nil {
 		return nil, err

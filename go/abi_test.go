@@ -50,3 +50,24 @@ func TestCheckFfiAbiVersionRejectsMismatchedVersion(t *testing.T) {
 		t.Errorf("expected the message to contain %q, got %q", want, zerr.Message)
 	}
 }
+
+// TestNewProtoSchemaFromUCJSONChecksAbi pins the ABI check on the schema
+// entry point, which can be a program's first FFI call: a cached mismatch is
+// returned before the native call and no schema is created.
+func TestNewProtoSchemaFromUCJSONChecksAbi(t *testing.T) {
+	if err := checkFfiAbi(); err != nil {
+		t.Fatalf("expected the linked library to pass the ABI check, got %v", err)
+	}
+	mismatch := checkFfiAbiVersion(expectedFfiAbiVersion + 1)
+	ffiAbiCheckErr = mismatch
+	t.Cleanup(func() { ffiAbiCheckErr = nil })
+
+	schema, err := NewProtoSchemaFromUCJSON(testUCTableJSON)
+	if schema != nil {
+		schema.Free()
+		t.Fatal("NewProtoSchemaFromUCJSON returned a schema, want nil")
+	}
+	if err != mismatch {
+		t.Fatalf("expected the cached ABI mismatch error, got %v", err)
+	}
+}
