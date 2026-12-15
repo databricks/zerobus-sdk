@@ -15,7 +15,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::Arc;
 
-use crate::common::{c_str_to_string, MAX_STRUCT_SIZE};
+use crate::common::c_str_to_string;
 
 /// The result of an IdP token callback.
 ///
@@ -26,13 +26,12 @@ use crate::common::{c_str_to_string, MAX_STRUCT_SIZE};
 /// this library's can differ. If both are set, the error wins and both are
 /// freed.
 ///
-/// The SDK zeroes the buffer and sets `struct_size` to its capacity, at most
-/// 4096 bytes. Write only complete fields covered by it. Set `struct_size` to
-/// the size written, at most the supplied size; leaving it unchanged means the
-/// full buffer was written.
-/// The minimum is the end of `is_retryable`. Invalid sizes fail permanently;
-/// cleanup uses only complete fields covered by the returned size, capped at
-/// the supplied buffer size.
+/// The SDK zeroes the buffer and sets `struct_size` to its capacity. Write only
+/// complete fields covered by it. Set `struct_size` to the size written, at
+/// most the supplied size; leaving it unchanged means the full buffer was
+/// written. The minimum is the end of `is_retryable`. Invalid sizes fail
+/// permanently; cleanup uses only complete fields covered by the returned size,
+/// capped at the supplied buffer size.
 #[repr(C)]
 pub struct CIdpToken {
     pub struct_size: usize,
@@ -42,13 +41,20 @@ pub struct CIdpToken {
     pub error_message: *mut c_char,
     /// Whether the failure is transient. A retryable failure is retried like a
     /// failed OAuth token request; a non-retryable one stops stream recovery.
-    /// Must be 0 or 1; ignored on success otherwise.
+    /// Ignored on success, but must still be 0 or 1: any other byte fails the
+    /// call.
     pub is_retryable: bool,
+    /// Must be 0 where the returned size covers it: any other byte fails the
+    /// call. Ends the struct at its last field, with no tail padding.
+    pub reserved0: [u8; 7],
 }
 
 /// Smallest accepted size: the end of `is_retryable`. Never changes.
 pub(crate) const CIDP_TOKEN_MIN_SIZE: usize =
     offset_of!(CIdpToken, is_retryable) + size_of::<bool>();
+
+// The struct ends at its last field, with no tail padding.
+const _: () = assert!(size_of::<CIdpToken>() == offset_of!(CIdpToken, reserved0) + 7);
 
 /// Function pointer type for the IdP token callback.
 /// Fill the SDK-owned `out` buffer using the `CIdpToken` size contract.
@@ -94,7 +100,7 @@ impl CallbackIdpTokenSupplier {
     /// Calls the C callback on the current thread and takes ownership of the
     /// strings it returns.
     pub(crate) fn get_token(&self) -> ZerobusResult<String> {
-        let buffer_size = size_of::<CIdpToken>().min(MAX_STRUCT_SIZE);
+        let buffer_size = size_of::<CIdpToken>();
         let mut raw = MaybeUninit::<CIdpToken>::uninit();
         let out = raw.as_mut_ptr();
         // Zero bytes in place, including padding that typed moves may discard.
@@ -131,6 +137,17 @@ impl CallbackIdpTokenSupplier {
             return Err(supplier_invalid_argument(format!(
                 "CIdpToken.is_retryable is {retryable}; expected 0 or 1"
             )));
+        }
+        // returned_size is at most buffer_size here.
+        let reserved = unsafe {
+            std::slice::from_raw_parts(out.cast::<u8>(), returned_size)
+                .get(offset_of!(CIdpToken, reserved0)..)
+                .unwrap_or(&[])
+        };
+        if reserved.iter().any(|b| *b != 0) {
+            return Err(supplier_invalid_argument(
+                "CIdpToken.reserved0 is not zero; leave it 0",
+            ));
         }
         if let Some(message) = error_message {
             return Err(if retryable != 0 {
