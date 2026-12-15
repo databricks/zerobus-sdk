@@ -635,3 +635,83 @@ fn headers_provider_free_callback_runs_once_after_free() {
     }
     assert_eq!(HEADERS_FREE_COUNT.load(Ordering::SeqCst), before + 1);
 }
+
+#[test]
+fn persistent_stream_free_waits_for_a_running_ack_callback() {
+    use std::sync::atomic::AtomicU64;
+    use std::sync::{mpsc, Mutex};
+
+    const MAGIC: u64 = 0x0D0D_CAFE_0BAD_F00D;
+    struct Probe {
+        magic: AtomicU64,
+        entered: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+        finished: mpsc::Sender<bool>,
+    }
+    extern "C" fn on_ack(_offset: i64, user_data: *mut c_void) {
+        let probe = unsafe { &*(user_data as *const Probe) };
+        let finished = probe.finished.clone();
+        let _ = probe.entered.send(());
+        let released = probe
+            .release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+            .is_ok();
+        let valid = probe.magic.load(Ordering::SeqCst) == MAGIC;
+        let _ = finished.send(released && valid);
+    }
+
+    let env = Env::new();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let (finished_tx, finished_rx) = mpsc::channel();
+    // Keep the allocation until the callback finishes, including if free
+    // returns too early. Poison it first to detect the lifetime violation.
+    let probe = Box::into_raw(Box::new(Probe {
+        magic: AtomicU64::new(MAGIC),
+        entered: entered_tx,
+        release: Mutex::new(release_rx),
+        finished: finished_tx,
+    }));
+    let mut opts = options(RECORD_TYPE_JSON);
+    opts.ack_on_ack = Some(on_ack);
+    opts.ack_user_data = probe.cast();
+    let mut result = new_result();
+    let stream = env.create(&opts, None, ptr::null(), &mut result);
+    assert!(!stream.is_null(), "create: {:?}", take_error(&mut result));
+
+    assert_eq!(ingest_json(stream, r#"{"id":1}"#), 0);
+    flush(stream);
+    entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    let (free_started_tx, free_started_rx) = mpsc::channel();
+    let (free_done_tx, free_done_rx) = mpsc::channel();
+    let stream_address = stream as usize;
+    let probe_address = probe as usize;
+    let free_thread = std::thread::spawn(move || {
+        free_started_tx.send(()).unwrap();
+        zerobus_persistent_stream_free(stream_address as *mut CZerobusPersistentStream);
+        let probe = unsafe { &*(probe_address as *const Probe) };
+        probe.magic.store(0, Ordering::SeqCst);
+        free_done_tx.send(()).unwrap();
+    });
+    free_started_rx
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap();
+    let returned_early = free_done_rx
+        .recv_timeout(Duration::from_millis(200))
+        .is_ok();
+    release_tx.send(()).unwrap();
+    let valid = finished_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    if !returned_early {
+        free_done_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+    free_thread.join().unwrap();
+    drop(unsafe { Box::from_raw(probe) });
+    assert!(
+        !returned_early,
+        "free returned while the callback was running"
+    );
+    assert!(valid, "callback observed poisoned user data");
+}
