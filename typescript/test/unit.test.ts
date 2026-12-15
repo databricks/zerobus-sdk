@@ -1738,6 +1738,37 @@ describe('Unary client', () => {
         });
     });
 
+    describe('ingest failures', () => {
+        it('rejects an over-limit batch before sending anything', async () => {
+            const client = await newSdk().createUnaryClient(TABLE, oauth, {
+                recovery: false,
+                maxIngestPayloadBytes: 10,
+            });
+            const err = await rejectionOf(() => client.ingestRecords(['{"a":1}', '{"a":2}']));
+            // The core checks the body size before any network I/O.
+            assert.match(err.message, /Ingest payload too large: \d+ bytes/);
+            assert.match(err.message, /after record 1 exceeds the configured limit of 10 bytes/);
+        });
+
+        it('rejects on an unreachable server without retrying', async () => {
+            // The headers provider skips the OAuth token endpoint, so the refusal
+            // hits the gRPC call itself.
+            const client = await newSdk().createUnaryClient(TABLE, {
+                headersProvider: {
+                    getHeadersCallback: () => [
+                        ['authorization', 'Bearer unit-test-token'],
+                        ['x-databricks-zerobus-table-name', TABLE],
+                    ],
+                },
+            }, { recovery: false });
+            const err = await rejectionOf(() => client.ingestRecords(['{"a":1}']));
+            assert.match(err.message, /Failed to ingest records: InsertRecords failed/);
+            // The core's gRPC code word for Unavailable; recovery: false, so one attempt.
+            assert.match(err.message, /code: 'The service is currently unavailable'/);
+            assert.match(err.message, /tcp connect error/);
+        });
+    });
+
     it('exposes createUnaryClient on the wrapper', async () => {
         const sdk = new WrappedZerobusSdk(REFUSED_ENDPOINT, REFUSED_ENDPOINT);
         const err = await rejectionOf(() => sdk.createUnaryClient('', oauth, undefined));
