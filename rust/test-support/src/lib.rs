@@ -12,4 +12,5 @@ pub mod databricks {
     }
 }
 
-pub mod mock_grpc;
+pub mod grpc;
+pub mod stream;
