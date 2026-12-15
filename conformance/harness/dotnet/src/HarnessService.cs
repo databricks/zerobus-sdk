@@ -4,10 +4,11 @@
 //   (1) streamId -> SDK handle bookkeeping,
 //   (2) mapping the SDK's ZerobusException (message + IsRetryable) into the response's SdkError.
 //
-// Wired: protocol=GRPC with format=JSON (the SDK takes the record string unchanged). PROTO is NOT
-// wired: the .NET SDK ingests only pre-encoded proto bytes and the harness must not encode them, so
-// the orchestrator will supply the bytes (see issue #1329). AVRO and ARROW_FLIGHT are not wired
-// either (see EnsureSupported).
+// Wired: protocol=GRPC with format=JSON (the SDK takes the record string unchanged) and format=PROTO.
+// The .NET SDK ingests only pre-encoded proto bytes (Google.Protobuf for C# has no dynamic message),
+// so the orchestrator encodes the record and sends it in record_bytes; the harness forwards those
+// bytes to the SDK's byte-based ingest and never encodes (issue #1329). AVRO and ARROW_FLIGHT are
+// not wired (see EnsureSupported).
 //
 // Error model: a ZerobusException from the SDK under test is returned in the response's
 // SdkError and the RPC returns OK. Any other exception is a harness fault and returns a
@@ -20,6 +21,8 @@
 
 using System.Collections.Concurrent;
 using Databricks.Zerobus;
+using Google.Protobuf;
+using Google.Protobuf.Reflection;
 using Grpc.Core;
 
 namespace Zerobus.Conformance.Harness;
@@ -51,15 +54,21 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
                 .DisableTls()
                 .Build();
 
-            // Only JSON is wired (see EnsureSupported): the SDK ingests the record string directly.
-            var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
-            var tableProperties = new TableProperties(request.TablePath);
+            // PROTO: the record arrives pre-encoded in record_bytes; the stream needs the record
+            // message's DescriptorProto. JSON: the SDK ingests the record string directly, no
+            // descriptor. Only these two are wired (see EnsureSupported).
+            var recordType = request.Format == RecordFormat.Proto ? RecordType.Proto : RecordType.Json;
+            var descriptor = request.Format == RecordFormat.Proto
+                ? ExtractRecordDescriptor(request.FileDescriptorProtoBytes)
+                : null;
+            var options = StreamConfigurationOptions.Default with { RecordType = recordType };
+            var tableProperties = new TableProperties(request.TablePath, descriptor);
 
             var stream = await sdk.CreateStreamWithHeadersProviderAsync(
                 tableProperties, NoAuthHeadersProvider.Instance, options);
 
             var streamId = $"stream-{Interlocked.Increment(ref _nextStreamId) - 1}";
-            _streams[streamId] = new StreamEntry(sdk, stream);
+            _streams[streamId] = new StreamEntry(sdk, stream, request.Format);
             return new CreateStreamResponse { StreamId = streamId };
         }
         catch (ZerobusException e)
@@ -77,8 +86,13 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
     public override Task<IngestRecordResponse> IngestRecord(IngestRecordRequest request, ServerCallContext context) =>
         RunOnStreamAsync(
             request.StreamId,
-            // JSON stream: the SDK encodes the record string itself.
-            async entry => new IngestRecordResponse { Offset = await entry.Stream.IngestRecordAsync(request.RecordJson) },
+            // PROTO: forward the orchestrator's pre-encoded bytes. JSON: the SDK encodes the string itself.
+            async entry => new IngestRecordResponse
+            {
+                Offset = entry.Format == RecordFormat.Proto
+                    ? await entry.Stream.IngestRecordAsync(request.RecordBytes.ToByteArray())
+                    : await entry.Stream.IngestRecordAsync(request.RecordJson),
+            },
             error => new IngestRecordResponse { Error = error });
 
     public override Task<IngestRecordsResponse> IngestRecords(IngestRecordsRequest request, ServerCallContext context) =>
@@ -86,15 +100,31 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
             request.StreamId,
             async entry =>
             {
-                if (request.RecordJson.Count == 0)
+                // One call to the SDK's batch ingest; it returns the single offset for the batch.
+                // PROTO forwards the pre-encoded bytes (byte[][] overload); JSON goes to string[].
+                long offset;
+                if (entry.Format == RecordFormat.Proto)
                 {
-                    throw new RpcException(new Status(StatusCode.InvalidArgument,
-                        "record_json must contain at least one record"));
+                    if (request.RecordBytes.Count == 0)
+                    {
+                        throw new RpcException(new Status(StatusCode.InvalidArgument,
+                            "record_bytes must contain at least one record"));
+                    }
+
+                    offset = await entry.Stream.IngestRecordsAsync(
+                        request.RecordBytes.Select(b => b.ToByteArray()).ToArray());
+                }
+                else
+                {
+                    if (request.RecordJson.Count == 0)
+                    {
+                        throw new RpcException(new Status(StatusCode.InvalidArgument,
+                            "record_json must contain at least one record"));
+                    }
+
+                    offset = await entry.Stream.IngestRecordsAsync(request.RecordJson.ToArray());
                 }
 
-                // One call to the SDK's batch ingest; it returns the single offset for the batch.
-                // JSON batches go to the SDK's string[] overload unchanged.
-                var offset = await entry.Stream.IngestRecordsAsync(request.RecordJson.ToArray());
                 return new IngestRecordsResponse { Offset = offset };
             },
             error => new IngestRecordsResponse { Error = error });
@@ -218,11 +248,8 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
         switch (protocol, format)
         {
             case (Protocol.Grpc, RecordFormat.Json):
-                return;
             case (Protocol.Grpc, RecordFormat.Proto):
-                throw new RpcException(new Status(StatusCode.Unimplemented,
-                    "GRPC + PROTO is not wired in the .NET harness: the .NET SDK ingests only pre-encoded "
-                    + "proto bytes and the harness must not encode them. Pending orchestrator-supplied bytes (issue #1329)."));
+                return;
             case (Protocol.Grpc, RecordFormat.Avro):
                 throw new RpcException(new Status(StatusCode.Unimplemented,
                     "TODO(conformance): GRPC + AVRO not implemented in the .NET harness yet (the .NET SDK has no Avro support)"));
@@ -238,6 +265,24 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
         }
     }
 
+    /// <summary>
+    /// Extracts the record message's serialized DescriptorProto from the contract's whole-file
+    /// FileDescriptorProto. The SDK/FFI wants the single message descriptor (the first top-level
+    /// message, by convention); Google.Protobuf parses both descriptor types, so this re-slices
+    /// with the protobuf library and is not a hand-rolled encoder.
+    /// </summary>
+    private static byte[] ExtractRecordDescriptor(ByteString fileDescriptorProtoBytes)
+    {
+        var file = FileDescriptorProto.Parser.ParseFrom(fileDescriptorProtoBytes);
+        if (file.MessageType.Count == 0)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument,
+                "proto schema has no top-level message"));
+        }
+
+        return file.MessageType[0].ToByteArray();
+    }
+
     /// <summary>Maps the SDK's error onto the contract's SdkError, keeping the SDK's retryable flag.</summary>
     private static SdkError ToSdkError(ZerobusException e) =>
         new() { Message = e.Message, Retryable = e.IsRetryable };
@@ -250,11 +295,14 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
         _ => new RpcException(new Status(StatusCode.Internal, e.Message)),
     };
 
-    private sealed class StreamEntry(ZerobusSdk sdk, ZerobusStream stream)
+    private sealed class StreamEntry(ZerobusSdk sdk, ZerobusStream stream, RecordFormat format)
     {
         /// <summary>The SDK is kept alive for as long as the stream it created.</summary>
         public ZerobusSdk Sdk { get; } = sdk;
         public ZerobusStream Stream { get; } = stream;
+
+        /// <summary>The record format the stream was created with; selects the ingest field (PROTO -> bytes, JSON -> string).</summary>
+        public RecordFormat Format { get; } = format;
 
         /// <summary>Set once the stream and its SDK have been disposed.</summary>
         public bool Disposed { get; set; }
