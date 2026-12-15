@@ -172,12 +172,14 @@
   value; declare `max_inflight_requests` as `uint64_t` in mirrored structs;
   pass a `ZEROBUS_RECORD_TYPE_*` value.
 - `CArrowStreamConfigurationOptions` starts with a new `uintptr_t struct_size`
-  field. A `struct_size` below the minimum, or a larger struct whose unknown
-  bytes are not zero, fails stream creation with a non-retryable error. A
-  `bool` byte other than 0 or 1 also fails stream creation.
+  field. A `struct_size` below the minimum or above 4096 bytes, or a larger
+  struct whose unknown bytes are not zero, fails stream creation with a
+  non-retryable error. A `bool` byte other than 0 or 1 also fails stream
+  creation.
   `zerobus_arrow_get_default_config` now takes a
   `CArrowStreamConfigurationOptions*`, writes only the first `struct_size`
-  bytes, and returns `false` for NULL or a too-small `struct_size`.
+  bytes, and returns `false` for NULL or a `struct_size` below the minimum or
+  above 4096 bytes.
   `max_inflight_batches` is now `uint64_t`; `ipc_compression` accepts only
   `ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`,
   or `ZEROBUS_ARROW_COMPRESSION_ZSTD`. Unknown compression values are rejected
