@@ -3,7 +3,6 @@ package zerobus
 //go:generate bash build_rust.sh
 
 import (
-	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,12 +10,10 @@ import (
 	"runtime"
 )
 
-const ffiFeatures = "eos,pat-auth"
-
 // This file provides utilities for rebuilding the Rust FFI library.
-// Tagged releases include matching archives; source checkouts can need
-// `go generate` to rebuild an archive. Setting ZEROBUS_BUILD_RUST enables the
-// missing-library diagnostic at runtime; it does not build the FFI before linking.
+// Tagged releases and checkouts that include go/lib/ archives do not need
+// `go generate`. Run it, or set ZEROBUS_BUILD_RUST=1, only when rebuilding
+// the FFI from source.
 
 func init() {
 	if _, exists := os.LookupEnv("ZEROBUS_BUILD_RUST"); !exists {
@@ -74,7 +71,7 @@ func ensureRustLibrary() error {
 		}
 	}
 
-	fmt.Println("Building Rust FFI library (first time, after update, or for the required pat-auth feature)...")
+	fmt.Println("Building Rust FFI library (first time or after update)...")
 	fmt.Println("This may take 2-5 minutes...")
 
 	return buildRustLibrary(sdkDir)
@@ -84,13 +81,6 @@ func ensureRustLibrary() error {
 func needsRebuild(sdkDir, libPath string) bool {
 	libInfo, err := os.Stat(libPath)
 	if err != nil {
-		return true
-	}
-
-	// An archive newer than the sources may still lack the PAT entry point.
-	symbols, err := exec.Command("nm", "-g", libPath).Output()
-	if err != nil || (!bytes.Contains(symbols, []byte(" T zerobus_sdk_create_stream_with_pat\n")) &&
-		!bytes.Contains(symbols, []byte(" T _zerobus_sdk_create_stream_with_pat\n"))) {
 		return true
 	}
 
@@ -125,13 +115,13 @@ func buildRustLibrary(sdkDir string) error {
 	if runtime.GOOS == "windows" {
 		// On Windows, build for GNU target to be compatible with MinGW
 		fmt.Println("Building for Windows GNU target (MinGW compatible)...")
-		cmd = exec.Command("cargo", "build", "--release", "--features", ffiFeatures, "--target", "x86_64-pc-windows-gnu")
+		cmd = exec.Command("cargo", "build", "--release", "--features", "eos", "--target", "x86_64-pc-windows-gnu")
 	} else if _, err := exec.LookPath("cargo-zigbuild"); err == nil {
 		fmt.Println("Using cargo-zigbuild for optimized cross-compilation...")
-		cmd = exec.Command("cargo", "zigbuild", "--release", "--features", ffiFeatures)
+		cmd = exec.Command("cargo", "zigbuild", "--release", "--features", "eos")
 	} else {
 		fmt.Println("Using cargo (install cargo-zigbuild for better cross-compilation)...")
-		cmd = exec.Command("cargo", "build", "--release", "--features", ffiFeatures)
+		cmd = exec.Command("cargo", "build", "--release", "--features", "eos")
 	}
 
 	cmd.Dir = ffiDir
