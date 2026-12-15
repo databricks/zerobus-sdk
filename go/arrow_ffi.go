@@ -97,6 +97,11 @@ static void cArrowHeadersCallback(void *userData, CHeaders *out) {
     out->error_message = error;
 }
 
+// Invoke the bridge with an integer handle for package tests.
+static void testArrowHeadersCallback(uintptr_t handle, CHeaders *out) {
+    cArrowHeadersCallback((void *)handle, out);
+}
+
 // Same as ffi.go's cFreeHeadersProvider; a distinct static keeps this
 // translation unit self-contained.
 static void cArrowFreeHeadersProvider(void *userData) {
@@ -127,12 +132,13 @@ extern CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(
 
 // External-IdP token federation (see ffi.go for the callback contract).
 typedef struct CIdpToken {
+    uintptr_t struct_size;
     char *token;
     char *error_message;
     bool is_retryable;
 } CIdpToken;
 
-typedef CIdpToken (*IdpTokenSupplierCallback)(void *user_data);
+typedef void (*IdpTokenSupplierCallback)(void *user_data, CIdpToken *out);
 
 // Struct kinds for the C structs mirrored in this preamble; values must match
 // zerobus.h.
@@ -148,13 +154,23 @@ extern void goGetIdpToken(uintptr_t handle, char **token, char **error, bool *is
 extern void goFreeIdpTokenSupplier(uintptr_t handle);
 
 // Distinct statics from ffi.go's so the two translation units do not conflict.
-static CIdpToken cArrowIdpTokenCallback(void *userData) {
-    CIdpToken result;
-    result.token = NULL;
-    result.error_message = NULL;
-    result.is_retryable = false;
-    goGetIdpToken((uintptr_t)userData, &result.token, &result.error_message, &result.is_retryable);
-    return result;
+static void cArrowIdpTokenCallback(void *userData, CIdpToken *out) {
+    if (out == NULL) return;
+    uintptr_t size = out->struct_size;
+    if (size < sizeof(out->struct_size)) return;
+    if (size > sizeof(CIdpToken)) size = sizeof(CIdpToken);
+    out->struct_size = size;
+    if (size < offsetof(CIdpToken, is_retryable) + sizeof(out->is_retryable)) return;
+    char *token = NULL, *error = NULL;
+    bool retryable = false;
+    goGetIdpToken((uintptr_t)userData, &token, &error, &retryable);
+    out->token = token;
+    out->error_message = error;
+    out->is_retryable = retryable;
+}
+
+static void testArrowIdpTokenCallback(uintptr_t handle, CIdpToken *out) {
+    cArrowIdpTokenCallback((void *)handle, out);
 }
 
 static void cArrowFreeIdpTokenSupplier(void *userData) {
@@ -221,6 +237,15 @@ import (
 	"runtime"
 	"unsafe"
 )
+
+// These package-test helpers call the actual C bridges.
+func ffiTestArrowHeadersCallback(handle uintptr, out unsafe.Pointer) {
+	C.testArrowHeadersCallback(C.uintptr_t(handle), (*C.CHeaders)(out))
+}
+
+func ffiTestArrowIdpTokenCallback(handle uintptr, out unsafe.Pointer) {
+	C.testArrowIdpTokenCallback(C.uintptr_t(handle), (*C.CIdpToken)(out))
+}
 
 // ffiArrowMirrorStructSizes returns the compile-time sizes of the C structs
 // mirrored in arrow_ffi.go's cgo preamble, keyed by their
