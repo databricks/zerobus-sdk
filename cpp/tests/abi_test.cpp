@@ -79,8 +79,9 @@ int main() {
         fail("ABI mismatch exception must be non-retryable");
       }
       const std::string want =
-          "expected ABI version " + std::to_string(detail::kExpectedFfiAbiVersion) +
-          ", found " + std::to_string(detail::kExpectedFfiAbiVersion + 1);
+          "expected ABI version " +
+          std::to_string(detail::kExpectedFfiAbiVersion) + ", found " +
+          std::to_string(detail::kExpectedFfiAbiVersion + 1);
       if (std::string(e.what()).find(want) == std::string::npos) {
         fail("ABI mismatch message must name both versions");
       }

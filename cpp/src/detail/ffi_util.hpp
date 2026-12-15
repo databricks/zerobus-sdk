@@ -39,7 +39,8 @@ inline void check_ffi_abi_version(std::uint32_t actual) {
   if (actual != kExpectedFfiAbiVersion) {
     throw ZerobusException(
         "incompatible native library: expected ABI version " +
-            std::to_string(kExpectedFfiAbiVersion) + ", found " + std::to_string(actual) +
+            std::to_string(kExpectedFfiAbiVersion) + ", found " +
+            std::to_string(actual) +
             "; use the libzerobus_ffi that matches this SDK version",
         false);
   }
