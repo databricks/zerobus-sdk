@@ -1438,8 +1438,12 @@ compiler rejects an object with no variant or with two.
 ```typescript
 type UnaryClientAuth =
     | { oauth: OAuthCredentials }
-    | { headersProvider: { getHeadersCallback: () => Array<[string, string]> | Promise<Array<[string, string]>> } }
+    | { headersProvider: UnaryHeadersProvider }
     | { personalAccessToken: string };  // Private Preview; needs the pat-auth feature
+
+interface UnaryHeadersProvider {
+    getHeadersCallback: () => Array<[string, string]> | Promise<Array<[string, string]>>;
+}
 ```
 
 The `headersProvider` callback may be async. It runs once when the client is created, and

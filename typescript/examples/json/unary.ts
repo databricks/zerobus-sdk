@@ -11,7 +11,7 @@
  * use a stream (see batch.ts).
  */
 
-import { ZerobusSdk, UnaryClientAuth } from '../../index';
+import { ZerobusSdk, UnaryClientAuth } from '../../wrapper';
 import { requiredEnv } from '../config';
 
 const SERVER_ENDPOINT = requiredEnv('ZEROBUS_SERVER_ENDPOINT');

@@ -1729,6 +1729,21 @@ describe('Unary client', () => {
             assert.strictEqual((err as Error & { cause?: unknown }).cause, thrown);
         });
 
+        it('keeps the prefix and the cause for a thrown value String() cannot convert', async () => {
+            const thrown = Object.create(null);
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, {
+                    headersProvider: {
+                        getHeadersCallback: () => {
+                            throw thrown;
+                        },
+                    },
+                }, undefined)
+            );
+            assert.match(err.message, /^Headers callback failed: /);
+            assert.strictEqual((err as Error & { cause?: unknown }).cause, thrown);
+        });
+
         it('rejects an async headers callback that rejects', async () => {
             const err = await rejectionOf(() =>
                 newSdk().createUnaryClient(TABLE, {

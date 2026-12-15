@@ -118,14 +118,17 @@ export declare class UnaryClient extends NativeUnaryClient {}
  */
 export type UnaryClientAuth =
   | { oauth: OAuthCredentials; headersProvider?: never; personalAccessToken?: never }
-  | {
-      headersProvider: {
-        getHeadersCallback: () => Array<[string, string]> | Promise<Array<[string, string]>>
-      }
-      oauth?: never
-      personalAccessToken?: never
-    }
+  | { headersProvider: UnaryHeadersProvider; oauth?: never; personalAccessToken?: never }
   | { personalAccessToken: string; oauth?: never; headersProvider?: never }
+
+/**
+ * Custom headers of a unary client (see {@link UnaryClientAuth}). The callback may be
+ * async; it runs once when the client is created.
+ */
+export interface UnaryHeadersProvider {
+  /** Returns `[name, value]` string pairs, including `authorization` and `x-databricks-zerobus-table-name`. */
+  getHeadersCallback: () => Array<[string, string]> | Promise<Array<[string, string]>>
+}
 
 /**
  * The main SDK for interacting with the Databricks Zerobus service. `createStream` and

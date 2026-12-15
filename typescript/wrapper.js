@@ -87,7 +87,14 @@ async function resolveUnaryHeaders(provider) {
   try {
     headers = await provider.getHeadersCallback();
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    // String() itself can throw (a null-prototype object, a throwing getter);
+    // keep the prefix and the cause even then.
+    let message;
+    try {
+      message = err instanceof Error ? err.message : String(err);
+    } catch {
+      message = 'the thrown value cannot be converted to a string';
+    }
     throw new Error(`Headers callback failed: ${message}`, { cause: err });
   }
   const invalid = () => new Error(
