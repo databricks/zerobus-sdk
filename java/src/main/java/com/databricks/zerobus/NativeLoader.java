@@ -233,7 +233,12 @@ public final class NativeLoader {
   }
 
   private static InputStream openNativeResource(String resourcePath) throws IOException {
-    InputStream resource = openNativeResourceFromCodeSource(resourcePath);
+    InputStream resource = null;
+    try {
+      resource = openNativeResourceFromCodeSource(resourcePath);
+    } catch (RuntimeException e) {
+      logger.debug("Could not resolve native resource from the SDK code source", e);
+    }
     if (resource != null) {
       return resource;
     }
@@ -247,41 +252,78 @@ public final class NativeLoader {
 
   private static InputStream openNativeResourceFromCodeSource(String resourcePath)
       throws IOException {
-    java.security.CodeSource codeSource = NativeLoader.class.getProtectionDomain().getCodeSource();
-    if (codeSource == null) {
+    java.net.URL location;
+    String protocol;
+    String externalForm;
+    try {
+      java.security.CodeSource codeSource =
+          NativeLoader.class.getProtectionDomain().getCodeSource();
+      if (codeSource == null || (location = codeSource.getLocation()) == null) {
+        return null;
+      }
+      protocol = location.getProtocol();
+      externalForm = location.toExternalForm();
+    } catch (RuntimeException e) {
+      logger.debug("Could not resolve the SDK code source", e);
       return null;
     }
 
-    java.net.URL location = codeSource.getLocation();
     String resourceName = resourcePath.substring(1);
-    if ("file".equals(location.getProtocol())) {
+    if ("file".equals(protocol)) {
       File source;
       try {
         source = new File(location.toURI());
-      } catch (java.net.URISyntaxException e) {
+      } catch (java.net.URISyntaxException | IllegalArgumentException e) {
         logger.debug("Could not resolve the SDK code-source URL", e);
         return null;
       }
-      if (source.isDirectory()) {
-        File resource = new File(source, resourceName);
-        return resource.isFile() ? Files.newInputStream(resource.toPath()) : null;
+
+      boolean directory;
+      boolean file;
+      try {
+        directory = source.isDirectory();
+        file = source.isFile();
+      } catch (SecurityException e) {
+        logger.debug("Could not inspect the SDK code source", e);
+        return null;
       }
-      if (source.isFile()) {
+      if (directory) {
+        File resource = new File(source, resourceName);
+        boolean exists;
         try {
-          java.net.URL resource =
-              new java.net.URL("jar:" + location.toExternalForm() + "!/" + resourceName);
-          return openIfPresent(resource);
-        } catch (java.net.MalformedURLException e) {
+          exists = resource.isFile();
+        } catch (SecurityException e) {
+          logger.debug("Could not inspect the SDK native resource", e);
+          return null;
+        }
+        if (!exists) {
+          return null;
+        }
+        try {
+          return Files.newInputStream(resource.toPath());
+        } catch (RuntimeException e) {
+          throw new IOException("Could not read native resource from the SDK code source", e);
+        }
+      }
+      if (file) {
+        java.net.URL resource;
+        try {
+          resource = new java.net.URL("jar:" + externalForm + "!/" + resourceName);
+        } catch (java.net.MalformedURLException | RuntimeException e) {
           logger.debug("Could not resolve native resource in the SDK archive", e);
           return null;
         }
+        return openIfPresent(resource);
       }
-    } else if ("jar".equals(location.getProtocol()) && location.toExternalForm().endsWith("!/")) {
+    } else if ("jar".equals(protocol) && externalForm.endsWith("!/")) {
+      java.net.URL resource;
       try {
-        return openIfPresent(new java.net.URL(location, resourceName));
-      } catch (java.net.MalformedURLException e) {
+        resource = new java.net.URL(location, resourceName);
+      } catch (java.net.MalformedURLException | RuntimeException e) {
         logger.debug("Could not resolve native resource in the SDK archive", e);
+        return null;
       }
+      return openIfPresent(resource);
     }
     return null;
   }
@@ -292,6 +334,8 @@ public final class NativeLoader {
     } catch (FileNotFoundException e) {
       logger.debug("Native resource is absent from {}", resource, e);
       return null;
+    } catch (RuntimeException e) {
+      throw new IOException("Could not read native resource from " + resource, e);
     }
   }
 

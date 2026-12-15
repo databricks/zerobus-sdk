@@ -152,6 +152,26 @@ public final class RelocatedSdkTestRunner {
         RELOCATED_PACKAGE);
     runFork(
         outputDir,
+        emptyNativeDir,
+        provenanceClasspath,
+        RelocatedSdkTestRunner.class.getName(),
+        "--child",
+        "unresolved-code-source",
+        systemPathOnlyJar.toString(),
+        nativeOnlyJar.toString(),
+        "default-protection-domain");
+    runFork(
+        outputDir,
+        emptyNativeDir,
+        provenanceClasspath,
+        RelocatedSdkTestRunner.class.getName(),
+        "--child",
+        "unresolved-code-source",
+        systemPathOnlyJar.toString(),
+        nativeOnlyJar.toString(),
+        "file-localhost");
+    runFork(
+        outputDir,
         nativeDir,
         provenanceClasspath,
         RelocatedSdkTestRunner.class.getName(),
@@ -186,6 +206,8 @@ public final class RelocatedSdkTestRunner {
       runFailedLoad();
     } else if (args.length == 3 && "split-native".equals(args[1])) {
       assertNativeLibraryUsable(ClassLoader.getSystemClassLoader(), "split native JAR", args[2]);
+    } else if (args.length == 5 && "unresolved-code-source".equals(args[1])) {
+      runUnresolvedCodeSource(new File(args[2]).toPath(), new File(args[3]).toPath(), args[4]);
     } else if (args.length == 4 && "provenance".equals(args[1])) {
       runProvenance(new File(args[2]).toPath(), args[3]);
     } else if (args.length == 5 && "independent-loaders".equals(args[1])) {
@@ -293,6 +315,39 @@ public final class RelocatedSdkTestRunner {
     helper.getMethod("nativeTestRegisteredMethods").invoke(null);
   }
 
+  private static void runUnresolvedCodeSource(Path classesJar, Path nativeJar, String mode)
+      throws Exception {
+    URLClassLoader parent =
+        new URLClassLoader(
+            new URL[] {nativeJar.toUri().toURL()}, ClassLoader.getSystemClassLoader());
+    try (URLClassLoader parentLoader = parent) {
+      ArchiveClassLoader sdkLoader;
+      if ("default-protection-domain".equals(mode)) {
+        sdkLoader = new ArchiveClassLoader(parentLoader, classesJar);
+      } else if ("file-localhost".equals(mode)) {
+        java.net.URI archiveUri = classesJar.toAbsolutePath().toUri();
+        URL codeSource = new java.net.URI("file", "localhost", archiveUri.getPath(), null).toURL();
+        sdkLoader = new ArchiveClassLoader(parentLoader, classesJar, codeSource);
+      } else {
+        throw new IllegalArgumentException("Unknown code-source test mode: " + mode);
+      }
+
+      Class<?> loaderClass = Class.forName(ORIGINAL_PACKAGE + ".NativeLoader", false, sdkLoader);
+      CodeSource codeSource = loaderClass.getProtectionDomain().getCodeSource();
+      if ("default-protection-domain".equals(mode)) {
+        if (codeSource == null || codeSource.getLocation() != null) {
+          throw new AssertionError(
+              "The fixture did not use a null-location default protection domain");
+        }
+      } else if (codeSource == null
+          || codeSource.getLocation() == null
+          || !"localhost".equals(codeSource.getLocation().getHost())) {
+        throw new AssertionError("The fixture did not use a file://localhost code source");
+      }
+      assertNativeLibraryUsable(sdkLoader, "unresolved code source: " + mode);
+    }
+  }
+
   private static void runProvenance(Path sdkJar, String resourceName) throws Exception {
     try (JarFile jar = new JarFile(sdkJar.toFile())) {
       if (jar.getJarEntry(resourceName) == null) {
@@ -323,11 +378,20 @@ public final class RelocatedSdkTestRunner {
   private static final class ArchiveClassLoader extends ClassLoader {
     private final Path archive;
     private final URL codeSource;
+    private final boolean useDefaultProtectionDomain;
+
+    ArchiveClassLoader(ClassLoader parent, Path archive) {
+      super(parent);
+      this.archive = archive;
+      this.codeSource = null;
+      this.useDefaultProtectionDomain = true;
+    }
 
     ArchiveClassLoader(ClassLoader parent, Path archive, URL codeSource) {
       super(parent);
       this.archive = archive;
       this.codeSource = codeSource;
+      this.useDefaultProtectionDomain = false;
     }
 
     @Override
@@ -357,6 +421,9 @@ public final class RelocatedSdkTestRunner {
         byte[] bytes;
         try (java.io.InputStream input = jar.getInputStream(entry)) {
           bytes = readAllBytes(input);
+        }
+        if (useDefaultProtectionDomain) {
+          return defineClass(name, bytes, 0, bytes.length);
         }
         CodeSource source = new CodeSource(codeSource, (java.security.cert.Certificate[]) null);
         ProtectionDomain domain = new ProtectionDomain(source, null, this, null);
