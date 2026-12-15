@@ -4,6 +4,7 @@ use crate::common::*;
 use databricks_zerobus_ingest_sdk::ZerobusSdk;
 use std::os::raw::c_char;
 use std::ptr;
+use std::sync::Arc;
 
 /// Creates a new ZerobusSdk with default user-agent and TLS settings.
 ///
@@ -26,13 +27,15 @@ pub extern "C" fn zerobus_sdk_new(
     })
 }
 
-/// Free the SDK instance
+/// Frees the SDK handle. Pending creates are not cancelled and may return a stream.
+/// The handle must be valid throughout each call. Do not free it while a call
+/// is starting on the same handle.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_free(sdk: *mut CZerobusSdk) {
     ffi_guard(ptr::null_mut(), (), move || {
         if !sdk.is_null() {
             unsafe {
-                let _ = Box::from_raw(sdk as *mut ZerobusSdk);
+                let _ = Arc::from_raw(sdk as *const ZerobusSdk);
             }
         }
     })

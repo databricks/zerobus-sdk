@@ -267,8 +267,9 @@ impl ZerobusArrowStream {
     /// The initial connection is retried up to `effective_create_retries()` times: the
     /// explicit `create_retries` when set (even if `recovery` is off), otherwise
     /// `recovery_retries` when `recovery` is on, and none when it is off. Each retry waits
-    /// `recovery_backoff_ms` plus jitter, or at least the server's `RetryInfo` delay when it
-    /// sent one (see `crate::backoff::retry_delay`). Reconnects after a lost stream are not
+    /// `recovery_backoff_ms` plus jitter, or at least the server's `RetryInfo` delay (or a
+    /// token endpoint `Retry-After` after a 408 or 429) when it sent one (see
+    /// `crate::backoff::retry_delay`). Reconnects after a lost stream are not
     /// affected and still follow `recovery`.
     /// One available retry may refresh credentials after an authentication rejection;
     /// a second authentication rejection remains terminal. With zero retries, an

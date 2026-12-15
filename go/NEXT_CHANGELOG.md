@@ -1,77 +1,31 @@
 # NEXT CHANGELOG
 
-## Release v1.9.0
+## Release v1.10.0
 
 ### New Features and Improvements
 
-- Arrow Flight streams now compress IPC payloads with ZSTD by default.
-  `DefaultArrowStreamConfigurationOptions()` sets `IPCCompression` to `IPCCompressionZstd`, and the
-  zero value `IPCCompressionDefault` and nil options also mean ZSTD instead of no compression. To
-  keep sending uncompressed payloads, set `IPCCompression` to `IPCCompressionNone`.
-- Added external-IdP token federation, for example with Microsoft Entra ID, so a
-  stream can authenticate with an IdP token instead of a Databricks OAuth client
-  secret. Build a `FederatedToken` with `NewFederatedToken` from an
-  `IdpTokenSupplier`, optionally with `WithClientID` for workload identity
-  federation, and pass it to `CreateStreamWithFederatedToken` or
-  `CreateArrowStreamWithFederatedToken`. The SDK exchanges the IdP token for a
-  Zerobus-scoped Databricks token (RFC 8693), caches it, and refreshes it before
-  it expires ([#1069](https://github.com/databricks/zerobus-sdk/issues/1069)).
-
-- Behavior change (no API change): stream creation and recovery retries now wait
-  `RecoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
-  `RecoveryBackoffMs` interval. The wait is never shorter than `RecoveryBackoffMs`; with
-  the default 2 s it is 2–4 s per retry. If the server rejects a stream with
-  ResourceExhausted and sends a RetryInfo delay, the retry waits at least that delay,
-  plus jitter. Recovery of a gRPC stream after a failure also waits once before its
-  first reconnect (2–4 s by default), so streams the server drops together don't
-  reconnect together. A gRPC stream that ends cleanly from the server reconnects
-  immediately; an Arrow Flight rotation that winds down cleanly waits only 0–250 ms.
-
-  With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
-  stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
-  window close to the previous one, lower `RecoveryRetries`.
+- Added `ProtoSchema`, which builds a table's protobuf descriptor from its Unity
+  Catalog metadata and encodes JSON records into it, so Protocol Buffer streams
+  need no `.proto` file. Build one with `NewProtoSchemaFromUCJSON` from the body of
+  `GET /api/2.1/unity-catalog/tables/{full_name}`, set `DescriptorProto()` as
+  `TableProperties.DescriptorProto`, and ingest the bytes from `EncodeJSON`. It
+  wraps the Rust FFI functions that the C++ `ProtoSchema` uses
+  ([#376](https://github.com/databricks/zerobus-sdk/issues/376)).
 
 ### Deprecations
 
 ### Bug Fixes
 
-- A custom `HeadersProvider`'s `cgo.Handle` now stays an integer on the Go side
-  and is converted to the FFI's `user_data` pointer only in C. Holding a handle in
-  a pointer-typed Go variable isn't allowed by `runtime/cgo`, and the runtime
-  could throw `invalid pointer found on stack` if a goroutine's stack moved while
-  it held one.
-- `CreateStream`, `CreateStreamWithHeadersProvider`, `CreateArrowStream` and
-  `CreateArrowStreamWithHeadersProvider` now keep the `ZerobusSdk` alive until the
-  native create returns. If the create was the caller's last use of the SDK, a GC
-  during the call could run the SDK's finalizer and free it while the FFI was still
-  using it.
-- `ZerobusStream` and `ZerobusArrowStream` methods, such as `Flush` and
-  `WaitForOffset`, now keep the stream alive until the native call returns. If the
-  call was the caller's last use of the stream, a GC while it waited could run the
-  stream's finalizer, which closed and freed the stream mid-call.
-- `RecordAck.Await` now holds its stream rather than the stream's native pointer.
-  The stream stays alive while an ack is pending, and `Await` after `Close` returns
-  a closed-stream error instead of using the freed stream.
-- A custom `HeadersProvider`'s header names, values and error messages are now
-  allocated by the FFI library, which frees them. They were allocated with
-  `C.CString`, and on Windows the two can use different heaps. A header name or
-  value containing a NUL byte now fails the request instead of being cut at the
-  NUL, and a NUL byte in an error message is escaped. A panic in `GetHeaders` now
-  fails the request instead of crashing the program.
+- `IngestRecordOffset`, `IngestRecordNowait` and the deprecated `IngestRecord` on
+  `ZerobusStream`, and `IngestRecordOffset` on `ZerobusPersistentStream`, now accept a
+  zero-length Protocol Buffer record instead of failing with `empty data`. A
+  message with every field unset encodes to zero bytes, so a row with every column
+  null could be ingested only in a batch.
 
 ### Documentation
 
-- Documented the GCP workspace URL and Zerobus endpoint formats. The formats for
-  AWS, Azure, and GCP now live in one [connection URL
-  table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id),
-  and this SDK's README, examples, and API docs link to it instead of repeating
-  cloud-specific URLs.
-
 ### Internal Changes
 
-### API Changes
+- The FFI SDK handle is now reference-counted, so a pending native create keeps the SDK alive ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
 
-- Added `IdpTokenSupplier`, `FederatedToken`, `FederatedTokenOption`,
-  `NewFederatedToken`, `WithClientID`,
-  `ZerobusSdk.CreateStreamWithFederatedToken`, and
-  `ZerobusSdk.CreateArrowStreamWithFederatedToken`.
+### API Changes

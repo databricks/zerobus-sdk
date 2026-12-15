@@ -1,13 +1,15 @@
 use crate::{
     c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key, validate_sdk_ptr,
-    validate_stream_ptr, write_error_result, write_success_result, zerobus_free_error_message,
-    zerobus_free_record_array, zerobus_get_default_config, zerobus_sdk_builder_application_name,
-    zerobus_sdk_builder_build, zerobus_sdk_builder_connection_per_stream,
-    zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free,
-    zerobus_sdk_builder_new, zerobus_sdk_builder_sdk_identifier,
-    zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_stream,
-    zerobus_sdk_create_stream_async, zerobus_sdk_create_stream_with_headers_provider_async,
-    zerobus_sdk_free, zerobus_sdk_recreate_stream_async, zerobus_stream_close_async,
+    validate_stream_ptr, write_error_result, write_success_result, zerobus_alloc_cstring,
+    zerobus_alloc_retryable_error_message, zerobus_arrow_get_default_config,
+    zerobus_free_error_message, zerobus_free_record_array, zerobus_get_default_config,
+    zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
+    zerobus_sdk_builder_connection_per_stream, zerobus_sdk_builder_disable_tls,
+    zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free, zerobus_sdk_builder_new,
+    zerobus_sdk_builder_sdk_identifier, zerobus_sdk_builder_unity_catalog_url,
+    zerobus_sdk_create_arrow_stream, zerobus_sdk_create_stream, zerobus_sdk_create_stream_async,
+    zerobus_sdk_create_stream_with_headers_provider_async, zerobus_sdk_free,
+    zerobus_sdk_recreate_stream, zerobus_sdk_recreate_stream_async, zerobus_stream_close_async,
     zerobus_stream_flush_async, zerobus_stream_free, zerobus_stream_get_unacked_records_async,
     zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
     zerobus_stream_ingest_proto_record_async, zerobus_stream_ingest_proto_records_async,
@@ -416,6 +418,281 @@ fn test_create_stream_retryable_error_sets_retryable_flag() {
     zerobus_sdk_free(sdk);
 }
 
+// A clone taken at create entry keeps the SDK alive when the caller frees
+// its handle; the free drops only the caller's reference.
+#[test]
+fn test_sdk_arc_survives_handle_free() {
+    let sdk = build_unreachable_sdk();
+    let sdk_arc = unsafe { crate::stream::clone_sdk_arc(sdk) };
+    assert_eq!(std::sync::Arc::strong_count(&sdk_arc), 2);
+    zerobus_sdk_free(sdk);
+    assert_eq!(std::sync::Arc::strong_count(&sdk_arc), 1);
+    assert_eq!(sdk_arc.zerobus_endpoint, "http://127.0.0.1:1");
+}
+
+// The caller frees the SDK right after scheduling. The task must still run on
+// the SDK it cloned and call back exactly once.
+#[test]
+fn test_async_creates_call_back_after_sdk_free() {
+    extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
+        CHeaders {
+            headers: ptr::null_mut(),
+            count: 0,
+            error_message: ptr::null_mut(),
+        }
+    }
+
+    for with_headers in [false, true] {
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("main.default.events").unwrap();
+        let client_id = CString::new("client-id").unwrap();
+        let client_secret = CString::new("client-secret").unwrap();
+        let opts = json_stream_config();
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
+        let (started, entry_point) = if with_headers {
+            (
+                zerobus_sdk_create_stream_with_headers_provider_async(
+                    sdk,
+                    table.as_ptr(),
+                    ptr::null(),
+                    0,
+                    headers_callback,
+                    ptr::null_mut(),
+                    None,
+                    &opts as *const _,
+                    send_create_stream_outcome,
+                    user_data,
+                    &mut create_result as *mut CResult,
+                ),
+                "create_stream_with_headers_provider_async",
+            )
+        } else {
+            (
+                zerobus_sdk_create_stream_async(
+                    sdk,
+                    table.as_ptr(),
+                    ptr::null(),
+                    0,
+                    client_id.as_ptr(),
+                    client_secret.as_ptr(),
+                    &opts as *const _,
+                    send_create_stream_outcome,
+                    user_data,
+                    &mut create_result as *mut CResult,
+                ),
+                "create_stream_async",
+            )
+        };
+        assert_create_stream_scheduled(started, user_data, &create_result, entry_point);
+        zerobus_sdk_free(sdk);
+
+        let (stream_is_null, callback_success, callback_retryable, _) = receiver
+            .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+            .expect("callback should run after SDK free");
+        assert!(
+            stream_is_null,
+            "{entry_point}: callback should receive a null stream on failure"
+        );
+        assert!(
+            !callback_success,
+            "{entry_point}: callback result should indicate failure"
+        );
+        assert!(
+            callback_retryable,
+            "{entry_point}: a connection failure should be reported as retryable"
+        );
+        assert!(
+            matches!(
+                receiver.recv_timeout(Duration::from_secs(1)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            ),
+            "{entry_point}: callback should run only once"
+        );
+    }
+}
+
+// The blocking Arrow create runs on the SDK it cloned and reports the
+// network failure as retryable.
+#[test]
+fn test_create_arrow_stream_unreachable_reports_retryable_error() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let client_id = CString::new("client-id").unwrap();
+    let client_secret = CString::new("client-secret").unwrap();
+    let schema = arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "id",
+        arrow_schema::DataType::Int64,
+        false,
+    )]);
+    let mut schema_bytes = Vec::new();
+    let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut schema_bytes, &schema).unwrap();
+    writer.finish().unwrap();
+    drop(writer);
+    let mut opts = zerobus_arrow_get_default_config();
+    opts.recovery = false;
+    opts.recovery_timeout_ms = 2_000;
+    let mut create_result = presumed_success_result();
+    let probe = unsafe { crate::stream::clone_sdk_arc(sdk) };
+
+    let stream = zerobus_sdk_create_arrow_stream(
+        sdk,
+        table.as_ptr(),
+        schema_bytes.as_ptr(),
+        schema_bytes.len(),
+        client_id.as_ptr(),
+        client_secret.as_ptr(),
+        &opts as *const _,
+        &mut create_result as *mut CResult,
+    );
+
+    assert!(stream.is_null(), "create_arrow_stream should fail");
+    assert!(!create_result.success, "result should indicate failure");
+    assert!(
+        create_result.is_retryable,
+        "retryable create failures must set is_retryable=true"
+    );
+    assert_eq!(
+        std::sync::Arc::strong_count(&probe),
+        2,
+        "create should drop its SDK clone"
+    );
+
+    drop(probe);
+    zerobus_free_error_message(create_result.error_message);
+    zerobus_sdk_free(sdk);
+}
+
+// Sync recreate clones the SDK before it checks the stream, so a null stream
+// must fail cleanly and leave the caller's handle valid to free.
+#[test]
+fn test_recreate_stream_null_stream_is_non_retryable_error() {
+    let sdk = build_unreachable_sdk();
+    let mut r = presumed_success_result();
+    let probe = unsafe { crate::stream::clone_sdk_arc(sdk) };
+
+    let stream = zerobus_sdk_recreate_stream(sdk, ptr::null_mut(), &mut r as *mut CResult);
+
+    assert!(stream.is_null(), "a null stream must not be recreated");
+    assert!(!r.success, "result should indicate failure");
+    assert!(!r.is_retryable, "a null stream is a caller error");
+    assert_eq!(
+        std::sync::Arc::strong_count(&probe),
+        2,
+        "recreate should drop its SDK clone"
+    );
+
+    drop(probe);
+    zerobus_free_error_message(r.error_message);
+    zerobus_sdk_free(sdk);
+}
+
+// Async recreate also clones the SDK before it checks the stream. A null
+// stream must fail before any spawn and drop that clone.
+#[test]
+fn test_recreate_stream_async_null_stream_is_non_retryable_error() {
+    extern "C" fn unscheduled_callback(
+        _stream: *mut crate::CZerobusStream,
+        _result: *const CResult,
+        _user_data: *mut std::ffi::c_void,
+    ) {
+    }
+
+    let sdk = build_unreachable_sdk();
+    let mut r = CResult {
+        success: true,
+        error_message: ptr::null_mut(),
+        is_retryable: true,
+    };
+    let probe = unsafe { crate::stream::clone_sdk_arc(sdk) };
+
+    let started = zerobus_sdk_recreate_stream_async(
+        sdk,
+        ptr::null_mut(),
+        unscheduled_callback,
+        ptr::null_mut(),
+        &mut r as *mut CResult,
+    );
+
+    assert!(!started, "a null stream must not be scheduled");
+    assert!(!r.success, "result should indicate failure");
+    assert!(!r.is_retryable, "a null stream is a caller error");
+    assert_eq!(
+        std::sync::Arc::strong_count(&probe),
+        2,
+        "recreate should drop its SDK clone"
+    );
+
+    drop(probe);
+    zerobus_free_error_message(r.error_message);
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
+fn test_arrow_create_empty_schema_is_non_retryable() {
+    extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void) -> CHeaders {
+        CHeaders {
+            headers: ptr::null_mut(),
+            count: 0,
+            error_message: ptr::null_mut(),
+        }
+    }
+    let (sdk, result) = build_via_c_builder("http://127.0.0.1:1", "http://127.0.0.1:1", None, None);
+    assert!(result.success && !sdk.is_null(), "SDK builder must succeed");
+    let table = CString::new("main.default.events").unwrap();
+    let credential = CString::new("credential").unwrap();
+    // A non-null pointer with zero length must still count as an empty schema.
+    let schema = [0u8];
+    for with_headers in [false, true] {
+        let mut result = CResult::success();
+        let stream = if with_headers {
+            crate::zerobus_sdk_create_arrow_stream_with_headers_provider(
+                sdk,
+                table.as_ptr(),
+                schema.as_ptr(),
+                0,
+                empty_headers,
+                ptr::null_mut(),
+                None,
+                ptr::null(),
+                &mut result,
+            )
+        } else {
+            crate::zerobus_sdk_create_arrow_stream(
+                sdk,
+                table.as_ptr(),
+                schema.as_ptr(),
+                0,
+                credential.as_ptr(),
+                credential.as_ptr(),
+                ptr::null(),
+                &mut result,
+            )
+        };
+        assert!(
+            stream.is_null(),
+            "empty schema must not create a stream: headers={with_headers}"
+        );
+        assert!(
+            !result.success && !result.is_retryable,
+            "empty schema must be a permanent error: headers={with_headers}"
+        );
+        assert!(
+            !result.error_message.is_null(),
+            "empty schema error must have a message: headers={with_headers}"
+        );
+        let message = unsafe { CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned();
+        zerobus_free_error_message(result.error_message);
+        assert_eq!(
+            message, "Schema IPC bytes are required for Arrow stream",
+            "wrong empty schema message: headers={with_headers}"
+        );
+    }
+    zerobus_sdk_free(sdk);
+}
+
 #[test]
 fn test_create_stream_async_reports_completion_error_via_callback() {
     let sdk = build_unreachable_sdk();
@@ -589,25 +866,25 @@ fn assert_create_stream_scheduled(
     assert!(create_result.success, "scheduling result should succeed");
 }
 
+// Upper bound on waiting for a create callback.
+const CREATE_CALLBACK_RECV_TIMEOUT: Duration = Duration::from_secs(10);
+
+// JSON keeps the descriptor check out of the way, so a create reaches the
+// network. Recovery is off and the 2 s `recovery_timeout_ms` cap is well below
+// `CREATE_CALLBACK_RECV_TIMEOUT`, so a create that reaches the closed port
+// always fails in time.
+fn json_stream_config() -> crate::CStreamConfigurationOptions {
+    let mut opts = zerobus_get_default_config();
+    opts.record_type = 2; // CRecordType::Json
+    opts.recovery = false;
+    opts.recovery_timeout_ms = 2_000;
+    opts
+}
+
 #[cfg(feature = "pat-auth")]
 mod pat_auth {
     use super::*;
     use crate::{zerobus_sdk_create_stream_with_pat, zerobus_sdk_create_stream_with_pat_async};
-
-    // Upper bound on waiting for a create callback in `create_stream_with_pat_async_outcome`.
-    const CREATE_CALLBACK_RECV_TIMEOUT: Duration = Duration::from_secs(10);
-
-    // JSON keeps the descriptor check out of the way, so the token is what's validated.
-    // Recovery is off and the 2 s `recovery_timeout_ms` cap is well below the
-    // `CREATE_CALLBACK_RECV_TIMEOUT` that `create_stream_with_pat_async_outcome`
-    // waits, so a create that reaches the closed port always fails in time.
-    fn json_stream_config() -> crate::CStreamConfigurationOptions {
-        let mut opts = zerobus_get_default_config();
-        opts.record_type = 2; // CRecordType::Json
-        opts.recovery = false;
-        opts.recovery_timeout_ms = 2_000;
-        opts
-    }
 
     // Schedules a PAT create on `sdk` and returns what its callback reported.
     fn create_stream_with_pat_async_outcome(
@@ -765,6 +1042,57 @@ mod pat_auth {
         );
 
         zerobus_sdk_free(sdk);
+    }
+
+    // As `test_async_creates_call_back_after_sdk_free`, for the PAT entry point.
+    // Inline, because `create_stream_with_pat_async_outcome` waits before the free.
+    #[test]
+    fn test_create_stream_with_pat_async_calls_back_after_sdk_free() {
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("main.default.events").unwrap();
+        let token = CString::new("dapi-test").unwrap();
+        let opts = json_stream_config();
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
+
+        let started = zerobus_sdk_create_stream_with_pat_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            token.as_ptr(),
+            &opts as *const _,
+            send_create_stream_outcome,
+            user_data,
+            &mut create_result as *mut CResult,
+        );
+        assert_create_stream_scheduled(
+            started,
+            user_data,
+            &create_result,
+            "create_stream_with_pat_async",
+        );
+        zerobus_sdk_free(sdk);
+
+        let (stream_is_null, callback_success, callback_retryable, _) = receiver
+            .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+            .expect("callback should run after SDK free");
+        assert!(
+            stream_is_null,
+            "callback should receive a null stream on failure"
+        );
+        assert!(!callback_success, "callback result should indicate failure");
+        assert!(
+            callback_retryable,
+            "a connection failure should be reported as retryable"
+        );
+        assert!(
+            matches!(
+                receiver.recv_timeout(Duration::from_secs(1)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            ),
+            "callback should run only once"
+        );
     }
 
     #[test]
@@ -1173,17 +1501,20 @@ fn test_callback_headers_provider_sequential() {
 #[test]
 fn test_callback_headers_provider_returns_headers() {
     extern "C" fn test_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        // Create simple test headers
-        let auth_key = CString::new("Authorization").unwrap().into_raw();
-        let auth_val = CString::new("Bearer test-token").unwrap().into_raw();
-
-        let header = Box::new(crate::CHeader {
-            key: auth_key,
-            value: auth_val,
-        });
+        // Allocate with the FFI helpers, so zerobus_free_headers frees them
+        // with the matching allocator.
+        let key = b"Authorization";
+        let value = b"Bearer test-token";
+        let headers = crate::zerobus_alloc_header_array(1);
+        unsafe {
+            *headers = crate::CHeader {
+                key: zerobus_alloc_cstring(key.as_ptr(), key.len()),
+                value: zerobus_alloc_cstring(value.as_ptr(), value.len()),
+            };
+        }
 
         CHeaders {
-            headers: Box::into_raw(header),
+            headers,
             count: 1,
             error_message: ptr::null_mut(),
         }
@@ -1198,6 +1529,78 @@ fn test_callback_headers_provider_returns_headers() {
     let headers = result.unwrap();
     assert_eq!(headers.len(), 1);
     assert!(headers.contains_key("Authorization"));
+}
+
+#[test]
+fn test_headers_provider_concurrent_callback_returns_thread_safety_error() {
+    struct BlockingInput {
+        entered: AtomicBool,
+        release: AtomicBool,
+    }
+
+    extern "C" fn blocking_callback(user_data: *mut std::ffi::c_void) -> CHeaders {
+        let input = unsafe { &*(user_data as *const BlockingInput) };
+        input.entered.store(true, AtomicOrdering::SeqCst);
+        while !input.release.load(AtomicOrdering::SeqCst) {
+            std::thread::yield_now();
+        }
+        CHeaders {
+            headers: ptr::null_mut(),
+            count: 0,
+            error_message: ptr::null_mut(),
+        }
+    }
+
+    let input = BlockingInput {
+        entered: AtomicBool::new(false),
+        release: AtomicBool::new(false),
+    };
+    let provider = Arc::new(CallbackHeadersProvider::new(
+        blocking_callback,
+        (&input as *const BlockingInput).cast_mut().cast(),
+        None,
+    ));
+    let in_flight = Arc::clone(&provider);
+    let worker_runtime = tokio::runtime::Runtime::new().unwrap();
+    let worker = std::thread::spawn(move || worker_runtime.block_on(in_flight.get_headers()));
+
+    while !input.entered.load(AtomicOrdering::SeqCst) {
+        std::thread::yield_now();
+    }
+
+    // Run the second call on its own thread and bound the wait: if the overlap
+    // guard regresses, this call blocks in the callback instead of failing, and
+    // an unbounded wait here would hang the test rather than fail it.
+    let concurrent_provider = Arc::clone(&provider);
+    let (sender, receiver) = mpsc::channel();
+    let concurrent = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _ = sender.send(runtime.block_on(concurrent_provider.get_headers()));
+    });
+
+    let concurrent_result = receiver.recv_timeout(Duration::from_secs(10));
+
+    // Release before asserting, so a regressed blocking second call still
+    // returns and both threads can join.
+    input.release.store(true, AtomicOrdering::SeqCst);
+    let worker_result = worker.join();
+    let concurrent_join = concurrent.join();
+
+    assert!(worker_result.is_ok(), "blocking callback worker must join");
+    assert!(
+        concurrent_join.is_ok(),
+        "concurrent get_headers thread must join"
+    );
+    let concurrent_result = concurrent_result.expect(
+        "concurrent get_headers must return; a blocked call means the overlap guard regressed",
+    );
+    match &concurrent_result {
+        Err(ZerobusError::InvalidArgument(message)) => assert_eq!(
+            message,
+            "Concurrent headers provider callback detected - the callback must be thread-safe"
+        ),
+        other => panic!("expected concurrent-callback InvalidArgument, got {other:?}"),
+    }
 }
 
 // The provider owns `user_data`: dropping it must invoke `free_user_data`
@@ -1328,6 +1731,187 @@ fn test_headers_provider_no_free_callback_is_noop_on_drop() {
 }
 
 // ========================================================================
+// Headers Provider Error Tests
+// ========================================================================
+
+struct HeadersErrorCallbackInput {
+    data: *const u8,
+    len: usize,
+    retryable: bool,
+    returned_non_null: AtomicBool,
+}
+
+extern "C" fn headers_error_callback(user_data: *mut std::ffi::c_void) -> CHeaders {
+    let input = unsafe { &*(user_data as *const HeadersErrorCallbackInput) };
+    let error_message = if input.retryable {
+        zerobus_alloc_retryable_error_message(input.data, input.len)
+    } else {
+        zerobus_alloc_cstring(input.data, input.len)
+    };
+    input
+        .returned_non_null
+        .store(!error_message.is_null(), AtomicOrdering::SeqCst);
+    CHeaders {
+        headers: ptr::null_mut(),
+        count: 0,
+        error_message,
+    }
+}
+
+fn get_headers_error(data: *const u8, len: usize, retryable: bool, case: &str) -> ZerobusError {
+    let input = HeadersErrorCallbackInput {
+        data,
+        len,
+        retryable,
+        returned_non_null: AtomicBool::new(false),
+    };
+    let provider = CallbackHeadersProvider::new(
+        headers_error_callback,
+        (&input as *const HeadersErrorCallbackInput)
+            .cast_mut()
+            .cast(),
+        None,
+    );
+    let result = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(provider.get_headers());
+    assert!(
+        input.returned_non_null.load(AtomicOrdering::SeqCst),
+        "helper returned NULL for {case}"
+    );
+    result.expect_err(&format!("expected provider error for {case}"))
+}
+
+#[test]
+fn test_headers_provider_error_classification() {
+    // The marker const is private to common, so read it from the helper's marker-only output.
+    let marker_ptr = zerobus_alloc_retryable_error_message(ptr::null(), 0);
+    assert!(!marker_ptr.is_null(), "marker helper must return a string");
+    let marker = unsafe { CStr::from_ptr(marker_ptr) }
+        .to_string_lossy()
+        .into_owned();
+    zerobus_free_error_message(marker_ptr);
+    let embedded = format!("x{marker}y");
+    let (interior_nul, invalid_utf8) = (b"a\0b", [0xffu8]);
+    // (case, data, len, retryable, expected text after "Headers provider error: ").
+    // A retryable row uses the helper and expects TokenFetchError; a plain row
+    // uses zerobus_alloc_cstring and expects InvalidArgument.
+    let cases: [(&str, *const u8, usize, bool, &str); 8] = [
+        ("plain", b"boom".as_ptr(), 4, false, "boom"),
+        ("marked", b"boom".as_ptr(), 4, true, "boom"),
+        ("null zero", ptr::null(), 0, true, ""),
+        ("null nonzero", ptr::null(), 5, true, ""),
+        ("non-null zero", b"ignored".as_ptr(), 0, true, ""),
+        ("interior NUL", interior_nul.as_ptr(), 3, true, "a b"),
+        ("invalid UTF-8", invalid_utf8.as_ptr(), 1, true, "\u{FFFD}"),
+        (
+            "embedded marker",
+            embedded.as_ptr(),
+            embedded.len(),
+            false,
+            &embedded,
+        ),
+    ];
+    for (case, data, len, retryable, text) in cases {
+        let error = get_headers_error(data, len, retryable, case);
+        assert_eq!(
+            error.is_retryable(),
+            retryable,
+            "wrong retryability for {case}"
+        );
+        let expected = format!("Headers provider error: {text}");
+        match &error {
+            ZerobusError::TokenFetchError(message) if retryable => {
+                assert_eq!(message, &expected, "wrong message for {case}")
+            }
+            ZerobusError::InvalidArgument(message) if !retryable => {
+                assert_eq!(message, &expected, "wrong message for {case}")
+            }
+            _ => panic!("wrong error variant for {case}: {error:?}"),
+        }
+    }
+}
+
+#[test]
+fn test_headers_provider_malformed_headers_are_rejected() {
+    extern "C" fn malformed(user_data: *mut std::ffi::c_void) -> CHeaders {
+        // The case index selects the malformed shape, in the order of cases below.
+        let case = unsafe { *(user_data as *const usize) };
+        if case == 0 {
+            return CHeaders {
+                headers: ptr::null_mut(),
+                count: 2,
+                error_message: ptr::null_mut(),
+            };
+        }
+        if case == 1 {
+            // Index 0 is fully valid; index 1 has a null key.
+            let headers = crate::zerobus_alloc_header_array(2);
+            unsafe {
+                *headers = crate::CHeader {
+                    key: zerobus_alloc_cstring(b"key".as_ptr(), 3),
+                    value: zerobus_alloc_cstring(b"value".as_ptr(), 5),
+                };
+                *headers.add(1) = crate::CHeader {
+                    key: ptr::null_mut(),
+                    value: zerobus_alloc_cstring(b"value".as_ptr(), 5),
+                };
+            }
+            return CHeaders {
+                headers,
+                count: 2,
+                error_message: ptr::null_mut(),
+            };
+        }
+        let headers = crate::zerobus_alloc_header_array(1);
+        unsafe {
+            *headers = crate::CHeader {
+                key: zerobus_alloc_cstring(b"key".as_ptr(), 3),
+                value: ptr::null_mut(),
+            };
+        }
+        CHeaders {
+            headers,
+            count: 1,
+            error_message: ptr::null_mut(),
+        }
+    }
+    let cases = [
+        "count 2 with a null header array",
+        "a null header key at index 1",
+        "a null header value at index 0",
+    ];
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for (case, problem) in cases.iter().enumerate() {
+        let provider = CallbackHeadersProvider::new(
+            malformed,
+            (&case as *const usize).cast_mut().cast(),
+            None,
+        );
+        let error = runtime
+            .block_on(provider.get_headers())
+            .err()
+            .unwrap_or_else(|| panic!("malformed headers must fail: {problem}"));
+        assert!(
+            !error.is_retryable(),
+            "malformed headers must be permanent: {problem}"
+        );
+        match error {
+            ZerobusError::InvalidArgument(message) => {
+                let expected = format!(
+                    "Headers provider error: callback returned {problem}; \
+                     return a header array from zerobus_alloc_header_array \
+                     with every key and value set, \
+                     or a count of 0"
+                );
+                assert_eq!(message, expected, "wrong message for {problem}")
+            }
+            other => panic!("expected InvalidArgument for {problem}, got {other:?}"),
+        }
+    }
+}
+
+// ========================================================================
 // Ack callback bridge tests
 // ========================================================================
 
@@ -1389,6 +1973,105 @@ fn test_callback_ack_bridge_null_callbacks_are_noops() {
     let cb = CallbackAckCallback::new(None, None, ptr::null_mut());
     cb.on_ack(1);
     cb.on_error(2, "ignored");
+}
+
+extern "C" fn count_gate_ack(_offset: i64, user_data: *mut std::ffi::c_void) {
+    let count = unsafe { &*(user_data as *const std::sync::atomic::AtomicUsize) };
+    count.fetch_add(1, AtomicOrdering::SeqCst);
+}
+
+extern "C" fn count_gate_error(
+    _offset: i64,
+    _message: *const c_char,
+    user_data: *mut std::ffi::c_void,
+) {
+    count_gate_ack(0, user_data);
+}
+
+#[test]
+fn test_ack_gate_skips_callbacks_after_last_handle_is_released() {
+    let count = std::sync::atomic::AtomicUsize::new(0);
+    let cb = CallbackAckCallback::new(
+        Some(count_gate_ack),
+        Some(count_gate_error),
+        (&count as *const std::sync::atomic::AtomicUsize)
+            .cast_mut()
+            .cast(),
+    );
+    cb.on_ack(0);
+    assert_eq!(count.load(AtomicOrdering::SeqCst), 1);
+    cb.gate().release_handle();
+    cb.on_ack(1);
+    cb.on_error(1, "error");
+    assert_eq!(count.load(AtomicOrdering::SeqCst), 1);
+}
+
+#[test]
+fn test_ack_gate_reentrant_release_waits_for_other_threads() {
+    struct Context {
+        gate: std::sync::OnceLock<std::sync::Arc<crate::common::AckGate>>,
+        entered: mpsc::Sender<()>,
+        release_other: std::sync::Mutex<mpsc::Receiver<()>>,
+        releasing: mpsc::Sender<()>,
+        returned: mpsc::Sender<()>,
+    }
+
+    extern "C" fn on_ack(offset: i64, user_data: *mut std::ffi::c_void) {
+        let context = unsafe { &*(user_data as *const Context) };
+        if offset == 1 {
+            let _ = context.entered.send(());
+            let _ = context
+                .release_other
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10));
+        } else {
+            let _ = context.releasing.send(());
+            let gate = context.gate.get().unwrap();
+            gate.release_handle();
+            gate.release_handle();
+            let _ = context.returned.send(());
+        }
+    }
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let (releasing_tx, releasing_rx) = mpsc::channel();
+    let (returned_tx, returned_rx) = mpsc::channel();
+    let context = Box::into_raw(Box::new(Context {
+        gate: std::sync::OnceLock::new(),
+        entered: entered_tx,
+        release_other: std::sync::Mutex::new(release_rx),
+        releasing: releasing_tx,
+        returned: returned_tx,
+    }));
+    let callback =
+        std::sync::Arc::new(CallbackAckCallback::new(Some(on_ack), None, context.cast()));
+    assert!(unsafe { &*context }
+        .gate
+        .set(std::sync::Arc::clone(callback.gate()))
+        .is_ok());
+    callback.gate().acquire_handle();
+
+    let other = std::sync::Arc::clone(&callback);
+    let other_thread = std::thread::spawn(move || other.on_ack(1));
+    entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let releasing = std::sync::Arc::clone(&callback);
+    let releasing_thread = std::thread::spawn(move || releasing.on_ack(2));
+    releasing_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let returned_early = returned_rx.recv_timeout(Duration::from_millis(200)).is_ok();
+    release_tx.send(()).unwrap();
+    if !returned_early {
+        returned_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+    other_thread.join().unwrap();
+    releasing_thread.join().unwrap();
+    drop(callback);
+    drop(unsafe { Box::from_raw(context) });
+    assert!(
+        !returned_early,
+        "reentrant release returned while another callback was running"
+    );
 }
 
 #[test]
@@ -2717,15 +3400,16 @@ fn test_every_extern_c_entry_point_is_guarded() {
         ("common.rs", include_str!("common.rs")),
     ];
     // Entry points whose body builds a `#[repr(C)]` struct from compile-time
-    // constants, does nothing, or is a pure allocator that returns null on
-    // failure — no panic-capable operation, so the guard is intentionally
-    // omitted (documented at each definition).
+    // constants, does nothing, or is a pure allocator that only copies bytes
+    // and allocates — no panic-capable operation, so the guard is
+    // intentionally omitted (documented at each definition).
     let allowed_unguarded = [
         "zerobus_get_default_config",
         "zerobus_arrow_get_default_config",
         "zerobus_sdk_set_use_tls",
         "zerobus_alloc_header_array",
         "zerobus_alloc_cstring",
+        "zerobus_alloc_retryable_error_message",
     ];
 
     let mut offenders = Vec::new();
@@ -2917,4 +3601,13 @@ fn test_proto_schema_encode_missing_required_field_deeply_nested_errors() {
         msg.contains("items[0].inner.id"),
         "should report the path through an array element's nested struct, got: {msg}"
     );
+}
+
+#[test]
+fn record_bytes_accepts_a_null_pointer_for_an_empty_record() {
+    let empty = unsafe { crate::common::record_bytes(std::ptr::null(), 0) };
+    assert!(empty.is_empty());
+    let data = [1u8, 2, 3];
+    let bytes = unsafe { crate::common::record_bytes(data.as_ptr(), data.len()) };
+    assert_eq!(bytes, &data);
 }

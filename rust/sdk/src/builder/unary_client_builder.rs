@@ -22,7 +22,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::client_builder_core::{missing_auth_error_without_pat, ClientBuilderCore, FormatConfig};
+use super::client_builder_core::{ClientBuilderCore, FormatConfig};
 use crate::grpc_channel::base_endpoint;
 use crate::headers_provider::{HeadersProvider, IdpTokenSupplier};
 use crate::unary_client::UnaryOptions;
@@ -93,6 +93,28 @@ impl<'a> UnaryClientBuilder<'a> {
         self
     }
 
+    /// Authenticate with a Databricks personal access token (PAT).
+    ///
+    /// **Private Preview:** PAT authentication for Zerobus requires server-side
+    /// enablement. Available behind the `pat-auth` feature.
+    ///
+    /// The PAT must be created with the `zerobus` API scope in the workspace that
+    /// the Zerobus endpoint belongs to. The SDK sends it as a bearer token and
+    /// cannot refresh it: once it expires or is revoked, every call fails with an
+    /// authentication error. An empty token is rejected by
+    /// [`validate`](Self::validate) and [`build`](Self::build).
+    ///
+    /// Because the token cannot be refreshed, an authentication rejection is not
+    /// retried, unlike the one-shot refresh retry OAuth credentials get.
+    ///
+    /// Of this, [`oauth`](Self::oauth), [`federated_auth`](Self::federated_auth),
+    /// and [`headers_provider`](Self::headers_provider), the last call wins.
+    #[cfg(feature = "pat-auth")]
+    pub fn personal_access_token(mut self, token: impl Into<String>) -> Self {
+        self.core.set_personal_access_token(token.into());
+        self
+    }
+
     /// Authenticate with a custom headers provider.
     ///
     /// The client calls the provider before every call attempt, while a stream
@@ -134,7 +156,8 @@ impl<'a> UnaryClientBuilder<'a> {
 
     /// Set the base backoff time in milliseconds between retries of a failed call.
     /// Each wait is this value plus random jitter of up to the same amount. A longer
-    /// server RetryInfo delay takes the place of this value in both.
+    /// server RetryInfo delay, or a token endpoint's `Retry-After` after a 408 or 429
+    /// (honored up to 60 s), takes the place of this value in both.
     pub fn recovery_backoff_ms(mut self, ms: u64) -> Self {
         self.core.recovery_backoff_ms = ms;
         self
@@ -169,9 +192,7 @@ impl<'a> UnaryClientBuilder<'a> {
     /// that order, like [`StreamBuilder::validate`](crate::StreamBuilder::validate).
     /// Performs no network I/O.
     pub fn validate(&self) -> ZerobusResult<()> {
-        // This builder has no `.personal_access_token()`, so the error doesn't list it.
-        self.core
-            .validate_target_with(missing_auth_error_without_pat)?;
+        self.core.validate_target()?;
         if self.core.format.is_none() {
             return Err(ZerobusError::InvalidArgument(
                 "record format is required: call .json()".into(),
@@ -220,8 +241,12 @@ mod tests {
     use super::*;
 
     fn test_sdk() -> ZerobusSdk {
+        sdk_for("http://localhost:1234")
+    }
+
+    fn sdk_for(endpoint: &str) -> ZerobusSdk {
         ZerobusSdk::new_with_config(
-            "http://localhost:1234".to_string(),
+            endpoint.to_string(),
             "http://localhost:5678".to_string(),
             "test-workspace".to_string(),
             Arc::new(crate::tls_config::SecureTlsConfig::new()),
@@ -254,8 +279,16 @@ mod tests {
         let msg = invalid_argument(sdk.unary_client_builder().validate());
         assert!(msg.contains(".table()"), "{msg}");
 
+        // Wrappers surface this text verbatim. It is the stream builders' text,
+        // pinned per feature set by the stream builder tests.
         let msg = invalid_argument(sdk.unary_client_builder().table("t").json().validate());
-        assert!(msg.contains(".oauth()"), "{msg}");
+        assert_eq!(
+            msg,
+            crate::builder::client_builder_core::missing_auth_error()
+        );
+        if cfg!(feature = "pat-auth") {
+            assert!(msg.contains(".personal_access_token()"), "{msg}");
+        }
 
         let msg = invalid_argument(
             sdk.unary_client_builder()
@@ -294,6 +327,31 @@ mod tests {
         assert!(format!("{client:?}").contains("catalog.schema.table"));
     }
 
+    #[tokio::test]
+    async fn build_reports_an_unparsable_endpoint_as_not_retryable() {
+        let sdk = sdk_for("https://bad host.example.com");
+        let build = sdk
+            .unary_client_builder()
+            .table("t")
+            .oauth("a", "b")
+            .json()
+            .build();
+        let error = tokio::time::timeout(Duration::from_secs(10), build)
+            .await
+            .expect("build() must not retry")
+            .unwrap_err();
+
+        assert!(
+            matches!(error, ZerobusError::InvalidZerobusEndpointError(_)),
+            "{error:?}"
+        );
+        assert!(!error.is_retryable());
+        assert!(
+            error.to_string().contains("bad host.example.com"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn debug_shows_kinds_without_secrets() {
         let sdk = test_sdk();
@@ -305,5 +363,74 @@ mod tests {
         let debug = format!("{builder:?}");
         assert!(debug.contains("OAuth") && debug.contains("Json"), "{debug}");
         assert!(!debug.contains("super-secret"), "{debug}");
+    }
+
+    #[cfg(feature = "pat-auth")]
+    const TEST_PAT: &str = "dapi-test-secret";
+
+    #[cfg(feature = "pat-auth")]
+    #[tokio::test]
+    async fn personal_access_token_last_auth_call_wins() {
+        let sdk = test_sdk();
+        let builder = || sdk.unary_client_builder().table("t").json();
+
+        let pat_last = builder()
+            .oauth("cid", "csec")
+            .personal_access_token(TEST_PAT);
+        assert_eq!(pat_last.core.auth_kind(), "PersonalAccessToken");
+        assert_eq!(
+            pat_last
+                .core
+                .resolve_headers_provider(Duration::from_secs(1))
+                .unwrap()
+                .get_headers()
+                .await
+                .unwrap()
+                .get("authorization")
+                .unwrap(),
+            &format!("Bearer {TEST_PAT}")
+        );
+
+        let oauth_last = builder()
+            .personal_access_token(TEST_PAT)
+            .oauth("cid", "csec");
+        assert_eq!(oauth_last.core.auth_kind(), "OAuth");
+    }
+
+    #[cfg(feature = "pat-auth")]
+    #[tokio::test]
+    async fn empty_personal_access_token_is_rejected() {
+        let sdk = test_sdk();
+        let builder = || {
+            sdk.unary_client_builder()
+                .table("t")
+                .personal_access_token("")
+                .json()
+        };
+
+        assert!(matches!(
+            builder().validate(),
+            Err(ZerobusError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            builder().build().await,
+            Err(ZerobusError::InvalidArgument(_))
+        ));
+    }
+
+    #[cfg(feature = "pat-auth")]
+    #[test]
+    fn debug_does_not_expose_personal_access_token() {
+        let sdk = test_sdk();
+        let builder = sdk
+            .unary_client_builder()
+            .table("t")
+            .personal_access_token(TEST_PAT)
+            .json();
+
+        let debug = format!("{builder:?}");
+
+        assert!(debug.contains("PersonalAccessToken"), "{debug}");
+        assert!(!debug.contains(TEST_PAT), "{debug}");
     }
 }
