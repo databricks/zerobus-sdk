@@ -64,7 +64,7 @@ jobs:
       # (cmake/BuildRustFfi.cmake). The pat-auth archive built above must pass
       # the check, and an archive without zerobus_sdk_create_stream_with_pat
       # must stop configure with the check's error.
-      - name: Check the prebuilt FFI check (ZEROBUS_PAT_AUTH=ON)
+      - name: Verify the prebuilt FFI configure check (ZEROBUS_PAT_AUTH=ON)
         run: |
           set -euo pipefail
           scratch="$RUNNER_TEMP/prebuilt-ffi-check"
