@@ -226,12 +226,12 @@ This does not apply to Arrow or persistent stream handles.
 
 ### Results
 
-Initialize `CResult` to zero and set `struct_size = sizeof(CResult)` before
-each call. A `struct_size` below the end of `grpc_code` or above 4096 bytes
-fails without writing. `error_code` uses
-`ZEROBUS_ERROR_*` in `zerobus.h`; treat unknown values as `ZEROBUS_ERROR_UNKNOWN`.
-Concurrent-headers and blocking-in-ack codes are reserved. `grpc_code` is -1
-when no gRPC status is available. Free `error_message` with `zerobus_free_error_message`.
+Initialize `CResult` to zero and set `struct_size = sizeof(CResult)` before each
+call. A `struct_size` below the end of `grpc_code` or above 4096 bytes fails
+without writing. `error_code` uses `ZEROBUS_ERROR_*` in `zerobus.h`; treat
+unknown values as `ZEROBUS_ERROR_UNKNOWN`. Concurrent-headers and
+blocking-in-ack codes are reserved. `grpc_code` is -1 when no gRPC status is
+available. Free `error_message` with `zerobus_free_error_message`.
 
 ### Async stream creation callback
 
