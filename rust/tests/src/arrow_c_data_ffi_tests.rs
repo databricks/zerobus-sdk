@@ -1,5 +1,4 @@
-#[allow(dead_code)]
-mod mock_arrow_flight;
+use zerobus_test_support::flight::scripted;
 mod utils;
 
 use std::sync::Arc;
@@ -8,7 +7,7 @@ use arrow_array::{Array, RecordBatch, StructArray};
 use arrow_schema::Schema;
 use databricks_zerobus_ingest_sdk::internal::arrow_c_data::{FFI_ArrowArray, FFI_ArrowSchema};
 
-use crate::mock_arrow_flight::{start_mock_flight_server, MockFlightResponse};
+use crate::scripted::{start_mock_flight_server, MockFlightResponse};
 use crate::utils::{create_test_arrow_schema, create_test_record_batch};
 
 const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
