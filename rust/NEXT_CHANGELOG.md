@@ -122,8 +122,6 @@
 
 ### Internal Changes
 
-- JNI methods are registered against the package of the class that loads the native library,
-  supporting relocated Java SDK packages. The JNI ABI version is now 6.
 - The SDK no longer depends on `tokio-retry`, and `tonic-types` is now a required
   dependency instead of one pulled in by the `arrow-flight` feature. Stream and unary
   retries share one retry loop that reads the server's `RetryInfo` delay.

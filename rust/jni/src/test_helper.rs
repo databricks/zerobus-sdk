@@ -5,6 +5,8 @@
 //! classloader cannot see the SDK classes, and by the callback native tests to
 //! drive Java callbacks from SDK-owned threads.
 
+#![allow(non_snake_case)]
+
 use crate::callbacks::JavaAckCallback;
 use crate::class_cache::{as_jclass, get_class_cache};
 use crate::errors::guard;
@@ -25,7 +27,6 @@ use std::time::Duration;
 /// Returns `"OK"` if the class is found, or an error message string.
 /// In an isolated classloader environment, this is expected to FAIL because
 /// daemon threads use the system classloader which cannot see SDK classes.
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestFindClassFromDaemonThread<
     'local,
 >(
@@ -115,7 +116,6 @@ fn native_test_find_class_from_daemon_thread<'local>(
 /// Returns `"OK"` if the cached class reference is valid, or an error message.
 /// This is expected to SUCCEED even in isolated classloader environments because
 /// the `GlobalRef` was populated during `JNI_OnLoad` with the correct classloader.
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestFindClassFromDaemonThreadCached<
     'local,
 >(
@@ -197,8 +197,6 @@ fn native_test_find_class_from_daemon_thread_cached<'local>(
         Err(_) => JObject::null(),
     }
 }
-
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestHeadersProviderCallbacks<
     'local,
 >(
@@ -283,8 +281,6 @@ fn native_test_headers_provider_callbacks<'local>(
 
     test_result(&mut env, result)
 }
-
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestHeadersProviderSerialization<
     'local,
 >(
@@ -332,7 +328,6 @@ fn native_test_headers_provider_serialization<'local>(
 }
 
 /// Panics inside a JNI entry point.
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestPanic<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -341,7 +336,6 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestPa
 }
 
 /// Blocks on the SDK runtime, as the blocking stream methods (`flush`, `close`, ...) do.
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestBlockOn<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -350,7 +344,6 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestBl
 }
 
 /// Runs `task.run()` on a Tokio worker thread, where the SDK invokes ack callbacks.
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestRunOnRuntimeWorker<
     'local,
 >(
@@ -399,7 +392,6 @@ fn native_test_run_on_runtime_worker<'local>(
 ///
 /// Every Java callback may throw; each later call must still reach Java, and no
 /// exception may be left pending on the thread.
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestAckCallbackExceptions<
     'local,
 >(
@@ -450,7 +442,6 @@ fn native_test_ack_callback_exceptions<'local>(
 
 /// Invokes `callback.onAck` and then `callback.onError` through `JavaAckCallback`
 /// on a Tokio worker thread, exactly as the SDK delivers acknowledgments.
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestAckCallbackOnRuntimeWorker<
     'local,
 >(
@@ -498,7 +489,6 @@ fn test_result<'local>(env: &mut JNIEnv<'local>, result: String) -> JObject<'loc
 /// blocking thread. The Java supplier must, in order: throw a plain exception,
 /// return `"idp-token"`, throw `NonRetriableException`, throw a `java.lang.Error`,
 /// and return `null`.
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestIdpTokenSupplierCallbacks<
     'local,
 >(
@@ -566,7 +556,6 @@ fn native_test_idp_token_supplier_callbacks<'local>(
 /// (the async bridge, not `get_token_blocking` directly). The supplier must throw
 /// `NonRetriableException("idp unavailable")`; the provider must surface that as a
 /// non-retryable error before attempting any token exchange.
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestFederatedProviderSupplierError<
     'local,
 >(
@@ -614,7 +603,6 @@ fn native_test_federated_provider_supplier_error<'local>(
 }
 
 /// Return the method names and descriptors registered by this library instance.
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestRegisteredMethods<
     'local,
 >(
@@ -642,10 +630,11 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestRe
                     return JObject::null();
                 }
             };
-            if let Err(error) = env.set_object_array_element(&array, index as jint, value) {
+            if let Err(error) = env.set_object_array_element(&array, index as jint, &value) {
                 let _ = env.throw_new("java/lang/IllegalStateException", error.to_string());
                 return JObject::null();
             }
+            let _ = env.delete_local_ref(value);
         }
         array.into()
     })

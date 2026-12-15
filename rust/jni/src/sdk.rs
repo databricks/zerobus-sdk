@@ -2,6 +2,8 @@
 //!
 //! This module provides JNI functions for creating and managing ZerobusSdk instances.
 
+#![allow(non_snake_case)]
+
 use crate::arrow_stream::NativeArrowStreamHandle;
 use crate::async_bridge::{create_completable_future, spawn_and_complete};
 use crate::errors::{
@@ -33,7 +35,6 @@ const NATIVE_ABI_VERSION: jint = 6;
 /// ```java
 /// private static native int nativeAbiVersion();
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeLoader_nativeAbiVersion<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -272,7 +273,6 @@ fn create_sdk<'local>(
 /// ```java
 /// private static native long nativeCreate(String serverEndpoint, String unityCatalogEndpoint, String applicationName);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreate<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -314,7 +314,6 @@ fn native_create<'local>(
 /// ```java
 /// private static native long nativeCreateWithConnectionPerStream(String serverEndpoint, String unityCatalogEndpoint, String applicationName, boolean connectionPerStream);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateWithConnectionPerStream<
     'local,
 >(
@@ -361,7 +360,6 @@ fn native_create_with_connection_per_stream<'local>(
 /// ```java
 /// private static native long nativeCreateWithOptions(String serverEndpoint, String unityCatalogEndpoint, String applicationName, boolean connectionPerStream, TlsOptions tlsOptions);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateWithOptions<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -424,7 +422,6 @@ fn native_create_with_options<'local>(
 /// ```java
 /// private static native long nativeCreateNoTls(String serverEndpoint);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateNoTls<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -477,7 +474,6 @@ fn native_create_no_tls<'local>(
 /// ```java
 /// private static native void nativeDestroy(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeDestroy<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -511,7 +507,6 @@ fn native_destroy<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: 
 /// );
 /// ```
 // Not guarded itself: it only forwards to a guarded entry point.
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStream<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -538,8 +533,6 @@ pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStream
         format_code,
     )
 }
-
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStreamWithHeadersProvider<
     'local,
 >(
@@ -630,7 +623,6 @@ fn native_create_stream_with_headers_provider<'local>(
 ///     int formatCode
 /// );
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStreamWithFederatedAuth<
     'local,
 >(
@@ -716,7 +708,6 @@ fn native_create_stream_with_federated_auth<'local>(
 ///     int formatCode
 /// );
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStreamWithPat<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -934,7 +925,6 @@ fn create_stream<'local>(
 /// ```java
 /// private native CompletableFuture<Long> nativeRecreateStream(long sdkHandle, long streamHandle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeRecreateStream<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -1025,7 +1015,6 @@ fn native_recreate_stream<'local>(
 /// );
 /// ```
 // Not guarded itself: it only forwards to a guarded entry point.
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateArrowStream<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -1048,8 +1037,6 @@ pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateArrowS
         options,
     )
 }
-
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateArrowStreamWithHeadersProvider<
     'local,
 >(
@@ -1121,7 +1108,6 @@ fn native_create_arrow_stream_with_headers_provider<'local>(
 ///     Object options
 /// );
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateArrowStreamWithFederatedAuth<
     'local,
 >(
@@ -1280,7 +1266,6 @@ fn create_arrow_stream<'local>(
 /// ```java
 /// private native CompletableFuture<Long> nativeRecreateArrowStream(long sdkHandle, long streamHandle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeRecreateArrowStream<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,

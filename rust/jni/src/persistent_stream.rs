@@ -8,6 +8,8 @@
 //! ephemeral ones in `stream.rs`, without the unacknowledged-record getters and
 //! recreation: a persistent stream recovers with `resume(stream_id)`.
 
+#![allow(non_snake_case)]
+
 use crate::async_bridge::{create_completable_future, spawn_and_complete};
 use crate::errors::{guard, guard_or, throw_from_zerobus_error, throw_zerobus_exception};
 use crate::options::{
@@ -166,7 +168,6 @@ pub(crate) async fn open_persistent_stream(
 ///     String resumeStreamId
 /// );
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreatePersistentStream<
     'local,
 >(
@@ -323,7 +324,6 @@ fn native_create_persistent_stream<'local>(
 /// ```java
 /// private static native void nativeDestroy(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BasePersistentStream_nativeDestroy<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -347,7 +347,6 @@ fn native_destroy<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: 
 /// ```java
 /// private static native String nativeStreamId(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BasePersistentStream_nativeStreamId<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -383,7 +382,6 @@ fn native_stream_id<'local>(
 /// ```java
 /// private static native long nativeResumeWatermark(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BasePersistentStream_nativeResumeWatermark<
     'local,
 >(
@@ -404,7 +402,6 @@ pub extern "system" fn Java_com_databricks_zerobus_BasePersistentStream_nativeRe
 /// ```java
 /// private native long nativeIngestRecordOffset(long handle, byte[] payload);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BasePersistentStream_nativeIngestRecordOffset<
     'local,
 >(
@@ -461,7 +458,6 @@ fn native_ingest_record_offset<'local>(
 /// ```java
 /// private native long nativeIngestRecordsOffset(long handle, List<byte[]> payloads);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BasePersistentStream_nativeIngestRecordsOffset<
     'local,
 >(
@@ -540,7 +536,6 @@ fn collect_records(
 /// ```java
 /// private native void nativeWaitForOffset(long handle, long offset);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BasePersistentStream_nativeWaitForOffset<
     'local,
 >(
@@ -574,7 +569,6 @@ fn native_wait_for_offset<'local>(
 /// ```java
 /// private native void nativeFlush(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BasePersistentStream_nativeFlush<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -601,7 +595,6 @@ fn native_flush<'local>(mut env: JNIEnv<'local>, _obj: JObject<'local>, handle: 
 /// ```java
 /// private native void nativeClose(long handle) throws ZerobusException;
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BasePersistentStream_nativeClose<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -624,7 +617,6 @@ fn native_close<'local>(mut env: JNIEnv<'local>, _obj: JObject<'local>, handle: 
 /// ```java
 /// private native boolean nativeIsClosed(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BasePersistentStream_nativeIsClosed<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,

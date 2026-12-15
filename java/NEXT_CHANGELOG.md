@@ -6,10 +6,10 @@
 
 ### New Features and Improvements
 
-- Support relocating the entire `com.databricks.zerobus` Java package with a shading tool. The
-  relocated classes register their native methods at load time and extract their bundled JNI
-  library to a unique temporary file, allowing relocated and unrelocated copies to coexist in one
-  JVM. Requires JNI ABI version 6 or later; see the README's Shading section.
+- Support relocating the entire `com.databricks.zerobus` Java package with Maven Shade. Other
+  shading tools that relocate class references and class-name strings should work. The relocated
+  classes register their native methods at load time and can coexist with unrelocated copies in one
+  JVM. See the README's Shading section.
 
 ### Bug Fixes
 
@@ -38,11 +38,17 @@
 
 - Added a testing-only `nativeCreateNoTls` JNI export (plaintext, behind the JNI
   `testing` feature), reached only by the conformance harness via the
-  package-private `ZerobusSdk.forTestingNoTls`. The native ABI version is now 6; release a
-  matching JNI library before using a custom native build with this Java SDK. The published Java
-  JAR bundles the matching library.
+  package-private `ZerobusSdk.forTestingNoTls`. The native ABI version is now 5;
+  release a `jni/v*` build from this source before the next Java release.
+- JNI native methods are registered at library load time for the package containing the Java SDK.
+  The ABI version is now 6; release a matching `jni/v*` build from this source before the next
+  Java release.
 
 ### Breaking Changes
+
+- Java SDK 1.11.0 requires JNI ABI 6 exactly. If you provide `libzerobus_jni` through
+  `java.library.path`, replace it with the JNI build matching Java SDK 1.11.0 before upgrading;
+  otherwise remove it from that path so the SDK can load the matching library bundled in its JAR.
 
 ### Deprecations
 

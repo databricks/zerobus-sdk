@@ -105,6 +105,24 @@
       <version>5.5.0</version>
       <scope>test</scope>
     </dependency>
+    <dependency>
+      <groupId>org.apache.maven.plugins</groupId>
+      <artifactId>maven-shade-plugin</artifactId>
+      <version>3.5.1</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.maven</groupId>
+      <artifactId>maven-plugin-api</artifactId>
+      <version>3.2.5</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.ow2.asm</groupId>
+      <artifactId>asm</artifactId>
+      <version>9.5</version>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
   <build>
     <plugins>
@@ -264,15 +282,6 @@
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-jar-plugin</artifactId>
         <version>3.3.0</version>
-        <executions>
-          <execution>
-            <id>create-relocation-test-input</id>
-            <goals>
-              <goal>jar</goal>
-            </goals>
-            <phase>process-test-classes</phase>
-          </execution>
-        </executions>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
@@ -358,44 +367,6 @@
               </filters>
             </configuration>
           </execution>
-          <execution>
-            <id>shade-relocated-test-sdk</id>
-            <goals>
-              <goal>shade</goal>
-            </goals>
-            <phase>process-test-classes</phase>
-            <configuration>
-              <outputFile>${project.build.directory}/${project.build.finalName}-shaded-test.jar</outputFile>
-              <createDependencyReducedPom>false</createDependencyReducedPom>
-              <relocations>
-                <relocation>
-                  <pattern>com.databricks.zerobus</pattern>
-                  <shadedPattern>shaded.com.databricks.zerobus</shadedPattern>
-                </relocation>
-              </relocations>
-            </configuration>
-          </execution>
-        </executions>
-      </plugin>
-      <plugin>
-        <groupId>org.codehaus.mojo</groupId>
-        <artifactId>exec-maven-plugin</artifactId>
-        <version>3.5.0</version>
-        <executions>
-          <execution>
-            <id>run-relocated-native-test</id>
-            <goals>
-              <goal>java</goal>
-            </goals>
-            <phase>test</phase>
-            <configuration>
-              <mainClass>com.databricks.zerobus.RelocatedSdkTestRunner</mainClass>
-              <classpathScope>test</classpathScope>
-              <arguments>
-                <argument>${project.build.directory}/${project.build.finalName}-shaded-test.jar</argument>
-              </arguments>
-            </configuration>
-          </execution>
         </executions>
       </plugin>
       <!-- Maven Source Plugin - required for Maven Central -->
@@ -471,4 +442,62 @@
       </extension>
     </extensions>
   </build>
+  <profiles>
+    <profile>
+      <id>relocation-test</id>
+      <properties>
+        <maven.test.skip>false</maven.test.skip>
+        <skipTests>${maven.test.skip}</skipTests>
+      </properties>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-dependency-plugin</artifactId>
+            <version>3.7.0</version>
+            <executions>
+              <execution>
+                <id>relocation-test-classpath</id>
+                <goals>
+                  <goal>build-classpath</goal>
+                </goals>
+                <phase>process-test-classes</phase>
+                <configuration>
+                  <includeScope>test</includeScope>
+                  <outputFile>${project.build.directory}/relocation-test-classpath.txt</outputFile>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.codehaus.mojo</groupId>
+            <artifactId>exec-maven-plugin</artifactId>
+            <version>3.5.0</version>
+            <executions>
+              <execution>
+                <id>run-relocation-test</id>
+                <goals>
+                  <goal>java</goal>
+                </goals>
+                <phase>test</phase>
+                <configuration>
+                  <mainClass>com.databricks.zerobus.RelocatedSdkTestRunner</mainClass>
+                  <classpathScope>test</classpathScope>
+                  <skip>${skipTests}</skip>
+                  <arguments>
+                    <argument>--orchestrate</argument>
+                    <argument>${project.build.outputDirectory}</argument>
+                    <argument>${project.build.testOutputDirectory}</argument>
+                    <argument>${project.build.directory}/relocation-test</argument>
+                    <argument>${project.build.directory}/relocation-test-classpath.txt</argument>
+                    <argument>${project.build.outputDirectory}/native/${os.detected.classifier}</argument>
+                  </arguments>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

@@ -47,7 +47,13 @@ class NativeRegistrationTest {
           String descriptor =
               MethodType.methodType(method.getReturnType(), method.getParameterTypes())
                   .toMethodDescriptorString();
-          methods.add(type.getName().replace('.', '/') + "#" + method.getName() + descriptor);
+          methods.add(
+              type.getName().replace('.', '/')
+                  + "#"
+                  + method.getName()
+                  + descriptor
+                  + "|static="
+                  + Modifier.isStatic(method.getModifiers()));
         }
       }
     }

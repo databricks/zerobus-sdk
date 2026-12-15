@@ -47,7 +47,6 @@ public final class NativeLoader {
 
   private static volatile boolean loaded = false;
   private static volatile Throwable loadError = null;
-  private static volatile long loadingThreadId = -1;
 
   // Only native code uses this class, but the library fails to load without it, so reference it
   // from Java to keep minimizeJar-style class removal from stripping it. ProGuard/R8 also rename
@@ -55,7 +54,6 @@ public final class NativeLoader {
   private static final Class<?> NATIVE_CALLBACK_LOGGER = CallbackExceptionLogger.class;
 
   static {
-    loadingThreadId = Thread.currentThread().getId();
     try {
       loadNativeLibrary();
       verifyAbiVersion();
@@ -63,8 +61,6 @@ public final class NativeLoader {
     } catch (Throwable t) {
       loadError = t;
       logger.error("Failed to load native library", t);
-    } finally {
-      loadingThreadId = -1;
     }
   }
 
@@ -76,7 +72,7 @@ public final class NativeLoader {
               + actual
               + " does not match this SDK (expected "
               + EXPECTED_NATIVE_ABI
-              + "); rebuild libzerobus_jni from this version (with --features avro)");
+              + "); use the JNI library built for this Java SDK release");
     }
   }
 
@@ -92,12 +88,14 @@ public final class NativeLoader {
    * @throws UnsatisfiedLinkError if the native library could not be loaded
    */
   public static void ensureLoaded() {
-    // JNI_OnLoad resolves SDK classes on this thread while NativeLoader is still initializing.
-    if (loaded || loadingThreadId == Thread.currentThread().getId()) {
+    if (loaded) {
       return;
     }
     if (loadError != null) {
-      throw new UnsatisfiedLinkError("Native library failed to load: " + loadError.getMessage());
+      UnsatisfiedLinkError failure =
+          new UnsatisfiedLinkError("Native library failed to load: " + loadError.getMessage());
+      failure.initCause(loadError);
+      throw failure;
     }
     throw new UnsatisfiedLinkError("Native library not loaded");
   }
@@ -121,13 +119,16 @@ public final class NativeLoader {
   }
 
   private static void loadNativeLibrary() {
-    String packageName = NativeLoader.class.getPackage().getName().replace('.', '/');
-    if ("com/databricks/zerobus".equals(packageName)) {
+    String packageName = getPackageName(NativeLoader.class);
+    if (defaultPackageName().equals(packageName)) {
       try {
         loadWithPackage(packageName, () -> System.loadLibrary(LIBRARY_NAME));
         logger.info("Loaded native library from system path");
         return;
-      } catch (UnsatisfiedLinkError e) {
+      } catch (UnsatisfiedLinkError error) {
+        if (!isLibraryMissingFromSystemPath(error)) {
+          throw error;
+        }
         logger.debug("Native library not found in system path, trying classpath");
       }
     }
@@ -154,6 +155,38 @@ public final class NativeLoader {
     }
   }
 
+  private static String getPackageName(Class<?> type) {
+    String className = type.getName();
+    int packageEnd = className.lastIndexOf('.');
+    if (packageEnd < 0) {
+      throw new UnsatisfiedLinkError("NativeLoader must be in a named package");
+    }
+    return className.substring(0, packageEnd).replace('.', '/');
+  }
+
+  private static String defaultPackageName() {
+    return String.join("/", "com", "databricks", "zerobus");
+  }
+
+  private static boolean isLibraryMissingFromSystemPath(UnsatisfiedLinkError error) {
+    if (libraryExistsInSystemPath()) {
+      return false;
+    }
+    String message = error.getMessage();
+    return message == null || message.contains("java.library.path");
+  }
+
+  private static boolean libraryExistsInSystemPath() {
+    String libraryFileName = System.mapLibraryName(LIBRARY_NAME);
+    String libraryPath = System.getProperty("java.library.path", "");
+    for (String directory : libraryPath.split(java.util.regex.Pattern.quote(File.pathSeparator))) {
+      if (new File(directory, libraryFileName).isFile()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private static void loadWithPackage(String packageName, NativeLibraryLoad load) {
     String propertyName = "zerobus.jni.package." + Thread.currentThread().getId();
     System.setProperty(propertyName, packageName);
@@ -161,11 +194,12 @@ public final class NativeLoader {
       load.load();
     } catch (UnsatisfiedLinkError error) {
       String message = error.getMessage();
-      if (message != null
-          && (message.contains("JNI_OnLoad") || message.contains("unsupported JNI version"))) {
+      if (message != null && message.contains("unsupported JNI version")) {
         UnsatisfiedLinkError loadFailure =
             new UnsatisfiedLinkError(
-                "JNI_OnLoad failed while registering native methods or initializing SDK classes");
+                "JNI_OnLoad returned JNI_ERR for package "
+                    + packageName
+                    + "; check the Java/JNI versions and native registration error");
         loadFailure.initCause(error);
         throw loadFailure;
       }
@@ -181,24 +215,49 @@ public final class NativeLoader {
           NativeLoader.class.getProtectionDomain().getCodeSource();
       if (codeSource != null) {
         java.net.URL location = codeSource.getLocation();
+        String resourceName = resourcePath.substring(1);
         if ("file".equals(location.getProtocol())) {
           File source = new File(location.toURI());
-          String resourceName = resourcePath.substring(1);
           if (source.isDirectory()) {
             File resource = new File(source, resourceName);
             if (resource.isFile()) {
               return Files.newInputStream(resource.toPath());
             }
           } else {
-            return new java.net.URL("jar:" + location.toExternalForm() + "!/" + resourceName)
-                .openStream();
+            java.net.URL resource =
+                new java.net.URL("jar:" + location.toExternalForm() + "!/" + resourceName);
+            return openUncachedResource(resource);
+          }
+        } else if ("jar".equals(location.getProtocol())) {
+          java.net.URL resource = NativeLoader.class.getResource(resourcePath);
+          String source = location.toExternalForm();
+          if (!source.endsWith("!/") && !source.endsWith("/")) {
+            source += "!/";
+          }
+          if (resource != null && resource.toExternalForm().startsWith(source)) {
+            return openUncachedResource(resource);
           }
         }
       }
     } catch (Exception e) {
       logger.debug("Could not open native resource from the SDK code source", e);
     }
-    return NativeLoader.class.getResourceAsStream(resourcePath);
+    java.net.URL resource = NativeLoader.class.getResource(resourcePath);
+    if (resource == null) {
+      return null;
+    }
+    try {
+      return openUncachedResource(resource);
+    } catch (IOException e) {
+      logger.debug("Could not open native resource from the classloader", e);
+      return null;
+    }
+  }
+
+  private static InputStream openUncachedResource(java.net.URL resource) throws IOException {
+    java.net.URLConnection connection = resource.openConnection();
+    connection.setUseCaches(false);
+    return connection.getInputStream();
   }
 
   private interface NativeLibraryLoad {
