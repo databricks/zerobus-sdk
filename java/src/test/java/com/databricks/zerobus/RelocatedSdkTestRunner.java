@@ -170,6 +170,20 @@ public final class RelocatedSdkTestRunner {
         systemPathOnlyJar.toString(),
         nativeOnlyJar.toString(),
         "file-localhost");
+    // The read-denial fixture relies on SecurityManager support available in the JDK 17 test job.
+    if ("17".equals(System.getProperty("java.specification.version"))) {
+      runFork(
+          outputDir,
+          emptyNativeDir,
+          provenanceClasspath,
+          RelocatedSdkTestRunner.class.getName(),
+          "--child",
+          "denied-own-native-read",
+          unshadedJar.toString(),
+          classesDir.toString(),
+          nativeOnlyJar.toString(),
+          nativeResource);
+    }
     runFork(
         outputDir,
         nativeDir,
@@ -208,6 +222,12 @@ public final class RelocatedSdkTestRunner {
       assertNativeLibraryUsable(ClassLoader.getSystemClassLoader(), "split native JAR", args[2]);
     } else if (args.length == 5 && "unresolved-code-source".equals(args[1])) {
       runUnresolvedCodeSource(new File(args[2]).toPath(), new File(args[3]).toPath(), args[4]);
+    } else if (args.length == 6 && "denied-own-native-read".equals(args[1])) {
+      runDeniedOwnNativeRead(
+          new File(args[2]).toPath(),
+          new File(args[3]).toPath(),
+          new File(args[4]).toPath(),
+          args[5]);
     } else if (args.length == 4 && "provenance".equals(args[1])) {
       runProvenance(new File(args[2]).toPath(), args[3]);
     } else if (args.length == 5 && "independent-loaders".equals(args[1])) {
@@ -348,6 +368,70 @@ public final class RelocatedSdkTestRunner {
     }
   }
 
+  private static void runDeniedOwnNativeRead(
+      Path classesJar, Path classesDirectory, Path nativeJar, String resourceName)
+      throws Exception {
+    Path deniedNative = classesDirectory.resolve(resourceName).toAbsolutePath().normalize();
+    if (!Files.isRegularFile(deniedNative)) {
+      throw new AssertionError("The fixture is missing its own native file");
+    }
+    try (JarFile jar = new JarFile(nativeJar.toFile())) {
+      if (jar.getJarEntry(resourceName) == null) {
+        throw new AssertionError("The parent native JAR is missing " + resourceName);
+      }
+    }
+
+    URLClassLoader parent =
+        new URLClassLoader(
+            new URL[] {nativeJar.toUri().toURL()}, ClassLoader.getSystemClassLoader());
+    try (URLClassLoader parentLoader = parent) {
+      ClassLoader sdkLoader =
+          new ArchiveClassLoader(parentLoader, classesJar, classesDirectory.toUri().toURL());
+      SecurityManager previousManager = System.getSecurityManager();
+      System.setSecurityManager(new DenyNativeReadSecurityManager(deniedNative));
+      try {
+        Class<?> nativeLoader = Class.forName(ORIGINAL_PACKAGE + ".NativeLoader", true, sdkLoader);
+        if ((Boolean) nativeLoader.getMethod("isLoaded").invoke(null)) {
+          throw new AssertionError(
+              "The loader used a parent resource after its own read was denied");
+        }
+        Throwable loadError = (Throwable) nativeLoader.getMethod("getLoadError").invoke(null);
+        if (!hasThrowable(loadError, SecurityException.class, "denied own native read")) {
+          throw new AssertionError(
+              "A denied read of the SDK's own native file was not preserved", loadError);
+        }
+      } finally {
+        System.setSecurityManager(previousManager);
+      }
+    }
+  }
+
+  private static final class DenyNativeReadSecurityManager extends SecurityManager {
+    private final Path deniedPath;
+
+    DenyNativeReadSecurityManager(Path deniedPath) {
+      this.deniedPath = deniedPath;
+    }
+
+    @Override
+    public void checkPermission(java.security.Permission permission) {}
+
+    @Override
+    public void checkPermission(java.security.Permission permission, Object context) {}
+
+    @Override
+    public void checkRead(String file) {
+      if (file != null && deniedPath.equals(new File(file).toPath().toAbsolutePath().normalize())) {
+        throw new SecurityException("denied own native read: " + file);
+      }
+    }
+
+    @Override
+    public void checkRead(String file, Object context) {
+      checkRead(file);
+    }
+  }
+
   private static void runProvenance(Path sdkJar, String resourceName) throws Exception {
     try (JarFile jar = new JarFile(sdkJar.toFile())) {
       if (jar.getJarEntry(resourceName) == null) {
@@ -435,6 +519,11 @@ public final class RelocatedSdkTestRunner {
   }
 
   private static boolean hasNoSuchMethodError(Throwable error, String methodName) {
+    return hasThrowable(error, NoSuchMethodError.class, methodName);
+  }
+
+  private static boolean hasThrowable(
+      Throwable error, Class<? extends Throwable> type, String messageFragment) {
     Set<Throwable> visited =
         Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
     List<Throwable> pending = new ArrayList<>();
@@ -446,9 +535,10 @@ public final class RelocatedSdkTestRunner {
       if (!visited.add(current)) {
         continue;
       }
-      if (current instanceof NoSuchMethodError
-          && current.getMessage() != null
-          && current.getMessage().contains(methodName)) {
+      if (type.isInstance(current)
+          && (messageFragment == null
+              || (current.getMessage() != null
+                  && current.getMessage().contains(messageFragment)))) {
         return true;
       }
       if (current.getCause() != null) {
@@ -596,6 +686,9 @@ public final class RelocatedSdkTestRunner {
     command.add(new File(new File(System.getProperty("java.home"), "bin"), javaExe).toString());
     if (checkJni) {
       command.add("-Xcheck:jni");
+    }
+    if (args.length > 1 && "denied-own-native-read".equals(args[1])) {
+      command.add("-Djava.security.manager=allow");
     }
     command.add("-Djava.library.path=" + nativeDir);
     command.add("-cp");

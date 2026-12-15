@@ -294,7 +294,7 @@ public final class NativeLoader {
           exists = resource.isFile();
         } catch (SecurityException e) {
           logger.debug("Could not inspect the SDK native resource", e);
-          return null;
+          throw new IOException("Could not inspect the SDK native resource", e);
         }
         if (!exists) {
           return null;
