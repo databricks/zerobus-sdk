@@ -1,8 +1,11 @@
 # NEXT CHANGELOG
 
-## Release v1.10.0
+## Release v2.0.0
 
 ### Major Changes
+
+- This release breaks the C ABI so later minor releases can grow it. See
+  Breaking Changes for migration steps.
 
 ### New Features and Improvements
 
