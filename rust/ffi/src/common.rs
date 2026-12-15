@@ -140,9 +140,9 @@ pub const ZEROBUS_RECORD_TYPE_JSON: i32 = 2;
 /// `sizeof(CStreamConfigurationOptions)`, then call `zerobus_get_default_config`
 /// before changing fields. New fields are only appended. A library reads the
 /// first `struct_size` bytes. A `struct_size` below `sizeof(CStreamConfigurationOptions)`
-/// of ABI version 2, or a larger struct with non-zero bytes this library does
-/// not know, makes stream creation fail with a non-retryable error. Every
-/// `bool` field must hold 0 or 1.
+/// of ABI version 2, above 4096 bytes, or a larger struct with non-zero bytes
+/// this library does not know, makes stream creation fail with a non-retryable
+/// error. Every `bool` field must hold 0 or 1.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CStreamConfigurationOptions {
@@ -293,14 +293,17 @@ pub(crate) unsafe fn read_stream_configuration_options(
     .map(Some)
 }
 
+/// Largest `struct_size` accepted by the sized-struct helpers.
+pub(crate) const MAX_STRUCT_SIZE: usize = 4096;
+
 /// Reads a caller struct whose first field is `uintptr_t struct_size`.
 ///
 /// Copies `min(struct_size, size_of::<T>())` bytes over `defaults`, so a field
 /// the caller's struct does not cover keeps its default. Rejects a
-/// `struct_size` below `min_size`, and a larger struct whose bytes past
-/// `size_of::<T>()` are not all zero. Rejects a byte other than 0 or 1 at each
-/// `bool_fields` offset the caller's struct covers, since another value in a
-/// Rust `bool` is undefined behavior.
+/// `struct_size` below `min_size` or above 4096 bytes, and a larger struct whose
+/// bytes past `size_of::<T>()` are not all zero. Rejects a byte other than 0 or
+/// 1 at each `bool_fields` offset the caller's struct covers, since another value
+/// in a Rust `bool` is undefined behavior.
 ///
 /// # Safety
 /// `T` must be `#[repr(C)]` with a `usize` first field. `ptr` must be non-null
@@ -317,6 +320,11 @@ pub(crate) unsafe fn read_sized_struct<T: Copy>(
     if given < min_size {
         return Err(ZerobusError::InvalidArgument(format!(
             "{name}.struct_size is {given}; the minimum is {min_size}"
+        )));
+    }
+    if given > MAX_STRUCT_SIZE {
+        return Err(ZerobusError::InvalidArgument(format!(
+            "{name}.struct_size is {given}; the maximum is {MAX_STRUCT_SIZE}"
         )));
     }
     if given > full_size {
@@ -354,7 +362,7 @@ pub(crate) unsafe fn read_sized_struct<T: Copy>(
 /// `min(struct_size, size_of::<T>())` bytes and zeroes the rest of
 /// `struct_size`, so a newer caller struct passes the unknown-bytes check.
 /// Touches nothing past `struct_size`. Returns false and writes nothing when
-/// `out` is NULL or `struct_size` is below `min_size`.
+/// `out` is NULL or `struct_size` is below `min_size` or above 4096 bytes.
 ///
 /// # Safety
 /// `T` must be `#[repr(C)]` with a `usize` first field. A non-null `out` must
@@ -364,7 +372,7 @@ pub(crate) unsafe fn write_sized_struct<T>(out: *mut T, min_size: usize, value: 
         return false;
     }
     let given = ptr::read(out.cast::<usize>());
-    if given < min_size {
+    if given < min_size || given > MAX_STRUCT_SIZE {
         return false;
     }
     let header = std::mem::size_of::<usize>();

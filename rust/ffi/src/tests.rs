@@ -231,13 +231,12 @@ fn test_c_record_type_unknown_value_rejected() {
 /// Caller-side buffer larger than `CStreamConfigurationOptions`, for size tests.
 /// Every byte is initialized, so no test reads struct padding.
 #[repr(C, align(8))]
-struct OptionsBuffer([u8; std::mem::size_of::<CStreamConfigurationOptions>() + 16]);
+struct OptionsBuffer([u8; 4097]);
 
 impl OptionsBuffer {
     /// Returns a buffer of `fill` bytes with `struct_size` set to `struct_size`.
     fn new(struct_size: usize, fill: u8) -> Self {
-        let mut buf =
-            OptionsBuffer([fill; std::mem::size_of::<CStreamConfigurationOptions>() + 16]);
+        let mut buf = OptionsBuffer([fill; 4097]);
         buf.0[..std::mem::size_of::<usize>()].copy_from_slice(&struct_size.to_ne_bytes());
         buf
     }
@@ -293,6 +292,21 @@ fn test_read_stream_options_older_smaller_layout_rejected() {
             "{message}"
         );
     }
+}
+
+#[test]
+fn test_read_stream_options_above_max_size_rejected() {
+    let mut accepted = OptionsBuffer::new(4096, 0);
+    assert!(unsafe { read_stream_configuration_options(accepted.as_options()) }.is_ok());
+
+    let mut rejected = OptionsBuffer::new(4097, 0);
+    let message = invalid_argument_message(unsafe {
+        read_stream_configuration_options(rejected.as_options())
+    });
+    assert_eq!(
+        message,
+        "CStreamConfigurationOptions.struct_size is 4097; the maximum is 4096"
+    );
 }
 
 #[test]
@@ -446,6 +460,19 @@ fn test_get_default_config_null_or_small_size_returns_false() {
         assert!(!zerobus_get_default_config(buf.as_options()));
         assert_eq!(buf.0, before, "struct_size {struct_size} wrote bytes");
     }
+}
+
+#[test]
+fn test_get_default_config_above_max_size_returns_false() {
+    let mut accepted = OptionsBuffer::new(4096, 0xAA);
+    assert!(zerobus_get_default_config(accepted.as_options()));
+    assert_eq!(accepted.0[4095], 0);
+    assert_eq!(accepted.0[4096], 0xAA);
+
+    let mut rejected = OptionsBuffer::new(4097, 0xAA);
+    let before = rejected.0;
+    assert!(!zerobus_get_default_config(rejected.as_options()));
+    assert_eq!(rejected.0, before, "struct_size 4097 wrote bytes");
 }
 
 // ========================================================================
