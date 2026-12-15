@@ -74,13 +74,14 @@ returns false for a `struct_size` outside the accepted range.
 A `bool` field that holds a byte other than 0 or 1 fails stream creation with
 a non-retryable error.
 
-Zero-initialize `CArrowStreamConfigurationOptions`, set `struct_size`, then
-use `zerobus_arrow_get_default_config` to fill its defaults. The struct follows
-the same size and `bool` rules; `sizeof(CArrowStreamConfigurationOptions)` of
-ABI version 3 is always accepted. Its `stream_paused_max_wait_time_ms` value is
-present only when `has_stream_paused_max_wait_time_ms` is true. `ipc_compression`
-accepts `ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`,
-and `ZEROBUS_ARROW_COMPRESSION_ZSTD`; other values fail stream creation with a
+Zero-initialize `CArrowStreamConfigurationOptions`, set `struct_size`, then use
+`zerobus_arrow_get_default_config` to fill its defaults. The struct follows the
+same size and `bool` rules; its minimum `struct_size` is the end of
+`stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets). Its
+`stream_paused_max_wait_time_ms` value is present only when
+`has_stream_paused_max_wait_time_ms` is true. `ipc_compression` accepts
+`ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`, and
+`ZEROBUS_ARROW_COMPRESSION_ZSTD`; other values fail stream creation with a
 non-retryable error. Passing NULL options uses the defaults. `CRecord`,
 `CRecordArray`, and `CArrowBatchArray` have fixed layouts and no `struct_size`.
 
