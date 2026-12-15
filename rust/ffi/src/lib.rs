@@ -32,8 +32,12 @@ mod sdk;
 mod stream;
 // proto_schema follows stream.
 mod proto_schema;
-// token must be declared last.
+// token follows sdk and stream. persistent_stream is declared last so its
+// declarations append to the generated header and existing ones stay put.
 mod token;
+// persistent_stream follows token.
+#[cfg(feature = "eos")]
+mod persistent_stream;
 
 // Test module
 #[cfg(test)]
@@ -47,6 +51,8 @@ pub use federated::{CIdpToken, IdpTokenSupplierCallback};
 // Re-exported SDK types referenced via `crate::` paths by the test module.
 #[cfg(test)]
 pub(crate) use databricks_zerobus_ingest_sdk::ZerobusError;
+#[cfg(feature = "eos")]
+pub use persistent_stream::*;
 pub use proto_schema::*;
 pub use sdk::*;
 pub use stream::*;

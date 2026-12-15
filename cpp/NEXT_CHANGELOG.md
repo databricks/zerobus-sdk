@@ -29,6 +29,30 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `Stream::close()` now throws `ZerobusException` with
+  the stream's terminal error when a stream failure, such as a dropped connection with
+  `recovery = false`, closed the stream while records were still unacknowledged. It
+  returned normally and freed the handle, so a caller that relied on `close()` to flush
+  got no sign that the records were lost. As after any failed `close()`, the handle stays
+  alive for `get_unacked_records()`, and a retried `close()` succeeds and frees it.
+  `ArrowStream::close()` already threw. If your code calls `close()` after handling the
+  stream's failure, expect `close()` to throw that failure once, and make sure other
+  cleanup still runs when it throws
+  ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
+- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
+  attempt.
+  Migration: `ZerobusException::is_retryable()` is now `true` for this error;
+  update code that treated a token 408 or 429 as non-retryable.
+- Destroying a `Stream` no longer frees its `AckCallback` while a callback runs
+  on it. A successful `close()`, the destructor and move-assignment now wait
+  for a running ack callback to return, with any `callback_wait_policy`, so no
+  callback runs after they return. A callback that never returns now blocks
+  them. A callback can still run after a `close()` that throws
+  ([#1323](https://github.com/databricks/zerobus-sdk/issues/1323)).
+  Migration: ack callbacks must return, and must not wait on the thread that
+  frees or closes the stream.
+
 ### Documentation
 
 - Documented the GCP workspace URL and Zerobus endpoint formats. The formats for

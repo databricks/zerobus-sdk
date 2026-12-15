@@ -127,9 +127,10 @@ int main() {
     // task, so you can track durability without ever blocking the ingest loop.
     // AckCallback::from() adapts lambdas; both handlers must be noexcept, run
     // on another thread (synchronize shared state — here a std::atomic), and
-    // must not call back into the Stream. forever() makes close() wait for
-    // every in-flight callback, so none can touch `acked` after it goes out of
-    // scope. See include/zerobus/ack_callback.hpp for the full contract.
+    // must not call back into the Stream. forever() makes sure close()
+    // delivers every queued ack before it returns; after close() returns, no
+    // callback touches `acked`. See include/zerobus/ack_callback.hpp for the
+    // full contract.
     options.ack_callback = zerobus::AckCallback::from(
         [&acked](std::int64_t offset) noexcept {
           acked.fetch_add(1, std::memory_order_relaxed);
@@ -179,7 +180,7 @@ int main() {
 
     // 5. flush() drains anything still pending, then close at a controlled
     //    point. The ack callback keeps firing during flush()/close(); forever()
-    //    ensures close() waits for the last one.
+    //    makes sure close() delivers the last one.
     stream.flush();
     stream.close();
     std::cout << "Stream closed successfully. Callback observed "

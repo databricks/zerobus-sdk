@@ -45,7 +45,7 @@ build-rust:
 	mkdir -p $$LIB_DIR; \
 	if [ "$$OS" = "Windows_NT" ] || [[ "$$OS" == *"mingw"* ]] || [[ "$$OS" == *"msys"* ]]; then \
 		echo "Detected Windows - building for x86_64-pc-windows-gnu target"; \
-		cd ../rust/ffi && cargo build --release --target x86_64-pc-windows-gnu; \
+		cd ../rust/ffi && cargo build --release --features eos --target x86_64-pc-windows-gnu; \
 		cd -; \
 		if [ -f ../rust/target/x86_64-pc-windows-gnu/release/libzerobus_ffi.a ]; then \
 			cp ../rust/target/x86_64-pc-windows-gnu/release/libzerobus_ffi.a $$LIB_DIR/; \
@@ -53,7 +53,7 @@ build-rust:
 			cp ../rust/target/release/zerobus_ffi.lib $$LIB_DIR/libzerobus_ffi.a; \
 		fi; \
 	else \
-		cd ../rust/ffi && cargo build --release; \
+		cd ../rust/ffi && cargo build --release --features eos; \
 		cd -; \
 		cp ../rust/target/release/libzerobus_ffi.a $$LIB_DIR/; \
 	fi
@@ -80,6 +80,7 @@ fmt-go:
 	cd examples/json/single && go fmt ./...
 	cd examples/json/federated && go fmt ./...
 	cd examples/json/batch && go fmt ./...
+	cd examples/json/persistent && go fmt ./...
 	cd examples/proto/single && go fmt ./...
 	cd examples/proto/batch && go fmt ./...
 	cd examples/arrow && go fmt ./...
@@ -96,13 +97,14 @@ lint-go:
 	cd examples/json/single && go vet ./...
 	cd examples/json/federated && go vet ./...
 	cd examples/json/batch && go vet ./...
+	cd examples/json/persistent && go vet ./...
 	cd examples/proto/single && go vet ./...
 	cd examples/proto/batch && go vet ./...
 	cd examples/arrow && go vet ./...
 
 lint-rust:
 	@echo "Linting Rust code..."
-	cd ../rust/ffi && cargo clippy --all -- -D warnings
+	cd ../rust/ffi && cargo clippy --all --features eos -- -D warnings
 
 check: fmt lint
 
@@ -110,7 +112,7 @@ test: test-rust test-go
 
 test-rust:
 	@echo "Running Rust tests..."
-	cd ../rust/ffi && cargo test -- --test-threads=1
+	cd ../rust/ffi && cargo test --features eos -- --test-threads=1
 
 test-go:
 	@echo "Running Go unit tests..."
@@ -123,6 +125,7 @@ examples: build
 	cd examples/json/single && go build -o json-single main.go
 	cd examples/json/federated && go build -o json-federated main.go
 	cd examples/json/batch && go build -o json-batch main.go
+	cd examples/json/persistent && go build -o json-persistent main.go
 	cd examples/proto/single && go build -o proto-single main.go
 	cd examples/proto/batch && go build -o proto-batch main.go
 	cd examples/arrow && go build -o arrow main.go
