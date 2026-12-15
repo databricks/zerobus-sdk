@@ -340,16 +340,17 @@ typedef struct CArrowStreamConfigurationOptions {
    */
   uint64_t stream_paused_max_wait_time_ms;
   /**
-   * Set to 0; ignored. Keeps `dictionary_handling` past the end of the older layout.
-   */
-  uint8_t reserved0[7];
-  /**
    * One of the `ZEROBUS_ARROW_DICTIONARY_*` values; defaults to Hydrate.
    * Zerobus does not support Arrow dictionaries yet; Resend or Delta with
    * dictionary-encoded columns fails stream creation with
    * `ZEROBUS_ERROR_INVALID_SCHEMA`.
    */
   int32_t dictionary_handling;
+  /**
+   * Must be 0; another value fails stream creation with a non-retryable
+   * error. Ends the struct at its last field, with no tail padding.
+   */
+  uint32_t reserved0;
 } CArrowStreamConfigurationOptions;
 
 /**

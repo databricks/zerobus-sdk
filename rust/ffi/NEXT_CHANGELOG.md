@@ -276,5 +276,7 @@
   `ZEROBUS_ARROW_DICTIONARY_HYDRATE`, `ZEROBUS_ARROW_DICTIONARY_RESEND`, and
   `ZEROBUS_ARROW_DICTIONARY_DELTA`. The default is Hydrate. Zerobus does not
   support Arrow dictionaries yet; Resend or Delta with dictionary-encoded
-  columns fails stream creation with `ZEROBUS_ERROR_INVALID_SCHEMA`. Set
-  `reserved0` to 0; the library ignores it.
+  columns fails stream creation with `ZEROBUS_ERROR_INVALID_SCHEMA`. The
+  `uint32_t reserved0` field after it must be 0; another value fails stream
+  creation with a non-retryable error. The struct ends at `reserved0`, with no
+  tail padding.
