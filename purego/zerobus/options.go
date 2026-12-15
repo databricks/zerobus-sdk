@@ -28,8 +28,9 @@ func defaultSDKConfig() sdkConfig {
 // WithApplicationName appends a caller-supplied identifier such as "my-app/1.0"
 // to the gRPC user-agent header. Leading and trailing whitespace is trimmed and
 // blank names are ignored. Names must be valid ASCII user-agent values; invalid
-// UTF-8, control characters, and DEL cause New to fail. The final value is
-// "zerobus-sdk-go-purego/<version>[ producer/<id>][ <name>]".
+// UTF-8, control characters, and DEL cause New to fail. The SDK's part of the
+// value is "zerobus-sdk-go-purego/<version>[ producer/<id>][ <name>]"; grpc-go
+// adds its own token after it.
 func WithApplicationName(name string) Option {
 	return func(c *sdkConfig) { c.applicationName = name }
 }
@@ -38,8 +39,10 @@ func WithApplicationName(name string) Option {
 // that writes the data. Unlike WithApplicationName, which names the client
 // software and its version (for example "my-app/1.0"), the producer id is a
 // stable name for the writer, with no version. The SDK sends it as a
-// producer/<id> token in the gRPC user-agent header, right after the SDK prefix:
-// "zerobus-sdk-go-purego/<version>[ producer/<id>][ <name>]".
+// producer/<id> token in the gRPC user-agent header, right after the SDK
+// prefix. The SDK's part of the value is
+// "zerobus-sdk-go-purego/<version>[ producer/<id>][ <name>]"; grpc-go adds its
+// own token after it.
 //
 // Leading and trailing whitespace is trimmed; a blank id means no producer id,
 // and the last WithProducerID wins. After trimming, the id must be at most 128
