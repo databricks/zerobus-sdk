@@ -69,12 +69,12 @@ pub struct CArrowStreamConfigurationOptions {
     pub connection_timeout_ms: u64,
     /// One of the `ZEROBUS_ARROW_COMPRESSION_*` values. Other values are rejected.
     pub ipc_compression: i32,
+    /// When false, use the available server pause grace period for acknowledgments.
+    pub has_stream_paused_max_wait_time_ms: bool,
     /// Maximum acknowledgment wait in milliseconds during server-initiated rotation.
     /// 0 skips the ACK wait; a positive value caps it within the server grace period.
     /// Bounded transport cleanup still runs when the value is 0.
     pub stream_paused_max_wait_time_ms: u64,
-    /// When false, use the available server pause grace period for acknowledgments.
-    pub has_stream_paused_max_wait_time_ms: bool,
 }
 
 pub(crate) fn c_to_compression(value: i32) -> ZerobusResult<ArrowCompression> {
@@ -101,8 +101,8 @@ pub(crate) fn c_to_stream_paused_ms(c: &CArrowStreamConfigurationOptions) -> Opt
 /// `read_arrow_stream_configuration_options`.
 pub(crate) const ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE: usize = std::mem::offset_of!(
     CArrowStreamConfigurationOptions,
-    has_stream_paused_max_wait_time_ms
-) + std::mem::size_of::<bool>(
+    stream_paused_max_wait_time_ms
+) + std::mem::size_of::<u64>(
 );
 
 /// Returns the default Arrow stream options written by the default-config function.
@@ -119,8 +119,8 @@ pub(crate) fn default_arrow_stream_configuration_options() -> CArrowStreamConfig
         flush_timeout_ms: defaults::FLUSH_TIMEOUT_MS,
         connection_timeout_ms: defaults::CONNECTION_TIMEOUT_MS,
         ipc_compression: ZEROBUS_ARROW_COMPRESSION_ZSTD,
-        stream_paused_max_wait_time_ms: 0,
         has_stream_paused_max_wait_time_ms: false,
+        stream_paused_max_wait_time_ms: 0,
     }
 }
 

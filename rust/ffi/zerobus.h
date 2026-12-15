@@ -179,15 +179,15 @@ typedef struct CArrowStreamConfigurationOptions {
    */
   int32_t ipc_compression;
   /**
+   * When false, use the available server pause grace period for acknowledgments.
+   */
+  bool has_stream_paused_max_wait_time_ms;
+  /**
    * Maximum acknowledgment wait in milliseconds during server-initiated rotation.
    * 0 skips the ACK wait; a positive value caps it within the server grace period.
    * Bounded transport cleanup still runs when the value is 0.
    */
   uint64_t stream_paused_max_wait_time_ms;
-  /**
-   * When false, use the available server pause grace period for acknowledgments.
-   */
-  bool has_stream_paused_max_wait_time_ms;
 } CArrowStreamConfigurationOptions;
 
 typedef struct CResult {
