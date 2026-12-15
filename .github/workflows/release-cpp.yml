@@ -17,18 +17,21 @@ run-name: "Build C++ SDK ${{ github.ref_name }}"
 #     -DZEROBUS_FFI_LIBRARY=<artifact>/lib/libzerobus_ffi.a \
 #     -DZEROBUS_FFI_HEADER_DIR=<artifact>/lib
 #
+# (plus -DZEROBUS_PAT_AUTH=ON for personal access token auth; see FFI_FEATURES).
+#
 # The FFI build steps mirror release-ffi.yml (cargo-zigbuild for the cross
-# targets, FFI_FEATURES on every build); no C++ cross-compilation is performed
-# here.
+# targets), plus FFI_FEATURES; no C++ cross-compilation is performed here.
 
 on:
   workflow_dispatch:
 
 env:
-  # Cargo features of rust/ffi the C++ SDK always links against: pat-auth
-  # exports the entry point behind the PersonalAccessToken create_stream
-  # overload. Keep in sync with _zb_ffi_features in cpp/cmake/BuildRustFfi.cmake,
-  # FFI_FEATURES in cpp/Makefile, and FFI_FEATURES in release-ffi.yml.
+  # Unlike the FFI release libraries (default features), the bundled archive is
+  # built with pat-auth, so a bundle consumer can configure the C++ SDK with
+  # -DZEROBUS_PAT_AUTH=ON (Private Preview). With the option off, the default,
+  # the extra exports are unused. This is the feature that
+  # cpp/cmake/BuildRustFfi.cmake and `make build-ffi PAT_AUTH=ON` in
+  # cpp/Makefile pass when the option is on.
   FFI_FEATURES: pat-auth
 
 jobs:
@@ -192,6 +195,10 @@ jobs:
                 -DZEROBUS_FFI_LIBRARY="\$PWD/lib/${{ matrix.static_lib }}" \\
                 -DZEROBUS_FFI_HEADER_DIR="\$PWD/lib"
               cmake --build build -j
+
+          The archive is built with the FFI's \`pat-auth\` feature, so personal
+          access token authentication (Private Preview) is available too: add
+          \`-DZEROBUS_PAT_AUTH=ON\` to the first command.
 
           See \`cpp/README.md\` for usage.
           EOF

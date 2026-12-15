@@ -28,7 +28,7 @@ struct TableProperties {
 /// A Databricks personal access token (PAT) for `Sdk::create_stream`.
 ///
 /// **Private Preview:** PAT authentication for Zerobus requires server-side
-/// enablement.
+/// enablement, and the SDK must be configured with `-DZEROBUS_PAT_AUTH=ON`.
 ///
 /// Create the PAT with the `zerobus` API scope in the workspace the Zerobus
 /// endpoint belongs to. The type exists so a PAT can never be passed as a bare
@@ -123,7 +123,10 @@ class Sdk {
   /// Create a proto/JSON stream authenticated with a personal access token.
   ///
   /// **Private Preview:** PAT authentication for Zerobus requires server-side
-  /// enablement.
+  /// enablement. It is off by default at build time; configure the SDK with
+  /// `-DZEROBUS_PAT_AUTH=ON` to enable it. Without that option this overload
+  /// still compiles, but always throws a non-retryable `ZerobusException`
+  /// that names the option.
   ///
   /// The PAT must be created with the `zerobus` API scope in the workspace the
   /// Zerobus endpoint belongs to; the workspace URL is not used. The SDK sends

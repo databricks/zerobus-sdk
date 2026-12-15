@@ -14,10 +14,15 @@
   (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
 - Added personal access token (PAT) authentication for JSON and protobuf streams
   (Private Preview). PAT authentication for Zerobus requires server-side
-  enablement. Pass a `zerobus::PersonalAccessToken` to `Sdk::create_stream()` to
-  authenticate with a Databricks PAT created with the `zerobus` API scope; the
-  builder's `unity_catalog_url()` is then optional. The SDK cannot refresh a PAT,
-  so an expired or revoked token fails stream creation or recovery with a
+  enablement, and it is opt-in at build time: configure the SDK with
+  `-DZEROBUS_PAT_AUTH=ON` (off by default; builds without it are unchanged).
+  With the option on, a prebuilt FFI library passed with `-DZEROBUS_FFI_LIBRARY`
+  must be built with the FFI's `pat-auth` feature, as the C++ release bundle's
+  archive is; CMake checks it with `nm` at configure time. Pass a
+  `zerobus::PersonalAccessToken` to `Sdk::create_stream()` to authenticate with a
+  Databricks PAT created with the `zerobus` API scope; the builder's
+  `unity_catalog_url()` is then optional. The SDK cannot refresh a PAT, so an
+  expired or revoked token fails stream creation or recovery with a
   non-retryable `ZerobusException`. Not yet available for Arrow Flight streams.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
@@ -87,13 +92,6 @@
   temporary failure, such as a retryable headers provider error, throws
   `ZerobusException` with `is_retryable()` true. Bad input stays non-retryable.
   Migration: check `is_retryable()` and retry temporary creation errors.
-- Build-time only: the SDK builds the C FFI with its `pat-auth` Cargo feature, so
-  a prebuilt FFI library passed with `-DZEROBUS_FFI_LIBRARY` must be built with
-  `--features pat-auth` too. The C++ release bundle's archive is, and so are the
-  C FFI release libraries from the next FFI release on. CMake checks a prebuilt
-  library with `nm` and stops at configure time, naming the fix, when it lacks
-  `zerobus_sdk_create_stream_with_pat`; a library built without the feature,
-  including one from an earlier FFI release, no longer configures.
 
 ### Deprecations
 
@@ -103,4 +101,6 @@
   `expires_at`) in `zerobus/token.hpp`, included by `zerobus/zerobus.hpp`.
 - Added `zerobus::PersonalAccessToken` and the
   `Sdk::create_stream(const TableProperties&, const PersonalAccessToken&, const StreamOptions& = {})`
-  overload (Private Preview).
+  overload (Private Preview). Both are declared in every build; without
+  `-DZEROBUS_PAT_AUTH=ON` the overload throws a non-retryable
+  `ZerobusException` that names the option.

@@ -27,7 +27,7 @@ This document covers C++-specific development setup and workflow.
    ```
 
    This will:
-   - Build the Rust C FFI static library (`cargo build --release --features pat-auth` in `../rust/ffi`)
+   - Build the Rust C FFI static library (`cargo build --release` in `../rust/ffi`)
    - Configure and build the C++ SDK and its tests
 
 3. **Run tests:**
@@ -35,12 +35,21 @@ This document covers C++-specific development setup and workflow.
    make test
    ```
 
+   Personal access token auth (Private Preview) is behind the
+   `ZEROBUS_PAT_AUTH` CMake option, off by default. Changes that touch it must
+   pass in both settings, as CI checks:
+   ```bash
+   make test PAT_AUTH=ON
+   ```
+
 To link a prebuilt/vendored FFI library instead of building it from source,
 configure CMake with `-DZEROBUS_FFI_LIBRARY=<path-to-.a>` and
-`-DZEROBUS_FFI_HEADER_DIR=<dir containing zerobus.h>`. Build that library with
-`--features pat-auth` (for example `make build-ffi`). Without it, configure
-stops with an error that names the fix, or, where CMake cannot inspect the
-library with `nm`, linking fails with an undefined reference to
+`-DZEROBUS_FFI_HEADER_DIR=<dir containing zerobus.h>`. With
+`-DZEROBUS_PAT_AUTH=ON`, build that library with `--features pat-auth` (for
+example `make build-ffi PAT_AUTH=ON`, which writes it to
+`../rust/target/pat-auth/release/`). Without the feature, configure stops with
+an error that names the fix, or, where CMake cannot inspect the library with
+`nm`, linking fails with an undefined reference to
 `zerobus_sdk_create_stream_with_pat`.
 
 ## Coding Style

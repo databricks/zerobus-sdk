@@ -16,7 +16,8 @@ every other Zerobus SDK.
 - **Async ack callback** — register an `AckCallback` to be notified of durable
   acks and terminal errors on a background task, without blocking in
   `wait_for_offset()` / `flush()`.
-- **Personal access token auth** *(Private Preview)* — JSON/proto streams; see
+- **Personal access token auth** *(Private Preview)* — JSON/proto streams,
+  opt-in at build time with `-DZEROBUS_PAT_AUTH=ON`; see
   [Personal access token](#personal-access-token-private-preview).
 
 > Status: `0.1.1` — initial development. The API may change before `1.0.0`.
@@ -72,17 +73,17 @@ ctest --test-dir build --output-on-failure
 ```
 
 By default CMake builds the FFI static library from local Rust source
-(`cargo build --release --features pat-auth` in `rust/ffi`). It runs cargo on
-every build and lets cargo decide what is stale, so cargo and its downloaded
-crates must stay available; when nothing changed the step takes about a second.
-To link a prebuilt
-library instead, use the `-DZEROBUS_FFI_LIBRARY=` / `-DZEROBUS_FFI_HEADER_DIR=`
-flags shown above. The library must be built with the FFI's `pat-auth` feature,
-which backs [personal access token](#personal-access-token-private-preview)
-authentication. The archive in a C++ release bundle is built with it, and so
-are the C FFI release libraries from the next FFI release on; earlier FFI
-releases are not. CMake checks a prebuilt library with `nm` and stops at
-configure time, naming the fix, when it lacks
+(`cargo build --release` in `rust/ffi`). To link a prebuilt library instead, use
+the `-DZEROBUS_FFI_LIBRARY=` / `-DZEROBUS_FFI_HEADER_DIR=` flags shown above.
+
+[Personal access token](#personal-access-token-private-preview) authentication
+(Private Preview) is off by default; turn it on with `-DZEROBUS_PAT_AUTH=ON`
+(`make build PAT_AUTH=ON`). Builds without the option are unchanged. With it,
+CMake builds the FFI from source with its `pat-auth` Cargo feature, into its
+own target directory (`rust/target/pat-auth`). A prebuilt library must then be
+built with `pat-auth` too: the archive in a C++ release bundle is, but the C FFI
+release libraries are not. CMake checks a prebuilt library with `nm` and stops
+at configure time, naming the fix, when it lacks
 `zerobus_sdk_create_stream_with_pat`. Where it cannot check (for example with
 MSVC), linking fails with an undefined reference to that symbol instead.
 
@@ -96,6 +97,7 @@ suite is hermetic and safe to run anywhere.
 
 ```bash
 make test                        # full suite
+make test PAT_AUTH=ON            # with personal access token auth on (Private Preview)
 make test SANITIZE=address       # under AddressSanitizer (use-after-free, double-free)
 make test SANITIZE=thread        # under ThreadSanitizer (data races, e.g. shared ProtoSchema)
 ```
@@ -270,7 +272,12 @@ Arrow IPC payloads are compressed with ZSTD by default. To use LZ4 or send uncom
 ### Personal access token (Private Preview)
 
 > **Private Preview.** PAT authentication for Zerobus requires server-side
-> enablement.
+> enablement. It is also off by default at build time: configure the SDK with
+> `-DZEROBUS_PAT_AUTH=ON` (`make build PAT_AUTH=ON` from `cpp/`). When you link
+> a prebuilt FFI library, it must be built with the FFI's `pat-auth` feature, as
+> the C++ release bundle's archive is (see [Building](#building)). Without the
+> option the API below still compiles, but `create_stream()` throws a
+> non-retryable `ZerobusException` that names the option.
 
 To authenticate a JSON or protobuf stream with a Databricks personal access
 token (PAT), pass a `zerobus::PersonalAccessToken` to `create_stream()`. Create

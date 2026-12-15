@@ -220,6 +220,7 @@ Stream Sdk::create_stream(const TableProperties& table,
   return Stream(stream, nullptr, options.ack_callback);
 }
 
+#if defined(ZEROBUS_PAT_AUTH)
 // Same shape as the OAuth path with a single token argument. An empty token is
 // not checked here: the core already rejects it as a non-retryable invalid
 // argument, which throw_if_error surfaces as a ZerobusException.
@@ -238,6 +239,20 @@ Stream Sdk::create_stream(const TableProperties& table,
   }
   return Stream(stream, nullptr, options.ack_callback);
 }
+#else
+// Without ZEROBUS_PAT_AUTH the FFI may lack zerobus_sdk_create_stream_with_pat
+// (it is behind an off-by-default Cargo feature), so this build must not
+// reference it. The overload stays so that code using it compiles either way.
+Stream Sdk::create_stream(const TableProperties& /*table*/,
+                          const PersonalAccessToken& /*pat*/,
+                          const StreamOptions& /*options*/) {
+  throw ZerobusException(
+      "personal access token authentication (Private Preview) is not enabled "
+      "in this build of the Zerobus C++ SDK; configure it with "
+      "-DZEROBUS_PAT_AUTH=ON",
+      false);
+}
+#endif
 
 // Create an OAuth-authenticated Arrow Flight stream. The schema IPC
 // bytes are required (an Arrow stream has no JSON fallback), so reject an empty

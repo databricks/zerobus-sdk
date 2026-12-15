@@ -1,15 +1,24 @@
 // Sdk / SdkBuilder. build() only stores the endpoint (the channel is lazy), so
 // construction does no network I/O; the null-provider and empty-schema create_*
-// cases hit the wrapper's argument guards before any FFI call. Of the
-// personal access token cases, a token with an embedded NUL is caught by the
-// wrapper's string guard before the FFI; an empty token and one that is not a
-// valid HTTP header value are rejected by the core without any I/O. Only the
-// valid-token case dials, and it dials the closed port 127.0.0.1:1 directly
-// (main() exempts it from any proxy in the environment); it is skipped under
-// ThreadSanitizer (see kThreadSanitizer).
+// cases hit the wrapper's argument guards before any FFI call.
+//
+// The personal access token cases depend on the ZEROBUS_PAT_AUTH CMake option,
+// which tests/CMakeLists.txt passes in as ZEROBUS_TEST_PAT_AUTH. With it on, a
+// token with an embedded NUL is caught by the wrapper's string guard before the
+// FFI; an empty token and one that is not a valid HTTP header value are
+// rejected by the core without any I/O. Only the valid-token case dials, and it
+// dials the closed port 127.0.0.1:1 directly (main() exempts it from any proxy
+// in the environment); it is skipped under ThreadSanitizer (see
+// kThreadSanitizer). With it off, the overload is a stub that must throw a
+// non-retryable error naming the option. The compile-time overload checks run
+// in both settings.
 //
 // Runtime ingest/ack paths need a live endpoint and are out of scope (cf.
 // #469).
+
+#if !defined(ZEROBUS_TEST_PAT_AUTH)
+#error "ZEROBUS_TEST_PAT_AUTH must be 0 or 1 (set by tests/CMakeLists.txt)"
+#endif
 
 #include "zerobus/sdk.hpp"
 
@@ -31,6 +40,7 @@ namespace {
 
 int g_failures = 0;
 
+#if ZEROBUS_TEST_PAT_AUTH
 // tokio orders a socket's registration before its readiness events through
 // epoll, which ThreadSanitizer cannot see, so any test that dials makes it
 // report a race inside tokio's I/O driver.
@@ -56,6 +66,7 @@ void bypass_proxy_for_loopback() {
   setenv("no_grpc_proxy", "127.0.0.1", 1);
 #endif
 }
+#endif  // ZEROBUS_TEST_PAT_AUTH
 
 void fail(const char* msg) {
   std::fprintf(stderr, "FAIL: %s\n", msg);
@@ -150,7 +161,9 @@ static_assert(AcceptsBracedToken<zerobus::PersonalAccessToken>::value,
 }  // namespace
 
 int main() {
+#if ZEROBUS_TEST_PAT_AUTH
   bypass_proxy_for_loopback();
+#endif
   using zerobus::HeadersProvider;
   using zerobus::PersonalAccessToken;
   using zerobus::Sdk;
@@ -244,6 +257,7 @@ int main() {
     }
   }
 
+#if ZEROBUS_TEST_PAT_AUTH
   // An empty PAT is a caller error: the core rejects it before any network
   // I/O as non-retryable, and wrappers surface its message verbatim.
   {
@@ -363,6 +377,37 @@ int main() {
       fail("PAT create_stream against a closed port did not throw");
     }
   }
+#else
+  // Without the option the FFI may lack the PAT entry point, so the overload
+  // must fail as a configuration error that tells the caller how to enable it,
+  // even for a token the core would accept.
+  {
+    Sdk sdk = build_unreachable_pat_sdk();
+    bool threw = false;
+    try {
+      (void)sdk.create_stream(json_table(),
+                              PersonalAccessToken{"dapi-cpp-sdk-test-token"},
+                              json_options_without_recovery());
+    } catch (const ZerobusException& e) {
+      threw = true;
+      bool mismatch = false;
+      if (e.is_retryable()) {
+        fail("the PAT overload without ZEROBUS_PAT_AUTH was retryable");
+        mismatch = true;
+      }
+      if (!contains(e.what(), "-DZEROBUS_PAT_AUTH=ON")) {
+        fail("the PAT overload without ZEROBUS_PAT_AUTH did not name it");
+        mismatch = true;
+      }
+      if (mismatch) {
+        std::fprintf(stderr, "  what(): %s\n", e.what());
+      }
+    }
+    if (!threw) {
+      fail("the PAT overload without ZEROBUS_PAT_AUTH did not throw");
+    }
+  }
+#endif  // ZEROBUS_TEST_PAT_AUTH
 
   if (g_failures != 0) {
     std::fprintf(stderr, "%d check(s) failed.\n", g_failures);
