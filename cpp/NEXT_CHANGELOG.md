@@ -24,6 +24,7 @@
   `unity_catalog_url()` is then optional. The SDK cannot refresh a PAT, so an
   expired or revoked token fails stream creation or recovery with a
   non-retryable `ZerobusException`. Not yet available for Arrow Flight streams.
+  See `examples/json/pat.cpp`.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed

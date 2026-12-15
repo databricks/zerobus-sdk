@@ -34,11 +34,12 @@ columnar `ArrowStream`:
   ingestion over the Arrow Flight protocol.
 
 Beyond the basic ingestion flow, several examples also demonstrate advanced
-features inline: an async ack callback, plus a custom `HeadersProvider` and a
-personal access token (Private Preview) as commented-out alternatives, in
+features inline: an async ack callback and a custom `HeadersProvider` in
 [`json/batch.cpp`](json/batch.cpp), recovering unacknowledged records after a
 failure in [`json/single.cpp`](json/single.cpp), and Arrow IPC compression in
-[`arrow/arrow_ingest.cpp`](arrow/arrow_ingest.cpp).
+[`arrow/arrow_ingest.cpp`](arrow/arrow_ingest.cpp). Personal access token
+authentication (Private Preview) has its own example,
+[`json/pat.cpp`](json/pat.cpp).
 
 **Ingestion Methods:**
 - **Single-record** (`ingest_json_record` / `ingest_proto_record`) — ingest
@@ -55,6 +56,7 @@ failure in [`json/single.cpp`](json/single.cpp), and Arrow IPC compression in
 |---------|--------|--------|--------|
 | [JSON Single](json/README.md#single-record-example) | JSON | Single-record | `json_single` |
 | [JSON Batch](json/README.md#batch-example) | JSON | Batch | `json_batch` |
+| [JSON PAT](json/README.md#personal-access-token-example-private-preview) *(Private Preview)* | JSON | Single-record, personal access token auth | `json_pat` |
 | [Proto Single](proto/README.md#single-record-example) | Protocol Buffers | Single-record | `proto_single` |
 | [Proto Batch](proto/README.md#batch-example) | Protocol Buffers | Batch | `proto_batch` |
 | [Arrow](arrow/README.md) | Arrow Flight | `RecordBatch` | `arrow_ingest` |
@@ -129,6 +131,10 @@ export ZEROBUS_UC_TABLE_JSON="$(curl -sS --fail \
 - **DATABRICKS_CLIENT_ID / DATABRICKS_CLIENT_SECRET** — OAuth 2.0 credentials from your
   service principal.
 
+The personal access token example (`json_pat`) reads `ZEROBUS_SERVER_ENDPOINT`,
+`ZEROBUS_TABLE_NAME` and `DATABRICKS_TOKEN` instead; see its
+[README section](json/README.md#personal-access-token-example-private-preview).
+
 ## Building the Examples
 
 The examples build as part of the SDK's top-level CMake build, gated on the
@@ -151,6 +157,7 @@ The binaries land in `build/examples/`:
 ```bash
 ./build/examples/json_single
 ./build/examples/json_batch
+./build/examples/json_pat          # runs only with -DZEROBUS_PAT_AUTH=ON
 ./build/examples/proto_single
 ./build/examples/proto_batch
 ./build/examples/arrow_ingest      # only if Apache Arrow C++ is installed
@@ -158,7 +165,10 @@ The binaries land in `build/examples/`:
 
 The JSON and proto examples need no extra dependencies. The Arrow example
 requires the Apache Arrow C++ library (`find_package(Arrow)`); if it is not
-installed the `arrow_ingest` target is skipped and the other four still build.
+installed the `arrow_ingest` target is skipped and the other five still build.
+`json_pat` builds in every configuration, but without `-DZEROBUS_PAT_AUTH=ON`
+(`make build PAT_AUTH=ON`) its `create_stream()` call throws an error that
+names the option.
 
 ## Common Code Patterns
 

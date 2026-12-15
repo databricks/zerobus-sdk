@@ -306,7 +306,8 @@ stream.close();
 
 PATs are not yet available for Arrow Flight streams: `create_arrow_stream()` has
 no PAT overload, so use OAuth client credentials or a `HeadersProvider` that
-supplies an OAuth token there.
+supplies an OAuth token there. For a runnable program, see
+[`examples/json/pat.cpp`](examples/json/pat.cpp).
 
 ### Custom authentication
 
