@@ -152,9 +152,11 @@ leaving it unchanged means the full buffer was written. The minimum is the end
 of `error_message`; an invalid returned size fails the call with a
 non-retryable error. The SDK frees what the callback stores in `out`; use
 `zerobus_free_headers(&headers)` only for a struct the callback builds and
-discards itself. `CHeader` has a frozen layout: a new field requires a
-new struct and new functions. Values of keys ending in `-bin` must be standard
-base64 text, padded or unpadded; the SDK decodes it. Raw binary is not supported.
+discards itself, and set its `struct_size = sizeof(CHeaders)` first: with
+`struct_size` 0, `zerobus_free_headers` frees nothing. `CHeader` has a frozen
+layout: a new field requires a new struct and new functions. Values of keys
+ending in `-bin` must be standard base64 text, padded or unpadded; the SDK
+decodes it. Raw binary is not supported.
 
 A headers provider callback reports a temporary failure when it stores the
 message from `zerobus_alloc_retryable_error_message` in `CHeaders.error_message`;
