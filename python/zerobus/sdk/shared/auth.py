@@ -12,6 +12,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional, Union
 
+import zerobus._zerobus_core as _core
+
 # A zero-arg callback returning the current external IdP token (e.g. an Entra ID
 # JWT), either synchronously (``str``) or asynchronously (an awaitable of
 # ``str``).
@@ -21,7 +23,8 @@ IdpTokenSupplier = Callable[[], Union[str, Awaitable[str]]]
 @dataclass(frozen=True)
 class FederatedToken:
     """Authenticate a Zerobus stream by federating an external IdP token, passed as
-    the ``auth`` argument to ``create_stream``.
+    the ``auth`` argument to ``create_stream`` or to a persistent stream builder's
+    ``federated_auth``.
 
     Immutable: a distinct callback is a distinct ``FederatedToken``. Because
     ``_cache_identity`` is fixed at construction and partitions the account-level
@@ -59,6 +62,17 @@ class FederatedToken:
     # reused by the allocator. Generated once per instance; unused for workload
     # identity federation, which keys by ``databricks_client_id``.
     _cache_identity: str = field(default_factory=lambda: uuid.uuid4().hex, init=False, repr=False, compare=False)
+
+    def _native_supplier(self, allow_async: bool) -> "_core.IdpSupplier":
+        """Build a fresh native supplier for one stream open.
+
+        Called once per open and never memoized: an async supplier
+        (``allow_async=True``) captures the running event loop, so a cached handle
+        would stay bound to the first loop and break a later ``asyncio.run()``. Every
+        handle built from this instance shares the token cache through
+        ``_cache_identity``.
+        """
+        return _core.IdpSupplier(self.idp_token_supplier, allow_async, self._cache_identity)
 
 
 def _require_non_empty_token(token: str) -> str:

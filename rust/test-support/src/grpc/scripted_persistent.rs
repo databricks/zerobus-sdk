@@ -63,11 +63,14 @@ impl PersistentScriptedPolicy {
                             durability_ack_up_to_offset: Some(0),
                         })
                     }
-                    None => PersistentResponsePayload::CreateStreamResponse(
-                        CreateIngestStreamResponse {
-                            stream_id: Some(id.clone()),
-                        },
-                    ),
+                    // The RPC handler consumes an `Unauthenticated` fault before any open.
+                    Some(PersistentOpenFault::Unauthenticated) | None => {
+                        PersistentResponsePayload::CreateStreamResponse(
+                            CreateIngestStreamResponse {
+                                stream_id: Some(id.clone()),
+                            },
+                        )
+                    }
                 };
                 (id, payload)
             }

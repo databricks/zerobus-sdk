@@ -338,6 +338,8 @@ class PersistentStreamBuilder(_PersistentStreamBuilderBase):
         >>> stream_id = stream.stream_id  # persist this to resume after a restart
     """
 
+    _ALLOW_ASYNC_SUPPLIER = True
+
     async def build(self) -> PersistentStream:
         """Open a new persistent stream. The server assigns its ``stream_id``.
 
@@ -487,7 +489,7 @@ class ZerobusSdk:
             # the current loop's task-locals to drive an async callback. Not
             # memoized on the FederatedToken (a cached handle would freeze the first
             # loop, breaking a later asyncio.run()). Reuse shares via _cache_identity.
-            native_supplier = _core.IdpSupplier(auth.idp_token_supplier, True, auth._cache_identity)
+            native_supplier = auth._native_supplier(allow_async=True)
             # The native supplier holds the callback (and the captured loop/context)
             # on a GC-visible holder that it references only weakly;
             # create_stream_federated moves the sole retained strong reference onto
@@ -515,8 +517,8 @@ class ZerobusSdk:
         A persistent stream records its identity and committed offset on the server, so
         ``PersistentStreamBuilder.resume()`` can open it after a restart with exactly-once
         delivery. Resume is a first open governed by ``create_retries``. It supports JSON
-        and protobuf records, with OAuth, a personal access token, or a custom headers
-        provider.
+        and protobuf records, with OAuth, external-IdP federation, a personal access token,
+        or a custom headers provider.
         """
         return PersistentStreamBuilder(self._inner)
 
