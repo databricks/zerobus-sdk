@@ -723,7 +723,7 @@ sdk = ZerobusSdk(
     unity_catalog_url=workspace_url,
     application_name="my-app/1.0",
     connection_per_stream=True,
-    producer_id="<producer-id>",
+    producer_id="orders-writer",
 )
 ```
 
