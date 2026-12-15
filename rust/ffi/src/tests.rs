@@ -619,6 +619,42 @@ fn test_create_arrow_stream_options_struct_size_zero_rejected() {
 }
 
 #[test]
+fn test_create_arrow_stream_unknown_compression_rejected() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let client_id = CString::new("client-id").unwrap();
+    let client_secret = CString::new("client-secret").unwrap();
+    let schema = arrow_schema::Schema::new(vec![arrow_schema::Field::new(
+        "id",
+        arrow_schema::DataType::Int64,
+        false,
+    )]);
+    let mut schema_bytes = Vec::new();
+    let mut writer = arrow_ipc::writer::StreamWriter::try_new(&mut schema_bytes, &schema).unwrap();
+    writer.finish().unwrap();
+    drop(writer);
+    let mut options = default_arrow_config();
+    options.ipc_compression = 999;
+    let mut result = unwritten_result();
+    let stream = zerobus_sdk_create_arrow_stream(
+        sdk,
+        table.as_ptr(),
+        schema_bytes.as_ptr(),
+        schema_bytes.len(),
+        client_id.as_ptr(),
+        client_secret.as_ptr(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    let (success, is_retryable, message) = drain_result(&mut result);
+    assert!(!success);
+    assert!(!is_retryable);
+    assert!(message.contains("Unknown ipc_compression 999"), "{message}");
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
 fn test_get_default_arrow_config_writes_only_struct_size_bytes() {
     let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
     let defaults = default_arrow_stream_configuration_options();
