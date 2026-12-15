@@ -354,6 +354,8 @@ typedef void (*BoolAsyncCallback)(bool value, const struct CResult *result, void
 
 /**
  * Represents a single record (either Proto or JSON)
+ *
+ * Its layout is fixed forever; a new field means a new struct and new functions.
  */
 typedef struct CRecord {
   bool is_json;
