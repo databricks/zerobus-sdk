@@ -58,7 +58,7 @@ class SdkBuilder {
   /// and its version (for example `my-app/1.0`), the producer id is a stable
   /// name for the writer, with no version. It is sent as a `producer/<id>`
   /// token in the `user-agent` header, right after the SDK prefix and before
-  /// the application name. With the default SDK prefix, the wire value is
+  /// the application name. With the default SDK prefix, the SDK value is
   /// `zerobus-sdk-cpp/<version>[ producer/<id>][ <application_name>]`. The
   /// value is trimmed; a blank value means no producer id, and the last call
   /// wins. `build()` throws `ZerobusException` if it is longer than 128 bytes
