@@ -30,6 +30,9 @@ pub trait ResponsePolicy: Send + 'static {
     type Request: Send + 'static;
     type Response: Send + 'static;
 
+    /// Initialize in the spawned task before reading the first event.
+    async fn on_start(&mut self) {}
+
     /// Return false to end the response stream.
     async fn on_event(
         &mut self,
@@ -43,6 +46,8 @@ pub trait ResponsePolicy: Send + 'static {
 pub trait ObservationSink: Send + Sync + 'static {
     type Request: Send + 'static;
 
+    /// Runs in the spawned task before the policy's on_start and the first read.
+    fn on_start(&mut self) {}
     async fn observe(&mut self, _event: &StreamEvent<Self::Request>) {}
     fn is_active(&self) -> bool {
         true
@@ -95,6 +100,11 @@ where
 {
     let (tx, rx) = mpsc::channel(capacity);
     tokio::spawn(async move {
+        observations.on_start();
+        tokio::select! {
+            _ = observations.shutdown_requested() => return,
+            _ = policy.on_start() => {},
+        }
         loop {
             if !observations.is_active() {
                 return;
@@ -127,7 +137,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::task::{Context, Poll};
     use std::time::Duration;
     use tokio::sync::{watch, Notify};
 
@@ -159,6 +171,87 @@ mod tests {
                 }
             }
         }
+    }
+
+    struct ActiveSink {
+        active: Arc<AtomicBool>,
+        observed: Arc<AtomicUsize>,
+    }
+
+    #[tonic::async_trait]
+    impl ObservationSink for ActiveSink {
+        type Request = EphemeralStreamRequest;
+
+        fn is_active(&self) -> bool {
+            self.active.load(Ordering::SeqCst)
+        }
+
+        async fn observe(&mut self, _: &StreamEvent) {
+            self.observed.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct CountPolicy(Arc<AtomicUsize>);
+
+    #[tonic::async_trait]
+    impl ResponsePolicy for CountPolicy {
+        type Request = EphemeralStreamRequest;
+        type Response = EphemeralStreamResponse;
+
+        async fn on_event(&mut self, _: StreamEvent, _: &ResponseSender) -> bool {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+    }
+
+    struct PollSignal {
+        inner: ReceiverStream<Result<EphemeralStreamRequest, Status>>,
+        polled: Arc<Notify>,
+    }
+
+    impl Stream for PollSignal {
+        type Item = Result<EphemeralStreamRequest, Status>;
+
+        fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            self.polled.notify_one();
+            Pin::new(&mut self.inner).poll_next(cx)
+        }
+    }
+
+    #[tokio::test]
+    async fn checks_activity_again_after_read() {
+        let active = Arc::new(AtomicBool::new(true));
+        let observed = Arc::new(AtomicUsize::new(0));
+        let handled = Arc::new(AtomicUsize::new(0));
+        let polled = Arc::new(Notify::new());
+        let (input, inbound) = mpsc::channel(1);
+        let mut output = run_stream(
+            PollSignal {
+                inner: ReceiverStream::new(inbound),
+                polled: Arc::clone(&polled),
+            },
+            CountPolicy(Arc::clone(&handled)),
+            ActiveSink {
+                active: Arc::clone(&active),
+                observed: Arc::clone(&observed),
+            },
+            1,
+        )
+        .into_inner();
+        tokio::time::timeout(Duration::from_secs(1), polled.notified())
+            .await
+            .unwrap();
+        active.store(false, Ordering::SeqCst);
+        input
+            .send(Ok(EphemeralStreamRequest { payload: None }))
+            .await
+            .unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(1), output.next())
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(observed.load(Ordering::SeqCst), 0);
+        assert_eq!(handled.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
