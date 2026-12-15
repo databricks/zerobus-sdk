@@ -43,7 +43,7 @@
 
 ### Internal Changes
 
-- Bumped the native JNI ABI version to 5 for the producer id option. Release a
+- Bumped the native JNI ABI version to 6 for the producer id option. Release a
   `jni/v*` build from this source before the Java release, and rebuild any
   local macOS dylibs used by the release build.
 - Added a testing-only `nativeCreateNoTls` JNI export (plaintext, behind the JNI
