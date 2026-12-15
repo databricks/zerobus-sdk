@@ -60,7 +60,7 @@ int main() {
   {
     bool threw = false;
     try {
-      detail::check_ffi_abi_version(ZEROBUS_FFI_ABI_VERSION);
+      detail::check_ffi_abi_version(detail::kExpectedFfiAbiVersion);
     } catch (const ZerobusException&) {
       threw = true;
     }
@@ -72,15 +72,15 @@ int main() {
     bool threw = false;
     try {
       detail::check_ffi_abi_version(
-          static_cast<std::uint32_t>(ZEROBUS_FFI_ABI_VERSION + 1));
+          static_cast<std::uint32_t>(detail::kExpectedFfiAbiVersion + 1));
     } catch (const ZerobusException& e) {
       threw = true;
       if (e.is_retryable()) {
         fail("ABI mismatch exception must be non-retryable");
       }
       const std::string want =
-          "expected ABI version " + std::to_string(ZEROBUS_FFI_ABI_VERSION) +
-          ", found " + std::to_string(ZEROBUS_FFI_ABI_VERSION + 1);
+          "expected ABI version " + std::to_string(detail::kExpectedFfiAbiVersion) +
+          ", found " + std::to_string(detail::kExpectedFfiAbiVersion + 1);
       if (std::string(e.what()).find(want) == std::string::npos) {
         fail("ABI mismatch message must name both versions");
       }

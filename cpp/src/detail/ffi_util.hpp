@@ -27,15 +27,19 @@ inline const char* checked_c_str(const std::string& s, const char* what) {
   return s.c_str();
 }
 
+// The wrapper and header must be updated together on ABI breaks.
+constexpr std::uint32_t kExpectedFfiAbiVersion = 1;
+static_assert(kExpectedFfiAbiVersion == ZEROBUS_FFI_ABI_VERSION,
+              "C++ wrapper and FFI header ABI versions differ");
+
 /// Throws a non-retryable `ZerobusException` naming both versions when
 /// `actual` (the linked library's `zerobus_ffi_abi_version()`) differs from the
-/// `ZEROBUS_FFI_ABI_VERSION` this SDK was built against.
+/// pinned version this SDK was built against.
 inline void check_ffi_abi_version(std::uint32_t actual) {
-  const std::uint32_t expected = ZEROBUS_FFI_ABI_VERSION;
-  if (actual != expected) {
+  if (actual != kExpectedFfiAbiVersion) {
     throw ZerobusException(
         "incompatible native library: expected ABI version " +
-            std::to_string(expected) + ", found " + std::to_string(actual) +
+            std::to_string(kExpectedFfiAbiVersion) + ", found " + std::to_string(actual) +
             "; use the libzerobus_ffi that matches this SDK version",
         false);
   }

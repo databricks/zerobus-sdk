@@ -4,6 +4,12 @@
 
 ### New Features and Improvements
 
+- Building an `SdkBuilder`, calling `get_token` or calling
+  `ProtoSchema::from_uc_json` now checks the native library's ABI version first
+  and throws `ZerobusException` naming the expected and the actual version when
+  the linked `libzerobus_ffi` is incompatible. A test also compares the size of each
+  `zerobus.h` struct with the size the native library reports for it.
+
 - Arrow Flight streams now compress IPC payloads with ZSTD by default.
   `ArrowStreamOptions::ipc_compression` defaults to `IpcCompression::Zstd` instead of
   `IpcCompression::NoCompression`. To keep sending uncompressed payloads, set it to
@@ -80,12 +86,6 @@
   cloud-specific URLs.
 
 ### Internal Changes
-
-- Building an `SdkBuilder`, calling `get_token` or calling
-  `ProtoSchema::from_uc_json` now checks the native library's ABI version first
-  and throws `ZerobusException` naming the expected and the actual version when
-  the linked `libzerobus_ffi` is incompatible. A test also compares the size of each
-  `zerobus.h` struct with the size the native library reports for it.
 
 ### Breaking Changes
 
