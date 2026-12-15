@@ -2961,8 +2961,14 @@ fn test_idp_token_callback_struct_size_contract() {
         let size = state.size;
         unsafe {
             state.initial_size = (*out).struct_size;
-            state.fields_zeroed =
-                (*out).token.is_null() && (*out).error_message.is_null() && !(*out).is_retryable;
+            let header = std::mem::size_of::<usize>();
+            if (header..=std::mem::size_of::<CIdpToken>()).contains(&state.initial_size) {
+                let bytes = std::slice::from_raw_parts(
+                    out.cast::<u8>().add(header),
+                    state.initial_size - header,
+                );
+                state.fields_zeroed = bytes.iter().all(|byte| *byte == 0);
+            }
             if size
                 >= std::mem::offset_of!(CIdpToken, token)
                     + std::mem::size_of::<*mut std::ffi::c_char>()
@@ -3001,6 +3007,41 @@ fn test_idp_token_callback_struct_size_contract() {
                 "CIdpToken.struct_size is {size}; expected {CIDP_TOKEN_MIN_SIZE}..={full}"
             )));
         }
+    }
+}
+
+#[test]
+fn test_idp_token_invalid_size_ignores_uncovered_pointers() {
+    use crate::federated::CallbackIdpTokenSupplier;
+    use std::ffi::c_void;
+
+    extern "C" fn uncovered(user_data: *mut c_void, out: *mut CIdpToken) {
+        let size = unsafe { *(user_data as *const usize) };
+        unsafe {
+            if size
+                < std::mem::offset_of!(CIdpToken, token)
+                    + std::mem::size_of::<*mut std::ffi::c_char>()
+            {
+                (*out).token = 8usize as *mut std::ffi::c_char;
+            } else {
+                (*out).error_message = 8usize as *mut std::ffi::c_char;
+            }
+            (*out).struct_size = size;
+        }
+    }
+    for size in [
+        std::mem::offset_of!(CIdpToken, token) + std::mem::size_of::<*mut std::ffi::c_char>() - 1,
+        std::mem::offset_of!(CIdpToken, error_message)
+            + std::mem::size_of::<*mut std::ffi::c_char>()
+            - 1,
+    ] {
+        let owner = CallbackIdpTokenSupplier::new(
+            uncovered,
+            (&size as *const usize).cast_mut().cast(),
+            None,
+        );
+        let error = owner.get_token().unwrap_err();
+        assert!(!error.is_retryable());
     }
 }
 

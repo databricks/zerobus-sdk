@@ -363,8 +363,8 @@ typedef void (*HeadersProviderCallback)(void *user_data, struct CHeaders *out);
  * this library's can differ. If both are set, the error wins and both are
  * freed.
  *
- * The SDK zeroes the buffer and sets `struct_size` to its capacity. Write
- * only complete fields covered by it. Set `struct_size` to the size written,
+ * The SDK zeroes the buffer and sets `struct_size` to its capacity, at most
+ * 4096 bytes. Write only complete fields covered by it. Set `struct_size` to the size written,
  * at most the supplied size; leaving it unchanged claims the whole buffer.
  * The minimum is the end of `is_retryable`. Invalid sizes fail permanently;
  * cleanup uses only complete fields covered by the returned size, capped at

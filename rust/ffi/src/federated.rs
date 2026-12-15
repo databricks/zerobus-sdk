@@ -9,7 +9,7 @@ use databricks_zerobus_ingest_sdk::{
     IdpTokenCallback, IdpTokenSupplier, ZerobusError, ZerobusResult,
 };
 use std::ffi::{c_void, CStr, CString};
-use std::mem::{offset_of, size_of};
+use std::mem::{offset_of, size_of, MaybeUninit};
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -26,8 +26,8 @@ use crate::common::c_str_to_string;
 /// this library's can differ. If both are set, the error wins and both are
 /// freed.
 ///
-/// The SDK zeroes the buffer and sets `struct_size` to its capacity. Write
-/// only complete fields covered by it. Set `struct_size` to the size written,
+/// The SDK zeroes the buffer and sets `struct_size` to its capacity, at most
+/// 4096 bytes. Write only complete fields covered by it. Set `struct_size` to the size written,
 /// at most the supplied size; leaving it unchanged claims the whole buffer.
 /// The minimum is the end of `is_retryable`. Invalid sizes fail permanently;
 /// cleanup uses only complete fields covered by the returned size, capped at
@@ -48,6 +48,7 @@ pub struct CIdpToken {
 /// Smallest accepted size: the end of `is_retryable`. Never changes.
 pub(crate) const CIDP_TOKEN_MIN_SIZE: usize =
     offset_of!(CIdpToken, is_retryable) + size_of::<bool>();
+const CIDP_TOKEN_MAX_BUFFER_SIZE: usize = 4096;
 
 /// Function pointer type for the IdP token callback.
 /// Fill the SDK-owned `out` buffer using the `CIdpToken` size contract.
@@ -93,10 +94,14 @@ impl CallbackIdpTokenSupplier {
     /// Calls the C callback on the current thread and takes ownership of the
     /// strings it returns.
     pub(crate) fn get_token(&self) -> ZerobusResult<String> {
-        let buffer_size = size_of::<CIdpToken>();
-        let mut raw: CIdpToken = unsafe { std::mem::zeroed() };
-        raw.struct_size = buffer_size;
-        let out = &raw mut raw;
+        let buffer_size = size_of::<CIdpToken>().min(CIDP_TOKEN_MAX_BUFFER_SIZE);
+        let mut raw = MaybeUninit::<CIdpToken>::uninit();
+        let out = raw.as_mut_ptr();
+        // Zero bytes in place, including padding that typed moves may discard.
+        unsafe {
+            ptr::write_bytes(out.cast::<u8>(), 0, size_of::<CIdpToken>());
+            ptr::addr_of_mut!((*out).struct_size).write(buffer_size);
+        }
         (self.callback)(self.user_data, out);
 
         // Bound cleanup by the supplied buffer and by complete reported fields.
