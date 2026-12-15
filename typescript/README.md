@@ -626,6 +626,7 @@ export ZEROBUS_TABLE_NAME="main.default.air_quality"
 # Run JSON examples
 npm run example:json:single
 npm run example:json:batch
+npm run example:json:unary
 
 # Personal access token example (Private Preview); reads DATABRICKS_TOKEN instead of the client ID and secret
 export DATABRICKS_TOKEN="your-personal-access-token"
@@ -697,6 +698,45 @@ if (offsetId !== null) {
 
 **Examples:**
 See `examples/json/batch.ts` and `examples/proto/batch.ts` for batch ingestion examples.
+
+### Unary Ingestion
+
+For sparse traffic, use a unary client to send each batch in one request and get back
+once the batch is durable, without opening a stream. Use a stream for continuous or
+high-volume ingestion: a unary call waits for the server, so a loop of unary calls sends
+one batch per round trip. Never send one record per unary call; collect the records you
+have and send them in one `ingestRecords()` call.
+
+```typescript
+import { UnaryClientAuth } from '@databricks/zerobus-ingest-sdk';
+
+const auth: UnaryClientAuth = {
+  oauth: { clientId, clientSecret }
+};
+// Create the client once per table and reuse it. Nothing is sent until the
+// first call; there is no flush() and no close().
+const client = await sdk.createUnaryClient(tableName, auth);
+
+// One call for the whole batch; it resolves once all records are durable.
+await client.ingestRecords([
+  { device_name: 'sensor-001', temp: 22, humidity: 65 },
+  { device_name: 'sensor-002', temp: 23, humidity: 67 }
+]);
+```
+
+**Semantics:**
+- One request per batch; it resolves when the batch is durable
+- All-or-nothing: one invalid record rejects the whole batch
+- An empty batch resolves at once without sending anything
+- Records must be JSON: plain objects (auto-stringified) or JSON strings; Buffers and
+  protobuf messages are rejected
+- With retries on (the default), a retried batch can be written more than once if an
+  earlier attempt reached the server (at-least-once); set `recovery: false` to never
+  write a batch twice
+- All unary clients of one SDK share one connection, which opens on the first call
+- No offsets and no client-side buffering; each call is independent
+
+See `examples/json/unary.ts` for a complete example.
 
 ## Authentication
 
@@ -860,6 +900,18 @@ See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/ma
 | `serverLackOfAckTimeoutMs` | 60,000 | Server acknowledgment timeout (ms) |
 | `streamPausedMaxWaitTimeMs` | undefined | Max wait time during graceful stream close (ms) |
 
+### Unary Client Options
+
+Options for a client created with [`createUnaryClient()`](#unaryclient):
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `recovery` | true | Retry a failed call automatically; with retries off, a batch is never written twice |
+| `recoveryRetries` | 4 | Maximum number of retries per call (integer, 0–4,294,967,295) |
+| `recoveryBackoffMs` | 2,000 | Base backoff between retries (ms; integer ≥ 0); each wait includes random jitter of up to the same amount, so the maximum wait is 2× this value; a longer server `RetryInfo` delay takes its place |
+| `serverLackOfAckTimeoutMs` | 60,000 | Timeout for each attempt, from getting the headers until the server confirms the batch (ms; integer ≥ 1) |
+| `maxIngestPayloadBytes` | 10,420,224 | Maximum request body size per call in bytes (integer ≥ 1); covers the whole JSON array; a larger batch fails before anything is sent |
+
 ### Example Configuration
 
 ```typescript
@@ -973,6 +1025,7 @@ failed stream on a fresh one, and re-sends the records the loop never reached, s
   - In PAT mode, an authentication failure is not recoverable with `recreateStream()`; see [Rotating a personal access token](#rotating-a-personal-access-token)
 - **Use `getUnackedRecords()` for inspection only**: Primarily for debugging or understanding failed records
 - Always close streams in a `finally` block to ensure proper cleanup
+- **Unary clients**: a failed call rejects with an `Error` whose message carries the underlying cause; there is no `isRetryable` flag yet
 
 ## API Reference
 
@@ -1083,6 +1136,31 @@ try {
 
 **Note:** This method preserves batch structure and re-ingests batches atomically. For
 debugging, inspect `getUnackedBatches()` after a terminal failure and before closing the wrapper.
+
+---
+
+```typescript
+async createUnaryClient(
+    tableName: string,
+    auth: UnaryClientAuth,
+    options?: UnaryClientOptions
+): Promise<UnaryClient>
+```
+
+Creates a client that ingests JSON records into one table with one unary request per
+batch, without opening a stream. Use it for sparse traffic, such as a few batches per
+minute; use `createStream()` for continuous ingestion. Each call resolves once the
+server confirms the batch is durable. See [Unary Ingestion](#unary-ingestion).
+
+**Parameters:**
+- `tableName` (string) - Full table name in Unity Catalog (e.g., `"catalog.schema.table"`)
+- `auth` (UnaryClientAuth) - Authentication; set exactly one of `oauth`, `headersProvider`,
+  or `personalAccessToken`. See [UnaryClientAuth](#unaryclientauth).
+- `options` (UnaryClientOptions, optional) - Retries, timeouts, and the payload limit; see
+  [Unary Client Options](#unary-client-options)
+
+**Returns:** Promise resolving to a `UnaryClient` ready for ingestion. The connection opens
+on the first call, so creating the client sends nothing.
 
 ---
 
@@ -1276,6 +1354,82 @@ try {
   console.log(`Batches available for recovery: ${unackedBatches.length}`);
 }
 ```
+
+---
+
+### UnaryClient
+
+A client that ingests JSON records into one table without opening a stream. Create it
+with [`createUnaryClient()`](#unaryclient). It is safe to share; concurrent calls run in
+parallel. There are no offsets, no `flush()`, and no `close()`.
+
+**Methods:**
+
+```typescript
+async ingestRecords(records: Array<unknown>): Promise<UnaryIngestResult>
+```
+
+Sends all records in one request and resolves once the server confirms they are durable.
+All-or-nothing: one invalid record rejects the whole batch. An empty batch resolves at
+once without sending anything. Each record must be JSON: a plain object (auto-stringified)
+or a JSON string; Buffers and protobuf messages are rejected.
+
+A rejection for a bad record or a batch over the payload limit comes before anything is
+sent, so nothing was written; the message names the 0-based record index. After the
+request was sent (for example a timeout or an unavailable server), it is unknown whether
+the batch was written.
+
+---
+
+```typescript
+async ingestRecord(record: unknown): Promise<UnaryIngestResult>
+```
+
+Sends one record, the same as `ingestRecords()` with one record. Prefer `ingestRecords()`;
+use this only for very sparse single records.
+
+---
+
+### UnaryIngestResult
+
+The result of a successful unary ingest call. It has no fields today: the server returns
+no data. Fields may be added later.
+
+### UnaryClientOptions
+
+Configuration options for a unary client. Unset fields keep the defaults listed in
+[Unary Client Options](#unary-client-options).
+
+**Interface:**
+
+```typescript
+interface UnaryClientOptions {
+    recovery?: boolean;                 // Default: true
+    recoveryRetries?: number;           // Default: 4; integer, 0 to 4,294,967,295
+    recoveryBackoffMs?: number;         // Default: 2,000; integer >= 0
+    serverLackOfAckTimeoutMs?: number;  // Default: 60,000; integer >= 1
+    maxIngestPayloadBytes?: number;     // Default: 10,420,224; integer >= 1
+}
+```
+
+### UnaryClientAuth
+
+Authentication of a unary client: set exactly one variant.
+
+**Interface:**
+
+```typescript
+interface UnaryClientAuth {
+    oauth?: OAuthCredentials;             // { clientId, clientSecret }
+    headersProvider?: JsHeadersProvider;  // { getHeadersCallback }
+    personalAccessToken?: string;         // Private Preview; needs the pat-auth feature
+}
+```
+
+The `headersProvider` callback runs once when the client is created, and its headers are
+then used for every call. The personal access token variant (Private Preview) needs the
+`pat-auth` Cargo feature: published npm binaries and `npm run build:all` include it; for a
+source build, use `npm run build -- --features pat-auth`.
 
 ---
 

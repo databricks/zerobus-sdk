@@ -17,7 +17,7 @@ This directory contains examples demonstrating how to use the Zerobus TypeScript
 
 ## Overview
 
-The SDK supports four serialization formats and two ingestion methods:
+The SDK supports four serialization formats and three ingestion methods:
 
 **Serialization Formats:**
 - **[JSON](json/README.md)** - Simpler, no schema generation required. Great for getting started.
@@ -28,6 +28,7 @@ The SDK supports four serialization formats and two ingestion methods:
 **Ingestion Methods:**
 - **Single-record** (`ingestRecordOffset`) - Ingest records one at a time
 - **Batch** (`ingestRecordsOffset`) - Ingest multiple records at once with all-or-nothing semantics
+- **Unary** (`createUnaryClient`) - Send a batch in one request without opening a stream; for sparse traffic
 
 **Available Examples:**
 
@@ -36,6 +37,7 @@ The SDK supports four serialization formats and two ingestion methods:
 | [JSON Single](json/README.md#single-record-example) | JSON | Single-record | `npm run example:json:single` |
 | [JSON Batch](json/README.md#batch-example) | JSON | Batch | `npm run example:json:batch` |
 | [JSON PAT](json/README.md#personal-access-token-example-private-preview) *(Private Preview)* | JSON | Single-record, personal access token auth | `npm run example:json:pat` |
+| [JSON Unary](json/README.md#unary-example) | JSON | Unary batch, no stream | `npm run example:json:unary` |
 | [Proto Single](proto/README.md#single-record-example) | Protocol Buffers | Single-record | `npm run example:proto:single` |
 | [Proto Batch](proto/README.md#batch-example) | Protocol Buffers | Batch | `npm run example:proto:batch` |
 | [Arrow](arrow/README.md) | Arrow Flight | Multi-row batches in a loop | `npm run example:arrow` |

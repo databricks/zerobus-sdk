@@ -16,6 +16,7 @@ JSON examples are recommended for getting started - they're simpler and don't re
 - **`batch.ts`** - Ingest multiple records at once using `ingestRecordsOffset()` / `ingestRecords()`
 - **`pat.ts`** *(Private Preview)* - Authenticate with a personal access token using `createStreamWithPersonalAccessToken()`
 - **`recovery.ts`** - The `ingestWithRecovery()` pattern: ingest, `flush()`, and recover a failed stream with `recreateStream()`, classifying failures by `isRetryable`. A pattern to copy rather than a runnable script (a real server cannot be failed on demand); verified end-to-end against a mock gRPC server in `test/recovery.test.ts`.
+- **`unary.ts`** - Send one batch in one request with `createUnaryClient()` and `ingestRecords()`, without opening a stream
 
 ## Two Ways to Pass Data
 
@@ -200,6 +201,47 @@ await stream.flush();
 The SDK sends the token as a bearer token and does not refresh it: once it expires or is
 revoked, creating or recovering a stream fails. Arrow Flight streams do not support PAT
 authentication yet.
+
+## Unary Example
+
+A unary client sends each batch in one request and returns once the batch is durable,
+without opening a stream. There is no `flush()` and no `close()`. Use it for sparse
+traffic, such as a few batches per minute; use a stream for continuous ingestion.
+
+### Running the Example
+
+1. Set environment variables (see [Prerequisites](../README.md#prerequisites))
+
+2. Run the example:
+   ```bash
+   npm run example:json:unary
+   ```
+
+**Expected output:**
+```
+JSON Unary Ingestion Example
+============================================================
+Unary client created
+Batch of 3 records is durable
+```
+
+### Code Highlights
+
+```typescript
+// Create the client once per table; the connection opens on the first call.
+const client = await sdk.createUnaryClient(TABLE_NAME, {
+    oauth: { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET }
+});
+
+// One call for the whole batch; it resolves once all records are durable.
+await client.ingestRecords(batch);
+```
+
+**Unary semantics:**
+- **All-or-nothing**: one invalid record rejects the whole batch
+- **Records**: plain objects or JSON strings; Buffers and protobuf messages are rejected
+- **Duplicates**: with retries on (the default), a retried batch can be written more than
+  once if an earlier attempt reached the server
 
 ## Adapting for Your Custom Table
 

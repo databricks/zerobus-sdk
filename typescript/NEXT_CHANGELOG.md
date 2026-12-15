@@ -71,6 +71,14 @@
   source build with `npm run build -- --features pat-auth`. Arrow Flight streams do not
   support PAT authentication yet. See `examples/json/pat.ts`.
 
+- Added unary ingestion. Call `createUnaryClient(tableName, auth, options?)` to get a
+  `UnaryClient` that sends each batch in one request, without opening a stream, and
+  resolves once the server confirms the batch is durable. Use it for sparse traffic,
+  such as a few batches per minute; use streams for continuous ingestion. `auth` sets
+  exactly one of `oauth`, `headersProvider`, or `personalAccessToken` (Private Preview,
+  requires the `pat-auth` Cargo feature). See `examples/json/unary.ts`
+  ([#1377](https://github.com/databricks/zerobus-sdk/issues/1377)).
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
   `recoveryBackoffMs` interval. The wait is never shorter than `recoveryBackoffMs`; with
@@ -171,3 +179,8 @@
 - Added `ZerobusSdk.createStreamWithPersonalAccessToken(tableProperties, token, options?)`,
   returning a `ZerobusStream`. It rejects an empty or whitespace-only token before
   connecting (Private Preview, requires the `pat-auth` Cargo feature).
+- Added `ZerobusSdk.createUnaryClient(tableName, auth, options?)`, returning a
+  `UnaryClient` with `ingestRecords(records)` and `ingestRecord(record)`; both resolve
+  to a `UnaryIngestResult`, which has no fields yet. Adds the `UnaryClientAuth` and
+  `UnaryClientOptions` option types
+  ([#1377](https://github.com/databricks/zerobus-sdk/issues/1377)).
