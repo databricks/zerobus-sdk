@@ -509,10 +509,12 @@ the FFI defaults.
 
 Runnable examples live under [`examples/`](examples/README.md), covering all
 three record formats — JSON and protobuf (dynamic schema from Unity Catalog),
-each with a single-record and a batch variant, plus Arrow Flight. Every
-example reads its connection settings from the environment
+each with a single-record and a batch variant, plus Arrow Flight. The OAuth
+examples read their connection settings from the environment
 (`ZEROBUS_SERVER_ENDPOINT`, `DATABRICKS_WORKSPACE_URL`, `ZEROBUS_TABLE_NAME`,
-`DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET`). They build as part of the
+`DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET`). The personal access token
+example (`json_pat`, Private Preview) reads `ZEROBUS_SERVER_ENDPOINT`,
+`ZEROBUS_TABLE_NAME` and `DATABRICKS_TOKEN` instead. They build as part of the
 top-level CMake build (`ZEROBUS_BUILD_EXAMPLES`, on by default) into
 `build/examples/`. See the [examples README](examples/README.md) for setup and
 per-format guides.
@@ -524,7 +526,7 @@ setup confusion:
 
 - **OAuth client id/secret** — a service principal's credentials. The SDK uses
   them to mint short-lived, table-scoped Unity Catalog tokens for the stream. It
-  is the only credential the examples need.
+  is the only credential the OAuth examples need.
 - **A Unity Catalog PAT** — a user token for the Unity Catalog REST API (not the
   `zerobus`-scoped PAT below). The SDK never uses it, and the dynamic-proto
   example does not need one
