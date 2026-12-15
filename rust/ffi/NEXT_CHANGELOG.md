@@ -49,6 +49,11 @@
   logical identity; workload identity federation caches by `client_id`. Ownership of
   `user_data` and `free_user_data` follows the headers-provider entry points
   ([#1069](https://github.com/databricks/zerobus-sdk/issues/1069)).
+  The callback fills an SDK-owned, zeroed `CIdpToken` whose `struct_size` is the
+  buffer size: write only fields covered by it and set `struct_size` to the size
+  written, at most the supplied size. The minimum is the end of `is_retryable`,
+  which must be 0 or 1; a non-zero `reserved0` byte within the returned size
+  also fails the call.
 - Added persistent (Eos) streams in development: `zerobus_sdk_create_persistent_stream`
   and `zerobus_sdk_create_persistent_stream_with_headers_provider` open a stream. A
   non-NULL `resume_stream_id` resumes the stream with that ID. The `zerobus_persistent_stream_*`
@@ -167,12 +172,6 @@
   `count` to 0.
 
 ### Breaking Changes
-
-- `CIdpToken` now starts with `struct_size`, and the IdP token callback fills
-  an output pointer instead of returning a struct. Migration: write only fields
-  covered by the supplied size and set `struct_size` to the size written, at
-  most the supplied size; expect ABI 5. The minimum is the end of `is_retryable`.
-  An `is_retryable` byte other than 0 or 1 fails the call.
 
 - `CHeaders` now starts with `struct_size`; the headers callback writes to an
   output pointer, and `zerobus_free_headers` takes a pointer. Migration: write
