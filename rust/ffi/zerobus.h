@@ -241,11 +241,11 @@ typedef struct CHeader {
 /**
  * A collection of headers filled by the headers provider callback.
  *
- * The SDK zeroes this buffer and sets `struct_size` to its size, at most 4096
- * bytes, before the callback. Write only fields fully covered by that size.
- * Set `struct_size` to the size written, at most the supplied size; leaving it
- * unchanged means the whole supplied buffer was written. The minimum is the
- * end of `error_message`. An invalid returned size fails the call with a
+ * The SDK zeroes this buffer and sets `struct_size` to its size before the
+ * callback. Write only fields fully covered by that size. Set `struct_size`
+ * to the size written, at most the supplied size; leaving it unchanged means
+ * the whole supplied buffer was written. The minimum is the end of
+ * `error_message`. An invalid returned size fails the call with a
  * non-retryable error; cleanup uses only complete fields covered by that size,
  * capped at the supplied buffer size.
  *
@@ -363,13 +363,12 @@ typedef void (*HeadersProviderCallback)(void *user_data, struct CHeaders *out);
  * this library's can differ. If both are set, the error wins and both are
  * freed.
  *
- * The SDK zeroes the buffer and sets `struct_size` to its capacity, at most
- * 4096 bytes. Write only complete fields covered by it. Set `struct_size` to
- * the size written, at most the supplied size; leaving it unchanged means the
- * full buffer was written.
- * The minimum is the end of `is_retryable`. Invalid sizes fail permanently;
- * cleanup uses only complete fields covered by the returned size, capped at
- * the supplied buffer size.
+ * The SDK zeroes the buffer and sets `struct_size` to its capacity. Write only
+ * complete fields covered by it. Set `struct_size` to the size written, at
+ * most the supplied size; leaving it unchanged means the full buffer was
+ * written. The minimum is the end of `is_retryable`. Invalid sizes fail
+ * permanently; cleanup uses only complete fields covered by the returned size,
+ * capped at the supplied buffer size.
  */
 typedef struct CIdpToken {
   uintptr_t struct_size;
@@ -384,9 +383,15 @@ typedef struct CIdpToken {
   /**
    * Whether the failure is transient. A retryable failure is retried like a
    * failed OAuth token request; a non-retryable one stops stream recovery.
-   * Must be 0 or 1; ignored on success otherwise.
+   * Ignored on success, but must still be 0 or 1: any other byte fails the
+   * call.
    */
   bool is_retryable;
+  /**
+   * Must be 0 where the returned size covers it: any other byte fails the
+   * call. Ends the struct at its last field, with no tail padding.
+   */
+  uint8_t reserved0[7];
 } CIdpToken;
 
 /**
