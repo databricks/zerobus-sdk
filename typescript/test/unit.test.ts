@@ -525,9 +525,10 @@ describe('Package entry (ESM interop)', () => {
             [
                 '--input-type=module',
                 '-e',
-                `import { ZerobusSdk, ZerobusStream, RecordType, getToken, buildVariantColumn } from ${JSON.stringify(entry)};
+                `import { ZerobusSdk, ZerobusStream, UnaryClient, RecordType, getToken, buildVariantColumn } from ${JSON.stringify(entry)};
                  if (typeof ZerobusSdk !== 'function') process.exit(1);
                  if (typeof ZerobusStream !== 'function') process.exit(1);
+                 if (typeof UnaryClient !== 'function') process.exit(1);
                  if (typeof getToken !== 'function') process.exit(1);
                  if (RecordType.Avro !== 2) process.exit(1);
                  if (typeof buildVariantColumn !== 'function') process.exit(1);`,
@@ -1732,6 +1733,44 @@ describe('Unary client', () => {
             const err = await rejectionOf(() => client.ingestRecord({ device: 'sensor-1', temp: 20 }));
             assert.doesNotMatch(err.message, /accepts only JSON records/);
             assert.doesNotMatch(err.message, /not a single JSON object/);
+        });
+
+        it('ingestRecord accepts an object with a non-function constructor field', async () => {
+            // "constructor" is a plain data field here, not the protobuf marker.
+            const err = await rejectionOf(() => client.ingestRecord({ constructor: 'event', id: 1 }));
+            assert.doesNotMatch(err.message, /accepts only JSON records/);
+            assert.doesNotMatch(err.message, /type mismatch/);
+            assert.doesNotMatch(err.message, /not a single JSON object/);
+        });
+
+        it('ingestRecord accepts a null-prototype object', async () => {
+            const record: object = Object.assign(Object.create(null), { id: 1 });
+            const err = await rejectionOf(() => client.ingestRecord(record));
+            assert.doesNotMatch(err.message, /accepts only JSON records/);
+            assert.doesNotMatch(err.message, /type mismatch/);
+            assert.doesNotMatch(err.message, /not a single JSON object/);
+        });
+
+        it('ingestRecords names the method, the reason and the record for a stringify failure', async () => {
+            // JSON.stringify throws on BigInt; the JS exception must be taken
+            // and wrapped, not rethrown bare.
+            const err = await rejectionOf(() => client.ingestRecords([{}, { id: 1n }]));
+            assert.match(
+                err.message,
+                /^ingestRecords could not JSON.stringify the record: .*BigInt.*\(record 1\)$/
+            );
+        });
+
+        it('ingestRecord names the method for a circular object', async () => {
+            const record: Record<string, unknown> = { id: 1 };
+            record.self = record;
+            const err = await rejectionOf(() => client.ingestRecord(record));
+            assert.match(err.message, /^ingestRecord could not JSON.stringify the record: /);
+        });
+
+        it('ingestRecord rejects a toJSON that returns undefined with a non-empty message', async () => {
+            const err = await rejectionOf(() => client.ingestRecord({ toJSON: () => undefined }));
+            assert.match(err.message, /^ingestRecord accepts only JSON records: JSON.stringify returned undefined$/);
         });
 
         it('ingestRecord passes a string to the core JSON check', async () => {

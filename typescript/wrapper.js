@@ -300,6 +300,7 @@ module.exports.ZerobusError = native.ZerobusError;
 module.exports.IpcCompressionType = native.IpcCompressionType;
 module.exports.ArrowDataType = native.ArrowDataType;
 module.exports.ZerobusArrowStream = native.ZerobusArrowStream;
+module.exports.UnaryClient = native.UnaryClient;
 module.exports.ZerobusSdk = ZerobusSdk;
 module.exports.ZerobusStream = ZerobusStream;
 module.exports.OAuthToken = OAuthToken;

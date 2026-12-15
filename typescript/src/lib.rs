@@ -14,7 +14,7 @@
 
 use napi::bindgen_prelude::*;
 use napi::threadsafe_function::{ErrorStrategy, ThreadsafeFunction};
-use napi::{Env, JsFunction, JsGlobal, JsObject, JsString, JsUnknown, ValueType};
+use napi::{Env, JsFunction, JsGlobal, JsObject, JsString, JsUnknown, NapiRaw, ValueType};
 use napi_derive::napi;
 
 use async_trait::async_trait;
@@ -367,7 +367,10 @@ fn convert_unary_record(env: &Env, record: Unknown, method: &str) -> Result<Stri
     match value_type {
         ValueType::String => {
             let js_string = JsString::from_unknown(record)?;
-            Ok(js_string.into_utf8()?.as_str()?.to_string())
+            // One copy: from_napi_value moves the UTF-8 buffer straight into a
+            // Rust String; into_utf8 + to_string would copy it twice.
+            // SAFETY: js_string is a live JS string value from this env.
+            Ok(unsafe { String::from_napi_value(env.raw(), js_string.raw()) }?)
         }
         ValueType::Object => {
             if record.is_buffer()? {
@@ -377,13 +380,16 @@ fn convert_unary_record(env: &Env, record: Unknown, method: &str) -> Result<Stri
             }
 
             let obj: JsObject = JsObject::from_unknown(record)?;
-            let constructor: JsFunction = obj.get_named_property("constructor")?;
-            let constructor_obj = JsObject::from_unknown(constructor.into_unknown())?;
-
-            if constructor_obj.has_named_property("encode")? {
-                return Err(Error::from_reason(format!(
-                    "{method} accepts only JSON records: a protobuf message is not supported; pass a JSON string or a plain object"
-                )));
+            // `constructor` can be any value (a field named "constructor") or
+            // missing (a null-prototype object): check the type before using it.
+            let constructor: JsUnknown = obj.get_named_property("constructor")?;
+            if constructor.get_type()? == ValueType::Function {
+                let constructor_obj = JsObject::from_unknown(constructor)?;
+                if constructor_obj.has_named_property("encode")? {
+                    return Err(Error::from_reason(format!(
+                        "{method} accepts only JSON records: a protobuf message is not supported; pass a JSON string or a plain object"
+                    )));
+                }
             }
 
             let global: JsGlobal = env.get_global()?;
@@ -391,9 +397,27 @@ fn convert_unary_record(env: &Env, record: Unknown, method: &str) -> Result<Stri
             let stringify: JsFunction = json_obj.get_named_property("stringify")?;
             let obj_as_unknown = obj.into_unknown();
             let str_result: JsUnknown =
-                stringify.call::<JsUnknown>(Some(&json_obj), &[obj_as_unknown])?;
+                match stringify.call::<JsUnknown>(Some(&json_obj), &[obj_as_unknown]) {
+                    Ok(result) => result,
+                    // JSON.stringify runs user code (toJSON); napi has already
+                    // cleared the thrown JS exception, so name it ourselves.
+                    Err(e) => {
+                        return Err(Error::from_reason(format!(
+                            "{method} could not JSON.stringify the record: {}",
+                            e.reason
+                        )));
+                    }
+                };
+            if str_result.get_type()? != ValueType::String {
+                return Err(Error::from_reason(format!(
+                    "{method} accepts only JSON records: JSON.stringify returned undefined"
+                )));
+            }
             let js_string = JsString::from_unknown(str_result)?;
-            Ok(js_string.into_utf8()?.as_str()?.to_string())
+            // One copy: from_napi_value moves the UTF-8 buffer straight into a
+            // Rust String; into_utf8 + to_string would copy it twice.
+            // SAFETY: js_string is a live JS string value from this env.
+            Ok(unsafe { String::from_napi_value(env.raw(), js_string.raw()) }?)
         }
         _ => Err(Error::from_reason(format!(
             "{method} accepts only JSON records: pass a JSON string or a plain object"
