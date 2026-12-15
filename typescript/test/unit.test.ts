@@ -78,7 +78,11 @@ describe('ZerobusSdk', () => {
                         'https://test-workspace.cloud.databricks.com',
                         { producerId: 'team a' }
                     ),
-                { code: 'GenericFailure', message: /producer_id/ }
+                {
+                    code: 'GenericFailure',
+                    message:
+                        "Failed to create SDK: Invalid argument: producer_id contains the byte 0x20; only ASCII letters, digits and !#$%&'*+-.^_`|~/ are allowed.",
+                }
             );
         });
 
