@@ -152,8 +152,8 @@
 - Arrow Flight streams now compress IPC payloads with ZSTD by default, and
   passing `options = NULL` to stream creation also uses ZSTD. Set
   `ipc_compression = ZEROBUS_ARROW_COMPRESSION_NONE` to send uncompressed
-  payloads. The default-config function writes this value into the caller's
-  sized options struct.
+  payloads. The default-config function writes `ZEROBUS_ARROW_COMPRESSION_ZSTD`
+  into the caller's sized options struct.
 - `zerobus_stream_close` and `zerobus_stream_close_async` now fail with the stream's
   terminal error when a stream failure closed the stream while records were still
   unacknowledged. They reported success. A repeated close succeeds as before.
