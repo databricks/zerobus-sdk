@@ -160,16 +160,17 @@ that relocate class references and class-name strings should work. Shading avoid
 collisions, for example when generated classes from an application use the same package, and can
 isolate separate SDK copies.
 
-A relocated copy skips `java.library.path` and loads the native library from the code source containing
-its `NativeLoader` for `file:` archives/directories and jar-style code-source URLs ending in `!/`,
-including nested layouts whose URL handler supports resolving a relative entry. It extracts that
-library to a unique temporary file. The original package tries `java.library.path` first and falls
-back to its bundled library if that load fails. Resource entries under `/native/**` keep their paths
-and must remain available.
+The unrelocated package tries `java.library.path` first; relocated copies skip it. Both then look
+for the matching native library beside `NativeLoader` in its `file:` archive or directory, or in a
+jar-style code-source URL ending in `!/` (including nested layouts whose URL handler supports
+relative entry lookup). The code-source resource wins when present. If it is absent or that layout
+cannot be resolved, the loader falls back to the defining classloader's resource lookup, so the
+classes JAR and a separate native JAR can share a classpath. Resource entries under `/native/**`
+keep their paths and must remain available.
 
-Only code-source layouts that cannot be resolved directly fall back to classloader resource lookup.
-In that fallback, make sure the classloader resolves this SDK's native resource rather than a parent
-copy; separate classloaders do not change parent-first resource ordering.
+Classloader fallback follows the classloader's normal resource ordering. Make sure it resolves this
+SDK's native resource rather than an incompatible parent copy; separate classloaders do not change
+parent-first resource ordering.
 
 Java SDK 1.11.0 requires JNI ABI 6 exactly. If you supply a native library through
 `java.library.path`, replace it with a matching ABI 6 build before upgrading, or remove it from the

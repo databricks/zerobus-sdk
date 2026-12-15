@@ -2,6 +2,7 @@ package com.databricks.zerobus;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.IOException;
@@ -144,8 +145,8 @@ public final class NativeLoader {
                     + ") and bundled resource ("
                     + describe(bundledError)
                     + ")");
-        combined.initCause(systemPathError);
-        combined.addSuppressed(bundledError);
+        combined.initCause(bundledError);
+        combined.addSuppressed(systemPathError);
         throw combined;
       }
       rethrow(bundledError);
@@ -160,11 +161,11 @@ public final class NativeLoader {
     try (InputStream in = openNativeResource(resourcePath)) {
       if (in == null) {
         throw new UnsatisfiedLinkError(
-            "Native library not found in classpath: "
+            "Native library not found beside NativeLoader or in classloader resources: "
                 + resourcePath
                 + ". Platform: "
                 + platform
-                + ". Make sure the correct native JAR is on the classpath.");
+                + ". Include the matching native resource beside NativeLoader or in a classpath JAR.");
       }
 
       File tempFile = extractToTempFile(in, libraryFileName);
@@ -231,49 +232,65 @@ public final class NativeLoader {
     }
   }
 
-  private static InputStream openNativeResource(String resourcePath) {
-    boolean resolvedCodeSource = false;
-    try {
-      java.security.CodeSource codeSource =
-          NativeLoader.class.getProtectionDomain().getCodeSource();
-      if (codeSource != null) {
-        java.net.URL location = codeSource.getLocation();
-        String resourceName = resourcePath.substring(1);
-        if ("file".equals(location.getProtocol())) {
-          File source = new File(location.toURI());
-          if (source.isDirectory()) {
-            resolvedCodeSource = true;
-            File resource = new File(source, resourceName);
-            return resource.isFile() ? Files.newInputStream(resource.toPath()) : null;
-          }
-          if (source.isFile()) {
-            resolvedCodeSource = true;
-            java.net.URL resource =
-                new java.net.URL("jar:" + location.toExternalForm() + "!/" + resourceName);
-            return openUncachedResource(resource);
-          }
-        } else if ("jar".equals(location.getProtocol())
-            && location.toExternalForm().endsWith("!/")) {
-          java.net.URL resource = new java.net.URL(location, resourceName);
-          resolvedCodeSource = true;
-          return openUncachedResource(resource);
-        }
-      }
-    } catch (Exception e) {
-      logger.debug("Could not open native resource from the SDK code source", e);
+  private static InputStream openNativeResource(String resourcePath) throws IOException {
+    InputStream resource = openNativeResourceFromCodeSource(resourcePath);
+    if (resource != null) {
+      return resource;
     }
-    if (resolvedCodeSource) {
+
+    java.net.URL classpathResource = NativeLoader.class.getResource(resourcePath);
+    if (classpathResource == null) {
+      return null;
+    }
+    return openIfPresent(classpathResource);
+  }
+
+  private static InputStream openNativeResourceFromCodeSource(String resourcePath)
+      throws IOException {
+    java.security.CodeSource codeSource = NativeLoader.class.getProtectionDomain().getCodeSource();
+    if (codeSource == null) {
       return null;
     }
 
-    java.net.URL resource = NativeLoader.class.getResource(resourcePath);
-    if (resource == null) {
-      return null;
+    java.net.URL location = codeSource.getLocation();
+    String resourceName = resourcePath.substring(1);
+    if ("file".equals(location.getProtocol())) {
+      File source;
+      try {
+        source = new File(location.toURI());
+      } catch (java.net.URISyntaxException e) {
+        logger.debug("Could not resolve the SDK code-source URL", e);
+        return null;
+      }
+      if (source.isDirectory()) {
+        File resource = new File(source, resourceName);
+        return resource.isFile() ? Files.newInputStream(resource.toPath()) : null;
+      }
+      if (source.isFile()) {
+        try {
+          java.net.URL resource =
+              new java.net.URL("jar:" + location.toExternalForm() + "!/" + resourceName);
+          return openIfPresent(resource);
+        } catch (java.net.MalformedURLException e) {
+          logger.debug("Could not resolve native resource in the SDK archive", e);
+          return null;
+        }
+      }
+    } else if ("jar".equals(location.getProtocol()) && location.toExternalForm().endsWith("!/")) {
+      try {
+        return openIfPresent(new java.net.URL(location, resourceName));
+      } catch (java.net.MalformedURLException e) {
+        logger.debug("Could not resolve native resource in the SDK archive", e);
+      }
     }
+    return null;
+  }
+
+  private static InputStream openIfPresent(java.net.URL resource) throws IOException {
     try {
       return openUncachedResource(resource);
-    } catch (IOException e) {
-      logger.debug("Could not open native resource from the classloader", e);
+    } catch (FileNotFoundException e) {
+      logger.debug("Native resource is absent from {}", resource, e);
       return null;
     }
   }

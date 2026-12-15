@@ -9,7 +9,9 @@
 - Support relocating the entire `com.databricks.zerobus` Java package with Maven Shade. Other
   shading tools that relocate class references and class-name strings should work. The relocated
   classes register their native methods at load time and can coexist with unrelocated copies in one
-  JVM. See the README's Shading section.
+  JVM. Native loading prefers the library beside `NativeLoader`, then searches classloader resources
+  when it is absent, allowing classes and native resources to live in separate JARs. See the README's
+  Shading section.
 
 ### Bug Fixes
 
