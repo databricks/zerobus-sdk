@@ -120,10 +120,13 @@ typedef struct CIdpToken {
 
 typedef CIdpToken (*IdpTokenSupplierCallback)(void *user_data);
 
-// Struct kinds for the Arrow structs mirrored above; values must match
-// zerobus.h.
+// Struct kinds for the structs mirrored above; values must match zerobus.h.
+#define ZEROBUS_STRUCT_RESULT 1
+#define ZEROBUS_STRUCT_HEADER 5
+#define ZEROBUS_STRUCT_HEADERS 6
 #define ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS 7
 #define ZEROBUS_STRUCT_ARROW_BATCH_ARRAY 8
+#define ZEROBUS_STRUCT_IDP_TOKEN 10
 extern uintptr_t zerobus_ffi_struct_size(int32_t kind);
 
 extern void goGetIdpToken(uintptr_t handle, char **token, char **error, bool *isRetryable);
@@ -211,6 +214,10 @@ import (
 // native call.
 func ffiArrowMirrorStructSizes() map[int32]uintptr {
 	return map[int32]uintptr{
+		int32(C.ZEROBUS_STRUCT_RESULT):                             uintptr(C.sizeof_CResult),
+		int32(C.ZEROBUS_STRUCT_HEADER):                             uintptr(C.sizeof_CHeader),
+		int32(C.ZEROBUS_STRUCT_HEADERS):                            uintptr(C.sizeof_CHeaders),
+		int32(C.ZEROBUS_STRUCT_IDP_TOKEN):                          uintptr(C.sizeof_CIdpToken),
 		int32(C.ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS): uintptr(C.sizeof_CArrowStreamConfigurationOptions),
 		int32(C.ZEROBUS_STRUCT_ARROW_BATCH_ARRAY):                  uintptr(C.sizeof_CArrowBatchArray),
 	}

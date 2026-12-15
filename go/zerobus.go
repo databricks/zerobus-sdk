@@ -208,6 +208,7 @@ func WithConnectionPerStream(enabled bool) SdkOption {
 // Returns an error if:
 //   - Invalid endpoint URLs
 //   - Unable to extract workspace ID from the Zerobus endpoint
+//   - The native library ABI is incompatible (a non-retryable *ZerobusError)
 //
 // [connection URL table]: https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id
 func NewZerobusSdk(zerobusEndpoint, unityCatalogURL string) (*ZerobusSdk, error) {
@@ -221,7 +222,8 @@ func NewZerobusSdk(zerobusEndpoint, unityCatalogURL string) (*ZerobusSdk, error)
 //
 // Application names are trimmed before use, and blank values are ignored.
 // Invalid UTF-8, NUL bytes, and values that are invalid in an HTTP header cause
-// this function to return a non-retryable construction error.
+// this function to return a non-retryable construction error. An incompatible
+// native library ABI also returns a non-retryable *ZerobusError.
 //
 // Existing callers that do not need options should continue to use
 // NewZerobusSdk.
