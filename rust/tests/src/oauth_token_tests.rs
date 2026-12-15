@@ -27,7 +27,7 @@ use databricks_zerobus_ingest_sdk::{
 use futures::future::join_all;
 use mock_oauth::{start_mock_oauth_server, MockTokenResponse};
 use utils::setup_tracing;
-use zerobus_test_support::mock_grpc::{start_mock_server, MockResponse};
+use zerobus_test_support::grpc::{start_mock_server, MockResponse};
 
 const TABLE_NAME: &str = "catalog.schema.orders";
 const OTHER_TABLE: &str = "catalog.schema.events";

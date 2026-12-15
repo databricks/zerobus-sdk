@@ -6,7 +6,7 @@
 //! drive the OAuth token-cache behavior end to end through the SDK's real
 //! `reqwest` client, rather than a stubbed `HeadersProvider`.
 //!
-//! It mirrors the loopback pattern of `mock_grpc.rs`: bind `127.0.0.1:0`, spawn
+//! It mirrors the loopback pattern of `test-support/src/grpc/mod.rs`: bind `127.0.0.1:0`, spawn
 //! the server on a background task, and hand the caller back the base URL to
 //! point the SDK at. The gRPC mock speaks HTTP/2 via tonic; this endpoint is a
 //! plain HTTP/1.1 JSON POST, so it is hand-rolled on a raw `TcpListener` and

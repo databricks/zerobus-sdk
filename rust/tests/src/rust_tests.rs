@@ -12,7 +12,7 @@ use utils::{
     HangingInvalidationHeadersProvider, TestCallback, TestHeadersProvider,
 };
 use zerobus_test_support::databricks::zerobus::RecordType as WireRecordType;
-use zerobus_test_support::mock_grpc::{self, start_mock_server, MockResponse};
+use zerobus_test_support::grpc::{self, start_mock_server, MockResponse};
 
 const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
 
@@ -4310,7 +4310,7 @@ mod failure_scenarios_tests {
                 ];
                 for (id, steps, succeeds, expected_calls) in cases {
                     let (mock_server, server_url) = start_mock_server().await?;
-                    let gate = Arc::new(mock_grpc::MockResponseGate::new());
+                    let gate = Arc::new(grpc::MockResponseGate::new());
                     let status = tonic::Status::unavailable("temporary receiver error");
                     let failure = if succeeds {
                         MockResponse::Error {
@@ -5404,7 +5404,7 @@ mod graceful_close_tests {
         client_max_wait_ms: Option<u64>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (mock_server, server_url) = start_mock_server().await?;
-        let ack_gate = Arc::new(mock_grpc::MockResponseGate::new());
+        let ack_gate = Arc::new(grpc::MockResponseGate::new());
 
         mock_server
             .inject_responses(

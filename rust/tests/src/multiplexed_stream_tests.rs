@@ -13,7 +13,7 @@ use databricks_zerobus_ingest_sdk::{
 use futures::poll;
 use tracing::info;
 use utils::{create_test_descriptor_proto, setup_tracing, TestHeadersProvider};
-use zerobus_test_support::mock_grpc::{start_mock_server, MockResponse, MockResponseGate};
+use zerobus_test_support::grpc::{start_mock_server, MockResponse, MockResponseGate};
 
 #[derive(Clone)]
 struct TestOpts {

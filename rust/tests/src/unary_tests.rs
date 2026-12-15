@@ -23,7 +23,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tonic::Status;
 use utils::{setup_tracing, BinaryHeadersProvider};
-use zerobus_test_support::mock_grpc::{
+use zerobus_test_support::grpc::{
     start_mock_server, MockInsertResponse, MockResponse, MockResponseGate, MockZerobusServer,
     ReceivedInsert,
 };

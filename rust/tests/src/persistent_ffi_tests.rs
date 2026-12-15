@@ -22,7 +22,7 @@ use zerobus_ffi::{
     zerobus_sdk_create_persistent_stream_with_headers_provider, zerobus_sdk_free, CHeaders,
     CResult, CStreamConfigurationOptions, CZerobusPersistentStream, CZerobusSdk,
 };
-use zerobus_test_support::mock_grpc::{start_mock_server, MockZerobusServer};
+use zerobus_test_support::grpc::{start_mock_server, MockZerobusServer};
 
 const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
 const RECORD_TYPE_PROTO: i32 = 1;
