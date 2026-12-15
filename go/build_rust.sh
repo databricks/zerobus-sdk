@@ -6,7 +6,7 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FFI_DIR="$SCRIPT_DIR/../rust/ffi"
-FFI_FEATURES="pat-auth"
+FFI_FEATURES="eos,pat-auth"
 OUTPUT_DIR="$SCRIPT_DIR"
 
 # Detect platform
@@ -48,7 +48,7 @@ if [ -f "$TARGET_LIB_PATH" ]; then
             echo "✓ Rust library up to date, skipping rebuild"
             exit 0
         fi
-        echo "Cannot verify zerobus_sdk_create_stream_with_pat in the existing Rust FFI archive; rebuilding with --features pat-auth."
+        echo "Cannot verify zerobus_sdk_create_stream_with_pat in the existing Rust FFI archive; rebuilding with --features $FFI_FEATURES."
     fi
 fi
 

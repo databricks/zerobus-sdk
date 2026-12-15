@@ -27,7 +27,7 @@ This document covers Go-specific development setup and workflow.
    ```
 
    This will:
-   - Build the Rust FFI layer with its required `pat-auth` feature
+   - Build the Rust FFI layer with its required `eos` and `pat-auth` features
    - Compile the Go SDK
    - Create a self-contained static library
 
@@ -68,7 +68,7 @@ make lint
 
 This runs:
 - `go vet ./...` to catch common Go mistakes
-- `cargo clippy --features pat-auth` to catch common Rust issues in the FFI configuration shipped by Go
+- `cargo clippy --features eos,pat-auth` to catch common Rust issues in the FFI configuration shipped by Go
 
 ## Testing
 
@@ -91,7 +91,7 @@ You can view CI results in the GitHub Actions tab of the pull request.
 ## Release Archives
 
 Go releases refresh the five committed FFI archives. Dispatch `release-go.yml` on
-its version-bump branch; it builds with `pat-auth` and checks the PAT and federated
+its version-bump branch; it builds with `eos` and `pat-auth` and checks the PAT and federated
 symbol names. Commit the five resulting `go-lib-*` artifacts under `go/lib/` before
 creating the release tag.
 

@@ -269,6 +269,7 @@ public sealed class ZerobusSdk : IDisposable
             clientId,
             clientSecret,
             ref nativeOpts);
+        GC.KeepAlive(this);
 
         return new ZerobusStream(streamPtr);
     }
@@ -283,14 +284,15 @@ public sealed class ZerobusSdk : IDisposable
 
         var nativeOpts = NativeInterop.ConvertConfig(options);
 
-        var streamPtr = await NativeInterop.SdkCreateStreamAsync(
+        var createTask = NativeInterop.SdkCreateStreamAsync(
                 _ptr,
                 tableProperties.TableName,
                 tableProperties.DescriptorProto ?? [],
                 clientId,
                 clientSecret,
-                ref nativeOpts)
-            .ConfigureAwait(false);
+                ref nativeOpts);
+        GC.KeepAlive(this);
+        var streamPtr = await createTask.ConfigureAwait(false);
 
         return new ZerobusStream(streamPtr);
     }
@@ -470,6 +472,7 @@ public sealed class ZerobusSdk : IDisposable
                 handlePtr,
                 bridge.FreeCallback,
                 ref nativeOpts);
+            GC.KeepAlive(this);
         }
         catch
         {
@@ -502,15 +505,16 @@ public sealed class ZerobusSdk : IDisposable
         // Ownership transfer point: this call hands the bridge GCHandle to the
         // FFI as user_data. On failure, the native side has already invoked the
         // free callback; on success, it owns cleanup for the full stream lifetime.
-        var streamPtr = await NativeInterop.SdkCreateStreamWithHeadersProviderAsync(
+        var createTask = NativeInterop.SdkCreateStreamWithHeadersProviderAsync(
                 _ptr,
                 tableName,
                 descriptorProto,
                 bridge.Callback,
                 handlePtr,
                 bridge.FreeCallback,
-                nativeOpts)
-            .ConfigureAwait(false);
+                nativeOpts);
+        GC.KeepAlive(this);
+        var streamPtr = await createTask.ConfigureAwait(false);
 
         // The FFI owns the provider handle now; the stream keeps no reference.
         return new ZerobusStream(streamPtr);
@@ -546,6 +550,7 @@ public sealed class ZerobusSdk : IDisposable
         ArgumentNullException.ThrowIfNull(stream);
 
         var ptr = NativeInterop.SdkRecreateStream(_ptr, stream.NativePointer);
+        GC.KeepAlive(this);
         return stream.Recreate(ptr);
     }
 
@@ -558,8 +563,9 @@ public sealed class ZerobusSdk : IDisposable
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(stream);
 
-        var ptr = await NativeInterop.SdkRecreateStreamAsync(_ptr, stream.NativePointer)
-            .ConfigureAwait(false);
+        var createTask = NativeInterop.SdkRecreateStreamAsync(_ptr, stream.NativePointer);
+        GC.KeepAlive(this);
+        var ptr = await createTask.ConfigureAwait(false);
         return stream.Recreate(ptr);
     }
 

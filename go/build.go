@@ -11,7 +11,7 @@ import (
 	"runtime"
 )
 
-const ffiFeatures = "pat-auth"
+const ffiFeatures = "eos,pat-auth"
 
 // This file provides utilities for rebuilding the Rust FFI library.
 // Tagged releases include matching archives; source checkouts can need

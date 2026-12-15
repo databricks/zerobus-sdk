@@ -98,6 +98,25 @@ aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, call `ConnectionPerStream(false)`; shared
 multiplexing is recommended there to reduce connection overhead.
 
+#### User agent
+
+Every Zerobus request carries `zerobus-sdk-dotnet/<version>` in its `user-agent`
+header. To append an application identifier for server-side attribution, call
+`ApplicationName`:
+
+```csharp
+using var sdk = ZerobusSdk.CreateBuilder()
+    .Endpoint(serverEndpoint)
+    .UnityCatalogUrl(workspaceUrl)
+    .ApplicationName("my-app/1.0")
+    .Build();
+```
+
+The wire value starts with `zerobus-sdk-dotnet/<version> my-app/1.0`. By convention,
+application names use `<product>/<version>`. `SdkIdentifier` replaces the
+`zerobus-sdk-dotnet/<version>` part; it is meant for SDKs that wrap this one. An
+empty or whitespace-only `SdkIdentifier` keeps the default.
+
 #### `CreateJsonStream`
 
 Creates a JSON-only stream with OAuth 2.0 client credentials authentication.
@@ -351,6 +370,13 @@ public class CustomHeadersProvider : IHeadersProvider
 }
 ```
 
+An exception from `GetHeaders()` is permanent by default and fails the stream.
+To report a temporary failure, throw `ZerobusException` with
+`isRetryable: true`. The SDK retries it when `Recovery` is enabled and retry
+attempts remain (`RecoveryRetries`). When recovery is off or retries are spent,
+`RawMessage` is `Token fetch failed: Headers provider error: <msg>`
+(retryable), not `Invalid argument: Headers provider error: <msg>.`.
+
 ### `StreamConfigurationOptions`
 
 Use C# record `with` expressions to customise:
@@ -368,7 +394,7 @@ var options = StreamConfigurationOptions.Default with
 | `MaxInflightRequests`       | 1,000,000 | Backpressure control         |
 | `Recovery`                  | `true`    | Auto-recovery on failures    |
 | `RecoveryTimeoutMs`         | 15,000    | Timeout per recovery attempt |
-| `RecoveryBackoffMs`         | 2,000     | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
+| `RecoveryBackoffMs`         | 2,000     | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `RecoveryRetries`           | 4         | Max recovery attempts        |
 | `ServerLackOfAckTimeoutMs`  | 60,000    | Server ack timeout           |
 | `FlushTimeoutMs`            | 300,000   | Flush timeout (5 min)        |

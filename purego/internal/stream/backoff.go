@@ -10,6 +10,11 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// RetryDelay returns the stream retry delay for use by other internal clients.
+func RetryDelay(base time.Duration, err error) time.Duration {
+	return retryDelay(base, err)
+}
+
 // retryDelay returns how long to wait before the next attempt, matching
 // retry_delay in rust/sdk/src/backoff.rs.
 //

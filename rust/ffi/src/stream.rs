@@ -5,7 +5,8 @@ use crate::federated::{
     federated_auth, CallbackIdpTokenSupplier, FederatedAuth, IdpTokenSupplierCallback,
 };
 use databricks_zerobus_ingest_sdk::{
-    EncodedRecord, HeadersProvider, StreamBuilder, ZerobusError, ZerobusResult, ZerobusStream,
+    EncodedRecord, HeadersProvider, StreamBuilder, ZerobusError, ZerobusResult, ZerobusSdk,
+    ZerobusStream,
 };
 use prost::Message;
 use std::ffi::CString;
@@ -321,7 +322,7 @@ pub extern "C" fn zerobus_sdk_create_stream(
 ) -> *mut CZerobusStream {
     ffi_guard(result, ptr::null_mut(), move || {
         let sdk_ref = match validate_sdk_ptr(sdk) {
-            Ok(s) => s,
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
                 write_error_result(result, msg, false);
                 return ptr::null_mut();
@@ -362,7 +363,7 @@ pub extern "C" fn zerobus_sdk_create_stream(
             };
 
             build_stream_from_parts(
-                sdk_ref,
+                &sdk_ref,
                 table_name_str,
                 descriptor_proto,
                 StreamCreateAuth::OAuth {
@@ -396,7 +397,9 @@ pub extern "C" fn zerobus_sdk_create_stream(
 /// Returns `true` once the request has been validated and scheduled. The
 /// callback is invoked exactly once with either a non-null stream pointer and a
 /// success result, or a null stream pointer and a failure result. The SDK
-/// handle must remain valid until the callback runs.
+/// handle must be valid during this call; free must not race its start. Free
+/// does not cancel pending creates, which may still return a stream. The caller
+/// must keep callback `user_data` valid until the callback runs.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_async(
     sdk: *mut CZerobusSdk,
@@ -411,10 +414,13 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
-        if let Err(msg) = validate_sdk_ptr(sdk) {
-            write_error_result(result, msg, false);
-            return false;
-        }
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
+            Err(msg) => {
+                write_error_result(result, msg, false);
+                return false;
+            }
+        };
 
         let table_name_str = match unsafe { c_str_to_string(table_name) } {
             Ok(s) => s,
@@ -458,43 +464,33 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
             None
         };
 
-        let sdk_ptr = SendPtr::new(sdk);
         let callback_user_data = SendPtr::new(user_data);
         // Written before the spawn: the callback can run on a runtime thread
         // before this function returns, and the caller may release `result` in it.
         write_success_result(result);
         RUNTIME.spawn(async move {
-            let callback_result = match validate_sdk_ptr(sdk_ptr.get()) {
-                Ok(sdk_ref) => match build_stream_from_parts(
-                    sdk_ref,
-                    table_name_str,
-                    descriptor_proto,
-                    StreamCreateAuth::OAuth {
-                        client_id: client_id_str,
-                        client_secret: client_secret_str,
-                    },
-                    c_opts,
-                )
-                .await
-                {
-                    Ok(stream_ptr) => {
-                        invoke_create_stream_async_callback(
-                            callback,
-                            stream_ptr,
-                            CResult::success(),
-                            callback_user_data.get(),
-                        );
-                        return;
-                    }
-                    Err(err) => CResult::error(err),
+            let callback_result = match build_stream_from_parts(
+                &sdk_ref,
+                table_name_str,
+                descriptor_proto,
+                StreamCreateAuth::OAuth {
+                    client_id: client_id_str,
+                    client_secret: client_secret_str,
                 },
-                Err(msg) => CResult {
-                    success: false,
-                    error_message: CString::new(msg)
-                        .unwrap_or_else(|_| CString::new("SDK pointer is invalid").unwrap())
-                        .into_raw(),
-                    is_retryable: false,
-                },
+                c_opts,
+            )
+            .await
+            {
+                Ok(stream_ptr) => {
+                    invoke_create_stream_async_callback(
+                        callback,
+                        stream_ptr,
+                        CResult::success(),
+                        callback_user_data.get(),
+                    );
+                    return;
+                }
+                Err(err) => CResult::error(err),
             };
 
             invoke_create_stream_async_callback(
@@ -550,7 +546,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
 ) -> *mut CZerobusStream {
     ffi_guard(result, ptr::null_mut(), move || {
         let sdk_ref = match validate_sdk_ptr(sdk) {
-            Ok(s) => s,
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
                 write_error_result(result, msg, false);
                 return ptr::null_mut();
@@ -586,7 +582,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
             };
 
             build_stream_from_parts(
-                sdk_ref,
+                &sdk_ref,
                 table_name_str,
                 descriptor_proto,
                 StreamCreateAuth::PersonalAccessToken { token: token_str },
@@ -618,7 +614,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
 /// Returns `true` once the request has been validated and scheduled. The
 /// callback is invoked exactly once with either a non-null stream pointer and a
 /// success result, or a null stream pointer and a failure result. The SDK
-/// handle must remain valid until the callback runs.
+/// handle must be valid during this call; free must not race its start. Free
+/// does not cancel pending creates, which may still return a stream. The caller
+/// must keep callback `user_data` valid until the callback runs.
 ///
 /// Private Preview: PAT authentication for Zerobus requires server-side
 /// enablement. The PAT must be created with the `zerobus` API scope in the
@@ -641,7 +639,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
 /// error.
 ///
 /// # Safety
-/// `sdk` must be a valid, unfreed SDK handle until the callback runs.
+/// `sdk` must be a valid, unfreed SDK handle during this call.
 /// `table_name` and `token` must be NUL-terminated UTF-8 strings (null is
 /// rejected with an error). When non-null, `descriptor_proto_bytes` must point
 /// to `descriptor_proto_len` readable bytes, `options` to a valid
@@ -663,10 +661,13 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
-        if let Err(msg) = validate_sdk_ptr(sdk) {
-            write_error_result(result, msg, false);
-            return false;
-        }
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
+            Err(msg) => {
+                write_error_result(result, msg, false);
+                return false;
+            }
+        };
 
         let table_name_str = match unsafe { c_str_to_string(table_name) } {
             Ok(s) => s,
@@ -703,39 +704,29 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
             None
         };
 
-        let sdk_ptr = SendPtr::new(sdk);
         let callback_user_data = SendPtr::new(user_data);
         // Before the spawn; see `zerobus_sdk_create_stream_async`.
         write_success_result(result);
         RUNTIME.spawn(async move {
-            let callback_result = match validate_sdk_ptr(sdk_ptr.get()) {
-                Ok(sdk_ref) => match build_stream_from_parts(
-                    sdk_ref,
-                    table_name_str,
-                    descriptor_proto,
-                    StreamCreateAuth::PersonalAccessToken { token: token_str },
-                    c_opts,
-                )
-                .await
-                {
-                    Ok(stream_ptr) => {
-                        invoke_create_stream_async_callback(
-                            callback,
-                            stream_ptr,
-                            CResult::success(),
-                            callback_user_data.get(),
-                        );
-                        return;
-                    }
-                    Err(err) => CResult::error(err),
-                },
-                Err(msg) => CResult {
-                    success: false,
-                    error_message: CString::new(msg)
-                        .unwrap_or_else(|_| CString::new("SDK pointer is invalid").unwrap())
-                        .into_raw(),
-                    is_retryable: false,
-                },
+            let callback_result = match build_stream_from_parts(
+                &sdk_ref,
+                table_name_str,
+                descriptor_proto,
+                StreamCreateAuth::PersonalAccessToken { token: token_str },
+                c_opts,
+            )
+            .await
+            {
+                Ok(stream_ptr) => {
+                    invoke_create_stream_async_callback(
+                        callback,
+                        stream_ptr,
+                        CResult::success(),
+                        callback_user_data.get(),
+                    );
+                    return;
+                }
+                Err(err) => CResult::error(err),
             };
 
             invoke_create_stream_async_callback(
@@ -796,7 +787,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
         ));
 
         let sdk_ref = match validate_sdk_ptr(sdk) {
-            Ok(s) => s,
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
                 write_error_result(result, msg, false);
                 return ptr::null_mut();
@@ -829,7 +820,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
             };
 
             build_stream_from_parts(
-                sdk_ref,
+                &sdk_ref,
                 table_name_str,
                 descriptor_proto,
                 // Pass the pre-built provider (constructed above, before any
@@ -863,7 +854,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
 /// Returns `true` once the request has been validated and scheduled. The
 /// callback is invoked exactly once with either a non-null stream pointer and a
 /// success result, or a null stream pointer and a failure result. The SDK
-/// handle must remain valid until the callback runs.
+/// handle must be valid during this call; free must not race its start. Free
+/// does not cancel pending creates, which may still return a stream. The caller
+/// must keep `callback_user_data` valid until the callback runs.
 ///
 /// Ownership follows the synchronous `zerobus_sdk_create_stream_with_headers_provider`:
 /// once this function is called, the FFI owns `user_data`. When `free_user_data`
@@ -911,10 +904,13 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
             free_user_data,
         ));
 
-        if let Err(msg) = validate_sdk_ptr(sdk) {
-            write_error_result(result, msg, false);
-            return false;
-        }
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
+            Err(msg) => {
+                write_error_result(result, msg, false);
+                return false;
+            }
+        };
 
         let table_name_str = match unsafe { c_str_to_string(table_name) } {
             Ok(s) => s,
@@ -944,39 +940,29 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
             None
         };
 
-        let sdk_ptr = SendPtr::new(sdk);
         let callback_user_data = SendPtr::new(callback_user_data);
         // Before the spawn; see `zerobus_sdk_create_stream_async`.
         write_success_result(result);
         RUNTIME.spawn(async move {
-            let callback_result = match validate_sdk_ptr(sdk_ptr.get()) {
-                Ok(sdk_ref) => match build_stream_from_parts(
-                    sdk_ref,
-                    table_name_str,
-                    descriptor_proto,
-                    StreamCreateAuth::HeadersProvider { headers_provider },
-                    c_opts,
-                )
-                .await
-                {
-                    Ok(stream_ptr) => {
-                        invoke_create_stream_async_callback(
-                            callback,
-                            stream_ptr,
-                            CResult::success(),
-                            callback_user_data.get(),
-                        );
-                        return;
-                    }
-                    Err(err) => CResult::error(err),
-                },
-                Err(msg) => CResult {
-                    success: false,
-                    error_message: CString::new(msg)
-                        .unwrap_or_else(|_| CString::new("SDK pointer is invalid").unwrap())
-                        .into_raw(),
-                    is_retryable: false,
-                },
+            let callback_result = match build_stream_from_parts(
+                &sdk_ref,
+                table_name_str,
+                descriptor_proto,
+                StreamCreateAuth::HeadersProvider { headers_provider },
+                c_opts,
+            )
+            .await
+            {
+                Ok(stream_ptr) => {
+                    invoke_create_stream_async_callback(
+                        callback,
+                        stream_ptr,
+                        CResult::success(),
+                        callback_user_data.get(),
+                    );
+                    return;
+                }
+                Err(err) => CResult::error(err),
             };
 
             invoke_create_stream_async_callback(
@@ -1039,7 +1025,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
         let owner = CallbackIdpTokenSupplier::new(idp_token_callback, user_data, free_user_data);
 
         let sdk_ref = match validate_sdk_ptr(sdk) {
-            Ok(s) => s,
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
                 write_error_result(result, msg, false);
                 return ptr::null_mut();
@@ -1074,7 +1060,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
             };
 
             build_stream_from_parts(
-                sdk_ref,
+                &sdk_ref,
                 table_name_str,
                 descriptor_proto,
                 StreamCreateAuth::Federated(auth),
@@ -1110,7 +1096,7 @@ pub extern "C" fn zerobus_sdk_recreate_stream(
 ) -> *mut CZerobusStream {
     ffi_guard(result, ptr::null_mut(), move || {
         let sdk_ref = match validate_sdk_ptr(sdk) {
-            Ok(s) => s,
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
                 write_error_result(result, msg, false);
                 return ptr::null_mut();
@@ -1125,12 +1111,20 @@ pub extern "C" fn zerobus_sdk_recreate_stream(
             }
         };
 
+        // The new stream shares the old stream's ack callback, so it needs a
+        // handle on the same gate. Take it now, before the old stream can be
+        // freed; it is given back if the recreate fails or panics.
+        let gate_handle = RecreateGateHandle::acquire(stream_ref);
         let res = RUNTIME.block_on(async {
             let new_stream = sdk_ref.recreate_stream(stream_ref).await?;
-
             let arc = Arc::new(new_stream);
             Ok::<*mut CZerobusStream, ZerobusError>(Arc::into_raw(arc) as *mut CZerobusStream)
         });
+        if res.is_ok() {
+            gate_handle.keep();
+        } else {
+            drop(gate_handle);
+        }
 
         match res {
             Ok(stream_ptr) => {
@@ -1150,6 +1144,9 @@ pub extern "C" fn zerobus_sdk_recreate_stream(
 }
 
 /// Recreate a stream from an existing stream on a background task.
+/// The SDK handle must be valid during this call; free must not race its start.
+/// Free does not cancel pending creates, which may still return a stream. The
+/// caller must keep callback `user_data` valid until the callback runs.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_recreate_stream_async(
     sdk: *mut CZerobusSdk,
@@ -1159,42 +1156,48 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
-        if let Err(msg) = validate_sdk_ptr(sdk) {
-            write_error_result(result, msg, false);
-            return false;
-        }
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
+            Err(msg) => {
+                write_error_result(result, msg, false);
+                return false;
+            }
+        };
         if let Err(msg) = validate_stream_ptr(stream) {
             write_error_result(result, msg, false);
             return false;
         }
 
-        let sdk_ptr = SendPtr::new(sdk);
         let stream_arc = unsafe { clone_stream_arc(stream) };
+        // The new stream shares the old stream's ack callback, so it needs a
+        // handle on the same gate. Take it now: the caller may free the old
+        // stream before the recreate completes. It is given back if the
+        // recreate fails or the task panics.
+        let gate_handle = RecreateGateHandle::acquire(&stream_arc);
         let callback_user_data = SendPtr::new(user_data);
+        // Before the spawn; see `zerobus_sdk_create_stream_async`.
+        write_success_result(result);
         RUNTIME.spawn(async move {
-            let callback_result = match validate_sdk_ptr(sdk_ptr.get()) {
-                Ok(sdk_ref) => match sdk_ref.recreate_stream(stream_arc.as_ref()).await {
-                    Ok(new_stream) => {
-                        let stream_ptr = Arc::into_raw(Arc::new(new_stream)) as *mut CZerobusStream;
-                        invoke_create_stream_async_callback(
-                            callback,
-                            stream_ptr,
-                            CResult::success(),
-                            callback_user_data.get(),
-                        );
-                        return;
-                    }
-                    Err(err) => CResult::error(err),
-                },
-                Err(msg) => CResult {
-                    success: false,
-                    error_message: CString::new(msg)
-                        .unwrap_or_else(|_| CString::new("SDK pointer is invalid").unwrap())
-                        .into_raw(),
-                    is_retryable: false,
-                },
+            let callback_result = match sdk_ref.recreate_stream(stream_arc.as_ref()).await {
+                Ok(new_stream) => {
+                    gate_handle.keep();
+                    let stream_ptr = Arc::into_raw(Arc::new(new_stream)) as *mut CZerobusStream;
+                    invoke_create_stream_async_callback(
+                        callback,
+                        stream_ptr,
+                        CResult::success(),
+                        callback_user_data.get(),
+                    );
+                    return;
+                }
+                Err(err) => CResult::error(err),
             };
 
+            // The recreate failed, so give back the handle taken for the new
+            // stream before the completion callback. If the old stream was
+            // freed meanwhile, this is the last handle: it closes the gate and
+            // waits for a running callback.
+            drop(gate_handle);
             invoke_create_stream_async_callback(
                 callback,
                 ptr::null_mut(),
@@ -1202,13 +1205,17 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
                 callback_user_data.get(),
             );
         });
-
-        write_success_result(result);
         true
     })
 }
 
-/// Free a stream instance
+/// Frees a stream instance.
+///
+/// If the stream has an ack callback that is running now, free waits until it
+/// returns. No ack callback runs after free returns (for a recreated stream:
+/// after the last of the streams that share the callback is freed, and every
+/// recreate has completed). A free called from inside the ack callback does
+/// not wait for that callback.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_free(stream: *mut CZerobusStream) {
     ffi_guard(ptr::null_mut(), (), move || {
@@ -1216,7 +1223,14 @@ pub extern "C" fn zerobus_stream_free(stream: *mut CZerobusStream) {
             unsafe {
                 // Reconstruct the Arc and drop it. If nowait tasks still hold clones,
                 // the stream is not freed until the last Arc is dropped.
-                let _ = Arc::from_raw(stream as *const ZerobusStream);
+                let stream = Arc::from_raw(stream as *const ZerobusStream);
+                // Release the ack gate before the drop, because the stream's
+                // Drop aborts the callback task but does not wait for a running
+                // callback. The last release closes the gate.
+                if let Some(gate) = stream_ack_gate(&stream) {
+                    gate.release_handle_blocking();
+                }
+                drop(stream);
             }
         }
     })
@@ -1458,10 +1472,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
             records_slice
                 .iter()
                 .zip(lens_slice.iter())
-                .map(|(ptr, len)| {
-                    let data_slice = std::slice::from_raw_parts(*ptr, *len);
-                    data_slice.to_vec()
-                })
+                .map(|(ptr, len)| record_bytes(*ptr, *len).to_vec())
                 .collect()
         };
 
@@ -1536,7 +1547,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
             records_slice
                 .iter()
                 .zip(lens_slice.iter())
-                .map(|(ptr, len)| std::slice::from_raw_parts(*ptr, *len).to_vec())
+                .map(|(ptr, len)| record_bytes(*ptr, *len).to_vec())
                 .collect()
         };
 
@@ -1722,6 +1733,15 @@ pub extern "C" fn zerobus_stream_ingest_json_records_async(
     })
 }
 
+/// Clones a valid SDK handle without consuming the caller's reference.
+///
+/// # Safety
+/// `sdk` must not be null or freed, and free must not race this call.
+pub(crate) unsafe fn clone_sdk_arc(sdk: *mut CZerobusSdk) -> Arc<ZerobusSdk> {
+    Arc::increment_strong_count(sdk as *const ZerobusSdk);
+    Arc::from_raw(sdk as *const ZerobusSdk)
+}
+
 /// Clones the `Arc<ZerobusStream>` from a raw `CZerobusStream` pointer without
 /// consuming the pointer. The caller retains ownership of the original pointer;
 /// the returned `Arc` will keep the stream alive until it is dropped.
@@ -1847,7 +1867,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_nowait(
             records_slice
                 .iter()
                 .zip(lens_slice.iter())
-                .map(|(ptr, len)| std::slice::from_raw_parts(*ptr, *len).to_vec())
+                .map(|(ptr, len)| record_bytes(*ptr, *len).to_vec())
                 .collect()
         };
 

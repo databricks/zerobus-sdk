@@ -59,12 +59,18 @@ func TestOAuthDroppedResponseRefreshServesCachedToken(t *testing.T) {
 }
 
 func TestOAuthBoundedResponseDecoding(t *testing.T) {
+	const prefix = `{"access_token":"`
+	const suffix = `"}`
+	exactCapToken := strings.Repeat("a", maxTokenResponseBytes-len(prefix)-len(suffix))
 	for _, tc := range []struct {
 		name, body, token, wantError string
 	}{
 		{"malformed complete body", `{"access_token":`, "", "auth: oauth: parse token response: unexpected EOF"},
-		{"oversized JSON value", `{"access_token":"` + strings.Repeat("x", maxTokenResponseBytes) + `"}`, "", "auth: oauth: parse token response: unexpected EOF"},
+		{"oversized JSON value", `{"access_token":"` + strings.Repeat("x", maxTokenResponseBytes) + `"}`, "", fmt.Sprintf("auth: oauth: token response exceeds %d bytes", maxTokenResponseBytes)},
 		{"oversized trailing data", `{"access_token":"tok"}` + strings.Repeat("x", maxTokenResponseBytes), "tok", ""},
+		{"oversized non-JSON body", "<html>" + strings.Repeat("x", maxTokenResponseBytes), "", "auth: oauth: parse token response: invalid character '<' looking for beginning of value"},
+		{"exact-cap complete JSON", prefix + exactCapToken + suffix, exactCapToken, ""},
+		{"exact-cap truncated JSON", prefix + strings.Repeat("a", maxTokenResponseBytes-len(prefix)), "", "auth: oauth: parse token response: unexpected EOF"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

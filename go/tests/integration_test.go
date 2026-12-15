@@ -715,6 +715,105 @@ func TestIngestMultipleRecords(t *testing.T) {
 	t.Logf("✓ Successfully ingested %d records", numRecords)
 }
 
+// TestIngestBatchWithEmptyRecord checks that a batch can hold an empty []byte.
+// Go passes a NULL pointer for an empty record, and the FFI must not build a
+// slice from it.
+func TestIngestBatchWithEmptyRecord(t *testing.T) {
+	mockServer, serverURL, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatalf("Failed to start mock server: %v", err)
+	}
+	defer grpcServer.Stop()
+
+	mockServer.InjectResponses(testTableName, []MockResponse{
+		CreateStreamResponse("test_stream_1", 0),
+		RecordAckResponse(0, 0),
+	})
+
+	sdk, err := zerobus.NewZerobusSdk(serverURL, "https://mock-uc.com")
+	if err != nil {
+		t.Fatalf("Failed to create SDK: %v", err)
+	}
+	defer sdk.Free()
+
+	tableProps := zerobus.TableProperties{
+		TableName:       testTableName,
+		DescriptorProto: CreateTestDescriptorProto(),
+	}
+	options := &zerobus.StreamConfigurationOptions{MaxInflightRequests: 100, Recovery: false}
+
+	stream, err := sdk.CreateStreamWithHeadersProvider(tableProps, &TestHeadersProvider{}, options)
+	if err != nil {
+		t.Fatalf("Failed to create stream: %v", err)
+	}
+	defer stream.Close()
+
+	offset, err := stream.IngestRecordsOffset([]interface{}{[]byte("record 1"), []byte{}})
+	if err != nil || offset != 0 {
+		t.Fatalf("batch with an empty record: offset=%d err=%v; want 0, nil", offset, err)
+	}
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+}
+
+// TestIngestEmptyProtoRecord checks that the single-record calls accept a
+// zero-length protobuf record, which is how a message with every field unset
+// encodes. The FFI rejects a NULL data pointer, so Go must pass a non-nil one.
+func TestIngestEmptyProtoRecord(t *testing.T) {
+	mockServer, serverURL, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatalf("Failed to start mock server: %v", err)
+	}
+	defer grpcServer.Stop()
+
+	mockServer.InjectResponses(testTableName, []MockResponse{
+		CreateStreamResponse("test_stream_1", 0),
+		RecordAckResponse(2, 0),
+	})
+
+	sdk, err := zerobus.NewZerobusSdk(serverURL, "https://mock-uc.com")
+	if err != nil {
+		t.Fatalf("Failed to create SDK: %v", err)
+	}
+	defer sdk.Free()
+
+	tableProps := zerobus.TableProperties{
+		TableName:       testTableName,
+		DescriptorProto: CreateTestDescriptorProto(),
+	}
+	options := &zerobus.StreamConfigurationOptions{MaxInflightRequests: 100, Recovery: false}
+
+	stream, err := sdk.CreateStreamWithHeadersProvider(tableProps, &TestHeadersProvider{}, options)
+	if err != nil {
+		t.Fatalf("Failed to create stream: %v", err)
+	}
+	defer stream.Close()
+
+	if offset, err := stream.IngestRecordOffset([]byte{}); err != nil || offset != 0 {
+		t.Fatalf("empty record: offset=%d err=%v; want 0, nil", offset, err)
+	}
+	if offset, err := stream.IngestRecordOffset([]byte(nil)); err != nil || offset != 1 {
+		t.Fatalf("nil record: offset=%d err=%v; want 1, nil", offset, err)
+	}
+	if err := stream.IngestRecordNowait([]byte{}); err != nil {
+		t.Fatalf("IngestRecordNowait with an empty record: %v", err)
+	}
+
+	// IngestRecordNowait queues in the background, so wait for the server to
+	// receive all three before the flush.
+	deadline := time.Now().Add(5 * time.Second)
+	for mockServer.GetWriteCount() != 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := mockServer.GetWriteCount(); got != 3 {
+		t.Fatalf("server received %d records; want 3", got)
+	}
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+}
+
 // TestIngestBatchRecords tests ingesting a batch of records
 func TestIngestBatchRecords(t *testing.T) {
 	mockServer, serverURL, grpcServer, err := StartMockServer()

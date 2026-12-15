@@ -1,18 +1,22 @@
 // Headers-provider trampoline (detail::zerobus_cpp_headers_trampoline):
 // marshals a provider's map into CHeaders; empty/throwing/embedded-NUL/null
-// cases become CHeaders.error_message instead of crossing the boundary. Each
-// result is freed via zerobus_free_headers, so a sanitizer run also checks the
-// alloc/free pairing.
+// cases become CHeaders.error_message instead of crossing the boundary. A
+// retryable ZerobusException is marked through
+// zerobus_alloc_retryable_error_message. Each result is freed via
+// zerobus_free_headers, so a sanitizer run also checks the alloc/free pairing.
 
 #include "detail/headers_callback.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
 
+#include "zerobus/error.hpp"
 #include "zerobus/headers_provider.hpp"
 
 namespace {
@@ -52,10 +56,27 @@ class ThrowingProvider : public HeadersProvider {
   }
 };
 
+// Throws a ZerobusException, to exercise the retryable vs plain error paths.
+class ThrowingZerobusProvider : public HeadersProvider {
+ public:
+  ThrowingZerobusProvider(std::string message, bool is_retryable)
+      : message_(std::move(message)), is_retryable_(is_retryable) {}
+
+  std::map<std::string, std::string> get_headers() override {
+    throw zerobus::ZerobusException(message_, is_retryable_);
+  }
+
+ private:
+  std::string message_;
+  bool is_retryable_;
+};
+
 }  // namespace
 
 int main() {
   using zerobus::CHeaders;
+  using zerobus::zerobus_alloc_retryable_error_message;
+  using zerobus::zerobus_free_error_message;
   using zerobus::zerobus_free_headers;
   using zerobus::detail::zerobus_cpp_headers_trampoline;
 
@@ -98,14 +119,62 @@ int main() {
     zerobus_free_headers(out);
   }
 
+  // Retryable ZerobusException: the message goes through
+  // zerobus_alloc_retryable_error_message, so the core sees a temporary error
+  // and recovery retries it. Compare against the helper's own output for the
+  // same bytes (freed via zerobus_free_error_message).
+  {
+    CHeaders out = run_trampoline(std::make_shared<ThrowingZerobusProvider>(
+        "boom", /*is_retryable=*/true));
+    const char* plain = "boom";
+    char* marked = zerobus_alloc_retryable_error_message(
+        reinterpret_cast<const std::uint8_t*>(plain), std::strlen(plain));
+    if (out.error_message == nullptr) {
+      fail("retryable provider did not set an error_message");
+    } else {
+      const std::string got(out.error_message);
+      if (got != std::string(marked)) {
+        fail("retryable error_message did not match the marked helper output");
+      }
+      if (got.length() < std::strlen(plain) ||
+          got.compare(got.length() - std::strlen(plain), std::strlen(plain),
+                      plain) != 0) {
+        fail("retryable error_message did not keep the exception text");
+      }
+      if (got == plain) {
+        fail("retryable error_message was not marked as temporary");
+      }
+    }
+    if (out.headers != nullptr) {
+      fail("retryable provider still returned a header array");
+    }
+    zerobus_free_error_message(marked);
+    zerobus_free_headers(out);
+  }
+
+  // Non-retryable ZerobusException: the message passes through unchanged, so
+  // the core treats it as a permanent error.
+  {
+    CHeaders out = run_trampoline(std::make_shared<ThrowingZerobusProvider>(
+        "boom", /*is_retryable=*/false));
+    if (out.error_message == nullptr) {
+      fail("non-retryable provider did not set an error_message");
+    } else if (std::string(out.error_message) != "boom") {
+      fail("non-retryable error_message was not the plain exception text");
+    }
+    if (out.headers != nullptr) {
+      fail("non-retryable provider still returned a header array");
+    }
+    zerobus_free_headers(out);
+  }
+
   // Throwing provider: message surfaces via error_message, no exception
   // escapes.
   {
     CHeaders out = run_trampoline(std::make_shared<ThrowingProvider>());
     if (out.error_message == nullptr) {
       fail("throwing provider did not set an error_message");
-    } else if (std::string(out.error_message).find("provider boom") ==
-               std::string::npos) {
+    } else if (std::string(out.error_message) != "provider boom") {
       fail("error_message did not carry the exception text");
     }
     if (out.headers != nullptr) {

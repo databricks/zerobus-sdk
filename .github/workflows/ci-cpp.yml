@@ -43,6 +43,15 @@ jobs:
       - name: Build (SDK, tests, examples)
         run: make build
 
+      # The runner's gRPC/protoc version match is unverified and may need adjustment.
+      - name: Install harness dependencies
+        run: sudo apt-get update && sudo apt-get install -y libgrpc++-dev libprotobuf-dev protobuf-compiler protobuf-compiler-grpc
+
+      - name: Build conformance harness
+        run: |
+          cmake -S ../conformance/harness/cpp -B /tmp/hcpp -DProtobuf_PROTOC_EXECUTABLE=/usr/bin/protoc
+          cmake --build /tmp/hcpp -j
+
       - name: Run tests
         run: make test
 

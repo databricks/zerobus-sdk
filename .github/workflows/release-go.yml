@@ -36,7 +36,7 @@ jobs:
     name: Build FFI - ${{ matrix.lib_dir }}
     runs-on: ${{ matrix.runner }}
     env:
-      FFI_FEATURES: pat-auth
+      FFI_FEATURES: eos,pat-auth
     permissions:
       contents: read
       id-token: write
