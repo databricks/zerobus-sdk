@@ -15,7 +15,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::Arc;
 
-use crate::common::c_str_to_string;
+use crate::common::{c_str_to_string, MAX_STRUCT_SIZE};
 
 /// The result of an IdP token callback.
 ///
@@ -49,7 +49,6 @@ pub struct CIdpToken {
 /// Smallest accepted size: the end of `is_retryable`. Never changes.
 pub(crate) const CIDP_TOKEN_MIN_SIZE: usize =
     offset_of!(CIdpToken, is_retryable) + size_of::<bool>();
-const CIDP_TOKEN_MAX_BUFFER_SIZE: usize = 4096;
 
 /// Function pointer type for the IdP token callback.
 /// Fill the SDK-owned `out` buffer using the `CIdpToken` size contract.
@@ -95,7 +94,7 @@ impl CallbackIdpTokenSupplier {
     /// Calls the C callback on the current thread and takes ownership of the
     /// strings it returns.
     pub(crate) fn get_token(&self) -> ZerobusResult<String> {
-        let buffer_size = size_of::<CIdpToken>().min(CIDP_TOKEN_MAX_BUFFER_SIZE);
+        let buffer_size = size_of::<CIdpToken>().min(MAX_STRUCT_SIZE);
         let mut raw = MaybeUninit::<CIdpToken>::uninit();
         let out = raw.as_mut_ptr();
         // Zero bytes in place, including padding that typed moves may discard.
