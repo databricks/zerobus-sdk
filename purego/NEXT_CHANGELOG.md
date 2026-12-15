@@ -73,6 +73,14 @@
   reconnects keep failing gives up after 5 attempts and about 10–20 s of waiting. To
   keep the total retry window close to the previous one, lower `WithRecoveryRetries`.
   With the default 2 s base, 4 retries wait 8–16 s in total.
+- Add a unary ingestion client for sparse traffic: `SDK.NewUnaryClient` creates
+  a `UnaryClient` whose `IngestRecords` sends one batch per `InsertRecords` call
+  and returns once it is durable. JSON only. Retries use jitter and honor a
+  server `RetryInfo` delay on `ResourceExhausted`. Retries are on by default,
+  so a batch can be written twice after a timeout;
+  `WithUnaryRecovery(RecoveryDisabled)` sends each batch at most once. All
+  unary clients of an SDK share one connection, separate from stream
+  connections.
 
 ### Bug Fixes
 
@@ -106,6 +114,8 @@
 - The examples module now requires the same grpc and `golang.org/x` versions as
   the SDK. Its `go.mod` still pinned grpc v1.81.1, below the SDK's v1.82.0, so
   `go run` stopped with "updates to go.mod needed" on a clean checkout.
+- Document the unary client in the README, with a usage section, and add a
+  runnable example (`examples/json/unary`).
 
 ### Internal Changes
 
@@ -152,3 +162,9 @@
   data-plane connection. It exists only in builds with the `testing` build tag
   (`-tags testing`), for the Layer-1 conformance harness. It sends tokens and
   data in plaintext, so never use it against a real endpoint.
+- Add `UnaryClient` with `IngestRecords` and `IngestRecord`, which return a
+  `UnaryIngestResult`.
+- Add `SDK.NewUnaryClient` and `SDK.NewUnaryClientWithProvider`.
+- Add `UnaryOption` and the options `WithUnaryJSON`, `WithUnaryRecovery`,
+  `WithUnaryRecoveryRetries`, `WithUnaryRecoveryBackoff`,
+  `WithUnaryLackOfAckTimeout`, and `WithUnaryMaxPayloadBytes`.
