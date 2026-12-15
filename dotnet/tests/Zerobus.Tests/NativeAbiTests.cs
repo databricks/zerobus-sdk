@@ -36,6 +36,65 @@ public class NativeAbiTests
             $"expected ABI version {NativeMethods.ExpectedFfiAbiVersion}, found {NativeMethods.ExpectedFfiAbiVersion + 1}"));
     }
 
+    [Test]
+    public void Guard_QueriesOnceAfterConcurrentSuccess()
+    {
+        var calls = 0;
+        var guard = new FfiAbiGuard(() =>
+        {
+            Interlocked.Increment(ref calls);
+            return NativeMethods.ExpectedFfiAbiVersion;
+        });
+
+        Parallel.For(0, 64, _ => guard.Ensure());
+        guard.Ensure();
+
+        Assert.That(calls, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void Guard_RetriesMismatchesAndThrowsEachTime()
+    {
+        var calls = 0;
+        var guard = new FfiAbiGuard(() =>
+        {
+            Interlocked.Increment(ref calls);
+            return NativeMethods.ExpectedFfiAbiVersion + 1;
+        });
+
+        for (var i = 0; i < 2; i++)
+        {
+            var ex = Assert.Throws<ZerobusException>(() => guard.Ensure());
+            Assert.That(ex!.IsRetryable, Is.False);
+            Assert.That(ex.Message, Does.Contain(
+                $"expected ABI version {NativeMethods.ExpectedFfiAbiVersion}, found {NativeMethods.ExpectedFfiAbiVersion + 1}"));
+        }
+        Assert.That(calls, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void Guard_RetriesMissingExportAndLibrary()
+    {
+        var calls = 0;
+        var guard = new FfiAbiGuard(() =>
+        {
+            calls++;
+            if (calls == 1)
+                throw new EntryPointNotFoundException();
+            if (calls == 2)
+                throw new DllNotFoundException();
+            return NativeMethods.ExpectedFfiAbiVersion;
+        });
+
+        var ex = Assert.Throws<ZerobusException>(() => guard.Ensure());
+        Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.Message, Does.Contain("found a library without an ABI version"));
+        Assert.Throws<DllNotFoundException>(() => guard.Ensure());
+        Assert.DoesNotThrow(() => guard.Ensure());
+        Assert.DoesNotThrow(() => guard.Ensure());
+        Assert.That(calls, Is.EqualTo(3));
+    }
+
     private static void AssertSize(int kind, int mirrorSize)
     {
         var nativeSize = (ulong)NativeMethods.FfiStructSize(kind);

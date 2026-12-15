@@ -4,6 +4,11 @@
 
 ### New Features and Improvements
 
+- `ZerobusSdkBuilder.Build` and `ZerobusSdk.GetToken` check the native library's
+  ABI version before other native calls. An incompatible library causes a
+  non-retryable `ZerobusException` naming the expected and actual version, or
+  explaining that the library has no ABI version. Failed checks are retried on
+  later calls.
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
@@ -111,13 +116,6 @@
 
 ### Internal Changes
 
-- The SDK now checks the native library's ABI version when the native bindings
-  load. If the loaded `zerobus_ffi` library is incompatible, the first SDK call
-  throws a `TypeInitializationException` whose inner `ZerobusException` names
-  the expected and the actual version (or says the library has no ABI version,
-  for libraries older than this SDK). A unit test also compares
-  the marshaled size of each mirror struct with the size the native library
-  reports for it.
 - Made the .NET release workflow build-only, consistent with the other SDKs. It now packs the NuGet package and uploads it as an artifact; publishing and the GitHub Release happen downstream.
 - Pin the full NuGet restore graph with `packages.lock.json` and fail CI restore when the lock files are stale (`RestoreLockedMode`).
 - The bundled native libraries are built with the FFI's `pat-auth` feature, which exports the personal access token entry points.
