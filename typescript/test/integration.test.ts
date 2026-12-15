@@ -425,4 +425,53 @@ describe('Integration Tests', { skip: SKIP_INTEGRATION }, () => {
             }
         });
     });
+
+    // The table must have the columns `device_name STRING, temp INT, humidity BIGINT`.
+    describe('Unary ingestion', () => {
+        const unaryAuth = { oauth: { clientId, clientSecret } };
+
+        const unaryRecords = (count: number) =>
+            Array.from({ length: count }, (_, i) => ({
+                device_name: `unary-sensor-${i}`,
+                temp: 20 + i,
+                humidity: 50 + i,
+            }));
+
+        it('should ingest a JSON array batch in one unary call', async () => {
+            const client = await sdk.createUnaryClient(tableName, unaryAuth);
+            // One call for the whole batch; it resolves once the batch is durable,
+            // so there is no per-record wait and no flush/close.
+            await client.ingestRecords(unaryRecords(10));
+        });
+
+        it('should ingest a single record', async () => {
+            const client = await sdk.createUnaryClient(tableName, unaryAuth);
+            await client.ingestRecord({ device_name: 'unary-single', temp: 25, humidity: 60 });
+        });
+
+        it('should reject a record that does not match the table schema without retry', async () => {
+            const client = await sdk.createUnaryClient(tableName, unaryAuth);
+            // A schema mismatch comes back as a gRPC InvalidArgument, which the core
+            // classifies as not retryable, so the call fails on the first attempt.
+            await assert.rejects(
+                () =>
+                    client.ingestRecords([
+                        { device_name: 'unary-bad', temp: 'not a number', humidity: 1 },
+                    ]),
+                /InsertRecords failed: code: 'Client specified an invalid argument'/
+            );
+        });
+
+        it('should reject a wrong client secret without retry', async () => {
+            const client = await sdk.createUnaryClient(tableName, {
+                oauth: { clientId, clientSecret: 'not-the-secret' },
+            });
+            // The token endpoint answers 401 before anything reaches Zerobus; the
+            // core classifies that as not retryable.
+            await assert.rejects(
+                () => client.ingestRecords(unaryRecords(1)),
+                /Specified UC token is in invalid format/
+            );
+        });
+    });
 });
