@@ -36,6 +36,8 @@ jobs:
     name: Build FFI - ${{ matrix.lib_dir }}
     runs-on: ${{ matrix.runner }}
     env:
+      # pat-auth adds the symbols that Go builds with the zerobus_pat tag link;
+      # untagged builds never reference them, so one archive serves both.
       FFI_FEATURES: eos,pat-auth
     permissions:
       contents: read

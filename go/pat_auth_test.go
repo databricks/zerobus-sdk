@@ -1,3 +1,5 @@
+//go:build zerobus_pat
+
 package zerobus
 
 import (
@@ -48,6 +50,14 @@ func TestCreateStreamWithPersonalAccessTokenErrors(t *testing.T) {
 			endpoint:         "http://127.0.0.1:1",
 			token:            "dapi-\xff-unit",
 			wantMessage:      "personal access token must be valid UTF-8",
+			wantNonRetryable: true,
+		},
+		{
+			// The core builds the request headers before it connects.
+			name:             "token that is invalid in a header value is rejected before connecting",
+			endpoint:         "http://127.0.0.1:1",
+			token:            "dapi-go\r\nunit-test-pat",
+			wantMessage:      "not a valid HTTP header value",
 			wantNonRetryable: true,
 		},
 		{

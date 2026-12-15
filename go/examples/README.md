@@ -19,9 +19,13 @@ Every example uses `WithApplicationName` to append an application identifier
 to the SDK's HTTP user-agent header.
 
 The JSON PAT example authenticates with a Databricks personal access token
-(Private Preview; requires server-side enablement). Set `DATABRICKS_TOKEN` to a
-PAT created with the `zerobus` API scope instead of `DATABRICKS_CLIENT_ID` and
-`DATABRICKS_CLIENT_SECRET`. The example does not require `DATABRICKS_WORKSPACE_URL`.
+(Private Preview; requires server-side enablement). The SDK's PAT API, and this
+example, build only with the `zerobus_pat` build tag, and need an FFI archive
+built with PAT support (see the SDK README's
+[PAT section](../README.md#personal-access-token-authentication-private-preview)).
+Set `DATABRICKS_TOKEN` to a PAT created with the `zerobus` API scope instead of
+`DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET`. The example does not
+require `DATABRICKS_WORKSPACE_URL`.
 
 ## Prerequisites
 
@@ -68,9 +72,9 @@ go run main.go
 cd examples/json/batch
 go run main.go
 
-# Personal access token (Private Preview; needs DATABRICKS_TOKEN)
+# Personal access token (Private Preview; needs DATABRICKS_TOKEN and the build tag)
 cd examples/json/pat
-go run main.go
+go run -tags zerobus_pat .
 ```
 
 ## Running Protocol Buffers Examples

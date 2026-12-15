@@ -1,8 +1,11 @@
 # Makefile for zerobus-sdk-go
 
 FFI_FEATURES := eos,pat-auth
+# Personal access token auth (Private Preview) compiles only with this Go build
+# tag. An archive built with FFI_FEATURES links with and without it.
+PAT_TAG := zerobus_pat
 
-.PHONY: help build build-rust build-go clean fmt fmt-go fmt-rust lint lint-go lint-rust check test test-go test-rust examples release
+.PHONY: help build build-rust build-go clean fmt fmt-go fmt-rust lint lint-go lint-rust check test test-go test-go-pat test-rust examples release
 
 help:
 	@echo "Available targets:"
@@ -20,6 +23,7 @@ help:
 	@echo "  make test           - Run all tests (Rust and Go)"
 	@echo "  make test-rust      - Run Rust unit tests"
 	@echo "  make test-go        - Run Go unit tests"
+	@echo "  make test-go-pat    - Run Go unit tests with the $(PAT_TAG) build tag"
 	@echo "  make examples       - Build all examples"
 	@echo "  make release        - Build release package"
 
@@ -64,6 +68,7 @@ build-rust:
 build-go: build-rust
 	@echo "Building Go SDK..."
 	go build -v
+	go build -v -tags $(PAT_TAG)
 	@echo "✓ Go SDK built successfully"
 
 clean:
@@ -83,7 +88,8 @@ fmt-go:
 	cd examples/json/federated && go fmt ./...
 	cd examples/json/batch && go fmt ./...
 	cd examples/json/persistent && go fmt ./...
-	cd examples/json/pat && go fmt ./...
+	@# go fmt finds no package when every file needs a build tag.
+	cd examples/json/pat && gofmt -l -w .
 	cd examples/proto/single && go fmt ./...
 	cd examples/proto/batch && go fmt ./...
 	cd examples/arrow && go fmt ./...
@@ -97,11 +103,12 @@ lint: lint-go lint-rust
 lint-go:
 	@echo "Linting Go code..."
 	go vet ./...
+	go vet -tags $(PAT_TAG) ./...
 	cd examples/json/single && go vet ./...
 	cd examples/json/federated && go vet ./...
 	cd examples/json/batch && go vet ./...
 	cd examples/json/persistent && go vet ./...
-	cd examples/json/pat && go vet ./...
+	cd examples/json/pat && go vet -tags $(PAT_TAG) ./...
 	cd examples/proto/single && go vet ./...
 	cd examples/proto/batch && go vet ./...
 	cd examples/arrow && go vet ./...
@@ -112,7 +119,7 @@ lint-rust:
 
 check: fmt lint
 
-test: test-rust test-go
+test: test-rust test-go test-go-pat
 
 test-rust:
 	@echo "Running Rust tests..."
@@ -124,13 +131,20 @@ test-go:
 	cd tests && go test -v -timeout 60s ./...
 	@echo "✓ All Go tests passed"
 
+# Needs an FFI archive built with pat-auth (make build-rust or go generate).
+test-go-pat:
+	@echo "Running Go unit tests with the $(PAT_TAG) build tag..."
+	go test -v -timeout 60s -tags $(PAT_TAG) ./...
+	cd tests && go test -v -timeout 60s -tags $(PAT_TAG) ./...
+	@echo "✓ All Go tests with the $(PAT_TAG) build tag passed"
+
 examples: build
 	@echo "Building examples..."
 	cd examples/json/single && go build -o json-single main.go
 	cd examples/json/federated && go build -o json-federated main.go
 	cd examples/json/batch && go build -o json-batch main.go
 	cd examples/json/persistent && go build -o json-persistent main.go
-	cd examples/json/pat && go build -o json-pat main.go
+	cd examples/json/pat && go build -tags $(PAT_TAG) -o json-pat main.go
 	cd examples/proto/single && go build -o proto-single main.go
 	cd examples/proto/batch && go build -o proto-batch main.go
 	cd examples/arrow && go build -o arrow main.go

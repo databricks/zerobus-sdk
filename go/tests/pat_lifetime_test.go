@@ -1,3 +1,5 @@
+//go:build zerobus_pat
+
 package tests
 
 import (

@@ -1,10 +1,15 @@
-// This example ingests JSON records over a stream authenticated with a
-// Databricks personal access token (PAT).
+//go:build zerobus_pat
+
+// Simple example: JSON ingestion authenticated with a personal access token
+// (Private Preview). Optimized for readability, not throughput.
 //
-// Private Preview: PAT authentication for Zerobus requires server-side
-// enablement. Create the PAT with the `zerobus` API scope in the workspace that
-// the Zerobus endpoint belongs to. Arrow Flight streams do not support PAT
-// authentication.
+// PAT authentication for Zerobus requires server-side enablement. The SDK's PAT
+// API, and this example, build only with the zerobus_pat build tag:
+//
+//	go run -tags zerobus_pat .
+//
+// Create the PAT with the `zerobus` API scope in the workspace that the Zerobus
+// endpoint belongs to. Arrow Flight streams do not support PAT authentication.
 package main
 
 import (

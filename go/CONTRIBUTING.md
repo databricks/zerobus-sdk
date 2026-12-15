@@ -27,15 +27,17 @@ This document covers Go-specific development setup and workflow.
    ```
 
    This will:
-   - Build the Rust FFI layer with its required `eos` and `pat-auth` features
-   - Compile the Go SDK
+   - Build the Rust FFI layer with its `eos` and `pat-auth` features
+   - Compile the Go SDK, without and with the `zerobus_pat` build tag
    - Create a self-contained static library
 
-   The Go API always includes PAT support. A separately built FFI archive that omits
-   `pat-auth` makes every Go program fail to link, including OAuth-only programs, with
-   an undefined reference or Undefined symbols error for
-   `zerobus_sdk_create_stream_with_pat`. Run `go generate` or `make build-rust` from
-   `go/`; both copy the required archive into `go/lib/<os>_<arch>/`.
+   PAT authentication (Private Preview) is compiled only with the `zerobus_pat` build
+   tag. Untagged builds never reference the FFI's PAT entry point, so they also link
+   against an archive built without `pat-auth`. Builds with the tag, including
+   `make test-go-pat`, fail to link against such an archive because
+   `zerobus_sdk_create_stream_with_pat` is undefined. Run `go generate` or
+   `make build-rust` from `go/`; both copy an archive built with `pat-auth` into
+   `go/lib/<os>_<arch>/`.
 
 3. **Run tests:**
    ```bash
@@ -67,7 +69,7 @@ make lint
 ```
 
 This runs:
-- `go vet ./...` to catch common Go mistakes
+- `go vet ./...`, without and with `-tags zerobus_pat`, to catch common Go mistakes
 - `cargo clippy --features eos,pat-auth` to catch common Rust issues in the FFI configuration shipped by Go
 
 ## Testing
@@ -83,15 +85,16 @@ make test
 All pull requests must pass CI checks:
 
 - **fmt**: Runs formatting checks (`go fmt`, `cargo fmt`)
-- **lint**: Runs linting checks (`go vet`, `cargo clippy`)
-- **test**: Runs unit tests for both Go and Rust components on Linux and Windows
+- **lint**: Runs linting checks (`go vet`, `cargo clippy`) and checks that no file of the untagged build names `zerobus_sdk_create_stream_with_pat`
+- **test**: Runs unit tests for both Go and Rust components on Linux and Windows; the Go tests run without and with the `zerobus_pat` build tag
 
 You can view CI results in the GitHub Actions tab of the pull request.
 
 ## Release Archives
 
 Go releases refresh the five committed FFI archives. Dispatch `release-go.yml` on
-its version-bump branch; it builds with `eos` and `pat-auth` and checks the PAT and federated
+its version-bump branch; it builds with `eos` and `pat-auth`, so the archives link
+builds with and without the `zerobus_pat` tag, and checks the PAT and federated
 symbol names. Commit the five resulting `go-lib-*` artifacts under `go/lib/` before
 creating the release tag.
 
@@ -106,7 +109,8 @@ Available make targets:
 - `make fmt` - Format all code (Go and Rust)
 - `make lint` - Run linters on all code
 - `make check` - Run all checks (fmt and lint)
-- `make test` - Run all tests
+- `make test` - Run all tests (Go without and with the `zerobus_pat` build tag)
+- `make test-go-pat` - Run the Go tests with the `zerobus_pat` build tag
 - `make examples` - Build all examples
 - `make help` - Show available targets
 
@@ -116,7 +120,7 @@ When making changes to the FFI layer:
 
 1. Update the Rust code in `../rust/ffi/src/`
 2. Update the C header if needed in `../rust/ffi/zerobus.h`
-3. Update the Go bindings in `ffi.go`
+3. Update the Go bindings in `ffi.go` (bindings for `pat-auth`-only FFI functions go in `pat.go`, which builds only with `-tags zerobus_pat`)
 4. Rebuild with `make build`
 5. Test the changes with `make test`
 

@@ -42,7 +42,8 @@ if [ -f "$TARGET_LIB_PATH" ]; then
         fi
     done < <(find "$FFI_DIR/src" -name "*.rs" -print0 2>/dev/null)
 
-    # A newer archive may predate the PAT feature, so also check its exported symbol.
+    # A newer archive can still lack the PAT entry point that builds with the
+    # zerobus_pat tag link, so also check its exported symbol.
     if [ $NEEDS_REBUILD -eq 0 ]; then
         if nm -g "$TARGET_LIB_PATH" 2>/dev/null | tr -d '\r' | grep -Eq '[[:space:]]T[[:space:]]_?zerobus_sdk_create_stream_with_pat$'; then
             echo "✓ Rust library up to date, skipping rebuild"

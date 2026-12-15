@@ -13,12 +13,17 @@
   ([#376](https://github.com/databricks/zerobus-sdk/issues/376)).
 
 - Added personal access token (PAT) authentication for JSON and protobuf streams
-  (Private Preview). PAT authentication for Zerobus requires server-side enablement.
-  Call `CreateStreamWithPersonalAccessToken` with a Databricks PAT created with the
+  (Private Preview). PAT authentication for Zerobus requires server-side enablement,
+  so it is opt-in: `CreateStreamWithPersonalAccessToken` is compiled only with the
+  `zerobus_pat` build tag (`go build -tags zerobus_pat`). A build without the tag
+  behaves exactly as before. Call the method with a Databricks PAT created with the
   `zerobus` API scope. The SDK sends the token as given, never refreshes or logs it,
   and fails stream creation or recovery with a non-retryable error once the token is
-  rejected, expired, or revoked. Not available for Arrow Flight streams. See
-  `examples/json/pat/`.
+  rejected, expired, or revoked. Not available for Arrow Flight streams. A build with
+  the tag links only against FFI archives built with the FFI's `pat-auth` feature;
+  the archives bundled with this release include it, and in a source checkout
+  `go generate` rebuilds archives that lack it. See `examples/json/pat/`
+  (`go run -tags zerobus_pat .`).
 
 ### Deprecations
 
@@ -35,16 +40,15 @@
 ### Internal Changes
 
 - The FFI SDK handle is now reference-counted, so a pending native create keeps the SDK alive ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
-- Added the cgo binding for the FFI's `zerobus_sdk_create_stream_with_pat`. The Go
-  release process rebuilds all five bundled `lib/` archives with the FFI's `pat-auth`
-  feature and checks the PAT symbol names, alongside the federated symbols.
-  From-source builders who link a separately built archive must enable `pat-auth` too:
-  without it, every Go program (including an OAuth-only program) can fail to link with
-  an undefined reference or Undefined symbols error for
-  `zerobus_sdk_create_stream_with_pat`. From the root of a full source checkout, run
-  `cd go && go generate` or `cd go && make build-rust`; both place the archive in
-  `go/lib/<os>_<arch>/`.
+- Added the cgo binding for the FFI's `zerobus_sdk_create_stream_with_pat`, in a file
+  compiled only with the `zerobus_pat` build tag, so untagged builds never reference
+  the symbol and still link against an FFI archive built without `pat-auth`. The Go
+  release workflow, `go generate`, and `make build-rust` build the FFI with `eos` and
+  `pat-auth`, and the release workflow checks the archives for the PAT symbol names,
+  alongside the federated symbols. Go CI builds, vets, and tests the SDK with and
+  without the tag.
 
 ### API Changes
 
-- Added `ZerobusSdk.CreateStreamWithPersonalAccessToken` (Private Preview).
+- Added `ZerobusSdk.CreateStreamWithPersonalAccessToken` (Private Preview; compiled
+  only with the `zerobus_pat` build tag).

@@ -28,6 +28,7 @@ go/
 ├── ffi.go           # cgo bindings — calls C functions from zerobus.h
 ├── arrow_ffi.go     # Arrow Flight cgo bindings
 ├── arrow_stream.go  # Arrow stream public API
+├── pat.go           # PAT auth API and cgo binding (zerobus_pat build tag only)
 ├── ack.go           # Acknowledgment types
 ├── errors.go        # ZerobusError
 ├── types.go         # Configuration types
@@ -50,12 +51,24 @@ Run from `go/`:
 - `make build` — Build Rust FFI lib + Go SDK
 - `make build-rust` — Build only Rust FFI layer
 - `make build-go` — Build Rust FFI (via `build-rust`) then the Go SDK
-- `make test` — Run tests
+- `make test` — Run Rust tests, then Go tests without and with the `zerobus_pat` tag
+- `make test-go-pat` — Run only the Go tests with the `zerobus_pat` tag
 - `make lint` — go vet + cargo clippy
 - `make fmt` — gofmt + cargo fmt
 
-Go builds, lints, and tests the FFI with the `eos` and `pat-auth` Cargo features. The Go
-API is always available, so any separately built FFI archive must enable both.
+Go builds, lints, and tests the FFI with the `eos` and `pat-auth` Cargo features.
+
+## PAT auth build tag
+
+PAT auth (Private Preview) is opt-in: `pat.go`, the PAT tests, and `examples/json/pat`
+build only with `-tags zerobus_pat`. cgo links the C wrapper of every FFI function a
+compiled file calls, so an untagged build must never call a `pat-auth`-only symbol, or
+OAuth-only programs stop linking against an archive built without `pat-auth`. Keep such
+calls in `//go:build zerobus_pat` files; CI fails if an untagged file names
+`zerobus_sdk_create_stream_with_pat`. cgo preambles are per file, so `pat.go` declares
+the extern with `void*` for the SDK handle, options, and result, and uses the `cResult`
+alias from `ffi.go`, instead of redeclaring `ffi.go`'s structs. Builds with the tag need
+an archive built with `pat-auth` (`go generate` or `make build-rust`).
 
 ## FFI boundary: cgo + static linking
 
