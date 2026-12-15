@@ -526,13 +526,13 @@ a stable name for the writer, with no version:
 sdk, err := zerobus.NewZerobusSdkWithOptions(
     serverEndpoint,
     workspaceURL,
-    zerobus.WithProducerID("<producer-id>"),
+    zerobus.WithProducerID("orders-writer"),
     zerobus.WithApplicationName("my-app/1.0"),
 )
 ```
 
-The wire value becomes
-`zerobus-sdk-go/<version> producer/<producer-id> my-app/1.0`. The id is
+The SDK value becomes
+`zerobus-sdk-go/<version> producer/orders-writer my-app/1.0`. The id is
 trimmed; a blank id means no producer id, and the last `WithProducerID` wins.
 An id longer than 128 bytes after trimming, or with a byte other than an ASCII letter, digit
 or one of ``!#$%&'*+-.^_`|~/``, returns a non-retryable construction error. A
