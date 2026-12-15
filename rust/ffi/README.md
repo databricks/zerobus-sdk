@@ -43,7 +43,11 @@ A caller can verify the library it linked against before using it:
 | `zerobus_ffi_features()` | A bit set of the compiled-in features: `ZEROBUS_FEATURE_PAT_AUTH`, `ZEROBUS_FEATURE_EOS`. Unknown bits are reserved; ignore them. |
 | `zerobus_ffi_struct_size(kind)` | The byte size of the public struct selected by a `ZEROBUS_STRUCT_*` kind, or 0 for an unknown kind — use it to check mirror types against the library's layout. |
 
-Check for equality only for fixed-layout structs; for a struct with `struct_size`, a library size larger than the caller's `sizeof` is compatible.
+Check for equality only for fixed-layout structs. For a struct with
+`struct_size`, a different library size is also compatible. A library size
+larger than the caller's `sizeof` always works. A smaller one works as long as
+the caller's fields that the library does not know stay zero;
+`zerobus_get_default_config` leaves them zero.
 
 ## Stream options
 
