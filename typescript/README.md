@@ -701,7 +701,7 @@ See `examples/json/batch.ts` and `examples/proto/batch.ts` for batch ingestion e
 
 ### Unary Ingestion
 
-For sparse traffic, use a unary client to send each batch in one request and get back
+For sparse traffic, use a unary client to send each batch in one request and resolve
 once the batch is durable, without opening a stream. Use a stream for continuous or
 high-volume ingestion: a unary call waits for the server, so a loop of unary calls sends
 one batch per round trip. Never send one record per unary call; collect the records you
@@ -902,13 +902,13 @@ See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/ma
 
 ### Unary Client Options
 
-Options for a client created with [`createUnaryClient()`](#unaryclient):
+Options for a client created with [`createUnaryClient()`](#zerobussdk):
 
 | Option | Default | Description |
 |--------|---------|-------------|
 | `recovery` | true | Retry a failed call automatically; with retries off, a batch is never written twice |
 | `recoveryRetries` | 4 | Maximum number of retries per call (integer, 0–4,294,967,295) |
-| `recoveryBackoffMs` | 2,000 | Base backoff between retries (ms; integer ≥ 0); each wait includes random jitter of up to the same amount, so the maximum wait is 2× this value; a longer server `RetryInfo` delay takes its place |
+| `recoveryBackoffMs` | 2,000 | Base backoff between retries (ms; integer ≥ 0); each wait adds random jitter of up to the same amount; a longer server `RetryInfo` delay, or a token endpoint's `Retry-After` after a 408 or 429 (honored up to 60 s), takes the base's place, so at the cap a retry waits 60 to 120 s |
 | `serverLackOfAckTimeoutMs` | 60,000 | Timeout for each attempt, from getting the headers until the server confirms the batch (ms; integer ≥ 1) |
 | `maxIngestPayloadBytes` | 10,420,224 | Maximum request body size per call in bytes (integer ≥ 1); covers the whole JSON array; a larger batch fails before anything is sent |
 
@@ -1160,7 +1160,12 @@ server confirms the batch is durable. See [Unary Ingestion](#unary-ingestion).
   [Unary Client Options](#unary-client-options)
 
 **Returns:** Promise resolving to a `UnaryClient` ready for ingestion. The connection opens
-on the first call, so creating the client sends nothing.
+on the first call, so creating the client sends nothing; wrong credentials reject the first
+call.
+
+**Rejects at once** for an empty table name, an auth object that does not set exactly one
+variant, an empty `clientId`, `clientSecret` or token, or an option out of range (the
+message names the option).
 
 ---
 
@@ -1360,7 +1365,7 @@ try {
 ### UnaryClient
 
 A client that ingests JSON records into one table without opening a stream. Create it
-with [`createUnaryClient()`](#unaryclient). It is safe to share; concurrent calls run in
+with [`createUnaryClient()`](#zerobussdk). It is safe to share; concurrent calls run in
 parallel. There are no offsets, no `flush()`, and no `close()`.
 
 **Methods:**
@@ -1427,7 +1432,9 @@ interface UnaryClientAuth {
 ```
 
 The `headersProvider` callback runs once when the client is created, and its headers are
-then used for every call. The personal access token variant (Private Preview) needs the
+then used for every call. They are never refreshed: once a token from the callback
+expires, every call fails, and you must create a new client. Prefer `oauth`, which
+refreshes its token. The personal access token variant (Private Preview) needs the
 `pat-auth` Cargo feature: published npm binaries and `npm run build:all` include it; for a
 source build, use `npm run build -- --features pat-auth`.
 
