@@ -265,20 +265,30 @@ and `tableName` and `options` are the values used to create it.
 ```csharp
 string[] pending = failed.GetUnackedRecords();
 using var next = sdk.CreateJsonStreamWithPersonalAccessToken(tableName, newToken, options);
-next.IngestRecords(pending);
+foreach (var record in pending)
+{
+    next.IngestRecord(record);
+}
 next.Flush();
 failed.Dispose();
 ```
 
+Replay one record at a time. A single `IngestRecords` call is rejected as a whole, and queues
+nothing, when the batch is over the stream's payload limit (just under 10 MiB), and a backlog
+can be larger than that. Each record already fit within the limit when it was first ingested.
+
 `GetUnackedRecords()` must be called after the failure and before `failed` is disposed. For a
-protobuf stream, it returns `ReadOnlyMemory<byte>[]`, but `ProtoZerobusStream.IngestRecords`
-takes `byte[][]`, so convert the records first. Create the replacement with
-`CreateProtoStreamWithPersonalAccessToken`, which also needs the descriptor:
+protobuf stream it returns `ReadOnlyMemory<byte>[]`, and `IngestRecord` takes each record's
+`Span` as it is. Create the replacement with `CreateProtoStreamWithPersonalAccessToken`, which
+also needs the descriptor:
 
 ```csharp
-byte[][] pending = failed.GetUnackedRecords().Select(record => record.ToArray()).ToArray();
+ReadOnlyMemory<byte>[] pending = failed.GetUnackedRecords();
 using var next = sdk.CreateProtoStreamWithPersonalAccessToken(tableName, descriptorProto, newToken, options);
-next.IngestRecords(pending);
+foreach (var record in pending)
+{
+    next.IngestRecord(record.Span);
+}
 next.Flush();
 failed.Dispose();
 ```
