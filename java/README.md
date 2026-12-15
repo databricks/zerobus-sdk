@@ -160,14 +160,16 @@ that relocate class references and class-name strings should work. Shading avoid
 collisions, for example when generated classes from an application use the same package, and can
 isolate separate SDK copies.
 
-A relocated copy skips `java.library.path` and loads the native library from the archive containing
-its `NativeLoader` for `file:` archives and `jar:file:...!/` layouts. It extracts that library to a
-unique temporary file; the original package continues to try `java.library.path` first. Resource
-entries under `/native/**` keep their paths and must remain in the JAR.
+A relocated copy skips `java.library.path` and loads the native library from the code source containing
+its `NativeLoader` for `file:` archives/directories and jar-style code-source URLs ending in `!/`,
+including nested layouts whose URL handler supports resolving a relative entry. It extracts that
+library to a unique temporary file. The original package tries `java.library.path` first and falls
+back to its bundled library if that load fails. Resource entries under `/native/**` keep their paths
+and must remain available.
 
-For other code-source layouts, such as some nested-JAR classloaders, the loader falls back to the
-classloader's resource lookup. If different SDK/JNI ABIs are packaged in one classloader in such a
-layout, use separate classloaders so each copy can resolve its own native library.
+Only code-source layouts that cannot be resolved directly fall back to classloader resource lookup.
+In that fallback, make sure the classloader resolves this SDK's native resource rather than a parent
+copy; separate classloaders do not change parent-first resource ordering.
 
 Java SDK 1.11.0 requires JNI ABI 6 exactly. If you supply a native library through
 `java.library.path`, replace it with a matching ABI 6 build before upgrading, or remove it from the

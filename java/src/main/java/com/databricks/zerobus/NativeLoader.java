@@ -120,19 +120,39 @@ public final class NativeLoader {
 
   private static void loadNativeLibrary() {
     String packageName = getPackageName(NativeLoader.class);
+    Throwable systemPathError = null;
     if (defaultPackageName().equals(packageName)) {
       try {
         loadWithPackage(packageName, () -> System.loadLibrary(LIBRARY_NAME));
         logger.info("Loaded native library from system path");
         return;
-      } catch (UnsatisfiedLinkError error) {
-        if (!isLibraryMissingFromSystemPath(error)) {
-          throw error;
-        }
-        logger.debug("Native library not found in system path, trying classpath");
+      } catch (Throwable error) {
+        systemPathError = error;
+        logger.debug(
+            "Could not load native library from system path, trying bundled resource", error);
       }
     }
 
+    try {
+      loadBundledLibrary(packageName);
+    } catch (Throwable bundledError) {
+      if (systemPathError != null) {
+        UnsatisfiedLinkError combined =
+            new UnsatisfiedLinkError(
+                "Failed to load native library from system path ("
+                    + describe(systemPathError)
+                    + ") and bundled resource ("
+                    + describe(bundledError)
+                    + ")");
+        combined.initCause(systemPathError);
+        combined.addSuppressed(bundledError);
+        throw combined;
+      }
+      rethrow(bundledError);
+    }
+  }
+
+  private static void loadBundledLibrary(String packageName) {
     String platform = getPlatformIdentifier();
     String libraryFileName = getLibraryFileName();
     String resourcePath = NATIVE_RESOURCE_PATH + "/" + platform + "/" + libraryFileName;
@@ -151,8 +171,29 @@ public final class NativeLoader {
       loadWithPackage(packageName, () -> System.load(tempFile.getAbsolutePath()));
       logger.info("Loaded native library from classpath: {}", resourcePath);
     } catch (IOException e) {
-      throw new UnsatisfiedLinkError("Failed to extract native library: " + e.getMessage());
+      UnsatisfiedLinkError failure =
+          new UnsatisfiedLinkError("Failed to extract native library: " + e.getMessage());
+      failure.initCause(e);
+      throw failure;
     }
+  }
+
+  private static String describe(Throwable error) {
+    String message = error.getMessage();
+    return message == null ? error.getClass().getName() : message;
+  }
+
+  private static void rethrow(Throwable error) {
+    if (error instanceof RuntimeException) {
+      throw (RuntimeException) error;
+    }
+    if (error instanceof Error) {
+      throw (Error) error;
+    }
+    UnsatisfiedLinkError failure =
+        new UnsatisfiedLinkError("Failed to load bundled native library: " + describe(error));
+    failure.initCause(error);
+    throw failure;
   }
 
   private static String getPackageName(Class<?> type) {
@@ -166,25 +207,6 @@ public final class NativeLoader {
 
   private static String defaultPackageName() {
     return String.join("/", "com", "databricks", "zerobus");
-  }
-
-  private static boolean isLibraryMissingFromSystemPath(UnsatisfiedLinkError error) {
-    if (libraryExistsInSystemPath()) {
-      return false;
-    }
-    String message = error.getMessage();
-    return message == null || message.contains("java.library.path");
-  }
-
-  private static boolean libraryExistsInSystemPath() {
-    String libraryFileName = System.mapLibraryName(LIBRARY_NAME);
-    String libraryPath = System.getProperty("java.library.path", "");
-    for (String directory : libraryPath.split(java.util.regex.Pattern.quote(File.pathSeparator))) {
-      if (new File(directory, libraryFileName).isFile()) {
-        return true;
-      }
-    }
-    return false;
   }
 
   private static void loadWithPackage(String packageName, NativeLibraryLoad load) {
@@ -210,6 +232,7 @@ public final class NativeLoader {
   }
 
   private static InputStream openNativeResource(String resourcePath) {
+    boolean resolvedCodeSource = false;
     try {
       java.security.CodeSource codeSource =
           NativeLoader.class.getProtectionDomain().getCodeSource();
@@ -219,29 +242,30 @@ public final class NativeLoader {
         if ("file".equals(location.getProtocol())) {
           File source = new File(location.toURI());
           if (source.isDirectory()) {
+            resolvedCodeSource = true;
             File resource = new File(source, resourceName);
-            if (resource.isFile()) {
-              return Files.newInputStream(resource.toPath());
-            }
-          } else {
+            return resource.isFile() ? Files.newInputStream(resource.toPath()) : null;
+          }
+          if (source.isFile()) {
+            resolvedCodeSource = true;
             java.net.URL resource =
                 new java.net.URL("jar:" + location.toExternalForm() + "!/" + resourceName);
             return openUncachedResource(resource);
           }
-        } else if ("jar".equals(location.getProtocol())) {
-          java.net.URL resource = NativeLoader.class.getResource(resourcePath);
-          String source = location.toExternalForm();
-          if (!source.endsWith("!/") && !source.endsWith("/")) {
-            source += "!/";
-          }
-          if (resource != null && resource.toExternalForm().startsWith(source)) {
-            return openUncachedResource(resource);
-          }
+        } else if ("jar".equals(location.getProtocol())
+            && location.toExternalForm().endsWith("!/")) {
+          java.net.URL resource = new java.net.URL(location, resourceName);
+          resolvedCodeSource = true;
+          return openUncachedResource(resource);
         }
       }
     } catch (Exception e) {
       logger.debug("Could not open native resource from the SDK code source", e);
     }
+    if (resolvedCodeSource) {
+      return null;
+    }
+
     java.net.URL resource = NativeLoader.class.getResource(resourcePath);
     if (resource == null) {
       return null;

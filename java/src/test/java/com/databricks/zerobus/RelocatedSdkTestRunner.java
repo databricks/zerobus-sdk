@@ -2,12 +2,16 @@ package com.databricks.zerobus;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.security.CodeSource;
+import java.security.ProtectionDomain;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -49,22 +53,24 @@ public final class RelocatedSdkTestRunner {
     }
     if (args.length != 6 || !"--orchestrate".equals(args[0])) {
       throw new IllegalArgumentException(
-          "Expected --orchestrate <classes> <test-classes> <output-dir> <deps-classpath> <native-dir>");
+          "Expected --orchestrate <classes> <test-classes> <output-dir> <deps-classpath> <native-root>");
     }
 
     Path classesDir = new File(args[1]).toPath();
     Path testClassesDir = new File(args[2]).toPath();
     Path outputDir = new File(args[3]).toPath();
-    Path nativeDir = new File(args[5]).toPath();
+    Path nativeDir = new File(args[5]).toPath().resolve(NativeLoader.getPlatformIdentifier());
     Files.createDirectories(outputDir);
     Path emptyNativeDir = outputDir.resolve("empty-native-path");
     Files.createDirectories(emptyNativeDir);
 
     Path unshadedJar = outputDir.resolve("zerobus-sdk-unshaded.jar");
     Path shadedJar = outputDir.resolve("zerobus-sdk-shaded.jar");
+    Path systemPathOnlyJar = outputDir.resolve("zerobus-sdk-system-path-only.jar");
     Path missingNativeJar = outputDir.resolve("zerobus-sdk-missing-native.jar");
     createJar(classesDir, unshadedJar);
     shadeJar(unshadedJar, shadedJar);
+    createJarWithoutNative(unshadedJar, systemPathOnlyJar);
     createJarWithoutRegistryMethod(unshadedJar, missingNativeJar);
 
     String dependencies =
@@ -74,6 +80,7 @@ public final class RelocatedSdkTestRunner {
     String concurrentClasspath = classpath(testClassesDir, unshadedJar, null, fullDependencies);
     String failedLoadClasspath =
         classpath(testClassesDir, missingNativeJar, null, fullDependencies);
+    String provenanceClasspath = classpath(testClassesDir, null, null, fullDependencies);
     String smokeClasspath =
         classpath(testClassesDir, unshadedJar, null, minimalDependencies(dependencies));
 
@@ -92,10 +99,30 @@ public final class RelocatedSdkTestRunner {
         outputDir,
         nativeDir,
         failedLoadClasspath,
-        false,
         RelocatedSdkTestRunner.class.getName(),
         "--child",
         "failed-load");
+    String nativeResource =
+        "native/" + nativeDir.getFileName() + "/" + System.mapLibraryName("zerobus_jni");
+    runFork(
+        outputDir,
+        emptyNativeDir,
+        provenanceClasspath,
+        RelocatedSdkTestRunner.class.getName(),
+        "--child",
+        "provenance",
+        unshadedJar.toString(),
+        nativeResource);
+    runFork(
+        outputDir,
+        nativeDir,
+        provenanceClasspath,
+        RelocatedSdkTestRunner.class.getName(),
+        "--child",
+        "independent-loaders",
+        systemPathOnlyJar.toString(),
+        unshadedJar.toString(),
+        String.join(File.pathSeparator, fullDependencies));
     runFork(
         outputDir,
         nativeDir,
@@ -120,6 +147,11 @@ public final class RelocatedSdkTestRunner {
       runConcurrentFirstUse();
     } else if (args.length == 2 && "failed-load".equals(args[1])) {
       runFailedLoad();
+    } else if (args.length == 4 && "provenance".equals(args[1])) {
+      runProvenance(new File(args[2]).toPath(), args[3]);
+    } else if (args.length == 5 && "independent-loaders".equals(args[1])) {
+      runIndependentLoaders(
+          new File(args[2]).toPath(), new File(args[3]).toPath(), splitClasspath(args[4]));
     } else if (args.length == 3 && "coexist".equals(args[1])) {
       runCoexistence(args[2]);
     } else {
@@ -187,6 +219,121 @@ public final class RelocatedSdkTestRunner {
     }
   }
 
+  private static void runIndependentLoaders(
+      Path systemPathOnlyJar, Path bundledJar, List<String> dependencies) throws Exception {
+    List<URL> firstUrls = new ArrayList<>();
+    firstUrls.add(systemPathOnlyJar.toUri().toURL());
+    List<URL> secondUrls = new ArrayList<>();
+    secondUrls.add(bundledJar.toUri().toURL());
+    for (String dependency : dependencies) {
+      URL url = new File(dependency).toURI().toURL();
+      firstUrls.add(url);
+      secondUrls.add(url);
+    }
+    try (URLClassLoader first = new URLClassLoader(firstUrls.toArray(new URL[0]), null);
+        URLClassLoader second = new URLClassLoader(secondUrls.toArray(new URL[0]), null)) {
+      assertNativeLibraryUsable(first, "first URLClassLoader");
+      assertNativeLibraryUsable(second, "second URLClassLoader");
+    }
+  }
+
+  private static void assertNativeLibraryUsable(ClassLoader loader, String description)
+      throws Exception {
+    Class<?> nativeLoader = Class.forName(ORIGINAL_PACKAGE + ".NativeLoader", true, loader);
+    if (!(Boolean) nativeLoader.getMethod("isLoaded").invoke(null)) {
+      throw new AssertionError(
+          description + " did not load its JNI library",
+          (Throwable) nativeLoader.getMethod("getLoadError").invoke(null));
+    }
+    Class<?> helper = Class.forName(ORIGINAL_PACKAGE + ".NativeTestHelper", true, loader);
+    helper.getMethod("nativeTestRegisteredMethods").invoke(null);
+  }
+
+  private static void runProvenance(Path sdkJar, String resourceName) throws Exception {
+    try (JarFile jar = new JarFile(sdkJar.toFile())) {
+      if (jar.getJarEntry(resourceName) == null) {
+        throw new AssertionError("SDK test archive is missing " + resourceName);
+      }
+    }
+
+    Path competingResources = Files.createTempDirectory("zerobus-competing-native-");
+    Path competingLibrary = competingResources.resolve(resourceName);
+    Files.createDirectories(competingLibrary.getParent());
+    Files.write(competingLibrary, new byte[] {0, 1, 2, 3});
+
+    URLClassLoader parent =
+        new URLClassLoader(
+            new URL[] {competingResources.toUri().toURL()}, ClassLoader.getSystemClassLoader());
+    URL codeSource = new URL("jar:" + sdkJar.toUri().toURL().toExternalForm() + "!/");
+    try (URLClassLoader parentLoader = parent) {
+      ClassLoader sdkLoader = new ArchiveClassLoader(parentLoader, sdkJar, codeSource);
+      URL competingResource = sdkLoader.getResource(resourceName);
+      if (competingResource == null
+          || !competingResource.toExternalForm().contains(competingResources.toString())) {
+        throw new AssertionError("The fixture did not expose its invalid parent resource");
+      }
+      assertNativeLibraryUsable(sdkLoader, "archive-scoped classloader");
+    }
+  }
+
+  private static final class ArchiveClassLoader extends ClassLoader {
+    private final Path archive;
+    private final URL codeSource;
+
+    ArchiveClassLoader(ClassLoader parent, Path archive, URL codeSource) {
+      super(parent);
+      this.archive = archive;
+      this.codeSource = codeSource;
+    }
+
+    @Override
+    protected synchronized Class<?> loadClass(String name, boolean resolve)
+        throws ClassNotFoundException {
+      if (name.startsWith(ORIGINAL_PACKAGE + ".")) {
+        Class<?> type = findLoadedClass(name);
+        if (type == null) {
+          type = findClass(name);
+        }
+        if (resolve) {
+          resolveClass(type);
+        }
+        return type;
+      }
+      return super.loadClass(name, resolve);
+    }
+
+    @Override
+    protected Class<?> findClass(String name) throws ClassNotFoundException {
+      String entryName = name.replace('.', '/') + ".class";
+      try (JarFile jar = new JarFile(archive.toFile())) {
+        JarEntry entry = jar.getJarEntry(entryName);
+        if (entry == null) {
+          throw new ClassNotFoundException(name);
+        }
+        byte[] bytes;
+        try (java.io.InputStream input = jar.getInputStream(entry)) {
+          bytes = readAllBytes(input);
+        }
+        CodeSource source = new CodeSource(codeSource, (java.security.cert.Certificate[]) null);
+        ProtectionDomain domain = new ProtectionDomain(source, null, this, null);
+        return defineClass(name, bytes, 0, bytes.length, domain);
+      } catch (IOException error) {
+        throw new ClassNotFoundException(name, error);
+      }
+    }
+  }
+
+  private static String throwableMessages(Throwable error) {
+    StringBuilder messages = new StringBuilder();
+    for (Throwable current = error; current != null; current = current.getCause()) {
+      messages.append(current.getMessage()).append('\n');
+      for (Throwable suppressed : current.getSuppressed()) {
+        messages.append(suppressed.getMessage()).append('\n');
+      }
+    }
+    return messages.toString();
+  }
+
   private static void assertPackagePropertyCleared() {
     boolean leaked =
         System.getProperties().stringPropertyNames().stream()
@@ -203,14 +350,24 @@ public final class RelocatedSdkTestRunner {
       throw new AssertionError("A library with a missing native declaration loaded successfully");
     }
     Throwable loadError = (Throwable) nativeLoader.getMethod("getLoadError").invoke(null);
-    String loadMessage = loadError == null ? null : loadError.getMessage();
-    if (loadMessage == null
-        || !(loadMessage.contains("nativeTestRegisteredMethods")
-            || loadMessage.contains("NativeTestHelper"))) {
+    String loadMessage = throwableMessages(loadError);
+    if (!loadMessage.contains("nativeTestRegisteredMethods")
+        && !loadMessage.contains("NativeTestHelper")) {
       throw new AssertionError(
           "JNI load failure did not identify the mismatched method", loadError);
     }
     assertPackagePropertyCleared();
+
+    java.lang.reflect.Method nativeAbiVersion = nativeLoader.getDeclaredMethod("nativeAbiVersion");
+    nativeAbiVersion.setAccessible(true);
+    try {
+      nativeAbiVersion.invoke(null);
+      throw new AssertionError("JNI bindings installed before the failure were not rolled back");
+    } catch (java.lang.reflect.InvocationTargetException error) {
+      if (!(error.getCause() instanceof UnsatisfiedLinkError)) {
+        throw new AssertionError("Unexpected failure calling a rolled-back native method", error);
+      }
+    }
 
     try {
       Class.forName(ORIGINAL_PACKAGE + ".ZerobusSdk", true, loader);
@@ -305,6 +462,7 @@ public final class RelocatedSdkTestRunner {
 
     Path output = Files.createTempFile(workDir, "relocation-child-", ".log");
     ProcessBuilder builder = new ProcessBuilder(command);
+    builder.directory(workDir.toFile());
     builder.redirectErrorStream(true);
     builder.redirectOutput(output.toFile());
     Process process = builder.start();
@@ -317,7 +475,35 @@ public final class RelocatedSdkTestRunner {
     if (process.exitValue() != 0) {
       throw new AssertionError("Relocation child failed: " + result);
     }
+    if (checkJni && result.contains("JNI call made with exception pending")) {
+      throw new AssertionError("Checked JNI reported a pending-exception warning: " + result);
+    }
     System.out.print(result);
+  }
+
+  private static void createJarWithoutNative(Path input, Path output) throws IOException {
+    Files.createDirectories(output.getParent());
+    try (JarFile inputJar = new JarFile(input.toFile());
+        JarOutputStream outputJar = new JarOutputStream(Files.newOutputStream(output))) {
+      Enumeration<JarEntry> entries = inputJar.entries();
+      while (entries.hasMoreElements()) {
+        JarEntry entry = entries.nextElement();
+        if (entry.getName().startsWith("native/")) {
+          continue;
+        }
+        JarEntry copy = new JarEntry(entry.getName());
+        if (entry.getTime() >= 0) {
+          copy.setTime(entry.getTime());
+        }
+        outputJar.putNextEntry(copy);
+        if (!entry.isDirectory()) {
+          try (java.io.InputStream stream = inputJar.getInputStream(entry)) {
+            outputJar.write(readAllBytes(stream));
+          }
+        }
+        outputJar.closeEntry();
+      }
+    }
   }
 
   private static void createJarWithoutRegistryMethod(Path input, Path output) throws IOException {
@@ -438,7 +624,9 @@ public final class RelocatedSdkTestRunner {
       Path testClasses, Path firstJar, Path secondJar, List<String> dependencies) {
     List<String> entries = new ArrayList<>();
     entries.add(testClasses.toString());
-    entries.add(firstJar.toString());
+    if (firstJar != null) {
+      entries.add(firstJar.toString());
+    }
     if (secondJar != null) {
       entries.add(secondJar.toString());
     }

@@ -416,7 +416,11 @@ pub(crate) fn rollback_native_methods(env: &mut JNIEnv, plan: &mut NativeRegistr
     rollback_native_methods_from(env, plan, plan.registered_class_count);
 }
 
-fn rollback_native_methods_from(env: &mut JNIEnv, plan: &mut NativeRegistrationPlan, count: usize) {
+fn rollback_native_methods_from<'local>(
+    env: &mut JNIEnv<'local>,
+    plan: &mut NativeRegistrationPlan,
+    count: usize,
+) {
     let pending_exception = take_pending_exception(env);
     for class in plan.classes.iter().take(count).rev() {
         if let Err(error) = env.unregister_native_methods(as_jclass(&class.class)) {
@@ -441,29 +445,22 @@ pub(crate) fn publish_registered_methods(plan: &NativeRegistrationPlan) -> Resul
         .map_err(|_| "Native methods already registered".to_string())
 }
 
-fn take_pending_exception(env: &mut JNIEnv) -> Option<GlobalRef> {
+fn take_pending_exception<'local>(env: &mut JNIEnv<'local>) -> Option<JThrowable<'local>> {
     if !env.exception_check().unwrap_or(false) {
         return None;
     }
     let throwable = env.exception_occurred().ok();
-    let global = throwable
-        .as_ref()
-        .and_then(|throwable| env.new_global_ref(throwable).ok());
     let _ = env.exception_clear();
-    global
+    throwable
 }
 
-fn restore_pending_exception(env: &mut JNIEnv, throwable: Option<GlobalRef>) {
+fn restore_pending_exception<'local>(
+    env: &mut JNIEnv<'local>,
+    throwable: Option<JThrowable<'local>>,
+) {
     if let Some(throwable) = throwable {
-        match env.new_local_ref(throwable.as_obj()) {
-            Ok(local) => {
-                if let Err(error) = env.throw(JThrowable::from(local)) {
-                    tracing::error!("Failed to restore JNI exception after rollback: {}", error);
-                }
-            }
-            Err(error) => {
-                tracing::error!("Failed to restore JNI exception after rollback: {}", error)
-            }
+        if let Err(error) = env.throw(throwable) {
+            tracing::error!("Failed to restore JNI exception after rollback: {}", error);
         }
     }
 }
