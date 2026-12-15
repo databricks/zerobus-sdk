@@ -45,6 +45,14 @@
   logical identity; workload identity federation caches by `client_id`. Ownership of
   `user_data` and `free_user_data` follows the headers-provider entry points
   ([#1069](https://github.com/databricks/zerobus-sdk/issues/1069)).
+- Added persistent (Eos) streams in development: `zerobus_sdk_create_persistent_stream`
+  and `zerobus_sdk_create_persistent_stream_with_headers_provider` open a stream. A
+  non-NULL `resume_stream_id` resumes the stream with that ID. The `zerobus_persistent_stream_*`
+  functions ingest (single and batch), flush, wait for an offset, close, free, and read
+  the stream ID and resume watermark. Only JSON and compiled protobuf records are
+  supported. Avro and unknown record types return a non-retryable error. The
+  `stream_paused_max_wait_time_ms` option has no effect on a persistent stream, which
+  reconnects at once after a server close signal. A set value is ignored with a warning. The persistent API can change in a minor release.
 
 - Added `zerobus_alloc_retryable_error_message`. A headers provider callback
   stores the returned message in `CHeaders.error_message` to report a
@@ -53,8 +61,19 @@
 
 ### Bug Fixes
 
-- `zerobus_sdk_create_stream_async` and
-  `zerobus_sdk_create_stream_with_headers_provider_async` now write the
+- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
+  attempt.
+  Migration: `CResult.is_retryable` is now `true` for this error; update code that
+  treated a token 408 or 429 as non-retryable.
+- A stream create keeps the SDK alive once it has taken its SDK reference, so a
+  `zerobus_sdk_free` during a blocking or pending async create no longer frees
+  memory the create uses ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
+  Freeing the handle while a create call is starting is still not safe.
+
+- `zerobus_sdk_create_stream_async`,
+  `zerobus_sdk_create_stream_with_headers_provider_async` and
+  `zerobus_sdk_recreate_stream_async` now write the
   scheduling `CResult` before queuing the work. The callback could previously
   run first, so a caller that released `result` in the callback had it written
   to afterwards.
@@ -69,6 +88,20 @@
   system allocator, which frees the whole block and ignores the size on every
   supported platform. The fix makes the code meet Rust's allocation contract,
   so it stays correct if a size-aware allocator is ever used.
+- `zerobus_stream_ingest_proto_records` and its `_async` and `_nowait` variants now
+  accept a NULL pointer for a zero-length record, which Go passes for an empty
+  `[]byte`. Before, this was undefined behavior, and a debug build aborted.
+- `zerobus_stream_free` now waits for a running ack callback to return, and no
+  ack callback runs after free returns. Before, a running callback could keep
+  using `ack_user_data` after free returned, so a caller that released it then
+  had a use-after-free. A callback that never returns now blocks free. A free
+  called from inside the callback does not wait for that callback. A stream
+  made by `zerobus_sdk_recreate_stream` (or `_async`) shares the callback, so
+  keep `ack_user_data` alive until the last of those streams is freed and every
+  recreate has completed. `zerobus_persistent_stream_free` does the same
+  ([#1323](https://github.com/databricks/zerobus-sdk/issues/1323)).
+  Migration: ack callbacks must return, and must not wait on the thread that
+  frees or closes the stream.
 
 ### Documentation
 
@@ -93,6 +126,12 @@
   (no compression), and passing `options = NULL` to `zerobus_sdk_create_arrow_stream` or
   `zerobus_sdk_create_arrow_stream_with_headers_provider` also uses ZSTD. Set
   `ipc_compression = -1` to keep sending uncompressed payloads.
+- `zerobus_stream_close` and `zerobus_stream_close_async` now fail with the stream's
+  terminal error when a stream failure closed the stream while records were still
+  unacknowledged. They reported success. A repeated close succeeds as before.
+  `zerobus_stream_get_unacked_records` and `zerobus_sdk_recreate_stream` still work
+  after the failure. No ABI change
+  ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
 - A headers provider callback result with `count` above 0 and a null `headers`
   array, or with a null key or value, now fails with `InvalidArgument` instead
   of being accepted. Migration: a raw C callback must return an array from
@@ -115,5 +154,8 @@
   `zerobus_sdk_create_stream_with_federated_token`, and
   `zerobus_sdk_create_arrow_stream_with_federated_token`. The change to
   `zerobus.h` is additive.
+- Added the opaque `CZerobusPersistentStream` type and the persistent stream functions
+  listed above, behind the new off-by-default `eos` feature. `zerobus.h` declares them
+  under `#if defined(ZEROBUS_EOS)`, and no existing declaration changes.
 - Added `zerobus_alloc_retryable_error_message`. The `zerobus.h` change is
   additive; `CHeaders` keeps its layout.

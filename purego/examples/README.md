@@ -9,6 +9,7 @@ Runnable examples for `github.com/databricks/zerobus-sdk/purego`.
 | JSON single  | JSON             | Single-record loop, then `Flush` | `json/single`  |
 | JSON batch   | JSON             | One atomic batch                 | `json/batch`   |
 | JSON PAT auth (Private Preview) | JSON | Simple: single-record loop, then `Flush` | `json/pat` |
+| JSON unary   | JSON             | One batch per call, no stream (sparse traffic) | `json/unary` |
 | Proto single | Protocol Buffers | Single-record loop, then `Flush` | `proto/single` |
 | Proto batch  | Protocol Buffers | One atomic batch                 | `proto/batch`  |
 | Proto runtime | Runtime Protocol Buffers | Descriptor and messages built in Go | `proto/runtime` |
@@ -16,7 +17,9 @@ Runnable examples for `github.com/databricks/zerobus-sdk/purego`.
 | UC proto JSON batch | Protocol Buffers (UC descriptor) | One JSON batch | `dynamic/batch` |
 | UC proto messages | Protocol Buffers (UC descriptor) | Runtime messages, then `Flush` | `dynamic/proto` |
 
-Every example uses **loop-then-`Flush()`**: queue records, then flush once.
+Every stream example uses **loop-then-`Flush()`**: queue records, then flush
+once. The unary example sends one batch in one `IngestRecords` call, which
+returns once the batch is durable, so it has nothing to flush.
 
 ## Prerequisites
 
@@ -74,6 +77,7 @@ From this directory:
 go run ./json/single
 go run ./json/batch
 go run -tags zerobus_pat ./json/pat
+go run ./json/unary
 go run ./proto/single
 go run ./proto/batch
 go run ./proto/runtime

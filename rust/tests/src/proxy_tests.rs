@@ -1,5 +1,4 @@
-#[allow(dead_code)]
-mod mock_arrow_flight;
+use zerobus_test_support::flight::scripted;
 mod utils;
 
 use std::ffi::OsString;
@@ -11,10 +10,8 @@ use databricks_zerobus_ingest_sdk::{
     ConnectorFactory, NoTlsConfig, ProxyConnector, TlsConfig, TlsSettings, ZerobusResult,
     ZerobusSdk,
 };
-use mock_arrow_flight::{
-    start_mock_flight_server, start_mock_tls_flight_server, MockFlightResponse,
-};
 use rcgen::{generate_simple_self_signed, CertifiedKey};
+use scripted::{start_mock_flight_server, start_mock_tls_flight_server, MockFlightResponse};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::rustls::{pki_types::PrivatePkcs8KeyDer, ServerConfig};
@@ -23,7 +20,7 @@ use tracing::info;
 use utils::{
     create_test_arrow_schema, create_test_record_batch, setup_tracing, TestHeadersProvider,
 };
-use zerobus_test_support::mock_grpc::{start_mock_server, start_mock_tls_server, MockResponse};
+use zerobus_test_support::grpc::{start_mock_server, start_mock_tls_server, MockResponse};
 
 const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
 

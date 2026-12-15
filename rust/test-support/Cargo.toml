@@ -3,13 +3,24 @@ name = "zerobus-test-support"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Mock Zerobus gRPC server and its generated bindings, shared by the repository's tests"
+description = "Mock Zerobus gRPC and (feature-gated) Arrow Flight servers and generated bindings, shared by the repository's tests"
+
+[features]
+default = []
+# Arrow Flight requires Rust 1.88.
+arrow-flight = ["dep:arrow-flight", "dep:arrow-array", "dep:arrow-schema", "dep:arrow-ipc", "dep:serde", "dep:serde_json", "tonic/zstd"]
 
 [dependencies]
+arrow-flight = { workspace = true, optional = true }
+arrow-array = { workspace = true, optional = true }
+arrow-schema = { workspace = true, optional = true }
+arrow-ipc = { workspace = true, optional = true, features = ["lz4", "zstd"] }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 prost.workspace = true
 prost-types.workspace = true
 rcgen = "0.13"
-tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["tls-native-roots", "transport"] }
 tonic-prost.workspace = true

@@ -52,8 +52,9 @@ type ArrowStreamConfigurationOptions struct {
 
 	// Base delay between stream creation and recovery retries in milliseconds.
 	// Each wait is this value plus random jitter of up to the same amount, so it lies
-	// between this value and twice this value. A longer server RetryInfo delay takes the
-	// place of this value in both, so a 60 s delay waits 60 to 120 s. A server-initiated
+	// between this value and twice this value. A longer server RetryInfo delay, or a token
+	// endpoint's Retry-After after a 408 or 429 (honored up to 60 s), takes the place of
+	// this value in both, so a 60 s delay waits 60 to 120 s. A server-initiated
 	// stream rotation is not a failure: its reconnect waits only a random 0 to 250 ms,
 	// at most this value.
 	// Default: 2,000
