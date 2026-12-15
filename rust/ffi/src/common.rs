@@ -128,9 +128,10 @@ pub const ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK: i32 = 21;
 pub const ZEROBUS_ERROR_UNKNOWN: i32 = 22;
 
 /// Result of an FFI call. Zero-initialize it and set `struct_size` to
-/// `sizeof(CResult)` before the call. The minimum is the end of `grpc_code`.
-/// Larger sizes are accepted; fields are written and remaining bytes zeroed.
-/// A smaller size fails without writing; owned callback data is still freed.
+/// `sizeof(CResult)` before the call. The minimum is the end of `grpc_code`
+/// and the maximum is 4096 bytes. Larger sizes up to the maximum are accepted;
+/// fields are written and remaining bytes zeroed. A size outside that range
+/// fails without writing; owned callback data is still freed.
 /// Async callbacks receive the end of the last field the library writes in
 /// `struct_size`; read a field only if `struct_size` covers its end.
 #[repr(C)]
@@ -1223,9 +1224,13 @@ pub(crate) fn validate_stream_ptr_mut<'a>(
     unsafe { Ok(&mut *(stream as *mut ZerobusStream)) }
 }
 
-/// True when a non-null result can hold the ABI's mandatory fields.
+/// True when a non-null result can hold the ABI's mandatory fields and its
+/// `struct_size` is at most `MAX_STRUCT_SIZE`, the cap `write_sized_struct` uses.
 pub(crate) fn result_size_valid(result: *mut CResult) -> bool {
-    result.is_null() || unsafe { ptr::read(result.cast::<usize>()) >= CRESULT_MIN_SIZE }
+    result.is_null() || {
+        let given = unsafe { ptr::read(result.cast::<usize>()) };
+        (CRESULT_MIN_SIZE..=MAX_STRUCT_SIZE).contains(&given)
+    }
 }
 
 /// Write a result, or free its message if no result was requested.
@@ -1299,7 +1304,8 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 /// `extern "C"` boundary. On a caught panic it writes a non-retryable error to
 /// `result` and returns `sentinel`, the function's normal failure value. Pass a
 /// null `result` for entry points that have no `CResult` out-parameter.
-/// A result smaller than `CRESULT_MIN_SIZE` returns the sentinel without running or writing.
+/// A result whose `struct_size` is below `CRESULT_MIN_SIZE` or above
+/// `MAX_STRUCT_SIZE` returns the sentinel without running or writing.
 pub(crate) fn ffi_guard<R>(result: *mut CResult, sentinel: R, body: impl FnOnce() -> R) -> R {
     if !result_size_valid(result) {
         return sentinel;
