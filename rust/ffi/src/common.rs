@@ -139,10 +139,11 @@ pub const ZEROBUS_RECORD_TYPE_JSON: i32 = 2;
 /// Zero-initialize the struct (`= {0}`), set `struct_size` to
 /// `sizeof(CStreamConfigurationOptions)`, then call `zerobus_get_default_config`
 /// before changing fields. New fields are only appended. A library reads the
-/// first `struct_size` bytes. A `struct_size` below `sizeof(CStreamConfigurationOptions)`
-/// of ABI version 2, above 4096 bytes, or a larger struct with non-zero bytes
-/// this library does not know, makes stream creation fail with a non-retryable
-/// error. Every `bool` field must hold 0 or 1.
+/// first `struct_size` bytes. A `struct_size` smaller than the end of
+/// `ack_user_data` (128 bytes on 64-bit targets), above 4096 bytes, or a larger
+/// struct with non-zero bytes this library does not know, makes stream
+/// creation fail with a non-retryable error. Every `bool` field must hold 0
+/// or 1.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CStreamConfigurationOptions {
@@ -219,6 +220,10 @@ pub(crate) unsafe fn c_str_to_string(c_str: *const c_char) -> Result<String, &'s
 pub(crate) const STREAM_CONFIGURATION_OPTIONS_MIN_SIZE: usize =
     std::mem::offset_of!(CStreamConfigurationOptions, ack_user_data)
         + std::mem::size_of::<*mut std::ffi::c_void>();
+
+// The struct and README docs name this size for 64-bit targets.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(STREAM_CONFIGURATION_OPTIONS_MIN_SIZE == 128);
 
 /// Returns the default stream options that `zerobus_get_default_config` writes.
 pub(crate) fn default_stream_configuration_options() -> CStreamConfigurationOptions {

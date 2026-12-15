@@ -63,8 +63,8 @@ options.record_type = ZEROBUS_RECORD_TYPE_JSON;
 `record_type` accepts `ZEROBUS_RECORD_TYPE_PROTO` and
 `ZEROBUS_RECORD_TYPE_JSON`; other values fail stream creation with a
 non-retryable error. Passing NULL options uses the defaults. A `struct_size`
-below `sizeof(CStreamConfigurationOptions)` of ABI version 2 or above 4096
-bytes is rejected. A larger struct whose extra bytes are not zero is also
+smaller than the end of `ack_user_data` (128 bytes on 64-bit targets) or above
+4096 bytes is rejected. A larger struct whose extra bytes are not zero is also
 rejected. These errors are non-retryable, and `zerobus_get_default_config`
 returns false for a `struct_size` outside the accepted range.
 A `bool` field that holds a byte other than 0 or 1 fails stream creation with
