@@ -1,8 +1,8 @@
 """Load schema artifacts from ``conformance/schemas/<name>/``.
 
 Source files are authored (``schema.proto``, ``schema.avsc``, ``schema.arrow.json``).
-``build/<name>.desc`` is a generated FileDescriptorSet; it is (re)built here when missing or
-older than ``schema.proto`` so the orchestrator does not depend on a separate build step.
+``build/<name>.desc`` is a generated FileDescriptorSet; it is rebuilt on each cache
+miss so the orchestrator does not depend on a separate build step.
 """
 
 from __future__ import annotations
@@ -31,8 +31,8 @@ FORMAT_ARTIFACTS = {
 class SchemaArtifacts:
     name: str
     formats: frozenset
-    # Serialized google.protobuf.DescriptorProto of the record message (CreateStream payload).
-    descriptor_proto_bytes: bytes
+    # Serialized google.protobuf.FileDescriptorProto of the record file (CreateStream payload).
+    file_descriptor_proto_bytes: bytes
     avro_schema_json: str = ""
     # Arrow IPC-encoded schema (an IPC stream carrying just the schema), shipped to the
     # harness for the arrow_flight transport. Built from schema.arrow.json via pyarrow.
@@ -53,24 +53,39 @@ def supported_formats(name: str) -> frozenset:
     return frozenset(found)
 
 
-def _descriptor_proto_bytes(name: str) -> bytes:
-    """Build (if stale) the FileDescriptorSet and return the first message's DescriptorProto."""
+def _file_descriptor_proto_bytes(name: str) -> bytes:
+    """Compile on cache miss, so even changes to dependencies cannot leave stale output."""
     d = schema_dir(name)
     src = d / "schema.proto"
     out = d / "build" / f"{name}.desc"
-    if not (out.is_file() and out.stat().st_mtime >= src.stat().st_mtime):
-        out.parent.mkdir(parents=True, exist_ok=True)
-        # grpc_tools' bundled include path carries the well-known types, so a schema that imports
-        # google/protobuf/*.proto builds. protoc.main does not add it the way `-m grpc_tools.protoc` does.
-        wkt = importlib.resources.files("grpc_tools") / "_proto"
-        rc = protoc.main(["protoc", f"-I{d}", f"-I{wkt}", f"--descriptor_set_out={out}", "--include_imports", src.name])
-        if rc != 0:
-            raise ScenarioError(f"protoc failed building descriptor set for schema '{name}' (rc={rc})")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    wkt = importlib.resources.files("grpc_tools") / "_proto"
+    rc = protoc.main(["protoc", f"-I{d}", f"-I{wkt}", f"--descriptor_set_out={out}", "--include_imports", src.name])
+    if rc != 0:
+        raise ScenarioError(f"protoc failed building descriptor set for schema '{name}' (rc={rc})")
     fds = descriptor_pb2.FileDescriptorSet.FromString(out.read_bytes())
     own = [f for f in fds.file if f.name == "schema.proto"]
     if len(own) != 1 or not own[0].message_type:
         raise ScenarioError(f"schema '{name}': schema.proto must declare at least one top-level message")
-    return own[0].message_type[0].SerializeToString()  # convention: the first message is the record
+    # The SDK is handed only the record (first top-level) message's descriptor, which carries its
+    # nested types but not a sibling top-level type. Reject a record that references a type outside
+    # itself, so the schema fails here instead of passing and then being unresolvable at the SDK
+    # (the mock ignores the descriptor, so it would not catch it). An external reference would need
+    # the contract and SDKs to carry a FileDescriptorSet -- a product change, out of scope.
+    file = own[0]
+    record = file.message_type[0]
+    root = f".{file.package}.{record.name}" if file.package else f".{record.name}"
+    stack = [record]
+    while stack:
+        msg = stack.pop()
+        stack.extend(msg.nested_type)
+        for fld in msg.field:
+            if fld.type_name and fld.type_name != root and not fld.type_name.startswith(root + "."):
+                raise ScenarioError(
+                    f"schema '{name}': field type {fld.type_name} is outside {record.name}; "
+                    f"the SDK is sent only {record.name}'s descriptor -- nest the type inside it"
+                )
+    return file.SerializeToString()  # convention: the first message is the record
 
 
 def _arrow_schema_ipc(name: str) -> bytes:
@@ -99,7 +114,7 @@ def load_schema(name: str) -> SchemaArtifacts:
     return SchemaArtifacts(
         name=name,
         formats=formats,
-        descriptor_proto_bytes=_descriptor_proto_bytes(name) if "proto" in formats else b"",
+        file_descriptor_proto_bytes=_file_descriptor_proto_bytes(name) if "proto" in formats else b"",
         avro_schema_json=(schema_dir(name) / "schema.avsc").read_text() if "avro" in formats else "",
         arrow_schema_ipc=_arrow_schema_ipc(name) if "arrow" in formats else b"",
     )

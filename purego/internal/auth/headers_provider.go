@@ -1,10 +1,12 @@
 // Package auth provides authentication for the Zerobus pure-Go SDK.
 //
 // Authentication is expressed through [HeadersProvider], which supplies the gRPC
-// metadata headers for a stream. Two implementations are provided:
-// [OAuthHeadersProvider] mints Unity Catalog OAuth 2.0 tokens per table (backed
-// by [OAuthTokenProvider]'s cache), and [StaticHeadersProvider] returns a fixed
-// headers map for tests or externally managed credentials.
+// metadata headers for a stream. [OAuthHeadersProvider] mints Unity Catalog
+// OAuth 2.0 tokens per table (backed by [OAuthTokenProvider]'s cache), and
+// [StaticHeadersProvider] returns a fixed headers map for tests or externally
+// managed credentials. With the zerobus_pat build tag,
+// PersonalAccessTokenHeadersProvider sends a fixed Databricks personal access
+// token (Private Preview).
 package auth
 
 import (

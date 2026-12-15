@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       macos-binaries-release:
-        description: "Optional GitHub Release tag with zerobus-ingest-sdk.darwin-*.node files to add for macOS. Those binaries must include Arrow Flight and Avro (npm run build:all). Leave empty to skip macOS."
+        description: "Optional GitHub Release tag with zerobus-ingest-sdk.darwin-*.node files to add for macOS. Those binaries must include Arrow Flight, Avro, and PAT authentication (npm run build:all). Leave empty to skip macOS."
         required: false
         type: string
         default: ""
@@ -91,7 +91,7 @@ jobs:
           if-no-files-found: error
 
   # Darwin .node files are not compiled here. Added binaries must include
-  # Arrow Flight and Avro (`npm run build:all`).
+  # Arrow Flight, Avro, and PAT authentication (`npm run build:all`).
   import-macos:
     if: inputs.macos-binaries-release != ''
     runs-on:

@@ -919,6 +919,7 @@ dependencies = [
  "criterion",
  "futures",
  "http-body",
+ "httpdate",
  "hyper-http-proxy",
  "hyper-rustls",
  "hyper-util",
@@ -4371,7 +4372,7 @@ dependencies = [
 
 [[package]]
 name = "zerobus-jni"
-version = "1.9.0"
+version = "1.10.0"
 dependencies = [
  "arrow-array",
  "arrow-flight",

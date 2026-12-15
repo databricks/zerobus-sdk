@@ -22,6 +22,9 @@ We are keen to hear feedback from you on this SDK. Please [file issues](https://
   - [Data Flow](#data-flow)
   - [Authentication Flow](#authentication-flow)
   - [Custom Authentication](#custom-authentication)
+  - [External-IdP Federation (e.g. Entra ID)](#external-idp-federation-eg-entra-id)
+- [Persistent Streams (in development)](#persistent-streams-in-development)
+  - [Create, save the stream ID, and resume](#create-save-the-stream-id-and-resume)
 - [Usage Guide](#usage-guide)
   - [1. Initialize the SDK](#1-initialize-the-sdk)
   - [2. Configure Authentication](#2-configure-authentication)
@@ -56,6 +59,7 @@ This SDK wraps the [Rust SDK](https://github.com/databricks/zerobus-sdk/tree/mai
 - **Static Linking** - Self-contained binaries with no runtime dependencies or LD_LIBRARY_PATH configuration
 - **High-throughput streaming ingestion** into Databricks Delta tables
 - **Automatic OAuth 2.0 authentication** with Unity Catalog
+- **External-IdP federation** - Authenticate with a Microsoft Entra ID (or other OIDC) token instead of a Databricks OAuth secret
 - **Simple JSON ingestion** - No code generation required for basic use cases
 - **Protocol Buffers support** for type-safe, efficient data encoding
 - **Batch ingestion** - Ingest multiple records at once for maximum throughput
@@ -261,6 +265,78 @@ if err := stream.WaitForOffset(offset); err != nil {
 log.Println("Record confirmed by server")
 ```
 
+### Protocol Buffers Without a `.proto` File
+
+`ProtoSchema` builds the descriptor from the table's Unity Catalog metadata and
+encodes JSON records into it. Pass it the body of
+`GET /api/2.1/unity-catalog/tables/{full_name}`; the SDK does not fetch it.
+
+```go
+schema, err := zerobus.NewProtoSchemaFromUCJSON(tableJSON)
+if err != nil {
+    log.Fatal(err)
+}
+defer schema.Free()
+
+stream, err := sdk.CreateStream(
+    zerobus.TableProperties{
+        TableName:       "catalog.schema.table",
+        DescriptorProto: schema.DescriptorProto(),
+    },
+    clientID,
+    clientSecret,
+    zerobus.DefaultStreamConfigurationOptions(), // RecordTypeProto
+)
+if err != nil {
+    log.Fatal(err)
+}
+defer stream.Close()
+
+// rows holds one JSON record per row, such as
+// `{"id": 1, "created_at": 1700000000000000}`.
+for _, row := range rows {
+    record, err := schema.EncodeJSON(row)
+    if err != nil {
+        log.Fatal(err)
+    }
+    if _, err := stream.IngestRecordOffset(record); err != nil {
+        log.Fatal(err)
+    }
+}
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
+```
+
+It works the same way with a persistent stream. `EncodeJSON` expects these
+JSON forms:
+
+| Column type | JSON value |
+|-------------|------------|
+| `DATE` | integer days since the Unix epoch |
+| `TIMESTAMP`, `TIMESTAMP_NTZ` | integer microseconds since the Unix epoch |
+| `DECIMAL` | string, such as `"123.45"` |
+| `BINARY` | base64 string |
+| `VARIANT` | string that holds the variant's JSON |
+| `BIGINT` above 2^53 | string, to keep its precision |
+| `ARRAY`, `MAP`, `STRUCT` | array, object, object |
+
+Keys that are not columns are ignored. A record that omits a non-nullable
+scalar or `STRUCT` column fails to encode. A row with every column null encodes
+to zero bytes, which the ingest calls accept as a record.
+
+The descriptor is a proto2 message whose nullable fields also set
+`proto3_optional`, and `protodesc.NewFile` rejects that combination. To build a
+`protoreflect` descriptor from `DescriptorProto()`, for example for `dynamicpb`,
+first clear `Proto3Optional` on every field, nested messages included. The flag
+does not change the wire format.
+
+A `MAP` inside a `STRUCT` needs one more step. Its map entry message is named
+after the struct path, such as `AddressTagsEntry` for the field `tags` of the
+column `address`, and `protodesc.NewFile` accepts only the field name plus
+`Entry`, here `TagsEntry`. Rename the entry message, and set the field's type
+name to the new name. A top-level `MAP` column needs no rename.
+
 ### Next Steps
 
 - See [Usage Guide](#usage-guide) for detailed step-by-step documentation
@@ -417,6 +493,130 @@ func example(sdk *zerobus.ZerobusSdk, tableProps zerobus.TableProperties) error 
 - **Token caching**: Implement custom token refresh logic
 - **Alternative auth mechanisms**: Use different authentication providers
 - **Dynamic credentials**: Fetch credentials on-demand from secret managers
+
+### External-IdP Federation (e.g. Entra ID)
+
+Authenticate with a token from an external identity provider, such as Microsoft Entra ID, instead of a Databricks OAuth client secret. You supply the current IdP token through an `IdpTokenSupplier`. The SDK exchanges it for a Zerobus-scoped Databricks token (RFC 8693 token exchange), caches the exchanged token, and refreshes it before it expires. The supplier is called only when a token must be minted or refreshed, not per record.
+
+A federation policy must already be configured in Databricks. Two modes are supported:
+
+- **Account-level federation** (the default): no Databricks service principal. The token's subject resolves to an identity synced into Databricks, for example through automatic identity management.
+- **Workload identity federation** (`WithClientID`): authenticate as a Databricks service principal that has a federation policy and no secret.
+
+```go
+// Called only when the SDK must mint or refresh the Databricks token.
+fetchEntraIDToken := func() (string, error) {
+    // For example, use the Azure SDK's azidentity package or the client credentials grant.
+    return getTokenFromEntraID()
+}
+
+// Workload identity federation; omit WithClientID for account-level federation.
+token, err := zerobus.NewFederatedToken(fetchEntraIDToken, zerobus.WithClientID(spClientID))
+if err != nil {
+    log.Fatal(err)
+}
+
+stream, err := sdk.CreateStreamWithFederatedToken(
+    zerobus.TableProperties{TableName: "catalog.schema.table"},
+    token,
+    options,
+)
+if err != nil {
+    log.Fatal(err)
+}
+defer stream.Close()
+
+for _, record := range records {
+    if _, err := stream.IngestRecordOffset(record); err != nil {
+        log.Fatal(err)
+    }
+}
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
+```
+
+- Reuse one `FederatedToken` across streams for the same identity. Exchanged tokens are cached per table. For account-level federation the cache is per `FederatedToken` instance, so two instances never share a token. For workload identity federation it is per service principal client ID, so two instances with the same client ID share a token.
+- The supplier must be safe for concurrent use. The SDK calls it from internal threads, including during stream recovery.
+- A returned error is retried like a failed OAuth token request. Return a `*ZerobusError` with `IsRetryable: false` (it may be wrapped) for a permanent failure that should stop recovery. Returning an empty token or one containing a NUL byte is also a permanent failure, and a panic in the supplier is recovered and treated as a permanent failure.
+- Set timeouts on the IdP request (for example `http.Client.Timeout`). The SDK can't interrupt the supplier, and the recovery timeout does not bound it, so a hung call could stall stream creation. While a call is stuck, the stream waits for it instead of starting another one.
+- Arrow Flight streams use `CreateArrowStreamWithFederatedToken`.
+
+See [`examples/json/federated`](examples/json/federated) for a runnable example.
+
+## Persistent Streams (in development)
+
+A persistent stream (Eos) is a durable stream. The server records its identity and its committed offset. A stream can survive a process restart. Use `CreatePersistentStream` to open a new stream, and `ResumePersistentStream` to reconnect to it.
+
+Persistent streams are in development. The API can change in a minor release. Use them for evaluation, not for production workloads that cannot tolerate an API change.
+
+Only JSON and Protocol Buffer records are supported. Avro is not supported.
+
+### Create, save the stream ID, and resume
+
+1. Create the stream.
+2. Save `StreamID()` to durable storage.
+3. Ingest records in a loop, then call `Flush()` once.
+4. Close the stream.
+5. After a restart, call `ResumePersistentStream` with the saved ID.
+6. Read `ResumeWatermark()`. Ingest only the records above it.
+
+```go
+opts := zerobus.DefaultStreamConfigurationOptions()
+opts.RecordType = zerobus.RecordTypeJson
+
+stream, err := sdk.CreatePersistentStream(
+    zerobus.TableProperties{TableName: tableName},
+    clientID,
+    clientSecret,
+    opts,
+)
+if err != nil {
+    log.Fatal(err)
+}
+saveStreamID(stream.StreamID()) // Persist the ID before you ingest.
+
+for _, record := range records {
+    if _, err := stream.IngestRecordOffset(record); err != nil {
+        log.Fatal(err)
+    }
+}
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
+stream.Close()
+```
+
+To resume, pass the saved ID. The resumed stream numbers its offsets from `ResumeWatermark() + 1`:
+
+```go
+resumed, err := sdk.ResumePersistentStream(
+    zerobus.TableProperties{TableName: tableName},
+    savedID,
+    clientID,
+    clientSecret,
+    opts,
+)
+if err != nil {
+    log.Fatal(err)
+}
+defer resumed.Close()
+
+start := 0
+if watermark, ok := resumed.ResumeWatermark(); ok {
+    start = int(watermark) + 1 // Records up to the watermark are committed.
+}
+```
+
+Ingesting a record that the server already committed writes it again. Replay only the records above the watermark.
+
+Use `CreatePersistentStreamWithHeadersProvider` and `ResumePersistentStreamWithHeadersProvider` for a custom `HeadersProvider`.
+
+`StreamPausedMaxWaitTimeMs` has no effect on a persistent stream. After the server sends a close signal, a persistent stream reconnects at once and resumes from the committed offset. If you set the option, the SDK ignores it and logs a warning.
+
+A persistent stream follows the same concurrency rule as `ZerobusStream`: several goroutines can ingest on one stream, but `Close()` must not overlap other calls. Wait for those goroutines to return before you call `Close()`. To confirm that every record was acknowledged, call `Flush()` and check its error before `Close()`.
+
+See [`examples/json/persistent`](examples/json/persistent) for a runnable example.
 
 ## Usage Guide
 
@@ -637,7 +837,10 @@ for partition := 0; partition < 4; partition++ {
                 log.Printf("Failed to ingest: %v", err)
                 continue
             }
-            // Note: stream.Close() will flush all pending records
+        }
+        // The deferred Close() drops its error, so confirm durability here.
+        if err := stream.Flush(); err != nil {
+            log.Printf("partition %d: records not acknowledged: %v", p, err)
         }
     }(p)
 }
@@ -750,7 +953,7 @@ if err := stream.Close(); err != nil {
 | `MaxInflightRequests` | `uint64` | 1,000,000 | Maximum number of in-flight requests |
 | `Recovery` | `bool` | true | Enable automatic stream recovery on failure |
 | `RecoveryTimeoutMs` | `uint64` | 15,000 | Timeout for recovery operations (ms) |
-| `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
+| `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `RecoveryRetries` | `uint32` | 4 | Maximum number of recovery attempts |
 | `FlushTimeoutMs` | `uint64` | 300,000 | Timeout for flush operations (ms) |
 | `ServerLackOfAckTimeoutMs` | `uint64` | 60,000 | Timeout waiting for server acks (ms) |
@@ -809,6 +1012,7 @@ The `examples/` directory contains complete, runnable examples organized by form
 **JSON Examples:**
 - **`examples/json/single/`** - Single record ingestion with JSON
 - **`examples/json/batch/`** - Batch ingestion with JSON
+- **`examples/json/federated/`** - JSON ingestion authenticated with external-IdP federation (Microsoft Entra ID)
 
 **Protocol Buffer Examples:**
 - **`examples/proto/single/`** - Single record ingestion with protobuf
@@ -917,7 +1121,7 @@ if err := stream.Flush(); err != nil {
 | `MaxInflightBatches` | `uint64` | 1,000 | Maximum in-flight batches |
 | `Recovery` | `RecoverySetting` | RecoveryEnabled | Automatic recovery on failure |
 | `RecoveryTimeoutMs` | `uint64` | 15,000 | Timeout per recovery attempt (ms) |
-| `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a server-initiated rotation waits 0.5 to 1.5 times this value |
+| `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; a server-initiated rotation waits 0.5 to 1.5 times this value |
 | `RecoveryRetries` | `uint32` | 4 | Maximum recovery attempts |
 | `ServerLackOfAckTimeoutMs` | `uint64` | 60,000 | Server ack timeout (ms) |
 | `FlushTimeoutMs` | `uint64` | 300,000 | Flush timeout (ms) |
@@ -960,7 +1164,7 @@ The test suite includes:
 ## Best Practices
 
 1. **Reuse SDK Instances** - Create one `ZerobusSdk` per application and reuse for multiple streams
-2. **Always Close Streams** - Use `defer stream.Close()` to ensure all data is flushed
+2. **Always Close Streams** - Use `defer stream.Close()` to release the stream. A deferred `Close()` drops its error, so call `Flush()` and check its error to confirm that every record was acknowledged
 3. **Ingest, then `Flush()`** - `IngestRecordOffset()`/`IngestRecordsOffset()` return as soon as the record is queued and track acknowledgment in the background. The idiomatic flow is to ingest in a loop and call `Flush()` to confirm durability. Use `WaitForOffset()` when a specific record must be confirmed before continuing (acks are ordered, so the last offset confirms the whole group). Just avoid calling `WaitForOffset()` after every record in a tight loop, since that limits throughput to one record per round-trip.
 4. **Choose the Right Ingestion Method**:
    - Use `IngestRecordsOffset()` for high throughput batch ingestion
@@ -1124,10 +1328,42 @@ stream, err := sdk.CreateStreamWithHeadersProvider(
 ```
 
 ```go
+func (sdk *ZerobusSdk) CreateStreamWithFederatedToken(
+    tableProps TableProperties,
+    token *FederatedToken,
+    options *StreamConfigurationOptions,
+) (*ZerobusStream, error)
+```
+
+Creates a new ingestion stream authenticated by external-IdP token federation (for example Microsoft Entra ID). See [External-IdP Federation](#external-idp-federation-eg-entra-id).
+
+```go
 func (sdk *ZerobusSdk) Free()
 ```
 
 Explicitly releases SDK resources. Called automatically by finalizer.
+
+### `FederatedToken`
+
+The federated identity for `CreateStreamWithFederatedToken` and `CreateArrowStreamWithFederatedToken`. Create it with `NewFederatedToken`; a nil or zero-value token fails with a non-retryable error. Immutable and safe for concurrent use.
+
+```go
+func NewFederatedToken(supplier IdpTokenSupplier, opts ...FederatedTokenOption) (*FederatedToken, error)
+```
+
+Creates a `FederatedToken` for account-level federation, or workload identity federation with `WithClientID`. Returns an error if `supplier` is nil or an option is invalid.
+
+```go
+func WithClientID(clientID string) FederatedTokenOption
+```
+
+Selects workload identity federation as the Databricks service principal with the given client ID. The client ID must not be empty.
+
+```go
+type IdpTokenSupplier func() (string, error)
+```
+
+Returns the current external IdP token. Called only on a token cache miss or refresh, from internal SDK threads, so it must be safe for concurrent use. Errors are retryable unless the error is (or wraps) a `*ZerobusError` with `IsRetryable: false`. An empty token, or one containing a NUL byte, is a permanent failure. Set timeouts on the IdP request: the SDK can't interrupt the supplier.
 
 ### `ZerobusStream`
 
@@ -1334,6 +1570,30 @@ Gracefully shuts down the stream, first waiting for all pending records to be ac
 
 Always use `defer stream.Close()` to ensure cleanup even if errors occur.
 
+### `ZerobusPersistentStream`
+
+A durable stream (Eos). In development: the API can change in a minor release. Open one with `ZerobusSdk.CreatePersistentStream`, `CreatePersistentStreamWithHeadersProvider`, `ResumePersistentStream`, or `ResumePersistentStreamWithHeadersProvider`.
+
+| Method | Description |
+|--------|-------------|
+| `StreamID() string` | Returns the durable stream ID. Save it to resume the stream. Captured when the stream opens. |
+| `ResumeWatermark() (int64, bool)` | Returns the committed offset captured when the stream opened, and whether one exists. A new stream returns `false`. A resumed stream numbers its offsets from the watermark plus one. |
+| `IngestRecordOffset(payload interface{}) (int64, error)` | Queues one record and returns its offset. The payload is `[]byte` (Protocol Buffer) or `string` (JSON). Does not wait for the acknowledgment. |
+| `IngestRecordsOffset(records []interface{}) (int64, error)` | Queues a batch and returns one offset for the batch. All records must have the same type. An empty batch returns `-1` and no error. |
+| `WaitForOffset(offset int64) error` | Blocks until the server acknowledges the offset. Acks are ordered, so waiting on the last offset confirms the earlier ones. |
+| `Flush() error` | Blocks until every pending record is acknowledged. |
+| `IsClosed() bool` | Reports whether the stream is closed. A close that has started counts as closed. |
+| `Close() error` | Flushes pending records, then closes and frees the stream. Calling it again returns `nil`. |
+
+Constructors on `ZerobusSdk`:
+
+| Method | Description |
+|--------|-------------|
+| `CreatePersistentStream(tableProps, clientID, clientSecret, options)` | Opens a new stream with OAuth credentials. |
+| `ResumePersistentStream(tableProps, streamID, clientID, clientSecret, options)` | Reconnects to a stream by ID. The ID must not be empty. |
+| `CreatePersistentStreamWithHeadersProvider(tableProps, headersProvider, options)` | Opens a new stream with a custom `HeadersProvider`. |
+| `ResumePersistentStreamWithHeadersProvider(tableProps, streamID, headersProvider, options)` | Reconnects to a stream by ID with a custom `HeadersProvider`. |
+
 ### `RecordAck` (Deprecated)
 
 **Deprecated:** This type is maintained for backwards compatibility only. Use `IngestRecordOffset()` instead of `IngestRecord()` to get the offset directly.
@@ -1374,6 +1634,8 @@ type HeadersProvider interface {
 }
 ```
 
+`GetHeaders` may be called from an internal SDK thread. An error, a header name or value containing a NUL byte, or a panic fails the request, and no headers are sent for it.
+
 **Example implementation:**
 ```go
 type CustomProvider struct{}
@@ -1399,6 +1661,17 @@ type TableProperties struct {
 
 - `TableName` - Full table name (e.g., "catalog.schema.table")
 - `DescriptorProto` - Optional Protocol buffer descriptor loaded from generated files (required for Proto record type, nil for JSON)
+
+### `ProtoSchema`
+
+A table's protobuf schema, built from its Unity Catalog metadata. Safe for concurrent use; `Free` must not overlap other calls. Copies of a `ProtoSchema` share one schema, so `Free` on any of them frees it for all.
+
+| Function or method | Description |
+|--------------------|-------------|
+| `NewProtoSchemaFromUCJSON(ucTableJSON string) (*ProtoSchema, error)` | Builds the schema from the body of `GET /api/2.1/unity-catalog/tables/{full_name}`. |
+| `DescriptorProto() []byte` | Returns a copy of the serialized `DescriptorProto`. Set it as `TableProperties.DescriptorProto`. Nullable fields set `proto3_optional` in a proto2 message, which `protodesc.NewFile` rejects; clear `Proto3Optional` on every field before you build a `protoreflect` descriptor from it. A `MAP` inside a `STRUCT` also needs its map entry renamed; see [Protocol Buffers Without a `.proto` File](#protocol-buffers-without-a-proto-file). |
+| `EncodeJSON(recordJSON string) ([]byte, error)` | Encodes one JSON record to protobuf bytes. See [Protocol Buffers Without a `.proto` File](#protocol-buffers-without-a-proto-file) for the value forms. |
+| `Free()` | Releases the native schema. Calling it again does nothing. |
 
 ### `StreamConfigurationOptions`
 
@@ -1485,6 +1758,15 @@ func (s *ZerobusSdk) CreateArrowStreamWithHeadersProvider(
     tableName string,
     schemaIpcBytes []byte,
     headersProvider HeadersProvider,
+    options *ArrowStreamConfigurationOptions,
+) (*ZerobusArrowStream, error)
+```
+
+```go
+func (s *ZerobusSdk) CreateArrowStreamWithFederatedToken(
+    tableName string,
+    schemaIpcBytes []byte,
+    token *FederatedToken,
     options *ArrowStreamConfigurationOptions,
 ) (*ZerobusArrowStream, error)
 ```

@@ -19,15 +19,75 @@
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `recovery_retries`.
+- Added `create_retries` to `StreamConfigurationOptions` and `ArrowStreamConfigurationOptions`,
+  and `create_retries(n: int)` to `PersistentStreamBuilder`. It bounds retries for a first open
+  separately from reconnects, including stream creation, persistent `build()` and `resume()`,
+  and `recreate_stream()` / `recreate_arrow_stream()`. Before this option, limiting first-open
+  retries meant lowering `recovery_retries` (which also limits reconnect retries) or disabling
+  recovery (no reconnects). With the option unset, the previous behavior remains: the first
+  open follows `recovery_retries` when `recovery=True` and is not retried when `recovery=False`.
+  An integer `n` retries the first open up to `n` times regardless of `recovery`; other
+  non-retryable errors are not retried. While the first open has at least one retry, one
+  auth rejection is retried once after the credential is refreshed (not with a personal
+  access token, which can't be refreshed), and that retry uses one of the retries; with `0`
+  an auth rejection is not retried. Reconnects still follow `recovery` and
+  `recovery_retries`. A retry of a persistent `build()` is not idempotent: if the server
+  creates the stream but the response is lost, the retry creates a second stream. Use
+  `create_retries(0)` on the builder to keep `build()` to one attempt; it also makes
+  `resume()` on that builder a single attempt, so use a builder without it for `resume()`.
+
+- `get_token()` returns the table-scoped OAuth token the SDK uses for its streams,
+  with its expiry, to authenticate Zerobus' other [API
+  protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
+  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
 
 ### Bug Fixes
+
+- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
+  attempt.
+  Migration: the error is now `ZerobusException` instead of
+  `NonRetriableException`; update code that caught `NonRetriableException` for a
+  token 408 or 429.
+
+- A `FederatedToken` whose `idp_token_supplier` returns an empty or
+  whitespace-only string now fails `create_stream` with `NonRetriableException`.
+  Before, the SDK sent an empty `subject_token` to the token endpoint.
+- Behavior change (no API change): `close()`, sync and async, on a stream other than an
+  Arrow Flight stream, persistent streams included, now raises the stream's terminal error
+  when a stream failure, such as a dropped connection with `recovery=False`, closed the
+  stream while records were still unacknowledged. It returned `None`, so a caller that
+  relied on `close()` to flush got no sign that the records were lost. A repeated
+  `close()` returns `None` as before. `get_unacked_records()`, `get_unacked_batches()` and
+  `recreate_stream()` still work after the error. Arrow Flight streams already raised. If
+  your code calls `close()` after handling the stream's failure, expect `close()` to raise
+  that failure once, and make sure other cleanup still runs when it raises
+  ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
 
 ### Documentation
 
 ### Internal Changes
+
+- Added end-to-end tests for `FederatedToken` that call `create_stream` against a
+  mock token endpoint, covering the exchange request in both modes, token caching
+  and isolation, refresh, supplier errors, and token-endpoint errors, on the sync
+  and async SDKs.
+- Added testing-only private `_no_tls` and `_no_auth` hooks to the sync `ZerobusSdk`
+  for the Layer-1 conformance test harness. They work only in a wheel built with
+  `--features testing`; otherwise they raise `ValueError`.
 
 ### Breaking Changes
 
 ### Deprecations
 
 ### API Changes
+
+- Added `create_retries: Optional[int] = None` to `StreamConfigurationOptions` and
+  `ArrowStreamConfigurationOptions`, and `PersistentStreamBuilder.create_retries(n: int)`.
+  The options accept `None` (unset); the builder method takes an integer only. A
+  non-integer value, including `bool`, raises `TypeError`; an integer outside
+  `0..=4294967295` raises `ValueError`.
+- Add `get_token(workspace_url, table_name, client_id, client_secret, workspace_id)`
+  to `zerobus` and `zerobus.sdk.sync`, its async counterpart `zerobus.sdk.aio.get_token`,
+  and the `OAuthToken` dataclass (`access_token`, `expires_at`), whose `repr` omits
+  the access token.

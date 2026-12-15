@@ -292,6 +292,43 @@ func (w *shortSuccessRowWire) SendWithReceipt(
 	return SubmissionReceipt{SubmittedUnits: w.reportRows}, nil
 }
 
+// drainSignalError holds runOnce's pause check after it selects the sender
+// failure, so the test can deliver a receiver error before the partial drain.
+type drainSignalError struct {
+	entered   chan struct{}
+	release   chan struct{}
+	retryable bool
+	once      sync.Once
+}
+
+func (*drainSignalError) Error() string       { return "sender failure" }
+func (e *drainSignalError) IsRetryable() bool { return e.retryable }
+func (e *drainSignalError) As(target any) bool {
+	if _, ok := target.(*pauseSignal); ok {
+		e.once.Do(func() {
+			close(e.entered)
+			<-e.release
+		})
+	}
+	return false
+}
+
+// recvErrorRowWire lets a test release a receiver error without waiting for a
+// real timeout. Closing the wire also unblocks Recv during test cleanup.
+type recvErrorRowWire struct {
+	*partialRowWire
+	recvError chan error
+}
+
+func (w *recvErrorRowWire) Recv() (*rowResponse, error) {
+	select {
+	case err := <-w.recvError:
+		return nil, err
+	case <-w.resps:
+		return nil, io.EOF
+	}
+}
+
 // authRejectingRowWire delivers a definitive server rejection from the Recv that
 // teardown unblocks, the way gRPC carries a status after Send has already failed.
 type authRejectingRowWire struct {
@@ -957,7 +994,7 @@ func TestHookProtocolImpossibleReceiptIsTerminal(t *testing.T) {
 	tests := []struct {
 		name    string
 		wire    func() WireStream[*rowPayload, *rowResponse]
-		release func(WireStream[*rowPayload, *rowResponse])
+		release func(*testing.T, WireStream[*rowPayload, *rowResponse])
 		wantErr string
 	}{
 		{
@@ -965,7 +1002,7 @@ func TestHookProtocolImpossibleReceiptIsTerminal(t *testing.T) {
 			wire: func() WireStream[*rowPayload, *rowResponse] {
 				return newOverReportingRowWire()
 			},
-			release: func(w WireStream[*rowPayload, *rowResponse]) {
+			release: func(_ *testing.T, w WireStream[*rowPayload, *rowResponse]) {
 				over := w.(*overReportingRowWire)
 				<-over.started
 				close(over.release)
@@ -978,7 +1015,13 @@ func TestHookProtocolImpossibleReceiptIsTerminal(t *testing.T) {
 			wire: func() WireStream[*rowPayload, *rowResponse] {
 				return &shortSuccessRowWire{rowWire: newRowWire(), reportRows: 1}
 			},
-			release: func(WireStream[*rowPayload, *rowResponse]) {},
+			release: func(t *testing.T, w WireStream[*rowPayload, *rowResponse]) {
+				// Acknowledge the reported prefix so the drain finishes on
+				// progress instead of racing two equal timeout values.
+				wire := w.(*shortSuccessRowWire)
+				wire.nextSend(t)
+				wire.ackRows(1)
+			},
 			wantErr: "of 2 units submitted",
 		},
 	}
@@ -999,7 +1042,7 @@ func TestHookProtocolImpossibleReceiptIsTerminal(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("IngestBatch: %v", err)
 			}
-			tc.release(first)
+			tc.release(t, first)
 
 			waitCondition(t, cs.IsClosed, 5*time.Second)
 			err := cs.terminalErr()
@@ -1017,6 +1060,94 @@ func TestHookProtocolImpossibleReceiptIsTerminal(t *testing.T) {
 			}
 			if got := len(second.sends); got != 0 {
 				t.Errorf("second connection received %d sends, want 0", got)
+			}
+		})
+	}
+}
+
+// TestHookProtocolPartialFailureReceiverArbitration drives the receiver error
+// after the supervisor has selected a partial-send failure, without timer races.
+func TestHookProtocolPartialFailureReceiverArbitration(t *testing.T) {
+	tests := []struct {
+		name            string
+		senderRetryable bool
+		receiverErr     error
+		wantSender      bool
+	}{
+		{
+			name:        "terminal sender and retryable receiver",
+			receiverErr: errors.New("receiver disconnected"),
+			wantSender:  true,
+		},
+		{
+			name:        "terminal server rejection takes precedence",
+			receiverErr: status.Error(codes.Unauthenticated, "expired credentials"),
+		},
+		{
+			name:            "retryable sender and receiver",
+			senderRetryable: true,
+			receiverErr:     errors.New("receiver disconnected"),
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sendErr := &drainSignalError{
+				entered: make(chan struct{}), release: make(chan struct{}),
+				retryable: tc.senderRetryable,
+			}
+			wire := &recvErrorRowWire{
+				partialRowWire: &partialRowWire{
+					rowWire: newRowWire(), submitRows: 1, failWith: sendErr,
+				},
+				recvError: make(chan error),
+			}
+			opener := newRowOpener(wire, newRowWire())
+			cfg := rowConfig()
+			cfg.Recovery = RecoveryEnabled
+			if tc.senderRetryable {
+				// Inspect the receiver cause without a reconnect consuming it.
+				cfg.Recovery = RecoveryDisabled
+			}
+			cs := newRowStream(t, cfg, opener)
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(sendErr.release) }) }
+			t.Cleanup(release)
+
+			if _, err := cs.IngestBatch(context.Background(), [][]byte{
+				[]byte("r0"), []byte("r1"),
+			}); err != nil {
+				t.Fatalf("IngestBatch: %v", err)
+			}
+			select {
+			case <-sendErr.entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("sender failure did not reach the supervisor")
+			}
+			select {
+			case wire.recvError <- tc.receiverErr:
+			case <-time.After(5 * time.Second):
+				t.Fatal("receiver did not accept the injected error")
+			}
+			release()
+
+			select {
+			case <-cs.done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("stream did not terminate")
+			}
+			err := cs.terminalErr()
+			want := tc.receiverErr
+			if tc.wantSender {
+				want = sendErr
+			}
+			if !errors.Is(err, want) {
+				t.Fatalf("terminal error = %v, want cause %v", err, want)
+			}
+			if tc.wantSender && isRetryable(err) {
+				t.Errorf("terminal sender failure became retryable: %v", err)
+			}
+			if got := opener.count(); got != 1 {
+				t.Errorf("opened %d connections, want 1", got)
 			}
 		})
 	}

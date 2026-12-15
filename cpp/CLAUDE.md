@@ -110,6 +110,9 @@ When using a custom `HeadersProvider`:
   allocator without checking `zerobus_free_headers` in the FFI crate.
 - Exceptions thrown from `get_headers()` are caught and surfaced as a
   headers-provider error; they never cross the FFI boundary as C++ exceptions.
+  A `ZerobusException` with `is_retryable()` true goes through
+  `zerobus_alloc_retryable_error_message` and is retried; any other exception
+  is permanent.
 
 ### Ack callback
 

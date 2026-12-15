@@ -2,8 +2,10 @@ package com.databricks.zerobus;
 
 import com.google.protobuf.Message;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.slf4j.Logger;
@@ -198,6 +200,31 @@ public class ZerobusSdk implements AutoCloseable {
     return new ZerobusSdkBuilder();
   }
 
+  /**
+   * TESTING ONLY. Creates an SDK that connects over plaintext gRPC (no TLS) to an {@code http://}
+   * endpoint, for conformance harnesses and local tests against a mock server. Requires a native
+   * library built with the {@code testing} cargo feature; otherwise a {@link ZerobusException} is
+   * thrown when the native handle is created.
+   *
+   * @param serverEndpoint Plaintext endpoint, e.g. {@code http://127.0.0.1:50051}.
+   * @return a new SDK instance. Call {@link #close()} when done.
+   * @throws ZerobusException if the native SDK cannot be created (for example, the native library
+   *     was built without the {@code testing} feature)
+   */
+  static ZerobusSdk forTestingNoTls(String serverEndpoint) throws ZerobusException {
+    long handle = nativeCreateNoTls(serverEndpoint);
+    if (handle == 0) {
+      throw new ZerobusException("Failed to create native SDK instance");
+    }
+    return new ZerobusSdk(handle, serverEndpoint, "");
+  }
+
+  private ZerobusSdk(long handle, String serverEndpoint, String unityCatalogEndpoint) {
+    this.nativeHandle = handle;
+    this.serverEndpoint = serverEndpoint;
+    this.unityCatalogEndpoint = unityCatalogEndpoint;
+  }
+
   // ==================== Stream Builder ====================
 
   /**
@@ -229,6 +256,35 @@ public class ZerobusSdk implements AutoCloseable {
    */
   public PersistentStreamBuilder persistentStreamBuilder() {
     return new PersistentStreamBuilder(this);
+  }
+
+  // ==================== OAuth Token ====================
+
+  /**
+   * Fetches the table-scoped OAuth token the SDK uses for its streams, e.g. for a Kafka client's
+   * SASL/OAUTHBEARER. Every call mints a new token. Blocks for at most 30 seconds.
+   *
+   * @throws NullPointerException if any argument is null
+   * @throws NonRetriableException if the input is invalid or the request is rejected
+   * @throws ZerobusException if the token endpoint fails or times out
+   */
+  public static OAuthToken getToken(
+      String workspaceUrl,
+      String tableName,
+      String clientId,
+      String clientSecret,
+      String workspaceId)
+      throws ZerobusException {
+    Objects.requireNonNull(workspaceUrl, "workspaceUrl");
+    Objects.requireNonNull(tableName, "tableName");
+    Objects.requireNonNull(clientId, "clientId");
+    Objects.requireNonNull(clientSecret, "clientSecret");
+    Objects.requireNonNull(workspaceId, "workspaceId");
+    long[] expiresAtOut = new long[1];
+    String accessToken =
+        nativeGetToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId, expiresAtOut);
+    Instant expiresAt = expiresAtOut[0] == 0 ? null : Instant.ofEpochMilli(expiresAtOut[0]);
+    return new OAuthToken(accessToken, expiresAt);
   }
 
   // ==================== Proto Stream Creation ====================
@@ -1192,6 +1248,16 @@ public class ZerobusSdk implements AutoCloseable {
           options,
           formatCode);
     }
+    if (headersProvider instanceof PatAuthHeadersProvider) {
+      return nativeCreateStreamWithPat(
+          sdkHandle,
+          tableName,
+          descriptorProto,
+          avroSchemaJson,
+          ((PatAuthHeadersProvider) headersProvider).token(),
+          options,
+          formatCode);
+    }
     if (headersProvider == null) {
       return nativeCreateStream(
           sdkHandle,
@@ -1260,7 +1326,19 @@ public class ZerobusSdk implements AutoCloseable {
       boolean connectionPerStream,
       TlsOptions tlsOptions);
 
+  // TESTING ONLY: see forTestingNoTls(). Requires the `testing` feature on zerobus-jni.
+  private static native long nativeCreateNoTls(String serverEndpoint);
+
   private static native void nativeDestroy(long handle);
+
+  private static native String nativeGetToken(
+      String workspaceUrl,
+      String tableName,
+      String clientId,
+      String clientSecret,
+      String workspaceId,
+      long[] expiresAtOut)
+      throws ZerobusException;
 
   private native CompletableFuture<Long> nativeCreateStream(
       long sdkHandle,
@@ -1291,6 +1369,15 @@ public class ZerobusSdk implements AutoCloseable {
       IdpTokenSupplier idpTokenSupplier,
       String federatedClientId,
       String cacheIdentity,
+      Object options,
+      int formatCode);
+
+  private native CompletableFuture<Long> nativeCreateStreamWithPat(
+      long sdkHandle,
+      String tableName,
+      byte[] descriptorProto,
+      String avroSchemaJson,
+      String token,
       Object options,
       int formatCode);
 

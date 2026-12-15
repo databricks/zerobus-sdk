@@ -190,3 +190,17 @@ jobs:
         run: |
           mvn --batch-mode clean test -DskipTests
           mvn --batch-mode surefire:test "-Dprotobuf.version=3.25.9"
+      # Conformance harness build, one Linux entry only. Runs after the tests, so re-staging the
+      # `testing` JNI library cannot affect what `mvn test` loaded.
+      - name: Build conformance harness
+        if: matrix.os == 'linux-ubuntu-latest' && matrix.javaVersion == '21' && matrix.protobufVersion == '4.33.0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd ../rust && cargo build --release -p zerobus-jni --features testing,avro)
+          cp ../rust/target/release/libzerobus_jni.so src/main/resources/native/linux-x86_64/
+          # The project <version> is the first <version> in java/pom.xml (no parent POM).
+          sdk_version=$(sed -n 's:^  <version>\(.*\)</version>$:\1:p' pom.xml | head -n1)
+          [ -n "$sdk_version" ] || { echo "could not read the SDK version from java/pom.xml"; exit 1; }
+          mvn --batch-mode -q install -DskipTests -Dgpg.skip=true -Dzerobus.skipNativeLibCheck=true
+          mvn --batch-mode -q -f ../conformance/harness/java/pom.xml package "-Dzerobus.sdk.version=$sdk_version"

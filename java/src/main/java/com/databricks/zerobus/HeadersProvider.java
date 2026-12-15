@@ -6,9 +6,9 @@ import java.util.Map;
  * Supplies custom request headers for a Zerobus stream.
  *
  * <p>Implement this interface to use authentication other than the built-in OAuth client
- * credentials flow, such as a personal access token or a token from a custom identity provider.
- * Implementations must include the {@code authorization} and {@code
- * x-databricks-zerobus-table-name} headers.
+ * credentials flow, such as a token from a custom identity provider. For a personal access token,
+ * use {@link StreamBuilder#personalAccessToken(String)} instead. Implementations must include the
+ * {@code authorization} and {@code x-databricks-zerobus-table-name} headers.
  *
  * <pre>{@code
  * HeadersProvider provider = () -> {

@@ -73,6 +73,12 @@ Run from `java/`:
   - `PersistentStreamBuilder` keeps its shared settings in a `StreamBuilder`, so setter validation
     and `StreamConfigurationOptions` are the same as for ephemeral streams. JSON and protobuf only,
     with OAuth or a `HeadersProvider`; no federated auth.
+- **PAT auth (Private Preview; needs server-side enablement, not available for Arrow Flight yet)** —
+  `StreamBuilder.personalAccessToken(token)`. Compiled in: `rust/jni/Cargo.toml` enables the SDK's
+  `pat-auth` feature on its dependency, so there is no JNI feature to pass. The token is carried as
+  the internal `PatAuthHeadersProvider` (like `FederatedAuthHeadersProvider`) so `recreateStream`
+  reuses it, and `ZerobusSdk` routes it to `nativeCreateStreamWithPat`. `ArrowStreamBuilder.build()`
+  rejects it before any native call.
 
 ## FFI boundary: JNI
 

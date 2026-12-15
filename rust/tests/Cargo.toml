@@ -13,6 +13,10 @@ name = "oauth_token_tests"
 path = "src/oauth_token_tests.rs"
 
 [[test]]
+name = "federated_token_tests"
+path = "src/federated_token_tests.rs"
+
+[[test]]
 name = "proxy_tests"
 path = "src/proxy_tests.rs"
 
@@ -29,12 +33,24 @@ name = "persistent_stream_tests"
 path = "src/persistent_stream_tests.rs"
 
 [[test]]
+name = "unary_tests"
+path = "src/unary_tests.rs"
+
+[[test]]
+name = "unary_live_tests"
+path = "src/unary_live_tests.rs"
+
+[[test]]
 name = "arrow_tests"
 path = "src/arrow_tests.rs"
 
 [[test]]
 name = "arrow_c_data_ffi_tests"
 path = "src/arrow_c_data_ffi_tests.rs"
+
+[[test]]
+name = "persistent_ffi_tests"
+path = "src/persistent_ffi_tests.rs"
 
 [dependencies]
 async-trait.workspace = true
@@ -49,7 +65,6 @@ tonic-types.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 databricks-zerobus-ingest-sdk = { path = "../sdk", features = ["testing", "test-hooks", "arrow-flight", "internal-arrow-c-data", "zeroparser", "eos", "pat-auth"] }
-zerobus-ffi = { path = "../ffi" }
 zerobus-test-support = { path = "../test-support" }
 
 # Arrow Flight test dependencies
@@ -67,3 +82,9 @@ rcgen = "0.13"
 time = "=0.3.36"
 tempfile.workspace = true
 tokio-rustls.workspace = true
+
+# A dev-dependency so that only test builds turn on the FFI's `pat-auth` and
+# `eos`; as a normal dependency it would also turn them on in
+# `cargo build --workspace`.
+[dev-dependencies]
+zerobus-ffi = { path = "../ffi", features = ["pat-auth", "eos"] }

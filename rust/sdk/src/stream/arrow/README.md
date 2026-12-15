@@ -227,6 +227,12 @@ retries; the client buffers everything while it waits.
 
 ## Recovery and replay
 
+The first open, in `ZerobusArrowStream::new` (`build_arrow()`), is not recovery: it
+runs before the supervisor starts. It retries up to `create_retries` times when that
+is set, even with `recovery` off. Unset, it retries up to `recovery_retries` times
+when `recovery` is on and not at all when it is off. Reconnects after that always
+follow `recovery` and `recovery_retries`.
+
 Only the supervisor reconnects or publishes a replacement sender.
 
 On a retryable active failure:
@@ -235,7 +241,8 @@ On a retryable active failure:
 2. Wait the backoff unless explicit close interrupts it. It is
    `recovery_backoff_ms` plus random jitter of up to the same amount, and at least
    the server's `RetryInfo` delay when the failure was a `ResourceExhausted`
-   rejection that carried one (`crate::backoff`). The first attempt after a clean
+   rejection that carried one, or the token endpoint's `Retry-After` when the
+   failure was a token 408 or 429 (`crate::backoff`). The first attempt after a clean
    server rotation instead waits a random 0 to 250 ms (at most
    `recovery_backoff_ms`); an attempt that fails is a transient failure, so the
    next attempt waits the full backoff.

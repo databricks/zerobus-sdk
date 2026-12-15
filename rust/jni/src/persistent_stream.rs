@@ -118,6 +118,10 @@ fn apply_auth(
         JniStreamAuth::Federated { .. } => Err(ZerobusError::InvalidArgument(
             "persistent streams do not support federated authentication".to_string(),
         )),
+        // Not reachable from Java: the persistent builder has no PAT setter.
+        JniStreamAuth::PersonalAccessToken { .. } => Err(ZerobusError::InvalidArgument(
+            "persistent streams do not support personal access token authentication".to_string(),
+        )),
     }
 }
 
