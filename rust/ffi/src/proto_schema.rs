@@ -168,6 +168,17 @@ pub extern "C" fn zerobus_proto_schema_encode_json(
     out_len: *mut usize,
     result: *mut CResult,
 ) -> bool {
+    // Initialize outputs before ffi_guard, which returns early on a too-small
+    // `result`, so every failure path leaves them null/0: a caller that frees on
+    // failure then hits a no-op rather than a stale or uninitialized pointer.
+    unsafe {
+        if !out_data.is_null() {
+            *out_data = ptr::null_mut();
+        }
+        if !out_len.is_null() {
+            *out_len = 0;
+        }
+    }
     ffi_guard(result, false, move || {
         if out_data.is_null() || out_len.is_null() {
             write_error_code(
@@ -177,13 +188,6 @@ pub extern "C" fn zerobus_proto_schema_encode_json(
                 ZEROBUS_ERROR_INVALID_POINTER,
             );
             return false;
-        }
-        // Initialize outputs up front so every failure path leaves them null/0 — a
-        // caller that frees on failure then hits a no-op rather than a stale or
-        // uninitialized pointer.
-        unsafe {
-            *out_data = ptr::null_mut();
-            *out_len = 0;
         }
 
         // SAFETY: caller upholds the handle contract — a valid handle not freed for

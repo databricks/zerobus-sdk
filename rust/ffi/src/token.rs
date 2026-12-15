@@ -34,6 +34,13 @@ pub extern "C" fn zerobus_get_token(
     out_token: *mut CZerobusToken,
     result: *mut CResult,
 ) -> bool {
+    // Zero the token before ffi_guard, which returns early on a too-small
+    // `result`, so every failure leaves it zeroed.
+    if !out_token.is_null() {
+        unsafe {
+            *out_token = CZerobusToken::empty();
+        }
+    }
     ffi_guard(result, false, move || {
         if out_token.is_null() {
             write_error_code(
@@ -43,9 +50,6 @@ pub extern "C" fn zerobus_get_token(
                 ZEROBUS_ERROR_INVALID_POINTER,
             );
             return false;
-        }
-        unsafe {
-            *out_token = CZerobusToken::empty();
         }
 
         match unsafe {
@@ -297,6 +301,21 @@ pub(crate) mod token_tests {
         assert!(message.contains("401"));
         assert!(token.access_token.is_null());
         assert_eq!(token.expires_at_unix_ms, 0);
+        zerobus_free_error_message(result.error_message);
+    }
+
+    #[test]
+    fn throttled_request_is_retryable_token_unavailable() {
+        let url = serve_once("429 Too Many Requests", "{}");
+        let (ok, token, result) = get_token(&url);
+
+        assert!(!ok && !result.success && result.is_retryable);
+        assert_eq!(
+            result.error_code,
+            crate::ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE
+        );
+        assert_eq!(result.grpc_code, -1);
+        assert!(token.access_token.is_null());
         zerobus_free_error_message(result.error_message);
     }
 }
