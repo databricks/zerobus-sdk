@@ -180,9 +180,9 @@ static void empty_headers(void *user_data, CHeaders *out) {
 
 External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
 (or the Arrow equivalent). Its token callback fills a zeroed `CIdpToken` output
-buffer. The SDK sets `struct_size` to the buffer size. Write only complete
-fields that fit, and set `struct_size` to the size written, at most the supplied
-size. The minimum is the end of `is_retryable`. An invalid returned size fails
+buffer. The SDK sets `struct_size` to the buffer size, at most 4096 bytes.
+Write only complete fields that fit, and set `struct_size` to the size written,
+at most the supplied size. The minimum is the end of `is_retryable`. An invalid returned size fails
 with a non-retryable error; cleanup uses only complete fields covered by the
 returned size, capped at the supplied size. Allocate `token` and `error_message`
 with `zerobus_alloc_cstring`; the SDK takes ownership and frees them.
