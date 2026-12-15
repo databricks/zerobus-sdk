@@ -3072,6 +3072,36 @@ fn test_idp_token_callback_unchanged_size_and_invalid_bool() {
         .contains("CIdpToken.is_retryable is 2; expected 0 or 1"));
 }
 
+#[test]
+fn test_idp_token_callback_rejects_nonzero_reserved0_it_covers() {
+    use crate::federated::{CallbackIdpTokenSupplier, CIDP_TOKEN_MIN_SIZE};
+    use std::ffi::c_void;
+
+    // Sets a token and a non-zero last reserved byte; `user_data` holds the
+    // struct_size to return.
+    extern "C" fn dirty_reserved(user_data: *mut c_void, out: *mut CIdpToken) {
+        unsafe {
+            (*out).token = zerobus_alloc_cstring(b"token".as_ptr(), 5);
+            (*out).reserved0[6] = 1;
+            (*out).struct_size = user_data as usize;
+        }
+    }
+    let full = std::mem::size_of::<CIdpToken>();
+    let owner = CallbackIdpTokenSupplier::new(dirty_reserved, full as *mut c_void, None);
+    let error = owner.get_token().unwrap_err();
+    assert!(!error.is_retryable());
+    assert!(error
+        .to_string()
+        .contains("CIdpToken.reserved0 is not zero; leave it 0"));
+
+    // A returned size that ends before the dirty byte does not cover it.
+    let owner = CallbackIdpTokenSupplier::new(dirty_reserved, (full - 1) as *mut c_void, None);
+    assert_eq!(owner.get_token().unwrap(), "token");
+    let owner =
+        CallbackIdpTokenSupplier::new(dirty_reserved, CIDP_TOKEN_MIN_SIZE as *mut c_void, None);
+    assert_eq!(owner.get_token().unwrap(), "token");
+}
+
 // ========================================================================
 // zerobus_free_headers tests
 // ========================================================================
