@@ -12,8 +12,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Unit tests for {@link NativeLoader} platform-identifier resolution and the {@code zerobus.libc}
- * override.
+ * Unit tests for {@link NativeLoader} platform-identifier resolution, package-property cleanup, and
+ * the {@code zerobus.libc} override.
  *
  * <p>The libc override paths are Linux-specific; non-Linux hosts skip those tests via {@link
  * org.junit.jupiter.api.Assumptions#assumeTrue}.
@@ -53,6 +53,13 @@ public class NativeLoaderTest {
     } else {
       System.setProperty("zerobus.libc", savedOverride);
     }
+  }
+
+  @Test
+  void packagePropertyIsClearedAfterLoading() {
+    assertTrue(
+        System.getProperties().stringPropertyNames().stream()
+            .noneMatch(name -> name.startsWith("zerobus.jni.package.")));
   }
 
   @Test

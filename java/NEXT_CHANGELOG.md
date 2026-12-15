@@ -6,6 +6,11 @@
 
 ### New Features and Improvements
 
+- Support relocating the entire `com.databricks.zerobus` Java package with a shading tool. The
+  relocated classes register their native methods at load time and extract their bundled JNI
+  library to a unique temporary file, allowing relocated and unrelocated copies to coexist in one
+  JVM. Requires JNI ABI version 6 or later; see the README's Shading section.
+
 ### Bug Fixes
 
 - Behavior change (no API change): `close()` on a stream other than an Arrow Flight
@@ -33,8 +38,9 @@
 
 - Added a testing-only `nativeCreateNoTls` JNI export (plaintext, behind the JNI
   `testing` feature), reached only by the conformance harness via the
-  package-private `ZerobusSdk.forTestingNoTls`. The native ABI version is now 5;
-  release a `jni/v*` build from this source before the next Java release.
+  package-private `ZerobusSdk.forTestingNoTls`. The native ABI version is now 6; release a
+  matching JNI library before using a custom native build with this Java SDK. The published Java
+  JAR bundles the matching library.
 
 ### Breaking Changes
 

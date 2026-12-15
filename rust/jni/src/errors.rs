@@ -320,8 +320,8 @@ mod tests {
     /// Every `Java_*` export must run its body through `guard` / `guard_or`, so a
     /// panic becomes a Java exception instead of aborting the JVM. A thin wrapper
     /// that only calls another `Java_*` export may skip it, marked with
-    /// `FORWARDS_MARKER` above it. `JNI_OnLoad` / `JNI_OnUnload` are not `Java_*`
-    /// exports and are not checked.
+    /// `FORWARDS_MARKER` above it. Exports with Java declarations must also appear in the
+    /// registration table; `JNI_OnLoad` / `JNI_OnUnload` are not checked.
     #[test]
     fn jni_exports_use_the_guard() {
         let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -332,6 +332,9 @@ mod tests {
         let mut violations = Vec::new();
         for path in files {
             let file_name = path.strip_prefix(&src_dir).unwrap().display().to_string();
+            if file_name == "test_helper.rs" && !cfg!(feature = "test-helpers") {
+                continue;
+            }
             let content = fs::read_to_string(&path).unwrap();
             let lines: Vec<&str> = content.lines().collect();
             for (i, line) in lines.iter().enumerate() {
@@ -339,6 +342,24 @@ mod tests {
                     continue;
                 }
                 exports += 1;
+                let export_name = line
+                    .split_once("fn ")
+                    .map(|(_, name)| name)
+                    .unwrap()
+                    .split(['<', '('])
+                    .next()
+                    .unwrap()
+                    .trim();
+                if crate::registration::java_declares_native_export(export_name)
+                    && !crate::registration::contains_export(export_name)
+                {
+                    violations.push(format!(
+                        "  {}:{}: {} is not in the RegisterNatives table",
+                        file_name,
+                        i + 1,
+                        export_name
+                    ));
+                }
 
                 // The body starts after the first `{` (signatures contain no braces);
                 // its first expression must be the guard call.

@@ -147,16 +147,21 @@ fn native_test_find_class_from_daemon_thread_cached<'local>(
             };
 
             let cache = get_class_cache();
-            let cached_ref = match class_name_str.as_str() {
-                "com/databricks/zerobus/ZerobusException" => Some(&cache.zerobus_exception_class),
-                "com/databricks/zerobus/NonRetriableException" => {
-                    Some(&cache.non_retriable_exception_class)
-                }
-                "java/lang/Long" => Some(&cache.long_class),
-                "java/util/concurrent/CompletableFuture" => Some(&cache.completable_future_class),
-                "java/util/ArrayList" => Some(&cache.array_list_class),
-                "com/databricks/zerobus/EncodedBatch" => Some(&cache.encoded_batch_class),
-                _ => None,
+            let cached_ref = if class_name_str == format!("{}/ZerobusException", cache.java_package)
+            {
+                Some(&cache.zerobus_exception_class)
+            } else if class_name_str == format!("{}/NonRetriableException", cache.java_package) {
+                Some(&cache.non_retriable_exception_class)
+            } else if class_name_str == "java/lang/Long" {
+                Some(&cache.long_class)
+            } else if class_name_str == "java/util/concurrent/CompletableFuture" {
+                Some(&cache.completable_future_class)
+            } else if class_name_str == "java/util/ArrayList" {
+                Some(&cache.array_list_class)
+            } else if class_name_str == format!("{}/EncodedBatch", cache.java_package) {
+                Some(&cache.encoded_batch_class)
+            } else {
+                None
             };
 
             match cached_ref {
@@ -606,4 +611,42 @@ fn native_test_federated_provider_supplier_error<'local>(
     });
 
     test_result(&mut env, result)
+}
+
+/// Return the method names and descriptors registered by this library instance.
+#[no_mangle]
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestRegisteredMethods<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> JObject<'local> {
+    guard(env, |mut env| {
+        let methods = crate::registration::registered_native_methods();
+        let array = match env.new_object_array(
+            methods.len() as jint,
+            "java/lang/String",
+            JObject::null(),
+        ) {
+            Ok(array) => array,
+            Err(error) => {
+                let _ = env.throw_new("java/lang/IllegalStateException", error.to_string());
+                return JObject::null();
+            }
+        };
+        for (index, method) in methods.iter().enumerate() {
+            let value = match env.new_string(method) {
+                Ok(value) => value,
+                Err(error) => {
+                    let _ = env.throw_new("java/lang/IllegalStateException", error.to_string());
+                    return JObject::null();
+                }
+            };
+            if let Err(error) = env.set_object_array_element(&array, index as jint, value) {
+                let _ = env.throw_new("java/lang/IllegalStateException", error.to_string());
+                return JObject::null();
+            }
+        }
+        array.into()
+    })
 }

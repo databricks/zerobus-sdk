@@ -26,8 +26,8 @@ use jni::JNIEnv;
 use std::sync::Arc;
 
 /// Native ABI version; bump in lockstep with Java's `NativeLoader.EXPECTED_NATIVE_ABI` whenever
-/// native method signatures change, so a stale library is rejected at load.
-const NATIVE_ABI_VERSION: jint = 5;
+/// native signatures or registration behavior changes, so a stale library is rejected at load.
+const NATIVE_ABI_VERSION: jint = 6;
 
 /// # JNI Signature
 /// ```java

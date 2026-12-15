@@ -264,6 +264,15 @@
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-jar-plugin</artifactId>
         <version>3.3.0</version>
+        <executions>
+          <execution>
+            <id>create-relocation-test-input</id>
+            <goals>
+              <goal>jar</goal>
+            </goals>
+            <phase>process-test-classes</phase>
+          </execution>
+        </executions>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
@@ -347,6 +356,44 @@
                   </excludes>
                 </filter>
               </filters>
+            </configuration>
+          </execution>
+          <execution>
+            <id>shade-relocated-test-sdk</id>
+            <goals>
+              <goal>shade</goal>
+            </goals>
+            <phase>process-test-classes</phase>
+            <configuration>
+              <outputFile>${project.build.directory}/${project.build.finalName}-shaded-test.jar</outputFile>
+              <createDependencyReducedPom>false</createDependencyReducedPom>
+              <relocations>
+                <relocation>
+                  <pattern>com.databricks.zerobus</pattern>
+                  <shadedPattern>shaded.com.databricks.zerobus</shadedPattern>
+                </relocation>
+              </relocations>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>exec-maven-plugin</artifactId>
+        <version>3.5.0</version>
+        <executions>
+          <execution>
+            <id>run-relocated-native-test</id>
+            <goals>
+              <goal>java</goal>
+            </goals>
+            <phase>test</phase>
+            <configuration>
+              <mainClass>com.databricks.zerobus.RelocatedSdkTestRunner</mainClass>
+              <classpathScope>test</classpathScope>
+              <arguments>
+                <argument>${project.build.directory}/${project.build.finalName}-shaded-test.jar</argument>
+              </arguments>
             </configuration>
           </execution>
         </executions>

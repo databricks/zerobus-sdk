@@ -171,7 +171,7 @@ jobs:
       - name: Build with Maven
         shell: bash
         run: mvn clean compile "-Dprotobuf.version=${{ matrix.protobufVersion }}"
-      - name: Run tests
+      - name: Run tests and relocated SDK integration test
         shell: bash
         run: mvn test "-Dprotobuf.version=${{ matrix.protobufVersion }}"
       - name: Upload test results

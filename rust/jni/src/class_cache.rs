@@ -15,9 +15,11 @@ use std::sync::OnceLock;
 
 /// Cached JNI class references, populated during `JNI_OnLoad`.
 pub struct CachedClasses {
-    /// `com.databricks.zerobus.ZerobusException`
+    /// Internal package path for this library instance, with `/` separators.
+    pub java_package: String,
+    /// The SDK's `ZerobusException` class.
     pub zerobus_exception_class: GlobalRef,
-    /// `com.databricks.zerobus.NonRetriableException`
+    /// The SDK's `NonRetriableException` class.
     pub non_retriable_exception_class: GlobalRef,
     /// `java.lang.Error`
     pub error_class: GlobalRef,
@@ -29,9 +31,9 @@ pub struct CachedClasses {
     pub completable_future_class: GlobalRef,
     /// `java.util.ArrayList`
     pub array_list_class: GlobalRef,
-    /// `com.databricks.zerobus.EncodedBatch`
+    /// The SDK's `EncodedBatch` class.
     pub encoded_batch_class: GlobalRef,
-    /// `com.databricks.zerobus.CallbackExceptionLogger`
+    /// The SDK's `CallbackExceptionLogger` class.
     pub callback_exception_logger_class: GlobalRef,
 }
 
@@ -39,22 +41,21 @@ static CLASS_CACHE: OnceLock<CachedClasses> = OnceLock::new();
 
 /// Initialize the class cache. Must be called during `JNI_OnLoad` while the
 /// correct classloader is active.
-pub fn init_class_cache(env: &mut JNIEnv) -> Result<(), String> {
+pub fn init_class_cache(env: &mut JNIEnv, package_name: &str) -> Result<(), String> {
+    let sdk_class = |name: &str| format!("{}/{}", package_name, name);
     let cache = CachedClasses {
-        zerobus_exception_class: find_and_cache(env, "com/databricks/zerobus/ZerobusException")?,
-        non_retriable_exception_class: find_and_cache(
-            env,
-            "com/databricks/zerobus/NonRetriableException",
-        )?,
+        java_package: package_name.to_string(),
+        zerobus_exception_class: find_and_cache(env, &sdk_class("ZerobusException"))?,
+        non_retriable_exception_class: find_and_cache(env, &sdk_class("NonRetriableException"))?,
         error_class: find_and_cache(env, "java/lang/Error")?,
         illegal_state_exception_class: find_and_cache(env, "java/lang/IllegalStateException")?,
         long_class: find_and_cache(env, "java/lang/Long")?,
         completable_future_class: find_and_cache(env, "java/util/concurrent/CompletableFuture")?,
         array_list_class: find_and_cache(env, "java/util/ArrayList")?,
-        encoded_batch_class: find_and_cache(env, "com/databricks/zerobus/EncodedBatch")?,
+        encoded_batch_class: find_and_cache(env, &sdk_class("EncodedBatch"))?,
         callback_exception_logger_class: find_and_cache(
             env,
-            "com/databricks/zerobus/CallbackExceptionLogger",
+            &sdk_class("CallbackExceptionLogger"),
         )?,
     };
 
@@ -103,12 +104,11 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    /// Files that are allowed to call find_class / throw_new (the cache itself and test code).
-    const LINT_EXCLUDED: &[&str] = &["class_cache.rs", "test_helper.rs"];
+    /// Files that resolve classes outside the runtime class cache.
+    const LINT_EXCLUDED: &[&str] = &["class_cache.rs", "registration.rs", "test_helper.rs"];
 
-    /// Any new `find_class` call must go through the cache. If you're adding a new
-    /// class lookup, add it to `CachedClasses` in class_cache.rs and use
-    /// `as_jclass(&get_class_cache().your_field)` instead of `env.find_class(...)`.
+    /// Runtime class lookups must go through the cache. `registration.rs` resolves declaring
+    /// classes only while the library is loading and binds methods before runtime calls begin.
     #[test]
     fn no_find_class_outside_cache() {
         let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -138,8 +138,8 @@ mod tests {
 
         assert!(
             violations.is_empty(),
-            "\nFound find_class() outside class_cache.rs / test_helper.rs.\n\
-             Add the class to CachedClasses and use as_jclass(&get_class_cache().field) instead.\n\n{}\n",
+            "\nFound find_class() outside the class cache, JNI registration, or test helper.\n\
+             Add runtime classes to CachedClasses and use as_jclass(&get_class_cache().field).\n\n{}\n",
             violations.join("\n")
         );
     }

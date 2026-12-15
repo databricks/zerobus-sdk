@@ -42,13 +42,12 @@ public final class NativeLoader {
   private static final String LIBRARY_NAME = "zerobus_jni";
   private static final String NATIVE_RESOURCE_PATH = "/native";
 
-  // Bumped with the Rust NATIVE_ABI_VERSION whenever native signatures change, to reject a stale
-  // libzerobus_jni (natives bind by name only, so an old one would read arguments from wrong
-  // slots).
-  static final int EXPECTED_NATIVE_ABI = 5;
+  // Bumped with the Rust NATIVE_ABI_VERSION whenever the JNI registration contract changes.
+  static final int EXPECTED_NATIVE_ABI = 6;
 
   private static volatile boolean loaded = false;
   private static volatile Throwable loadError = null;
+  private static volatile long loadingThreadId = -1;
 
   // Only native code uses this class, but the library fails to load without it, so reference it
   // from Java to keep minimizeJar-style class removal from stripping it. ProGuard/R8 also rename
@@ -56,6 +55,7 @@ public final class NativeLoader {
   private static final Class<?> NATIVE_CALLBACK_LOGGER = CallbackExceptionLogger.class;
 
   static {
+    loadingThreadId = Thread.currentThread().getId();
     try {
       loadNativeLibrary();
       verifyAbiVersion();
@@ -63,6 +63,8 @@ public final class NativeLoader {
     } catch (Throwable t) {
       loadError = t;
       logger.error("Failed to load native library", t);
+    } finally {
+      loadingThreadId = -1;
     }
   }
 
@@ -90,12 +92,14 @@ public final class NativeLoader {
    * @throws UnsatisfiedLinkError if the native library could not be loaded
    */
   public static void ensureLoaded() {
-    if (!loaded) {
-      if (loadError != null) {
-        throw new UnsatisfiedLinkError("Native library failed to load: " + loadError.getMessage());
-      }
-      throw new UnsatisfiedLinkError("Native library not loaded");
+    // JNI_OnLoad resolves SDK classes on this thread while NativeLoader is still initializing.
+    if (loaded || loadingThreadId == Thread.currentThread().getId()) {
+      return;
     }
+    if (loadError != null) {
+      throw new UnsatisfiedLinkError("Native library failed to load: " + loadError.getMessage());
+    }
+    throw new UnsatisfiedLinkError("Native library not loaded");
   }
 
   /**
@@ -117,21 +121,22 @@ public final class NativeLoader {
   }
 
   private static void loadNativeLibrary() {
-    // First, try to load from java.library.path (system library)
-    try {
-      System.loadLibrary(LIBRARY_NAME);
-      logger.info("Loaded native library from system path");
-      return;
-    } catch (UnsatisfiedLinkError e) {
-      logger.debug("Native library not found in system path, trying classpath");
+    String packageName = NativeLoader.class.getPackage().getName().replace('.', '/');
+    if ("com/databricks/zerobus".equals(packageName)) {
+      try {
+        loadWithPackage(packageName, () -> System.loadLibrary(LIBRARY_NAME));
+        logger.info("Loaded native library from system path");
+        return;
+      } catch (UnsatisfiedLinkError e) {
+        logger.debug("Native library not found in system path, trying classpath");
+      }
     }
 
-    // Try to load from classpath (packaged in JAR)
     String platform = getPlatformIdentifier();
     String libraryFileName = getLibraryFileName();
     String resourcePath = NATIVE_RESOURCE_PATH + "/" + platform + "/" + libraryFileName;
 
-    try (InputStream in = NativeLoader.class.getResourceAsStream(resourcePath)) {
+    try (InputStream in = openNativeResource(resourcePath)) {
       if (in == null) {
         throw new UnsatisfiedLinkError(
             "Native library not found in classpath: "
@@ -141,14 +146,63 @@ public final class NativeLoader {
                 + ". Make sure the correct native JAR is on the classpath.");
       }
 
-      // Extract to a temporary file
       File tempFile = extractToTempFile(in, libraryFileName);
-      System.load(tempFile.getAbsolutePath());
+      loadWithPackage(packageName, () -> System.load(tempFile.getAbsolutePath()));
       logger.info("Loaded native library from classpath: {}", resourcePath);
-
     } catch (IOException e) {
       throw new UnsatisfiedLinkError("Failed to extract native library: " + e.getMessage());
     }
+  }
+
+  private static void loadWithPackage(String packageName, NativeLibraryLoad load) {
+    String propertyName = "zerobus.jni.package." + Thread.currentThread().getId();
+    System.setProperty(propertyName, packageName);
+    try {
+      load.load();
+    } catch (UnsatisfiedLinkError error) {
+      String message = error.getMessage();
+      if (message != null
+          && (message.contains("JNI_OnLoad") || message.contains("unsupported JNI version"))) {
+        UnsatisfiedLinkError loadFailure =
+            new UnsatisfiedLinkError(
+                "JNI_OnLoad failed while registering native methods or initializing SDK classes");
+        loadFailure.initCause(error);
+        throw loadFailure;
+      }
+      throw error;
+    } finally {
+      System.clearProperty(propertyName);
+    }
+  }
+
+  private static InputStream openNativeResource(String resourcePath) {
+    try {
+      java.security.CodeSource codeSource =
+          NativeLoader.class.getProtectionDomain().getCodeSource();
+      if (codeSource != null) {
+        java.net.URL location = codeSource.getLocation();
+        if ("file".equals(location.getProtocol())) {
+          File source = new File(location.toURI());
+          String resourceName = resourcePath.substring(1);
+          if (source.isDirectory()) {
+            File resource = new File(source, resourceName);
+            if (resource.isFile()) {
+              return Files.newInputStream(resource.toPath());
+            }
+          } else {
+            return new java.net.URL("jar:" + location.toExternalForm() + "!/" + resourceName)
+                .openStream();
+          }
+        }
+      }
+    } catch (Exception e) {
+      logger.debug("Could not open native resource from the SDK code source", e);
+    }
+    return NativeLoader.class.getResourceAsStream(resourcePath);
+  }
+
+  private interface NativeLibraryLoad {
+    void load();
   }
 
   private static File extractToTempFile(InputStream in, String fileName) throws IOException {

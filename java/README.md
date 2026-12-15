@@ -7,6 +7,7 @@ The Databricks Zerobus Ingest SDK for Java provides a high-performance client fo
 - [Features](#features)
 - [Architecture](#architecture)
 - [Requirements](#requirements)
+- [Shading](#shading)
 - [Quick Start User Guide](#quick-start-user-guide)
   - [Building Your Application](#building-your-application)
   - [Choose Your Serialization Format](#choose-your-serialization-format)
@@ -111,6 +112,23 @@ On Linux, the libc flavor (glibc vs musl) is detected at runtime. To override de
 (for example `-keep class com.databricks.zerobus.** { *; }`). The native library binds the SDK's
 native methods and the classes it calls back by name, so renamed or removed members make it fail
 to load.
+
+## Shading
+
+The Java SDK supports relocating the whole `com.databricks.zerobus` package with Maven Shade,
+Gradle Shadow, or Jar Jar. This is useful when another dependency uses classes in the same package
+or when an application needs isolated SDK copies. Relocate the package, for example, to
+`shaded.com.databricks.zerobus`; the native methods and callbacks are registered for the relocated
+classes when the library loads.
+
+The native resource entries under `/native/**` are not relocated and must remain in the JAR. A
+relocated SDK loads the native library from the JAR that contains its `NativeLoader`, extracting it
+to a unique temporary file instead of using `java.library.path`. An unrelocated SDK continues to
+check `java.library.path` first. This lets an unrelocated SDK and a relocated copy, or two relocated
+copies, load separate native library instances in one JVM.
+
+Shading requires Java SDK 1.11.0 or later and JNI ABI version 6 or later. The Java SDK JAR includes
+the matching native library; applications supplying a separate JNI library must use ABI 6 or later.
 
 **When using the regular JAR as a file on the classpath** (without Maven or Gradle):
 - [`protobuf-java` 4.33.0](https://mvnrepository.com/artifact/com.google.protobuf/protobuf-java/4.33.0)
