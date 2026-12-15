@@ -10,8 +10,56 @@
   `ArrowStreamConfigurationOptions.ipcCompression` unset now means `IpcCompressionType.Zstd`
   instead of no compression. To keep sending uncompressed payloads, set it to the new
   `IpcCompressionType.None`.
+- `getToken()` returns the table-scoped OAuth token the SDK uses for its streams,
+  with its expiry, to authenticate Zerobus' other [API
+  protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
+  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
+- Added personal access token (PAT) authentication (Private Preview). PAT
+  authentication for Zerobus requires server-side enablement.
+  Call `createStreamWithPersonalAccessToken(tableProperties, token, options)` to
+  authenticate a JSON, protobuf, or Avro stream with a Databricks PAT created with the
+  `zerobus` API scope. The token stays in the native layer, never passing through a
+  JavaScript callback, and the SDK never exchanges, caches, or refreshes it. Published
+  binaries and `npm run build:all` include the `pat-auth` Cargo feature; enable it in a
+  source build with `npm run build -- --features pat-auth`. Arrow Flight streams do not
+  support PAT authentication yet. See `examples/json/pat.ts`.
+
+- Behavior change (no API change): stream creation and recovery retries now wait
+  `recoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
+  `recoveryBackoffMs` interval. The wait is never shorter than `recoveryBackoffMs`; with
+  the default 2 s it is 2–4 s per retry. If the server rejects a stream with
+  ResourceExhausted and sends a RetryInfo delay, the retry waits at least that delay,
+  plus jitter. Recovery of a gRPC stream after a failure also waits once before its
+  first reconnect (2–4 s by default), so streams the server drops together don't
+  reconnect together. A gRPC stream that ends cleanly from the server reconnects
+  immediately; an Arrow Flight rotation that winds down cleanly waits only 0–250 ms.
+
+  With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
+  stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
+  window close to the previous one, lower `recoveryRetries`.
 
 ### Bug Fixes
+
+- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
+  attempt.
+  Migration: stream creation now retries a token 408 or 429 instead of failing at
+  once, and the error message now ends in "retry after N s" or "retry later";
+  update code that matched the old message.
+
+- A stream that authenticates with OAuth now gives up on a token request after 30
+  seconds with a retryable error, even when `recoveryTimeoutMs` is longer. A token
+  endpoint that never answered previously held the attempt until `recoveryTimeoutMs`
+  (15 seconds by default, so the default is unaffected).
+- Behavior change (no API change): `ZerobusStream.close()` now rejects with the stream's
+  terminal error when a stream failure, such as a dropped connection with
+  `recovery: false`, closed the stream while records were still unacknowledged. It
+  resolved, so a caller that relied on `close()` to flush got no sign that the records
+  were lost. As before, `close()` releases the native stream either way, so call
+  `getUnackedRecords()` or `recreateStream()` before it. Arrow Flight streams already
+  rejected. If your code calls `close()` after handling the stream's failure, expect
+  `close()` to reject with that failure once, and make sure other cleanup still runs when
+  it rejects ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
 
 ### Documentation
 
@@ -25,6 +73,8 @@
 
 ### Internal Changes
 
+- Added testing-only `noTls` (`ZerobusSdkOptions`) and `noAuth` (stream options) for the Layer-1 conformance test harness. They are compiled only with the `testing` Cargo feature (`npm run build:testing`), which the release build (`npm run build:all`) does not enable, so published packages do not expose them. They disable TLS and auth and must never be used against a real endpoint.
+
 ### Breaking Changes
 
 ### Deprecations
@@ -32,3 +82,9 @@
 ### API Changes
 
 - `IpcCompressionType` gains `None` (`-1`), which disables IPC compression.
+- Add `getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId)` and
+  the `OAuthToken` class (`accessToken`, `expiresAt`), which `util.inspect` prints
+  with the access token redacted.
+- Added `ZerobusSdk.createStreamWithPersonalAccessToken(tableProperties, token, options?)`,
+  returning a `ZerobusStream`. It rejects an empty token before connecting (Private
+  Preview, requires the `pat-auth` Cargo feature).

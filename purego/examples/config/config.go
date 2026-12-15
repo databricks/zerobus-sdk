@@ -8,6 +8,10 @@
 //	DATABRICKS_CLIENT_ID      OAuth 2.0 client id
 //	DATABRICKS_CLIENT_SECRET  OAuth 2.0 client secret
 //
+// The personal access token example (json/pat, built with -tags zerobus_pat)
+// reads DATABRICKS_TOKEN instead of the client id and secret, and
+// DATABRICKS_WORKSPACE_URL is optional for it; see LoadPAT.
+//
 // Examples target an `orders` table; see the examples README.
 package config
 

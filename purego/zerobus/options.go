@@ -18,6 +18,8 @@ type sdkConfig struct {
 	httpClient                *http.Client
 	dynamicSchemaFetchTimeout time.Duration
 	connectionPerStream       bool
+	// insecureForTesting disables TLS on the data-plane connection. TESTING ONLY.
+	insecureForTesting bool
 }
 
 func defaultSDKConfig() sdkConfig {
@@ -63,14 +65,17 @@ func WithConnectionPerStream(enabled bool) Option {
 	return func(c *sdkConfig) { c.connectionPerStream = enabled }
 }
 
-// RecoverySetting controls whether a stream reconnects after a recoverable
-// failure. Its zero value enables recovery.
+// RecoverySetting controls whether a stream reconnects, or a unary call is
+// retried, after a recoverable failure. Its zero value enables recovery.
 type RecoverySetting = stream.RecoverySetting
 
 const (
-	// RecoveryEnabled reconnects on recoverable failures. It is the zero value.
+	// RecoveryEnabled reconnects a stream, or retries a unary call, on
+	// recoverable failures. It is the zero value.
 	RecoveryEnabled = stream.RecoveryEnabled
-	// RecoveryDisabled fails the stream on the first error without reconnecting.
+	// RecoveryDisabled fails the stream, or the unary call, on the first error
+	// without reconnecting or retrying. With an explicit WithCreateRetries(n > 0),
+	// a failed first stream open is still retried up to n times; see WithRecovery.
 	RecoveryDisabled = stream.RecoveryDisabled
 )
 
@@ -81,7 +86,8 @@ const (
 // Stream methods, including Close, may be called from a callback.
 type AckCallback = stream.AckCallback
 
-// StreamOption configures a stream created with CreateStream or
+// StreamOption configures a stream created with CreateStream,
+// CreateStreamWithPersonalAccessToken (zerobus_pat build tag), or
 // CreateStreamWithProvider. Record type, recovery behavior, buffering limits,
 // and the ack callback are all set through these options; unset options take
 // their defaults.
@@ -126,11 +132,12 @@ func WithAckCallback(cb AckCallback) StreamOption {
 	return func(c *streamConfig) { c.callback = cb }
 }
 
-// WithWaitForReady makes CreateStream / CreateStreamWithProvider wait for the
-// first stream open to succeed (or fail terminally) before returning. The
-// creation context directly bounds token resolution, handshake, retry backoff,
-// and every attempt before first-open succeeds. Its cancellation is detached
-// after success, so it does not own the live stream.
+// WithWaitForReady makes CreateStream, CreateStreamWithPersonalAccessToken
+// (zerobus_pat build tag), or CreateStreamWithProvider wait for the first
+// stream open to succeed (or fail terminally) before returning. The creation
+// context directly bounds token resolution, handshake, retry backoff, and every
+// attempt before first-open succeeds. Its cancellation is detached after
+// success, so it does not own the live stream.
 //
 // Without this option, stream open remains asynchronous: context values
 // propagate to the stream, but cancellation and deadlines are detached because
@@ -141,7 +148,11 @@ func WithWaitForReady() StreamOption {
 }
 
 // WithRecovery sets whether the stream reconnects after a recoverable failure.
-// Recovery is enabled by default.
+// Recovery is enabled by default. Recovery governs reconnects after a stream
+// was established and, when WithCreateRetries is not set, the retries of the
+// first open: with recovery disabled and no explicit WithCreateRetries, a
+// failed first open is not retried. Use WithWaitForReady to report that failure
+// from CreateStream; otherwise it surfaces asynchronously.
 func WithRecovery(r RecoverySetting) StreamOption {
 	return func(c *streamConfig) { c.cfg.Recovery = r }
 }
@@ -162,9 +173,49 @@ func WithMaxBufferedPayloadBytes(n int64) StreamOption {
 }
 
 // WithRecoveryRetries limits consecutive reconnect failures before the stream
-// gives up. A non-positive value keeps the default (4).
+// gives up. Once an established stream is lost, recovery makes up to n+1
+// reconnect attempts, as the Rust core and the SDKs built on it do. When
+// WithCreateRetries is not set, a retryable first-open failure is also retried
+// up to n times (with recovery enabled). A non-positive value keeps the default (4).
 func WithRecoveryRetries(n int) StreamOption {
 	return func(c *streamConfig) { c.cfg.RecoveryRetries = n }
+}
+
+// WithCreateRetries sets the maximum retries for a retryable first-open failure,
+// independently of WithRecoveryRetries and of whether recovery is enabled.
+// "First open" covers every attempt until a stream is established for the first
+// time. Reconnect retry counts still come from WithRecovery and
+// WithRecoveryRetries. The one difference: when this option is set, failed
+// first-open attempts do not count against the reconnect budget of a stream
+// that pauses right after opening (as in the Rust core); when it is unset, they
+// do — the earlier accounting, kept so unset behavior stays unchanged.
+//
+// When the option is not used, the first open follows the recovery setting:
+// WithRecoveryRetries retries when recovery is enabled, none when it is
+// disabled. Passing 0 disables first-open retries: a retryable failure ends the
+// first-open process after one attempt. A negative value clears any earlier
+// WithCreateRetries setting, restoring the unset behavior. The one-shot
+// credential refresh on an initial auth rejection follows this budget too: it
+// is available only while a first-open retry remains. The built-in PAT provider
+// cannot refresh, so its auth rejections are never retried.
+//
+// Each retry waits as WithRecoveryBackoff sets: between the base and twice it,
+// or between a longer server RetryInfo delay and twice that. Each attempt is
+// bounded by WithRecoveryTimeout. Both apply with recovery disabled too. With
+// the defaults, a retry waits 2 to 4 s and an attempt can run for up to 15 s.
+//
+// With WithWaitForReady, CreateStream returns a terminal first-open error.
+// Otherwise first-open runs asynchronously; after a failure it can surface on
+// an ingest call, Flush, or WaitForOffset, or via the ack callback for queued
+// records.
+func WithCreateRetries(n int) StreamOption {
+	return func(c *streamConfig) {
+		if n < 0 {
+			c.cfg.CreateRetries = nil
+			return
+		}
+		c.cfg.CreateRetries = &n
+	}
 }
 
 // WithRecoveryTimeout bounds each stream-open attempt during recovery. A
@@ -173,8 +224,12 @@ func WithRecoveryTimeout(d time.Duration) StreamOption {
 	return func(c *streamConfig) { c.cfg.RecoveryTimeout = d }
 }
 
-// WithRecoveryBackoff sets the delay between consecutive recovery attempts. A
-// non-positive value keeps the default (2 seconds).
+// WithRecoveryBackoff sets the base delay between consecutive recovery
+// attempts. The SDK waits at least this long before retrying, plus a random
+// jitter of up to the same amount, which spreads out retries from streams that
+// fail at the same time. With the default, each retry waits 2–4s. If the server
+// sends a RetryInfo delay with a ResourceExhausted rejection, the wait is at
+// least that delay. A non-positive value keeps the default (2 seconds).
 func WithRecoveryBackoff(d time.Duration) StreamOption {
 	return func(c *streamConfig) { c.cfg.RecoveryBackoff = d }
 }

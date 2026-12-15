@@ -35,6 +35,7 @@ The SDK supports four serialization formats and two ingestion methods:
 |---------|--------|--------|--------|
 | [JSON Single](json/README.md#single-record-example) | JSON | Single-record | `npm run example:json:single` |
 | [JSON Batch](json/README.md#batch-example) | JSON | Batch | `npm run example:json:batch` |
+| [JSON PAT](json/README.md#personal-access-token-example-private-preview) *(Private Preview)* | JSON | Single-record, personal access token auth | `npm run example:json:pat` |
 | [Proto Single](proto/README.md#single-record-example) | Protocol Buffers | Single-record | `npm run example:proto:single` |
 | [Proto Batch](proto/README.md#batch-example) | Protocol Buffers | Batch | `npm run example:proto:batch` |
 | [Arrow](arrow/README.md) | Arrow Flight | Multi-row batches in a loop | `npm run example:arrow` |
@@ -63,6 +64,10 @@ CREATE TABLE catalog.schema.air_quality (
    - `MODIFY` - Write data to the table
    - `USE CATALOG` and `USE SCHEMA` - Access catalog and schema
 
+For the personal access token example (Private Preview), the user who owns the PAT needs the
+same Unity Catalog grants on the table as the service principal (`USE CATALOG`,
+`USE SCHEMA`, `SELECT`, `MODIFY`).
+
 ### 3. Configure Environment Variables
 
 Set the following environment variables. See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
@@ -74,6 +79,14 @@ export DATABRICKS_WORKSPACE_URL="<your-databricks-workspace-url>"
 export ZEROBUS_TABLE_NAME="catalog.schema.air_quality"
 export DATABRICKS_CLIENT_ID="your-client-id"
 export DATABRICKS_CLIENT_SECRET="your-client-secret"
+```
+
+The personal access token example (Private Preview) reads `DATABRICKS_TOKEN` instead of
+the client ID and secret. Create the token with the `zerobus` API scope in the workspace
+that the Zerobus endpoint belongs to:
+
+```bash
+export DATABRICKS_TOKEN="your-personal-access-token"
 ```
 
 ## Common Code Patterns

@@ -12,7 +12,7 @@ use utils::{
     HangingInvalidationHeadersProvider, TestCallback, TestHeadersProvider,
 };
 use zerobus_test_support::databricks::zerobus::RecordType as WireRecordType;
-use zerobus_test_support::mock_grpc::{self, start_mock_server, MockResponse};
+use zerobus_test_support::grpc::{self, start_mock_server, MockResponse};
 
 const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
 
@@ -222,6 +222,1148 @@ mod stream_initialization_and_basic_lifecycle_tests {
             "expected the server's Unauthenticated rejection, got {err:?}"
         );
         assert!(!err.is_retryable(), "{err:?}");
+        assert_eq!(
+            mock_server.get_create_requests().await.len(),
+            1,
+            "the one-shot auth retry must be skipped for a PAT"
+        );
+        Ok(())
+    }
+
+    // An explicit `create_retries` gives the first open retry budget, but a PAT cannot be
+    // refreshed, so an auth rejection still gets no credential retry: one create request.
+    #[tokio::test]
+    async fn test_personal_access_token_create_retries_does_not_retry_auth_rejection(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::Error {
+                        status: tonic::Status::unauthenticated("revoked token"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::Error {
+                        status: tonic::Status::unauthenticated("revoked token"),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let err = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .personal_access_token("dapi-test-token")
+            .json()
+            .recovery(true)
+            .recovery_retries(0)
+            .create_retries(3)
+            .recovery_backoff_ms(0)
+            .build()
+            .await
+            .err()
+            .expect("a rejected PAT must fail stream creation");
+
+        assert!(
+            matches!(&err, ZerobusError::CreateStreamError(status) if status.code() == GrpcCode::Unauthenticated),
+            "expected the server's Unauthenticated rejection, got {err:?}"
+        );
+        assert_eq!(
+            mock_server.get_create_requests().await.len(),
+            1,
+            "a PAT must not get the one-shot auth retry, even with create_retries(3)"
+        );
+        Ok(())
+    }
+
+    // Frees the FFI-owned message and nulls the field so `result` can be reused.
+    fn take_ffi_result_error(result: &mut zerobus_ffi::CResult) -> Option<String> {
+        if result.error_message.is_null() {
+            return None;
+        }
+        let message = unsafe { std::ffi::CStr::from_ptr(result.error_message) }
+            .to_string_lossy()
+            .into_owned();
+        zerobus_ffi::zerobus_free_error_message(result.error_message);
+        result.error_message = std::ptr::null_mut();
+        Some(message)
+    }
+
+    fn build_ffi_sdk(
+        server_url: &str,
+        result: &mut zerobus_ffi::CResult,
+    ) -> Result<*mut zerobus_ffi::CZerobusSdk, String> {
+        let endpoint = std::ffi::CString::new(server_url).unwrap();
+        let builder = zerobus_ffi::zerobus_sdk_builder_new();
+        zerobus_ffi::zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+        zerobus_ffi::zerobus_sdk_builder_disable_tls(builder);
+        let sdk = zerobus_ffi::zerobus_sdk_builder_build(builder, result);
+        if sdk.is_null() {
+            return Err(format!("build: {:?}", take_ffi_result_error(result)));
+        }
+        Ok(sdk)
+    }
+
+    fn ffi_ingest_flush_close(
+        stream: *mut zerobus_ffi::CZerobusStream,
+        record: &std::ffi::CStr,
+        result: &mut zerobus_ffi::CResult,
+    ) -> Result<(), String> {
+        let offset =
+            zerobus_ffi::zerobus_stream_ingest_json_record(stream, record.as_ptr(), result);
+        if offset != 0 {
+            return Err(format!(
+                "ingest returned {offset}: {:?}",
+                take_ffi_result_error(result)
+            ));
+        }
+        if !zerobus_ffi::zerobus_stream_flush(stream, result) {
+            return Err(format!("flush: {:?}", take_ffi_result_error(result)));
+        }
+        if !zerobus_ffi::zerobus_stream_close(stream, result) {
+            return Err(format!("close: {:?}", take_ffi_result_error(result)));
+        }
+        Ok(())
+    }
+
+    extern "C" fn ffi_empty_headers(_user_data: *mut std::ffi::c_void) -> zerobus_ffi::CHeaders {
+        zerobus_ffi::CHeaders {
+            headers: std::ptr::null_mut(),
+            count: 0,
+            error_message: std::ptr::null_mut(),
+        }
+    }
+
+    fn create_ffi_ack_stream(
+        server_url: &str,
+        callback: extern "C" fn(i64, *mut std::ffi::c_void),
+        user_data: *mut std::ffi::c_void,
+        result: &mut zerobus_ffi::CResult,
+    ) -> (
+        *mut zerobus_ffi::CZerobusSdk,
+        *mut zerobus_ffi::CZerobusStream,
+    ) {
+        use zerobus_ffi::{
+            zerobus_get_default_config, zerobus_sdk_create_stream_with_headers_provider,
+        };
+
+        let sdk = build_ffi_sdk(server_url, result).unwrap();
+        let table = std::ffi::CString::new(TABLE_NAME).unwrap();
+        let mut options = zerobus_get_default_config();
+        options.record_type = 2; // JSON
+        options.recovery = false;
+        options.ack_on_ack = Some(callback);
+        options.ack_user_data = user_data;
+        let stream = zerobus_sdk_create_stream_with_headers_provider(
+            sdk,
+            table.as_ptr(),
+            std::ptr::null(),
+            0,
+            ffi_empty_headers,
+            std::ptr::null_mut(),
+            None,
+            &options,
+            result,
+        );
+        assert!(
+            !stream.is_null(),
+            "create: {:?}",
+            take_ffi_result_error(result)
+        );
+        (sdk, stream)
+    }
+
+    #[tokio::test]
+    async fn test_ffi_stream_free_waits_for_a_running_ack_callback(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ffi::{c_void, CString};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::{mpsc, Mutex};
+        use std::time::Duration;
+        use zerobus_ffi::{
+            zerobus_sdk_free, zerobus_stream_flush, zerobus_stream_free,
+            zerobus_stream_ingest_json_record, CResult, CZerobusStream,
+        };
+
+        const MAGIC: u64 = 0x0D0D_CAFE_0BAD_F00D;
+        struct Probe {
+            magic: AtomicU64,
+            entered: mpsc::Sender<()>,
+            release: Mutex<mpsc::Receiver<()>>,
+            finished: mpsc::Sender<bool>,
+        }
+        extern "C" fn on_ack(_offset: i64, user_data: *mut c_void) {
+            let probe = unsafe { &*(user_data as *const Probe) };
+            let finished = probe.finished.clone();
+            let _ = probe.entered.send(());
+            let released = probe
+                .release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .is_ok();
+            let valid = probe.magic.load(Ordering::SeqCst) == MAGIC;
+            let _ = finished.send(released && valid);
+        }
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "ack_free".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        tokio::task::spawn_blocking(move || {
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let (finished_tx, finished_rx) = mpsc::channel();
+            // Keep the allocation until the callback finishes, including if free
+            // returns too early. Poison it first to detect the lifetime violation.
+            let probe = Box::into_raw(Box::new(Probe {
+                magic: AtomicU64::new(MAGIC),
+                entered: entered_tx,
+                release: Mutex::new(release_rx),
+                finished: finished_tx,
+            }));
+            let mut result = CResult {
+                success: false,
+                error_message: std::ptr::null_mut(),
+                is_retryable: false,
+            };
+            let (sdk, stream) =
+                create_ffi_ack_stream(&server_url, on_ack, probe.cast(), &mut result);
+            let record = CString::new(r#"{"id":1}"#).unwrap();
+            let offset = zerobus_stream_ingest_json_record(stream, record.as_ptr(), &mut result);
+            assert_eq!(
+                offset,
+                0,
+                "ingest: {:?}",
+                take_ffi_result_error(&mut result)
+            );
+            assert!(
+                zerobus_stream_flush(stream, &mut result),
+                "flush: {:?}",
+                take_ffi_result_error(&mut result)
+            );
+            entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+            let (free_started_tx, free_started_rx) = mpsc::channel();
+            let (free_done_tx, free_done_rx) = mpsc::channel();
+            let stream_address = stream as usize;
+            let probe_address = probe as usize;
+            let free_thread = std::thread::spawn(move || {
+                free_started_tx.send(()).unwrap();
+                zerobus_stream_free(stream_address as *mut CZerobusStream);
+                let probe = unsafe { &*(probe_address as *const Probe) };
+                probe.magic.store(0, Ordering::SeqCst);
+                free_done_tx.send(()).unwrap();
+            });
+            free_started_rx
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            let returned_early = free_done_rx
+                .recv_timeout(Duration::from_millis(200))
+                .is_ok();
+            release_tx.send(()).unwrap();
+            let valid = finished_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            if !returned_early {
+                free_done_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            free_thread.join().unwrap();
+            zerobus_sdk_free(sdk);
+            drop(unsafe { Box::from_raw(probe) });
+            assert!(
+                !returned_early,
+                "free returned while the callback was running"
+            );
+            assert!(valid, "callback observed poisoned user data");
+        })
+        .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_ffi_stream_free_from_ack_callback_returns(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ffi::{c_void, CString};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{mpsc, OnceLock};
+        use std::time::Duration;
+        use zerobus_ffi::{
+            zerobus_sdk_free, zerobus_stream_free, zerobus_stream_ingest_json_record, CResult,
+            CZerobusStream,
+        };
+
+        static STREAM_ADDRESS: AtomicUsize = AtomicUsize::new(0);
+        static FREED: OnceLock<mpsc::Sender<()>> = OnceLock::new();
+        extern "C" fn free_from_ack(_offset: i64, _user_data: *mut c_void) {
+            let stream = STREAM_ADDRESS.load(Ordering::SeqCst) as *mut CZerobusStream;
+            zerobus_stream_free(stream);
+            let _ = FREED.get().unwrap().send(());
+        }
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "ack_free_reentrant".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+        let (signal_tx, signal_rx) = mpsc::channel();
+        FREED.set(signal_tx).unwrap();
+
+        tokio::task::spawn_blocking(move || {
+            let mut result = CResult {
+                success: false,
+                error_message: std::ptr::null_mut(),
+                is_retryable: false,
+            };
+            let (sdk, stream) = create_ffi_ack_stream(
+                &server_url,
+                free_from_ack,
+                std::ptr::null_mut(),
+                &mut result,
+            );
+            STREAM_ADDRESS.store(stream as usize, Ordering::SeqCst);
+            let record = CString::new(r#"{"id":1}"#).unwrap();
+            let offset = zerobus_stream_ingest_json_record(stream, record.as_ptr(), &mut result);
+            assert_eq!(
+                offset,
+                0,
+                "ingest: {:?}",
+                take_ffi_result_error(&mut result)
+            );
+            // Free runs inside the callback. A hang here means it waited for itself.
+            signal_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("free from inside the ack callback did not return");
+            zerobus_sdk_free(sdk);
+        })
+        .await?;
+        Ok(())
+    }
+
+    extern "C" fn count_ffi_ack(_offset: i64, user_data: *mut std::ffi::c_void) {
+        let count = unsafe { &*(user_data as *const std::sync::atomic::AtomicUsize) };
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    extern "C" fn recreate_completed(
+        stream: *mut zerobus_ffi::CZerobusStream,
+        result: *const zerobus_ffi::CResult,
+        user_data: *mut std::ffi::c_void,
+    ) {
+        use std::sync::mpsc;
+        let sender = unsafe { Box::from_raw(user_data as *mut mpsc::Sender<(usize, bool)>) };
+        let success = unsafe { (*result).success };
+        if sender.send((stream as usize, success)).is_err() && !stream.is_null() {
+            zerobus_ffi::zerobus_stream_free(stream);
+        }
+    }
+
+    async fn check_ffi_recreated_stream_ack(
+        async_recreate: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ffi::CString;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use zerobus_ffi::{
+            zerobus_sdk_free, zerobus_sdk_recreate_stream, zerobus_sdk_recreate_stream_async,
+            zerobus_stream_close, zerobus_stream_free, CResult, CZerobusStream,
+        };
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "ack_original".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::CreateStream {
+                        stream_id: "ack_recreated".to_string(),
+                        delay_ms: if async_recreate { 500 } else { 0 },
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        tokio::task::spawn_blocking(move || {
+            let count = Box::into_raw(Box::new(AtomicUsize::new(0)));
+            let mut result = CResult {
+                success: false,
+                error_message: std::ptr::null_mut(),
+                is_retryable: false,
+            };
+            let (sdk, old_stream) =
+                create_ffi_ack_stream(&server_url, count_ffi_ack, count.cast(), &mut result);
+            assert!(
+                zerobus_stream_close(old_stream, &mut result),
+                "close: {:?}",
+                take_ffi_result_error(&mut result)
+            );
+            let new_stream = if async_recreate {
+                let (sender, receiver) = mpsc::channel::<(usize, bool)>();
+                let user_data = Box::into_raw(Box::new(sender)).cast();
+                let started = zerobus_sdk_recreate_stream_async(
+                    sdk,
+                    old_stream,
+                    recreate_completed,
+                    user_data,
+                    &mut result,
+                );
+                if !started {
+                    drop(unsafe { Box::from_raw(user_data as *mut mpsc::Sender<(usize, bool)>) });
+                }
+                assert!(started);
+                assert!(result.success);
+                zerobus_stream_free(old_stream);
+                // The mock delays CreateStream by 500 ms, so the recreate is still
+                // pending here and the callback has not been reported yet.
+                assert!(matches!(
+                    receiver.try_recv(),
+                    Err(mpsc::TryRecvError::Empty)
+                ));
+                let (address, success) = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+                assert!(success);
+                address as *mut CZerobusStream
+            } else {
+                let stream = zerobus_sdk_recreate_stream(sdk, old_stream, &mut result);
+                assert!(
+                    !stream.is_null(),
+                    "recreate: {:?}",
+                    take_ffi_result_error(&mut result)
+                );
+                zerobus_stream_free(old_stream);
+                stream
+            };
+            assert!(!new_stream.is_null());
+            let record = CString::new(r#"{"id":1}"#).unwrap();
+            ffi_ingest_flush_close(new_stream, &record, &mut result).unwrap();
+            zerobus_stream_free(new_stream);
+            zerobus_sdk_free(sdk);
+            let count = unsafe { Box::from_raw(count) };
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+        })
+        .await?;
+        assert_eq!(mock_server.get_create_requests().await.len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_ffi_recreated_stream_keeps_ack_callback_after_old_stream_is_freed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        check_ffi_recreated_stream_ack(false).await
+    }
+
+    #[tokio::test]
+    async fn test_ffi_async_recreate_keeps_ack_callback_after_old_stream_is_freed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        check_ffi_recreated_stream_ack(true).await
+    }
+
+    enum FailedRecreate {
+        Sync,
+        AsyncFreeAfterCompletion,
+        AsyncFreeBeforeCompletion,
+    }
+
+    async fn check_ffi_failed_recreate_releases_ack_gate_handle(
+        mode: FailedRecreate,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ffi::c_void;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use zerobus_ffi::{
+            zerobus_sdk_free, zerobus_sdk_recreate_stream, zerobus_sdk_recreate_stream_async,
+            zerobus_stream_close, zerobus_stream_free, CResult,
+        };
+
+        let async_recreate = !matches!(mode, FailedRecreate::Sync);
+        let free_before_completion = matches!(mode, FailedRecreate::AsyncFreeBeforeCompletion);
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "ack_original".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::Error {
+                        status: tonic::Status::permission_denied("denied"),
+                        delay_ms: if free_before_completion { 500 } else { 0 },
+                    },
+                ],
+            )
+            .await;
+        tokio::task::spawn_blocking(move || {
+            let count = Box::into_raw(Box::new(AtomicUsize::new(0)));
+            let mut result = CResult {
+                success: false,
+                error_message: std::ptr::null_mut(),
+                is_retryable: false,
+            };
+            let (sdk, stream) =
+                create_ffi_ack_stream(&server_url, count_ffi_ack, count.cast(), &mut result);
+            // Retain the callback so it can be invoked after the FFI handle is freed.
+            let callback =
+                unsafe { &*(stream as *const databricks_zerobus_ingest_sdk::ZerobusStream) }
+                    .options
+                    .ack_callback
+                    .as_ref()
+                    .unwrap()
+                    .clone();
+            assert!(zerobus_stream_close(stream, &mut result));
+            if free_before_completion {
+                // Positive control: the gate is open before the recreate starts.
+                callback.on_ack(0);
+                assert_eq!(unsafe { &*count }.load(Ordering::SeqCst), 1);
+            }
+            if async_recreate {
+                let (sender, receiver) = mpsc::channel::<(usize, bool)>();
+                let user_data: *mut c_void = Box::into_raw(Box::new(sender)).cast();
+                let started = zerobus_sdk_recreate_stream_async(
+                    sdk,
+                    stream,
+                    recreate_completed,
+                    user_data,
+                    &mut result,
+                );
+                if !started {
+                    drop(unsafe { Box::from_raw(user_data as *mut mpsc::Sender<(usize, bool)>) });
+                }
+                assert!(started);
+                assert!(result.success);
+                if free_before_completion {
+                    // The mock delays the failure, so the recreate is still pending.
+                    // The recreate task holds the last gate handle when it gives it back.
+                    zerobus_stream_free(stream);
+                }
+                let (address, success) = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+                assert!(!success);
+                assert_eq!(address, 0);
+            } else {
+                let recreated = zerobus_sdk_recreate_stream(sdk, stream, &mut result);
+                assert!(recreated.is_null());
+                assert!(!result.success);
+                assert!(!result.is_retryable);
+                take_ffi_result_error(&mut result);
+            }
+            if !free_before_completion {
+                callback.on_ack(0);
+                assert_eq!(unsafe { &*count }.load(Ordering::SeqCst), 1);
+                zerobus_stream_free(stream);
+            }
+            callback.on_ack(1);
+            drop(callback);
+            zerobus_sdk_free(sdk);
+            let count = unsafe { Box::from_raw(count) };
+            assert_eq!(count.load(Ordering::SeqCst), 1);
+        })
+        .await?;
+        assert_eq!(mock_server.get_create_requests().await.len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_ffi_failed_recreate_releases_ack_gate_handle(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        check_ffi_failed_recreate_releases_ack_gate_handle(FailedRecreate::Sync).await
+    }
+
+    #[tokio::test]
+    async fn test_ffi_failed_async_recreate_releases_ack_gate_handle(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        check_ffi_failed_recreate_releases_ack_gate_handle(FailedRecreate::AsyncFreeAfterCompletion)
+            .await
+    }
+
+    #[tokio::test]
+    async fn test_ffi_failed_async_recreate_closes_gate_after_source_free(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        check_ffi_failed_recreate_releases_ack_gate_handle(
+            FailedRecreate::AsyncFreeBeforeCompletion,
+        )
+        .await
+    }
+
+    // Drives the C ABI against the mock server: the token handed to the FFI entry
+    // point is the bearer token the server sees, and the handle ingests and flushes.
+    #[tokio::test]
+    async fn test_ffi_personal_access_token_stream_ingests_and_flushes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ffi::CString;
+        use std::ptr;
+        use zerobus_ffi::{
+            zerobus_get_default_config, zerobus_sdk_create_stream_with_pat, zerobus_sdk_free,
+            zerobus_stream_free, CResult,
+        };
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_pat".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        // The FFI blocks on its own runtime, so it runs off this test's runtime.
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let table = CString::new(TABLE_NAME).unwrap();
+            let token = CString::new("dapi-test-token").unwrap();
+            let record = CString::new(r#"{"id":1}"#).unwrap();
+            let mut result = CResult {
+                success: false,
+                error_message: ptr::null_mut(),
+                is_retryable: false,
+            };
+
+            let sdk = build_ffi_sdk(&server_url, &mut result)?;
+            let mut options = zerobus_get_default_config();
+            options.record_type = 2; // JSON
+            options.recovery = false;
+            let stream = zerobus_sdk_create_stream_with_pat(
+                sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                token.as_ptr(),
+                &options,
+                &mut result,
+            );
+            if stream.is_null() {
+                let error = take_ffi_result_error(&mut result);
+                zerobus_sdk_free(sdk);
+                return Err(format!("create: {error:?}"));
+            }
+            let outcome = ffi_ingest_flush_close(stream, &record, &mut result);
+
+            zerobus_stream_free(stream);
+            zerobus_sdk_free(sdk);
+            outcome
+        })
+        .await??;
+
+        assert_eq!(mock_server.get_create_requests().await.len(), 1);
+        let auth = mock_server.get_auth_headers().await;
+        assert_eq!(auth.len(), 1);
+        assert_eq!(
+            auth[0].authorization.as_deref(),
+            Some("Bearer dapi-test-token")
+        );
+        assert_eq!(auth[0].table_name.as_deref(), Some(TABLE_NAME));
+        Ok(())
+    }
+
+    // Same as the sync test, but through the async entry point: the stream arrives
+    // in the callback and is then driven from the test thread.
+    #[tokio::test]
+    async fn test_ffi_personal_access_token_async_stream_ingests_and_flushes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ffi::{c_void, CString};
+        use std::ptr;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use zerobus_ffi::{
+            zerobus_get_default_config, zerobus_sdk_create_stream_with_pat_async, zerobus_sdk_free,
+            zerobus_stream_free, CResult, CZerobusStream,
+        };
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_pat_async".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        // The FFI blocks on its own runtime, so it runs off this test's runtime.
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let table = CString::new(TABLE_NAME).unwrap();
+            let token = CString::new("dapi-test-token").unwrap();
+            let record = CString::new(r#"{"id":1}"#).unwrap();
+            let mut result = CResult {
+                success: false,
+                error_message: ptr::null_mut(),
+                is_retryable: false,
+            };
+
+            let sdk = build_ffi_sdk(&server_url, &mut result)?;
+            let mut options = zerobus_get_default_config();
+            options.record_type = 2; // JSON
+            options.recovery = false;
+            let (sender, receiver) = mpsc::channel::<CreateCallbackOutcome>();
+            let user_data = Box::into_raw(Box::new(sender)) as *mut c_void;
+            let started = zerobus_sdk_create_stream_with_pat_async(
+                sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                token.as_ptr(),
+                &options,
+                send_create_callback_outcome,
+                user_data,
+                &mut result,
+            );
+            if !started {
+                // A false return comes before the spawn, so the callback never
+                // runs and the sender is still ours to reclaim.
+                drop(unsafe {
+                    Box::from_raw(user_data as *mut mpsc::Sender<CreateCallbackOutcome>)
+                });
+                let error = take_ffi_result_error(&mut result);
+                zerobus_sdk_free(sdk);
+                return Err(format!("create was not scheduled: {error:?}"));
+            }
+
+            // A pending create still uses the SDK, so a failed receive leaks it
+            // rather than freeing it under the task.
+            let (stream_address, success, is_retryable, message) = receiver
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|err| format!("create callback was not invoked: {err}"))?;
+            let stream = stream_address as *mut CZerobusStream;
+            if stream.is_null() || !success {
+                if !stream.is_null() {
+                    zerobus_stream_free(stream);
+                }
+                zerobus_sdk_free(sdk);
+                return Err(format!(
+                    "create: stream_is_null={} retryable={is_retryable} {message:?}",
+                    stream.is_null()
+                ));
+            }
+            let outcome = ffi_ingest_flush_close(stream, &record, &mut result);
+
+            zerobus_stream_free(stream);
+            zerobus_sdk_free(sdk);
+            outcome
+        })
+        .await??;
+
+        assert_eq!(mock_server.get_create_requests().await.len(), 1);
+        let auth = mock_server.get_auth_headers().await;
+        assert_eq!(auth.len(), 1);
+        assert_eq!(
+            auth[0].authorization.as_deref(),
+            Some("Bearer dapi-test-token")
+        );
+        assert_eq!(auth[0].table_name.as_deref(), Some(TABLE_NAME));
+        Ok(())
+    }
+
+    // (stream address, success, is_retryable, error message) as the callback saw them.
+    type CreateCallbackOutcome = (usize, bool, bool, Option<String>);
+
+    // Owns the boxed sender, so it never touches memory the test thread dropped
+    // after giving up on the receive. The message is copied because the FFI
+    // frees it once this returns; the stream is handed over, not freed.
+    extern "C" fn send_create_callback_outcome(
+        stream: *mut zerobus_ffi::CZerobusStream,
+        result: *const zerobus_ffi::CResult,
+        user_data: *mut std::ffi::c_void,
+    ) {
+        let sender = unsafe {
+            Box::from_raw(user_data as *mut std::sync::mpsc::Sender<CreateCallbackOutcome>)
+        };
+        let result = unsafe { &*result };
+        let message = (!result.error_message.is_null()).then(|| {
+            unsafe { std::ffi::CStr::from_ptr(result.error_message) }
+                .to_string_lossy()
+                .into_owned()
+        });
+        let _ = sender.send((
+            stream as usize,
+            result.success,
+            result.is_retryable,
+            message,
+        ));
+    }
+
+    extern "C" fn no_headers(_user_data: *mut std::ffi::c_void) -> zerobus_ffi::CHeaders {
+        zerobus_ffi::CHeaders {
+            headers: std::ptr::null_mut(),
+            count: 0,
+            error_message: std::ptr::null_mut(),
+        }
+    }
+
+    // Freeing the SDK while an async create is pending must not lose the create:
+    // the create holds its own SDK reference, so the callback still gets a stream.
+    #[tokio::test]
+    async fn test_ffi_async_create_with_headers_provider_returns_stream_after_sdk_free(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ffi::{c_void, CString};
+        use std::ptr;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        use zerobus_ffi::{
+            zerobus_get_default_config, zerobus_sdk_create_stream_with_headers_provider_async,
+            zerobus_sdk_free, zerobus_stream_close, zerobus_stream_free, CResult, CZerobusStream,
+        };
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockResponse::CreateStream {
+                    stream_id: "test_stream_ffi_async_create_after_free".to_string(),
+                    delay_ms: 500,
+                }],
+            )
+            .await;
+
+        // The FFI blocks on its own runtime, so it runs off this test's runtime.
+        let times = tokio::task::spawn_blocking(move || -> Result<[Duration; 2], String> {
+            let table = CString::new(TABLE_NAME).unwrap();
+            let mut result = CResult {
+                success: false,
+                error_message: ptr::null_mut(),
+                is_retryable: false,
+            };
+
+            let sdk = build_ffi_sdk(&server_url, &mut result)?;
+            let mut options = zerobus_get_default_config();
+            options.record_type = 2; // JSON
+            options.recovery = false;
+            let (sender, receiver) = mpsc::channel::<CreateCallbackOutcome>();
+            let user_data = Box::into_raw(Box::new(sender)) as *mut c_void;
+            let scheduled_at = Instant::now();
+            let started = zerobus_sdk_create_stream_with_headers_provider_async(
+                sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                no_headers,
+                ptr::null_mut(),
+                None,
+                &options,
+                send_create_callback_outcome,
+                user_data,
+                &mut result,
+            );
+            if !started {
+                // A false return comes before the spawn, so the callback never
+                // runs and the sender is still ours to reclaim.
+                drop(unsafe {
+                    Box::from_raw(user_data as *mut mpsc::Sender<CreateCallbackOutcome>)
+                });
+                let error = take_ffi_result_error(&mut result);
+                zerobus_sdk_free(sdk);
+                return Err(format!("create was not scheduled: {error:?}"));
+            }
+
+            zerobus_sdk_free(sdk);
+            let freed_after = scheduled_at.elapsed();
+
+            // A failed receive leaks the stream rather than freeing it under the task.
+            let (stream_address, success, is_retryable, message) = receiver
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|err| format!("create callback was not invoked: {err}"))?;
+            let stream = stream_address as *mut CZerobusStream;
+            if stream.is_null() || !success {
+                if !stream.is_null() {
+                    zerobus_stream_free(stream);
+                }
+                return Err(format!(
+                    "create: stream_is_null={} retryable={is_retryable} {message:?}",
+                    stream.is_null()
+                ));
+            }
+            let waited = scheduled_at.elapsed();
+
+            let closed = zerobus_stream_close(stream, &mut result);
+            let close_error = take_ffi_result_error(&mut result);
+            zerobus_stream_free(stream);
+            if !closed {
+                return Err(format!("close: {close_error:?}"));
+            }
+            Ok([freed_after, waited])
+        })
+        .await??;
+
+        // The mock holds the create for 500 ms: the SDK was freed before the server
+        // answered, and the stream still arrived after that answer.
+        let [freed_after, waited] = times;
+        assert!(
+            freed_after < Duration::from_millis(500),
+            "SDK was freed after the delayed create answered: {freed_after:?}"
+        );
+        assert!(
+            waited >= Duration::from_millis(500),
+            "callback arrived before the delayed create: {waited:?}"
+        );
+        assert_eq!(mock_server.get_create_requests().await.len(), 1);
+        Ok(())
+    }
+
+    // Freeing the SDK while an async recreate is pending must not lose the recreate:
+    // the recreate holds its own SDK and stream references, so the callback still
+    // gets a new stream.
+    #[tokio::test]
+    async fn test_ffi_async_recreate_returns_stream_after_sdk_free(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ffi::{c_void, CString};
+        use std::ptr;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        use zerobus_ffi::{
+            zerobus_get_default_config, zerobus_sdk_create_stream_with_headers_provider,
+            zerobus_sdk_free, zerobus_sdk_recreate_stream_async, zerobus_stream_close,
+            zerobus_stream_free, CResult, CZerobusStream,
+        };
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_recreate_original".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_recreate_after_free".to_string(),
+                        delay_ms: 500,
+                    },
+                ],
+            )
+            .await;
+
+        // The FFI blocks on its own runtime, so it runs off this test's runtime.
+        let times = tokio::task::spawn_blocking(move || -> Result<[Duration; 2], String> {
+            let table = CString::new(TABLE_NAME).unwrap();
+            let mut result = CResult {
+                success: false,
+                error_message: ptr::null_mut(),
+                is_retryable: false,
+            };
+
+            let sdk = build_ffi_sdk(&server_url, &mut result)?;
+            let mut options = zerobus_get_default_config();
+            options.record_type = 2; // JSON
+            options.recovery = false;
+            let original = zerobus_sdk_create_stream_with_headers_provider(
+                sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                no_headers,
+                ptr::null_mut(),
+                None,
+                &options,
+                &mut result,
+            );
+            if original.is_null() {
+                let error = take_ffi_result_error(&mut result);
+                zerobus_sdk_free(sdk);
+                return Err(format!("create: {error:?}"));
+            }
+            // Recreate needs a closed stream.
+            let closed = zerobus_stream_close(original, &mut result);
+            if !closed {
+                let error = take_ffi_result_error(&mut result);
+                zerobus_stream_free(original);
+                zerobus_sdk_free(sdk);
+                return Err(format!("close original: {error:?}"));
+            }
+
+            let (sender, receiver) = mpsc::channel::<CreateCallbackOutcome>();
+            let user_data = Box::into_raw(Box::new(sender)) as *mut c_void;
+            let scheduled_at = Instant::now();
+            let started = zerobus_sdk_recreate_stream_async(
+                sdk,
+                original,
+                send_create_callback_outcome,
+                user_data,
+                &mut result,
+            );
+            if !started {
+                // A false return comes before the spawn, so the callback never
+                // runs and the sender is still ours to reclaim.
+                drop(unsafe {
+                    Box::from_raw(user_data as *mut mpsc::Sender<CreateCallbackOutcome>)
+                });
+                let error = take_ffi_result_error(&mut result);
+                zerobus_stream_free(original);
+                zerobus_sdk_free(sdk);
+                return Err(format!("recreate was not scheduled: {error:?}"));
+            }
+
+            zerobus_sdk_free(sdk);
+            let freed_after = scheduled_at.elapsed();
+
+            // A failed receive leaks both streams rather than freeing them under the task.
+            let (stream_address, success, is_retryable, message) = receiver
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|err| format!("recreate callback was not invoked: {err}"))?;
+            zerobus_stream_free(original);
+            let recreated = stream_address as *mut CZerobusStream;
+            if recreated.is_null() || !success {
+                if !recreated.is_null() {
+                    zerobus_stream_free(recreated);
+                }
+                return Err(format!(
+                    "recreate: stream_is_null={} retryable={is_retryable} {message:?}",
+                    recreated.is_null()
+                ));
+            }
+            let waited = scheduled_at.elapsed();
+
+            let closed = zerobus_stream_close(recreated, &mut result);
+            let close_error = take_ffi_result_error(&mut result);
+            zerobus_stream_free(recreated);
+            if !closed {
+                return Err(format!("close recreated: {close_error:?}"));
+            }
+            Ok([freed_after, waited])
+        })
+        .await??;
+
+        // The mock holds the recreate for 500 ms: the SDK was freed before the server
+        // answered, and the stream still arrived after that answer.
+        let [freed_after, waited] = times;
+        assert!(
+            freed_after < Duration::from_millis(500),
+            "SDK was freed after the delayed recreate answered: {freed_after:?}"
+        );
+        assert!(
+            waited >= Duration::from_millis(500),
+            "callback arrived before the delayed recreate: {waited:?}"
+        );
+        assert_eq!(mock_server.get_create_requests().await.len(), 2);
+        Ok(())
+    }
+
+    // The FFI entry point surfaces the server's rejection as non-retryable after a
+    // single create request, even with recovery on, and keeps the token out of it.
+    #[tokio::test]
+    async fn test_ffi_personal_access_token_auth_rejection_is_not_retried(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ffi::CString;
+        use std::ptr;
+        use zerobus_ffi::{
+            zerobus_get_default_config, zerobus_sdk_create_stream_with_pat, zerobus_sdk_free,
+            zerobus_stream_free, CResult,
+        };
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::Error {
+                        status: tonic::Status::unauthenticated("revoked token"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::Error {
+                        status: tonic::Status::unauthenticated("revoked token"),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        // (stream_is_null, is_retryable, error_message) as the create reported them.
+        let (stream_is_null, is_retryable, error_message) =
+            tokio::task::spawn_blocking(move || -> Result<(bool, bool, String), String> {
+                let table = CString::new(TABLE_NAME).unwrap();
+                let token = CString::new("dapi-test-token").unwrap();
+                let mut result = CResult {
+                    success: false,
+                    error_message: ptr::null_mut(),
+                    is_retryable: false,
+                };
+
+                let sdk = build_ffi_sdk(&server_url, &mut result)?;
+                let mut options = zerobus_get_default_config();
+                options.record_type = 2; // JSON
+                options.recovery = true;
+                options.recovery_retries = 3;
+                options.recovery_backoff_ms = 0;
+                let stream = zerobus_sdk_create_stream_with_pat(
+                    sdk,
+                    table.as_ptr(),
+                    ptr::null(),
+                    0,
+                    token.as_ptr(),
+                    &options,
+                    &mut result,
+                );
+                let outcome = (
+                    stream.is_null(),
+                    result.is_retryable,
+                    take_ffi_result_error(&mut result).unwrap_or_default(),
+                );
+
+                if !stream.is_null() {
+                    zerobus_stream_free(stream);
+                }
+                zerobus_sdk_free(sdk);
+                Ok(outcome)
+            })
+            .await??;
+
+        assert!(stream_is_null, "a rejected PAT must fail stream creation");
+        assert!(!is_retryable, "{error_message}");
+        assert!(
+            error_message.contains("revoked token"),
+            "expected the server's rejection, got: {error_message}"
+        );
+        assert!(
+            !error_message.contains("dapi-test-token"),
+            "the token must not reach the error message: {error_message}"
+        );
         assert_eq!(
             mock_server.get_create_requests().await.len(),
             1,
@@ -1298,13 +2440,28 @@ mod stream_initialization_and_basic_lifecycle_tests {
             .await?;
 
         // Ingest record that will fail.
-        let _ack = stream.ingest_record_offset(b"will fail".to_vec()).await?;
+        let offset = stream.ingest_record_offset(b"will fail".to_vec()).await?;
+        // Barrier: the failure closes the stream.
+        stream
+            .wait_for_offset(offset)
+            .await
+            .expect_err("the injected error must fail the record");
+        assert!(stream.is_closed(), "The failure should close the stream");
 
-        // Wait for error to propagate.
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
-        // Close should work even after error (may return error from flush, but shouldn't hang).
-        let _close_result = stream.close().await;
+        // Close reports the failure that left the record unacknowledged, as flush() does.
+        let flush_error = stream
+            .flush()
+            .await
+            .expect_err("the record was never acked");
+        let close_error = stream
+            .close()
+            .await
+            .expect_err("close must report the failure");
+        assert!(
+            close_error.to_string().contains("Simulated error"),
+            "close must return the injected failure, got: {close_error}"
+        );
+        assert_eq!(close_error.to_string(), flush_error.to_string());
         assert!(stream.is_closed(), "Stream should be closed after close()");
 
         // Second close should also work.
@@ -3424,6 +4581,289 @@ mod failure_scenarios_tests {
     mod recovery {
         use super::*;
 
+        mod ffi_headers_provider_error_tests {
+            use super::*;
+            use std::ffi::{c_void, CStr, CString};
+            use std::ptr;
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use zerobus_ffi::{
+                zerobus_alloc_cstring, zerobus_alloc_retryable_error_message,
+                zerobus_free_error_message, zerobus_get_default_config, zerobus_sdk_builder_build,
+                zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint,
+                zerobus_sdk_builder_new, zerobus_sdk_create_stream_with_headers_provider,
+                zerobus_sdk_free, zerobus_stream_flush, zerobus_stream_free,
+                zerobus_stream_ingest_json_record, CHeaders, CResult, CZerobusSdk, CZerobusStream,
+            };
+
+            #[derive(Clone, Copy)]
+            enum Step {
+                Ok,
+                Marked,
+                Plain,
+            }
+
+            /// (id, callback script, operation succeeds, expected callback calls).
+            type Case = (&'static str, &'static [Step], bool, usize);
+
+            struct CallbackScript {
+                steps: &'static [Step],
+                calls: AtomicUsize,
+            }
+
+            extern "C" fn scripted_headers(user_data: *mut c_void) -> CHeaders {
+                let script = unsafe { &*(user_data as *const CallbackScript) };
+                let step = script
+                    .steps
+                    .get(script.calls.fetch_add(1, Ordering::SeqCst))
+                    .copied()
+                    // A call past the script fails permanently, so the call-count
+                    // assert catches an extra callback.
+                    .unwrap_or(Step::Plain);
+                CHeaders {
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: match step {
+                        Step::Ok => ptr::null_mut(),
+                        Step::Marked => zerobus_alloc_retryable_error_message(b"boom".as_ptr(), 4),
+                        Step::Plain => zerobus_alloc_cstring(b"boom".as_ptr(), 4),
+                    },
+                }
+            }
+
+            fn empty_result() -> CResult {
+                CResult {
+                    success: false,
+                    error_message: ptr::null_mut(),
+                    is_retryable: false,
+                }
+            }
+
+            fn take_result_error(result: &mut CResult) -> Option<String> {
+                if result.error_message.is_null() {
+                    return None;
+                }
+                let message = unsafe { CStr::from_ptr(result.error_message) }
+                    .to_string_lossy()
+                    .into_owned();
+                zerobus_free_error_message(result.error_message);
+                result.error_message = ptr::null_mut();
+                Some(message)
+            }
+
+            struct FfiClient {
+                sdk: *mut CZerobusSdk,
+                stream: *mut CZerobusStream,
+            }
+
+            impl Drop for FfiClient {
+                fn drop(&mut self) {
+                    if !self.stream.is_null() {
+                        zerobus_stream_free(self.stream);
+                    }
+                    if !self.sdk.is_null() {
+                        zerobus_sdk_free(self.sdk);
+                    }
+                }
+            }
+
+            fn create_ffi_stream(
+                server_url: &str,
+                script: &CallbackScript,
+            ) -> (FfiClient, CResult) {
+                let endpoint = CString::new(server_url).unwrap();
+                let builder = zerobus_sdk_builder_new();
+                zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+                zerobus_sdk_builder_disable_tls(builder);
+
+                let mut builder_result = empty_result();
+                let sdk = zerobus_sdk_builder_build(builder, &mut builder_result);
+                let builder_error = take_result_error(&mut builder_result);
+                assert!(
+                    builder_result.success,
+                    "FFI SDK builder failed: {}",
+                    builder_error.as_deref().unwrap_or("no error message")
+                );
+                assert!(!sdk.is_null(), "FFI SDK builder returned a null handle");
+
+                let table_name = CString::new(TABLE_NAME).unwrap();
+                let mut options = zerobus_get_default_config();
+                // Record type 2 is JSON.
+                options.record_type = 2;
+                options.recovery = true;
+                options.recovery_retries = 3;
+                options.recovery_backoff_ms = 0;
+                let mut result = empty_result();
+                let stream = zerobus_sdk_create_stream_with_headers_provider(
+                    sdk,
+                    table_name.as_ptr(),
+                    ptr::null(),
+                    0,
+                    scripted_headers,
+                    (script as *const CallbackScript).cast_mut().cast(),
+                    None,
+                    &options,
+                    &mut result,
+                );
+                (FfiClient { sdk, stream }, result)
+            }
+
+            fn ingest_five_records(client: &FfiClient) {
+                for index in 0..5 {
+                    let record = CString::new(format!(r#"{{"value":{index}}}"#)).unwrap();
+                    let mut result = empty_result();
+                    zerobus_stream_ingest_json_record(client.stream, record.as_ptr(), &mut result);
+                    let error = take_result_error(&mut result);
+                    assert!(
+                        result.success,
+                        "FFI ingest failed for record {index}: {}",
+                        error.as_deref().unwrap_or("no error message")
+                    );
+                }
+            }
+
+            fn assert_result(result: &mut CResult, succeeds: bool, id: &str) {
+                let error = take_result_error(result);
+                if succeeds {
+                    assert!(result.success, "{id}: operation failed: {error:?}");
+                } else {
+                    assert!(!result.success, "{id}: operation unexpectedly succeeded");
+                    assert!(!result.is_retryable, "{id}: plain error must be permanent");
+                    assert!(
+                        error
+                            .as_deref()
+                            .is_some_and(|m| m.contains("Headers provider error: boom")),
+                        "{id}: wrong provider error: {error:?}"
+                    );
+                }
+            }
+
+            #[tokio::test]
+            async fn test_headers_provider_open_errors_follow_retryability(
+            ) -> Result<(), Box<dyn std::error::Error>> {
+                setup_tracing();
+                info!("Starting test_headers_provider_open_errors_follow_retryability");
+                let cases: [Case; 2] = [
+                    ("open_marked_then_ok", &[Step::Marked, Step::Ok], true, 2),
+                    ("open_plain", &[Step::Plain], false, 1),
+                ];
+                for (id, steps, succeeds, expected_calls) in cases {
+                    let (mock_server, server_url) = start_mock_server().await?;
+                    mock_server
+                        .inject_responses(
+                            TABLE_NAME,
+                            vec![MockResponse::CreateStream {
+                                stream_id: format!("headers_provider_open_{}", id),
+                                delay_ms: 0,
+                            }],
+                        )
+                        .await;
+                    tokio::task::spawn_blocking(move || {
+                        let script = CallbackScript {
+                            steps,
+                            calls: AtomicUsize::new(0),
+                        };
+                        let (client, mut result) = create_ffi_stream(&server_url, &script);
+                        assert_result(&mut result, succeeds, id);
+                        assert_eq!(
+                            !client.stream.is_null(),
+                            succeeds,
+                            "{}: wrong stream handle",
+                            id
+                        );
+                        assert_eq!(
+                            script.calls.load(Ordering::SeqCst),
+                            expected_calls,
+                            "{}: wrong callback count",
+                            id
+                        );
+                    })
+                    .await?;
+                }
+                Ok(())
+            }
+
+            #[tokio::test]
+            async fn test_headers_provider_reconnect_errors_follow_retryability(
+            ) -> Result<(), Box<dyn std::error::Error>> {
+                setup_tracing();
+                info!("Starting test_headers_provider_reconnect_errors_follow_retryability");
+                let cases: [Case; 2] = [
+                    (
+                        "reconnect_marked_then_ok",
+                        &[Step::Ok, Step::Marked, Step::Ok],
+                        true,
+                        3,
+                    ),
+                    ("reconnect_plain", &[Step::Ok, Step::Plain], false, 2),
+                ];
+                for (id, steps, succeeds, expected_calls) in cases {
+                    let (mock_server, server_url) = start_mock_server().await?;
+                    let gate = Arc::new(grpc::MockResponseGate::new());
+                    let status = tonic::Status::unavailable("temporary receiver error");
+                    let failure = if succeeds {
+                        MockResponse::Error {
+                            status,
+                            delay_ms: 0,
+                        }
+                    } else {
+                        MockResponse::GatedError {
+                            status,
+                            gate: Arc::clone(&gate),
+                            sent: Arc::new(tokio::sync::Notify::new()),
+                        }
+                    };
+                    let mut responses = vec![
+                        MockResponse::CreateStream {
+                            stream_id: "headers_provider_reconnect_initial".to_string(),
+                            delay_ms: 0,
+                        },
+                        failure,
+                        MockResponse::CreateStream {
+                            stream_id: if succeeds {
+                                "headers_provider_reconnect_recovered"
+                            } else {
+                                "headers_provider_reconnect_unused"
+                            }
+                            .to_string(),
+                            delay_ms: 0,
+                        },
+                    ];
+                    if succeeds {
+                        responses.push(MockResponse::RecordAck {
+                            ack_up_to_offset: 4,
+                            delay_ms: 0,
+                        });
+                    }
+                    mock_server.inject_responses(TABLE_NAME, responses).await;
+                    tokio::task::spawn_blocking(move || {
+                        let script = CallbackScript {
+                            steps,
+                            calls: AtomicUsize::new(0),
+                        };
+                        let (client, mut result) = create_ffi_stream(&server_url, &script);
+                        assert_result(&mut result, true, id);
+                        assert!(!client.stream.is_null(), "{}: initial stream is null", id);
+                        ingest_five_records(&client);
+                        if !succeeds {
+                            gate.release();
+                        }
+                        let mut result = empty_result();
+                        let flushed = zerobus_stream_flush(client.stream, &mut result);
+                        assert_result(&mut result, succeeds, id);
+                        assert_eq!(flushed, succeeds, "{}: wrong flush return", id);
+                        assert_eq!(
+                            script.calls.load(Ordering::SeqCst),
+                            expected_calls,
+                            "{}: wrong callback count",
+                            id
+                        );
+                    })
+                    .await?;
+                }
+                Ok(())
+            }
+        }
+
         #[tokio::test]
         async fn test_recovery_during_stream_creation() -> Result<(), Box<dyn std::error::Error>> {
             setup_tracing();
@@ -3495,6 +4935,53 @@ mod failure_scenarios_tests {
 
             assert_eq!(mock_server.get_write_count().await, 3);
             assert_eq!(mock_server.get_max_offset_sent().await, 2);
+
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_stream_creation_retries_wait_jittered_base(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_server().await?;
+            let mut responses: Vec<_> = (0..3)
+                .map(|_| MockResponse::Error {
+                    status: tonic::Status::resource_exhausted("Stream creation rate exceeded"),
+                    delay_ms: 0,
+                })
+                .collect();
+            responses.push(MockResponse::CreateStream {
+                stream_id: "test_stream_after_backoff".to_string(),
+                delay_ms: 0,
+            });
+            mock_server.inject_responses(TABLE_NAME, responses).await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let start_time = std::time::Instant::now();
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                .recovery(true)
+                .recovery_retries(3)
+                .recovery_backoff_ms(50)
+                .build()
+                .await?;
+            let elapsed = start_time.elapsed();
+
+            // Each retry waits at least the 50ms base: 3 * 50 = 150ms in total.
+            assert!(
+                elapsed >= std::time::Duration::from_millis(150),
+                "three retries from a 50ms base must each wait the base, took {elapsed:?}"
+            );
+            assert!(!stream.is_closed());
 
             Ok(())
         }
@@ -3651,6 +5138,192 @@ mod failure_scenarios_tests {
                 "Expected max offset of 4 (records 0-4), got {}",
                 max_offset
             );
+
+            Ok(())
+        }
+
+        /// The gRPC creation retry must wait at least the server's `RetryInfo` delay
+        /// on a `ResourceExhausted` rejection, even when the SDK's base is shorter.
+        #[tokio::test]
+        async fn test_grpc_stream_creation_honors_server_retry_info(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            use tonic_types::{ErrorDetails, StatusExt};
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_server().await?;
+            let throttled = tonic::Status::with_error_details(
+                tonic::Code::ResourceExhausted,
+                "Stream creation rate exceeded",
+                ErrorDetails::with_retry_info(Some(std::time::Duration::from_millis(300))),
+            );
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockResponse::Error {
+                            status: throttled,
+                            delay_ms: 0,
+                        },
+                        MockResponse::CreateStream {
+                            stream_id: "test_stream_after_retry_info".to_string(),
+                            delay_ms: 0,
+                        },
+                    ],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let start_time = std::time::Instant::now();
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                .recovery(true)
+                .recovery_retries(1)
+                .recovery_backoff_ms(10)
+                .build()
+                .await?;
+            let elapsed = start_time.elapsed();
+
+            assert!(
+                elapsed >= std::time::Duration::from_millis(300),
+                "retry must wait the server's RetryInfo delay, took {elapsed:?}"
+            );
+            assert!(!stream.is_closed());
+            Ok(())
+        }
+
+        /// Streams the server drops together must not all reconnect at the same moment,
+        /// so the first reconnect after a failure waits a jittered backoff too, not only
+        /// the retries after it. (A clean close signal still reconnects immediately; see
+        /// `test_immediate_recovery_on_close_signal`.)
+        #[tokio::test]
+        async fn test_first_reconnect_after_failure_waits_backoff(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_server().await?;
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockResponse::CreateStream {
+                            stream_id: "test_stream_dropped".to_string(),
+                            delay_ms: 0,
+                        },
+                        MockResponse::Error {
+                            status: tonic::Status::unavailable("Temporary network issue"),
+                            delay_ms: 0,
+                        },
+                        MockResponse::CreateStream {
+                            stream_id: "test_stream_reconnected".to_string(),
+                            delay_ms: 0,
+                        },
+                        MockResponse::RecordAck {
+                            ack_up_to_offset: 0,
+                            delay_ms: 0,
+                        },
+                    ],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url.clone())
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                .recovery(true)
+                .recovery_timeout_ms(5000)
+                .recovery_backoff_ms(300)
+                .build()
+                .await?;
+
+            let start_time = std::time::Instant::now();
+            stream.ingest_record_offset(b"test-record".to_vec()).await?;
+            stream.flush().await?;
+            let elapsed = start_time.elapsed();
+
+            // The reconnect succeeds on its first attempt, so the only wait is the one
+            // before it, drawn from [300ms, 600ms).
+            assert!(
+                elapsed >= std::time::Duration::from_millis(300),
+                "first reconnect after a failure must wait the backoff, took {elapsed:?}"
+            );
+
+            Ok(())
+        }
+
+        /// The server sends a close signal and then ends the response stream cleanly
+        /// while records are still unacked. A clean end is not a failure, so the
+        /// reconnect must not wait the backoff.
+        #[tokio::test]
+        async fn test_clean_server_close_after_signal_reconnects_without_backoff(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_server().await?;
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockResponse::CreateStream {
+                            stream_id: "test_stream_rotated".to_string(),
+                            delay_ms: 0,
+                        },
+                        MockResponse::CloseStreamSignalThenEnd {
+                            duration_seconds: 30,
+                            end_after_ms: 50,
+                        },
+                        MockResponse::CreateStream {
+                            stream_id: "test_stream_after_rotation".to_string(),
+                            delay_ms: 0,
+                        },
+                        MockResponse::RecordAck {
+                            ack_up_to_offset: 0,
+                            delay_ms: 0,
+                        },
+                    ],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url.clone())
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                .recovery(true)
+                .recovery_timeout_ms(5000)
+                .recovery_backoff_ms(2000)
+                .build()
+                .await?;
+
+            let start_time = std::time::Instant::now();
+            stream.ingest_record_offset(b"test-record".to_vec()).await?;
+            stream.flush().await?;
+            let elapsed = start_time.elapsed();
+
+            // A failure-style reconnect would wait at least the 2000ms base.
+            assert!(
+                elapsed < std::time::Duration::from_millis(2000),
+                "a clean server close must reconnect without the failure backoff, took {elapsed:?}"
+            );
+            assert_eq!(mock_server.get_write_count().await, 2);
 
             Ok(())
         }
@@ -4081,7 +5754,7 @@ mod failure_scenarios_tests {
                 .tls_config(Arc::new(NoTlsConfig))
                 .build()?;
 
-            let stream = sdk
+            let mut stream = sdk
                 .stream_builder()
                 .table(TABLE_NAME)
                 .headers_provider(Arc::new(TestHeadersProvider::default()))
@@ -4123,6 +5796,9 @@ mod failure_scenarios_tests {
                 None => Ok(()),
             };
             assert!(batch_result.is_err());
+
+            // Close reports the failure; the unacked records must survive it.
+            assert!(stream.close().await.is_err());
 
             // Recreate stream - should automatically re-ingest unacked records (1 single + 1 batch)
             let new_stream = sdk.recreate_stream(&stream).await?;
@@ -4216,7 +5892,7 @@ mod graceful_close_tests {
         client_max_wait_ms: Option<u64>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (mock_server, server_url) = start_mock_server().await?;
-        let ack_gate = Arc::new(mock_grpc::MockResponseGate::new());
+        let ack_gate = Arc::new(grpc::MockResponseGate::new());
 
         mock_server
             .inject_responses(
@@ -6044,5 +7720,789 @@ mod stream_builder_tests {
             .json()
             .validate();
         assert!(result.is_ok());
+    }
+}
+
+/// `create_retries` bounds only the first open of a gRPC stream, `recreate_stream`
+/// included, and a retry count of `u32::MAX` doesn't overflow.
+mod create_retries_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_create_retries_zero_fails_first_open_after_one_attempt(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("Retriable open failure"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_never_reached".to_string(),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        // recovery_retries stays at its default of 4: only create_retries(0) limits the open.
+        let result = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(true)
+            .recovery_backoff_ms(10)
+            .create_retries(0)
+            .build()
+            .await;
+        let error = match result {
+            Ok(_) => panic!("create_retries(0) must not retry a retryable first open"),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("Retriable open failure"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(
+            mock_server.get_create_requests().await.len(),
+            1,
+            "create_retries(0) must allow exactly one create attempt"
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_create_retries_zero_keeps_reconnect_on_recovery_retries(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_first".to_string(),
+                        delay_ms: 0,
+                    },
+                    // Fails the open stream mid-flight, once the record is sent.
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("Temporary network issue"),
+                        delay_ms: 0,
+                    },
+                    // The first reconnect attempt is refused; recovery_retries must allow another.
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("Reconnect refused"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_recovered".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(true)
+            .recovery_timeout_ms(5000)
+            .recovery_backoff_ms(10)
+            .create_retries(0)
+            .build()
+            .await?;
+
+        let offset = stream
+            .ingest_record_offset(b"test-record-0".to_vec())
+            .await?;
+        stream.flush().await?;
+        assert_eq!(offset, 0);
+        assert_eq!(
+            mock_server.get_create_requests().await.len(),
+            3,
+            "first open, one refused reconnect, and one successful reconnect"
+        );
+        assert!(!stream.is_closed());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_recovery_disabled_create_retries_retries_first_open_n_times(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        // Three refused opens, then one that would succeed: create_retries(2) must stop at
+        // the third, and a policy that retried more (for example recovery_retries) would
+        // reach the fourth and build a stream.
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("open failure 1"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("open failure 2"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("open failure 3"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_never_reached".to_string(),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        // An explicit create_retries retries the first open even with recovery(false).
+        let result = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(false)
+            .recovery_retries(5)
+            .recovery_backoff_ms(10)
+            .create_retries(2)
+            .build()
+            .await;
+        let error = match result {
+            Ok(_) => panic!("create_retries(2) must stop after the third refused open"),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("open failure 3"),
+            "the last refused open must surface, got: {error}"
+        );
+        assert_eq!(
+            mock_server.get_create_requests().await.len(),
+            3,
+            "create_retries(2) must allow one attempt plus two retries"
+        );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_recovery_disabled_create_retries_does_not_reconnect(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    // The first open is refused once and retried under create_retries.
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("Retriable open failure"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_opened".to_string(),
+                        delay_ms: 0,
+                    },
+                    // Fails the open stream with a retryable error once the record is sent.
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("Connection lost"),
+                        delay_ms: 0,
+                    },
+                    // Only a reconnect, which recovery(false) forbids, would reach these.
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_reconnected".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(false)
+            .recovery_backoff_ms(10)
+            .create_retries(2)
+            .build()
+            .await?;
+        assert_eq!(mock_server.get_create_requests().await.len(), 2);
+
+        stream
+            .ingest_record_offset(b"test-record-0".to_vec())
+            .await?;
+        let error = stream
+            .flush()
+            .await
+            .expect_err("recovery(false) must not reconnect a lost stream");
+        assert!(
+            error.to_string().contains("Connection lost"),
+            "the mid-stream failure must surface, got: {error}"
+        );
+        assert!(stream.is_closed());
+        assert_eq!(
+            mock_server.get_create_requests().await.len(),
+            2,
+            "create_retries must not enable a reconnect with recovery(false)"
+        );
+
+        Ok(())
+    }
+
+    /// `test_retriable_error_without_recovery_during_stream_creation` covers the same
+    /// default with a timing bound; this pins the attempt count.
+    #[tokio::test]
+    async fn test_recovery_disabled_unset_create_retries_makes_one_attempt(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("Retriable open failure"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_never_reached".to_string(),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        // Unset, create_retries follows recovery: no first-open retry, whatever
+        // recovery_retries is.
+        let result = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(false)
+            .recovery_retries(3)
+            .recovery_backoff_ms(10)
+            .build()
+            .await;
+        let error = match result {
+            Ok(_) => panic!("recovery(false) without create_retries must not retry the open"),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("Retriable open failure"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(mock_server.get_create_requests().await.len(), 1);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_recovery_disabled_create_retries_allows_one_refresh(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::Error {
+                        status: tonic::Status::unauthenticated("stale credential"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_after_refresh".to_string(),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        let get_headers_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let invalidations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let provider = Arc::new(CountingHeadersProvider {
+            get_headers_calls: Arc::clone(&get_headers_calls),
+            invalidations: Arc::clone(&invalidations),
+        });
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        // The first open has retries of its own, so the one-shot refresh is available even
+        // though recovery is off.
+        let stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(provider)
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(false)
+            .recovery_backoff_ms(0)
+            .create_retries(2)
+            .build()
+            .await?;
+
+        assert_eq!(
+            get_headers_calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the initial fetch and one refresh after the rejection"
+        );
+        assert_eq!(
+            invalidations.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the rejected credential is invalidated once"
+        );
+        assert_eq!(mock_server.get_create_requests().await.len(), 2);
+        assert!(!stream.is_closed());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_create_retries_allows_one_refresh_with_zero_recovery_retries(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::Error {
+                        status: tonic::Status::unauthenticated("stale credential"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_after_refresh".to_string(),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        let get_headers_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let invalidations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let provider = Arc::new(CountingHeadersProvider {
+            get_headers_calls: Arc::clone(&get_headers_calls),
+            invalidations: Arc::clone(&invalidations),
+        });
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        // The first open has two retries of its own, so the one-shot refresh is available
+        // even though recovery_retries is 0.
+        let stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(provider)
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(true)
+            .recovery_backoff_ms(0)
+            .recovery_retries(0)
+            .create_retries(2)
+            .build()
+            .await?;
+
+        assert_eq!(
+            get_headers_calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the initial fetch and one refresh after the rejection"
+        );
+        assert_eq!(
+            invalidations.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the rejected credential is invalidated once"
+        );
+        assert_eq!(
+            mock_server.get_create_requests().await.len(),
+            2,
+            "the rejected create and the retry after the refresh"
+        );
+        assert!(!stream.is_closed());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_create_retries_larger_than_recovery_retries_retries_first_open(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        let mut responses: Vec<_> = (0..3)
+            .map(|_| MockResponse::Error {
+                status: tonic::Status::unavailable("Service unavailable"),
+                delay_ms: 0,
+            })
+            .collect();
+        responses.push(MockResponse::CreateStream {
+            stream_id: "test_stream_after_retries".to_string(),
+            delay_ms: 0,
+        });
+        mock_server.inject_responses(TABLE_NAME, responses).await;
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        // recovery_retries(0) would fail the open at once; create_retries(3) allows three retries.
+        let stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(true)
+            .recovery_retries(0)
+            .recovery_backoff_ms(10)
+            .create_retries(3)
+            .build()
+            .await?;
+
+        assert_eq!(
+            mock_server.get_create_requests().await.len(),
+            4,
+            "create_retries(3) must allow one attempt plus three retries"
+        );
+        assert!(!stream.is_closed());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_create_retries_zero_fails_initial_auth_rejection_without_refresh(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::Error {
+                        status: tonic::Status::unauthenticated("stale credential"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_after_refresh".to_string(),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        let get_headers_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let invalidations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let provider = Arc::new(CountingHeadersProvider {
+            get_headers_calls: Arc::clone(&get_headers_calls),
+            invalidations: Arc::clone(&invalidations),
+        });
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        // The provider can refresh and recovery_retries is 3, but create_retries(0) leaves
+        // no retry for the one-shot refresh.
+        let result = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(provider)
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(true)
+            .recovery_backoff_ms(0)
+            .recovery_retries(3)
+            .create_retries(0)
+            .build()
+            .await;
+        let error = match result {
+            Ok(_) => panic!("create_retries(0) must fail an initial auth rejection at once"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("stale credential"));
+        assert_eq!(
+            get_headers_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "no refresh may follow the rejection when create_retries is 0"
+        );
+        assert_eq!(
+            mock_server.get_create_requests().await.len(),
+            1,
+            "only the rejected create may reach the server"
+        );
+
+        Ok(())
+    }
+
+    /// `recreate_stream` opens its new stream as a first open, so `create_retries`, not
+    /// `recovery_retries`, bounds its retries.
+    #[tokio::test]
+    async fn test_recreate_stream_retries_under_create_retries(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        // The first open is accepted. Every create after it is refused with a retryable
+        // status: three refusals cover a recreate that wrongly retried under
+        // recovery_retries(2).
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_original".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("recreate refused 1"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("recreate refused 2"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("recreate refused 3"),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let mut stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(true)
+            .recovery_retries(2)
+            .recovery_backoff_ms(0)
+            .create_retries(0)
+            .build()
+            .await?;
+        // recreate_stream needs a closed stream.
+        stream.close().await?;
+        assert_eq!(mock_server.get_create_requests().await.len(), 1);
+
+        let error = match sdk.recreate_stream(&stream).await {
+            Ok(_) => panic!("create_retries(0) must not retry a refused recreate"),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("recreate refused 1"),
+            "the first refusal must surface, got: {error}"
+        );
+        assert_eq!(
+            mock_server.get_create_requests().await.len(),
+            2,
+            "the recreate must make exactly one create request, not 1 + recovery_retries"
+        );
+
+        Ok(())
+    }
+
+    /// Enables WARN and ERROR events on this thread for the rest of the test, whatever
+    /// `RUST_LOG` says, so the stream-creation log fields that the overflow tests below
+    /// depend on are evaluated. A current-thread `#[tokio::test]` runs the stream's
+    /// supervisor task on this thread, so it logs through this subscriber.
+    fn enable_warnings_on_this_thread() -> tracing::subscriber::DefaultGuard {
+        tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::WARN)
+                .with_test_writer()
+                .finish(),
+        )
+    }
+
+    /// Regression: the log of a failed first-open attempt computed `max_attempts` as
+    /// `create_retries + 1` unchecked, so `create_retries(u32::MAX)`, a natural "retry
+    /// forever" value, panicked the supervisor task in a debug build on the first
+    /// retryable failure, and `build()` failed with "Supervisor task died before stream
+    /// creation" instead of retrying.
+    #[tokio::test]
+    async fn test_create_retries_max_value_retries_first_open(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let _log_guard = enable_warnings_on_this_thread();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("Retriable open failure"),
+                        delay_ms: 0,
+                    },
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_after_retry".to_string(),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery_backoff_ms(0)
+            .create_retries(u32::MAX)
+            .build()
+            .await?;
+
+        assert_eq!(
+            mock_server.get_create_requests().await.len(),
+            2,
+            "the refused create and the retry that opened the stream"
+        );
+        assert!(!stream.is_closed());
+
+        Ok(())
+    }
+
+    /// Regression: the log of a reconnect that gives up computed `max_attempts` as
+    /// `recovery_retries + 1` unchecked, so with `recovery_retries(u32::MAX)` a reconnect
+    /// refused with a non-retryable status panicked the supervisor task in a debug build
+    /// before it failed the stream.
+    #[tokio::test]
+    async fn test_recovery_retries_max_value_reconnect_failure_fails_stream(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let _log_guard = enable_warnings_on_this_thread();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_first".to_string(),
+                        delay_ms: 0,
+                    },
+                    // Fails the open stream once the record is sent.
+                    MockResponse::Error {
+                        status: tonic::Status::unavailable("Connection lost"),
+                        delay_ms: 0,
+                    },
+                    // The reconnect is refused with a status that is not retried.
+                    MockResponse::Error {
+                        status: tonic::Status::not_found("Reconnect rejected"),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(true)
+            .recovery_backoff_ms(0)
+            .recovery_retries(u32::MAX)
+            .flush_timeout_ms(10_000)
+            .build()
+            .await?;
+
+        stream
+            .ingest_record_offset(b"test-record-0".to_vec())
+            .await?;
+        let error = stream
+            .flush()
+            .await
+            .expect_err("a reconnect refused with a non-retryable status must fail the stream");
+        assert!(
+            error.to_string().contains("Reconnect rejected"),
+            "the refused reconnect must surface, got: {error}"
+        );
+        assert!(stream.is_closed());
+        assert_eq!(
+            mock_server.get_create_requests().await.len(),
+            2,
+            "the first open and the refused reconnect"
+        );
+
+        Ok(())
     }
 }

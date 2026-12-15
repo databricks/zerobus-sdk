@@ -38,11 +38,11 @@ This document covers TypeScript-specific development setup and workflow.
 
 4. **Run tests:**
    ```bash
-   npm run build:debug:arrow
+   npm run build:debug:all
    npm test
    ```
 
-   Unit tests import the Arrow API, so they need an Arrow-enabled build.
+   Unit tests exercise Arrow, Avro, and PAT authentication, so they need all features enabled.
 
 ## Building
 
@@ -71,7 +71,7 @@ npm run build:debug:arrow
 npm run build:arrow
 ```
 
-`npm test` expects an Arrow-enabled debug build (`npm run build:debug:arrow`).
+`npm test` expects all features in a debug build (`npm run build:debug:all`).
 
 ### Cross-Platform Builds
 
@@ -83,8 +83,8 @@ npm run build -- --target x86_64-unknown-linux-gnu
 npm run build -- --target x86_64-pc-windows-msvc
 ```
 
-For Arrow-enabled artifacts (including darwin binaries added to a TypeScript
-release), pass the same `--target` to `npm run build:arrow`.
+For release artifacts (including darwin binaries added to a TypeScript release),
+pass the same `--target` to `npm run build:all` to include Arrow, Avro, and PAT.
 
 ## Testing
 

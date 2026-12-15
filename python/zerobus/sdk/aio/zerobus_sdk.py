@@ -47,6 +47,7 @@ from typing import Any, Optional
 # Import Rust-backed implementations
 import zerobus._zerobus_core as _core
 from zerobus.sdk.shared.auth import FederatedToken, PersonalAccessToken
+from zerobus.sdk.shared.oauth import OAuthToken, _from_native
 from zerobus.sdk.shared.persistent import _PersistentStreamBuilderBase
 
 # Import base Rust stream class
@@ -347,8 +348,9 @@ class PersistentStreamBuilder(_PersistentStreamBuilderBase):
         return PersistentStream(await self._sdk.open_persistent_stream(table_properties, settings))
 
     async def resume(self, stream_id: str) -> PersistentStream:
-        """Reconnect to an existing persistent stream by its ``stream_id``.
+        """Open an existing persistent stream by its ``stream_id``.
 
+        This is a first open governed by ``create_retries``, not an automatic reconnect.
         The table and record format must match those the stream was created with. New
         records get offsets that start after ``resume_watermark``.
 
@@ -511,9 +513,10 @@ class ZerobusSdk:
         Start building a persistent (Eos) stream.
 
         A persistent stream records its identity and committed offset on the server, so
-        ``PersistentStreamBuilder.resume()`` can reconnect to it after a restart with
-        exactly-once delivery. It supports JSON and protobuf records, with OAuth, a personal
-        access token, or a custom headers provider.
+        ``PersistentStreamBuilder.resume()`` can open it after a restart with exactly-once
+        delivery. Resume is a first open governed by ``create_retries``. It supports JSON
+        and protobuf records, with OAuth, a personal access token, or a custom headers
+        provider.
         """
         return PersistentStreamBuilder(self._inner)
 
@@ -521,6 +524,24 @@ class ZerobusSdk:
         """Recreate a stream from an old stream, preserving the Avro encoder if set."""
         rust_stream = await self._inner.recreate_stream(old_stream._inner)
         return ZerobusStream(rust_stream, avro_encoder=old_stream._avro)
+
+
+async def get_token(
+    workspace_url: str,
+    table_name: str,
+    client_id: str,
+    client_secret: str,
+    workspace_id: str,
+) -> OAuthToken:
+    """
+    Async variant of ``zerobus.get_token``.
+
+    Raises:
+        NonRetriableException: Invalid input, or the request was rejected.
+        ZerobusException: The token endpoint failed or timed out (retryable).
+    """
+    raw = await _core.aio.get_token(workspace_url, table_name, client_id, client_secret, workspace_id)
+    return _from_native(raw)
 
 
 # Re-export common types for convenience
@@ -543,6 +564,8 @@ __all__ = [
     "RecordType",
     "AckCallback",
     "HeadersProvider",
+    "OAuthToken",
+    "get_token",
     "ZerobusException",
     "NonRetriableException",
 ]

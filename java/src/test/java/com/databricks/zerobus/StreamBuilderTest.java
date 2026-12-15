@@ -30,6 +30,8 @@ import org.mockito.ArgumentCaptor;
  */
 public class StreamBuilderTest {
 
+  private static final String TEST_PAT = "dapi-builder-test-secret";
+
   private static StreamBuilder builder() {
     return new StreamBuilder(null);
   }
@@ -84,6 +86,48 @@ public class StreamBuilderTest {
     assertThrows(NullPointerException.class, () -> builder().oauth("client-id", null));
     assertThrows(IllegalArgumentException.class, () -> builder().oauth("", "client-secret"));
     assertThrows(IllegalArgumentException.class, () -> builder().oauth("client-id", "   "));
+  }
+
+  @Test
+  void personalAccessTokenReturnsTheBuilder() {
+    StreamBuilder b = builder();
+    assertSame(b, b.personalAccessToken(TEST_PAT));
+  }
+
+  @Test
+  void personalAccessTokenRejectsNullAndBlankTokens() {
+    assertThrows(NullPointerException.class, () -> builder().personalAccessToken(null));
+    assertThrows(IllegalArgumentException.class, () -> builder().personalAccessToken(""));
+    assertThrows(IllegalArgumentException.class, () -> builder().personalAccessToken("   "));
+  }
+
+  @Test
+  void validateRequiredPassesWithTableAndPersonalAccessToken() {
+    StreamBuilder b = builder().table("catalog.schema.table").personalAccessToken(TEST_PAT);
+    assertDoesNotThrow(b::validateRequired);
+  }
+
+  @Test
+  void personalAccessTokenCarrierRedactsTheToken() {
+    assertFalse(new PatAuthHeadersProvider(TEST_PAT).toString().contains(TEST_PAT));
+  }
+
+  @Test
+  void personalAccessTokenCarrierIsNeverUsedAsAHeadersProvider() {
+    PatAuthHeadersProvider carrier = new PatAuthHeadersProvider(TEST_PAT);
+    NonRetriableException e = assertThrows(NonRetriableException.class, carrier::getHeaders);
+    assertTrue(e.getMessage().contains("handled by the native SDK"), e.getMessage());
+    assertFalse(e.getMessage().contains(TEST_PAT));
+  }
+
+  // The message predates personal access tokens and callers may match on it.
+  @Test
+  void missingAuthenticationMessageIsUnchanged() {
+    StreamBuilder b = builder().table("catalog.schema.table");
+    IllegalStateException ex = assertThrows(IllegalStateException.class, b::validateRequired);
+    assertEquals(
+        "authentication is required: call oauth(), headersProvider(), or federatedAuth()",
+        ex.getMessage());
   }
 
   @Test
@@ -354,6 +398,136 @@ public class StreamBuilderTest {
   }
 
   @Test
+  void personalAccessTokenJsonBuildRoutesTokenThroughHeadersProviderSlot() {
+    assumeNativeLibrary();
+    ZerobusSdk sdk = mock(ZerobusSdk.class);
+
+    new StreamBuilder(sdk)
+        .table("cat.sch.pat")
+        .oauth("json-id", "json-secret")
+        .personalAccessToken(TEST_PAT)
+        .json()
+        .build();
+
+    ArgumentCaptor<HeadersProvider> provider = ArgumentCaptor.forClass(HeadersProvider.class);
+    verify(sdk)
+        .createJsonStreamInternal(eq("cat.sch.pat"), eq(null), eq(null), provider.capture(), any());
+    assertPatCarrier(provider.getValue());
+    verifyNoMoreInteractions(sdk);
+  }
+
+  @Test
+  void personalAccessTokenProtoAndAvroBuildsRouteTokenThroughHeadersProviderSlot() {
+    assumeNativeLibrary();
+    ZerobusSdk sdk = mock(ZerobusSdk.class);
+    DescriptorProto descriptor = DescriptorProto.newBuilder().setName("Rec").build();
+    String schemaJson = "{\"type\":\"record\",\"name\":\"R\",\"fields\":[]}";
+
+    new StreamBuilder(sdk)
+        .table("cat.sch.pat")
+        .personalAccessToken(TEST_PAT)
+        .compiledProto(descriptor)
+        .build();
+    new StreamBuilder(sdk)
+        .table("cat.sch.pat")
+        .personalAccessToken(TEST_PAT)
+        .avro(schemaJson)
+        .build();
+
+    ArgumentCaptor<HeadersProvider> protoProvider = ArgumentCaptor.forClass(HeadersProvider.class);
+    verify(sdk)
+        .createProtoStreamInternal(
+            eq("cat.sch.pat"), eq(descriptor), eq(null), eq(null), protoProvider.capture(), any());
+    assertPatCarrier(protoProvider.getValue());
+    ArgumentCaptor<HeadersProvider> avroProvider = ArgumentCaptor.forClass(HeadersProvider.class);
+    verify(sdk)
+        .createAvroStreamInternal(
+            eq("cat.sch.pat"), eq(schemaJson), eq(null), eq(null), avroProvider.capture(), any());
+    assertPatCarrier(avroProvider.getValue());
+    verifyNoMoreInteractions(sdk);
+  }
+
+  @Test
+  void personalAccessTokenReplacesEarlierAuth() {
+    assumeNativeLibrary();
+    HeadersProvider custom = Collections::emptyMap;
+    FederatedToken federated = FederatedToken.accountLevel(() -> "idp-token");
+
+    ZerobusSdk afterHeaders = mock(ZerobusSdk.class);
+    new StreamBuilder(afterHeaders)
+        .table("cat.sch.pat")
+        .headersProvider(custom)
+        .personalAccessToken(TEST_PAT)
+        .json()
+        .build();
+    ArgumentCaptor<HeadersProvider> headersCaptor = ArgumentCaptor.forClass(HeadersProvider.class);
+    verify(afterHeaders)
+        .createJsonStreamInternal(
+            eq("cat.sch.pat"), eq(null), eq(null), headersCaptor.capture(), any());
+    assertPatCarrier(headersCaptor.getValue());
+
+    ZerobusSdk afterFederated = mock(ZerobusSdk.class);
+    new StreamBuilder(afterFederated)
+        .table("cat.sch.pat")
+        .federatedAuth(federated)
+        .personalAccessToken(TEST_PAT)
+        .json()
+        .build();
+    ArgumentCaptor<HeadersProvider> federatedCaptor =
+        ArgumentCaptor.forClass(HeadersProvider.class);
+    verify(afterFederated)
+        .createJsonStreamInternal(
+            eq("cat.sch.pat"), eq(null), eq(null), federatedCaptor.capture(), any());
+    assertPatCarrier(federatedCaptor.getValue());
+  }
+
+  @Test
+  void laterAuthCallDropsThePersonalAccessToken() {
+    assumeNativeLibrary();
+    HeadersProvider custom = Collections::emptyMap;
+    FederatedToken federated = FederatedToken.accountLevel(() -> "idp-token");
+
+    ZerobusSdk oauthSdk = mock(ZerobusSdk.class);
+    new StreamBuilder(oauthSdk)
+        .table("cat.sch.pat")
+        .personalAccessToken(TEST_PAT)
+        .oauth("json-id", "json-secret")
+        .json()
+        .build();
+    verify(oauthSdk)
+        .createJsonStreamInternal(
+            eq("cat.sch.pat"), eq("json-id"), eq("json-secret"), eq(null), any());
+
+    ZerobusSdk headersSdk = mock(ZerobusSdk.class);
+    new StreamBuilder(headersSdk)
+        .table("cat.sch.pat")
+        .personalAccessToken(TEST_PAT)
+        .headersProvider(custom)
+        .json()
+        .build();
+    verify(headersSdk)
+        .createJsonStreamInternal(eq("cat.sch.pat"), eq(null), eq(null), eq(custom), any());
+
+    ZerobusSdk federatedSdk = mock(ZerobusSdk.class);
+    new StreamBuilder(federatedSdk)
+        .table("cat.sch.pat")
+        .personalAccessToken(TEST_PAT)
+        .federatedAuth(federated)
+        .json()
+        .build();
+    ArgumentCaptor<HeadersProvider> provider = ArgumentCaptor.forClass(HeadersProvider.class);
+    verify(federatedSdk)
+        .createJsonStreamInternal(eq("cat.sch.pat"), eq(null), eq(null), provider.capture(), any());
+    assertTrue(provider.getValue() instanceof FederatedAuthHeadersProvider);
+    assertSame(federated, ((FederatedAuthHeadersProvider) provider.getValue()).token());
+  }
+
+  private static void assertPatCarrier(HeadersProvider provider) {
+    assertTrue(provider instanceof PatAuthHeadersProvider, "unexpected provider: " + provider);
+    assertEquals(TEST_PAT, ((PatAuthHeadersProvider) provider).token());
+  }
+
+  @Test
   void avroBuildRoutesToCreateAvroStreamInternal() {
     assumeNativeLibrary();
     ZerobusSdk sdk = mock(ZerobusSdk.class);
@@ -446,6 +620,35 @@ public class StreamBuilderTest {
 
     IllegalStateException ex = assertThrows(IllegalStateException.class, arrowBuilder::build);
     assertEquals("ackCallback is not supported for Arrow Flight streams", ex.getMessage());
+  }
+
+  @Test
+  void arrowBuildRejectsPersonalAccessTokenBeforeAnyNativeCall() {
+    // The null SDK proves build() throws before it reaches native code.
+    StreamBuilder.ArrowStreamBuilder arrowBuilder =
+        builder().table("catalog.schema.table").personalAccessToken(TEST_PAT).arrow(emptySchema());
+
+    IllegalStateException ex = assertThrows(IllegalStateException.class, arrowBuilder::build);
+    assertTrue(ex.getMessage().contains("Arrow Flight"), ex.getMessage());
+    assertFalse(ex.getMessage().contains(TEST_PAT));
+  }
+
+  @Test
+  void arrowBuildAcceptsAuthSetAfterAPersonalAccessToken() {
+    assumeNativeLibrary();
+    ZerobusSdk sdk = mock(ZerobusSdk.class);
+    Schema schema = emptySchema();
+
+    new StreamBuilder(sdk)
+        .table("cat.sch.arrow")
+        .personalAccessToken(TEST_PAT)
+        .oauth("arrow-id", "arrow-secret")
+        .arrow(schema)
+        .build();
+
+    verify(sdk)
+        .createArrowStreamInternal(
+            eq("cat.sch.arrow"), eq(schema), eq("arrow-id"), eq("arrow-secret"), eq(null), any());
   }
 
   @Test

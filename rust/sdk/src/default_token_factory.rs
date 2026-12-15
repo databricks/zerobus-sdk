@@ -5,6 +5,7 @@ use base64::Engine as _;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
+use crate::schema::{request_workspace_token, SchemaFetchOptions};
 use crate::{ZerobusError, ZerobusResult};
 
 /// An access token together with its time-to-live as reported by the OAuth
@@ -28,7 +29,8 @@ pub(crate) enum MintReason {
     Refresh,
     /// Token caching is disabled, so every stream creation mints.
     CacheDisabled,
-    /// Minted outside the cache via the public `get_token`.
+    /// Minted outside the cache via the public `get_token` /
+    /// `get_token_with_expiry`.
     Direct,
 }
 
@@ -40,6 +42,38 @@ impl MintReason {
             MintReason::CacheDisabled => "cache_disabled",
             MintReason::Direct => "direct",
         }
+    }
+}
+
+/// Bounds `get_token`; stream creation is bounded by its recovery timeout.
+const DIRECT_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Largest wait the SDK honors from a token endpoint `Retry-After` header
+/// (on an HTTP 408 or 429). A larger value is clamped to this cap, not
+/// dropped, so a server asking for hours still limits one retry to at most
+/// 2 minutes (unless `recovery_backoff_ms` is above 60 s). The backoff
+/// waits `max(base, hint)` plus random jitter of up to that floor
+/// (`backoff::retry_delay`), so a capped hint makes one retry wait 60–120 s
+/// with the default 2 s `recovery_backoff_ms`.
+const MAX_TOKEN_RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// Returned by [`DefaultTokenFactory::get_token_with_expiry`]. `Debug` redacts
+/// the token.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OAuthToken {
+    pub access_token: String,
+    /// `None` if the server reported no lifetime. Measured from when the
+    /// request was sent.
+    pub expires_at: Option<SystemTime>,
+}
+
+impl std::fmt::Debug for OAuthToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthToken")
+            .field("access_token", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .finish()
     }
 }
 
@@ -66,7 +100,17 @@ impl DefaultTokenFactory {
     ///
     /// # Errors
     ///
-    /// * `InvalidUCTokenError` - If the token request fails or returns invalid data
+    /// * `InvalidTableName` - If the table name is not "catalog.schema.table"
+    /// * `InvalidUCTokenError` - If the token request is rejected or returns invalid data
+    /// * `TokenFetchError` - If the token endpoint is unreachable or drops the
+    ///   connection, returns a 5xx, or doesn't respond within 30 seconds (retryable)
+    /// * `TokenTemporarilyUnavailable` - If the token endpoint returns 408 or
+    ///   429 (retryable; carries the `Retry-After` hint when usable,
+    ///   capped at 60 s)
+    ///
+    /// This function performs one attempt: it never retries, but the
+    /// `TokenFetchError` and `TokenTemporarilyUnavailable` failures report
+    /// [`retryable`](ZerobusError::is_retryable) so a caller can retry.
     pub async fn get_token(
         uc_endpoint: &str,
         table_name: &str,
@@ -74,16 +118,92 @@ impl DefaultTokenFactory {
         client_secret: &str,
         workspace_id: &str,
     ) -> ZerobusResult<String> {
-        Self::fetch_token(
+        let fetch = Self::fetch_token(
             uc_endpoint,
             table_name,
             client_id,
             client_secret,
             workspace_id,
             MintReason::Direct,
-        )
-        .await
-        .map(|fetched| fetched.token)
+        );
+        let fetched = tokio::time::timeout(DIRECT_TOKEN_TIMEOUT, fetch)
+            .await
+            .map_err(|_| {
+                ZerobusError::TokenFetchError(format!(
+                    "Token request timed out after {}s",
+                    DIRECT_TOKEN_TIMEOUT.as_secs()
+                ))
+            })??;
+        Ok(fetched.token)
+    }
+
+    /// Mints the table-scoped OAuth token the SDK uses for its streams and
+    /// returns it with its expiry. Use it to authenticate clients of Zerobus'
+    /// other API protocols, e.g. Kafka's SASL/OAUTHBEARER. Every call mints a
+    /// new token.
+    ///
+    /// Unlike [`get_token`](Self::get_token), `workspace_url` must use `https`
+    /// (`http` is accepted only for a loopback IP address, for local testing),
+    /// the request doesn't follow redirects, and `options.timeout` bounds it.
+    ///
+    /// # Arguments
+    ///
+    /// * `workspace_url` - Databricks workspace URL
+    /// * `table_name` - Full table name in format "catalog.schema.table"
+    /// * `client_id` - OAuth client ID
+    /// * `client_secret` - OAuth client secret
+    /// * `workspace_id` - Databricks workspace ID
+    /// * `options` - Request options; `SchemaFetchOptions::default()` gives a
+    ///   30-second timeout
+    ///
+    /// # Errors
+    ///
+    /// Invalid input fails before anything is sent: `InvalidTableName` unless
+    /// the table name is "catalog.schema.table", `InvalidUCEndpointError` for a
+    /// malformed or non-`https` `workspace_url`, and `InvalidArgument` for a zero
+    /// timeout. Otherwise:
+    ///
+    /// * `InvalidUCTokenError` - If the token request is rejected or returns invalid data
+    /// * `TokenFetchError` - If the token endpoint is unreachable or drops the
+    ///   connection, returns a 5xx, or doesn't respond within `options.timeout` (retryable)
+    /// * `TokenTemporarilyUnavailable` - If the token endpoint returns 408 or
+    ///   429 (retryable; carries the `Retry-After` hint when usable,
+    ///   capped at 60 s)
+    ///
+    /// Like [`get_token`](Self::get_token), this function performs one attempt:
+    /// it never retries, but the `TokenFetchError` and
+    /// `TokenTemporarilyUnavailable` failures report
+    /// [`retryable`](ZerobusError::is_retryable) so a caller can retry.
+    pub async fn get_token_with_expiry(
+        workspace_url: &str,
+        table_name: &str,
+        client_id: &str,
+        client_secret: &str,
+        workspace_id: &str,
+        options: &SchemaFetchOptions,
+    ) -> ZerobusResult<OAuthToken> {
+        debug!(table = %table_name, "requesting Zerobus token (client_credentials)");
+        let requested_at = SystemTime::now();
+        let started = Instant::now();
+        let result = async {
+            let params = Self::client_credentials_form_params(table_name, workspace_id)?;
+            request_workspace_token(workspace_url, &params, client_id, client_secret, options).await
+        }
+        .await;
+        Self::log_mint_outcome(
+            table_name,
+            MintReason::Direct,
+            started.elapsed().as_millis() as u64,
+            &result,
+            "client_credentials",
+        );
+        let fetched = result?;
+        Ok(OAuthToken {
+            access_token: fetched.token,
+            expires_at: fetched
+                .expires_in
+                .and_then(|ttl| requested_at.checked_add(ttl)),
+        })
     }
 
     /// Obtains an OAuth 2.0 access token along with its reported lifetime.
@@ -458,6 +578,20 @@ impl DefaultTokenFactory {
 
         if !resp.status().is_success() {
             let status_code = resp.status().as_u16();
+            // A 408/429 error doesn't use the body, so don't read it: a body
+            // that stalls would wait for the outer timeout and lose the
+            // Retry-After hint.
+            if matches!(status_code, 408 | 429) {
+                let retry_after = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| Self::parse_retry_after(v, SystemTime::now()));
+                return Err(ZerobusError::TokenTemporarilyUnavailable {
+                    status: status_code,
+                    retry_after,
+                });
+            }
             let error_body = resp
                 .text()
                 .await
@@ -466,7 +600,16 @@ impl DefaultTokenFactory {
             return Err(Self::classify_status_code(status_code, error_body));
         }
 
-        let body: serde_json::Value = resp.json().await.map_err(|e| {
+        // Read the body before parsing it, so a timeout or dropped connection
+        // while reading stays retryable and only malformed JSON is permanent.
+        let body = resp.bytes().await.map_err(|e| {
+            if e.is_timeout() {
+                Self::handle_http_error(e)
+            } else {
+                ZerobusError::TokenFetchError(format!("Failed to read token response: {e}"))
+            }
+        })?;
+        let body: serde_json::Value = serde_json::from_slice(&body).map_err(|e| {
             ZerobusError::InvalidUCTokenError(format!("Parse failed with error: {}", e))
         })?;
 
@@ -515,19 +658,16 @@ impl DefaultTokenFactory {
         Some(Duration::from_secs(secs))
     }
 
-    /// Classifies HTTP status codes as retryable or non-retryable errors.
-    ///
-    /// # Arguments
-    ///
-    /// * `status_code` - HTTP status code (e.g., 404, 500)
-    /// * `message` - Error message or response body
-    ///
-    /// # Returns
-    ///
-    /// * `TokenFetchError` for 5xx server errors (retryable)
-    /// * `InvalidUCTokenError` for 4xx client errors (non-retryable)
+    /// Maps a status to its error: 408/429 give `TokenTemporarilyUnavailable`
+    /// without a hint (these callers have no response headers), 5xx give
+    /// `TokenFetchError`, other statuses give `InvalidUCTokenError`.
     fn classify_status_code(status_code: u16, message: String) -> ZerobusError {
-        if status_code >= 500 {
+        if status_code == 408 || status_code == 429 {
+            ZerobusError::TokenTemporarilyUnavailable {
+                status: status_code,
+                retry_after: None,
+            }
+        } else if status_code >= 500 {
             ZerobusError::TokenFetchError(format!(
                 "Unity catalog server error ({}): {}",
                 status_code, message
@@ -540,22 +680,72 @@ impl DefaultTokenFactory {
         }
     }
 
-    /// Helper to classify HTTP errors as retryable (TokenFetchError) or non-retryable.
+    /// Parses a token endpoint `Retry-After` header value: either
+    /// delta-seconds (`1*DIGIT`, surrounding whitespace trimmed) or an
+    /// HTTP-date, measured from `now` (injected so tests need no clock). A
+    /// date-based wait is rounded up to whole seconds, the header's precision,
+    /// so it is never shorter than the server asked.
+    ///
+    /// Returns `None` — so the caller falls back to its normal backoff — when
+    /// the value is empty, junk, signed (`+30` or `-1` is not `1*DIGIT`), a
+    /// past date (already expired, meaning "retry now"), zero, or
+    /// unrepresentable. A wait above [`MAX_TOKEN_RETRY_AFTER`] is clamped to
+    /// the cap rather than dropped; this includes a digit string too large
+    /// for `u64`.
+    fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+        let value = value.trim();
+        if value.is_empty() {
+            return None;
+        }
+        let delay = if value.bytes().all(|b| b.is_ascii_digit()) {
+            // Only digits remain, so a parse failure is an overflow: a wait
+            // far above the cap.
+            value
+                .parse::<u64>()
+                .map_or(MAX_TOKEN_RETRY_AFTER, Duration::from_secs)
+        } else {
+            let date = httpdate::parse_http_date(value).ok()?;
+            let delay = date.duration_since(now).ok()?;
+            if delay.subsec_nanos() == 0 {
+                delay
+            } else {
+                Duration::from_secs(delay.as_secs().saturating_add(1))
+            }
+        };
+        // A zero wait (a `0` hint, or a date equal to `now`) sets no floor
+        // beyond the caller's own backoff.
+        Some(delay.min(MAX_TOKEN_RETRY_AFTER)).filter(|d| !d.is_zero())
+    }
+
+    /// Helper to classify HTTP errors as retryable (`TokenFetchError` or
+    /// `TokenTemporarilyUnavailable`) or non-retryable.
     ///
     /// Retryable:
-    /// - Network errors (timeout, connection failure)
+    /// - Network errors (timeout, connection failure, dropped connection)
     /// - Server errors (5xx status codes)
+    /// - Token endpoint 408 and 429 (`TokenTemporarilyUnavailable`)
     ///
     /// Non-retryable:
-    /// - Client errors (4xx status codes - bad credentials, invalid request, etc.)
+    /// - Other client errors (other 4xx status codes - bad credentials, invalid request, etc.)
+    /// - Builder errors (bad URL) and redirect loops, which retrying can't fix
     fn handle_http_error(error: reqwest::Error) -> ZerobusError {
-        if error.is_timeout() || error.is_connect() {
+        if error.is_timeout() {
+            return ZerobusError::TokenFetchError(format!("Token request timed out: {}", error));
+        }
+        if error.is_connect() {
             return ZerobusError::TokenFetchError(format!("Network error: {}", error));
         }
         if let Some(status) = error.status() {
+            // A reqwest send error carries a status but no response headers,
+            // so a 408/429 here has no Retry-After hint.
             return Self::classify_status_code(status.as_u16(), error.to_string());
         }
-        ZerobusError::InvalidUCTokenError(format!("Request failed: {}", error))
+        if error.is_builder() || error.is_redirect() {
+            return ZerobusError::InvalidUCTokenError(format!("Request failed: {}", error));
+        }
+        // A dropped connection, a reset mid-exchange, or any other send
+        // failure without a status: transient, so let the caller retry.
+        ZerobusError::TokenFetchError(format!("Network error: {}", error))
     }
 
     /// Parses a fully qualified table name into its components.
@@ -611,6 +801,187 @@ impl DefaultTokenFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_retry_after_seconds() {
+        let now = SystemTime::now();
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after("30", now),
+            Some(Duration::from_secs(30))
+        );
+        // Surrounding whitespace is trimmed.
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after(" 30 ", now),
+            Some(Duration::from_secs(30))
+        );
+    }
+
+    #[test]
+    fn parse_retry_after_seconds_are_capped_at_sixty_seconds() {
+        let now = SystemTime::now();
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after("59", now),
+            Some(Duration::from_secs(59))
+        );
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after("60", now),
+            Some(Duration::from_secs(60))
+        );
+        // A hint above the cap is clamped to it, not dropped.
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after("61", now),
+            Some(Duration::from_secs(60))
+        );
+        // One past the largest u64 is still a digit string, so it clamps too.
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after("18446744073709551616", now),
+            Some(Duration::from_secs(60))
+        );
+    }
+
+    #[test]
+    fn parse_retry_after_unusable_values_are_none() {
+        let now = SystemTime::now();
+        // Zero sets no floor beyond the caller's own backoff.
+        assert_eq!(DefaultTokenFactory::parse_retry_after("0", now), None);
+        // Negative is not a digit string and not a date.
+        assert_eq!(DefaultTokenFactory::parse_retry_after("-1", now), None);
+        // A sign is not part of the `1*DIGIT` form, so it is not a delta.
+        assert_eq!(DefaultTokenFactory::parse_retry_after("+30", now), None);
+        // Junk and empty fall back to the normal backoff.
+        assert_eq!(DefaultTokenFactory::parse_retry_after("abc", now), None);
+        assert_eq!(DefaultTokenFactory::parse_retry_after("  ", now), None);
+        assert_eq!(DefaultTokenFactory::parse_retry_after("", now), None);
+    }
+
+    #[test]
+    fn parse_retry_after_http_date_future() {
+        let now = SystemTime::now();
+        let date = httpdate::fmt_http_date(now + Duration::from_secs(30));
+        // `fmt_http_date` drops sub-seconds, so the date can sit up to 1 s
+        // below `now + 30 s`; rounding up gives back exactly 30 s.
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after(&date, now),
+            Some(Duration::from_secs(30))
+        );
+    }
+
+    #[test]
+    fn parse_retry_after_http_date_rounds_up_to_whole_seconds() {
+        // `now` has a sub-second part, so each date is a fractional wait away.
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let now = base + Duration::from_millis(250);
+        let at = |secs| httpdate::fmt_http_date(base + Duration::from_secs(secs));
+
+        // 29.75 s -> 30 s, and the error text shows whole seconds.
+        let hint = DefaultTokenFactory::parse_retry_after(&at(30), now);
+        assert_eq!(hint, Some(Duration::from_secs(30)));
+        let err = ZerobusError::TokenTemporarilyUnavailable {
+            status: 429,
+            retry_after: hint,
+        };
+        assert_eq!(
+            err.to_string(),
+            "Token endpoint returned 429 Too Many Requests; retry after 30 s"
+        );
+
+        // 0.75 s -> 1 s: a near date still sets a floor.
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after(&at(1), now),
+            Some(Duration::from_secs(1))
+        );
+        // The cap applies after rounding: 59.75 s -> 60 s, 60.75 s -> 61 s -> 60 s.
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after(&at(60), now),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after(&at(61), now),
+            Some(Duration::from_secs(60))
+        );
+    }
+
+    #[test]
+    fn parse_retry_after_http_date_at_now_is_none() {
+        // A whole-second instant, so the formatted date round-trips exactly and
+        // the "date equal to now" edge is deterministic. A date already reached
+        // means "retry now", which sets no floor beyond the caller's backoff.
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let date = httpdate::fmt_http_date(now);
+        assert_eq!(DefaultTokenFactory::parse_retry_after(&date, now), None);
+    }
+
+    #[test]
+    fn parse_retry_after_http_date_past_is_none() {
+        let now = SystemTime::now();
+        let date = httpdate::fmt_http_date(now - Duration::from_secs(60));
+        assert_eq!(DefaultTokenFactory::parse_retry_after(&date, now), None);
+    }
+
+    #[test]
+    fn parse_retry_after_http_date_is_capped_at_sixty_seconds() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let date = httpdate::fmt_http_date(now + Duration::from_secs(3600));
+        assert_eq!(
+            DefaultTokenFactory::parse_retry_after(&date, now),
+            Some(Duration::from_secs(60))
+        );
+    }
+
+    #[test]
+    fn classify_4xx_client_errors_are_not_retryable() {
+        // 408 and 429 are the only 4xx statuses treated as temporary; the other
+        // 4xx statuses, including near neighbors of 408/429, stay non-retryable.
+        for status in [400, 401, 403, 407, 409, 428, 430] {
+            let err = DefaultTokenFactory::classify_status_code(status, "body".to_string());
+            assert!(
+                matches!(err, ZerobusError::InvalidUCTokenError(_)),
+                "status {status}: {err:?}"
+            );
+            assert!(!err.is_retryable(), "status {status}");
+        }
+    }
+
+    #[test]
+    fn classify_408_and_429_are_retryable_without_hint() {
+        for status in [408, 429] {
+            let err = DefaultTokenFactory::classify_status_code(status, "body".to_string());
+            assert!(
+                matches!(
+                    err,
+                    ZerobusError::TokenTemporarilyUnavailable {
+                        status: actual,
+                        retry_after: None,
+                    } if actual == status
+                ),
+                "status {status}: {err:?}"
+            );
+            assert!(err.is_retryable(), "status {status}");
+        }
+    }
+
+    #[test]
+    fn classify_5xx_are_retryable_token_fetch_errors() {
+        for status in [500, 501, 503] {
+            let err = DefaultTokenFactory::classify_status_code(status, "body".to_string());
+            assert!(
+                matches!(err, ZerobusError::TokenFetchError(_)),
+                "status {status}: {err:?}"
+            );
+            assert!(err.is_retryable(), "status {status}");
+        }
+    }
+
+    #[test]
+    fn oauth_token_debug_redacts_access_token() {
+        let token = OAuthToken {
+            access_token: "secret-token-value".to_string(),
+            expires_at: None,
+        };
+        let debug = format!("{token:?}");
+        assert!(!debug.contains("secret-token-value"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
+    }
 
     #[test]
     fn test_parse_table_name_valid() {

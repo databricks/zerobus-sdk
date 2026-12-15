@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
@@ -37,6 +38,16 @@ func (cs *CoreStream[Req, Resp]) supervise(lifecycleCtx, firstOpenCtx context.Co
 
 	var err error
 	failedAttempts := 0
+	// Whether the current run of failures began with an established stream
+	// failing rather than with an Open failing. Like the Rust core
+	// (rust/sdk/src/stream/grpc/supervisor.rs), the loss of an established
+	// stream does not spend a retry: recovery gets RecoveryRetries+1
+	// reconnect attempts, with a backoff before each, including the first.
+	afterLostStream := false
+	// The failure whose server RetryInfo delay, if any, applies to the next
+	// backoff. It is cleared once that backoff has been waited out, so a later
+	// wait, for example after a pause, doesn't apply the same delay again.
+	var retryHint error
 	openedOnce := false
 	initialAuthRefreshUsed := false
 superviseLoop:
@@ -51,18 +62,42 @@ superviseLoop:
 		}
 
 		if failedAttempts > 0 {
-			if !cs.cfg.Recovery.enabled() || failedAttempts > cs.cfg.RecoveryRetries {
-				err = fmt.Errorf("stream: recovery exhausted after %d attempt(s): %w",
-					failedAttempts, err)
+			budget := cs.cfg.RecoveryRetries
+			if afterLostStream && budget < math.MaxInt {
+				budget++
+			}
+			allowed := cs.cfg.Recovery.enabled()
+			// The first open is budgeted by the create-retries setting: an
+			// explicit WithCreateRetries applies whether or not recovery is
+			// enabled, and replaces the budget; when it is unset, the first
+			// open follows the recovery setting and budget exactly as before.
+			// A stream lost after failed opens (openedOnce by then) still gets
+			// the fresh RecoveryRetries+1 reconnect budget above.
+			if !openedOnce && cs.cfg.CreateRetries != nil {
+				budget = *cs.cfg.CreateRetries
+				allowed = true
+			}
+			if !allowed || failedAttempts > budget {
+				if !openedOnce && cs.cfg.CreateRetries != nil {
+					err = fmt.Errorf("stream: first open failed after %d attempt(s): %w",
+						failedAttempts, err)
+				} else {
+					err = fmt.Errorf("stream: recovery exhausted after %d attempt(s): %w",
+						failedAttempts, err)
+				}
 				break
 			}
 			backoffCtx := lifecycleCtx
 			if !openedOnce {
 				backoffCtx = firstOpenCtx
 			}
-			timer := time.NewTimer(cs.cfg.RecoveryBackoff)
+			// Jittered, and at least the server's RetryInfo delay when it sent one,
+			// matching the Rust core, so streams rejected together don't all retry
+			// together.
+			timer := time.NewTimer(retryDelay(cs.cfg.RecoveryBackoff, retryHint))
 			select {
 			case <-timer.C:
+				retryHint = nil
 			case <-lifecycleCtx.Done():
 				timer.Stop()
 				return
@@ -101,11 +136,23 @@ superviseLoop:
 		// Reset after durable progress or sufficient connection uptime.
 		if resetRecoveryBudget {
 			failedAttempts = 0
+			afterLostStream = false
 		}
 
 		// Pauses do not consume the retry budget.
 		var ps pauseSignal
 		if errors.As(runErr, &ps) {
+			// With an explicit create budget, failed first opens must not count
+			// against reconnects or introduce a retry wait after this pause; the
+			// Rust core works this way, giving every reconnect a fresh budget.
+			// With the option unset, the pre-existing accounting is kept so unset
+			// behavior stays identical to earlier releases: the failed first opens
+			// remain in failedAttempts and do count against the post-pause
+			// reconnect budget. That is a deliberate divergence from the Rust
+			// core, pinned by TestCreateRetriesUnsetPauseCountsFirstOpensAgainstReconnects.
+			if !openedOnce && cs.cfg.CreateRetries != nil {
+				failedAttempts = 0
+			}
 			// A pause can only come from an established stream. Authentication
 			// failures on the following Open are therefore reconnect failures,
 			// not candidates for the one initial credential refresh.
@@ -125,19 +172,27 @@ superviseLoop:
 
 		if runErr == nil {
 			// Server closed the stream cleanly (EOF). Treat as a retryable
-			// disconnect and recover.
+			// disconnect and recover. Unlike the Rust gRPC path, which reconnects at once
+			// after a clean end of stream, this waits the retry delay first.
 			runErr = fmt.Errorf("stream: server closed the stream")
 		}
 
 		var openErr *openFailure
 		isOpenFailure := errors.As(runErr, &openErr)
+		// The one-shot credential refresh belongs to the first open: it is
+		// available only while a first-open retry remains, under the same
+		// effective budget the open itself retries with. Unlike Rust's
+		// can_refresh, PureGo recognizes only its built-in PAT provider as
+		// non-refreshable; caller providers keep main's behavior even if they
+		// implement CanRefresh. TestCoreStreamInitialAuthRefreshIgnoresCanRefreshMethod
+		// pins this divergence.
 		initialAuthRefresh := !openedOnce &&
 			!initialAuthRefreshUsed &&
 			isOpenFailure &&
 			transport.IsAuthRejection(runErr) &&
 			cs.params.HeadersProvider != nil &&
-			cs.cfg.Recovery.enabled() &&
-			failedAttempts < cs.cfg.RecoveryRetries
+			canRefreshCredentials(cs.params.HeadersProvider) &&
+			failedAttempts < cs.cfg.createRetryBudget()
 		if initialAuthRefresh {
 			initialAuthRefreshUsed = true
 		}
@@ -150,8 +205,18 @@ superviseLoop:
 		}
 
 		err = runErr
+		retryHint = runErr
 		if !isRetryable(runErr) && !initialAuthRefresh {
 			break
+		}
+		if !isOpenFailure {
+			// An established stream was lost. Failed opens before it don't count
+			// against its budget, once per run; a stream that keeps dying right
+			// after opening still uses up the budget, as before.
+			if !afterLostStream && failedAttempts > 0 {
+				failedAttempts = 0
+			}
+			afterLostStream = true
 		}
 		failedAttempts++
 	}

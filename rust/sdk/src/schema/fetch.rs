@@ -10,6 +10,7 @@ use reqwest::header::ACCEPT;
 use reqwest::{StatusCode, Url};
 
 use super::UcTableSchema;
+use crate::default_token_factory::FetchedToken;
 use crate::{DefaultTokenFactory, ZerobusError, ZerobusResult};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -17,7 +18,8 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest error-response body, in characters, kept in an error message.
 const MAX_ERROR_BODY_CHARS: usize = 4096;
 
-/// Options for [`fetch_uc_table_schema`] and [`fetch_uc_read_token`].
+/// Options for [`fetch_uc_table_schema`], [`fetch_uc_read_token`], and
+/// [`DefaultTokenFactory::get_token_with_expiry`].
 ///
 /// Start from `SchemaFetchOptions::default()` and adjust it with the `with_*`
 /// setters; the struct is `#[non_exhaustive]` so options can be added without
@@ -172,8 +174,11 @@ pub async fn fetch_uc_table_schema(
 /// Invalid input fails before anything is sent, with
 /// [`ZerobusError::InvalidTableName`], [`ZerobusError::InvalidUCEndpointError`],
 /// or [`ZerobusError::InvalidArgument`] as for [`fetch_uc_table_schema`]. A
-/// failed token request returns [`ZerobusError::TokenFetchError`] (retryable)
-/// or [`ZerobusError::InvalidUCTokenError`], as the SDK's other OAuth paths do.
+/// failed token request returns [`ZerobusError::TokenFetchError`] (retryable),
+/// [`ZerobusError::TokenTemporarilyUnavailable`] (retryable, carries a
+/// `Retry-After` hint for a 408 or 429), or
+/// [`ZerobusError::InvalidUCTokenError`], as the SDK's other OAuth paths do.
+/// This function performs one attempt; it never retries.
 pub async fn fetch_uc_read_token(
     workspace_url: &str,
     table_name: &str,
@@ -182,15 +187,28 @@ pub async fn fetch_uc_read_token(
     options: &SchemaFetchOptions,
 ) -> ZerobusResult<String> {
     let params = DefaultTokenFactory::table_read_form_params(table_name)?;
+    request_workspace_token(workspace_url, &params, client_id, client_secret, options)
+        .await
+        .map(|fetched| fetched.token)
+}
+
+/// Posts a client-credentials token request with `params` to the workspace's
+/// OIDC token endpoint, with the URL and client rules of [`fetch_uc_table_schema`].
+pub(crate) async fn request_workspace_token(
+    workspace_url: &str,
+    params: &[(&str, String)],
+    client_id: &str,
+    client_secret: &str,
+    options: &SchemaFetchOptions,
+) -> ZerobusResult<FetchedToken> {
     let url = workspace_endpoint(workspace_url, &["oidc", "v1", "token"])?;
-    let fetched = DefaultTokenFactory::send_token_request(
+    DefaultTokenFactory::send_token_request(
         &http_client(options)?,
         url.as_str(),
-        &params,
+        params,
         Some((client_id, client_secret)),
     )
-    .await?;
-    Ok(fetched.token)
+    .await
 }
 
 /// Appends `path` to the workspace URL, escaping each segment. Requires `https`
@@ -223,7 +241,7 @@ fn workspace_endpoint(workspace_url: &str, path: &[&str]) -> ZerobusResult<Url> 
 fn http_client(options: &SchemaFetchOptions) -> ZerobusResult<reqwest::Client> {
     if options.timeout.is_zero() {
         return Err(ZerobusError::InvalidArgument(
-            "schema fetch timeout must be greater than zero".into(),
+            "timeout must be greater than zero".into(),
         ));
     }
     reqwest::Client::builder()

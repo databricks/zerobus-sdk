@@ -22,7 +22,9 @@ SDK_JAR=$(ls ../target/zerobus-ingest-sdk-*-jar-with-dependencies.jar | head -n 
 javac -d . -cp "$SDK_JAR" \
   json/SingleRecordExample.java \
   json/BatchIngestionExample.java \
-  json/FederatedAuthExample.java
+  json/FederatedAuthExample.java \
+  json/PatAuthExample.java \
+  json/PersistentStreamExample.java
 
 # Set environment variables
 export ZEROBUS_SERVER_ENDPOINT="<your-zerobus-server-endpoint>"
@@ -48,6 +50,19 @@ export ENTRA_CLIENT_SECRET="your-entra-app-client-secret"
 export DATABRICKS_SP_CLIENT_ID="your-databricks-sp-client-id"
 java -cp ".:$SDK_JAR" \
   com.databricks.zerobus.examples.json.FederatedAuthExample
+
+# Run the personal access token example (Private Preview; needs server-side enablement)
+export DATABRICKS_TOKEN="your-personal-access-token"
+java -cp ".:$SDK_JAR" \
+  com.databricks.zerobus.examples.json.PatAuthExample
+
+# Run the persistent stream example. The first run creates a stream and prints its ID.
+java -cp ".:$SDK_JAR" \
+  com.databricks.zerobus.examples.json.PersistentStreamExample
+# A later run resumes the same stream with the saved ID.
+export ZEROBUS_PERSISTENT_STREAM_ID="<the-printed-stream-id>"
+java -cp ".:$SDK_JAR" \
+  com.databricks.zerobus.examples.json.PersistentStreamExample
 ```
 
 ## API Overview
@@ -65,12 +80,25 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
 }
 ```
 
+With a personal access token (Private Preview; requires server-side enablement):
+
+```java
+try (ZerobusJsonStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .personalAccessToken(System.getenv("DATABRICKS_TOKEN"))
+        .json()
+        .build()
+        .join()) {
+    // ingest...
+}
+```
+
 For custom authentication, provide the authorization and table name headers:
 
 ```java
 HeadersProvider provider = () -> {
     Map<String, String> headers = new HashMap<>();
-    headers.put("authorization", "Bearer " + System.getenv("DATABRICKS_TOKEN"));
+    headers.put("authorization", "Bearer " + fetchToken());
     headers.put("x-databricks-zerobus-table-name", tableName);
     return headers;
 };
@@ -155,6 +183,21 @@ Authenticates with an Entra ID token instead of a Databricks OAuth secret, then 
 2. **Mode selection** - `FederatedToken.accountLevel(...)`, or `FederatedToken.workloadIdentity(..., spClientId)` when `DATABRICKS_SP_CLIENT_ID` is set.
 
 See [External-IdP federation](../../README.md#external-idp-federation-eg-entra-id) in the SDK README.
+
+### PatAuthExample
+
+Authenticates with a Databricks personal access token (Private Preview; requires server-side enablement) read from `DATABRICKS_TOKEN`, then ingests 100 records and flushes once. The PAT must have the `zerobus` API scope in the workspace that the Zerobus endpoint belongs to. The SDK never refreshes it, so an expired or revoked token makes stream creation and recovery fail with `NonRetriableException`.
+
+See [Personal access token](../../README.md#personal-access-token-private-preview) in the SDK README.
+
+### PersistentStreamExample
+
+Creates a persistent (Eos) stream, or resumes one when `ZEROBUS_PERSISTENT_STREAM_ID` is set. Then it ingests 100 records and flushes once:
+
+1. **First run** - `build()` opens a new stream. The example prints the stream ID. Save it.
+2. **Later runs** - `resume(streamId)` reconnects to the same stream and prints the resume watermark, which is the last offset the server committed. The example sends only the records after the watermark, so it does not write a record twice.
+
+Closing the stream ends this connection only. The stream stays available to resume. See [Persistent Streams](../../README.md#persistent-streams-in-development) in the SDK README.
 
 ## Using JSON Libraries
 

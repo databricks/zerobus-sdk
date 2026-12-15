@@ -119,6 +119,11 @@ impl<'a> PersistentStreamBuilder<'a> {
     }
 
     /// Enable or disable automatic stream recovery.
+    ///
+    /// With `false`, a stream that was lost is not reconnected. While
+    /// [`create_retries`](Self::create_retries) is unset, `false` also means the first
+    /// open (`build()` or `resume()`) makes a single attempt; an explicit
+    /// `create_retries` applies either way.
     pub fn recovery(mut self, enabled: bool) -> Self {
         self.inner = self.inner.recovery(enabled);
         self
@@ -130,15 +135,42 @@ impl<'a> PersistentStreamBuilder<'a> {
         self
     }
 
-    /// Set the backoff time in milliseconds between recovery retries.
+    /// Set the base backoff time in milliseconds between stream creation and
+    /// recovery retries. Each wait is jittered; see
+    /// [`StreamConfigurationOptions::recovery_backoff_ms`](crate::StreamConfigurationOptions::recovery_backoff_ms).
     pub fn recovery_backoff_ms(mut self, ms: u64) -> Self {
         self.inner = self.inner.recovery_backoff_ms(ms);
         self
     }
 
     /// Set the maximum number of recovery retry attempts.
+    ///
+    /// Reconnects after an established stream is lost use this value. The first open
+    /// (`build()` or `resume()`) uses it too while
+    /// [`create_retries`](Self::create_retries) is unset and
+    /// [`recovery`](Self::recovery) is on.
     pub fn recovery_retries(mut self, n: u32) -> Self {
         self.inner = self.inner.recovery_retries(n);
+        self
+    }
+
+    /// Set the maximum number of retries of the first open (`build()` or `resume()`).
+    ///
+    /// An explicit value retries the first open up to `n` times even when `recovery` is
+    /// off. Reconnects after an established stream is lost still follow `recovery` and
+    /// `recovery_retries`, so `recovery(false)` still means no reconnect. Unset, the
+    /// first open uses `recovery_retries` when `recovery` is on and makes a single
+    /// attempt when it is off. See
+    /// [`StreamBuilder::create_retries`](crate::StreamBuilder::create_retries).
+    ///
+    /// A retry of `build()` is not idempotent. The create request carries no
+    /// client-supplied id, so if the server creates the stream and its response is lost,
+    /// the retry creates a second stream and the first one is never returned to the
+    /// caller. A retry of `resume()` reuses the stream id and is safe. Use
+    /// `create_retries(0)` to keep `build()` to one attempt; reconnects of an open
+    /// stream resume by id and still follow `recovery_retries`.
+    pub fn create_retries(mut self, n: u32) -> Self {
+        self.inner = self.inner.create_retries(n);
         self
     }
 
@@ -224,6 +256,50 @@ impl<'a> PersistentStreamBuilder<'a> {
         .await?;
         record_stream_creation(stream.table_properties.table_name.as_str());
         Ok(PersistentStream::new(stream))
+    }
+}
+
+#[cfg(all(test, feature = "eos"))]
+mod create_retries_tests {
+    use crate::builder::stream_builder::tests::test_sdk;
+
+    // The setter only forwards to `StreamBuilder`; this pins that the forwarded value
+    // reaches the options the persistent open (build or resume) is made with.
+    #[tokio::test]
+    async fn create_retries_reaches_persistent_open_options() {
+        let sdk = test_sdk();
+        let builder = sdk
+            .persistent_stream_builder()
+            .table("t")
+            .oauth("a", "b")
+            .json()
+            .recovery_retries(4)
+            .create_retries(0);
+        let parts = builder
+            .inner
+            .prepare_grpc()
+            .await
+            .expect("options are valid");
+        assert_eq!(parts.config.create_retries, Some(0));
+        assert_eq!(parts.config.effective_create_retries(), 0);
+    }
+
+    #[tokio::test]
+    async fn create_retries_unset_persistent_open_uses_recovery_retries() {
+        let sdk = test_sdk();
+        let builder = sdk
+            .persistent_stream_builder()
+            .table("t")
+            .oauth("a", "b")
+            .json()
+            .recovery_retries(2);
+        let parts = builder
+            .inner
+            .prepare_grpc()
+            .await
+            .expect("options are valid");
+        assert_eq!(parts.config.create_retries, None);
+        assert_eq!(parts.config.effective_create_retries(), 2);
     }
 }
 

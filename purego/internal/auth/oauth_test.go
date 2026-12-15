@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -117,6 +118,41 @@ func TestOAuthTokenProviderHappyPath(t *testing.T) {
 	}
 	if tok != "eyJtb2NrfQ" {
 		t.Fatalf("want %q, got %q", "eyJtb2NrfQ", tok)
+	}
+}
+
+// A table-scoped token is often larger than 4 KiB, so a success response past
+// that size must decode in full.
+func TestOAuthTokenProviderReadsLargeTokenResponse(t *testing.T) {
+	token := "eyJ" + strings.Repeat("a", 6<<10)
+	srv := &tokenServer{accessToken: token, expiresIn: 3600}
+	p, ts := newTestProvider(t, srv)
+	defer ts.Close()
+
+	tok, err := p.Token(context.Background(), "cat.sch.tbl")
+	if err != nil {
+		t.Fatalf("Token: %v", err)
+	}
+	if tok != token {
+		t.Fatalf("want the %d-byte token, got %d bytes", len(token), len(tok))
+	}
+}
+
+// A success response past maxTokenResponseBytes fails with a non-retryable
+// error that names the limit, not "unexpected EOF".
+func TestOAuthTokenProviderRejectsTokenResponseOverTheLimit(t *testing.T) {
+	// The token alone fills the limit, so the JSON body is just over it.
+	srv := &tokenServer{accessToken: strings.Repeat("a", maxTokenResponseBytes), expiresIn: 3600}
+	p, ts := newTestProvider(t, srv)
+	defer ts.Close()
+
+	_, err := p.Token(context.Background(), "cat.sch.tbl")
+	var te *TokenError
+	if !asTokenError(err, &te) || te.IsRetryable() {
+		t.Fatalf("want non-retryable TokenError, got %T (retryable=%v): %v", err, te != nil && te.IsRetryable(), err)
+	}
+	if !strings.Contains(err.Error(), strconv.Itoa(maxTokenResponseBytes)) {
+		t.Fatalf("want the error to name the %d-byte limit, got: %v", maxTokenResponseBytes, err)
 	}
 }
 
@@ -976,6 +1012,30 @@ func TestClassifyHTTPErrorPreservesBody(t *testing.T) {
 	}
 	if !strings.Contains(te.ResponseBody, "test_error") {
 		t.Fatalf("raw body not retained on ResponseBody: %q", te.ResponseBody)
+	}
+}
+
+// The error payload read stays capped, though a success response may be large.
+func TestClassifyHTTPErrorCapsTheBody(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(strings.Repeat("x", 2*maxErrorResponseBytes)))
+	}))
+	defer ts.Close()
+	p, err := NewOAuthTokenProvider("clientID", "clientSecret", "https://ws123.zerobus.databricks.com", ts.URL,
+		WithHTTPClient(ts.Client()),
+	)
+	if err != nil {
+		t.Fatalf("NewOAuthTokenProvider: %v", err)
+	}
+
+	_, err = p.Token(context.Background(), "cat.sch.tbl")
+	var te *TokenError
+	if !errors.As(err, &te) {
+		t.Fatalf("want *TokenError, got %T (%v)", err, err)
+	}
+	if len(te.ResponseBody) != maxErrorResponseBytes {
+		t.Fatalf("want a %d-byte ResponseBody, got %d bytes", maxErrorResponseBytes, len(te.ResponseBody))
 	}
 }
 

@@ -11,12 +11,14 @@ mod errors;
 mod federated_auth;
 mod headers_provider;
 mod options;
+mod persistent_stream;
 mod runtime;
 mod sdk;
 mod stream;
 #[cfg(feature = "test-helpers")]
 mod test_helper;
 mod tls_options;
+mod token;
 
 use jni::sys::jint;
 use jni::JavaVM;
@@ -29,9 +31,11 @@ pub use class_cache::*;
 pub use errors::*;
 pub use headers_provider::*;
 pub use options::*;
+pub use persistent_stream::*;
 pub use runtime::*;
 pub use sdk::*;
 pub use stream::*;
+pub use token::*;
 
 /// JNI version required by this library.
 const JNI_VERSION: jint = jni::sys::JNI_VERSION_1_8;
