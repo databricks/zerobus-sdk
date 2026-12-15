@@ -271,10 +271,11 @@ typedef struct CZerobusStream {
  * Zero-initialize the struct (`= {0}`), set `struct_size` to
  * `sizeof(CStreamConfigurationOptions)`, then call `zerobus_get_default_config`
  * before changing fields. New fields are only appended. A library reads the
- * first `struct_size` bytes. A `struct_size` below `sizeof(CStreamConfigurationOptions)`
- * of ABI version 2, above 4096 bytes, or a larger struct with non-zero bytes
- * this library does not know, makes stream creation fail with a non-retryable
- * error. Every `bool` field must hold 0 or 1.
+ * first `struct_size` bytes. A `struct_size` smaller than the end of
+ * `ack_user_data` (128 bytes on 64-bit targets), above 4096 bytes, or a larger
+ * struct with non-zero bytes this library does not know, makes stream
+ * creation fail with a non-retryable error. Every `bool` field must hold 0
+ * or 1.
  */
 typedef struct CStreamConfigurationOptions {
   uintptr_t struct_size;
@@ -1275,8 +1276,8 @@ void zerobus_free_error_message(char *message);
  * sizeof(CStreamConfigurationOptions)` first. `out` must point to at least
  * `out->struct_size` writable bytes. Writes only those bytes, zeroes any part
  * this library does not know, and leaves `struct_size` as set. Returns false
- * and writes nothing when `out` is NULL or `struct_size` is below
- * `sizeof(CStreamConfigurationOptions)` of ABI version 2 or above 4096 bytes.
+ * and writes nothing when `out` is NULL or `struct_size` is smaller than the
+ * end of `ack_user_data` (128 bytes on 64-bit targets) or above 4096 bytes.
  * Safe to call from any thread.
  */
 bool zerobus_get_default_config(struct CStreamConfigurationOptions *out);

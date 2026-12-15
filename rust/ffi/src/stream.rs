@@ -2323,8 +2323,8 @@ pub extern "C" fn zerobus_free_error_message(message: *mut c_char) {
 /// sizeof(CStreamConfigurationOptions)` first. `out` must point to at least
 /// `out->struct_size` writable bytes. Writes only those bytes, zeroes any part
 /// this library does not know, and leaves `struct_size` as set. Returns false
-/// and writes nothing when `out` is NULL or `struct_size` is below
-/// `sizeof(CStreamConfigurationOptions)` of ABI version 2 or above 4096 bytes.
+/// and writes nothing when `out` is NULL or `struct_size` is smaller than the
+/// end of `ack_user_data` (128 bytes on 64-bit targets) or above 4096 bytes.
 /// Safe to call from any thread.
 // Not wrapped in `ffi_guard`: copies constants into the caller's struct and
 // cannot panic.
