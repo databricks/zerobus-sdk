@@ -362,8 +362,16 @@ typedef void (*HeadersProviderCallback)(void *user_data, struct CHeaders *out);
  * and frees them with its own allocator, and on Windows the caller's heap and
  * this library's can differ. If both are set, the error wins and both are
  * freed.
+ *
+ * The SDK zeroes the buffer and sets `struct_size` to its capacity. Write
+ * only complete fields covered by it. Set `struct_size` to the size written,
+ * at most the supplied size; leaving it unchanged claims the whole buffer.
+ * The minimum is the end of `is_retryable`. Invalid sizes fail permanently;
+ * cleanup uses only complete fields covered by the returned size, capped at
+ * the supplied buffer size.
  */
 typedef struct CIdpToken {
+  uintptr_t struct_size;
   /**
    * The current external IdP token, or null on failure.
    */
@@ -382,6 +390,7 @@ typedef struct CIdpToken {
 
 /**
  * Function pointer type for the IdP token callback.
+ * Fill the SDK-owned `out` buffer using the `CIdpToken` size contract.
  *
  * Called only when the SDK must mint or refresh the exchanged Databricks token
  * (a cache miss or a proactive refresh), never per request. It runs on an
@@ -389,7 +398,7 @@ typedef struct CIdpToken {
  * tables, and may perform a network call, so it must be thread-safe. It must
  * not unwind across the FFI boundary.
  */
-typedef struct CIdpToken (*IdpTokenSupplierCallback)(void *user_data);
+typedef void (*IdpTokenSupplierCallback)(void *user_data, struct CIdpToken *out);
 
 /**
  * Opaque C ABI view of a canonical Arrow C Data Interface ArrowArray.

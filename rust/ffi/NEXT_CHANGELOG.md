@@ -39,8 +39,8 @@
 - Added external-IdP token federation, for example with Microsoft Entra ID.
   `zerobus_sdk_create_stream_with_federated_token` and
   `zerobus_sdk_create_arrow_stream_with_federated_token` take an
-  `IdpTokenSupplierCallback` that returns the current IdP token (or an error and
-  whether it is retryable) as a `CIdpToken`, with both strings allocated by
+  `IdpTokenSupplierCallback` that fills a `CIdpToken` with the current IdP token
+  (or an error and whether it is retryable), with both strings allocated by
   `zerobus_alloc_cstring`. The SDK exchanges the token for a
   Zerobus-scoped Databricks token (RFC 8693), caches it, and refreshes it before
   it expires. A null `client_id` selects account-level federation; a non-null
@@ -152,6 +152,11 @@
   `count` to 0.
 
 ### Breaking Changes
+
+- `CIdpToken` now starts with `struct_size`, and the IdP token callback fills
+  an output pointer instead of returning a struct. Migration: write only fields
+  covered by the supplied size and set `struct_size` to the size written, at
+  most the supplied size; expect ABI 5. The minimum is the end of `is_retryable`.
 
 - `CHeaders` now starts with `struct_size`; the headers callback writes to an
   output pointer, and `zerobus_free_headers` takes a pointer. Migration: write

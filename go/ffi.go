@@ -118,12 +118,13 @@ extern CZerobusStream* zerobus_sdk_create_stream_with_headers_provider(
 // an error, each allocated with zerobus_alloc_cstring; the FFI takes ownership of
 // both strings and frees them.
 typedef struct CIdpToken {
+    uintptr_t struct_size;
     char* token;
     char* error_message;
     bool is_retryable;
 } CIdpToken;
 
-typedef CIdpToken (*IdpTokenSupplierCallback)(void* user_data);
+typedef void (*IdpTokenSupplierCallback)(void* user_data, CIdpToken *out);
 
 extern CZerobusStream* zerobus_sdk_create_stream_with_federated_token(
     CZerobusSdk* sdk,
@@ -208,6 +209,11 @@ static void cHeadersCallback(void *userData, CHeaders *out) {
     out->error_message = error;
 }
 
+// Invoke the bridge with an integer handle for package tests.
+static void testHeadersCallback(uintptr_t handle, CHeaders *out) {
+    cHeadersCallback((void *)handle, out);
+}
+
 // C callback matching HeadersProviderFreeCallback; deletes the cgo.Handle so the
 // Go provider is released once the Rust core is done with it.
 static void cFreeHeadersProvider(void* userData) {
@@ -232,13 +238,23 @@ extern void goGetIdpToken(uintptr_t handle, char** token, char** error, bool* is
 extern void goFreeIdpTokenSupplier(uintptr_t handle);
 
 // C callback matching IdpTokenSupplierCallback.
-static CIdpToken cIdpTokenCallback(void* userData) {
-    CIdpToken result;
-    result.token = NULL;
-    result.error_message = NULL;
-    result.is_retryable = false;
-    goGetIdpToken((uintptr_t)userData, &result.token, &result.error_message, &result.is_retryable);
-    return result;
+static void cIdpTokenCallback(void *userData, CIdpToken *out) {
+    if (out == NULL) return;
+    uintptr_t size = out->struct_size;
+    if (size < sizeof(out->struct_size)) return;
+    if (size > sizeof(CIdpToken)) size = sizeof(CIdpToken);
+    out->struct_size = size;
+    if (size < offsetof(CIdpToken, is_retryable) + sizeof(out->is_retryable)) return;
+    char *token = NULL, *error = NULL;
+    bool retryable = false;
+    goGetIdpToken((uintptr_t)userData, &token, &error, &retryable);
+    out->token = token;
+    out->error_message = error;
+    out->is_retryable = retryable;
+}
+
+static void testIdpTokenCallback(uintptr_t handle, CIdpToken *out) {
+    cIdpTokenCallback((void *)handle, out);
 }
 
 // Deletes the cgo.Handle once the Rust core is done with the supplier.
@@ -403,6 +419,31 @@ func checkFfiAbiVersion(actual uint32) error {
 // public struct selected by a ZEROBUS_STRUCT_* kind, or 0 for an unknown kind.
 func ffiStructSize(kind int32) uintptr {
 	return uintptr(C.zerobus_ffi_struct_size(C.int32_t(kind)))
+}
+
+// These package-test helpers call the actual C bridges.
+func ffiTestHeadersCallback(handle uintptr, out unsafe.Pointer) {
+	C.testHeadersCallback(C.uintptr_t(handle), (*C.CHeaders)(out))
+}
+
+func ffiTestIdpTokenCallback(handle uintptr, out unsafe.Pointer) {
+	C.testIdpTokenCallback(C.uintptr_t(handle), (*C.CIdpToken)(out))
+}
+
+func ffiTestTakeIdpToken(out unsafe.Pointer) (string, string, bool) {
+	value := (*C.CIdpToken)(out)
+	token, message := "", ""
+	if value.token != nil {
+		token = C.GoString(value.token)
+		C.zerobus_free_error_message(value.token)
+		value.token = nil
+	}
+	if value.error_message != nil {
+		message = C.GoString(value.error_message)
+		C.zerobus_free_error_message(value.error_message)
+		value.error_message = nil
+	}
+	return token, message, bool(value.is_retryable)
 }
 
 // ffiMirrorStructSizes returns the compile-time sizes of the C structs this
