@@ -23,8 +23,9 @@
   `zerobus_sdk_create_stream_with_pat_async` (Private Preview) to create JSON and
   protobuf streams authenticated with a personal access token. PAT
   authentication requires server-side enablement and a PAT created with the
-  `zerobus` API scope. Not available for Arrow Flight streams yet. Both are
-  behind the new off-by-default `pat-auth` Cargo feature
+  `zerobus` API scope. An empty or whitespace-only token fails with a
+  non-retryable error before connecting. Not available for Arrow Flight streams
+  yet. Both are behind the new off-by-default `pat-auth` Cargo feature
   (`cargo build -p zerobus-ffi --features pat-auth`), and `zerobus.h` declares
   them only when `ZEROBUS_PAT_AUTH` is defined. Default builds and the released
   libraries do not include them.

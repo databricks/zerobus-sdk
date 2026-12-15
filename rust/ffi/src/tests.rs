@@ -923,31 +923,37 @@ mod pat_auth {
     fn test_create_stream_with_pat_empty_token_is_non_retryable_error() {
         let sdk = build_unreachable_sdk();
         let table = CString::new("main.default.events").unwrap();
-        let token = CString::new("").unwrap();
         let opts = json_stream_config();
-        let mut create_result = presumed_success_result();
 
-        let stream = zerobus_sdk_create_stream_with_pat(
-            sdk,
-            table.as_ptr(),
-            ptr::null(),
-            0,
-            token.as_ptr(),
-            &opts as *const _,
-            &mut create_result as *mut CResult,
-        );
+        for token in ["", " ", "\t\r\n"] {
+            let token_c = CString::new(token).unwrap();
+            let mut create_result = presumed_success_result();
 
-        assert!(stream.is_null(), "an empty token must not create a stream");
-        let (success, retryable, msg) = drain_result(&mut create_result);
-        assert!(!success, "result should indicate failure");
-        assert!(
-            !retryable,
-            "an empty token is a caller error and must not be retryable"
-        );
-        assert!(
-            msg.contains("personal access token must not be empty"),
-            "unexpected error message: {msg}"
-        );
+            let stream = zerobus_sdk_create_stream_with_pat(
+                sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                token_c.as_ptr(),
+                &opts as *const _,
+                &mut create_result as *mut CResult,
+            );
+
+            assert!(
+                stream.is_null(),
+                "{token:?}: an empty token must not create a stream"
+            );
+            let (success, retryable, msg) = drain_result(&mut create_result);
+            assert!(!success, "{token:?}: result should indicate failure");
+            assert!(
+                !retryable,
+                "{token:?}: an empty token is a caller error and must not be retryable"
+            );
+            assert!(
+                msg.contains("personal access token must not be empty"),
+                "{token:?}: unexpected error message: {msg}"
+            );
+        }
 
         zerobus_sdk_free(sdk);
     }

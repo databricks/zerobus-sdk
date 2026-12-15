@@ -1270,7 +1270,8 @@ impl ZerobusSdk {
     /// # Arguments
     ///
     /// * `table_properties` - Properties of the target table including name and optional schema
-    /// * `token` - The personal access token. Must not be empty.
+    /// * `token` - The personal access token. Must not be empty or whitespace-only. The
+    ///   SDK does not trim it.
     /// * `options` - Optional stream configuration (timeouts, recovery settings, etc.)
     ///
     /// # Returns
@@ -1279,7 +1280,7 @@ impl ZerobusSdk {
     ///
     /// # Errors
     ///
-    /// - An empty token, rejected before connecting
+    /// - An empty or whitespace-only token, rejected before connecting
     /// - A token that is not a valid HTTP header value (for example, one containing CR
     ///   or LF), rejected before connecting with a fixed message that omits the token
     /// - The token is expired, revoked, lacks the `zerobus` scope, or PAT
@@ -1308,7 +1309,8 @@ impl ZerobusSdk {
         let request = StreamRequest::new(table_properties, options)?;
         let sdk = self.inner.clone();
 
-        // The core rejects an empty token when the stream is built, before connecting.
+        // The core rejects an empty or whitespace-only token when the stream is built,
+        // before connecting.
         env.execute_tokio_future(
             async move {
                 request

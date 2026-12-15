@@ -81,8 +81,8 @@ class _PersistentStreamBuilderBase:
             token: The token string, or a ``PersonalAccessToken`` wrapping it.
 
         Raises:
-            ValueError: If ``token`` is empty, or neither a string nor a
-                ``PersonalAccessToken``.
+            ValueError: If ``token`` is empty or whitespace-only, or neither a
+                string nor a ``PersonalAccessToken``.
         """
         if isinstance(token, PersonalAccessToken):
             token = token.token

@@ -674,9 +674,9 @@ await stream.flush(); // wait once for all pending acknowledgments
 await stream.close();
 ```
 
-An empty token is rejected before the SDK connects. The token stays in the native layer,
-never passing through a JavaScript callback, and the SDK leaves it out of its error
-messages.
+An empty or whitespace-only token is rejected before the SDK connects, and the SDK does
+not trim the token. The token stays in the native layer, never passing through a
+JavaScript callback, and the SDK leaves it out of its error messages.
 
 See [`examples/json/pat.ts`](examples/json/pat.ts) for a complete example.
 
@@ -951,7 +951,7 @@ authenticated with a Databricks personal access token created with the `zerobus`
 `tableProperties` and `options` work as for `createStream()`. The SDK sends the token as a
 bearer token and never refreshes it, so once it expires or is revoked, the SDK does not
 retry the authentication failure: stream creation rejects, or the stream fails during
-recovery. An empty token is rejected before connecting. Not available for Arrow Flight streams. See
+recovery. An empty or whitespace-only token is rejected before connecting. Not available for Arrow Flight streams. See
 [Personal access token](#personal-access-token-private-preview).
 
 Automatically includes these headers:
