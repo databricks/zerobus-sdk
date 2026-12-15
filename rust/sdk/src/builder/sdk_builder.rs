@@ -163,7 +163,7 @@ impl ZerobusSdkBuilder {
     /// If [`producer_id`](Self::producer_id) is set, its token comes before
     /// this value. If [`sdk_identifier`](Self::sdk_identifier) is also set,
     /// the override replaces the SDK prefix but this value is still appended —
-    /// the wire value becomes
+    /// the SDK value becomes
     /// `<sdk_identifier>[ producer/<id>][ <application_name>]`.
     ///
     /// The value is trimmed of surrounding whitespace; a blank value is ignored
@@ -219,7 +219,7 @@ impl ZerobusSdkBuilder {
     ///
     /// Empty values are ignored and the default identifier is used. If
     /// [`application_name`](Self::application_name) is also set, it is still
-    /// appended after this override — the wire value becomes
+    /// appended after this override — the SDK value becomes
     /// `<sdk_identifier>[ producer/<id>][ <application_name>]`.
     ///
     /// # Arguments
