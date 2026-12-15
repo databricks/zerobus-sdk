@@ -8,6 +8,9 @@ export * from './index'
 import {
   ZerobusSdk as NativeZerobusSdk,
   ZerobusStream as NativeZerobusStream,
+  UnaryClient,
+  UnaryClientAuth,
+  UnaryClientOptions,
   TableProperties,
   StreamConfigurationOptions,
   JsHeadersProvider,
@@ -150,6 +153,36 @@ export declare class ZerobusSdk extends SdkBase {
    */
   createStreamWithPersonalAccessToken(tableProperties: TableProperties, token: string, options?: StreamConfigurationOptions | undefined | null): Promise<ZerobusStream>
   recreateStream(stream: ZerobusStream): Promise<ZerobusStream>
+  /**
+   * Creates a client that ingests JSON records into one table with one unary
+   * `InsertRecords` call per batch, without opening a stream. Each call resolves
+   * once the server confirms the batch is durable, so one call per record is
+   * slow: send a batch per call, and prefer `createStream()` with
+   * `ingestRecordsOffset()` and a single `flush()` for continuous ingestion.
+   *
+   * Use it for sparse traffic, such as a few batches per minute, when keeping a
+   * stream open is not worth it. Nothing is buffered: there are no offsets, no
+   * `flush()`, and no `close()`. All unary clients of one SDK share one
+   * connection, which opens on the first call.
+   *
+   * ```typescript
+   * const client = await sdk.createUnaryClient(
+   *   'catalog.schema.table',
+   *   { oauth: { clientId, clientSecret } },
+   * );
+   * // One call for the whole batch; it resolves once all records are durable.
+   * await client.ingestRecords([{ id: 1, status: 'pending' }, { id: 2, status: 'shipped' }]);
+   * ```
+   *
+   * @param tableName - Full table name in Unity Catalog (e.g., "catalog.schema.table").
+   * @param auth - Authentication; set exactly one of `oauth`, `headersProvider`, or
+   *   `personalAccessToken`. The personal access token variant (Private Preview) needs
+   *   the `pat-auth` Cargo feature; without it, creating the client rejects with a
+   *   message naming the feature.
+   * @param options - Optional configuration: retries, timeouts, payload limit.
+   *   Unset fields keep the Rust core's defaults.
+   */
+  createUnaryClient(tableName: string, auth: UnaryClientAuth, options?: UnaryClientOptions | undefined | null): Promise<UnaryClient>
 }
 
 /** Returned by {@link getToken}. `util.inspect` redacts `accessToken`. */

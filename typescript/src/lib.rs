@@ -21,9 +21,10 @@ use async_trait::async_trait;
 use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
 use databricks_zerobus_ingest_sdk::{
     DefaultTokenFactory, EncodedRecord as RustRecordPayload,
-    HeadersProvider as RustHeadersProvider, StreamBuilder as RustStreamBuilder,
-    ZerobusError as RustZerobusError, ZerobusResult as RustZerobusResult,
-    ZerobusSdk as RustZerobusSdk, ZerobusStream as RustZerobusStream,
+    HeadersProvider as RustHeadersProvider, JsonString, StreamBuilder as RustStreamBuilder,
+    UnaryClient as RustUnaryClient, ZerobusError as RustZerobusError,
+    ZerobusResult as RustZerobusResult, ZerobusSdk as RustZerobusSdk,
+    ZerobusStream as RustZerobusStream,
 };
 use prost_types;
 use std::collections::HashMap;
@@ -136,6 +137,41 @@ pub struct TableProperties {
     pub avro_schema: Option<String>,
 }
 
+/// Configuration options for a unary client created with `createUnaryClient`.
+///
+/// Unset fields keep the Rust core's default; a set field must be a valid value
+/// for the core setter it maps to.
+#[napi(object)]
+#[derive(Default)]
+pub struct UnaryClientOptions {
+    /// Enable automatic retries of a failed call. With retries on, a batch may
+    /// be written more than once (at-least-once); with retries off, never.
+    /// Default: true
+    pub recovery: Option<bool>,
+
+    /// Maximum number of retries of a failed call.
+    /// Default: 4
+    pub recovery_retries: Option<f64>,
+
+    /// Base backoff time in milliseconds between retries of a failed call. Each
+    /// wait is this value plus random jitter of up to the same amount. A longer
+    /// server RetryInfo delay, or a token endpoint's `Retry-After` after a 408
+    /// or 429 (honored up to 60 s), takes the place of this value.
+    /// Default: 2,000 (2 seconds)
+    pub recovery_backoff_ms: Option<f64>,
+
+    /// Timeout in milliseconds for each call attempt, from getting the headers
+    /// until the server confirms the batch is durable.
+    /// Default: 60,000 (1 minute)
+    pub server_lack_of_ack_timeout_ms: Option<f64>,
+
+    /// Maximum request body size in bytes allowed per call, including the
+    /// brackets and commas of the JSON array. Calls exceeding this limit fail
+    /// before anything is sent.
+    /// Default: 10 MiB − 64 KiB (10,420,224 bytes)
+    pub max_ingest_payload_bytes: Option<f64>,
+}
+
 /// Custom error type for Zerobus operations.
 ///
 /// This error type includes information about whether the error is retryable,
@@ -202,6 +238,36 @@ fn bigint_to_i64(value: BigInt) -> Result<i64> {
         ));
     }
     Ok(n)
+}
+
+/// Largest integer a JS `number` can represent exactly; a larger value has
+/// already lost precision before it reaches Rust.
+const MAX_SAFE_JS_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// Upper bound of the core's `recovery_retries` setter, which takes a `u32`.
+const MAX_U32: f64 = 4_294_967_295.0;
+
+/// Minimum per-attempt timeout in milliseconds. A value of 0 would time out every
+/// attempt at once; the core accepts it, so the binding rejects it instead.
+const MIN_SERVER_LACK_OF_ACK_TIMEOUT_MS: f64 = 1.0;
+
+/// Minimum request body limit in bytes. A value of 0 would reject every batch
+/// (the JSON array brackets alone exceed it); the core accepts it, so the
+/// binding rejects it instead.
+const MIN_MAX_INGEST_PAYLOAD_BYTES: f64 = 1.0;
+
+/// Reads one numeric option of `UnaryClientOptions` (a JS `number`, arriving as
+/// `f64`) and range-checks it against the range of the core setter's type.
+/// napi's own integer conversions wrap silently (ToUint32 turns -1 into
+/// 4294967295 and 1.9 into 1), so the value must be checked here: it has to be
+/// a finite integer within `min..=max`. The error names the TS option.
+fn checked_number_option(value: f64, name: &str, min: f64, max: f64) -> Result<u64> {
+    if !value.is_finite() || value.fract() != 0.0 || value < min || value > max {
+        return Err(Error::from_reason(format!(
+            "{name} must be an integer between {min} and {max}"
+        )));
+    }
+    Ok(value as u64)
 }
 
 /// Converts a JavaScript value to a RustRecordPayload per the stream's `record_type`.
@@ -286,6 +352,52 @@ fn convert_js_to_record_payload(
         _ => Err(Error::from_reason(
             "Payload must be a Buffer, string, protobuf message object, or plain JavaScript object",
         )),
+    }
+}
+
+/// Converts one record of a unary ingest call to JSON text. Unary clients accept
+/// only JSON: a string is taken as JSON text as-is and a plain object is
+/// JSON.stringify'd, the same way JSON streams treat them. A Buffer and a
+/// protobuf message (an object whose constructor has .encode()) are rejected
+/// with a message naming the method, instead of the core's generic
+/// "accept only JSON records" error that does not name them.
+fn convert_unary_record(env: &Env, record: Unknown, method: &str) -> Result<String> {
+    let value_type = record.get_type()?;
+
+    match value_type {
+        ValueType::String => {
+            let js_string = JsString::from_unknown(record)?;
+            Ok(js_string.into_utf8()?.as_str()?.to_string())
+        }
+        ValueType::Object => {
+            if record.is_buffer()? {
+                return Err(Error::from_reason(format!(
+                    "{method} accepts only JSON records: a Buffer is not supported; pass a JSON string or a plain object"
+                )));
+            }
+
+            let obj: JsObject = JsObject::from_unknown(record)?;
+            let constructor: JsFunction = obj.get_named_property("constructor")?;
+            let constructor_obj = JsObject::from_unknown(constructor.into_unknown())?;
+
+            if constructor_obj.has_named_property("encode")? {
+                return Err(Error::from_reason(format!(
+                    "{method} accepts only JSON records: a protobuf message is not supported; pass a JSON string or a plain object"
+                )));
+            }
+
+            let global: JsGlobal = env.get_global()?;
+            let json_obj: JsObject = global.get_named_property("JSON")?;
+            let stringify: JsFunction = json_obj.get_named_property("stringify")?;
+            let obj_as_unknown = obj.into_unknown();
+            let str_result: JsUnknown =
+                stringify.call::<JsUnknown>(Some(&json_obj), &[obj_as_unknown])?;
+            let js_string = JsString::from_unknown(str_result)?;
+            Ok(js_string.into_utf8()?.as_str()?.to_string())
+        }
+        _ => Err(Error::from_reason(format!(
+            "{method} accepts only JSON records: pass a JSON string or a plain object"
+        ))),
     }
 }
 
@@ -796,6 +908,207 @@ impl ZerobusStream {
     }
 }
 
+/// The result of a successful unary ingest call.
+///
+/// The object has no fields today: the server returns no data for
+/// `InsertRecords`. The Rust core's `UnaryIngestResult` is `#[non_exhaustive]`,
+/// so fields may be added later without a breaking change.
+#[napi(object)]
+#[derive(Default)]
+pub struct UnaryIngestResult {}
+
+/// A client that ingests JSON records into one table with one unary
+/// `InsertRecords` call per batch, without opening a stream.
+///
+/// Each call waits until the server confirms the batch is durable, so one call
+/// per record is slow. Collect records and send them with `ingestRecords()`;
+/// only use `ingestRecord()` for very sparse single records. For continuous
+/// ingestion, use `createStream()` with `ingestRecordsOffset()` and a single
+/// `flush()` instead, which keeps many records in flight.
+///
+/// Nothing is buffered client-side: there are no offsets, no `flush()`, and no
+/// `close()`. The client is safe to share across tasks, and concurrent calls
+/// run in parallel. With retries on (the default), a retried batch can be
+/// written more than once (at-least-once); with `recovery: false`, never.
+///
+/// # Example
+///
+/// ```typescript
+/// const client = await sdk.createUnaryClient(
+///   "catalog.schema.table",
+///   { oauth: { clientId, clientSecret } }
+/// );
+/// // One call for the whole batch; it resolves once all records are durable.
+/// await client.ingestRecords([{ id: 1, status: "pending" }, { id: 2, status: "shipped" }]);
+/// ```
+#[napi]
+pub struct UnaryClient {
+    inner: Arc<RustUnaryClient>,
+}
+
+#[napi]
+impl UnaryClient {
+    /// Sends a single record in one unary call and resolves once the server
+    /// confirms it durable. Same as `ingestRecords()` with one record.
+    ///
+    /// The record must be JSON: a JSON string, or a plain object
+    /// (JSON.stringify'd). Buffers and protobuf messages are rejected.
+    #[napi(ts_return_type = "Promise<UnaryIngestResult>")]
+    pub fn ingest_record(&self, env: Env, record: Unknown) -> Result<JsObject> {
+        // Records are converted before the future: a Js value is not Send and
+        // cannot cross into the tokio runtime.
+        let record = convert_unary_record(&env, record, "ingestRecord")?;
+        let client = self.inner.clone();
+        env.execute_tokio_future(
+            async move {
+                client
+                    .ingest_record(JsonString(record))
+                    .await
+                    .map(|_| UnaryIngestResult::default())
+                    .map_err(|e| Error::from_reason(format!("Failed to ingest record: {}", e)))
+            },
+            |_env, result| Ok(result),
+        )
+    }
+
+    /// Sends all records in one unary call and resolves once the server
+    /// confirms they are durable. All-or-nothing: one invalid record rejects
+    /// the whole batch. An empty batch resolves at once without sending
+    /// anything.
+    ///
+    /// Each record must be JSON: a JSON string, or a plain object
+    /// (JSON.stringify'd). Buffers and protobuf messages are rejected.
+    #[napi(ts_return_type = "Promise<UnaryIngestResult>")]
+    pub fn ingest_records(&self, env: Env, records: Vec<Unknown>) -> Result<JsObject> {
+        // Records are converted before the future: a Js value is not Send and
+        // cannot cross into the tokio runtime.
+        let records = records
+            .into_iter()
+            .enumerate()
+            .map(|(index, record)| {
+                convert_unary_record(&env, record, "ingestRecords").map_err(|mut e| {
+                    e.reason = format!("{} (record {index})", e.reason);
+                    e
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let client = self.inner.clone();
+        env.execute_tokio_future(
+            async move {
+                client
+                    .ingest_records(records.into_iter().map(JsonString))
+                    .await
+                    .map(|_| UnaryIngestResult::default())
+                    .map_err(|e| Error::from_reason(format!("Failed to ingest records: {}", e)))
+            },
+            |_env, result| Ok(result),
+        )
+    }
+}
+
+/// OAuth client credentials of a unary client: `{ clientId, clientSecret }`.
+#[napi(object)]
+pub struct OAuthCredentials {
+    /// OAuth 2.0 client ID of the Databricks service principal.
+    pub client_id: String,
+    /// OAuth 2.0 client secret of the Databricks service principal.
+    pub client_secret: String,
+}
+
+/// Authentication of a unary client: set exactly one of `oauth`,
+/// `headersProvider`, or `personalAccessToken`.
+#[napi(object)]
+#[derive(Default)]
+pub struct UnaryClientAuth {
+    /// OAuth client credentials: `{ oauth: { clientId, clientSecret } }`.
+    pub oauth: Option<OAuthCredentials>,
+
+    /// Custom headers provider: `{ headersProvider: { getHeadersCallback } }`.
+    /// The callback runs once when the client is created, and its headers are
+    /// then used for every call, the same as streams.
+    pub headers_provider: Option<JsHeadersProvider>,
+
+    /// Personal access token (Private Preview). Needs the `pat-auth` Cargo
+    /// feature; without it, selecting this variant rejects with a message
+    /// naming the feature.
+    #[napi(ts_type = "string")]
+    pub personal_access_token: Option<Unknown>,
+}
+
+/// The auth variant selected by a `UnaryClientAuth`, resolved before any async
+/// work so a bad auth object rejects without touching the core. The headers
+/// callback is already wrapped in a threadsafe function here: a `JsFunction`
+/// is not `Send` and cannot cross into the tokio future.
+enum UnaryAuth {
+    OAuth {
+        client_id: String,
+        client_secret: String,
+    },
+    HeadersProvider(ThreadsafeFunction<(), ErrorStrategy::Fatal>),
+    #[cfg(feature = "pat-auth")]
+    PersonalAccessToken(String),
+}
+
+/// Checks that a `UnaryClientAuth` sets exactly one variant and validates it.
+/// Every message names the TS properties: the core's `build()` errors name Rust
+/// methods (`.table()`, `.json()`, `.personal_access_token()`), which a
+/// TypeScript user must not see.
+#[allow(clippy::result_large_err)]
+fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
+    let set_variants = auth.oauth.is_some() as u32
+        + auth.headers_provider.is_some() as u32
+        + auth.personal_access_token.is_some() as u32;
+    if set_variants != 1 {
+        return Err(Error::from_reason(
+            "auth must set exactly one of oauth, headersProvider, or personalAccessToken",
+        ));
+    }
+
+    if let Some(oauth) = auth.oauth {
+        if oauth.client_id.is_empty() {
+            return Err(Error::from_reason(
+                "auth.oauth.clientId must be a non-empty string",
+            ));
+        }
+        if oauth.client_secret.is_empty() {
+            return Err(Error::from_reason(
+                "auth.oauth.clientSecret must be a non-empty string",
+            ));
+        }
+        return Ok(UnaryAuth::OAuth {
+            client_id: oauth.client_id,
+            client_secret: oauth.client_secret,
+        });
+    }
+
+    if let Some(provider) = auth.headers_provider {
+        let headers_tsfn = create_headers_tsfn(provider.get_headers_callback)?;
+        return Ok(UnaryAuth::HeadersProvider(headers_tsfn));
+    }
+
+    #[cfg(feature = "pat-auth")]
+    if let Some(token) = auth.personal_access_token {
+        // The core rejects an empty token when the client is built; checking it
+        // here too keeps the rejection before any async work.
+        let token = personal_access_token_from_js(token)?;
+        if token.is_empty() {
+            return Err(Error::from_reason(
+                "personal access token must not be empty",
+            ));
+        }
+        return Ok(UnaryAuth::PersonalAccessToken(token));
+    }
+
+    #[cfg(not(feature = "pat-auth"))]
+    if auth.personal_access_token.is_some() {
+        return Err(Error::from_reason(
+            "Personal access token authentication is not compiled in this build: rebuild with the `pat-auth` Cargo feature",
+        ));
+    }
+
+    unreachable!("exactly one auth variant was set")
+}
+
 /// JavaScript headers provider callback wrapper.
 ///
 /// Allows TypeScript code to provide custom authentication headers
@@ -1245,6 +1558,142 @@ impl ZerobusSdk {
             inner: Arc::new(Mutex::new(Some(new_rust_stream))),
             record_type: stream.record_type,
         })
+    }
+
+    /// Creates a client that ingests JSON records into one table with one unary
+    /// `InsertRecords` call per batch, without opening a stream.
+    ///
+    /// Use it for sparse traffic, such as a few batches per minute, when keeping
+    /// a stream open is not worth it. Each call waits for the server, so prefer
+    /// `createStream()` for continuous ingestion. See {@link UnaryClient}.
+    ///
+    /// All unary clients of one SDK share one connection. The connection opens
+    /// on the first call, so creating the client sends nothing.
+    ///
+    /// # Arguments
+    ///
+    /// * `table_name` - Full table name in Unity Catalog (e.g., "catalog.schema.table")
+    /// * `auth` - Authentication; set exactly one of `oauth`, `headersProvider`,
+    ///   or `personalAccessToken` (see `UnaryClientAuth`)
+    /// * `options` - Optional configuration (retries, timeouts, payload limit; see
+    ///   `UnaryClientOptions`)
+    ///
+    /// # Returns
+    ///
+    /// A Promise that resolves to a UnaryClient ready for ingestion.
+    ///
+    /// # Errors
+    ///
+    /// - A missing or empty table name, or an auth object that does not set
+    ///   exactly one variant, rejected before anything is built
+    /// - Authentication failures (invalid credentials)
+    /// - An endpoint that cannot be parsed
+    ///
+    /// # Example
+    ///
+    /// ```typescript
+    /// const client = await sdk.createUnaryClient(
+    ///   "catalog.schema.table",
+    ///   { oauth: { clientId, clientSecret } }
+    /// );
+    /// await client.ingestRecords([{ id: 1, status: "pending" }, { id: 2, status: "shipped" }]);
+    /// ```
+    #[napi(ts_return_type = "Promise<UnaryClient>")]
+    pub fn create_unary_client(
+        &self,
+        env: Env,
+        table_name: String,
+        auth: UnaryClientAuth,
+        options: Option<UnaryClientOptions>,
+    ) -> Result<JsObject> {
+        // Everything the core would reject at build() time is checked here, with
+        // TS names, before the async work: the core's messages name Rust methods.
+        if table_name.is_empty() {
+            return Err(Error::from_reason("tableName must be a non-empty string"));
+        }
+        let auth = resolve_unary_auth(auth)?;
+        let options = options.unwrap_or_default();
+        let recovery_retries = match options.recovery_retries {
+            Some(v) => Some(checked_number_option(v, "recoveryRetries", 0.0, MAX_U32)? as u32),
+            None => None,
+        };
+        let recovery_backoff_ms = match options.recovery_backoff_ms {
+            Some(v) => Some(checked_number_option(
+                v,
+                "recoveryBackoffMs",
+                0.0,
+                MAX_SAFE_JS_INTEGER,
+            )?),
+            None => None,
+        };
+        let server_lack_of_ack_timeout_ms = match options.server_lack_of_ack_timeout_ms {
+            Some(v) => Some(checked_number_option(
+                v,
+                "serverLackOfAckTimeoutMs",
+                MIN_SERVER_LACK_OF_ACK_TIMEOUT_MS,
+                MAX_SAFE_JS_INTEGER,
+            )?),
+            None => None,
+        };
+        let max_ingest_payload_bytes = match options.max_ingest_payload_bytes {
+            Some(v) => Some(checked_number_option(
+                v,
+                "maxIngestPayloadBytes",
+                MIN_MAX_INGEST_PAYLOAD_BYTES,
+                MAX_SAFE_JS_INTEGER,
+            )? as usize),
+            None => None,
+        };
+
+        let sdk = self.inner.clone();
+        env.execute_tokio_future(
+            async move {
+                let builder = match auth {
+                    UnaryAuth::OAuth {
+                        client_id,
+                        client_secret,
+                    } => sdk.unary_client_builder().oauth(client_id, client_secret),
+                    UnaryAuth::HeadersProvider(headers_tsfn) => {
+                        let headers = call_headers_tsfn(headers_tsfn).await.map_err(|e| {
+                            Error::from_reason(format!("Headers callback failed: {}", e))
+                        })?;
+                        let static_provider = StaticHeadersProvider::new(headers)
+                            .map_err(|e| Error::from_reason(format!("Invalid headers: {}", e)))?;
+                        sdk.unary_client_builder()
+                            .headers_provider(Arc::new(static_provider))
+                    }
+                    #[cfg(feature = "pat-auth")]
+                    UnaryAuth::PersonalAccessToken(token) => {
+                        sdk.unary_client_builder().personal_access_token(token)
+                    }
+                };
+                let mut builder = builder.table(table_name).json();
+                // Unset options keep the core's defaults; only set fields call a setter.
+                if let Some(v) = options.recovery {
+                    builder = builder.recovery(v);
+                }
+                if let Some(v) = recovery_retries {
+                    builder = builder.recovery_retries(v);
+                }
+                if let Some(v) = recovery_backoff_ms {
+                    builder = builder.recovery_backoff_ms(v);
+                }
+                if let Some(v) = server_lack_of_ack_timeout_ms {
+                    builder = builder.server_lack_of_ack_timeout_ms(v);
+                }
+                if let Some(v) = max_ingest_payload_bytes {
+                    builder = builder.max_ingest_payload_bytes(v);
+                }
+
+                let client = builder.build().await.map_err(|e| {
+                    Error::from_reason(format!("Failed to create unary client: {}", e))
+                })?;
+                Ok(UnaryClient {
+                    inner: Arc::new(client),
+                })
+            },
+            |_env, client| Ok(client),
+        )
     }
 }
 

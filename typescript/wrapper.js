@@ -93,6 +93,11 @@ class ZerobusSdk {
       throw normalizeSdkError(err);
     }
   }
+  // Unary clients take only JSON records, so no Avro encoding is needed and the
+  // native client is returned as-is (contract in wrapper.d.ts).
+  async createUnaryClient(tableName, auth, options) {
+    return this._native.createUnaryClient(tableName, auth, options);
+  }
 }
 
 class OAuthToken {
