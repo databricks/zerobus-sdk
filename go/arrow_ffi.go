@@ -67,8 +67,8 @@ typedef struct CArrowStreamConfigurationOptions {
     int32_t   ipc_compression;
     bool      has_stream_paused_max_wait_time_ms;
     uint64_t  stream_paused_max_wait_time_ms;
-    uint8_t   reserved0[7];
     int32_t   dictionary_handling;
+    uint32_t  reserved0;
 } CArrowStreamConfigurationOptions;
 
 // Array of Arrow IPC-encoded batches returned by get_unacked_batches.

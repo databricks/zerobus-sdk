@@ -90,8 +90,9 @@ Its `stream_paused_max_wait_time_ms` value is present only when
 `has_stream_paused_max_wait_time_ms` is true. `ipc_compression` accepts
 `ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`,
 `ZEROBUS_ARROW_COMPRESSION_ZSTD`, and `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD`;
-other values fail stream creation with a non-retryable error. Set `reserved0`
-to zero; the library ignores it. `dictionary_handling` accepts
+other values fail stream creation with a non-retryable error. `reserved0` must
+be 0; another value fails stream creation with a non-retryable error.
+`dictionary_handling` accepts
 `ZEROBUS_ARROW_DICTIONARY_HYDRATE` (the default),
 `ZEROBUS_ARROW_DICTIONARY_RESEND`, and `ZEROBUS_ARROW_DICTIONARY_DELTA`.
 Zerobus does not support Arrow dictionaries yet; Resend or Delta with
