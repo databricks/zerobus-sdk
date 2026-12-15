@@ -1111,12 +1111,14 @@ pub extern "C" fn zerobus_sdk_recreate_stream(
             write_error_result(result, msg, false);
             return ptr::null_mut();
         }
-        let stream_arc = unsafe { clone_stream_arc(stream) };
-
         // The new stream shares the old stream's ack callback, so it needs a
-        // handle on the same gate. Take it now, before the old stream can be
-        // freed; it is given back if the recreate fails or panics.
-        let gate_handle = RecreateGateHandle::acquire(stream_arc.as_ref());
+        // handle on the same gate. Take it before the stream reference: once
+        // that is taken, the caller may free the old stream, and its free must
+        // not release the last gate handle first. It is given back if the
+        // recreate fails or panics.
+        let gate_handle =
+            RecreateGateHandle::acquire(unsafe { &*(stream as *const ZerobusStream) });
+        let stream_arc = unsafe { clone_stream_arc(stream) };
         let res = RUNTIME.block_on(async {
             let new_stream = sdk_ref.recreate_stream(stream_arc.as_ref()).await?;
             let arc = Arc::new(new_stream);
@@ -1170,12 +1172,15 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
             return false;
         }
 
-        let stream_arc = unsafe { clone_stream_arc(stream) };
         // The new stream shares the old stream's ack callback, so it needs a
-        // handle on the same gate. Take it now: the caller may free the old
-        // stream before the recreate completes. It is given back if the
-        // recreate fails or the task panics.
-        let gate_handle = RecreateGateHandle::acquire(&stream_arc);
+        // handle on the same gate. Take it before the stream reference: once
+        // that is taken, the caller may free the old stream before the
+        // recreate completes, and its free must not release the last gate
+        // handle first. It is given back if the recreate fails or the task
+        // panics.
+        let gate_handle =
+            RecreateGateHandle::acquire(unsafe { &*(stream as *const ZerobusStream) });
+        let stream_arc = unsafe { clone_stream_arc(stream) };
         let callback_user_data = SendPtr::new(user_data);
         // Before the spawn; see `zerobus_sdk_create_stream_async`.
         write_success_result(result);
