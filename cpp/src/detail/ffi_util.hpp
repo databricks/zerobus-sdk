@@ -28,7 +28,7 @@ inline const char* checked_c_str(const std::string& s, const char* what) {
 }
 
 // The wrapper and header must be updated together on ABI breaks.
-constexpr std::uint32_t kExpectedFfiAbiVersion = 1;
+constexpr std::uint32_t kExpectedFfiAbiVersion = 2;
 static_assert(kExpectedFfiAbiVersion == ZEROBUS_FFI_ABI_VERSION,
               "C++ wrapper and FFI header ABI versions differ");
 
