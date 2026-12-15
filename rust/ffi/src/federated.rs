@@ -103,7 +103,10 @@ impl CallbackIdpTokenSupplier {
         let buffer_size = size_of::<CIdpToken>();
         let mut raw = MaybeUninit::<CIdpToken>::uninit();
         let out = raw.as_mut_ptr();
-        // Zero bytes in place, including padding that typed moves may discard.
+        // Zero the whole buffer in place, so fields the callback does not write
+        // read as 0. Keep it untyped and read fields through raw pointers: the
+        // callback may leave is_retryable outside 0 or 1, which is not a valid
+        // Rust bool.
         unsafe {
             ptr::write_bytes(out.cast::<u8>(), 0, size_of::<CIdpToken>());
             ptr::addr_of_mut!((*out).struct_size).write(buffer_size);
