@@ -92,14 +92,12 @@ Its `stream_paused_max_wait_time_ms` value is present only when
 `ZEROBUS_ARROW_COMPRESSION_ZSTD`, and `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD`;
 other values fail stream creation with a non-retryable error. `reserved0` must
 be 0; another value fails stream creation with a non-retryable error.
-`dictionary_handling` accepts
-`ZEROBUS_ARROW_DICTIONARY_HYDRATE` (the default),
-`ZEROBUS_ARROW_DICTIONARY_RESEND`, and `ZEROBUS_ARROW_DICTIONARY_DELTA`.
-Zerobus does not support Arrow dictionaries yet; Resend or Delta with
-dictionary-encoded columns fails stream creation with
-`ZEROBUS_ERROR_INVALID_SCHEMA`. Passing NULL options uses the defaults.
-`CRecord`, `CRecordArray`, and `CArrowBatchArray` have fixed layouts and no
-`struct_size`.
+`dictionary_handling` accepts `ZEROBUS_ARROW_DICTIONARY_HYDRATE` (the default),
+`ZEROBUS_ARROW_DICTIONARY_RESEND`, and `ZEROBUS_ARROW_DICTIONARY_DELTA`. Zerobus
+does not support Arrow dictionaries yet; Resend or Delta with dictionary-encoded
+columns fails stream creation with `ZEROBUS_ERROR_INVALID_SCHEMA`. Passing NULL
+options uses the defaults. `CRecord`, `CRecordArray`, and `CArrowBatchArray`
+have fixed layouts and no `struct_size`.
 
 ## Cross-compilation
 
