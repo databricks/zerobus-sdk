@@ -3499,12 +3499,17 @@ fn test_every_extern_c_entry_point_is_guarded() {
         ("proto_schema.rs", include_str!("proto_schema.rs")),
         ("arrow.rs", include_str!("arrow.rs")),
         ("common.rs", include_str!("common.rs")),
+        ("version.rs", include_str!("version.rs")),
     ];
     // Entry points whose body builds a `#[repr(C)]` struct from compile-time
-    // constants, does nothing, or is a pure allocator that only copies bytes
+    // constants, returns static data, does nothing, or is a pure allocator that only copies bytes
     // and allocates — no panic-capable operation, so the guard is
     // intentionally omitted (documented at each definition).
     let allowed_unguarded = [
+        "zerobus_ffi_version",
+        "zerobus_ffi_abi_version",
+        "zerobus_ffi_features",
+        "zerobus_ffi_struct_size",
         "zerobus_get_default_config",
         "zerobus_arrow_get_default_config",
         "zerobus_sdk_set_use_tls",
