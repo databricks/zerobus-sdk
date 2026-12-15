@@ -557,7 +557,7 @@ void zerobus_sdk_builder_unity_catalog_url(struct CZerobusSdkBuilder *builder, c
 void zerobus_sdk_builder_sdk_identifier(struct CZerobusSdkBuilder *builder, const char *value);
 
 /**
- * Appends an application identifier to the `user-agent` header. Wire value
+ * Appends an application identifier to the `user-agent` header. The SDK value
  * becomes `<sdk_identifier>[ producer/<id>][ <application_name>]`. Null and
  * empty values are no-ops.
  */

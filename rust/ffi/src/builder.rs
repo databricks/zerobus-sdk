@@ -120,7 +120,7 @@ pub extern "C" fn zerobus_sdk_builder_sdk_identifier(
     })
 }
 
-/// Appends an application identifier to the `user-agent` header. Wire value
+/// Appends an application identifier to the `user-agent` header. The SDK value
 /// becomes `<sdk_identifier>[ producer/<id>][ <application_name>]`. Null and
 /// empty values are no-ops.
 #[no_mangle]

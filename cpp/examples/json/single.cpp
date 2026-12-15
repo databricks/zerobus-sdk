@@ -95,6 +95,7 @@ int main() {
                            .endpoint(server_endpoint)
                            .unity_catalog_url(workspace_url)
                            .application_name("json-single")
+                           .producer_id("orders-writer")
                            .build();
 
     // 2. Open a JSON stream. record_type must be Json to match the payloads,

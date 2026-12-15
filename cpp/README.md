@@ -396,7 +396,7 @@ or component that writes the data. Unlike `application_name()`, which names the
 client software and its version (for example `my-app/1.0`), the producer id is
 a stable name for the writer, with no version. The SDK sends it as a
 `producer/<id>` token in the `user-agent` header, right after the SDK prefix and
-before the application name. With the default SDK prefix, the wire value is
+before the application name. With the default SDK prefix, the SDK value is
 `zerobus-sdk-cpp/<version>[ producer/<id>][ <application_name>]`.
 Surrounding whitespace is trimmed. `build()` throws `ZerobusException` if the id
 is longer than 128 bytes after trimming or holds a byte other than an ASCII
