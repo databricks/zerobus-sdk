@@ -142,7 +142,7 @@ pub(crate) const ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE: usize = std::mem::
 const _: () = assert!(ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE == 88);
 
 // The old sizeof; it ends at the last field, with no tail padding.
-const ARROW_STREAM_CONFIGURATION_OPTIONS_ABI5_SIZE: usize = 88;
+pub(crate) const ARROW_STREAM_CONFIGURATION_OPTIONS_ABI5_SIZE: usize = 88;
 const _: () = assert!(
     std::mem::offset_of!(CArrowStreamConfigurationOptions, reserved0)
         == ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE

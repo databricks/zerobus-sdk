@@ -663,21 +663,49 @@ fn test_create_persistent_stream_zero_max_ingest_payload_bytes_rejected() {
 fn test_get_default_config_writes_only_struct_size_bytes() {
     let size = std::mem::size_of::<CStreamConfigurationOptions>();
     let defaults = default_stream_configuration_options();
-    for struct_size in [size, size + 8, size + 16] {
+    // MIN_SIZE is an older caller's struct, which ends before the payload fields.
+    for struct_size in [
+        STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+        size,
+        size + 8,
+        size + 16,
+    ] {
         let mut buf = OptionsBuffer::<CStreamConfigurationOptions>::new(struct_size, 0xAA);
-        assert!(zerobus_get_default_config(buf.as_options()));
-        let written = unsafe { &*buf.as_options() };
-        assert_eq!(written.struct_size, struct_size);
-        assert_eq!(
-            written.max_inflight_requests,
-            defaults.max_inflight_requests
-        );
-        assert_eq!(written.record_type, ZEROBUS_RECORD_TYPE_PROTO);
-        assert_eq!(written.ack_user_data, ptr::null_mut());
-        assert!(
-            buf.0[size..struct_size].iter().all(|b| *b == 0),
-            "bytes past sizeof inside struct_size not zeroed"
-        );
+        let options = buf.as_options();
+        assert!(zerobus_get_default_config(options));
+        // Read field by field: past a MIN_SIZE struct the bool holds 0xAA, not a
+        // valid bool, so no reference to the whole struct is made.
+        unsafe {
+            assert_eq!(
+                ptr::addr_of!((*options).struct_size).read_unaligned(),
+                struct_size
+            );
+            assert_eq!(
+                ptr::addr_of!((*options).max_inflight_requests).read_unaligned(),
+                defaults.max_inflight_requests
+            );
+            assert_eq!(
+                ptr::addr_of!((*options).record_type).read_unaligned(),
+                ZEROBUS_RECORD_TYPE_PROTO
+            );
+            assert_eq!(
+                ptr::addr_of!((*options).ack_user_data).read_unaligned(),
+                ptr::null_mut()
+            );
+        }
+        if struct_size >= size {
+            let written = unsafe { &*options };
+            assert!(!written.has_max_ingest_payload_bytes);
+            assert_eq!(
+                written.max_ingest_payload_bytes,
+                defaults.max_ingest_payload_bytes
+            );
+            assert_eq!(written.max_ingest_payload_bytes, 10_420_224);
+            assert!(
+                buf.0[size..struct_size].iter().all(|b| *b == 0),
+                "bytes past sizeof inside struct_size not zeroed"
+            );
+        }
         assert!(
             buf.0[struct_size..].iter().all(|b| *b == 0xAA),
             "bytes past struct_size changed"
@@ -1004,7 +1032,13 @@ fn test_create_arrow_stream_unknown_dictionary_handling_rejected() {
 fn test_get_default_arrow_config_writes_only_struct_size_bytes() {
     let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
     let defaults = default_arrow_stream_configuration_options();
-    for struct_size in [ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE, size, size + 16] {
+    // MIN_SIZE and the ABI 5 size are older callers' structs.
+    for struct_size in [
+        ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+        crate::arrow::ARROW_STREAM_CONFIGURATION_OPTIONS_ABI5_SIZE,
+        size,
+        size + 16,
+    ] {
         let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(struct_size, 0xAA);
         assert!(zerobus_arrow_get_default_config(buf.as_options()));
         let written = unsafe { &*buf.as_options() };

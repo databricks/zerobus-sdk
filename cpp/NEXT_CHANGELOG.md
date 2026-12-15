@@ -88,6 +88,10 @@
 
 - Initialize the result size and update the headers callback for native ABI 5;
   no API or behavior change.
+- Builds against the grown option structs of native ABI 5: the payload limit
+  fields in `CStreamConfigurationOptions` and `dictionary_handling` in
+  `CArrowStreamConfigurationOptions` keep their FFI defaults. No API or
+  behavior change.
 
 - Tracks the FFI's growable `CStreamConfigurationOptions` and
   `CArrowStreamConfigurationOptions`: the SDK sets `struct_size`, passes
