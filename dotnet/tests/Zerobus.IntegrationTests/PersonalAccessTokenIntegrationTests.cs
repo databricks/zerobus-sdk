@@ -480,6 +480,25 @@ public class PersonalAccessTokenIntegrationTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task CreateProtoStreamWithPersonalAccessTokenAsync_UndecodableDescriptor_IsNonRetryable()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+
+        using var sdk = CreateDefaultSdk(fixture);
+
+        // The bytes pass managed validation. The FFI fails to decode them as a
+        // DescriptorProto before it starts the create, so the call returns false
+        // without scheduling anything.
+        var ex = Assert.ThrowsAsync<ZerobusException>(async () =>
+        {
+            await sdk.CreateProtoStreamWithPersonalAccessTokenAsync(TestTableName, new byte[] { 0xFF }, TestToken);
+        });
+
+        Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.Message, Does.Not.Contain(TestToken));
+    }
+
+    [Test]
     public void CreateStreamWithPersonalAccessToken_UnreachableEndpoint_DoesNotLeakToken()
     {
         // Port 1 refuses connections, so creation fails in the transport, after the

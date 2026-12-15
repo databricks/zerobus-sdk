@@ -795,6 +795,7 @@ public sealed class ZerobusSdk : IDisposable
             tableProperties.DescriptorProto ?? [],
             token,
             ref nativeOpts);
+        GC.KeepAlive(this);
 
         return new ZerobusStream(streamPtr);
     }
@@ -808,13 +809,14 @@ public sealed class ZerobusSdk : IDisposable
 
         var nativeOpts = NativeInterop.ConvertConfig(options);
 
-        var streamPtr = await NativeInterop.SdkCreateStreamWithPersonalAccessTokenAsync(
+        var createTask = NativeInterop.SdkCreateStreamWithPersonalAccessTokenAsync(
                 _ptr,
                 tableProperties.TableName,
                 tableProperties.DescriptorProto ?? [],
                 token,
-                ref nativeOpts)
-            .ConfigureAwait(false);
+                ref nativeOpts);
+        GC.KeepAlive(this);
+        var streamPtr = await createTask.ConfigureAwait(false);
 
         return new ZerobusStream(streamPtr);
     }

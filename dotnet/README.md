@@ -201,9 +201,9 @@ The `*WithPersonalAccessToken` factories authenticate with a Databricks personal
 token (PAT). Create the PAT with the `zerobus` API scope in the workspace that the Zerobus
 endpoint belongs to. The SDK sends it as a bearer token when it creates or recovers a
 stream. It does not exchange or refresh the token. Once the token expires or is revoked,
-creating or recovering a stream fails with a non-retryable `ZerobusException` (`IsRetryable` is `false`); create a
-new stream with a new token. A `null` token throws `ArgumentNullException`, and an empty
-token throws a non-retryable `ZerobusException`.
+creating or recovering a stream fails with a non-retryable `ZerobusException`
+(`IsRetryable` is `false`); create a new stream with a new token. A `null` token throws
+`ArgumentNullException`, and an empty token throws a non-retryable `ZerobusException`.
 
 PAT authentication does not use the workspace URL, so `UnityCatalogUrl` can be omitted.
 See [`examples/JsonPat`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonPat) for a runnable version.
@@ -213,10 +213,7 @@ using var sdk = ZerobusSdk.CreateBuilder()
     .Endpoint(serverEndpoint)
     .Build();
 
-using var stream = sdk.CreateJsonStreamWithPersonalAccessToken(
-    "catalog.schema.table",
-    token,
-    options);  // optional
+using var stream = sdk.CreateJsonStreamWithPersonalAccessToken("catalog.schema.table", token);
 
 for (int id = 1; id <= 100; id++)
 {
@@ -255,6 +252,36 @@ using var stream = sdk.CreateStreamWithPersonalAccessToken(
     token,
     options);  // the default RecordType is Proto, which needs a descriptor
 ```
+
+#### Replaying records after the token is rotated
+
+A failed stream keeps the records it has not yet acknowledged. `RecreateStream` reuses the
+original token, so to continue with a new PAT, read those records from the failed stream and
+replay them on a new stream. Here `failed` is the JSON stream that failed with the old token,
+and `tableName` and `options` are the values used to create it.
+
+```csharp
+string[] pending = failed.GetUnackedRecords();
+using var next = sdk.CreateJsonStreamWithPersonalAccessToken(tableName, newToken, options);
+next.IngestRecords(pending);
+next.Flush();
+failed.Dispose();
+```
+
+`GetUnackedRecords()` must be called after the failure and before `failed` is disposed. For a
+protobuf stream, it returns `ReadOnlyMemory<byte>[]`, but `ProtoZerobusStream.IngestRecords`
+takes `byte[][]`, so convert the records first. Create the replacement with
+`CreateProtoStreamWithPersonalAccessToken`, which also needs the descriptor:
+
+```csharp
+byte[][] pending = failed.GetUnackedRecords().Select(record => record.ToArray()).ToArray();
+using var next = sdk.CreateProtoStreamWithPersonalAccessToken(tableName, descriptorProto, newToken, options);
+next.IngestRecords(pending);
+next.Flush();
+failed.Dispose();
+```
+
+Records that reached the server before the failure can be written twice by the replay.
 
 #### `RecreateStream`
 

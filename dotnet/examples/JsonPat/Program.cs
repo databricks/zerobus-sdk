@@ -1,4 +1,4 @@
-// Ingests JSON records with personal access token (PAT) authentication.
+// Simple example: JSON ingestion with personal access token (PAT) authentication (Private Preview). Optimized for readability, not throughput.
 //
 // Private Preview: PAT authentication for Zerobus requires server-side enablement.
 // The PAT must be created with the `zerobus` API scope in the workspace that the
@@ -18,17 +18,8 @@ using var sdk = ZerobusSdk.CreateBuilder()
     .Endpoint(serverEndpoint)
     .Build();
 
-// Configure stream options (optional).
-var options = StreamConfigurationOptions.Default with
-{
-    MaxInflightRequests = 50_000,
-};
-
 // Create JSON stream.
-using var stream = sdk.CreateJsonStreamWithPersonalAccessToken(
-    tableName,
-    token,
-    options);
+using var stream = sdk.CreateJsonStreamWithPersonalAccessToken(tableName, token);
 
 Console.WriteLine("Ingesting records...");
 int failed = 0;
