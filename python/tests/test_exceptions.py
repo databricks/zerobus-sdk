@@ -25,6 +25,11 @@ UC = "https://workspace.cloud.databricks.com"
 # Connection refused without hanging on recovery retries.
 LOCAL_REFUSED = "http://127.0.0.1:1"
 NO_RECOVERY = StreamConfigurationOptions(recovery=False)
+# A lone surrogate is decoded as U+FFFD (bytes EF BF BD), which the core rejects.
+SURROGATE_PRODUCER_ID_MESSAGE = (
+    "Invalid argument: producer_id contains the byte 0xef; "
+    "only ASCII letters, digits and !#$%&'*+-.^_`|~/ are allowed."
+)
 
 
 def _sync_sdk():
@@ -69,6 +74,14 @@ class TestNonRetriableMapping(unittest.TestCase):
     def test_invalid_producer_id_async(self):
         exc = self._assert_non_retriable(lambda: AsyncSdk(HOST, UC, producer_id="team a"))
         self.assertIn("producer_id", str(exc))
+
+    def test_producer_id_with_lone_surrogate_sync(self):
+        exc = self._assert_non_retriable(lambda: SyncSdk(HOST, UC, producer_id="team\udcff"))
+        self.assertEqual(str(exc), SURROGATE_PRODUCER_ID_MESSAGE)
+
+    def test_producer_id_with_lone_surrogate_async(self):
+        exc = self._assert_non_retriable(lambda: AsyncSdk(HOST, UC, producer_id="team\udcff"))
+        self.assertEqual(str(exc), SURROGATE_PRODUCER_ID_MESSAGE)
 
     def test_empty_table_name_on_create_stream(self):
         sdk = _sync_sdk()

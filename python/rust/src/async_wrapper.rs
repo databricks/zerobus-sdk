@@ -3,6 +3,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use pyo3::prelude::*;
+use pyo3::types::PyString;
 use pyo3::{PyTraverseError, PyVisit};
 use pyo3_async_runtimes::tokio::future_into_py;
 use tokio::sync::RwLock;
@@ -431,7 +432,7 @@ impl ZerobusSdk {
         unity_catalog_url: String,
         application_name: Option<String>,
         connection_per_stream: bool,
-        producer_id: Option<String>,
+        producer_id: Option<Bound<'_, PyString>>,
     ) -> PyResult<Self> {
         let py_version = env!("CARGO_PKG_VERSION");
         let sdk_identifier = format!("{}/{}", SDK_IDENTIFIER_PREFIX, py_version);
@@ -446,7 +447,11 @@ impl ZerobusSdk {
             None => builder,
         };
         let builder = match producer_id {
-            Some(producer_id) => builder.producer_id(producer_id),
+            Some(producer_id) => {
+                // A lone surrogate becomes U+FFFD, which build() rejects, so a bad
+                // id raises NonRetriableException instead of UnicodeEncodeError.
+                builder.producer_id(producer_id.to_string_lossy().into_owned())
+            }
             None => builder,
         };
         let sdk = builder.build().map_err(map_error)?;
