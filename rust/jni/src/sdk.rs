@@ -248,6 +248,9 @@ fn create_sdk<'local>(
     } else {
         match env.get_string(&producer_id) {
             Ok(s) => Some(s.into()),
+            // A Java exception is already pending; JNI calls are not allowed
+            // until it is cleared, so leave it for the caller.
+            Err(jni::errors::Error::JavaException) => return 0,
             Err(e) => {
                 throw_non_retriable_exception(env, &format!("Invalid producer id: {}", e));
                 return 0;
