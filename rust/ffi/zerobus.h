@@ -308,9 +308,10 @@ typedef struct CArrowStreamConfigurationOptions {
 
 /**
  * Result of an FFI call. Zero-initialize it and set `struct_size` to
- * `sizeof(CResult)` before the call. The minimum is the end of `grpc_code`.
- * Larger sizes are accepted; fields are written and remaining bytes zeroed.
- * A smaller size fails without writing; owned callback data is still freed.
+ * `sizeof(CResult)` before the call. The minimum is the end of `grpc_code`
+ * and the maximum is 4096 bytes. Larger sizes up to the maximum are accepted;
+ * fields are written and remaining bytes zeroed. A size outside that range
+ * fails without writing; owned callback data is still freed.
  * Async callbacks receive the end of the last field the library writes in
  * `struct_size`; read a field only if `struct_size` covers its end.
  */

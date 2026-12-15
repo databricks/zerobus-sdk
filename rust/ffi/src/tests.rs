@@ -4737,17 +4737,20 @@ fn result_maps_status_and_ffi_errors() {
 
 #[test]
 fn result_size_bounds_writes() {
-    use crate::common::CRESULT_MIN_SIZE;
+    use crate::common::{CRESULT_MIN_SIZE, MAX_STRUCT_SIZE};
     let size = std::mem::size_of::<CResult>();
     // The word array gives the buffer the alignment of CResult.
     let mut words = [usize::MAX; 16];
     let bytes = unsafe { words.as_mut_slice().align_to_mut::<u8>().1 };
-    for given in [0, CRESULT_MIN_SIZE - 1] {
+    for given in [0, CRESULT_MIN_SIZE - 1, MAX_STRUCT_SIZE + 1] {
         bytes.fill(0xaa);
         bytes[..std::mem::size_of::<usize>()].copy_from_slice(&given.to_ne_bytes());
         let before = bytes.to_vec();
         let out = bytes.as_mut_ptr().cast::<CResult>();
         assert!(!crate::zerobus_stream_flush(ptr::null_mut(), out));
+        assert_eq!(bytes, before);
+        // The call body never runs for an out-of-range size.
+        assert!(!ffi_guard(out, false, || true));
         assert_eq!(bytes, before);
     }
     for given in [CRESULT_MIN_SIZE, size, size + 8] {
