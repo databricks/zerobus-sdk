@@ -69,11 +69,13 @@ jobs:
           set -euo pipefail
           scratch="$RUNNER_TEMP/prebuilt-ffi-check"
           mkdir -p "$scratch"
+          # CMake wraps long messages, so match on whitespace-normalized text.
+          normalized() { tr -s ' \n' ' ' < "$1"; }
 
           cmake -S . -B "$scratch/pat-auth" -DZEROBUS_PAT_AUTH=ON \
             -DZEROBUS_FFI_LIBRARY="$GITHUB_WORKSPACE/rust/target/pat-auth/release/libzerobus_ffi.a" \
             2>&1 | tee "$scratch/pat-auth.log"
-          if grep -q "was not checked" "$scratch/pat-auth.log"; then
+          if normalized "$scratch/pat-auth.log" | grep -E "was not checked|not checking" >/dev/null; then
             echo "::error::configure could not check the pat-auth FFI archive"
             exit 1
           fi
@@ -89,9 +91,8 @@ jobs:
             exit 1
           fi
           cat "$scratch/no-pat.log"
-          # CMake wraps long messages, so match on whitespace-normalized text.
-          tr -s ' \n' ' ' < "$scratch/no-pat.log" \
-            | grep -q "was built without the pat-auth Cargo feature"
+          normalized "$scratch/no-pat.log" \
+            | grep "was built without the pat-auth Cargo feature" >/dev/null
 
   sanitize:
     runs-on:
