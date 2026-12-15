@@ -1660,16 +1660,23 @@ describe('Unary client', () => {
             assert.match(err.message, /^personal access token must not be empty$/);
         });
 
-        it('rejects a non-string personal access token without echoing its value', async () => {
-            const TOKEN = 'dapi-unit-test-token-0123456789';
-            const err = await rejectionOf(() =>
-                newSdk().createUnaryClient(TABLE, { personalAccessToken: 987654321 as unknown as string }, undefined)
-            );
-            assert.strictEqual(err.code, 'StringExpected');
-            assert.ok(!err.message.includes('987654321'), 'error message must not contain the value');
-            assert.ok(!String(err.stack).includes('987654321'), 'error stack must not contain the value');
-            assert.ok(!String(err.stack).includes(TOKEN), 'error stack must not contain the token');
-        });
+        // Each entry pairs a non-string token with the text that must not leak into the error.
+        // The value stays off the call line: Node 16 puts the caller's source line at the top
+        // of a native error's stack, so a literal there would show up as source text.
+        const TOKEN = 'dapi-unit-test-token-0123456789';
+        for (const [kind, value, secret] of [
+            ['a number token', 987654321, '987654321'],
+            ['an object holding the token', { token: TOKEN }, TOKEN],
+        ] as const) {
+            it(`rejects ${kind} as a personal access token without echoing its value`, async () => {
+                const err = await rejectionOf(() =>
+                    newSdk().createUnaryClient(TABLE, { personalAccessToken: value as unknown as string }, undefined)
+                );
+                assert.strictEqual(err.code, 'StringExpected');
+                assert.ok(!err.message.includes(secret), 'error message must not contain the value');
+                assert.ok(!String(err.stack).includes(secret), 'error stack must not contain the value');
+            });
+        }
 
         it('creates the client with a non-empty personal access token', async () => {
             // Creation sends nothing (the connection opens on the first call), and
