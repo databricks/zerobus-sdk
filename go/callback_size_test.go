@@ -11,6 +11,7 @@ type sizeTestHeaders struct{ size, headers, count, err uintptr }
 type sizeTestToken struct {
 	size, token, err uintptr
 	retryable        byte
+	reserved         [7]byte
 }
 type sizeTestProvider struct{ calls int }
 

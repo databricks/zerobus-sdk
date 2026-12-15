@@ -122,6 +122,7 @@ typedef struct CIdpToken {
     char* token;
     char* error_message;
     bool is_retryable;
+    uint8_t reserved0[7];
 } CIdpToken;
 
 typedef void (*IdpTokenSupplierCallback)(void* user_data, CIdpToken *out);
