@@ -1742,6 +1742,8 @@ describe('Unary client', () => {
             ['a non-array', { authorization: 'Bearer t' }],
             ['a pair with a non-string value', [['authorization', 42]]],
             ['an entry that is not a pair', [['authorization', 'Bearer t', 'extra']]],
+            // every() skips holes, so only an index loop catches this one.
+            ['a sparse array', Object.assign(new Array(3), { 0: ['authorization', 'Bearer t'] })],
         ] as const) {
             it(`rejects a headers callback that returns ${kind}`, async () => {
                 const err = await rejectionOf(() =>
@@ -1755,6 +1757,27 @@ describe('Unary client', () => {
                 );
             });
         }
+
+        it('passes a copy of the validated headers to the native layer', async () => {
+            // A value that changes after its first read stands for a caller that
+            // changes its array after validation; a getter makes that deterministic.
+            // Without the copy, the native layer would read 42 and abort the process.
+            let reads = 0;
+            const authorization = ['authorization', ''];
+            Object.defineProperty(authorization, 1, {
+                get: () => (reads++ === 0 ? 'Bearer unit-test-token' : 42),
+            });
+            const client = await newSdk().createUnaryClient(TABLE, {
+                headersProvider: {
+                    getHeadersCallback: () =>
+                        [authorization, ['x-databricks-zerobus-table-name', TABLE]] as Array<[string, string]>,
+                },
+            }, { recovery: false });
+            assert.strictEqual(reads, 1);
+            const err = await rejectionOf(() => client.ingestRecords(['{"a":1}']));
+            // The call reached gRPC with the copied headers.
+            assert.match(err.message, /InsertRecords failed/);
+        });
 
         it('uses the headers of an async callback for every call', async () => {
             let calls = 0;

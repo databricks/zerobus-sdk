@@ -90,14 +90,28 @@ async function resolveUnaryHeaders(provider) {
     const message = err instanceof Error ? err.message : String(err);
     throw new Error(`Headers callback failed: ${message}`, { cause: err });
   }
-  const isPair = (pair) =>
-    Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string' && typeof pair[1] === 'string';
-  if (!Array.isArray(headers) || !headers.every(isPair)) {
-    throw new Error(
-      'auth.headersProvider.getHeadersCallback must return an array of [name, value] string pairs'
-    );
+  const invalid = () => new Error(
+    'auth.headersProvider.getHeadersCallback must return an array of [name, value] string pairs'
+  );
+  if (!Array.isArray(headers)) {
+    throw invalid();
   }
-  return headers;
+  // Read every value once into a new array: an index loop also sees holes, which
+  // every() skips, and the copy cannot change if the caller later changes its array.
+  const copy = [];
+  for (let i = 0; i < headers.length; i++) {
+    const pair = headers[i];
+    if (!Array.isArray(pair) || pair.length !== 2) {
+      throw invalid();
+    }
+    const name = pair[0];
+    const value = pair[1];
+    if (typeof name !== 'string' || typeof value !== 'string') {
+      throw invalid();
+    }
+    copy.push([name, value]);
+  }
+  return copy;
 }
 
 class ZerobusSdk {
