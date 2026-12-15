@@ -81,9 +81,10 @@
 
 ### Internal Changes
 
-- Building an `SdkBuilder` now checks the native library's ABI version first and
-  throws `ZerobusException` naming the expected and the actual version when the
-  linked `libzerobus_ffi` is incompatible. A test also compares the size of each
+- Building an `SdkBuilder`, calling `get_token` or calling
+  `ProtoSchema::from_uc_json` now checks the native library's ABI version first
+  and throws `ZerobusException` naming the expected and the actual version when
+  the linked `libzerobus_ffi` is incompatible. A test also compares the size of each
   `zerobus.h` struct with the size the native library reports for it.
 
 ### Breaking Changes

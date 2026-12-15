@@ -36,7 +36,7 @@ const std::uint8_t* descriptor_ptr(const std::vector<std::uint8_t>& d) {
 // The ABI check runs before the first FFI call, so a library built against a
 // different zerobus.h fails with a clear error instead of an undefined call.
 SdkBuilder::SdkBuilder() {
-  detail::check_ffi_abi_version(zerobus_ffi_abi_version());
+  detail::ensure_ffi_abi();
   builder_ = zerobus_sdk_builder_new();
   std::string id = std::string("zerobus-sdk-cpp/") + ZEROBUS_CPP_VERSION;
   zerobus_sdk_builder_sdk_identifier(builder_, id.c_str());

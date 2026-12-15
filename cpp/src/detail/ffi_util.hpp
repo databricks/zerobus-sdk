@@ -41,6 +41,16 @@ inline void check_ffi_abi_version(std::uint32_t actual) {
   }
 }
 
+/// Runs the ABI check before the first FFI call of each public entry point
+/// that can be called without an `Sdk` (`SdkBuilder()`, `get_token`,
+/// `ProtoSchema::from_uc_json`). The library is queried once per process;
+/// every call compares again, so a mismatch throws on each entry, not only
+/// the first.
+inline void ensure_ffi_abi() {
+  static const std::uint32_t actual = zerobus_ffi_abi_version();
+  check_ffi_abi_version(actual);
+}
+
 /// Owns a `CResult` for the duration of one FFI call and converts failure into
 /// a `ZerobusException`. The error string allocated by the Rust core is always
 /// freed (via `zerobus_free_error_message`) before throwing.

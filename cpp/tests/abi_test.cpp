@@ -90,6 +90,16 @@ int main() {
     }
   }
 
+  // The entry-point guard (SdkBuilder, get_token, from_uc_json) passes with
+  // the linked library, also on a second call after the one-time query.
+  for (int i = 0; i < 2; ++i) {
+    try {
+      detail::ensure_ffi_abi();
+    } catch (const ZerobusException&) {
+      fail("ensure_ffi_abi rejected the linked library");
+    }
+  }
+
   if (g_failures != 0) {
     std::fprintf(stderr, "%d check(s) failed.\n", g_failures);
     return 1;
