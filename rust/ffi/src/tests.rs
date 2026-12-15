@@ -4769,6 +4769,48 @@ fn result_size_bounds_writes() {
 }
 
 #[test]
+fn bad_result_size_still_resets_out_params() {
+    // A struct_size of 0 (e.g. a migrated `CResult r = {0}`) makes ffi_guard
+    // return before the body; the outputs must still be reset, and the result
+    // left untouched.
+    let mut words = [0usize; 16];
+    let bytes = unsafe { words.as_mut_slice().align_to_mut::<u8>().1 };
+    bytes.fill(0xaa);
+    bytes[..std::mem::size_of::<usize>()].fill(0);
+    let before = bytes.to_vec();
+    let out = bytes.as_mut_ptr().cast::<CResult>();
+    let stale = ptr::NonNull::<u8>::dangling().as_ptr();
+
+    let (mut data, mut len) = (stale, 7usize);
+    assert!(!crate::zerobus_proto_schema_encode_json(
+        ptr::null(),
+        ptr::null(),
+        &mut data,
+        &mut len,
+        out,
+    ));
+    assert!(data.is_null());
+    assert_eq!(len, 0);
+
+    let mut token = CZerobusToken {
+        access_token: stale.cast(),
+        expires_at_unix_ms: 42,
+    };
+    assert!(!crate::zerobus_get_token(
+        ptr::null(),
+        ptr::null(),
+        ptr::null(),
+        ptr::null(),
+        ptr::null(),
+        &mut token,
+        out,
+    ));
+    assert!(token.access_token.is_null());
+    assert_eq!(token.expires_at_unix_ms, 0);
+    assert_eq!(bytes, before);
+}
+
+#[test]
 fn bad_result_size_still_releases_callback_user_data() {
     #[cfg(feature = "eos")]
     use crate::zerobus_sdk_create_persistent_stream_with_headers_provider as persistent;
