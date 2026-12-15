@@ -139,8 +139,8 @@ pub struct TableProperties {
 
 /// Configuration options for a unary client created with `createUnaryClient`.
 ///
-/// Unset fields keep the Rust core's default; a set field must be a valid value
-/// for the core setter it maps to.
+/// Unset fields keep their defaults (listed on each field); a set field must be
+/// in the range its field names.
 #[napi(object)]
 #[derive(Default)]
 pub struct UnaryClientOptions {
@@ -154,9 +154,10 @@ pub struct UnaryClientOptions {
     pub recovery_retries: Option<f64>,
 
     /// Base backoff time in milliseconds between retries of a failed call. Each
-    /// wait is this value plus random jitter of up to the same amount. A longer
-    /// server RetryInfo delay, or a token endpoint's `Retry-After` after a 408
-    /// or 429 (honored up to 60 s), takes the place of this value.
+    /// wait is between a floor and twice the floor (random jitter). The floor is
+    /// the larger of this value and the server's hint: a RetryInfo delay (not
+    /// capped) or a token endpoint's `Retry-After` after a 408 or 429 (capped at
+    /// 60 s).
     /// Default: 2,000 (2 seconds)
     pub recovery_backoff_ms: Option<f64>,
 
@@ -167,7 +168,8 @@ pub struct UnaryClientOptions {
 
     /// Maximum request body size in bytes allowed per call, including the
     /// brackets and commas of the JSON array. Calls exceeding this limit fail
-    /// before anything is sent.
+    /// before anything is sent. The server accepts at most 10 MiB per request,
+    /// so a higher value does not allow larger batches.
     /// Default: 10 MiB − 64 KiB (10,420,224 bytes)
     pub max_ingest_payload_bytes: Option<f64>,
 }
@@ -976,8 +978,8 @@ impl UnaryClient {
     /// confirms it durable. Same as `ingestRecords()` with one record, including
     /// what a rejection means.
     ///
-    /// The record must be JSON: a JSON string, or a plain object
-    /// (JSON.stringify'd). Buffers and protobuf messages are rejected.
+    /// The record must be one JSON object: a JSON object string, or a plain
+    /// object (JSON.stringify'd). Buffers and protobuf messages are rejected.
     #[napi(ts_return_type = "Promise<UnaryIngestResult>")]
     pub fn ingest_record(&self, env: Env, record: Unknown) -> Result<JsObject> {
         // Records are converted before the future: a Js value is not Send and
@@ -1001,8 +1003,9 @@ impl UnaryClient {
     /// the whole batch. An empty batch resolves at once without sending
     /// anything.
     ///
-    /// Each record must be JSON: a JSON string, or a plain object
-    /// (JSON.stringify'd). Buffers and protobuf messages are rejected.
+    /// Each record must be one JSON object: a JSON object string, or a plain
+    /// object (JSON.stringify'd). An array or a scalar such as `'42'` rejects
+    /// the batch. Buffers and protobuf messages are rejected.
     ///
     /// A rejection for a bad record or a batch over the payload limit comes
     /// before anything is sent, so nothing was written; the message names the
@@ -1036,7 +1039,8 @@ impl UnaryClient {
     }
 }
 
-/// OAuth client credentials of a unary client: `{ clientId, clientSecret }`.
+/// OAuth 2.0 client credentials of a Databricks service principal:
+/// `{ clientId, clientSecret }`.
 #[napi(object)]
 pub struct OAuthCredentials {
     /// OAuth 2.0 client ID of the Databricks service principal.
@@ -1045,8 +1049,9 @@ pub struct OAuthCredentials {
     pub client_secret: String,
 }
 
-/// Authentication of a unary client: set exactly one of `oauth`,
-/// `headersProvider`, or `personalAccessToken`.
+/// Native shape of the unary auth object. The public type is the union of the
+/// same name in wrapper.d.ts, which documents each variant; wrapper.js calls a
+/// headers callback before it reaches this struct.
 #[napi(object)]
 #[derive(Default)]
 pub struct UnaryClientAuth {
@@ -1054,13 +1059,9 @@ pub struct UnaryClientAuth {
     pub oauth: Option<OAuthCredentials>,
 
     /// Custom headers provider: `{ headersProvider: { getHeadersCallback } }`.
-    /// The callback runs once when the client is created, and its headers are
-    /// then used for every call, the same as streams.
     pub headers_provider: Option<JsHeadersProvider>,
 
-    /// Personal access token (Private Preview). Needs the `pat-auth` Cargo
-    /// feature; without it, selecting this variant rejects with a message
-    /// naming the feature.
+    /// Personal access token (Private Preview); needs the `pat-auth` Cargo feature.
     #[napi(ts_type = "string")]
     pub personal_access_token: Option<Unknown>,
 }
@@ -1123,7 +1124,7 @@ fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
         let token = personal_access_token_from_js(token)?;
         if token.is_empty() {
             return Err(Error::from_reason(
-                "personal access token must not be empty",
+                "auth.personalAccessToken must be a non-empty string",
             ));
         }
         return Ok(UnaryAuth::PersonalAccessToken(token));
@@ -1184,6 +1185,23 @@ impl StaticHeadersProvider {
 impl RustHeadersProvider for StaticHeadersProvider {
     async fn get_headers(&self) -> RustZerobusResult<HashMap<&'static str, String>> {
         Ok(self.headers.clone())
+    }
+}
+
+/// Static headers for a unary client. Unlike `StaticHeadersProvider`, it
+/// reports that it cannot refresh its credential: the headers never change, so
+/// the core's one auth retry would only resend the rejected headers after a
+/// backoff. Streams keep `StaticHeadersProvider` as it is.
+struct UnaryStaticHeadersProvider(StaticHeadersProvider);
+
+#[async_trait]
+impl RustHeadersProvider for UnaryStaticHeadersProvider {
+    async fn get_headers(&self) -> RustZerobusResult<HashMap<&'static str, String>> {
+        self.0.get_headers().await
+    }
+
+    fn can_refresh(&self) -> bool {
+        false
     }
 }
 
@@ -1590,48 +1608,9 @@ impl ZerobusSdk {
         })
     }
 
-    /// Creates a client that ingests JSON records into one table with one unary
-    /// `InsertRecords` call per batch, without opening a stream.
-    ///
-    /// Use it for sparse traffic, such as a few batches per minute, when keeping
-    /// a stream open is not worth it. Each call waits for the server, so prefer
-    /// `createStream()` for continuous ingestion. See {@link UnaryClient}.
-    ///
-    /// All unary clients of one SDK share one connection. The connection opens
-    /// on the first call, so creating the client sends nothing.
-    ///
-    /// # Arguments
-    ///
-    /// * `table_name` - Full table name in Unity Catalog (e.g., "catalog.schema.table")
-    /// * `auth` - Authentication; set exactly one of `oauth`, `headersProvider`,
-    ///   or `personalAccessToken` (see `UnaryClientAuth`)
-    /// * `options` - Optional configuration (retries, timeouts, payload limit; see
-    ///   `UnaryClientOptions`)
-    ///
-    /// # Returns
-    ///
-    /// A Promise that resolves to a UnaryClient ready for ingestion.
-    ///
-    /// # Errors
-    ///
-    /// - A missing or empty table name, or an auth object that does not set
-    ///   exactly one variant, rejected before anything is built
-    /// - A headers callback that throws or returns invalid headers
-    ///   (`headersProvider` only)
-    /// - An endpoint that cannot be parsed
-    ///
-    /// Creation sends nothing, so wrong credentials reject the first ingest
-    /// call, not this one.
-    ///
-    /// # Example
-    ///
-    /// ```typescript
-    /// const client = await sdk.createUnaryClient(
-    ///   "catalog.schema.table",
-    ///   { oauth: { clientId, clientSecret } }
-    /// );
-    /// await client.ingestRecords([{ id: 1, status: "pending" }, { id: 2, status: "shipped" }]);
-    /// ```
+    /// Native entry point of `createUnaryClient`. The public signature and its
+    /// docs are in wrapper.d.ts: wrapper.js calls a headers callback first and
+    /// wraps the returned client so that every error is a rejection.
     #[napi(ts_return_type = "Promise<UnaryClient>")]
     pub fn create_unary_client(
         &self,
@@ -1694,7 +1673,7 @@ impl ZerobusSdk {
                         let static_provider = StaticHeadersProvider::new(headers)
                             .map_err(|e| Error::from_reason(format!("Invalid headers: {}", e)))?;
                         sdk.unary_client_builder()
-                            .headers_provider(Arc::new(static_provider))
+                            .headers_provider(Arc::new(UnaryStaticHeadersProvider(static_provider)))
                     }
                     #[cfg(feature = "pat-auth")]
                     UnaryAuth::PersonalAccessToken(token) => {

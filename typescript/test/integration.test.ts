@@ -15,6 +15,7 @@
 import { describe, it, before, after } from 'node:test';
 import * as assert from 'node:assert';
 import { ZerobusSdk, RecordType, TableProperties, StreamConfigurationOptions } from '../index';
+import { ZerobusSdk as WrappedZerobusSdk, UnaryClientAuth } from '../wrapper';
 
 // Check which environment variables are missing
 const missingEnvVars: string[] = [];
@@ -427,8 +428,13 @@ describe('Integration Tests', { skip: SKIP_INTEGRATION }, () => {
     });
 
     // The table must have the columns `device_name STRING, temp INT, humidity BIGINT`.
+    // Through the public wrapper, which every unary user goes through.
     describe('Unary ingestion', () => {
-        const unaryAuth = { oauth: { clientId, clientSecret } };
+        const unaryAuth: UnaryClientAuth = { oauth: { clientId, clientSecret } };
+        let unarySdk: WrappedZerobusSdk;
+        before(() => {
+            unarySdk = new WrappedZerobusSdk(zerobusEndpoint, workspaceUrl);
+        });
 
         const unaryRecords = (count: number) =>
             Array.from({ length: count }, (_, i) => ({
@@ -438,14 +444,14 @@ describe('Integration Tests', { skip: SKIP_INTEGRATION }, () => {
             }));
 
         it('should ingest a JSON array batch in one unary call', async () => {
-            const client = await sdk.createUnaryClient(tableName, unaryAuth);
+            const client = await unarySdk.createUnaryClient(tableName, unaryAuth);
             // One call for the whole batch; it resolves once the batch is durable,
             // so there is no per-record wait and no flush/close.
             await client.ingestRecords(unaryRecords(10));
         });
 
         it('should ingest a single record', async () => {
-            const client = await sdk.createUnaryClient(tableName, unaryAuth);
+            const client = await unarySdk.createUnaryClient(tableName, unaryAuth);
             await client.ingestRecord({ device_name: 'unary-single', temp: 25, humidity: 60 });
         });
 
@@ -453,7 +459,7 @@ describe('Integration Tests', { skip: SKIP_INTEGRATION }, () => {
         const noRetryOptions = { recoveryBackoffMs: 60_000 };
 
         it('should reject a record that does not match the table schema without retry', { timeout: 30_000 }, async () => {
-            const client = await sdk.createUnaryClient(tableName, unaryAuth, noRetryOptions);
+            const client = await unarySdk.createUnaryClient(tableName, unaryAuth, noRetryOptions);
             // A schema mismatch comes back as a gRPC InvalidArgument, which the core
             // classifies as not retryable, so the call fails on the first attempt.
             await assert.rejects(
@@ -466,7 +472,7 @@ describe('Integration Tests', { skip: SKIP_INTEGRATION }, () => {
         });
 
         it('should reject a wrong client secret without retry', { timeout: 30_000 }, async () => {
-            const client = await sdk.createUnaryClient(tableName, {
+            const client = await unarySdk.createUnaryClient(tableName, {
                 oauth: { clientId, clientSecret: 'not-the-secret' },
             }, noRetryOptions);
             // The token endpoint answers 401 before anything reaches Zerobus; the

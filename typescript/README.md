@@ -33,6 +33,7 @@ The Databricks Zerobus Ingest SDK for TypeScript provides a high-performance cli
 - **Multiple serialization formats**: Support for JSON, Protocol Buffers, Avro *(Beta)*, and Arrow Flight ingestion with ZSTD compression by default (LZ4 or none optional)
 - **Type widening**: Accept high-level types (plain objects, protobuf messages) or low-level types (strings, buffers) - automatically handles serialization
 - **Batch ingestion**: Ingest multiple records with a single acknowledgment for higher throughput
+- **Unary ingestion**: For sparse traffic, send a JSON batch in one request with `createUnaryClient()`, without opening a stream. See [Unary Ingestion](#unary-ingestion)
 - **OAuth 2.0 authentication**: Secure authentication with client credentials
 - **Personal access token authentication** *(Private Preview)*: Authenticate with a Databricks personal access token via `createStreamWithPersonalAccessToken()`; requires server-side enablement and is not available for Arrow Flight streams yet. See [Personal access token](#personal-access-token-private-preview)
 - **TypeScript support**: Full type definitions for excellent IDE support
@@ -728,13 +729,19 @@ await client.ingestRecords([
 - One request per batch; it resolves when the batch is durable
 - All-or-nothing: one invalid record rejects the whole batch
 - An empty batch resolves at once without sending anything
-- Records must be JSON: plain objects (auto-stringified) or JSON strings; Buffers and
-  protobuf messages are rejected
+- Each record must be one JSON object: a plain object (auto-stringified) or a JSON object
+  string; an array or a scalar such as `'42'` rejects the batch, and Buffers and protobuf
+  messages are rejected
+- Every failure is a rejection, a bad record included; the methods never throw at the
+  call site
 - With retries on (the default), a retried batch can be written more than once if an
   earlier attempt reached the server (at-least-once); set `recovery: false` to never
   write a batch twice
 - All unary clients of one SDK share one connection, which opens on the first call
 - No offsets and no client-side buffering; each call is independent
+- With the default options, one call can take up to about 316 s before it rejects: 5
+  attempts of up to 60 s each, plus 4 waits of up to 4 s each. A server retry hint makes
+  the waits longer. Set an outer timeout above that, or lower the options
 
 See `examples/json/unary.ts` for a complete example.
 
@@ -908,9 +915,9 @@ Options for a client created with [`createUnaryClient()`](#zerobussdk):
 |--------|---------|-------------|
 | `recovery` | true | Retry a failed call automatically; with retries off, a batch is never written twice |
 | `recoveryRetries` | 4 | Maximum number of retries per call (integer, 0–4,294,967,295) |
-| `recoveryBackoffMs` | 2,000 | Base backoff between retries (ms; integer ≥ 0); each wait adds random jitter of up to the same amount; a longer server `RetryInfo` delay, or a token endpoint's `Retry-After` after a 408 or 429 (honored up to 60 s), takes the base's place, so at the cap a retry waits 60 to 120 s |
+| `recoveryBackoffMs` | 2,000 | Base backoff between retries (ms; integer ≥ 0); each wait is between the floor and 2x the floor (random jitter); the floor is the larger of this value and the server's hint; a server `RetryInfo` delay is not capped, and only a token endpoint's `Retry-After` after a 408 or 429 is capped at 60 s |
 | `serverLackOfAckTimeoutMs` | 60,000 | Timeout for each attempt, from getting the headers until the server confirms the batch (ms; integer ≥ 1) |
-| `maxIngestPayloadBytes` | 10,420,224 | Maximum request body size per call in bytes (integer ≥ 1); covers the whole JSON array; a larger batch fails before anything is sent |
+| `maxIngestPayloadBytes` | 10,420,224 | Maximum request body size per call in bytes (integer ≥ 1); covers the whole JSON array; a larger batch fails before anything is sent; the server accepts at most 10 MiB per request, so a higher value does not allow larger batches |
 
 ### Example Configuration
 
@@ -1164,8 +1171,10 @@ on the first call, so creating the client sends nothing; wrong credentials rejec
 call.
 
 **Rejects at once** for an empty table name, an auth object that does not set exactly one
-variant, an empty `clientId`, `clientSecret` or token, or an option out of range (the
-message names the option).
+variant, an empty `clientId`, `clientSecret` or token, an option out of range (the
+message names the option), or a headers callback that throws or does not return
+`[name, value]` string pairs that include `authorization` and
+`x-databricks-zerobus-table-name`.
 
 ---
 
@@ -1366,7 +1375,8 @@ try {
 
 A client that ingests JSON records into one table without opening a stream. Create it
 with [`createUnaryClient()`](#zerobussdk). It is safe to share; concurrent calls run in
-parallel. There are no offsets, no `flush()`, and no `close()`.
+parallel. There are no offsets, no `flush()`, and no `close()`. Every failure is a
+rejection, a bad record included; the methods never throw at the call site.
 
 **Methods:**
 
@@ -1376,8 +1386,9 @@ async ingestRecords(records: Array<unknown>): Promise<UnaryIngestResult>
 
 Sends all records in one request and resolves once the server confirms they are durable.
 All-or-nothing: one invalid record rejects the whole batch. An empty batch resolves at
-once without sending anything. Each record must be JSON: a plain object (auto-stringified)
-or a JSON string; Buffers and protobuf messages are rejected.
+once without sending anything. Each record must be one JSON object: a plain object
+(auto-stringified) or a JSON object string; an array or a scalar such as `'42'` rejects the
+batch, and Buffers and protobuf messages are rejected.
 
 A rejection for a bad record or a batch over the payload limit comes before anything is
 sent, so nothing was written; the message names the 0-based record index. After the
@@ -1419,24 +1430,42 @@ interface UnaryClientOptions {
 
 ### UnaryClientAuth
 
-Authentication of a unary client: set exactly one variant.
+Authentication of a unary client: set exactly one variant. The type is a union, so the
+compiler rejects an object with no variant or with two.
+
+**Type:**
+
+```typescript
+type UnaryClientAuth =
+    | { oauth: OAuthCredentials }
+    | { headersProvider: { getHeadersCallback: () => Array<[string, string]> | Promise<Array<[string, string]>> } }
+    | { personalAccessToken: string };  // Private Preview; needs the pat-auth feature
+```
+
+The `headersProvider` callback may be async. It runs once when the client is created, and
+its headers are then used for every call. They must include `authorization` and
+`x-databricks-zerobus-table-name`. They are never refreshed: once a token from the
+callback expires, every call fails, and you must create a new client. Prefer `oauth`,
+which refreshes its token.
+
+The personal access token variant (Private Preview) has the same prerequisites as
+[PAT streams](#personal-access-token-private-preview): server-side enablement, the
+`zerobus` API scope, and the `pat-auth` Cargo feature. Published npm binaries and
+`npm run build:all` include the feature; for a source build, use
+`npm run build -- --features pat-auth`. The token is never refreshed.
+
+### OAuthCredentials
+
+OAuth 2.0 client credentials of a Databricks service principal.
 
 **Interface:**
 
 ```typescript
-interface UnaryClientAuth {
-    oauth?: OAuthCredentials;             // { clientId, clientSecret }
-    headersProvider?: JsHeadersProvider;  // { getHeadersCallback }
-    personalAccessToken?: string;         // Private Preview; needs the pat-auth feature
+interface OAuthCredentials {
+    clientId: string;      // Must not be empty
+    clientSecret: string;  // Must not be empty
 }
 ```
-
-The `headersProvider` callback runs once when the client is created, and its headers are
-then used for every call. They are never refreshed: once a token from the callback
-expires, every call fails, and you must create a new client. Prefer `oauth`, which
-refreshes its token. The personal access token variant (Private Preview) needs the
-`pat-auth` Cargo feature: published npm binaries and `npm run build:all` include it; for a
-source build, use `npm run build -- --features pat-auth`.
 
 ---
 

@@ -239,7 +239,8 @@ await client.ingestRecords(batch);
 
 **Unary semantics:**
 - **All-or-nothing**: one invalid record rejects the whole batch
-- **Records**: plain objects or JSON strings; Buffers and protobuf messages are rejected
+- **Records**: one JSON object per record, as a plain object or a JSON object string;
+  Buffers and protobuf messages are rejected
 - **Duplicates**: with retries on (the default), a retried batch can be written more than
   once if an earlier attempt reached the server
 

@@ -68,6 +68,38 @@ class ZerobusStream {
   getUnackedBatches() { return withRetryable(this._native.getUnackedBatches()); }
 }
 
+// A unary client that returns every failure as a rejection: the native methods
+// convert records before they return a Promise, so a bad record would otherwise
+// throw at the call site (contract in wrapper.d.ts).
+class UnaryClient {
+  constructor(nativeClient) {
+    this._native = nativeClient;
+  }
+  async ingestRecord(record) { return this._native.ingestRecord(record); }
+  async ingestRecords(records) { return this._native.ingestRecords(records); }
+}
+
+// Calls a unary headers callback once and checks its result. In the native layer
+// a callback that throws, returns a Promise or returns other values aborts the
+// process, so the native side only gets a callback that returns these headers.
+async function resolveUnaryHeaders(provider) {
+  let headers;
+  try {
+    headers = await provider.getHeadersCallback();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`Headers callback failed: ${message}`, { cause: err });
+  }
+  const isPair = (pair) =>
+    Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string' && typeof pair[1] === 'string';
+  if (!Array.isArray(headers) || !headers.every(isPair)) {
+    throw new Error(
+      'auth.headersProvider.getHeadersCallback must return an array of [name, value] string pairs'
+    );
+  }
+  return headers;
+}
+
 class ZerobusSdk {
   constructor(zerobusEndpoint, unityCatalogUrl, options) {
     this._native = new native.ZerobusSdk(zerobusEndpoint, unityCatalogUrl, options);
@@ -93,10 +125,18 @@ class ZerobusSdk {
       throw normalizeSdkError(err);
     }
   }
-  // Unary clients take only JSON records, so no Avro encoding is needed and the
-  // native client is returned as-is (contract in wrapper.d.ts).
+  // Unary clients take only JSON records, so no Avro encoding is needed. Only a
+  // lone headersProvider is resolved here; the native layer rejects any other
+  // mix of variants before it builds anything.
   async createUnaryClient(tableName, auth, options) {
-    return this._native.createUnaryClient(tableName, auth, options);
+    let nativeAuth = auth;
+    if (auth != null && auth.oauth == null && auth.personalAccessToken == null
+        && auth.headersProvider != null && typeof auth.headersProvider.getHeadersCallback === 'function') {
+      const headers = await resolveUnaryHeaders(auth.headersProvider);
+      nativeAuth = { headersProvider: { getHeadersCallback: () => headers } };
+    }
+    const nativeClient = await this._native.createUnaryClient(tableName, nativeAuth, options);
+    return new UnaryClient(nativeClient);
   }
 }
 
@@ -300,7 +340,7 @@ module.exports.ZerobusError = native.ZerobusError;
 module.exports.IpcCompressionType = native.IpcCompressionType;
 module.exports.ArrowDataType = native.ArrowDataType;
 module.exports.ZerobusArrowStream = native.ZerobusArrowStream;
-module.exports.UnaryClient = native.UnaryClient;
+module.exports.UnaryClient = UnaryClient;
 module.exports.ZerobusSdk = ZerobusSdk;
 module.exports.ZerobusStream = ZerobusStream;
 module.exports.OAuthToken = OAuthToken;

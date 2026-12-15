@@ -181,6 +181,6 @@
   connecting (Private Preview, requires the `pat-auth` Cargo feature).
 - Added `ZerobusSdk.createUnaryClient(tableName, auth, options?)`, returning a
   `UnaryClient` with `ingestRecords(records)` and `ingestRecord(record)`; both resolve
-  to a `UnaryIngestResult`, which has no fields yet. Adds the `UnaryClientAuth` and
-  `UnaryClientOptions` option types
+  to a `UnaryIngestResult`, which has no fields yet. Adds the `UnaryClientAuth` union,
+  the `OAuthCredentials` interface, and the `UnaryClientOptions` option type
   ([#1377](https://github.com/databricks/zerobus-sdk/issues/1377)).

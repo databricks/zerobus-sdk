@@ -8,8 +8,8 @@ export * from './index'
 import {
   ZerobusSdk as NativeZerobusSdk,
   ZerobusStream as NativeZerobusStream,
-  UnaryClient,
-  UnaryClientAuth,
+  UnaryClient as NativeUnaryClient,
+  OAuthCredentials,
   UnaryClientOptions,
   TableProperties,
   StreamConfigurationOptions,
@@ -93,6 +93,41 @@ export interface ZerobusSdkError extends Error {
 export declare class ZerobusStream extends NativeZerobusStream {}
 
 /**
+ * A client that ingests JSON records into one table with one unary `InsertRecords` call per
+ * batch, without opening a stream. Create it with {@link ZerobusSdk.createUnaryClient}.
+ *
+ * Every failure is a rejection, a bad record included: `ingestRecord()` and `ingestRecords()`
+ * never throw at the call site.
+ */
+export declare class UnaryClient extends NativeUnaryClient {}
+
+/**
+ * Authentication of a unary client: set exactly one of `oauth`, `headersProvider`, or
+ * `personalAccessToken`.
+ *
+ * - `oauth`: OAuth 2.0 client credentials of a service principal. The SDK fetches the token
+ *   and refreshes it before it expires.
+ * - `headersProvider`: `getHeadersCallback` returns `[name, value]` string pairs, which must
+ *   include `authorization` and `x-databricks-zerobus-table-name`. It may be async. It runs
+ *   once when the client is created, and its headers are then used for every call. They are
+ *   never refreshed: once its token expires, every call fails, and you must create a new
+ *   client. Prefer `oauth`.
+ * - `personalAccessToken` (Private Preview): a Databricks personal access token with the
+ *   `zerobus` API scope, sent as a bearer token and never refreshed. It needs the `pat-auth`
+ *   Cargo feature; without it, creating the client rejects with a message naming the feature.
+ */
+export type UnaryClientAuth =
+  | { oauth: OAuthCredentials; headersProvider?: never; personalAccessToken?: never }
+  | {
+      headersProvider: {
+        getHeadersCallback: () => Array<[string, string]> | Promise<Array<[string, string]>>
+      }
+      oauth?: never
+      personalAccessToken?: never
+    }
+  | { personalAccessToken: string; oauth?: never; headersProvider?: never }
+
+/**
  * The main SDK for interacting with the Databricks Zerobus service. `createStream` and
  * `createStreamWithPersonalAccessToken` return a {@link ZerobusStream} that encodes Avro
  * record objects. The wrapper exposes Arrow Flight methods when the native binding is
@@ -174,13 +209,17 @@ export declare class ZerobusSdk extends SdkBase {
    * await client.ingestRecords([{ id: 1, status: 'pending' }, { id: 2, status: 'shipped' }]);
    * ```
    *
+   * Rejects before anything is built for an empty table name, an auth object that does not
+   * set exactly one variant, an empty `clientId`, `clientSecret` or token, an option out of
+   * range (the message names the option), or a headers callback that throws or does not
+   * return `[name, value]` string pairs with the two required headers. Creation sends
+   * nothing, so wrong credentials reject the first ingest call, not this one.
+   *
    * @param tableName - Full table name in Unity Catalog (e.g., "catalog.schema.table").
    * @param auth - Authentication; set exactly one of `oauth`, `headersProvider`, or
-   *   `personalAccessToken`. The personal access token variant (Private Preview) needs
-   *   the `pat-auth` Cargo feature; without it, creating the client rejects with a
-   *   message naming the feature.
+   *   `personalAccessToken` (see {@link UnaryClientAuth}).
    * @param options - Optional configuration: retries, timeouts, payload limit.
-   *   Unset fields keep the Rust core's defaults.
+   *   Unset fields keep their defaults (listed on each field).
    */
   createUnaryClient(tableName: string, auth: UnaryClientAuth, options?: UnaryClientOptions | undefined | null): Promise<UnaryClient>
 }
