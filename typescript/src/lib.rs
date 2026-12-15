@@ -945,7 +945,7 @@ pub struct ZerobusSdkOptions {
 /// const sdk = new ZerobusSdk(
 ///   process.env.ZEROBUS_SERVER_ENDPOINT!,
 ///   process.env.DATABRICKS_WORKSPACE_URL!,
-///   { applicationName: "my-app/1.0" }
+///   { applicationName: "my-app/1.0", producerId: "orders-writer" }
 /// );
 ///
 /// const stream = await sdk.createStream(

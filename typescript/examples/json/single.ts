@@ -34,8 +34,11 @@ async function main() {
     console.log('JSON Single-Record Ingestion Example');
     console.log('='.repeat(60));
 
-    // Initialize SDK
-    const sdk = new ZerobusSdk(SERVER_ENDPOINT, WORKSPACE_URL);
+    // Initialize SDK. The producer id is a stable name for the writer; the
+    // SDK sends it as producer/<id> in the user-agent header.
+    const sdk = new ZerobusSdk(SERVER_ENDPOINT, WORKSPACE_URL, {
+        producerId: 'orders-writer',
+    });
 
     // Configure table properties (no descriptor needed for JSON)
     const tableProperties: TableProperties = {
