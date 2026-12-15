@@ -43,6 +43,8 @@ A caller can verify the library it linked against before using it:
 | `zerobus_ffi_features()` | A bit set of the compiled-in features: `ZEROBUS_FEATURE_PAT_AUTH`, `ZEROBUS_FEATURE_EOS`. Unknown bits are reserved; ignore them. |
 | `zerobus_ffi_struct_size(kind)` | The byte size of the public struct selected by a `ZEROBUS_STRUCT_*` kind, or 0 for an unknown kind — use it to check mirror types against the library's layout. |
 
+Check for equality only for fixed-layout structs; for a struct with `struct_size`, a library size larger than the caller's `sizeof` is compatible.
+
 ## Stream options
 
 `CStreamConfigurationOptions` starts with `struct_size`. Zero-initialize the
@@ -64,7 +66,7 @@ non-retryable error. Passing NULL options uses the defaults. A `struct_size`
 below `sizeof(CStreamConfigurationOptions)` of ABI version 2, or a larger
 struct whose extra bytes are not zero, is rejected with a non-retryable error.
 A `bool` field that holds a byte other than 0 or 1 fails stream creation with
-a non-retryable error. `CRecordArray` has a fixed layout and no `struct_size`.
+a non-retryable error. `CRecord` and `CRecordArray` have fixed layouts and no `struct_size`.
 
 ## Cross-compilation
 

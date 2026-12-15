@@ -89,6 +89,8 @@ pub struct CResult {
 }
 
 /// Represents a single record (either Proto or JSON)
+///
+/// Its layout is fixed forever; a new field means a new struct and new functions.
 #[repr(C)]
 pub struct CRecord {
     pub is_json: bool,
