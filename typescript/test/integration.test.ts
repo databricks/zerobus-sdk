@@ -449,8 +449,11 @@ describe('Integration Tests', { skip: SKIP_INTEGRATION }, () => {
             await client.ingestRecord({ device_name: 'unary-single', temp: 25, humidity: 60 });
         });
 
-        it('should reject a record that does not match the table schema without retry', async () => {
-            const client = await sdk.createUnaryClient(tableName, unaryAuth);
+        // A retry would wait at least this backoff, past the test timeout.
+        const noRetryOptions = { recoveryBackoffMs: 60_000 };
+
+        it('should reject a record that does not match the table schema without retry', { timeout: 30_000 }, async () => {
+            const client = await sdk.createUnaryClient(tableName, unaryAuth, noRetryOptions);
             // A schema mismatch comes back as a gRPC InvalidArgument, which the core
             // classifies as not retryable, so the call fails on the first attempt.
             await assert.rejects(
@@ -462,10 +465,10 @@ describe('Integration Tests', { skip: SKIP_INTEGRATION }, () => {
             );
         });
 
-        it('should reject a wrong client secret without retry', async () => {
+        it('should reject a wrong client secret without retry', { timeout: 30_000 }, async () => {
             const client = await sdk.createUnaryClient(tableName, {
                 oauth: { clientId, clientSecret: 'not-the-secret' },
-            });
+            }, noRetryOptions);
             // The token endpoint answers 401 before anything reaches Zerobus; the
             // core classifies that as not retryable.
             await assert.rejects(

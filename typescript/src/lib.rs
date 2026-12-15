@@ -949,7 +949,8 @@ pub struct UnaryClient {
 #[napi]
 impl UnaryClient {
     /// Sends a single record in one unary call and resolves once the server
-    /// confirms it durable. Same as `ingestRecords()` with one record.
+    /// confirms it durable. Same as `ingestRecords()` with one record, including
+    /// what a rejection means.
     ///
     /// The record must be JSON: a JSON string, or a plain object
     /// (JSON.stringify'd). Buffers and protobuf messages are rejected.
@@ -978,6 +979,11 @@ impl UnaryClient {
     ///
     /// Each record must be JSON: a JSON string, or a plain object
     /// (JSON.stringify'd). Buffers and protobuf messages are rejected.
+    ///
+    /// A rejection for a bad record or a batch over the payload limit comes
+    /// before anything is sent, so nothing was written; the message names the
+    /// 0-based record index. After the request was sent (for example a timeout
+    /// or an unavailable server), it is unknown whether the batch was written.
     #[napi(ts_return_type = "Promise<UnaryIngestResult>")]
     pub fn ingest_records(&self, env: Env, records: Vec<Unknown>) -> Result<JsObject> {
         // Records are converted before the future: a Js value is not Send and
@@ -1586,8 +1592,12 @@ impl ZerobusSdk {
     ///
     /// - A missing or empty table name, or an auth object that does not set
     ///   exactly one variant, rejected before anything is built
-    /// - Authentication failures (invalid credentials)
+    /// - A headers callback that throws or returns invalid headers
+    ///   (`headersProvider` only)
     /// - An endpoint that cannot be parsed
+    ///
+    /// Creation sends nothing, so wrong credentials reject the first ingest
+    /// call, not this one.
     ///
     /// # Example
     ///

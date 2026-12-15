@@ -1723,13 +1723,20 @@ describe('Unary client', () => {
 
         it('ingestRecord sends a JSON string as-is to the server', async () => {
             const err = await rejectionOf(() => client.ingestRecord('{"device":"sensor-1","temp":20}'));
-            // Past conversion, so this is the refused connection, not a JSON rejection.
+            // Past conversion and the core's JSON check, so this is the refused connection.
             assert.doesNotMatch(err.message, /accepts only JSON records/);
+            assert.doesNotMatch(err.message, /not a single JSON object/);
         });
 
         it('ingestRecord accepts a plain object (JSON.stringify path)', async () => {
             const err = await rejectionOf(() => client.ingestRecord({ device: 'sensor-1', temp: 20 }));
             assert.doesNotMatch(err.message, /accepts only JSON records/);
+            assert.doesNotMatch(err.message, /not a single JSON object/);
+        });
+
+        it('ingestRecord passes a string to the core JSON check', async () => {
+            const err = await rejectionOf(() => client.ingestRecord('[1]'));
+            assert.match(err.message, /record 0 is not a single JSON object/);
         });
 
         it('ingestRecords resolves an empty batch without sending anything', async () => {
@@ -1750,9 +1757,10 @@ describe('Unary client', () => {
             assert.match(err.message, /after record 1 exceeds the configured limit of 10 bytes/);
         });
 
-        it('rejects on an unreachable server without retrying', async () => {
+        it('rejects on an unreachable server without retrying', { timeout: 10_000 }, async () => {
             // The headers provider skips the OAuth token endpoint, so the refusal
-            // hits the gRPC call itself.
+            // hits the gRPC call itself. A retry would wait at least the 60 s
+            // backoff, past the test timeout.
             const client = await newSdk().createUnaryClient(TABLE, {
                 headersProvider: {
                     getHeadersCallback: () => [
@@ -1760,7 +1768,7 @@ describe('Unary client', () => {
                         ['x-databricks-zerobus-table-name', TABLE],
                     ],
                 },
-            }, { recovery: false });
+            }, { recovery: false, recoveryBackoffMs: 60_000 });
             const err = await rejectionOf(() => client.ingestRecords(['{"a":1}']));
             assert.match(err.message, /Failed to ingest records: InsertRecords failed/);
             // The core's gRPC code word for Unavailable; recovery: false, so one attempt.
