@@ -101,13 +101,14 @@ multiplexing is recommended there to reduce connection overhead.
 #### User agent
 
 Every Zerobus request carries `zerobus-sdk-dotnet/<version>` in its `user-agent`
-header. To append an application identifier for server-side attribution, call
-`ApplicationName`:
+header. To add a producer id and an application identifier for server-side
+attribution, call `ProducerId` and `ApplicationName`:
 
 ```csharp
 using var sdk = ZerobusSdk.CreateBuilder()
     .Endpoint(serverEndpoint)
     .UnityCatalogUrl(workspaceUrl)
+    .ProducerId("orders-writer")
     .ApplicationName("my-app/1.0")
     .Build();
 ```
