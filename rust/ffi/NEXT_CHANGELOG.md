@@ -155,12 +155,12 @@
 
 - `CStreamConfigurationOptions` starts with a new `uintptr_t struct_size`
   field, so a newer header can append fields without breaking an older
-  library. A `struct_size` below the current layout, or a larger struct
-  whose bytes past the current layout are not zero, fails stream creation
-  with a non-retryable error that names the minimum and the given size.
-  `zerobus_get_default_config` now takes a `CStreamConfigurationOptions*`,
-  writes only the first `struct_size` bytes, and returns `false` without
-  writing for NULL or a too-small `struct_size`. `max_inflight_requests` is
+  library. A `struct_size` below the current layout or above 4096 bytes, or a
+  larger struct whose bytes past the current layout are not zero, fails stream
+  creation with a non-retryable error. `zerobus_get_default_config` now takes a
+  `CStreamConfigurationOptions*`, writes only the first `struct_size` bytes,
+  and returns `false` without writing for NULL or a `struct_size` outside the
+  accepted range. `max_inflight_requests` is
   now `uint64_t`. A `bool` field holding a byte other than 0 or 1 fails
   stream creation. An unknown `record_type` still fails stream creation;
   the error now names the value and the accepted
