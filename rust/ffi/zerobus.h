@@ -160,9 +160,10 @@ typedef struct CZerobusSdk {
  * Zero-initialize the struct (`= {0}`), set `struct_size` to
  * `sizeof(CArrowStreamConfigurationOptions)`, then call
  * `zerobus_arrow_get_default_config` before changing fields. New fields are
- * only appended. A size below the minimum or above 4096 bytes, or a larger
- * struct with non-zero unknown bytes, fails stream creation with a
- * non-retryable error. Every `bool` field must hold 0 or 1.
+ * only appended. A `struct_size` smaller than the end of
+ * `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), above 4096
+ * bytes, or a larger struct with non-zero unknown bytes, fails stream creation
+ * with a non-retryable error. Every `bool` field must hold 0 or 1.
  */
 typedef struct CArrowStreamConfigurationOptions {
   uintptr_t struct_size;
@@ -678,8 +679,9 @@ bool zerobus_arrow_stream_is_closed(struct CArrowStream *stream);
  * sizeof(CArrowStreamConfigurationOptions)` first. `out` must point to at least
  * `out->struct_size` writable bytes. Writes only those bytes, zeroes any part
  * this library does not know, and leaves `struct_size` as set. Returns false
- * and writes nothing when `out` is NULL or `struct_size` is below the minimum
- * or above 4096 bytes. Safe to call from any thread.
+ * and writes nothing when `out` is NULL or `struct_size` is smaller than the
+ * end of `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets) or
+ * above 4096 bytes. Safe to call from any thread.
  */
 bool zerobus_arrow_get_default_config(struct CArrowStreamConfigurationOptions *out);
 
