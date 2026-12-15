@@ -202,7 +202,9 @@ token (PAT). Create the PAT with the `zerobus` API scope in the workspace that t
 endpoint belongs to. The SDK sends it as a bearer token when it creates or recovers a
 stream. It does not exchange or refresh the token. Once the token expires or is revoked,
 creating or recovering a stream fails with a non-retryable `ZerobusException`
-(`IsRetryable` is `false`); create a new stream with a new token. A `null` token throws
+(`IsRetryable` is `false`); create a new stream with a new token, and see
+[Replaying records after the token is rotated](#replaying-records-after-the-token-is-rotated)
+to keep the records the failed stream had not acknowledged. A `null` token throws
 `ArgumentNullException`, and an empty token throws a non-retryable `ZerobusException`.
 
 PAT authentication does not use the workspace URL, so `UnityCatalogUrl` can be omitted.
