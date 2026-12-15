@@ -343,7 +343,7 @@ fn test_read_sized_struct_does_not_validate_bool_at_size_boundary() {
         flag: 0,
     };
     let read = unsafe {
-        crate::common::read_sized_struct(&input, size, defaults, "Bytes", &[(size, "flag")], None)
+        crate::common::read_sized_struct(&input, size, defaults, "Bytes", &[(size, "flag")])
     }
     .unwrap();
     assert_eq!(read.flag, 0);
@@ -756,9 +756,10 @@ fn test_arrow_options_min_size_ends_at_original_last_field() {
             stream_paused_max_wait_time_ms
         ) + std::mem::size_of::<u64>()
     );
+    // The first appended field starts where the original layout ended.
     assert_eq!(
         ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
-        std::mem::size_of::<CArrowStreamConfigurationOptions>()
+        std::mem::offset_of!(CArrowStreamConfigurationOptions, dictionary_handling)
     );
 }
 
@@ -779,29 +780,25 @@ fn test_read_arrow_options_exact_size_accepted() {
     assert_eq!(read.dictionary_handling, ZEROBUS_ARROW_DICTIONARY_RESEND);
 }
 
-// The ABI-5 sizeof: an old caller's `reserved0` tail padding may hold garbage.
 #[test]
-fn test_read_arrow_options_abi5_size_with_garbage_padding_accepted() {
-    let size = 96; // ARROW_STREAM_CONFIGURATION_OPTIONS_ABI5_SIZE
-    let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(size, 0);
-    let padding = std::mem::offset_of!(CArrowStreamConfigurationOptions, reserved0);
-    buf.0[padding..padding + 7].fill(0xAA);
-    buf.set(
-        std::mem::offset_of!(CArrowStreamConfigurationOptions, max_inflight_batches),
-        7_u64,
-    );
-    buf.set(
-        std::mem::offset_of!(CArrowStreamConfigurationOptions, dictionary_handling),
-        ZEROBUS_ARROW_DICTIONARY_RESEND,
-    );
-    let read = unsafe { read_arrow_stream_configuration_options(buf.as_options()) }
-        .unwrap()
-        .unwrap();
-    assert_eq!(read.max_inflight_batches, 7);
-    assert_eq!(read.reserved0, [0; 7], "padding garbage keeps the default");
+fn test_arrow_options_sizeof_ends_at_reserved0() {
+    // No tail padding: a later appended field cannot hide inside the old sizeof.
     assert_eq!(
-        read.dictionary_handling, ZEROBUS_ARROW_DICTIONARY_HYDRATE,
-        "a field past struct_size keeps the default"
+        std::mem::size_of::<CArrowStreamConfigurationOptions>(),
+        std::mem::offset_of!(CArrowStreamConfigurationOptions, reserved0)
+            + std::mem::size_of::<u32>()
+    );
+}
+
+#[test]
+fn test_read_arrow_options_nonzero_reserved0_rejected() {
+    let mut options = default_arrow_config();
+    options.reserved0 = 1;
+    let message =
+        invalid_argument_message(unsafe { read_arrow_stream_configuration_options(&options) });
+    assert!(
+        message.contains("CArrowStreamConfigurationOptions.reserved0 is 1; it must be 0"),
+        "{message}"
     );
 }
 
@@ -1032,13 +1029,8 @@ fn test_create_arrow_stream_unknown_dictionary_handling_rejected() {
 fn test_get_default_arrow_config_writes_only_struct_size_bytes() {
     let size = std::mem::size_of::<CArrowStreamConfigurationOptions>();
     let defaults = default_arrow_stream_configuration_options();
-    // MIN_SIZE and the ABI 5 size are older callers' structs.
-    for struct_size in [
-        ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
-        crate::arrow::ARROW_STREAM_CONFIGURATION_OPTIONS_ABI5_SIZE,
-        size,
-        size + 16,
-    ] {
+    // MIN_SIZE is an older caller's struct (the ABI 5 sizeof).
+    for struct_size in [ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE, size, size + 16] {
         let mut buf = OptionsBuffer::<CArrowStreamConfigurationOptions>::new(struct_size, 0xAA);
         assert!(zerobus_arrow_get_default_config(buf.as_options()));
         let written = unsafe { &*buf.as_options() };
