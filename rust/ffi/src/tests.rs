@@ -2946,6 +2946,91 @@ fn test_headers_provider_unchanged_struct_size_reads_all_fields() {
     assert_eq!(headers["x-trace-bin"], "AAEC/w==");
 }
 
+#[test]
+fn test_idp_token_callback_struct_size_contract() {
+    use crate::federated::{CallbackIdpTokenSupplier, CIDP_TOKEN_MIN_SIZE};
+    use std::ffi::c_void;
+
+    struct CallbackState {
+        size: usize,
+        initial_size: usize,
+        fields_zeroed: bool,
+    }
+    extern "C" fn with_size(user_data: *mut c_void, out: *mut CIdpToken) {
+        let state = unsafe { &mut *user_data.cast::<CallbackState>() };
+        let size = state.size;
+        unsafe {
+            state.initial_size = (*out).struct_size;
+            state.fields_zeroed =
+                (*out).token.is_null() && (*out).error_message.is_null() && !(*out).is_retryable;
+            if size
+                >= std::mem::offset_of!(CIdpToken, token)
+                    + std::mem::size_of::<*mut std::ffi::c_char>()
+            {
+                (*out).token = zerobus_alloc_cstring(b"token".as_ptr(), 5);
+            }
+            (*out).struct_size = size;
+        }
+    }
+    let full = std::mem::size_of::<CIdpToken>();
+    for size in [
+        0,
+        CIDP_TOKEN_MIN_SIZE - 1,
+        full + 1,
+        4096,
+        4097,
+        usize::MAX,
+        CIDP_TOKEN_MIN_SIZE,
+        full,
+    ] {
+        let mut state = CallbackState {
+            size,
+            initial_size: 0,
+            fields_zeroed: false,
+        };
+        let owner = CallbackIdpTokenSupplier::new(with_size, (&raw mut state).cast(), None);
+        let result = owner.get_token();
+        assert_eq!(state.initial_size, full);
+        assert!(state.fields_zeroed);
+        if (CIDP_TOKEN_MIN_SIZE..=full).contains(&size) {
+            assert_eq!(result.unwrap(), "token");
+        } else {
+            let error = result.unwrap_err();
+            assert!(!error.is_retryable());
+            assert!(error.to_string().contains(&format!(
+                "CIdpToken.struct_size is {size}; expected {CIDP_TOKEN_MIN_SIZE}..={full}"
+            )));
+        }
+    }
+}
+
+#[test]
+fn test_idp_token_callback_unchanged_size_and_invalid_bool() {
+    use crate::federated::CallbackIdpTokenSupplier;
+    use std::ffi::c_void;
+
+    extern "C" fn token(_: *mut c_void, out: *mut CIdpToken) {
+        unsafe { (*out).token = zerobus_alloc_cstring(b"token".as_ptr(), 5) };
+    }
+    let owner = CallbackIdpTokenSupplier::new(token, ptr::null_mut(), None);
+    assert_eq!(owner.get_token().unwrap(), "token");
+
+    extern "C" fn invalid_bool(_: *mut c_void, out: *mut CIdpToken) {
+        unsafe {
+            (*out).error_message = zerobus_alloc_cstring(b"error".as_ptr(), 5);
+            out.cast::<u8>()
+                .add(std::mem::offset_of!(CIdpToken, is_retryable))
+                .write(2);
+        }
+    }
+    let owner = CallbackIdpTokenSupplier::new(invalid_bool, ptr::null_mut(), None);
+    let error = owner.get_token().unwrap_err();
+    assert!(!error.is_retryable());
+    assert!(error
+        .to_string()
+        .contains("CIdpToken.is_retryable is 2; expected 0 or 1"));
+}
+
 // ========================================================================
 // zerobus_free_headers tests
 // ========================================================================
@@ -5136,7 +5221,7 @@ fn bad_result_size_still_releases_callback_user_data() {
     extern "C" fn free(_: *mut c_void) {
         FREED.fetch_add(1, Ordering::SeqCst);
     }
-    extern "C" fn no_token(_: *mut c_void) -> crate::CIdpToken {
+    extern "C" fn no_token(_: *mut c_void, _: *mut crate::CIdpToken) {
         unreachable!()
     }
     extern "C" fn no_stream(_: *mut crate::CZerobusStream, _: *const CResult, _: *mut c_void) {}

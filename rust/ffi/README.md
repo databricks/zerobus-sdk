@@ -158,6 +158,35 @@ layout: a new field requires a new struct and new functions. Values of keys
 ending in `-bin` must be standard base64 text, padded or unpadded; the SDK
 decodes it. Raw binary is not supported.
 
+This callback returns an empty header set. A real provider can allocate an array
+and its strings with the helpers described above.
+
+```c
+#include <stddef.h>
+#include "zerobus.h"
+
+static void empty_headers(void *user_data, CHeaders *out) {
+    (void)user_data;
+    if (out == NULL) return;
+    uintptr_t capacity = out->struct_size;
+    uintptr_t written = offsetof(CHeaders, error_message) + sizeof(out->error_message);
+    if (capacity < written) return;
+    out->headers = NULL;
+    out->count = 0;
+    out->error_message = NULL;
+    out->struct_size = written;
+}
+```
+
+External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
+(or the Arrow equivalent). Its token callback fills a zeroed `CIdpToken` output
+buffer. The SDK sets `struct_size` to the buffer size. Write only complete
+fields that fit, and set `struct_size` to the size written, at most the supplied
+size. The minimum is the end of `is_retryable`. An invalid returned size fails
+with a non-retryable error; cleanup uses only complete fields covered by the
+returned size, capped at the supplied size. Allocate `token` and `error_message`
+with `zerobus_alloc_cstring`; the SDK takes ownership and frees them.
+
 A headers provider callback reports a temporary failure when it stores the
 message from `zerobus_alloc_retryable_error_message` in `CHeaders.error_message`;
 the SDK retries it when recovery is enabled. A message from

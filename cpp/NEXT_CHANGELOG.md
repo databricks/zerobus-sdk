@@ -105,7 +105,7 @@
   `CArrowStreamConfigurationOptions`: the SDK sets `struct_size`, passes
   `max_inflight_batches` as `std::uint64_t`, reads Arrow defaults through the
   out-param `zerobus_arrow_get_default_config`, and expects native ABI version
-  4. No API or behavior change.
+  5. No API or behavior change.
 
 ### Breaking Changes
 
