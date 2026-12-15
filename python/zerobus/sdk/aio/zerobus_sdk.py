@@ -392,7 +392,7 @@ class ZerobusSdk:
                 client software and its version (for example "my-app/1.0"), the producer id
                 is a stable name for the writer, with no version. The SDK sends it as a
                 "producer/<id>" token in the user-agent header, after the SDK
-                prefix and before the application name. The wire value is
+                prefix and before the application name. The SDK value is
                 zerobus-sdk-py/<version>[ producer/<id>][ <application_name>].
                 Surrounding whitespace is
                 trimmed and a blank value means no producer id. After trimming it must be at most
