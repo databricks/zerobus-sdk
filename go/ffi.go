@@ -253,6 +253,7 @@ static void cIdpTokenCallback(void *userData, CIdpToken *out) {
     out->is_retryable = retryable;
 }
 
+// Invoke the IdP token bridge with an integer handle for package tests.
 static void testIdpTokenCallback(uintptr_t handle, CIdpToken *out) {
     cIdpTokenCallback((void *)handle, out);
 }

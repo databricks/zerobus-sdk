@@ -157,6 +157,7 @@
   an output pointer instead of returning a struct. Migration: write only fields
   covered by the supplied size and set `struct_size` to the size written, at
   most the supplied size; expect ABI 5. The minimum is the end of `is_retryable`.
+  An `is_retryable` byte other than 0 or 1 fails the call.
 
 - `CHeaders` now starts with `struct_size`; the headers callback writes to an
   output pointer, and `zerobus_free_headers` takes a pointer. Migration: write

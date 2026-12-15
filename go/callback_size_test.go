@@ -63,8 +63,8 @@ func TestIdpTokenCallbackSizeAndWriteBack(t *testing.T) {
 	for name, call := range map[string]func(uintptr, unsafe.Pointer){"grpc": ffiTestIdpTokenCallback, "arrow": ffiTestArrowIdpTokenCallback} {
 		t.Run(name, func(t *testing.T) {
 			full := unsafe.Sizeof(sizeTestToken{})
-			min := unsafe.Offsetof(sizeTestToken{}.retryable) + 1
-			for _, size := range []uintptr{0, unsafe.Sizeof(uintptr(0)), min - 1, min, full, 4096, 4097, ^uintptr(0)} {
+			minSize := unsafe.Offsetof(sizeTestToken{}.retryable) + 1
+			for _, size := range []uintptr{0, unsafe.Sizeof(uintptr(0)), minSize - 1, minSize, full, 4096, 4097, ^uintptr(0)} {
 				calls := 0
 				supplier := &FederatedToken{supplier: func() (string, error) { calls++; return "token", nil }}
 				h := cgo.NewHandle(supplier)
@@ -85,7 +85,7 @@ func TestIdpTokenCallbackSizeAndWriteBack(t *testing.T) {
 					t.Errorf("size %d: wrote size %d, want %d", size, buf.out.size, want)
 				}
 				wantCalls := 0
-				if size >= min {
+				if size >= minSize {
 					wantCalls = 1
 				}
 				if calls != wantCalls {

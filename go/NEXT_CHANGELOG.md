@@ -44,8 +44,8 @@
   alongside the federated symbols. Go CI builds, vets, and tests the SDK with and
   without the tag.
 - Blocking native stream calls now hold their own reference to the FFI stream handle ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
-- Update the result, headers, and IdP token mirrors for native ABI 5; no API or behavior
-  change.
+- Update the result, headers, and IdP token mirrors for native ABI 5; no API or
+  behavior change.
 
 - Tracks the FFI's growable `CStreamConfigurationOptions` and
   `CArrowStreamConfigurationOptions`: the cgo mirrors set `struct_size` and

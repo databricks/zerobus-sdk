@@ -159,7 +159,7 @@ ending in `-bin` must be standard base64 text, padded or unpadded; the SDK
 decodes it. Raw binary is not supported.
 
 This callback returns an empty header set. A real provider can allocate an array
-and its strings with the helpers described above.
+and its strings with `zerobus_alloc_header_array` and `zerobus_alloc_cstring`.
 
 ```c
 #include <stddef.h>
@@ -178,19 +178,21 @@ static void empty_headers(void *user_data, CHeaders *out) {
 }
 ```
 
-External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
-(or the Arrow equivalent). Its token callback fills a zeroed `CIdpToken` output
-buffer. The SDK sets `struct_size` to the buffer size, at most 4096 bytes.
-Write only complete fields that fit, and set `struct_size` to the size written,
-at most the supplied size. The minimum is the end of `is_retryable`. An invalid returned size fails
-with a non-retryable error; cleanup uses only complete fields covered by the
-returned size, capped at the supplied size. Allocate `token` and `error_message`
-with `zerobus_alloc_cstring`; the SDK takes ownership and frees them.
-
 A headers provider callback reports a temporary failure when it stores the
 message from `zerobus_alloc_retryable_error_message` in `CHeaders.error_message`;
 the SDK retries it when recovery is enabled. A message from
 `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
+
+External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
+(or the Arrow equivalent). Its token callback fills a zeroed `CIdpToken` output
+buffer. The SDK sets `struct_size` to the buffer size, at most 4096 bytes.
+Write only complete fields that fit, and set `struct_size` to the size written,
+at most the supplied size; leaving it unchanged means the full buffer was
+written. The minimum is the end of `is_retryable`, which must be 0 or 1. An
+invalid returned size fails with a non-retryable error; cleanup uses only
+complete fields covered by the returned size, capped at the supplied size.
+Allocate `token` and `error_message` with `zerobus_alloc_cstring`; the SDK
+takes ownership and frees them.
 
 **Private Preview:** PAT authentication for Zerobus requires server-side
 enablement and is opt-in at build time. The two entry points are exported only
