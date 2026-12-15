@@ -718,7 +718,7 @@ pub type HeadersProviderCallback =
 /// thread that created the stream), so it must be safe to call from any thread.
 pub type HeadersProviderFreeCallback = extern "C" fn(user_data: *mut std::ffi::c_void);
 
-/// Authentication kind for `CStreamAuth` (Beta). Zero is not a valid kind.
+/// Authentication kind for `CStreamAuth`. Zero is not a valid kind.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct CStreamAuthKind(pub u32);
@@ -735,7 +735,7 @@ impl CStreamAuthKind {
     pub const FEDERATED: CStreamAuthKind = CStreamAuthKind(4);
 }
 
-/// Stream authentication (Beta). Zero the struct, including padding, and set
+/// Stream authentication. Zero the struct, including padding, and set
 /// `struct_size` to `sizeof(CStreamAuth)` before setting the kind and fields.
 /// An older size must end at `free_user_data`, `client_secret` or `token`.
 /// Unknown trailing bytes must be zero. Sizes above 4096 are rejected.
