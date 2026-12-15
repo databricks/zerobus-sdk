@@ -502,8 +502,12 @@ fn test_arrow_options_min_size_ends_at_last_field() {
         ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
         std::mem::offset_of!(
             CArrowStreamConfigurationOptions,
-            has_stream_paused_max_wait_time_ms
-        ) + std::mem::size_of::<bool>()
+            stream_paused_max_wait_time_ms
+        ) + std::mem::size_of::<u64>()
+    );
+    assert_eq!(
+        ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+        std::mem::size_of::<CArrowStreamConfigurationOptions>()
     );
 }
 

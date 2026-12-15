@@ -188,8 +188,8 @@
   `options.struct_size = sizeof(options)`, and call
   `zerobus_arrow_get_default_config(&options)`; declare
   `max_inflight_batches` as `uint64_t`; replace the `-1` sentinel with the
-  presence flag and value; use one of the `ZEROBUS_ARROW_COMPRESSION_*`
-  constants; expect ABI version 3.
+  presence flag and value, in that order in mirrored structs; use one of the
+  `ZEROBUS_ARROW_COMPRESSION_*` constants; expect ABI version 3.
 
 ### Deprecations
 

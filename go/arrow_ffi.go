@@ -56,8 +56,8 @@ typedef struct CArrowStreamConfigurationOptions {
     uint64_t  flush_timeout_ms;
     uint64_t  connection_timeout_ms;
     int32_t   ipc_compression;
-    uint64_t  stream_paused_max_wait_time_ms;
     bool      has_stream_paused_max_wait_time_ms;
+    uint64_t  stream_paused_max_wait_time_ms;
 } CArrowStreamConfigurationOptions;
 
 // Array of Arrow IPC-encoded batches returned by get_unacked_batches.
@@ -315,8 +315,8 @@ func convertArrowConfigToC(opts *ArrowStreamConfigurationOptions) C.CArrowStream
 		flush_timeout_ms:                   C.uint64_t(flushTimeout),
 		connection_timeout_ms:              C.uint64_t(connTimeout),
 		ipc_compression:                    ipcCompression,
-		stream_paused_max_wait_time_ms:     streamPausedMaxWait,
 		has_stream_paused_max_wait_time_ms: hasStreamPausedMaxWait,
+		stream_paused_max_wait_time_ms:     streamPausedMaxWait,
 	}
 }
 
