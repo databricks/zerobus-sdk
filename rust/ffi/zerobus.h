@@ -1139,9 +1139,10 @@ void zerobus_free_record_array(struct CRecordArray array);
  * Call close only after every other call on this handle has returned (an
  * async call: after its callback fires). A `*_nowait` ingest keeps using the
  * stream in a background task after it returns, and nothing signals when that
- * task ends: do not call close while such a task may still run. #1129 removes
- * these rules. Do not call `zerobus_stream_free`, or any other function on
- * this handle, while close is running.
+ * task ends: do not call close while such a task may still run. These rules
+ * should go away with https://github.com/databricks/zerobus-sdk/issues/1129.
+ * Do not call `zerobus_stream_free`, or any other function on this handle,
+ * while close is running.
  */
 bool zerobus_stream_close(struct CZerobusStream *stream, struct CResult *result);
 
@@ -1151,10 +1152,10 @@ bool zerobus_stream_close(struct CZerobusStream *stream, struct CResult *result)
  * Call close only after every other call on this handle has returned (an
  * async call: after its callback fires). A `*_nowait` ingest keeps using the
  * stream in a background task after it returns, and nothing signals when that
- * task ends: do not call close while such a task may still run. #1129 removes
- * these rules. Do not call `zerobus_stream_free`, or any other function on
- * this handle, while close is running. The close is running until its
- * callback fires.
+ * task ends: do not call close while such a task may still run. These rules
+ * should go away with https://github.com/databricks/zerobus-sdk/issues/1129.
+ * Do not call `zerobus_stream_free`, or any other function on this handle,
+ * while close is running. The close is running until its callback fires.
  */
 bool zerobus_stream_close_async(struct CZerobusStream *stream,
                                 BoolAsyncCallback callback,
