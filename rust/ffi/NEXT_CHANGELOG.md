@@ -172,7 +172,9 @@
   output pointer, and `zerobus_free_headers` takes a pointer. Migration: write
   only fields covered by the supplied size, set `struct_size` to the size
   written, and pass the struct address to `zerobus_free_headers`; expect ABI 5.
-  `CHeader` keeps its layout.
+  On a `CHeaders` you build yourself (for example `CHeaders tmp = {0}`), set
+  `struct_size = sizeof(CHeaders)` before `zerobus_free_headers`; with
+  `struct_size` 0 it frees nothing. `CHeader` keeps its layout.
 
 - `CResult` now starts with `struct_size`. Migration: zero-initialize each
   result and set `struct_size = sizeof(CResult)` before each call; expect ABI 5.
