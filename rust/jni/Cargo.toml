@@ -40,14 +40,9 @@ test-helpers = []
 testing = ["databricks-zerobus-ingest-sdk/testing"]
 
 [dev-dependencies]
-arrow-flight.workspace = true
 databricks-zerobus-ingest-sdk = { path = "../sdk", features = ["arrow-flight", "testing"] }
-futures.workspace = true
 rcgen = "0.13"
-serde.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
-tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["transport"] }
-zerobus-test-support = { path = "../test-support" }
+zerobus-test-support = { path = "../test-support", features = ["arrow-flight"] }

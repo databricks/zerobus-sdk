@@ -229,7 +229,6 @@ zerobus_rust_sdk/
 │
 ├── tests/                              # Integration tests crate
 │   ├── src/
-│   │   ├── mock_arrow_flight.rs        # Mock Arrow Flight server
 │   │   ├── rust_tests.rs               # Core SDK test suite
 │   │   ├── proxy_tests.rs              # HTTP proxy tests
 │   │   ├── arrow_tests.rs              # Arrow Flight test suite
@@ -242,8 +241,9 @@ zerobus_rust_sdk/
 ├── test-support/                       # Test-only crate shared by tests/, jni/ and examples/avro
 │   ├── src/
 │   │   ├── lib.rs                      # Server bindings generated from sdk/zerobus_service.proto
-│   │   ├── grpc/                       # Mock Zerobus gRPC server and policies
-│   │   └── stream/                     # Shared stream engine
+│   │   ├── stream/                     # Shared stream engine (ResponsePolicy seam)
+│   │   ├── grpc/                       # Mock Zerobus gRPC server + policies (ephemeral + persistent)
+│   │   └── flight/                     # Mock Arrow Flight server + policy (feature: arrow-flight)
 │   ├── build.rs
 │   └── Cargo.toml
 │
@@ -1677,9 +1677,10 @@ The opposite also works: `recovery(false).create_retries(n)` retries the first o
 
 ## Tests
 
-Integration tests live in the `tests/` crate and run against a lightweight mock Zerobus gRPC server.
+Integration tests live in the `tests/` crate and run against lightweight mock Zerobus servers: a gRPC server, and an Arrow Flight server behind the `arrow-flight` feature. Both run on the shared stream engine in `test-support/src/stream/`.
 
-- Mock server: `test-support/src/grpc/mod.rs`
+- gRPC mock: `test-support/src/grpc/mod.rs`
+- Arrow Flight mock (feature `arrow-flight`): `test-support/src/flight/`
 - Test suite: `tests/src/rust_tests.rs`
 
 Run tests with logs:

@@ -4,8 +4,7 @@
 //! Counters and captured bytes live in [`MockState`], shared by both services behind an
 //! `Arc`. Counters are global per mock instance.
 //!
-//! gRPC `EphemeralStream` uses the shared test-support engine with a reactive policy.
-//! Arrow Flight `DoPut` still has a separate implementation pending its engine extraction.
+//! gRPC `EphemeralStream` and Arrow Flight `DoPut` use the shared stream engine.
 
 use std::future::Future;
 use std::net::SocketAddr;
