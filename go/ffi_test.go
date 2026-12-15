@@ -3,7 +3,6 @@ package zerobus
 import (
 	"errors"
 	"runtime/cgo"
-	"strings"
 	"testing"
 )
 
@@ -224,7 +223,7 @@ func TestNewZerobusSdkWithOptionsRejectsInvalidUTF8ProducerID(t *testing.T) {
 
 func TestNewZerobusSdkWithOptionsRejectsInvalidProducerID(t *testing.T) {
 	zerr := producerIDBuildError(t, "team a")
-	if !strings.Contains(zerr.Message, "producer_id") {
+	if zerr.Message != "Invalid argument: producer_id contains the byte 0x20; only ASCII letters, digits and !#$%&'*+-.^_`|~/ are allowed." {
 		t.Errorf("unexpected message: %q", zerr.Message)
 	}
 }
