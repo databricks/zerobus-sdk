@@ -410,10 +410,17 @@ const _: () = assert!(STREAM_CONFIGURATION_OPTIONS_MIN_SIZE == 128);
 /// new field a default in `default_stream_configuration_options`, which fills
 /// fields a smaller caller struct does not cover. A new `bool` field also goes
 /// in the `bool_fields` list in `read_stream_configuration_options`. An
-/// appended field must start at or after the previous `sizeof`.
+/// appended field must start at or after the previous `sizeof`, and the struct
+/// must not end in tail padding (add an explicit reserved field instead), so
+/// `struct_size` tells the layouts apart.
 pub(crate) const STREAM_CONFIGURATION_OPTIONS_FIELDS_END: usize =
     std::mem::offset_of!(CStreamConfigurationOptions, max_ingest_payload_bytes)
         + std::mem::size_of::<u64>();
+
+// The struct ends at its last field, with no tail padding.
+const _: () = assert!(
+    std::mem::size_of::<CStreamConfigurationOptions>() == STREAM_CONFIGURATION_OPTIONS_FIELDS_END
+);
 
 /// Returns the default stream options that `zerobus_get_default_config` writes.
 pub(crate) fn default_stream_configuration_options() -> CStreamConfigurationOptions {
