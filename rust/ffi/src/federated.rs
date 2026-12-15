@@ -27,8 +27,9 @@ use crate::common::c_str_to_string;
 /// freed.
 ///
 /// The SDK zeroes the buffer and sets `struct_size` to its capacity, at most
-/// 4096 bytes. Write only complete fields covered by it. Set `struct_size` to the size written,
-/// at most the supplied size; leaving it unchanged claims the whole buffer.
+/// 4096 bytes. Write only complete fields covered by it. Set `struct_size` to
+/// the size written, at most the supplied size; leaving it unchanged means the
+/// full buffer was written.
 /// The minimum is the end of `is_retryable`. Invalid sizes fail permanently;
 /// cleanup uses only complete fields covered by the returned size, capped at
 /// the supplied buffer size.
@@ -41,7 +42,7 @@ pub struct CIdpToken {
     pub error_message: *mut c_char,
     /// Whether the failure is transient. A retryable failure is retried like a
     /// failed OAuth token request; a non-retryable one stops stream recovery.
-    /// Ignored on success.
+    /// Must be 0 or 1; ignored on success otherwise.
     pub is_retryable: bool,
 }
 
@@ -132,14 +133,6 @@ impl CallbackIdpTokenSupplier {
                 "CIdpToken.is_retryable is {retryable}; expected 0 or 1"
             )));
         }
-        unsafe {
-            ptr::write_bytes(
-                out.cast::<u8>().add(returned_size),
-                0,
-                buffer_size - returned_size,
-            )
-        };
-
         if let Some(message) = error_message {
             return Err(if retryable != 0 {
                 supplier_retryable_error(message)

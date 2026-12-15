@@ -364,8 +364,9 @@ typedef void (*HeadersProviderCallback)(void *user_data, struct CHeaders *out);
  * freed.
  *
  * The SDK zeroes the buffer and sets `struct_size` to its capacity, at most
- * 4096 bytes. Write only complete fields covered by it. Set `struct_size` to the size written,
- * at most the supplied size; leaving it unchanged claims the whole buffer.
+ * 4096 bytes. Write only complete fields covered by it. Set `struct_size` to
+ * the size written, at most the supplied size; leaving it unchanged means the
+ * full buffer was written.
  * The minimum is the end of `is_retryable`. Invalid sizes fail permanently;
  * cleanup uses only complete fields covered by the returned size, capped at
  * the supplied buffer size.
@@ -383,7 +384,7 @@ typedef struct CIdpToken {
   /**
    * Whether the failure is transient. A retryable failure is retried like a
    * failed OAuth token request; a non-retryable one stops stream recovery.
-   * Ignored on success.
+   * Must be 0 or 1; ignored on success otherwise.
    */
   bool is_retryable;
 } CIdpToken;
