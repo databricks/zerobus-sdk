@@ -52,9 +52,9 @@ pub const ZEROBUS_ARROW_COMPRESSION_ZSTD: i32 = 1;
 /// Zero-initialize the struct (`= {0}`), set `struct_size` to
 /// `sizeof(CArrowStreamConfigurationOptions)`, then call
 /// `zerobus_arrow_get_default_config` before changing fields. New fields are
-/// only appended. A size below the minimum, or a larger struct with non-zero
-/// unknown bytes, fails stream creation with a non-retryable error. Every
-/// `bool` field must hold 0 or 1.
+/// only appended. A size below the minimum or above 4096 bytes, or a larger
+/// struct with non-zero unknown bytes, fails stream creation with a
+/// non-retryable error. Every `bool` field must hold 0 or 1.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CArrowStreamConfigurationOptions {
@@ -1059,8 +1059,8 @@ pub extern "C" fn zerobus_arrow_stream_is_closed(stream: *mut CArrowStream) -> b
 /// sizeof(CArrowStreamConfigurationOptions)` first. `out` must point to at least
 /// `out->struct_size` writable bytes. Writes only those bytes, zeroes any part
 /// this library does not know, and leaves `struct_size` as set. Returns false
-/// and writes nothing when `out` is NULL or `struct_size` is below the minimum.
-/// Safe to call from any thread.
+/// and writes nothing when `out` is NULL or `struct_size` is below the minimum
+/// or above 4096 bytes. Safe to call from any thread.
 // Not wrapped in `ffi_guard`: copies constants into the caller's struct and
 // cannot panic.
 #[no_mangle]
