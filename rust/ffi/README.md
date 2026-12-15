@@ -163,7 +163,9 @@ Keep the stream handle valid while an operation starts. Once a blocking ingest,
 wait, flush, unacked-record read, or recreate call has taken its stream reference,
 `zerobus_stream_free` drops only the caller's reference. The call can finish.
 Call close only after every other call on this handle has returned (an async
-call: after its callback fires).
+call: after its callback fires). A `*_nowait` ingest keeps using the stream in a
+background task after it returns, and nothing signals when that task ends: do
+not call close while such a task may still run. #1129 removes these rules.
 Do not call `zerobus_stream_free`, or any other function on this handle,
 during a synchronous close or before an asynchronous close callback.
 This does not apply to Arrow or persistent stream handles.
