@@ -26,6 +26,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let sdk_handle = ZerobusSdk::builder()
         .endpoint(&config.server_endpoint)
         .unity_catalog_url(&config.workspace_url)
+        .producer_id("orders-writer")
         .build()?;
 
     let mut stream = sdk_handle
