@@ -580,7 +580,8 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
 
 /// Creates a JSON or protobuf stream using `auth`. For JSON, select JSON in
 /// `options` and pass a null descriptor. See `CStreamAuth` for ownership.
-/// The SDK must remain alive for the call; non-null input pointers must be valid.
+/// The SDK handle must be valid during this call; free must not race it.
+/// Non-null input pointers must be valid.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_auth(
     sdk: *mut CZerobusSdk,
@@ -608,7 +609,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth(
             }
         };
         let sdk_ref = match validate_sdk_ptr(sdk) {
-            Ok(sdk) => sdk,
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
                 write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return ptr::null_mut();
@@ -631,7 +632,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth(
                 None
             };
             let options = unsafe { read_stream_configuration_options(options)? };
-            build_stream_from_parts(sdk_ref, table_name, descriptor, auth, options).await
+            build_stream_from_parts(&sdk_ref, table_name, descriptor, auth, options).await
         });
         match res {
             Ok(stream) => {
@@ -648,9 +649,11 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth(
 
 /// Schedules stream creation using `auth`. Returns `true` once the request has
 /// been validated and scheduled; then calls `callback` exactly once on an
-/// internal thread. The SDK must remain alive until the callback. Non-null
-/// input pointers must be valid until this call returns. The callback and its
-/// user data must remain valid until invoked. See `CStreamAuth` for ownership.
+/// internal thread. The SDK handle must be valid during this call; free must
+/// not race its start. Free does not cancel pending creates, which may still
+/// return a stream. Non-null input pointers must be valid until this call
+/// returns. The callback and its user data must remain valid until invoked.
+/// See `CStreamAuth` for ownership.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
     sdk: *mut CZerobusSdk,
@@ -679,10 +682,13 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
                 return false;
             }
         };
-        if let Err(msg) = validate_sdk_ptr(sdk) {
-            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-            return false;
-        }
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
         let table_name_str = match unsafe { c_str_to_string(table_name) } {
             Ok(s) => s,
             Err(e) => {
@@ -710,20 +716,14 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
                 return false;
             }
         };
-        let sdk_ptr = SendPtr::new(sdk);
         let callback_user_data = SendPtr::new(callback_user_data);
-        // The callback can run and release `result` before the spawn returns.
+        // Written before the spawn: the callback can run on a runtime thread
+        // before this function returns, and the caller may release `result` in it.
         write_success_result(result);
         RUNTIME.spawn(async move {
-            let callback_result = match validate_sdk_ptr(sdk_ptr.get()) {
-                Ok(sdk_ref) => match build_stream_from_parts(
-                    sdk_ref,
-                    table_name_str,
-                    descriptor,
-                    auth,
-                    options,
-                )
-                .await
+            let callback_result =
+                match build_stream_from_parts(&sdk_ref, table_name_str, descriptor, auth, options)
+                    .await
                 {
                     Ok(stream) => {
                         invoke_create_stream_async_callback(
@@ -735,18 +735,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
                         return;
                     }
                     Err(err) => CResult::error(err),
-                },
-                Err(msg) => CResult {
-                    error_code: ZEROBUS_ERROR_INVALID_POINTER,
-                    grpc_code: -1,
-                    success: false,
-                    error_message: CString::new(msg)
-                        .unwrap_or_else(|_| CString::new("SDK pointer is invalid").unwrap())
-                        .into_raw(),
-                    is_retryable: false,
-                    ..CResult::zeroed()
-                },
-            };
+                };
             invoke_create_stream_async_callback(
                 callback,
                 ptr::null_mut(),
