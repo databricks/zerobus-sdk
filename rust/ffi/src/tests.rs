@@ -439,6 +439,78 @@ fn test_create_stream_options_struct_size_zero_rejected() {
 }
 
 #[test]
+fn test_create_stream_classifies_the_failed_input() {
+    extern "C" fn never_called(
+        _stream: *mut crate::CZerobusStream,
+        _result: *const CResult,
+        _user_data: *mut std::ffi::c_void,
+    ) {
+        panic!("a rejected create must not schedule its callback");
+    }
+
+    let table = CString::new("main.default.events").unwrap();
+    let bad_table = CString::from_vec_with_nul(b"\xff\0".to_vec()).unwrap();
+    let id = CString::new("client-id").unwrap();
+    let sdk = build_unreachable_sdk();
+
+    // The table name fails first. The NULL secret must not change its code.
+    let cases = [
+        (
+            &bad_table,
+            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            "Invalid argument: Invalid UTF-8 string.",
+            "Invalid UTF-8 string",
+        ),
+        (
+            &table,
+            crate::ZEROBUS_ERROR_INVALID_POINTER,
+            "Invalid argument: Null pointer passed.",
+            "Null pointer passed",
+        ),
+    ];
+    for (table_name, code, sync_message, async_message) in cases {
+        let mut sync_result = unwritten_result();
+        let stream = zerobus_sdk_create_stream(
+            sdk,
+            table_name.as_ptr(),
+            ptr::null(),
+            0,
+            id.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            &mut sync_result,
+        );
+        assert!(stream.is_null());
+        let mut async_result = unwritten_result();
+        let scheduled = zerobus_sdk_create_stream_async(
+            sdk,
+            table_name.as_ptr(),
+            ptr::null(),
+            0,
+            id.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            never_called,
+            ptr::null_mut(),
+            &mut async_result,
+        );
+        assert!(!scheduled);
+
+        for (result, expected) in [(sync_result, sync_message), (async_result, async_message)] {
+            assert!(!result.success);
+            assert!(!result.is_retryable);
+            assert_eq!((result.error_code, result.grpc_code), (code, -1));
+            let message = unsafe { CStr::from_ptr(result.error_message) }
+                .to_string_lossy()
+                .into_owned();
+            zerobus_free_error_message(result.error_message);
+            assert_eq!(message, expected);
+        }
+    }
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
 fn test_get_default_config_writes_only_struct_size_bytes() {
     let size = std::mem::size_of::<CStreamConfigurationOptions>();
     let defaults = default_stream_configuration_options();
