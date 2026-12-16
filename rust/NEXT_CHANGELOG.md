@@ -51,6 +51,7 @@
 
 ### Bug Fixes
 
+- Fixed `MultiplexedStream::close()` failing with "closed by server without errors" on streams with recovery disabled, when every record was acknowledged.
 - OAuth token endpoint responses with HTTP 408 (Request Timeout) or 429 (Too Many
   Requests) are now retried as transient failures instead of failing immediately as a
   non-retryable `InvalidUCTokenError`. They now return the new, retryable
