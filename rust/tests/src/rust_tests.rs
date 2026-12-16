@@ -882,6 +882,104 @@ mod stream_initialization_and_basic_lifecycle_tests {
         .await
     }
 
+    // The payload limit in the C options reaches the stream: a record one byte
+    // over it is rejected, and a record of exactly the limit is acked.
+    #[tokio::test]
+    async fn test_ffi_max_ingest_payload_bytes_limits_ingest(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ffi::CString;
+        use std::ptr;
+        use zerobus_ffi::{
+            zerobus_sdk_create_stream_with_headers_provider, zerobus_sdk_free, zerobus_stream_free,
+            zerobus_stream_ingest_json_record, CResult,
+        };
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_payload_limit".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        // The FFI blocks on its own runtime, so it runs off this test's runtime.
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let table = CString::new(TABLE_NAME).unwrap();
+            let too_large = CString::new(r#"{"id":1234567890}"#).unwrap();
+            let at_limit = CString::new(r#"{"id":123456789}"#).unwrap();
+            assert_eq!(
+                (too_large.as_bytes().len(), at_limit.as_bytes().len()),
+                (17, 16)
+            );
+            let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
+                success: false,
+                error_message: ptr::null_mut(),
+                is_retryable: false,
+            };
+
+            let sdk = build_ffi_sdk(&server_url, &mut result)?;
+            let mut options = crate::utils::ffi_default_config();
+            options.record_type = 2; // JSON
+            options.recovery = false;
+            options.has_max_ingest_payload_bytes = true;
+            options.max_ingest_payload_bytes = 16;
+            let stream = zerobus_sdk_create_stream_with_headers_provider(
+                sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                ffi_empty_headers,
+                ptr::null_mut(),
+                None,
+                &options,
+                &mut result,
+            );
+            if stream.is_null() {
+                let error = take_ffi_result_error(&mut result);
+                zerobus_sdk_free(sdk);
+                return Err(format!("create: {error:?}"));
+            }
+
+            let offset = zerobus_stream_ingest_json_record(stream, too_large.as_ptr(), &mut result);
+            let (success, retryable, code) =
+                (result.success, result.is_retryable, result.error_code);
+            let message = take_ffi_result_error(&mut result).unwrap_or_default();
+            assert_eq!(offset, -1);
+            assert_eq!(
+                (success, retryable, code),
+                (false, false, zerobus_ffi::ZEROBUS_ERROR_INVALID_ARGUMENT)
+            );
+            assert!(
+                message.contains(
+                    "Ingest payload too large: 17 bytes exceeds the configured limit of 16 bytes"
+                ),
+                "{message}"
+            );
+            // The next offset must still be zero: the rejected call queued nothing.
+            let outcome = ffi_ingest_flush_close(stream, &at_limit, &mut result);
+
+            zerobus_stream_free(stream);
+            zerobus_sdk_free(sdk);
+            outcome
+        })
+        .await??;
+
+        assert_eq!(mock_server.get_create_requests().await.len(), 1);
+        Ok(())
+    }
+
     // Drives the C ABI against the mock server: the token handed to the FFI entry
     // point is the bearer token the server sees, and the handle ingests and flushes.
     #[tokio::test]
