@@ -56,7 +56,12 @@
   blank value means no producer id, and the last call wins. A value longer
   than 128 bytes or with a character outside ASCII letters, digits and
   ``!#$%&'*+-.^_`|~/`` is rejected by `build()` with
-  `ZerobusError::InvalidArgument`. The default `user-agent` is unchanged.
+  `ZerobusError::InvalidArgument`. If a headers provider also sends a
+  `producer/` token, the server uses the provider's token, because the provider
+  value comes first in the header
+  ([#1221](https://github.com/databricks/zerobus-sdk/issues/1221)). `build()`
+  also fails if a producer id is set and the application name is not ASCII. The
+  default `user-agent` is unchanged.
 
 ### Bug Fixes
 
