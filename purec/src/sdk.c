@@ -168,6 +168,87 @@ zerobus_sdk_builder_set_application_name(zerobus_sdk_builder_t *builder,
     return ZEROBUS_STATUS_OK;
 }
 
+/* Unicode White_Space, the set Rust's char::is_whitespace and Go's
+ * unicode.IsSpace use. */
+static bool is_unicode_space(uint32_t cp)
+{
+    switch (cp) {
+    case 0x0020:
+    case 0x0085:
+    case 0x00a0:
+    case 0x1680:
+    case 0x2028:
+    case 0x2029:
+    case 0x202f:
+    case 0x205f:
+    case 0x3000:
+        return true;
+    default:
+        return (cp >= 0x0009 && cp <= 0x000d) || (cp >= 0x2000 && cp <= 0x200a);
+    }
+}
+
+/* Returns the byte length of the whitespace code point at the start of p, or
+ * 0 if p does not start with one. Invalid UTF-8 is not whitespace. Every
+ * whitespace code point fits in at most 3 bytes. */
+static size_t leading_space_len(const unsigned char *p, size_t len)
+{
+    uint32_t cp;
+    size_t n;
+    if (len == 0) {
+        return 0;
+    }
+    if (p[0] < 0x80) {
+        cp = p[0];
+        n = 1;
+    } else if (p[0] >= 0xc2 && p[0] <= 0xdf && len >= 2 &&
+               (p[1] & 0xc0) == 0x80) {
+        cp = ((uint32_t)(p[0] & 0x1f) << 6) | (p[1] & 0x3f);
+        n = 2;
+    } else if ((p[0] & 0xf0) == 0xe0 && len >= 3 && (p[1] & 0xc0) == 0x80 &&
+               (p[2] & 0xc0) == 0x80) {
+        cp = ((uint32_t)(p[0] & 0x0f) << 12) | ((uint32_t)(p[1] & 0x3f) << 6) |
+             (p[2] & 0x3f);
+        if (cp < 0x800) {
+            return 0;
+        }
+        n = 3;
+    } else {
+        return 0;
+    }
+    return is_unicode_space(cp) ? n : 0;
+}
+
+/* Like zb_trim_whitespace, but trims Unicode whitespace, as the Rust core
+ * does for the producer id. */
+static zerobus_string_view_t trim_unicode_whitespace(zerobus_string_view_t view)
+{
+    if (view.data == NULL) {
+        return view;
+    }
+    size_t n;
+    while ((n = leading_space_len((const unsigned char *)view.data, view.len)) >
+           0) {
+        view.data += n;
+        view.len -= n;
+    }
+    for (;;) {
+        size_t trailing = 0;
+        for (n = 1; n <= 3 && n <= view.len; n++) {
+            const unsigned char *last =
+                (const unsigned char *)view.data + view.len - n;
+            if (leading_space_len(last, n) == n) {
+                trailing = n;
+                break;
+            }
+        }
+        if (trailing == 0) {
+            return view;
+        }
+        view.len -= trailing;
+    }
+}
+
 zerobus_status_t
 zerobus_sdk_builder_set_producer_id(zerobus_sdk_builder_t *builder,
                                     zerobus_string_view_t producer_id,
@@ -177,7 +258,7 @@ zerobus_sdk_builder_set_producer_id(zerobus_sdk_builder_t *builder,
     if (status != ZEROBUS_STATUS_OK) {
         return status;
     }
-    zerobus_string_view_t id = zb_trim_whitespace(producer_id);
+    zerobus_string_view_t id = trim_unicode_whitespace(producer_id);
     if (id.len == 0) {
         free(builder->producer_id);
         builder->producer_id = NULL;

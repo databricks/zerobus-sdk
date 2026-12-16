@@ -313,9 +313,9 @@ static void test_sdk_user_agent(void)
     }
 }
 
-/* Surrounding ASCII whitespace is trimmed from the producer id. Other
- * whitespace, such as a no-break space, is not trimmed and is rejected. */
-static void test_sdk_producer_id_trims_ascii_whitespace(void)
+/* Surrounding whitespace, Unicode included, is trimmed from the producer id.
+ * Whitespace inside the id is still rejected. */
+static void test_sdk_producer_id_trims_whitespace(void)
 {
     zerobus_error_t *err = NULL;
     zerobus_sdk_builder_t *b = new_user_agent_builder();
@@ -324,9 +324,19 @@ static void test_sdk_producer_id_trims_ascii_whitespace(void)
         b, sv(" \t\v\f\r\nteam/app-1 \n"), NULL));
     check_user_agent(b, "producer/team/app-1");
 
-    CHECK_EQ_INT(
-        zerobus_sdk_builder_set_producer_id(b, sv("\xc2\xa0team/app-1"), &err),
-        ZEROBUS_STATUS_INVALID_ARGUMENT);
+    /* Leading U+00A0 (no-break space), trailing U+3000 (ideographic space). */
+    CHECK_OK(
+        zerobus_sdk_builder_set_producer_id(b, sv("\xc2\xa0orders"), NULL));
+    check_user_agent(b, "producer/orders");
+    CHECK_OK(
+        zerobus_sdk_builder_set_producer_id(b, sv("orders\xe3\x80\x80"), NULL));
+    check_user_agent(b, "producer/orders");
+
+    CHECK_EQ_INT(zerobus_sdk_builder_set_producer_id(b,
+                                                     sv("ord\xc2\xa0"
+                                                        "ers"),
+                                                     &err),
+                 ZEROBUS_STATUS_INVALID_ARGUMENT);
     CHECK(err != NULL &&
           zb_view_equals(zerobus_error_message(err),
                          "producer_id contains the byte 0xc2; only ASCII "
@@ -736,7 +746,7 @@ int main(void)
     test_sdk_tls_context();
     test_sdk_endpoint_parts();
     test_sdk_user_agent();
-    test_sdk_producer_id_trims_ascii_whitespace();
+    test_sdk_producer_id_trims_whitespace();
     test_sdk_producer_id_blank_clears();
     test_sdk_producer_id_accepts_every_allowed_byte();
     test_sdk_producer_id_rejects_invalid();

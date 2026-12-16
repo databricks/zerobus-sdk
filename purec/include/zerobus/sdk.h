@@ -47,7 +47,7 @@ zerobus_sdk_builder_set_application_name(zerobus_sdk_builder_t *builder,
  * "producer/<id>" product in the user-agent header, right after the SDK prefix
  * and before the application name:
  * "zerobus-sdk-c/<version>[ producer/<id>][ <application name>]".
- * Surrounding ASCII whitespace is trimmed, and a blank id clears it. After
+ * Surrounding Unicode whitespace is trimmed, and a blank id clears it. After
  * trimming, the id must be at most 128 bytes, and each byte an ASCII letter
  * or digit or one of !#$%&'*+-.^_`|~/; otherwise this returns
  * ZEROBUS_STATUS_INVALID_ARGUMENT and keeps the earlier id. A headers provider

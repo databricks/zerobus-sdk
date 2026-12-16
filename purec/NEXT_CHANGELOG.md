@@ -33,7 +33,8 @@
   product in the user-agent header, after the SDK prefix and before the application name.
   It returns `ZEROBUS_STATUS_INVALID_ARGUMENT` and keeps the earlier id if the trimmed id
   is longer than 128 bytes or holds a byte outside ASCII letters, digits and
-  ``!#$%&'*+-.^_`|~/``. A blank id clears it.
+  ``!#$%&'*+-.^_`|~/``. Surrounding Unicode whitespace is trimmed, and a blank id
+  clears it.
 
 ### Bug Fixes
 
