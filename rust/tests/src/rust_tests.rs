@@ -5453,6 +5453,13 @@ mod failure_scenarios_tests {
                 1,
                 "a mid-stream FailedPrecondition must not trigger a reconnect"
             );
+            let unacked = stream.get_unacked_records().await?.collect::<Vec<_>>();
+            assert!(
+                matches!(unacked.as_slice(),
+                    [databricks_zerobus_ingest_sdk::EncodedRecord::Proto(payload)]
+                        if payload.as_slice() == b"rejected"),
+                "the rejected record must stay retrievable, got {unacked:?}"
+            );
 
             Ok(())
         }
