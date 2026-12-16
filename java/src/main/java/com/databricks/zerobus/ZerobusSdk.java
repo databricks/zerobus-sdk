@@ -215,6 +215,7 @@ public class ZerobusSdk implements AutoCloseable {
    *     was built without the {@code testing} feature)
    */
   static ZerobusSdk forTestingNoTls(String serverEndpoint) throws ZerobusException {
+    syncNativeLogLevel();
     long handle = nativeCreateNoTls(serverEndpoint);
     if (handle == 0) {
       throw new ZerobusException("Failed to create native SDK instance");
@@ -1313,7 +1314,7 @@ public class ZerobusSdk implements AutoCloseable {
 
   // Runs before native creation so events emitted during it use the current core log level.
   private static void syncNativeLogLevel() {
-    NativeLogBridge.refreshLevel();
+    NativeLoader.refreshNativeLogLevel();
   }
 
   // Native methods implemented in Rust

@@ -64,7 +64,17 @@ public final class NativeLoader {
       logger.error("Failed to load native library", t);
     }
     if (loaded) {
+      refreshNativeLogLevel();
+    }
+  }
+
+  static void refreshNativeLogLevel() {
+    try {
       NativeLogBridge.refreshLevel();
+    } catch (VirtualMachineError | ThreadDeath fatal) {
+      throw fatal;
+    } catch (Throwable failure) {
+      // Logging is best effort, including bridge class initialization.
     }
   }
 
@@ -201,12 +211,19 @@ public final class NativeLoader {
   }
 
   private static String getPackageName(Class<?> type) {
-    String className = type.getName();
-    int packageEnd = className.lastIndexOf('.');
-    if (packageEnd < 0) {
-      throw new UnsatisfiedLinkError("NativeLoader must be in a named package");
+    return PackageName.fromBinaryName(type.getName()).replace('.', '/');
+  }
+
+  static final class PackageName {
+    private PackageName() {}
+
+    static String fromBinaryName(String className) {
+      int packageEnd = className.lastIndexOf('.');
+      if (packageEnd < 0) {
+        throw new UnsatisfiedLinkError("NativeLoader must be in a named package");
+      }
+      return className.substring(0, packageEnd);
     }
-    return className.substring(0, packageEnd).replace('.', '/');
   }
 
   private static String defaultPackageName() {

@@ -19,9 +19,28 @@ public final class LegacyAbiProbeRunner {
     try (URLClassLoader loader =
         new URLClassLoader(
             urls.toArray(new URL[0]), ClassLoader.getSystemClassLoader().getParent())) {
-      Class<?> legacyLoader = loader.loadClass("com.databricks.zerobus.NativeLoader");
+      Class<?> nativeLoader = loader.loadClass("com.databricks.zerobus.NativeLoader");
+      if ("--broken-bridge".equals(args[1])) {
+        if (!(Boolean) nativeLoader.getMethod("isLoaded").invoke(null)) {
+          throw new AssertionError(
+              "Bridge initialization failure prevented native loading",
+              (Throwable) nativeLoader.getMethod("getLoadError").invoke(null));
+        }
+        nativeLoader.getMethod("ensureLoaded").invoke(null);
+        Class<?> sdkClass = loader.loadClass("com.databricks.zerobus.ZerobusSdk");
+        try (AutoCloseable sdk =
+            (AutoCloseable)
+                sdkClass
+                    .getConstructor(String.class, String.class)
+                    .newInstance("https://endpoint.example.com", "https://workspace.example.com")) {
+          if (sdk == null) {
+            throw new AssertionError("SDK creation returned null");
+          }
+        }
+        return;
+      }
       try {
-        legacyLoader.getMethod("load", String.class).invoke(null, args[1]);
+        nativeLoader.getMethod("load", String.class).invoke(null, args[1]);
         throw new AssertionError("old ABI unexpectedly accepted the library");
       } catch (InvocationTargetException failure) {
         Throwable cause = failure.getCause();

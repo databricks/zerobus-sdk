@@ -33,6 +33,24 @@ class NativeLogLevelFailureTest {
   }
 
   @Test
+  void bridgeInitializationFailureDoesNotBreakLoadOrCreation(@TempDir Path temp) throws Exception {
+    assumeTrue(NativeLoader.isLoaded(), "Native library not available");
+    Path source = temp.resolve("com/databricks/zerobus/NativeLogBridge.java");
+    Files.createDirectories(source.getParent());
+    String brokenBridge =
+        "package com.databricks.zerobus; final class NativeLogBridge {"
+            + "static { if (true) throw new RuntimeException(\"bridge initialization failed\"); }"
+            + "static void refreshLevel() {}"
+            + "private static native void nativeSetLogLevel(int level); }";
+    Files.write(source, brokenBridge.getBytes(StandardCharsets.UTF_8));
+    assertEquals(
+        0,
+        ToolProvider.getSystemJavaCompiler()
+            .run(null, null, null, "-d", temp.toString(), source.toString()));
+    runChild(LegacyAbiProbeRunner.class, temp.toString(), "--broken-bridge");
+  }
+
+  @Test
   void legacyAbiCheckDoesNotInitializeLogBridge(@TempDir Path temp) throws Exception {
     assumeTrue(NativeLoader.isLoaded(), "Native library not available");
     URL library =

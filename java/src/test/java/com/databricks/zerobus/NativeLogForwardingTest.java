@@ -2,6 +2,7 @@ package com.databricks.zerobus;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -118,6 +119,23 @@ class NativeLogForwardingTest {
       NativeTestHelper.nativeTestEmitLog(4, "builder debug event");
       assertEquals(Level.DEBUG, awaitMessage("builder debug event").getLevel());
     }
+  }
+
+  @Test
+  void plaintextCreationRefreshesNativeLogLevel() throws InterruptedException {
+    core.setLevel(Level.OFF);
+    NativeLogBridge.refreshLevel();
+    assertFalse(NativeTestHelper.nativeTestIsDebugLogEnabled());
+    core.setLevel(Level.DEBUG);
+
+    try (ZerobusSdk sdk = ZerobusSdk.forTestingNoTls("http://127.0.0.1:1")) {
+      assertNotNull(sdk);
+    } catch (ZerobusException error) {
+      assertTrue(error.getMessage().contains("built without the `testing` feature"));
+    }
+    assertTrue(NativeTestHelper.nativeTestIsDebugLogEnabled());
+    NativeTestHelper.nativeTestEmitLog(4, "plaintext debug event");
+    assertEquals(Level.DEBUG, awaitMessage("plaintext debug event").getLevel());
   }
 
   @Test

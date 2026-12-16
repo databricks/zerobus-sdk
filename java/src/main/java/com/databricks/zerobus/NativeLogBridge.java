@@ -19,7 +19,7 @@ import org.slf4j.LoggerFactory;
  * created.
  */
 final class NativeLogBridge {
-  static final String ROOT_LOGGER = NativeLogBridge.class.getPackage().getName() + ".core";
+  static final String ROOT_LOGGER = rootLoggerName(NativeLogBridge.class.getName());
 
   private static final String FORWARDER_THREAD_NAME = "zerobus-native-log-forwarder";
 
@@ -92,6 +92,10 @@ final class NativeLogBridge {
     } catch (RuntimeException e) {
       // A failing appender must not break the forwarder.
     }
+  }
+
+  static String rootLoggerName(String className) {
+    return NativeLoader.PackageName.fromBinaryName(className) + ".core";
   }
 
   static String loggerName(String target) {
