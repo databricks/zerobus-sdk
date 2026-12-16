@@ -86,9 +86,10 @@ export declare class ZerobusSdk extends NativeZerobusSdk {
    * already have reached the server, so replay can duplicate them.
    *
    * @param tableProperties - The target table and optional schema, as for `createStream`.
-   * @param token - The personal access token. An empty token, or one that is not a valid HTTP
-   *   header value (for example, one containing CR or LF), is rejected before connecting with
-   *   a fixed message that omits the token.
+   * @param token - The personal access token. An empty or whitespace-only token, or one that
+   *   is not a valid HTTP header value (for example, one containing CR or LF), is rejected
+   *   before connecting with a fixed message that omits the token. The SDK does not trim the
+   *   token.
    * @param options - Optional stream configuration, as for `createStream`.
    */
   createStreamWithPersonalAccessToken(tableProperties: TableProperties, token: string, options?: StreamConfigurationOptions | undefined | null): Promise<ZerobusStream>

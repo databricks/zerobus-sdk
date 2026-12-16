@@ -114,5 +114,5 @@
   the `OAuthToken` class (`accessToken`, `expiresAt`), which `util.inspect` prints
   with the access token redacted.
 - Added `ZerobusSdk.createStreamWithPersonalAccessToken(tableProperties, token, options?)`,
-  returning a `ZerobusStream`. It rejects an empty token before connecting (Private
-  Preview, requires the `pat-auth` Cargo feature).
+  returning a `ZerobusStream`. It rejects an empty or whitespace-only token before
+  connecting (Private Preview, requires the `pat-auth` Cargo feature).

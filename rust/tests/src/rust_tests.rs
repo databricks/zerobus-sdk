@@ -7721,6 +7721,42 @@ mod stream_builder_tests {
             .validate();
         assert!(result.is_ok());
     }
+
+    #[tokio::test]
+    async fn test_blank_personal_access_token_fails_before_connecting() {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await.unwrap();
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()
+            .unwrap();
+
+        for token in ["", " ", "\t\r\n"] {
+            let Err(error) = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .personal_access_token(token)
+                .json()
+                .recovery(false)
+                .build()
+                .await
+            else {
+                panic!("{token:?} was accepted");
+            };
+            assert!(!error.is_retryable(), "{token:?}");
+            assert!(
+                matches!(&error, ZerobusError::InvalidArgument(message)
+                    if message == "personal access token must not be empty"),
+                "{token:?}: {error:?}"
+            );
+        }
+
+        assert_eq!(mock_server.get_connection_count().await, 0);
+        assert!(mock_server.get_auth_headers().await.is_empty());
+    }
 }
 
 /// `create_retries` bounds only the first open of a gRPC stream, `recreate_stream`

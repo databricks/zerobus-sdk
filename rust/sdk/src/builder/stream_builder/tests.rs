@@ -487,25 +487,55 @@ async fn personal_access_token_resolves_to_pat_provider() {
 #[tokio::test]
 async fn empty_personal_access_token_is_rejected() {
     let sdk = test_sdk();
-    let builder = || {
-        sdk.stream_builder()
-            .table("t")
-            .personal_access_token("")
-            .json()
-    };
+    for token in ["", " ", "\t\r\n"] {
+        let builder = || {
+            sdk.stream_builder()
+                .table("t")
+                .personal_access_token(token)
+                .json()
+        };
+        // Nothing listens on the test endpoint, so a connection attempt would
+        // fail with a different error.
+        let assert_rejected = |result: ZerobusResult<()>| {
+            let Err(error) = result else {
+                panic!("{token:?} was accepted");
+            };
+            assert!(!error.is_retryable(), "{token:?}");
+            assert!(
+                matches!(&error, ZerobusError::InvalidArgument(message)
+                    if message == "personal access token must not be empty"),
+                "{token:?}: {error:?}"
+            );
+        };
 
-    assert!(matches!(
-        builder().validate(),
-        Err(ZerobusError::InvalidArgument(_))
-    ));
-    assert!(matches!(
-        builder().build().await,
-        Err(ZerobusError::InvalidArgument(_))
-    ));
-    assert!(matches!(
-        builder().multiplexed(2).validate(),
-        Err(ZerobusError::InvalidArgument(_))
-    ));
+        assert_rejected(builder().validate());
+        assert_rejected(builder().build().await.map(|_| ()));
+        assert_rejected(builder().multiplexed(2).validate());
+        assert_rejected(builder().multiplexed(2).build().await.map(|_| ()));
+    }
+}
+
+#[cfg(feature = "pat-auth")]
+#[tokio::test]
+async fn personal_access_token_with_surrounding_whitespace_is_sent_as_given() {
+    let sdk = test_sdk();
+    let token = format!(" {TEST_PAT}\t");
+    let builder = sdk
+        .stream_builder()
+        .table("t")
+        .personal_access_token(token.as_str())
+        .json();
+    builder
+        .validate()
+        .expect("a token with content is accepted");
+
+    assert_eq!(
+        resolved_headers(&builder)
+            .await
+            .get("authorization")
+            .unwrap(),
+        &format!("Bearer {token}")
+    );
 }
 
 #[cfg(feature = "pat-auth")]

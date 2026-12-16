@@ -766,7 +766,8 @@ for record in records {
 stream.flush().await?; // wait once for all pending acknowledgments
 ```
 
-An empty token is rejected with `ZerobusError::InvalidArgument`. Of `.oauth(...)`,
+An empty or whitespace-only token is rejected with `ZerobusError::InvalidArgument`
+before connecting. The SDK does not trim the token. Of `.oauth(...)`,
 `.federated_auth(...)`, `.personal_access_token(...)`, and `.headers_provider(...)`, the
 last call wins. The token never appears in `Debug` output. `PersistentStreamBuilder` has
 the same method (with the `eos` feature too), and `PatHeadersProvider` is available for use

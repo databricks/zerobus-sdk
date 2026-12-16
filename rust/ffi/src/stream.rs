@@ -524,7 +524,7 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
 /// define `ZEROBUS_PAT_AUTH` before including `zerobus.h` to declare it.
 ///
 /// `token` is copied before this function returns; the caller keeps ownership
-/// of it. An empty token fails with a non-retryable error.
+/// of it. An empty or whitespace-only token fails with a non-retryable error.
 ///
 /// # Safety
 /// `sdk` must be a valid, unfreed SDK handle. `table_name` and `token` must be
@@ -635,8 +635,8 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
 /// define `ZEROBUS_PAT_AUTH` before including `zerobus.h` to declare it.
 ///
 /// `token` is copied before this function returns; the caller keeps ownership
-/// of it. An empty token is reported through the callback as a non-retryable
-/// error.
+/// of it. An empty or whitespace-only token is reported through the callback as
+/// a non-retryable error.
 ///
 /// # Safety
 /// `sdk` must be a valid, unfreed SDK handle during this call.

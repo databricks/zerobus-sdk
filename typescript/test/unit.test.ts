@@ -863,18 +863,24 @@ describe('Personal access token authentication (Private Preview)', () => {
                 assert.strictEqual(typeof Sdk.prototype.createStreamWithPersonalAccessToken, 'function');
             });
 
-            it('rejects an empty token before connecting', async () => {
-                const err = await rejectionOf(() =>
-                    newSdk().createStreamWithPersonalAccessToken(tableProperties, '', options)
-                );
-                assert.match(err.message, /personal access token must not be empty/);
-                if (entry === 'wrapper') {
-                    // The core rejects an empty token with InvalidArgument, so the wrapper
-                    // must decode the cold-path marker into isRetryable: false.
-                    assert.strictEqual(err.isRetryable, false);
-                    assert.doesNotMatch(err.message, /ZBRETRYABLE/);
-                }
-            });
+            for (const [kind, token] of [
+                ['an empty token', ''],
+                ['a space-only token', ' '],
+                ['a tab, CR and LF token', '\t\r\n'],
+            ] as const) {
+                it(`rejects ${kind} before connecting`, async () => {
+                    const err = await rejectionOf(() =>
+                        newSdk().createStreamWithPersonalAccessToken(tableProperties, token, options)
+                    );
+                    assert.match(err.message, /personal access token must not be empty/);
+                    if (entry === 'wrapper') {
+                        // The core rejects such a token with InvalidArgument, so the wrapper
+                        // must decode the cold-path marker into isRetryable: false.
+                        assert.strictEqual(err.isRetryable, false);
+                        assert.doesNotMatch(err.message, /ZBRETRYABLE/);
+                    }
+                });
+            }
 
             it('passes a non-empty token on to stream creation without exposing it', async () => {
                 const err = await rejectionOf(() =>
