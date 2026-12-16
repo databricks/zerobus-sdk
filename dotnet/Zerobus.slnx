@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/examples/">
     <Project Path="examples/JsonBatch/JsonBatch.csproj" />
+    <Project Path="examples/JsonPat/JsonPat.csproj" />
     <Project Path="examples/JsonSingle/JsonSingle.csproj" />
     <Project Path="examples/ProtoSingle/ProtoSingle.csproj" />
   </Folder>
