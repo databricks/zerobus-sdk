@@ -14,9 +14,11 @@
   Shading section.
 - Native core log events (connection failures, recovery attempts, token refreshes, server
   errors) are now forwarded to SLF4J under `com.databricks.zerobus.core`, followed by the Rust
-  module path. Core events are filtered by the effective level of that logger. The level is
+  module path; relocated copies use their relocated package as the prefix. Core events are filtered
+  by the effective level of that logger. The level is
   inherited, so a root logger at DEBUG, including Logback without a configuration file, enables
-  core DEBUG output, including per-record events. Use DEBUG for troubleshooting and set
+  core DEBUG output. Per-record ingest events are at TRACE. Use DEBUG or TRACE for troubleshooting
+  and set
   `com.databricks.zerobus.core` to INFO for routine use. The `zerobus-native-log-forwarder` daemon
   starts when logging is enabled and has no periodic idle wakeups. Bounded queue admission does
   not wait; admitted events are formatted on the emitting thread. See the Logging section of the

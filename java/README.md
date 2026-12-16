@@ -172,8 +172,8 @@ Classloader fallback follows the classloader's normal resource ordering. Make su
 SDK's native resource rather than an incompatible parent copy; separate classloaders do not change
 parent-first resource ordering.
 
-Java SDK 1.11.0 requires JNI ABI 6 exactly. If you supply a native library through
-`java.library.path`, replace it with a matching ABI 6 build before upgrading, or remove it from the
+Java SDK 1.11.0 requires JNI ABI 7 exactly. If you supply a native library through
+`java.library.path`, replace it with a matching ABI 7 build before upgrading, or remove it from the
 path so the JAR's bundled library is used.
 
 ## Quick Start User Guide
@@ -1437,13 +1437,13 @@ Native core events are logged under `com.databricks.zerobus.core`, described bel
 
 ### Native Core Logs
 
-The native Rust core logs its own events, such as connection failures, recovery attempts, token refreshes, and server errors. The SDK forwards these to SLF4J under `com.databricks.zerobus.core`, followed by the Rust module path. For example, Arrow Flight stream events use `com.databricks.zerobus.core.stream.arrow`. Events from the native JNI layer use the same namespace, so a JNI module and an SDK module with the same name share one logger.
+The native Rust core logs its own events, such as connection failures, recovery attempts, token refreshes, and server errors. The SDK forwards these to SLF4J under `com.databricks.zerobus.core`, followed by the Rust module path. For example, Arrow Flight stream events use `com.databricks.zerobus.core.stream.arrow`. Events from the native JNI layer use the same namespace, so a JNI module and an SDK module with the same name share one logger. A relocated SDK uses its relocated package as the logger prefix; for example, relocating to `example.zerobus` gives `example.zerobus.core.stream.arrow`. Configure each copy's core logger separately.
 
-Keep `com.databricks.zerobus.core` at INFO for routine use. DEBUG includes per-record events and is intended for troubleshooting. Its level inherits from the logging configuration, so a root logger at DEBUG enables core DEBUG output too. This includes Logback's default configuration when no configuration file is present. Set `com.databricks.zerobus.core` to INFO to suppress core DEBUG output.
+Keep `com.databricks.zerobus.core` at INFO for routine use. TRACE includes per-record ingest events and is intended for detailed troubleshooting. Its level inherits from the logging configuration, so a root logger at DEBUG enables core DEBUG output too. This includes Logback's default configuration when no configuration file is present. Set `com.databricks.zerobus.core` to INFO to suppress core DEBUG output.
 
 There are two filters. The native ceiling is read from the effective level of `com.databricks.zerobus.core` after the library loads and each time a `ZerobusSdk` is created. Changing the level refreshes that ceiling at the next SDK creation. SLF4J applies its own effective logger levels when an event is delivered, so lowering an SLF4J level suppresses delivery immediately even while the native ceiling still permits formatting those events. Raising the SLF4J level cannot enable events above the native ceiling until the next SDK creation.
 
-Core events go through a bounded queue to a daemon thread named `zerobus-native-log-forwarder`. Admission reserves capacity without waiting for another thread; when the queue is full, events are dropped before formatting and the forwarder reports the number dropped as a WARN. Formatting admitted events runs and may allocate on the emitting thread, adding work to ingestion. The daemon starts on the first level push above OFF and blocks without periodic idle wakeups. If drops are pending, it wakes to report them even if no more events arrive. If the forwarder cannot start, native logging stays off for the rest of the process.
+Core events go through a bounded queue to a daemon thread named `zerobus-native-log-forwarder`. Admission reserves capacity without waiting for another thread; when the queue is full, events are dropped before formatting and the forwarder reports the number dropped as a WARN. Formatting admitted events runs and may allocate on the emitting thread, adding work to ingestion. Each loaded SDK library instance has its own subscriber, queue, level gate, and forwarder. The daemon starts on the first level push above OFF and blocks without periodic idle wakeups. If drops are pending, it wakes to report them even if no more events arrive. If the forwarder cannot start, native logging stays off for the lifetime of that library instance.
 
 The queue limit counts events rather than bytes, and messages are not truncated. To avoid additional per-span field storage, span fields are not automatically included in forwarded events; only fields recorded on each event are forwarded.
 
