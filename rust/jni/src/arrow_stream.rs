@@ -480,7 +480,6 @@ mod tests;
 /// ```java
 /// private native StreamStats nativeGetStats(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusArrowStream_nativeGetStats<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,

@@ -36,7 +36,7 @@ pub struct CachedClasses {
     pub encoded_batch_class: GlobalRef,
     /// The SDK's `CallbackExceptionLogger` class.
     pub callback_exception_logger_class: GlobalRef,
-    /// `com.databricks.zerobus.StreamStats`
+    /// The SDK's `StreamStats` class.
     pub stream_stats_class: GlobalRef,
 }
 

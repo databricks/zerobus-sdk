@@ -1,4 +1,4 @@
-//! Conversion of `StreamStats` snapshots into `com.databricks.zerobus.StreamStats`.
+//! Conversion of `StreamStats` snapshots into Java `StreamStats`.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
