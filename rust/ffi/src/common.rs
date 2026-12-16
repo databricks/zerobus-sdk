@@ -212,13 +212,13 @@ impl CResult {
         }
     }
 
-    /// Classify null input pointers separately from other invalid arguments.
-    pub(crate) fn error_with_pointers(err: ZerobusError, pointers: &[*const c_char]) -> Self {
+    /// Error for the check of one input: an invalid argument becomes
+    /// `ZEROBUS_ERROR_INVALID_POINTER` when that input is NULL. Call it at the
+    /// check that failed, so a NULL input elsewhere can't change the code.
+    pub(crate) fn input_error(err: ZerobusError, is_null: bool) -> Self {
         let mut result = Self::error(err);
-        if result.error_code == ZEROBUS_ERROR_INVALID_ARGUMENT
-            && pointers.iter().any(|p| p.is_null())
-        {
-            result.error_code = ZEROBUS_ERROR_INVALID_POINTER;
+        if result.error_code == ZEROBUS_ERROR_INVALID_ARGUMENT {
+            result.error_code = input_error_code(is_null);
         }
         result
     }
@@ -367,6 +367,17 @@ pub(crate) unsafe fn c_str_to_string(c_str: *const c_char) -> Result<String, &'s
         .to_str()
         .map(|s| s.to_string())
         .map_err(|_| "Invalid UTF-8 string")
+}
+
+/// Read a required C string. A failure carries its own error code:
+/// `ZEROBUS_ERROR_INVALID_POINTER` for NULL, else invalid argument.
+pub(crate) unsafe fn required_c_str(c_str: *const c_char) -> Result<String, CResult> {
+    c_str_to_string(c_str).map_err(|e| {
+        CResult::input_error(
+            ZerobusError::InvalidArgument(e.to_string()),
+            c_str.is_null(),
+        )
+    })
 }
 
 /// Smallest `struct_size` accepted for `CStreamConfigurationOptions`: the end

@@ -216,14 +216,14 @@ unsafe fn parse_open_request(
     descriptor_proto_len: usize,
     resume_stream_id: *const c_char,
     options: *const CStreamConfigurationOptions,
-) -> ZerobusResult<PersistentOpenRequest> {
-    let table_name = c_str_to_string(table_name).map_err(invalid_argument)?;
+) -> Result<PersistentOpenRequest, CResult> {
+    let table_name = required_c_str(table_name)?;
 
     let descriptor_proto = if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0 {
         let bytes = std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len);
         Some(
             prost_types::DescriptorProto::decode(bytes)
-                .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?,
+                .map_err(|e| CResult::error(ZerobusError::InvalidArgument(e.to_string())))?,
         )
     } else {
         None
@@ -232,14 +232,17 @@ unsafe fn parse_open_request(
     let resume_stream_id = if resume_stream_id.is_null() {
         None
     } else {
-        let id = c_str_to_string(resume_stream_id).map_err(invalid_argument)?;
+        let id =
+            c_str_to_string(resume_stream_id).map_err(|e| CResult::error(invalid_argument(e)))?;
         if id.is_empty() {
-            return Err(invalid_argument("resume_stream_id must not be empty"));
+            return Err(CResult::error(invalid_argument(
+                "resume_stream_id must not be empty",
+            )));
         }
         Some(id)
     };
 
-    let options = read_stream_configuration_options(options)?;
+    let options = read_stream_configuration_options(options).map_err(CResult::error)?;
 
     Ok(PersistentOpenRequest {
         table_name,
@@ -252,8 +255,7 @@ unsafe fn parse_open_request(
 /// Writes the open result and returns the new handle, or null on failure.
 fn finish_open(
     result: *mut CResult,
-    res: ZerobusResult<*mut CZerobusPersistentStream>,
-    pointers: &[*const c_char],
+    res: Result<*mut CZerobusPersistentStream, CResult>,
 ) -> *mut CZerobusPersistentStream {
     match res {
         Ok(stream_ptr) => {
@@ -261,7 +263,7 @@ fn finish_open(
             stream_ptr
         }
         Err(err) => {
-            write_result(result, CResult::error_with_pointers(err, pointers));
+            write_result(result, err);
             ptr::null_mut()
         }
     }
@@ -303,9 +305,8 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream(
         };
 
         let res = RUNTIME.block_on(async {
-            let client_id = unsafe { c_str_to_string(client_id) }.map_err(invalid_argument)?;
-            let client_secret =
-                unsafe { c_str_to_string(client_secret) }.map_err(invalid_argument)?;
+            let client_id = unsafe { required_c_str(client_id)? };
+            let client_secret = unsafe { required_c_str(client_secret)? };
             let request = unsafe {
                 parse_open_request(
                     table_name,
@@ -324,9 +325,10 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream(
                 },
             )
             .await
+            .map_err(CResult::error)
         });
 
-        finish_open(result, res, &[table_name, client_id, client_secret])
+        finish_open(result, res)
     })
 }
 
@@ -394,9 +396,10 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_headers_provider(
                 PersistentAuth::HeadersProvider(headers_provider),
             )
             .await
+            .map_err(CResult::error)
         });
 
-        finish_open(result, res, &[table_name])
+        finish_open(result, res)
     })
 }
 

@@ -487,21 +487,23 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
         };
 
         let res = RUNTIME.block_on(async {
-            let arrow_options = unsafe { read_arrow_stream_configuration_options(options)? };
-            let auth = unsafe { federated_auth(owner, client_id, cache_identity)? };
-            let table_name_str = unsafe {
-                c_str_to_string(table_name)
-                    .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?
-            };
+            let arrow_options = unsafe { read_arrow_stream_configuration_options(options) }
+                .map_err(CResult::error)?;
+            let auth = unsafe { federated_auth(owner, client_id, cache_identity) }
+                .map_err(|err| CResult::input_error(err, cache_identity.is_null()))?;
+            let table_name_str = unsafe { required_c_str(table_name)? };
 
             if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
-                return Err(ZerobusError::InvalidArgument(
-                    "Schema IPC bytes are required for Arrow stream".to_string(),
+                return Err(CResult::input_error(
+                    ZerobusError::InvalidArgument(
+                        "Schema IPC bytes are required for Arrow stream".to_string(),
+                    ),
+                    schema_ipc_bytes.is_null(),
                 ));
             }
             let schema_bytes =
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
-            let schema = ipc_bytes_to_schema(schema_bytes)?;
+            let schema = ipc_bytes_to_schema(schema_bytes).map_err(CResult::error)?;
 
             let mut builder = sdk_ref
                 .stream_builder()
@@ -509,13 +511,12 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
                 .federated_auth(auth.idp_token_supplier, auth.client_id)
                 .arrow(schema);
             if let Some(options) = arrow_options.as_ref() {
-                builder = apply_c_arrow_stream_options(builder, options)?;
+                builder = apply_c_arrow_stream_options(builder, options).map_err(CResult::error)?;
             }
 
-            let stream = builder.build_arrow().await?;
-            Ok::<*mut CArrowStream, ZerobusError>(
-                Box::into_raw(Box::new(stream)) as *mut CArrowStream
-            )
+            // Keep the typed error so a transient IdP failure stays retryable.
+            let stream = builder.build_arrow().await.map_err(CResult::error)?;
+            Ok::<*mut CArrowStream, CResult>(Box::into_raw(Box::new(stream)) as *mut CArrowStream)
         });
 
         match res {
@@ -524,14 +525,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
                 ptr
             }
             Err(err) => {
-                // Keep the typed error so a transient IdP failure stays retryable.
-                write_result(
-                    result,
-                    CResult::error_with_pointers(
-                        err,
-                        &[table_name, cache_identity, schema_ipc_bytes.cast()],
-                    ),
-                );
+                write_result(result, err);
                 ptr::null_mut()
             }
         }
