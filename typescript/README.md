@@ -1451,9 +1451,9 @@ interface UnaryHeadersProvider {
 The `headersProvider` callback may be async. It runs once when the client is created, and
 its headers are then used for every call. They must include `authorization` (for example
 `Bearer <token>`) and `x-databricks-zerobus-table-name` (the same full table name as
-`tableName`), with lowercase names: `Authorization` is not found. They are never refreshed: once a token from the
-callback expires, every call fails, and you must create a new client. Prefer `oauth`,
-which refreshes its token.
+`tableName`), with lowercase names: `Authorization` is rejected at create. They are never
+refreshed: once a token from the callback expires, every call fails, and you must create a
+new client. Prefer `oauth`, which refreshes its token.
 
 The personal access token variant (Private Preview) has the same prerequisites as
 [PAT streams](#personal-access-token-private-preview): server-side enablement, the

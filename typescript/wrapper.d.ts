@@ -130,7 +130,7 @@ export declare class UnaryClient extends NativeUnaryClient {}
  * - `headersProvider`: `getHeadersCallback` returns `[name, value]` string pairs, which must
  *   include `authorization` (for example `Bearer <token>`) and
  *   `x-databricks-zerobus-table-name` (the same full table name as `tableName`). Header names
- *   are lowercase; `Authorization` is not found. It may be async. It runs
+ *   are lowercase; `Authorization` is rejected at create. It may be async. It runs
  *   once when the client is created, and its headers are then used for every call. They are
  *   never refreshed: once its token expires, every call fails, and you must create a new
  *   client. Prefer `oauth`.
