@@ -15,6 +15,10 @@
 
 ### Bug Fixes
 
+- With an updated JNI library, a `TlsOptions.Builder.domainName` value that passes the Java
+  builder's checks but is not a DNS name or an IP address now fails stream creation with a
+  `NonRetriableException` that names the value. It previously gave a retryable TLS or channel
+  creation error, so stream creation retried until its retries ran out.
 - Behavior change (no API change): `close()` on a stream other than an Arrow Flight
   stream, persistent streams included, now throws the stream's terminal error when a
   stream failure, such as a dropped connection with `recovery(false)`, closed the stream
