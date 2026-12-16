@@ -1,5 +1,9 @@
 name: Go CI
 
+# Personal access token auth (Private Preview) compiles only with the
+# zerobus_pat build tag. The Makefile targets below build, vet and test the SDK
+# both without and with the tag, and build the PAT example with it.
+
 on:
   workflow_call:
     inputs:
@@ -87,6 +91,36 @@ jobs:
 
       - name: Lint code
         run: make lint
+
+      # The FFI exports the PAT entry point only with its pat-auth feature, so if
+      # an untagged build referenced it, OAuth-only programs linking an archive
+      # built without that feature would fail to link.
+      - name: Check that only zerobus_pat builds reference the PAT FFI symbol
+        shell: bash
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          symbol=zerobus_sdk_create_stream_with_pat
+          template='{{range .GoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .CgoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}'
+          for tags in "" zerobus_pat; do
+            files=$(go list -tags "$tags" -f "$template" .)
+            mapfile -t paths <<< "$files"
+            rc=0
+            grep -lF -- "$symbol" "${paths[@]}" || rc=$?
+            if [ "$rc" -gt 1 ]; then
+              echo "grep failed with status $rc" >&2
+              exit 1
+            fi
+            if [ -z "$tags" ] && [ "$rc" -eq 0 ]; then
+              echo "The untagged build must not reference $symbol; keep it in files built with //go:build zerobus_pat." >&2
+              exit 1
+            fi
+            # Without this, renaming the symbol would make the untagged check pass trivially.
+            if [ -n "$tags" ] && [ "$rc" -ne 0 ]; then
+              echo "No file of the zerobus_pat build references $symbol; update this check." >&2
+              exit 1
+            fi
+          done
 
   test:
     strategy:
@@ -203,6 +237,9 @@ jobs:
       - name: Test go build works (user step 2)
         run: go build -v
 
+      - name: Test go build works with the zerobus_pat tag
+        run: go build -v -tags zerobus_pat
+
       - name: Test JSON single example builds
         working-directory: go/examples/json/single
         run: go build -v
@@ -210,6 +247,10 @@ jobs:
       - name: Test JSON batch example builds
         working-directory: go/examples/json/batch
         run: go build -v
+
+      - name: Test JSON PAT example builds
+        working-directory: go/examples/json/pat
+        run: go build -v -tags zerobus_pat
 
       - name: Test JSON persistent example builds
         working-directory: go/examples/json/persistent

@@ -1,11 +1,12 @@
 #!/bin/bash
 set -e
 
-# This script is automatically invoked by `go generate` or `go build`
+# This script is invoked by `go generate`, not by `go build`.
 # It builds the Rust FFI library and places it where CGO expects it
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FFI_DIR="$SCRIPT_DIR/../rust/ffi"
+FFI_FEATURES="eos,pat-auth"
 OUTPUT_DIR="$SCRIPT_DIR"
 
 # Detect platform
@@ -41,9 +42,14 @@ if [ -f "$TARGET_LIB_PATH" ]; then
         fi
     done < <(find "$FFI_DIR/src" -name "*.rs" -print0 2>/dev/null)
 
+    # A newer archive can still lack the PAT entry point that builds with the
+    # zerobus_pat tag link, so also check its exported symbol.
     if [ $NEEDS_REBUILD -eq 0 ]; then
-        echo "✓ Rust library up to date, skipping rebuild"
-        exit 0
+        if nm -g "$TARGET_LIB_PATH" 2>/dev/null | tr -d '\r' | grep -Eq '[[:space:]]T[[:space:]]_?zerobus_sdk_create_stream_with_pat$'; then
+            echo "✓ Rust library up to date, skipping rebuild"
+            exit 0
+        fi
+        echo "Cannot verify zerobus_sdk_create_stream_with_pat in the existing Rust FFI archive; rebuilding with --features $FFI_FEATURES."
     fi
 fi
 
@@ -55,13 +61,13 @@ cd "$FFI_DIR"
 if [[ "$GOOS" == "windows" ]]; then
     echo "Detected Windows environment - building for GNU target..."
     TARGET="x86_64-pc-windows-gnu"
-    cargo build --release --features eos --target "$TARGET"
+    cargo build --release --features "$FFI_FEATURES" --target "$TARGET"
 elif command -v cargo-zigbuild &> /dev/null; then
     echo "Using cargo-zigbuild for optimized build..."
-    cargo zigbuild --release --features eos
+    cargo zigbuild --release --features "$FFI_FEATURES"
 else
     echo "Using cargo (install cargo-zigbuild for better cross-compilation)"
-    cargo build --release --features eos
+    cargo build --release --features "$FFI_FEATURES"
 fi
 
 mkdir -p "$TARGET_LIB_DIR"
