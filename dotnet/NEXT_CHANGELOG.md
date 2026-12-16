@@ -75,6 +75,14 @@
   dictionary that another thread changes while the SDK converts it. The SDK
   now copies the headers once and sizes the native array from that copy. A
   native key is no longer leaked when its value fails to convert.
+- `IngestRecord(byte[])`, `IngestRecord(ReadOnlySpan<byte>)` and
+  `IngestRecordAsync(byte[])` now accept an empty proto record instead of
+  throwing `ZerobusException("empty data")`
+  ([#1382](https://github.com/databricks/zerobus-sdk/issues/1382)). An
+  all-default protobuf message encodes to zero bytes, so an empty record is
+  valid; Go, C++ and the .NET batch ingest already accept it. Migration: code
+  that relied on the single-record ingest rejecting an empty payload must
+  validate it itself.
 
 ### Documentation
 
