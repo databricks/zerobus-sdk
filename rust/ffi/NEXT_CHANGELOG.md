@@ -156,7 +156,8 @@
 - `CResult` now starts with `struct_size`. Migration: zero-initialize each
   result and set `struct_size = sizeof(CResult)` before each call; expect ABI 4.
   A size below the end of `grpc_code` or above 4096 bytes fails without
-  writing. Mirrors must append `int32_t error_code;` and `int32_t grpc_code;`
+  writing. The old `CResult r = {0};` now fails every call with no message;
+  use `CResult r = { .struct_size = sizeof(CResult) };`. Mirrors must append `int32_t error_code;` and `int32_t grpc_code;`
   after `is_retryable`; async callback results use the new layout.
 
 - `CStreamConfigurationOptions` starts with a new `uintptr_t struct_size`
