@@ -354,17 +354,18 @@ internal static class NativeInterop
     /// </summary>
     public static unsafe long StreamIngestProtoRecord(IntPtr streamPtr, ReadOnlySpan<byte> data)
     {
-        if (data.IsEmpty)
-            throw new ZerobusException("empty data", isRetryable: false);
-
         var result = new CResult();
         long offset;
 
+        // An empty record is valid (an all-default proto message encodes to zero bytes), as Go,
+        // C++ and the .NET batch path accept. `fixed` yields a null pointer for empty data, which
+        // the FFI rejects, so pass a non-null pointer with length 0 for the empty case.
+        byte sentinel = 0;
         fixed (byte* dataPtr = data)
         {
             offset = NativeMethods.StreamIngestProtoRecord(
                 streamPtr,
-                dataPtr,
+                data.IsEmpty ? &sentinel : dataPtr,
                 (nuint)data.Length,
                 ref result);
         }
@@ -385,9 +386,6 @@ internal static class NativeInterop
         IntPtr streamPtr,
         byte[] data)
     {
-        if (data.Length == 0)
-            return Task.FromException<long>(new ZerobusException("empty data", isRetryable: false));
-
         var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         OffsetAsyncCallback callback = (offset, result, _) =>
@@ -399,12 +397,16 @@ internal static class NativeInterop
 
         unsafe
         {
+            // An empty record is valid; `fixed` yields a null pointer for it, which the FFI
+            // rejects, so pass a non-null pointer with length 0 for the empty case (see the
+            // sync StreamIngestProtoRecord). The FFI copies the bytes before it returns.
+            byte sentinel = 0;
             fixed (byte* dataPtr = data)
             {
                 var scheduleResult = new CResult();
                 if (!NativeMethods.StreamIngestProtoRecordAsync(
                         streamPtr,
-                        dataPtr,
+                        data.Length == 0 ? &sentinel : dataPtr,
                         (nuint)data.Length,
                         callback,
                         IntPtr.Zero,
