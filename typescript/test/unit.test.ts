@@ -1560,7 +1560,7 @@ describe('Unary client', () => {
         }
     });
 
-    async function rejectionOf(call: () => Promise<unknown>): Promise<Error & { code?: string }> {
+    async function rejectionOf(call: () => Promise<unknown>): Promise<ZerobusSdkError & { code?: string }> {
         try {
             await call();
         } catch (err) {
@@ -1625,6 +1625,8 @@ describe('Unary client', () => {
         it('rejects an empty table name', async () => {
             const err = await rejectionOf(() => newSdk().createUnaryClient('', oauth, undefined));
             assert.match(err.message, /^tableName must be a non-empty string$/);
+            // Raised before the core, so the core gives no verdict.
+            assert.strictEqual(err.isRetryable, undefined);
         });
 
         it('rejects an auth object with no variant', async () => {
@@ -1835,6 +1837,7 @@ describe('Unary client', () => {
             it(`${method} rejects a Buffer with a JSON-only message naming the method`, async () => {
                 const err = await rejectionOf(() => call(Buffer.from('{}')));
                 assert.match(err.message, new RegExp(`^${method} accepts only JSON records: a Buffer is not supported`));
+                assert.strictEqual(err.isRetryable, undefined);
             });
 
             it(`${method} rejects a protobuf message with a JSON-only message naming the method`, async () => {
@@ -1943,20 +1946,36 @@ describe('Unary client', () => {
             // The core checks the body size before any network I/O.
             assert.match(err.message, /Ingest payload too large: \d+ bytes/);
             assert.match(err.message, /after record 1 exceeds the configured limit of 10 bytes/);
+            assert.strictEqual(err.isRetryable, false);
+            assert.doesNotMatch(err.message, /ZBRETRYABLE/);
         });
 
-        it('rejects on an unreachable server without retrying', { timeout: 10_000 }, async () => {
+        it('rejects on an unreachable server without retrying, as retryable', { timeout: 10_000 }, async () => {
             // The headers provider skips the OAuth token endpoint, so the refusal
             // hits the gRPC call itself. A retry would wait at least the 60 s
             // backoff, past the test timeout.
             const client = await newSdk().createUnaryClient(TABLE, {
                 headersProvider: { getHeadersCallback: validHeaders },
             }, { recovery: false, recoveryBackoffMs: 60_000 });
-            const err = await rejectionOf(() => client.ingestRecords(['{"a":1}']));
-            assert.match(err.message, /Failed to ingest records: InsertRecords failed/);
-            // The core's gRPC code word for Unavailable; recovery: false, so one attempt.
-            assert.match(err.message, /code: 'The service is currently unavailable'/);
-            assert.match(err.message, /tcp connect error/);
+            for (const [prefix, call] of [
+                ['Failed to ingest records', () => client.ingestRecords(['{"a":1}'])],
+                ['Failed to ingest record', () => client.ingestRecord('{"a":1}')],
+            ] as const) {
+                const err = await rejectionOf(call);
+                assert.match(err.message, new RegExp(`^${prefix}: InsertRecords failed`));
+                // The core's gRPC code word for Unavailable; recovery: false, so one attempt.
+                assert.match(err.message, /code: 'The service is currently unavailable'/);
+                assert.match(err.message, /tcp connect error/);
+                assert.strictEqual(err.isRetryable, true);
+            }
+        });
+
+        it('rejects an invalid endpoint at create as not retryable', async () => {
+            // The SDK constructor accepts this endpoint; the core's build() rejects it.
+            const sdk = new WrappedZerobusSdk('http://bad host', REFUSED_ENDPOINT);
+            const err = await rejectionOf(() => sdk.createUnaryClient(TABLE, oauth));
+            assert.match(err.message, /^Failed to create unary client: The specified Zerobus endpoint is in invalid format/);
+            assert.strictEqual(err.isRetryable, false);
         });
 
         it('rejects after one attempt with recoveryRetries: 0', { timeout: 10_000 }, async () => {

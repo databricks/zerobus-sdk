@@ -15,7 +15,7 @@
 import { describe, it, before, after } from 'node:test';
 import * as assert from 'node:assert';
 import { ZerobusSdk, RecordType, TableProperties, StreamConfigurationOptions } from '../index';
-import { ZerobusSdk as WrappedZerobusSdk, UnaryClientAuth } from '../wrapper';
+import { ZerobusSdk as WrappedZerobusSdk, UnaryClientAuth, ZerobusSdkError } from '../wrapper';
 
 // Check which environment variables are missing
 const missingEnvVars: string[] = [];
@@ -467,7 +467,11 @@ describe('Integration Tests', { skip: SKIP_INTEGRATION }, () => {
                     client.ingestRecords([
                         { device_name: 'unary-bad', temp: 'not a number', humidity: 1 },
                     ]),
-                /InsertRecords failed: code: 'Client specified an invalid argument'/
+                (err: ZerobusSdkError) => {
+                    assert.match(err.message, /InsertRecords failed: code: 'Client specified an invalid argument'/);
+                    assert.strictEqual(err.isRetryable, false);
+                    return true;
+                }
             );
         });
 
@@ -479,7 +483,11 @@ describe('Integration Tests', { skip: SKIP_INTEGRATION }, () => {
             // core classifies that as not retryable.
             await assert.rejects(
                 () => client.ingestRecords(unaryRecords(1)),
-                /Specified UC token is in invalid format/
+                (err: ZerobusSdkError) => {
+                    assert.match(err.message, /Specified UC token is in invalid format/);
+                    assert.strictEqual(err.isRetryable, false);
+                    return true;
+                }
             );
         });
     });

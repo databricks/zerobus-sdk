@@ -1032,7 +1032,7 @@ failed stream on a fresh one, and re-sends the records the loop never reached, s
   - In PAT mode, an authentication failure is not recoverable with `recreateStream()`; see [Rotating a personal access token](#rotating-a-personal-access-token)
 - **Use `getUnackedRecords()` for inspection only**: Primarily for debugging or understanding failed records
 - Always close streams in a `finally` block to ensure proper cleanup
-- **Unary clients**: a failed call rejects with an `Error` whose message carries the underlying cause; there is no `isRetryable` flag yet
+- **Unary clients**: a failed call rejects with a `ZerobusSdkError`, with `isRetryable` as described above. With `recovery` on, the client has already retried the call by then. A later retry of a batch that failed after it was sent (`isRetryable: true`, for example a timeout) can write it twice; a terminal failure (`isRetryable: false`) needs a fix, not a retry
 
 ## API Reference
 

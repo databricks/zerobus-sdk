@@ -70,13 +70,13 @@ class ZerobusStream {
 
 // A unary client that returns every failure as a rejection: the native methods
 // convert records before they return a Promise, so a bad record would otherwise
-// throw at the call site (contract in wrapper.d.ts).
+// throw at the call site (contract in wrapper.d.ts). Core errors get isRetryable.
 class UnaryClient {
   constructor(nativeClient) {
     this._native = nativeClient;
   }
-  async ingestRecord(record) { return this._native.ingestRecord(record); }
-  async ingestRecords(records) { return this._native.ingestRecords(records); }
+  async ingestRecord(record) { return withRetryable(this._native.ingestRecord(record)); }
+  async ingestRecords(records) { return withRetryable(this._native.ingestRecords(records)); }
 }
 
 // Calls a unary headers callback once and checks its result. In the native layer
@@ -156,7 +156,7 @@ class ZerobusSdk {
       const headers = await resolveUnaryHeaders(auth.headersProvider);
       nativeAuth = { headersProvider: { getHeadersCallback: () => headers } };
     }
-    const nativeClient = await this._native.createUnaryClient(tableName, nativeAuth, options);
+    const nativeClient = await withRetryable(this._native.createUnaryClient(tableName, nativeAuth, options));
     return new UnaryClient(nativeClient);
   }
 }

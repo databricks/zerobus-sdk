@@ -97,7 +97,7 @@ export declare class ZerobusStream extends NativeZerobusStream {}
  * batch, without opening a stream. Create it with {@link ZerobusSdk.createUnaryClient}.
  *
  * Every failure is a rejection, a bad record included: `ingestRecord()` and `ingestRecords()`
- * never throw at the call site.
+ * never throw at the call site. A rejection is a {@link ZerobusSdkError}.
  */
 export declare class UnaryClient extends NativeUnaryClient {}
 

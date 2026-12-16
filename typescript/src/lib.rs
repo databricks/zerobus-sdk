@@ -992,7 +992,7 @@ impl UnaryClient {
                     .ingest_record(JsonString(record))
                     .await
                     .map(|_| UnaryIngestResult::default())
-                    .map_err(|e| Error::from_reason(format!("Failed to ingest record: {}", e)))
+                    .map_err(|e| sdk_error("Failed to ingest record", &e))
             },
             |_env, result| Ok(result),
         )
@@ -1032,7 +1032,7 @@ impl UnaryClient {
                     .ingest_records(records.into_iter().map(JsonString))
                     .await
                     .map(|_| UnaryIngestResult::default())
-                    .map_err(|e| Error::from_reason(format!("Failed to ingest records: {}", e)))
+                    .map_err(|e| sdk_error("Failed to ingest records", &e))
             },
             |_env, result| Ok(result),
         )
@@ -1698,9 +1698,10 @@ impl ZerobusSdk {
                     builder = builder.max_ingest_payload_bytes(v);
                 }
 
-                let client = builder.build().await.map_err(|e| {
-                    Error::from_reason(format!("Failed to create unary client: {}", e))
-                })?;
+                let client = builder
+                    .build()
+                    .await
+                    .map_err(|e| sdk_error("Failed to create unary client", &e))?;
                 Ok(UnaryClient {
                     inner: Arc::new(client),
                 })
