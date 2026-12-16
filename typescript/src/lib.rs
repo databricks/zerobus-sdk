@@ -139,8 +139,8 @@ pub struct TableProperties {
 
 /// Configuration options for a unary client created with `createUnaryClient`.
 ///
-/// Unset fields keep their defaults (listed on each field); a set field must be
-/// in the range its field names.
+/// Unset fields keep their defaults. A set number must be an integer in the
+/// range its field names; any other value rejects the create call.
 #[napi(object)]
 #[derive(Default)]
 pub struct UnaryClientOptions {
@@ -150,7 +150,7 @@ pub struct UnaryClientOptions {
     pub recovery: Option<bool>,
 
     /// Maximum number of retries of a failed call.
-    /// Default: 4
+    /// Range: integer, 0 to 4,294,967,295. Default: 4
     pub recovery_retries: Option<f64>,
 
     /// Base backoff time in milliseconds between retries of a failed call. Each
@@ -158,19 +158,19 @@ pub struct UnaryClientOptions {
     /// the larger of this value and the server's hint: a RetryInfo delay (not
     /// capped) or a token endpoint's `Retry-After` after a 408 or 429 (capped at
     /// 60 s).
-    /// Default: 2,000 (2 seconds)
+    /// Range: integer >= 0. Default: 2,000 (2 seconds)
     pub recovery_backoff_ms: Option<f64>,
 
     /// Timeout in milliseconds for each call attempt, from getting the headers
     /// until the server confirms the batch is durable.
-    /// Default: 60,000 (1 minute)
+    /// Range: integer >= 1. Default: 60,000 (1 minute)
     pub server_lack_of_ack_timeout_ms: Option<f64>,
 
     /// Maximum request body size in bytes allowed per call, including the
     /// brackets and commas of the JSON array. Calls exceeding this limit fail
     /// before anything is sent. The server accepts at most 10 MiB per request,
     /// so a higher value does not allow larger batches.
-    /// Default: 10 MiB − 64 KiB (10,420,224 bytes)
+    /// Range: integer >= 1. Default: 10 MiB − 64 KiB (10,420,224 bytes)
     pub max_ingest_payload_bytes: Option<f64>,
 }
 
@@ -958,7 +958,10 @@ impl UnaryClient {
     ///
     /// The record must be one JSON object: a JSON object string, or a plain
     /// object (JSON.stringify'd). Buffers and protobuf messages are rejected.
-    #[napi(ts_return_type = "Promise<UnaryIngestResult>")]
+    #[napi(
+        ts_args_type = "record: string | object",
+        ts_return_type = "Promise<UnaryIngestResult>"
+    )]
     pub fn ingest_record(&self, env: Env, record: Unknown) -> Result<JsObject> {
         // Records are converted before the future: a Js value is not Send and
         // cannot cross into the tokio runtime.
@@ -993,7 +996,10 @@ impl UnaryClient {
     /// to it: split the batch and resend all of it, not only the records from
     /// that index on. After the request was sent (for example a timeout or an
     /// unavailable server), it is unknown whether the batch was written.
-    #[napi(ts_return_type = "Promise<UnaryIngestResult>")]
+    #[napi(
+        ts_args_type = "records: Array<string | object>",
+        ts_return_type = "Promise<UnaryIngestResult>"
+    )]
     pub fn ingest_records(&self, env: Env, records: Vec<Unknown>) -> Result<JsObject> {
         // Records are converted before the future: a Js value is not Send and
         // cannot cross into the tokio runtime.

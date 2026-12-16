@@ -331,7 +331,26 @@ describe('Descriptor utilities', () => {
                 `import { loadDescriptorProto, type LoadDescriptorOptions } from '${packageSubpath}';\n` +
                     `const options: LoadDescriptorOptions = { descriptorPath: 'schema.pb', protoFileName: 'schema.proto', messageName: 'Record' };\n` +
                     `const encoded: string = loadDescriptorProto(options);\n` +
-                    `void encoded;\n`
+                    `void encoded;\n` +
+                    // Unary auth is a union: one variant compiles, none or two do not.
+                    `import type { UnaryClient, UnaryClientAuth } from '@databricks/zerobus-ingest-sdk';\n` +
+                    `const auths: UnaryClientAuth[] = [\n` +
+                    `    { oauth: { clientId: 'id', clientSecret: 'secret' } },\n` +
+                    `    { headersProvider: { getHeadersCallback: async () => [['authorization', 'Bearer t']] } },\n` +
+                    `    { personalAccessToken: 'token' },\n` +
+                    `];\n` +
+                    `// @ts-expect-error no variant\n` +
+                    `const noVariant: UnaryClientAuth = {};\n` +
+                    `// @ts-expect-error two variants\n` +
+                    `const twoVariants: UnaryClientAuth = { oauth: { clientId: 'id', clientSecret: 'secret' }, personalAccessToken: 'token' };\n` +
+                    `void auths; void noVariant; void twoVariants;\n` +
+                    // Unary records are JSON: a string or an object, never a scalar.
+                    `declare const client: UnaryClient;\n` +
+                    `void client.ingestRecords([{ id: 1 }, '{"id":2}']);\n` +
+                    `// @ts-expect-error a number is not a JSON record\n` +
+                    `void client.ingestRecord(42);\n` +
+                    `// @ts-expect-error null is not a JSON record\n` +
+                    `void client.ingestRecords([null]);\n`
             );
             execFileSync(
                 process.execPath,
@@ -1640,16 +1659,24 @@ describe('Unary client', () => {
         });
 
         it('rejects an auth object with two variants', async () => {
+            let calls = 0;
             const err = await rejectionOf(() =>
                 newSdk().createUnaryClient(TABLE, {
                     ...oauth,
-                    headersProvider: { getHeadersCallback: validHeaders },
+                    headersProvider: {
+                        getHeadersCallback: () => {
+                            calls += 1;
+                            return validHeaders();
+                        },
+                    },
                 } as unknown as UnaryClientAuth, undefined)
             );
             assert.match(
                 err.message,
                 /^auth must set exactly one of oauth, headersProvider, or personalAccessToken$/
             );
+            // The wrapper resolves a headers callback only when it is the only variant.
+            assert.strictEqual(calls, 0);
         });
 
         it('rejects an empty oauth clientId', async () => {
@@ -1833,8 +1860,9 @@ describe('Unary client', () => {
         }
 
         for (const [method, call] of [
-            ['ingestRecord', (record: unknown) => client.ingestRecord(record)],
-            ['ingestRecords', (record: unknown) => client.ingestRecords([record])],
+            // A plain JavaScript caller can pass any value, so the casts skip the type.
+            ['ingestRecord', (record: unknown) => client.ingestRecord(record as object)],
+            ['ingestRecords', (record: unknown) => client.ingestRecords([record as object])],
         ] as const) {
             it(`${method} rejects a Buffer with a JSON-only message naming the method`, async () => {
                 const err = await rejectionOf(() => call(Buffer.from('{}')));

@@ -1381,7 +1381,7 @@ rejection, a bad record included; the methods never throw at the call site.
 **Methods:**
 
 ```typescript
-async ingestRecords(records: Array<unknown>): Promise<UnaryIngestResult>
+async ingestRecords(records: Array<string | object>): Promise<UnaryIngestResult>
 ```
 
 Sends all records in one request and resolves once the server confirms they are durable.
@@ -1400,7 +1400,7 @@ example a timeout or an unavailable server), it is unknown whether the batch was
 ---
 
 ```typescript
-async ingestRecord(record: unknown): Promise<UnaryIngestResult>
+async ingestRecord(record: string | object): Promise<UnaryIngestResult>
 ```
 
 Sends one record, the same as `ingestRecords()` with one record. Prefer `ingestRecords()`;
@@ -1439,9 +1439,10 @@ compiler rejects an object with no variant or with two.
 
 ```typescript
 type UnaryClientAuth =
-    | { oauth: OAuthCredentials }
-    | { headersProvider: UnaryHeadersProvider }
-    | { personalAccessToken: string };  // Private Preview; needs the pat-auth feature
+    | { oauth: OAuthCredentials; headersProvider?: never; personalAccessToken?: never }
+    | { headersProvider: UnaryHeadersProvider; oauth?: never; personalAccessToken?: never }
+    // Private Preview; needs the pat-auth feature
+    | { personalAccessToken: string; oauth?: never; headersProvider?: never };
 
 interface UnaryHeadersProvider {
     getHeadersCallback: () => Array<[string, string]> | Promise<Array<[string, string]>>;
