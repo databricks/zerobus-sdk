@@ -53,7 +53,8 @@ export declare class ZerobusSdk extends NativeZerobusSdk {
    * token. After an authentication failure, replay a terminally failed JSON stream using a new
    * PAT. Here `failed` is the failed stream, `tableProperties` and `options` are the values used
    * to create it (including `recordType: RecordType.Json`), and `newToken` is the replacement
-   * PAT. Read batches before `failed.close()` releases the native handle.
+   * PAT. Read batches before `failed.close()`, which releases the native handle either way
+   * and can reject with the failure that was just handled.
    *
    * ```typescript
    * const batches = await failed.getUnackedBatches();
@@ -62,7 +63,11 @@ export declare class ZerobusSdk extends NativeZerobusSdk {
    *   await next.ingestRecordsOffset(batch.map((record) => record.toString('utf8')));
    * }
    * await next.flush();
-   * await failed.close();
+   * try {
+   *   await failed.close();
+   * } catch (closeError) {
+   *   console.error('Failed stream released:', closeError);
+   * }
    * ```
    *
    * JSON records are returned as UTF-8 Buffers and must be converted back to strings for replay.

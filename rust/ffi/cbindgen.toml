@@ -16,3 +16,4 @@ include = ["CZerobusSdk", "CZerobusStream", "CResult", "CStreamConfigurationOpti
 # matching macro, so the header is the same whichever features are enabled.
 [defines]
 "feature = pat-auth" = "ZEROBUS_PAT_AUTH"
+"feature = eos" = "ZEROBUS_EOS"

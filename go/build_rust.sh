@@ -55,13 +55,13 @@ cd "$FFI_DIR"
 if [[ "$GOOS" == "windows" ]]; then
     echo "Detected Windows environment - building for GNU target..."
     TARGET="x86_64-pc-windows-gnu"
-    cargo build --release --target "$TARGET"
+    cargo build --release --features eos --target "$TARGET"
 elif command -v cargo-zigbuild &> /dev/null; then
     echo "Using cargo-zigbuild for optimized build..."
-    cargo zigbuild --release
+    cargo zigbuild --release --features eos
 else
     echo "Using cargo (install cargo-zigbuild for better cross-compilation)"
-    cargo build --release
+    cargo build --release --features eos
 fi
 
 mkdir -p "$TARGET_LIB_DIR"

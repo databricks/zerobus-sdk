@@ -136,3 +136,19 @@ jobs:
 
       - name: Test
         run: npm run test:unit
+
+      # Type-check the conformance harness (one Linux entry). It uses the testing-only
+      # noTls/noAuth options, so regenerate index.d.ts with the `testing` feature first
+      # (runs after Test, so the testing build does not affect the SDK tests).
+      - name: Build conformance harness
+        if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'
+        run: |
+          npx napi build --platform --features testing,arrow-flight,avro
+          cd ../conformance/harness/typescript
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Test conformance harness records
+        if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'
+        working-directory: conformance/harness/typescript
+        run: npm test

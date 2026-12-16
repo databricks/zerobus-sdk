@@ -4,11 +4,7 @@
 //! Counters and captured bytes live in [`MockState`], shared by both services behind an
 //! `Arc`. Counters are global per mock instance.
 //!
-//! TEMPORARY: this crate implements its own *reactive* Zerobus mocks for both planes — gRPC
-//! `EphemeralStream` and Arrow Flight `DoPut` — separate from test-support's *scripted*
-//! `MockZerobusServer` and `MockFlightServer`. The duplication is intentional for now; the plan
-//! is to extract one shared engine per plane with a `ResponsePolicy` seam (scripted for
-//! rust/tests, reactive for conformance) into test-support and drop these second data planes.
+//! gRPC `EphemeralStream` and Arrow Flight `DoPut` use the shared stream engine.
 
 use std::future::Future;
 use std::net::SocketAddr;
