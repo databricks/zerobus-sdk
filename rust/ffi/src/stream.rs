@@ -320,33 +320,24 @@ pub extern "C" fn zerobus_sdk_create_stream(
         };
 
         let res = RUNTIME.block_on(async {
-            let table_name_str = unsafe {
-                c_str_to_string(table_name)
-                    .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?
-            };
-            let client_id_str = unsafe {
-                c_str_to_string(client_id)
-                    .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?
-            };
-            let client_secret_str = unsafe {
-                c_str_to_string(client_secret)
-                    .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?
-            };
+            let table_name_str = unsafe { required_c_str(table_name)? };
+            let client_id_str = unsafe { required_c_str(client_id)? };
+            let client_secret_str = unsafe { required_c_str(client_secret)? };
 
-            let descriptor_proto = if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0
-            {
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len)
+            let descriptor_proto =
+                if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0 {
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len)
+                    };
+                    Some(prost_types::DescriptorProto::decode(bytes).map_err(|e| {
+                        CResult::error(ZerobusError::InvalidArgument(e.to_string()))
+                    })?)
+                } else {
+                    None
                 };
-                Some(
-                    prost_types::DescriptorProto::decode(bytes)
-                        .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?,
-                )
-            } else {
-                None
-            };
 
-            let c_opts = unsafe { read_stream_configuration_options(options)? };
+            let c_opts =
+                unsafe { read_stream_configuration_options(options) }.map_err(CResult::error)?;
 
             build_stream_from_parts(
                 &sdk_ref,
@@ -359,6 +350,7 @@ pub extern "C" fn zerobus_sdk_create_stream(
                 c_opts,
             )
             .await
+            .map_err(CResult::error)
         });
 
         match res {
@@ -367,10 +359,7 @@ pub extern "C" fn zerobus_sdk_create_stream(
                 stream_ptr
             }
             Err(err) => {
-                write_result(
-                    result,
-                    CResult::error_with_pointers(err, &[table_name, client_id, client_secret]),
-                );
+                write_result(result, err);
                 ptr::null_mut()
             }
         }
@@ -541,28 +530,23 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
         };
 
         let res = RUNTIME.block_on(async {
-            let table_name_str = unsafe {
-                c_str_to_string(table_name)
-                    .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?
-            };
-            let token_str = unsafe {
-                c_str_to_string(token).map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?
-            };
+            let table_name_str = unsafe { required_c_str(table_name)? };
+            let token_str = unsafe { required_c_str(token)? };
 
-            let descriptor_proto = if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0
-            {
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len)
+            let descriptor_proto =
+                if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0 {
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len)
+                    };
+                    Some(prost_types::DescriptorProto::decode(bytes).map_err(|e| {
+                        CResult::error(ZerobusError::InvalidArgument(e.to_string()))
+                    })?)
+                } else {
+                    None
                 };
-                Some(
-                    prost_types::DescriptorProto::decode(bytes)
-                        .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?,
-                )
-            } else {
-                None
-            };
 
-            let c_opts = unsafe { read_stream_configuration_options(options)? };
+            let c_opts =
+                unsafe { read_stream_configuration_options(options) }.map_err(CResult::error)?;
 
             build_stream_from_parts(
                 &sdk_ref,
@@ -572,6 +556,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
                 c_opts,
             )
             .await
+            .map_err(CResult::error)
         });
 
         match res {
@@ -580,10 +565,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
                 stream_ptr
             }
             Err(err) => {
-                write_result(
-                    result,
-                    CResult::error_with_pointers(err, &[table_name, token]),
-                );
+                write_result(result, err);
                 ptr::null_mut()
             }
         }
@@ -785,25 +767,22 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
         };
 
         let res = RUNTIME.block_on(async {
-            let table_name_str = unsafe {
-                c_str_to_string(table_name)
-                    .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?
-            };
+            let table_name_str = unsafe { required_c_str(table_name)? };
 
-            let descriptor_proto = if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0
-            {
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len)
+            let descriptor_proto =
+                if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0 {
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len)
+                    };
+                    Some(prost_types::DescriptorProto::decode(bytes).map_err(|e| {
+                        CResult::error(ZerobusError::InvalidArgument(e.to_string()))
+                    })?)
+                } else {
+                    None
                 };
-                Some(
-                    prost_types::DescriptorProto::decode(bytes)
-                        .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?,
-                )
-            } else {
-                None
-            };
 
-            let c_opts = unsafe { read_stream_configuration_options(options)? };
+            let c_opts =
+                unsafe { read_stream_configuration_options(options) }.map_err(CResult::error)?;
 
             build_stream_from_parts(
                 &sdk_ref,
@@ -816,6 +795,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
                 c_opts,
             )
             .await
+            .map_err(CResult::error)
         });
 
         match res {
@@ -824,7 +804,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
                 stream_ptr
             }
             Err(err) => {
-                write_result(result, CResult::error_with_pointers(err, &[table_name]));
+                write_result(result, err);
                 ptr::null_mut()
             }
         }
@@ -1029,27 +1009,25 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
         };
 
         let res = RUNTIME.block_on(async {
-            let auth = unsafe { federated_auth(owner, client_id, cache_identity)? };
+            let auth = unsafe { federated_auth(owner, client_id, cache_identity) }
+                .map_err(|err| CResult::input_error(err, cache_identity.is_null()))?;
 
-            let table_name_str = unsafe {
-                c_str_to_string(table_name)
-                    .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?
-            };
+            let table_name_str = unsafe { required_c_str(table_name)? };
 
-            let descriptor_proto = if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0
-            {
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len)
+            let descriptor_proto =
+                if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0 {
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len)
+                    };
+                    Some(prost_types::DescriptorProto::decode(bytes).map_err(|e| {
+                        CResult::error(ZerobusError::InvalidArgument(e.to_string()))
+                    })?)
+                } else {
+                    None
                 };
-                Some(
-                    prost_types::DescriptorProto::decode(bytes)
-                        .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?,
-                )
-            } else {
-                None
-            };
 
-            let c_opts = unsafe { read_stream_configuration_options(options)? };
+            let c_opts =
+                unsafe { read_stream_configuration_options(options) }.map_err(CResult::error)?;
 
             build_stream_from_parts(
                 &sdk_ref,
@@ -1059,6 +1037,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
                 c_opts,
             )
             .await
+            .map_err(CResult::error)
         });
 
         match res {
@@ -1067,10 +1046,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
                 stream_ptr
             }
             Err(err) => {
-                write_result(
-                    result,
-                    CResult::error_with_pointers(err, &[table_name, cache_identity]),
-                );
+                write_result(result, err);
                 ptr::null_mut()
             }
         }

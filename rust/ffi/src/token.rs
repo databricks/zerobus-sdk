@@ -69,19 +69,7 @@ pub extern "C" fn zerobus_get_token(
                 true
             }
             Err(err) => {
-                write_result(
-                    result,
-                    CResult::error_with_pointers(
-                        err,
-                        &[
-                            workspace_url,
-                            table_name,
-                            client_id,
-                            client_secret,
-                            workspace_id,
-                        ],
-                    ),
-                );
+                write_result(result, err);
                 false
             }
         }
@@ -94,9 +82,14 @@ unsafe fn get_token(
     client_id: *const c_char,
     client_secret: *const c_char,
     workspace_id: *const c_char,
-) -> ZerobusResult<CZerobusToken> {
+) -> Result<CZerobusToken, CResult> {
     let arg = |value: *const c_char, name: &str| {
-        c_str_to_string(value).map_err(|e| ZerobusError::InvalidArgument(format!("{name}: {e}")))
+        c_str_to_string(value).map_err(|e| {
+            CResult::input_error(
+                ZerobusError::InvalidArgument(format!("{name}: {e}")),
+                value.is_null(),
+            )
+        })
     };
     let workspace_url = arg(workspace_url, "workspace_url")?;
     let table_name = arg(table_name, "table_name")?;
@@ -111,10 +104,13 @@ unsafe fn get_token(
         &client_secret,
         &workspace_id,
         &SchemaFetchOptions::default(),
-    ))?;
+    ))
+    .map_err(CResult::error)?;
 
     let access_token = CString::new(token.access_token).map_err(|_| {
-        ZerobusError::InvalidUCTokenError("access token contains a NUL byte".to_string())
+        CResult::error(ZerobusError::InvalidUCTokenError(
+            "access token contains a NUL byte".to_string(),
+        ))
     })?;
     let expires_at_unix_ms = token
         .expires_at
