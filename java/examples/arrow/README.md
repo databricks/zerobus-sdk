@@ -1,8 +1,6 @@
-# Arrow Flight Examples (Beta)
+# Arrow Flight Examples
 
 This directory contains examples for ingesting data using `ZerobusArrowStream` via the Arrow Flight protocol.
-
-> **Beta**: Arrow Flight ingestion is in Beta. The API is stabilising but may still change before reaching GA.
 
 ## Overview
 
@@ -10,7 +8,7 @@ This directory contains examples for ingesting data using `ZerobusArrowStream` v
 - **Apache Arrow native types** - Accepts `VectorSchemaRoot` directly
 - **Zero-overhead queuing** - `ingestBatch()` returns immediately with an offset
 - **Automatic IPC serialization** - VectorSchemaRoot is serialized to Arrow IPC internally
-- **Optional IPC compression** - LZ4 or ZSTD compression on the wire
+- **IPC compression** - ZSTD on the wire by default, with LZ4 or no compression as alternatives
 - **Recovery support** - Unacknowledged batches can be retrieved and re-ingested
 
 ## Dependencies
@@ -50,17 +48,18 @@ Pass both opens to your application JVM whenever you use `ZerobusArrowStream`:
 
 ## Building and Running
 
+Find the endpoint values in the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
+
 ```bash
 cd examples
-
-# Compile (requires Arrow JARs on classpath)
+SDK_JAR=$(ls ../target/zerobus-ingest-sdk-*-jar-with-dependencies.jar | head -n 1)
 ARROW_CP=$(echo ../target/arrow-deps/*.jar | tr ' ' ':')
-javac -d . -cp "../target/classes:$ARROW_CP" \
+javac -d . -cp "$SDK_JAR:$ARROW_CP" \
   arrow/ArrowIngestionExample.java
 
 # Set environment variables
-export ZEROBUS_SERVER_ENDPOINT="https://<workspace-id>.zerobus.<region>.cloud.databricks.com"
-export DATABRICKS_WORKSPACE_URL="https://<workspace>.cloud.databricks.com"
+export ZEROBUS_SERVER_ENDPOINT="<your-zerobus-server-endpoint>"
+export DATABRICKS_WORKSPACE_URL="<your-databricks-workspace-url>"
 export ZEROBUS_TABLE_NAME="catalog.schema.table"
 export DATABRICKS_CLIENT_ID="your-client-id"
 export DATABRICKS_CLIENT_SECRET="your-client-secret"
@@ -68,7 +67,7 @@ export DATABRICKS_CLIENT_SECRET="your-client-secret"
 # Run
 java --add-opens=java.base/java.nio=ALL-UNNAMED \
      --add-opens=java.base/java.nio=org.apache.arrow.memory.core \
-     -cp ".:../target/zerobus-ingest-sdk-*-jar-with-dependencies.jar:$ARROW_CP" \
+     -cp ".:$SDK_JAR:$ARROW_CP" \
      com.databricks.zerobus.examples.arrow.ArrowIngestionExample
 ```
 
@@ -89,9 +88,14 @@ Schema schema = new Schema(Arrays.asList(
     Field.nullable("humidity", new ArrowType.Int(64, true))
 ));
 
-ZerobusArrowStream stream = sdk.createArrowStream(
-    tableName, schema, clientId, clientSecret
-).join();
+try (ZerobusArrowStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .oauth(clientId, clientSecret)
+        .arrow(schema)
+        .build()
+        .join()) {
+    // ingest...
+}
 ```
 
 ### Ingesting Batches
@@ -101,26 +105,32 @@ try (VectorSchemaRoot batch = VectorSchemaRoot.create(schema, allocator)) {
     // Populate the batch...
     batch.setRowCount(rowCount);
 
-    Optional<Long> offset = stream.ingestBatch(batch);
-    offset.ifPresent(stream::waitForOffset);
+    stream.ingestBatch(batch);
+    stream.flush();
 }
 ```
 
 ### Custom Options
 
-```java
-ArrowStreamConfigurationOptions options = ArrowStreamConfigurationOptions.builder()
-    .setMaxInflightBatches(2000)
-    .setFlushTimeoutMs(600000)
-    .setRecovery(true)
-    .setRecoveryRetries(5)
-    .setIpcCompression(IPCCompressionType.ZSTD)
-    .setStreamPausedMaxWaitTimeMs(5000)
-    .build();
+Set shared and Arrow-specific options directly on the builder. Arrow-specific knobs
+(`maxInflightBatches`, `ipcCompression`, `streamPausedMaxWaitTimeMs`, ...) are available after
+calling `.arrow(...)`:
 
-ZerobusArrowStream stream = sdk.createArrowStream(
-    tableName, schema, clientId, clientSecret, options
-).join();
+```java
+try (ZerobusArrowStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .oauth(clientId, clientSecret)
+        .flushTimeoutMs(600000)
+        .recovery(true)
+        .recoveryRetries(5)
+        .arrow(schema)
+        .maxInflightBatches(2000)
+        .ipcCompression(IPCCompressionType.LZ4_FRAME)
+        .streamPausedMaxWaitTimeMs(5000)
+        .build()
+        .join()) {
+    // ingest...
+}
 ```
 
 ### Recovering Unacknowledged Batches

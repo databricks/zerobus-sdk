@@ -1,14 +1,19 @@
-mod mock_grpc;
 mod utils;
 
+use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::task::Poll;
+use std::time::Duration;
 
 use databricks_zerobus_ingest_sdk::{
-    MessageId, MultiplexedStream, NoTlsConfig, ZerobusError, ZerobusSdk, ZerobusStream,
+    GrpcCode, JsonString, MessageId, MultiplexedStream, NoTlsConfig, ZerobusError, ZerobusSdk,
+    ZerobusStream,
 };
-use mock_grpc::{start_mock_server, MockResponse};
+use futures::poll;
 use tracing::info;
 use utils::{create_test_descriptor_proto, setup_tracing, TestHeadersProvider};
+use zerobus_test_support::grpc::{start_mock_server, MockResponse, MockResponseGate};
 
 #[derive(Clone)]
 struct TestOpts {
@@ -25,10 +30,18 @@ fn default_options() -> TestOpts {
 
 /// Helper: create an SDK pointed at a mock server.
 async fn create_test_sdk(server_url: &str) -> Result<ZerobusSdk, Box<dyn std::error::Error>> {
+    create_test_sdk_with_connection_mode(server_url, true).await
+}
+
+async fn create_test_sdk_with_connection_mode(
+    server_url: &str,
+    connection_per_stream: bool,
+) -> Result<ZerobusSdk, Box<dyn std::error::Error>> {
     Ok(ZerobusSdk::builder()
         .endpoint(server_url)
         .unity_catalog_url("https://mock-uc.com")
         .tls_config(Arc::new(NoTlsConfig))
+        .connection_per_stream(connection_per_stream)
         .build()?)
 }
 
@@ -53,6 +66,153 @@ async fn create_test_stream(
 
 mod construction_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mux_build_applies_shared_settings() -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+        let limit = 1024;
+        let (_mock_server, server_url) = start_mock_server().await?;
+        let sdk = create_test_sdk(&server_url).await?;
+        let mux = sdk
+            .stream_builder()
+            .table("builder.schema.shared_settings")
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .json()
+            .max_ingest_payload_bytes(limit)
+            .multiplexed(2)
+            .build()
+            .await?;
+
+        let result = mux.ingest_record(JsonString("a".repeat(limit + 1))).await;
+
+        let expected = format!(
+            "Ingest payload too large: {} bytes exceeds the configured limit of {limit} bytes",
+            limit + 1
+        );
+        assert!(
+            matches!(&result, Err(ZerobusError::InvalidArgument(msg)) if *msg == expected),
+            "{result:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ingest_records_stops_reading_at_the_first_record_over_the_limit(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+        let (_mock_server, server_url) = start_mock_server().await?;
+        let sdk = create_test_sdk(&server_url).await?;
+        let mux = sdk
+            .stream_builder()
+            .table("builder.schema.lazy_batch")
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .json()
+            .max_ingest_payload_bytes(25)
+            .multiplexed(2)
+            .build()
+            .await?;
+        let pulled = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&pulled);
+        let records = (0..1000).map(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            JsonString("x".repeat(10))
+        });
+
+        let result = mux.ingest_records(records).await;
+
+        let Err(ZerobusError::InvalidArgument(msg)) = &result else {
+            panic!("expected InvalidArgument, got {result:?}");
+        };
+        assert_eq!(
+            msg,
+            "Ingest payload too large: 30 bytes after record 2 exceeds the configured limit of 25 bytes"
+        );
+        assert_eq!(
+            pulled.load(Ordering::SeqCst),
+            3,
+            "records 0 and 1 fit, record 2 exceeds the limit"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn builder_respects_connection_per_stream() -> Result<(), Box<dyn std::error::Error>> {
+        const TABLE: &str = "builder.schema.connections";
+
+        for (connection_per_stream, expected_connections) in [(true, 3), (false, 1)] {
+            let (mock_server, server_url) = start_mock_server().await?;
+            mock_server
+                .inject_responses(
+                    TABLE,
+                    (0..3)
+                        .map(|i| MockResponse::CreateStream {
+                            stream_id: format!("stream-{i}"),
+                            delay_ms: 0,
+                        })
+                        .collect(),
+                )
+                .await;
+            let sdk =
+                create_test_sdk_with_connection_mode(&server_url, connection_per_stream).await?;
+            let mut mux = sdk
+                .stream_builder()
+                .table(TABLE)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .json()
+                .max_inflight_requests(3)
+                .multiplexed(3)
+                .build()
+                .await?;
+
+            assert_eq!(
+                mock_server.get_connection_count().await,
+                expected_connections
+            );
+            mux.close().await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelled_build_releases_inflight_headers_provider(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        struct BlockedHeaders(tokio::sync::Notify);
+        #[async_trait::async_trait]
+        impl databricks_zerobus_ingest_sdk::HeadersProvider for BlockedHeaders {
+            async fn get_headers(
+                &self,
+            ) -> Result<std::collections::HashMap<&'static str, String>, ZerobusError> {
+                self.0.notify_one();
+                std::future::pending().await
+            }
+        }
+
+        let (_, server_url) = start_mock_server().await?;
+        let sdk = create_test_sdk(&server_url).await?;
+        let provider = Arc::new(BlockedHeaders(tokio::sync::Notify::new()));
+        let build_provider = provider.clone();
+        let build = tokio::spawn(async move {
+            sdk.stream_builder()
+                .table("cancel.schema.table")
+                .headers_provider(build_provider)
+                .json()
+                .max_inflight_requests(1)
+                .multiplexed(1)
+                .build()
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), provider.0.notified()).await?;
+        build.abort();
+        assert!(matches!(build.await, Err(error) if error.is_cancelled()));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while Arc::strong_count(&provider) != 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("cancelled construction must release the supervisor's provider");
+        Ok(())
+    }
 
     #[test]
     #[should_panic(expected = "MultiplexedStream requires at least one sub-stream")]
@@ -228,11 +388,21 @@ mod single_stream_tests {
 
 mod multi_stream_tests {
     use super::*;
-    use std::time::Duration;
+
+    const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
 
     /// Use separate table names per stream so each gRPC connection gets its own response sequence.
     const TABLE_A: &str = "multi.schema.table_a";
     const TABLE_B: &str = "multi.schema.table_b";
+
+    async fn expect_completion<F>(future: F, message: &str) -> F::Output
+    where
+        F: Future,
+    {
+        tokio::time::timeout(COMPLETION_TIMEOUT, future)
+            .await
+            .expect(message)
+    }
 
     #[tokio::test]
     async fn test_round_robin_across_two_streams() -> Result<(), Box<dyn std::error::Error>> {
@@ -320,6 +490,7 @@ mod multi_stream_tests {
         info!("Starting test_ingest_waits_on_chosen_stream_when_it_is_full");
 
         let (mock_server, server_url) = start_mock_server().await?;
+        let slow_ack = Arc::new(MockResponseGate::new());
         mock_server
             .inject_responses(
                 TABLE_A,
@@ -328,9 +499,9 @@ mod multi_stream_tests {
                         stream_id: "slow_a".to_string(),
                         delay_ms: 0,
                     },
-                    MockResponse::RecordAck {
+                    MockResponse::GatedRecordAck {
                         ack_up_to_offset: 0,
-                        delay_ms: 250,
+                        gate: Arc::clone(&slow_ack),
                     },
                     MockResponse::RecordAck {
                         ack_up_to_offset: 1,
@@ -371,24 +542,36 @@ mod multi_stream_tests {
         assert_eq!(second.stream_index(), 1);
         mux.wait_for_message_id(second).await?;
 
-        let mux_for_task = Arc::clone(&mux);
-        let third_task =
-            tokio::spawn(async move { mux_for_task.ingest_record(b"waited".to_vec()).await });
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut third_future = Box::pin(mux.ingest_record(b"waited".to_vec()));
         assert!(
-            !third_task.is_finished(),
+            matches!(poll!(&mut third_future), Poll::Pending),
             "Expected ingest to wait on the chosen stream even when another sibling is free"
         );
+        tokio::task::yield_now().await;
+        assert!(
+            matches!(poll!(&mut third_future), Poll::Pending),
+            "Expected ingest to remain blocked after yielding"
+        );
 
-        let third = tokio::time::timeout(Duration::from_millis(500), third_task)
-            .await
-            .expect("ingest should complete once the chosen lane drains")??;
+        slow_ack.release();
+        let third = expect_completion(
+            third_future,
+            "ingest should complete once the chosen lane drains",
+        )
+        .await?;
 
         assert_eq!(third.stream_index(), 0);
         assert_eq!(third.sub_offset(), 1);
-        mux.wait_for_message_id(first).await?;
-        mux.wait_for_message_id(third).await?;
+        expect_completion(
+            mux.wait_for_message_id(first),
+            "first record should be acknowledged after releasing its gate",
+        )
+        .await?;
+        expect_completion(
+            mux.wait_for_message_id(third),
+            "third record should be acknowledged after the chosen lane drains",
+        )
+        .await?;
         assert_eq!(mock_server.get_write_count().await, 3);
 
         Ok(())
@@ -401,6 +584,7 @@ mod multi_stream_tests {
         info!("Starting test_batch_ingest_waits_on_chosen_stream_when_it_is_full");
 
         let (mock_server, server_url) = start_mock_server().await?;
+        let slow_ack = Arc::new(MockResponseGate::new());
         mock_server
             .inject_responses(
                 TABLE_A,
@@ -409,9 +593,9 @@ mod multi_stream_tests {
                         stream_id: "slow_a".to_string(),
                         delay_ms: 0,
                     },
-                    MockResponse::RecordAck {
+                    MockResponse::GatedRecordAck {
                         ack_up_to_offset: 0,
-                        delay_ms: 250,
+                        gate: Arc::clone(&slow_ack),
                     },
                     MockResponse::RecordAck {
                         ack_up_to_offset: 1,
@@ -452,28 +636,38 @@ mod multi_stream_tests {
         assert_eq!(second.stream_index(), 1);
         mux.wait_for_message_id(second).await?;
 
-        let mux_for_task = Arc::clone(&mux);
-        let batch_task = tokio::spawn(async move {
-            mux_for_task
-                .ingest_records(vec![b"r1".to_vec(), b"r2".to_vec(), b"r3".to_vec()])
-                .await
-        });
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut batch_future =
+            Box::pin(mux.ingest_records(vec![b"r1".to_vec(), b"r2".to_vec(), b"r3".to_vec()]));
         assert!(
-            !batch_task.is_finished(),
+            matches!(poll!(&mut batch_future), Poll::Pending),
             "Expected batch ingest to wait on the chosen stream even when another sibling is free"
         );
+        tokio::task::yield_now().await;
+        assert!(
+            matches!(poll!(&mut batch_future), Poll::Pending),
+            "Expected batch ingest to remain blocked after yielding"
+        );
 
-        let batch_id = tokio::time::timeout(Duration::from_millis(500), batch_task)
-            .await
-            .expect("batch ingest should complete once the chosen lane drains")??
-            .expect("non-empty batch should return a message id");
+        slow_ack.release();
+        let batch_id = expect_completion(
+            batch_future,
+            "batch ingest should complete once the chosen lane drains",
+        )
+        .await?
+        .expect("non-empty batch should return a message id");
 
         assert_eq!(batch_id.stream_index(), 0);
         assert_eq!(batch_id.sub_offset(), 1);
-        mux.wait_for_message_id(first).await?;
-        mux.wait_for_message_id(batch_id).await?;
+        expect_completion(
+            mux.wait_for_message_id(first),
+            "first record should be acknowledged after releasing its gate",
+        )
+        .await?;
+        expect_completion(
+            mux.wait_for_message_id(batch_id),
+            "batch should be acknowledged after the chosen lane drains",
+        )
+        .await?;
         assert_eq!(mock_server.get_write_count().await, 5);
 
         Ok(())
@@ -486,6 +680,8 @@ mod multi_stream_tests {
         info!("Starting test_ingest_blocks_on_original_lane_when_all_streams_are_full");
 
         let (mock_server, server_url) = start_mock_server().await?;
+        let lane_a_ack = Arc::new(MockResponseGate::new());
+        let lane_b_ack = Arc::new(MockResponseGate::new());
         mock_server
             .inject_responses(
                 TABLE_A,
@@ -494,9 +690,9 @@ mod multi_stream_tests {
                         stream_id: "slow_a".to_string(),
                         delay_ms: 0,
                     },
-                    MockResponse::RecordAck {
+                    MockResponse::GatedRecordAck {
                         ack_up_to_offset: 0,
-                        delay_ms: 200,
+                        gate: Arc::clone(&lane_a_ack),
                     },
                     MockResponse::RecordAck {
                         ack_up_to_offset: 1,
@@ -513,9 +709,9 @@ mod multi_stream_tests {
                         stream_id: "slow_b".to_string(),
                         delay_ms: 0,
                     },
-                    MockResponse::RecordAck {
+                    MockResponse::GatedRecordAck {
                         ack_up_to_offset: 0,
-                        delay_ms: 200,
+                        gate: Arc::clone(&lane_b_ack),
                     },
                 ],
             )
@@ -533,19 +729,23 @@ mod multi_stream_tests {
         let first = mux.ingest_record(b"slow_a".to_vec()).await?;
         let second = mux.ingest_record(b"slow_b".to_vec()).await?;
 
-        let mux_for_task = Arc::clone(&mux);
-        let third_task =
-            tokio::spawn(async move { mux_for_task.ingest_record(b"blocked".to_vec()).await });
-
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut third_future = Box::pin(mux.ingest_record(b"blocked".to_vec()));
         assert!(
-            !third_task.is_finished(),
+            matches!(poll!(&mut third_future), Poll::Pending),
             "Expected ingest to block while all sub-streams are full"
         );
+        tokio::task::yield_now().await;
+        assert!(
+            matches!(poll!(&mut third_future), Poll::Pending),
+            "Expected ingest to remain blocked after yielding"
+        );
 
-        let third = tokio::time::timeout(Duration::from_millis(500), third_task)
-            .await
-            .expect("ingest should complete once the chosen lane drains")??;
+        lane_a_ack.release();
+        let third = expect_completion(
+            third_future,
+            "ingest should complete once the original lane drains",
+        )
+        .await?;
 
         assert_eq!(
             third.stream_index(),
@@ -554,9 +754,22 @@ mod multi_stream_tests {
         );
         assert_eq!(third.sub_offset(), 1);
 
-        mux.wait_for_message_id(first).await?;
-        mux.wait_for_message_id(second).await?;
-        mux.wait_for_message_id(third).await?;
+        lane_b_ack.release();
+        expect_completion(
+            mux.wait_for_message_id(first),
+            "first record should be acknowledged after releasing lane A",
+        )
+        .await?;
+        expect_completion(
+            mux.wait_for_message_id(second),
+            "second record should be acknowledged after releasing lane B",
+        )
+        .await?;
+        expect_completion(
+            mux.wait_for_message_id(third),
+            "third record should be acknowledged after the original lane drains",
+        )
+        .await?;
         assert_eq!(mock_server.get_write_count().await, 3);
 
         Ok(())
@@ -603,6 +816,9 @@ mod multi_stream_tests {
 
         mux.close().await?;
         assert!(mux.is_closed());
+        // The lane-specific wait still succeeds for an acknowledged record after close.
+        mux.wait_for_message_id(offset).await?;
+        mux.close().await?;
 
         Ok(())
     }
@@ -621,6 +837,7 @@ mod failure_tests {
         info!("Starting test_wait_for_message_id_on_failed_stream_poisons_mux");
 
         let (mock_server, server_url) = start_mock_server().await?;
+        let healthy_ack = Arc::new(MockResponseGate::new());
 
         // Stream OK: acks its record
         mock_server
@@ -631,8 +848,12 @@ mod failure_tests {
                         stream_id: "stream_ok".to_string(),
                         delay_ms: 0,
                     },
-                    MockResponse::RecordAck {
+                    MockResponse::GatedRecordAck {
                         ack_up_to_offset: 0,
+                        gate: Arc::clone(&healthy_ack),
+                    },
+                    MockResponse::Error {
+                        status: tonic::Status::unauthenticated("second lane failure"),
                         delay_ms: 0,
                     },
                 ],
@@ -651,7 +872,7 @@ mod failure_tests {
                     },
                     MockResponse::Error {
                         status: tonic::Status::permission_denied("sub-stream failure"),
-                        delay_ms: 0,
+                        delay_ms: 100,
                     },
                 ],
             )
@@ -662,27 +883,60 @@ mod failure_tests {
         let s2 = create_test_stream(&sdk, TABLE_FAIL, default_options()).await?;
         let mux = MultiplexedStream::new(vec![s1, s2]);
 
-        // First ingest (stream 0 = OK), succeeds fully
+        // Wait on the healthy lane before another lane poisons the mux.
         let offset0 = mux.ingest_record(b"record1".to_vec()).await?;
-        mux.wait_for_message_id(offset0).await?;
+        let mut healthy_wait = Box::pin(mux.wait_for_message_id(offset0));
+        assert!(matches!(poll!(&mut healthy_wait), Poll::Pending));
 
         // Second ingest (stream 1 = FAIL) — queuing succeeds
         let offset1 = mux.ingest_record(b"record2".to_vec()).await?;
+        // Queue another record on stream 0 before stream 1's delayed failure.
+        let offset2 = mux.ingest_record(b"record3".to_vec()).await?;
 
         // But waiting for ack surfaces the sub-stream error
         let result = mux.wait_for_message_id(offset1).await;
         assert!(result.is_err(), "Expected error from failed sub-stream");
+        assert!(
+            matches!(poll!(&mut healthy_wait), Poll::Pending),
+            "A sibling failure must not fail a healthy lane's message wait"
+        );
+        let mut poisoned_flush = Box::pin(mux.flush());
+        assert!(
+            matches!(poll!(&mut poisoned_flush), Poll::Pending),
+            "An already-poisoned mux must still flush its healthy lanes"
+        );
+        healthy_ack.release();
+        tokio::time::timeout(Duration::from_secs(1), healthy_wait)
+            .await
+            .expect("healthy message wait should finish after its acknowledgment")?;
+        let flush_error = tokio::time::timeout(Duration::from_secs(1), poisoned_flush)
+            .await
+            .expect("poisoned flush should finish after the healthy acknowledgment")
+            .expect_err("poisoned flush must return the stored lane failure");
+        assert!(
+            matches!(&flush_error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::PermissionDenied),
+            "Expected stored PermissionDenied from poisoned flush, got {flush_error:?}"
+        );
+        let second_lane_error = mux
+            .wait_for_message_id(offset2)
+            .await
+            .expect_err("the second lane should surface its own failure");
+        assert!(
+            matches!(&second_lane_error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::Unauthenticated),
+            "Expected second lane's Unauthenticated error, got {second_lane_error:?}"
+        );
 
-        // The sub-stream closed (non-retryable error), so the mux should be poisoned
-        // and further ingest should fail with InvalidStateError.
+        // The sub-stream closed (non-retryable error), so the mux should reject
+        // further ingestion with the original failure. Healthy siblings remain
+        // alive until explicit close.
         assert!(
             mux.is_closed(),
             "Expected mux to be poisoned after sub-stream close"
         );
         let ingest_after = mux.ingest_record(b"record3".to_vec()).await;
         assert!(
-            matches!(ingest_after, Err(ZerobusError::InvalidStateError(_))),
-            "Expected InvalidStateError on ingest after poison, got {:?}",
+            matches!(&ingest_after, Err(ZerobusError::StreamClosedError(status)) if status.code() == GrpcCode::PermissionDenied),
+            "Expected terminal error on ingest after poison, got {:?}",
             ingest_after
         );
 
@@ -696,6 +950,24 @@ mod failure_tests {
         info!("Starting test_flush_error_on_closed_substream_poisons_mux");
 
         let (mock_server, server_url) = start_mock_server().await?;
+        let healthy_ack = Arc::new(MockResponseGate::new());
+        let terminal_error_gate = Arc::new(MockResponseGate::new());
+        let terminal_error_sent = Arc::new(tokio::sync::Notify::new());
+        mock_server
+            .inject_responses(
+                TABLE_OK,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "healthy".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::GatedRecordAck {
+                        ack_up_to_offset: 0,
+                        gate: Arc::clone(&healthy_ack),
+                    },
+                ],
+            )
+            .await;
         mock_server
             .inject_responses(
                 TABLE_FAIL,
@@ -704,23 +976,66 @@ mod failure_tests {
                         stream_id: "s1".to_string(),
                         delay_ms: 0,
                     },
-                    MockResponse::Error {
+                    MockResponse::GatedError {
                         status: tonic::Status::permission_denied("fail"),
-                        delay_ms: 0,
+                        gate: Arc::clone(&terminal_error_gate),
+                        sent: Arc::clone(&terminal_error_sent),
                     },
                 ],
             )
             .await;
 
         let sdk = create_test_sdk(&server_url).await?;
-        let s1 = create_test_stream(&sdk, TABLE_FAIL, default_options()).await?;
-        let mux = MultiplexedStream::new(vec![s1]);
+        let s1 = create_test_stream(
+            &sdk,
+            TABLE_FAIL,
+            TestOpts {
+                flush_timeout_ms: Some(50),
+                ..default_options()
+            },
+        )
+        .await?;
+        let s2 = create_test_stream(&sdk, TABLE_OK, default_options()).await?;
+        let mux = MultiplexedStream::new(vec![s1, s2]);
 
-        let _ = mux.ingest_record(b"data".to_vec()).await?;
+        mux.ingest_record(b"failing".to_vec()).await?;
+        mux.ingest_record(b"healthy".to_vec()).await?;
 
-        // Non-retryable error → sub-stream closes → flush errors → mux poisoned.
-        let flush_result = mux.flush().await;
-        assert!(flush_result.is_err(), "Expected flush to fail");
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while mock_server.get_write_count().await < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("both mock responses should be armed");
+
+        // Lane 0's flush times out before its gated terminal error arrives.
+        // Lane 1 keeps the aggregate flush pending long enough for lane 0 to
+        // become terminal, so the mux must re-read the final PermissionDenied.
+        let mut flush = Box::pin(mux.flush());
+        assert!(matches!(poll!(&mut flush), Poll::Pending));
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_millis(75)).await;
+        assert!(matches!(poll!(&mut flush), Poll::Pending));
+        tokio::time::resume();
+        let terminal_error_was_sent = terminal_error_sent.notified();
+        tokio::pin!(terminal_error_was_sent);
+        terminal_error_gate.release();
+        tokio::time::timeout(Duration::from_secs(1), &mut terminal_error_was_sent)
+            .await
+            .expect("terminal error should be sent after releasing its gate");
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(matches!(poll!(&mut flush), Poll::Pending));
+        healthy_ack.release();
+        let flush_result = tokio::time::timeout(Duration::from_secs(1), flush)
+            .await
+            .expect("flush should finish after the healthy lane acknowledges");
+        assert!(
+            matches!(&flush_result, Err(ZerobusError::StreamClosedError(status)) if status.code() == GrpcCode::PermissionDenied),
+            "Expected terminal PermissionDenied from flush, got {flush_result:?}"
+        );
         assert!(
             mux.is_closed(),
             "Expected mux poisoned after sub-stream close"
@@ -728,8 +1043,8 @@ mod failure_tests {
 
         let ingest_after = mux.ingest_record(b"data".to_vec()).await;
         assert!(
-            matches!(ingest_after, Err(ZerobusError::InvalidStateError(_))),
-            "Expected InvalidStateError after poison, got {:?}",
+            matches!(&ingest_after, Err(ZerobusError::StreamClosedError(status)) if status.code() == GrpcCode::PermissionDenied),
+            "Expected terminal error after poison, got {:?}",
             ingest_after
         );
 
@@ -870,10 +1185,8 @@ mod failure_tests {
     /// Poison must not lose records sitting unacked on a *healthy* sub-stream.
     ///
     /// The healthy stream's ack is delayed past the flush timeout, so the
-    /// best-effort flush in the poison path times out and the record is still
-    /// in the landing zone when the stream is torn down via signal_shutdown
-    /// (no supervisor failure → `failed_records` never populated for it).
-    /// `get_unacked_records` must report it anyway.
+    /// record remains in its landing zone until explicit close.
+    /// `get_unacked_records` must report it afterward.
     #[tokio::test]
     async fn test_get_unacked_records_includes_stranded_records_on_healthy_streams(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -932,6 +1245,15 @@ mod failure_tests {
         assert!(result.is_err(), "Expected error from failed sub-stream");
         assert!(mux.is_closed(), "Expected mux to be poisoned");
 
+        let close_error = mux
+            .close()
+            .await
+            .expect_err("poisoned mux close should preserve the terminal failure");
+        assert!(
+            matches!(&close_error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::PermissionDenied),
+            "Expected PermissionDenied to beat the healthy lane timeout, got {close_error:?}"
+        );
+
         let mut unacked: Vec<_> = mux
             .get_unacked_records()
             .await?
@@ -987,24 +1309,27 @@ mod failure_tests {
     }
 
     #[tokio::test]
-    async fn test_public_is_closed_reports_closed_substream(
+    async fn test_concurrent_ingest_waiting_for_capacity_fails_after_mux_poison(
     ) -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
+        info!("Starting test_concurrent_ingest_waiting_for_capacity_fails_after_mux_poison");
 
-        // Public `is_closed()` should be an eager status check: even when the
-        // mux has not lazily observed the failed lane through ingest/flush/wait,
-        // it should report a sub-stream that has closed asynchronously.
         let (mock_server, server_url) = start_mock_server().await?;
+        let first_ack = Arc::new(MockResponseGate::new());
         mock_server
             .inject_responses(
                 TABLE_FAIL,
                 vec![
                     MockResponse::CreateStream {
-                        stream_id: "s1".to_string(),
+                        stream_id: "poisoned".to_string(),
                         delay_ms: 0,
                     },
+                    MockResponse::GatedRecordAck {
+                        ack_up_to_offset: 0,
+                        gate: Arc::clone(&first_ack),
+                    },
                     MockResponse::Error {
-                        status: tonic::Status::permission_denied("async close"),
+                        status: tonic::Status::permission_denied("sub-stream failure"),
                         delay_ms: 0,
                     },
                 ],
@@ -1012,18 +1337,149 @@ mod failure_tests {
             .await;
 
         let sdk = create_test_sdk(&server_url).await?;
-        let stream = create_test_stream(&sdk, TABLE_FAIL, default_options()).await?;
-
-        let _ = stream.ingest_record_offset(b"data".to_vec()).await?;
+        let opts = TestOpts {
+            max_inflight_requests: 1,
+            ..default_options()
+        };
+        let stream = create_test_stream(&sdk, TABLE_FAIL, opts).await?;
         let mux = MultiplexedStream::new(vec![stream]);
 
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            while !mux.is_closed() {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let first = mux.ingest_record(b"fills-capacity".to_vec()).await?;
+        assert_eq!(first.stream_index(), 0);
+        assert_eq!(first.sub_offset(), 0);
+
+        const WAITERS: usize = 15;
+        let mut waiters = (0..WAITERS)
+            .map(|i| Box::pin(mux.ingest_record(format!("record-{i}").into_bytes())))
+            .collect::<Vec<_>>();
+
+        for waiter in &mut waiters {
+            assert!(
+                matches!(poll!(waiter.as_mut()), Poll::Pending),
+                "Expected every concurrent ingest to wait for capacity"
+            );
+        }
+
+        // Cross the one-second diagnostic timeout, then poll in reverse. A
+        // cancelled-and-recreated semaphore acquisition would requeue in this
+        // reverse order; a persistent acquisition retains waiter 0 at the
+        // front of the original FIFO queue.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        for waiter in waiters.iter_mut().rev() {
+            assert!(
+                matches!(poll!(waiter.as_mut()), Poll::Pending),
+                "Expected every concurrent ingest to remain blocked across the diagnostic timeout"
+            );
+        }
+        tokio::time::resume();
+
+        first_ack.release();
+        let results =
+            tokio::time::timeout(Duration::from_secs(5), futures::future::join_all(waiters))
+                .await
+                .expect("ingest tasks should finish after mux poison");
+
+        let mut successes = Vec::new();
+        let mut errors = 0;
+        for (waiter_index, result) in results.into_iter().enumerate() {
+            match result {
+                Ok(message_id) => successes.push((waiter_index, message_id)),
+                Err(ZerobusError::StreamClosedError(status))
+                    if status.code() == GrpcCode::PermissionDenied =>
+                {
+                    errors += 1
+                }
+                Err(e) => panic!("unexpected ingest error: {e:?}"),
             }
-        })
-        .await
-        .expect("mux public is_closed should report the closed inner stream");
+        }
+
+        assert_eq!(
+            successes.len(),
+            1,
+            "Only one waiter should be admitted before poison"
+        );
+        assert_eq!(successes[0].0, 0, "The oldest waiter must win the permit");
+        assert_eq!(successes[0].1.stream_index(), 0);
+        assert_eq!(successes[0].1.sub_offset(), 1);
+        assert_eq!(errors, WAITERS - 1);
+        assert!(mux.is_closed(), "Mux should report the failed sub-stream");
+        let error = mux
+            .ingest_record(b"after-poison".to_vec())
+            .await
+            .expect_err("ingest after poison must return the stored lane failure");
+        assert!(
+            matches!(&error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::PermissionDenied),
+            "Expected stored PermissionDenied after capacity-wait failure, got {error:?}"
+        );
+        assert_eq!(mock_server.get_write_count().await, 2);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_ingest_times_out_when_capacity_never_recovers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        let stalled_ack = Arc::new(MockResponseGate::new());
+        mock_server
+            .inject_responses(
+                TABLE_OK,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "stalled".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::GatedRecordAck {
+                        ack_up_to_offset: 0,
+                        gate: Arc::clone(&stalled_ack),
+                    },
+                ],
+            )
+            .await;
+
+        let sdk = create_test_sdk(&server_url).await?;
+        let stream = create_test_stream(
+            &sdk,
+            TABLE_OK,
+            TestOpts {
+                max_inflight_requests: 1,
+                flush_timeout_ms: None,
+            },
+        )
+        .await?;
+        let mux = MultiplexedStream::new(vec![stream]);
+
+        mux.ingest_record(b"fills-capacity".to_vec()).await?;
+        let mut timed_ingest = Box::pin(mux.ingest_record(b"times-out".to_vec()));
+        assert!(
+            matches!(poll!(&mut timed_ingest), Poll::Pending),
+            "Expected ingest to wait while the first acknowledgment is gated"
+        );
+
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        let result = timed_ingest.await;
+        tokio::time::resume();
+        stalled_ack.release();
+
+        let message = match result {
+            Err(ZerobusError::ConnectionTimeout(message)) => message,
+            other => panic!("expected capacity timeout, got {other:?}"),
+        };
+        assert!(message.contains("sub-stream 0"), "{message}");
+        assert!(message.contains(TABLE_OK), "{message}");
+        assert!(
+            message.contains("configured timeout: 30000 ms"),
+            "{message}"
+        );
+        assert!(message.contains("max_inflight_requests: 1"), "{message}");
+        assert!(
+            !mux.is_closed(),
+            "capacity timeout should not poison the mux"
+        );
 
         Ok(())
     }

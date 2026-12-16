@@ -8,6 +8,9 @@ with native async/await support.
 from zerobus.sdk.aio.zerobus_sdk import (
     HeadersProvider,
     NonRetriableException,
+    OAuthToken,
+    PersistentStream,
+    PersistentStreamBuilder,
     RecordType,
     StreamConfigurationOptions,
     TableProperties,
@@ -15,16 +18,21 @@ from zerobus.sdk.aio.zerobus_sdk import (
     ZerobusException,
     ZerobusSdk,
     ZerobusStream,
+    get_token,
 )
 
 __all__ = [
     "ZerobusSdk",
+    "PersistentStream",
+    "PersistentStreamBuilder",
     "ZerobusStream",
     "ZerobusArrowStream",
     "TableProperties",
     "StreamConfigurationOptions",
     "RecordType",
     "HeadersProvider",
+    "OAuthToken",
+    "get_token",
     "ZerobusException",
     "NonRetriableException",
 ]

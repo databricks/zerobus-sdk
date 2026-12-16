@@ -8,7 +8,9 @@ classes, without making network connections.
 
 import unittest
 
-import pyarrow as pa
+import pytest
+
+pa = pytest.importorskip("pyarrow")
 
 from zerobus.sdk.shared.arrow import (
     ArrowStreamConfigurationOptions,
@@ -177,7 +179,8 @@ class TestArrowStreamConfigurationOptions(unittest.TestCase):
         self.assertIsInstance(options.server_lack_of_ack_timeout_ms, int)
         self.assertIsInstance(options.flush_timeout_ms, int)
         self.assertIsInstance(options.connection_timeout_ms, int)
-        self.assertEqual(options.ipc_compression, IPCCompression.NONE)
+        self.assertEqual(options.ipc_compression, IPCCompression.ZSTD)
+        self.assertIsNone(options.stream_paused_max_wait_time_ms)
 
     def test_kwargs_construction(self):
         options = ArrowStreamConfigurationOptions(
@@ -199,6 +202,7 @@ class TestArrowStreamConfigurationOptions(unittest.TestCase):
             server_lack_of_ack_timeout_ms=30000,
             flush_timeout_ms=5000,
             connection_timeout_ms=8000,
+            stream_paused_max_wait_time_ms=2500,
         )
         self.assertEqual(options.max_inflight_batches, 20)
         self.assertTrue(options.recovery)
@@ -208,17 +212,64 @@ class TestArrowStreamConfigurationOptions(unittest.TestCase):
         self.assertEqual(options.server_lack_of_ack_timeout_ms, 30000)
         self.assertEqual(options.flush_timeout_ms, 5000)
         self.assertEqual(options.connection_timeout_ms, 8000)
+        self.assertEqual(options.stream_paused_max_wait_time_ms, 2500)
 
     def test_unknown_kwarg_raises(self):
         with self.assertRaises(ValueError):
             ArrowStreamConfigurationOptions(nonexistent_option=42)
 
+    def test_create_retries_defaults_to_none(self):
+        self.assertIsNone(ArrowStreamConfigurationOptions().create_retries)
+
+    def test_create_retries_round_trips_and_keeps_zero(self):
+        self.assertEqual(ArrowStreamConfigurationOptions(create_retries=3).create_retries, 3)
+        self.assertEqual(ArrowStreamConfigurationOptions(create_retries=2**32 - 1).create_retries, 2**32 - 1)
+        self.assertIsNone(ArrowStreamConfigurationOptions(create_retries=None).create_retries)
+        zero = ArrowStreamConfigurationOptions(create_retries=0)
+        self.assertIsNotNone(zero.create_retries)
+        self.assertEqual(zero.create_retries, 0)
+        options = ArrowStreamConfigurationOptions()
+        options.create_retries = 0
+        self.assertEqual(options.create_retries, 0)
+        options.create_retries = None
+        self.assertIsNone(options.create_retries)
+
+    def test_create_retries_out_of_range_raises_value_error(self):
+        message = "create_retries must be an integer between 0 and 4294967295"
+        for bad in (-1, 2**32, -(2**200), 2**200):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError) as error:
+                    ArrowStreamConfigurationOptions(create_retries=bad)
+                self.assertEqual(str(error.exception), message)
+                options = ArrowStreamConfigurationOptions(create_retries=3)
+                with self.assertRaises(ValueError) as error:
+                    options.create_retries = bad
+                self.assertEqual(str(error.exception), message)
+                self.assertEqual(options.create_retries, 3)
+
+    def test_create_retries_wrong_type_raises_type_error(self):
+        for bad in ("3", 1.5, True, False):
+            with self.assertRaises(TypeError):
+                ArrowStreamConfigurationOptions(create_retries=bad)
+            options = ArrowStreamConfigurationOptions()
+            with self.assertRaises(TypeError):
+                options.create_retries = bad
+        with self.assertRaises(TypeError) as error:
+            ArrowStreamConfigurationOptions(create_retries=True)
+        self.assertEqual(str(error.exception), "create_retries must be an int or None")
+
+    def test_create_retries_in_repr(self):
+        self.assertIn("create_retries=None", repr(ArrowStreamConfigurationOptions()))
+        self.assertIn("create_retries=0", repr(ArrowStreamConfigurationOptions(create_retries=0)))
+
     def test_setters(self):
         options = ArrowStreamConfigurationOptions()
         options.max_inflight_batches = 99
         options.recovery = False
+        options.stream_paused_max_wait_time_ms = 1500
         self.assertEqual(options.max_inflight_batches, 99)
         self.assertFalse(options.recovery)
+        self.assertEqual(options.stream_paused_max_wait_time_ms, 1500)
 
     def test_ipc_compression_lz4(self):
         options = ArrowStreamConfigurationOptions(ipc_compression=IPCCompression.LZ4_FRAME)
@@ -232,9 +283,9 @@ class TestArrowStreamConfigurationOptions(unittest.TestCase):
         options = ArrowStreamConfigurationOptions(ipc_compression=IPCCompression.NONE)
         self.assertEqual(options.ipc_compression, IPCCompression.NONE)
 
-    def test_ipc_compression_default_is_none(self):
+    def test_ipc_compression_default_is_zstd(self):
         options = ArrowStreamConfigurationOptions()
-        self.assertEqual(options.ipc_compression, IPCCompression.NONE)
+        self.assertEqual(options.ipc_compression, IPCCompression.ZSTD)
 
     def test_ipc_compression_setter(self):
         options = ArrowStreamConfigurationOptions()
@@ -255,6 +306,7 @@ class TestArrowStreamConfigurationOptions(unittest.TestCase):
         self.assertIn("max_inflight_batches", repr_str)
         self.assertIn("recovery", repr_str)
         self.assertIn("ipc_compression", repr_str)
+        self.assertIn("stream_paused_max_wait_time_ms", repr_str)
 
 
 class TestSerializeBatchEmptyRecordBatch(unittest.TestCase):

@@ -28,7 +28,15 @@ pub struct CZerobusSdkBuilder {
 type SdkBuilderAlloc = ZerobusSdkBuilder;
 
 /// SAFETY: `b` must be a valid pointer from `_new` that hasn't been consumed
-/// or freed. `mem::take` keeps the slot valid even if `f` panics.
+/// or freed.
+///
+/// `mem::take` keeps the slot valid (never dangling) even if `f` panics, so a
+/// caught panic can't cause a use-after-free. But `taken` is moved into `f`, so
+/// a panic inside `f` drops the in-flight configuration and leaves the slot
+/// holding a default builder. These setters return `void`, so the caller cannot
+/// observe this — a builder that has survived a caught setter panic must be
+/// treated as invalidated (its accumulated config is lost) and discarded via
+/// `_free`, not reused.
 unsafe fn with_builder<F>(b: *mut CZerobusSdkBuilder, f: F)
 where
     F: FnOnce(ZerobusSdkBuilder) -> ZerobusSdkBuilder,
@@ -45,9 +53,12 @@ where
 /// `_build` or `_free`.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_new() -> *mut CZerobusSdkBuilder {
-    init_logging();
-    let boxed: Box<SdkBuilderAlloc> = Box::new(ZerobusSdk::builder());
-    Box::into_raw(boxed) as *mut CZerobusSdkBuilder
+    // No CResult out-param: a caught panic surfaces as a NULL handle.
+    ffi_guard(ptr::null_mut(), ptr::null_mut(), || {
+        init_logging();
+        let boxed: Box<SdkBuilderAlloc> = Box::new(ZerobusSdk::builder());
+        Box::into_raw(boxed) as *mut CZerobusSdkBuilder
+    })
 }
 
 /// Sets the Zerobus gRPC endpoint URL (required). No-op on null.
@@ -56,31 +67,36 @@ pub extern "C" fn zerobus_sdk_builder_endpoint(
     builder: *mut CZerobusSdkBuilder,
     value: *const c_char,
 ) {
-    if value.is_null() {
-        return;
-    }
-    let s = match unsafe { c_str_to_string(value) } {
-        Ok(s) => s,
-        Err(_) => return,
-    };
-    unsafe { with_builder(builder, |b| b.endpoint(s)) }
+    ffi_guard(ptr::null_mut(), (), move || {
+        if value.is_null() {
+            return;
+        }
+        let s = match unsafe { c_str_to_string(value) } {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        unsafe { with_builder(builder, |b| b.endpoint(s)) }
+    })
 }
 
-/// Sets the Unity Catalog URL. Optional with a custom headers provider.
-/// No-op on null.
+/// Sets the workspace URL (used for Unity Catalog and OAuth). Optional with a
+/// custom headers provider or a personal access token
+/// (`zerobus_sdk_create_stream_with_pat[_async]`). No-op on null.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_unity_catalog_url(
     builder: *mut CZerobusSdkBuilder,
     value: *const c_char,
 ) {
-    if value.is_null() {
-        return;
-    }
-    let s = match unsafe { c_str_to_string(value) } {
-        Ok(s) => s,
-        Err(_) => return,
-    };
-    unsafe { with_builder(builder, |b| b.unity_catalog_url(s)) }
+    ffi_guard(ptr::null_mut(), (), move || {
+        if value.is_null() {
+            return;
+        }
+        let s = match unsafe { c_str_to_string(value) } {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        unsafe { with_builder(builder, |b| b.unity_catalog_url(s)) }
+    })
 }
 
 /// Overrides the SDK prefix of the `user-agent` header (default
@@ -91,14 +107,16 @@ pub extern "C" fn zerobus_sdk_builder_sdk_identifier(
     builder: *mut CZerobusSdkBuilder,
     value: *const c_char,
 ) {
-    if value.is_null() {
-        return;
-    }
-    let s = match unsafe { c_str_to_string(value) } {
-        Ok(s) if !s.is_empty() => s,
-        _ => return,
-    };
-    unsafe { with_builder(builder, |b| b.sdk_identifier(s)) }
+    ffi_guard(ptr::null_mut(), (), move || {
+        if value.is_null() {
+            return;
+        }
+        let s = match unsafe { c_str_to_string(value) } {
+            Ok(s) if !s.is_empty() => s,
+            _ => return,
+        };
+        unsafe { with_builder(builder, |b| b.sdk_identifier(s)) }
+    })
 }
 
 /// Appends an application identifier to the `user-agent` header. Wire value
@@ -109,20 +127,37 @@ pub extern "C" fn zerobus_sdk_builder_application_name(
     builder: *mut CZerobusSdkBuilder,
     value: *const c_char,
 ) {
-    if value.is_null() {
-        return;
-    }
-    let s = match unsafe { c_str_to_string(value) } {
-        Ok(s) if !s.is_empty() => s,
-        _ => return,
-    };
-    unsafe { with_builder(builder, |b| b.application_name(s)) }
+    ffi_guard(ptr::null_mut(), (), move || {
+        if value.is_null() {
+            return;
+        }
+        let s = match unsafe { c_str_to_string(value) } {
+            Ok(s) if !s.is_empty() => s,
+            _ => return,
+        };
+        unsafe { with_builder(builder, |b| b.application_name(s)) }
+    })
+}
+
+/// Controls whether each JSON/protobuf stream receives a dedicated gRPC
+/// connection. Enabled by default. Set to false to share one connection across
+/// all streams created from the SDK. No-op on null.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_connection_per_stream(
+    builder: *mut CZerobusSdkBuilder,
+    enabled: bool,
+) {
+    ffi_guard(ptr::null_mut(), (), move || unsafe {
+        with_builder(builder, |b| b.connection_per_stream(enabled))
+    })
 }
 
 /// Selects a no-TLS gRPC channel. TLS is on by default.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_disable_tls(builder: *mut CZerobusSdkBuilder) {
-    unsafe { with_builder(builder, |b| b.tls_config(Arc::new(NoTlsConfig))) }
+    ffi_guard(ptr::null_mut(), (), move || unsafe {
+        with_builder(builder, |b| b.tls_config(Arc::new(NoTlsConfig)))
+    })
 }
 
 /// Consumes the builder and returns a `CZerobusSdk*`, or NULL on error.
@@ -133,35 +168,39 @@ pub extern "C" fn zerobus_sdk_builder_build(
     builder: *mut CZerobusSdkBuilder,
     result: *mut CResult,
 ) -> *mut CZerobusSdk {
-    if builder.is_null() {
-        write_error_result(result, "Builder pointer is null", false);
-        return ptr::null_mut();
-    }
-    // Reclaim ownership of the builder Box so it is dropped on every path,
-    // mirroring the Rust builder's consume-on-build semantics.
-    let inner = *unsafe { Box::from_raw(builder as *mut SdkBuilderAlloc) };
-    match inner.build() {
-        Ok(sdk) => {
-            write_success_result(result);
-            Box::into_raw(Box::new(sdk)) as *mut CZerobusSdk
+    ffi_guard(result, ptr::null_mut(), move || {
+        if builder.is_null() {
+            write_error_result(result, "Builder pointer is null", false);
+            return ptr::null_mut();
         }
-        Err(err) => {
-            if !result.is_null() {
-                unsafe {
-                    *result = CResult::error(err);
-                }
+        // Reclaim ownership of the builder Box so it is dropped on every path,
+        // mirroring the Rust builder's consume-on-build semantics.
+        let inner = *unsafe { Box::from_raw(builder as *mut SdkBuilderAlloc) };
+        match inner.build() {
+            Ok(sdk) => {
+                write_success_result(result);
+                Arc::into_raw(Arc::new(sdk)) as *mut CZerobusSdk
             }
-            ptr::null_mut()
+            Err(err) => {
+                if !result.is_null() {
+                    unsafe {
+                        *result = CResult::error(err);
+                    }
+                }
+                ptr::null_mut()
+            }
         }
-    }
+    })
 }
 
 /// Drops an unconsumed builder. No-op on null.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_free(builder: *mut CZerobusSdkBuilder) {
-    if !builder.is_null() {
-        unsafe {
-            let _ = Box::from_raw(builder as *mut SdkBuilderAlloc);
+    ffi_guard(ptr::null_mut(), (), move || {
+        if !builder.is_null() {
+            unsafe {
+                let _ = Box::from_raw(builder as *mut SdkBuilderAlloc);
+            }
         }
-    }
+    })
 }

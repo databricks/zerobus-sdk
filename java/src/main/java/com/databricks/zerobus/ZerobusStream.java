@@ -16,16 +16,19 @@ import org.slf4j.LoggerFactory;
  * <p>Streams should be created using {@link ZerobusSdk#createStream} and closed when no longer
  * needed.
  *
- * <p>Example usage:
+ * <p>Example usage (deprecated):
  *
  * <pre>{@code
- * ZerobusStream<MyRecord> stream = sdk.createStream(tableProperties, clientId, clientSecret).join();
- *
- * // Ingest a record and wait for acknowledgment
- * stream.ingestRecord(myRecord).join();
- *
- * // Close when done
- * stream.close();
+ * try (ZerobusStream<MyRecord> stream =
+ *         sdk.createStream(tableProperties, clientId, clientSecret).join()) {
+ *     CompletableFuture<Void> last = null;
+ *     for (MyRecord record : records) {
+ *         last = stream.ingestRecord(record);
+ *     }
+ *     if (last != null) {
+ *         last.join();
+ *     }
+ * }
  * }</pre>
  *
  * @param <RecordType> the Protocol Buffer message type for this stream
@@ -57,11 +60,7 @@ public class ZerobusStream<RecordType extends Message> extends BaseZerobusStream
       StreamConfigurationOptions options,
       String clientId,
       String clientSecret) {
-    super(
-        nativeHandle,
-        tableProperties != null ? tableProperties.getTableName() : null,
-        options,
-        false);
+    super(nativeHandle, tableProperties != null ? tableProperties.getTableName() : null, options);
     this.tableProperties = tableProperties;
     this.clientId = clientId;
     this.clientSecret = clientSecret;
@@ -129,11 +128,12 @@ public class ZerobusStream<RecordType extends Message> extends BaseZerobusStream
    *
    * @param record the Protocol Buffer record to ingest
    * @return a CompletableFuture that completes when the record is acknowledged
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if the stream is not in a valid state for ingestion
    */
   public CompletableFuture<Void> ingestRecord(RecordType record) throws ZerobusException {
     ensureOpen();
-    return nativeIngestRecord(nativeHandle, record.toByteArray(), false);
+    return nativeIngestRecord(nativeHandle, record.toByteArray());
   }
 
   /**

@@ -12,6 +12,8 @@ This directory contains examples demonstrating JSON-based data ingestion into Da
 - [Batch Example](#batch-example)
   - [Running the Example](#running-the-example-1)
   - [Code Highlights](#code-highlights-1)
+- [Persistent Stream Example](#persistent-stream-example)
+- [Unary Example](#unary-example)
 - [Adapting for Your Custom Table](#adapting-for-your-custom-table)
 
 ## Overview
@@ -24,8 +26,10 @@ JSON examples are recommended for getting started - they're simpler and don't re
 - Great for quick prototyping
 
 **Available examples:**
-- **`single.rs`** - Ingest records one at a time using `ingest_record_offset()` / `ingest_record()`
-- **`batch.rs`** - Ingest multiple records at once using `ingest_records_offset()` / `ingest_records()`
+- **`single.rs`** - Ingest records one at a time using `ingest_record_offset()`
+- **`batch.rs`** - Ingest multiple records at once using `ingest_records_offset()`
+- **`persistent.rs`** - Create a durable stream or resume it by `stream_id`
+- **`unary.rs`** - Send a batch in one call without a stream, for sparse traffic
 
 ## Three Ways to Pass Data
 
@@ -46,7 +50,7 @@ The SDK supports three approaches for passing JSON data:
 
 ### Running the Example
 
-1. Configure credentials in `single.rs` (see [Prerequisites](../README.md#prerequisites))
+1. Export the environment variables listed in [Prerequisites](../README.md#3-configure-credentials)
 
 2. Run the example:
    ```bash
@@ -55,12 +59,11 @@ The SDK supports three approaches for passing JSON data:
 
 **Expected output:**
 ```
-[Auto-serializing] Record sent with offset ID: 0
-[Auto-serializing] Record acknowledged with offset ID: 0
-[Pre-serialized] Record sent with offset ID: 1
-[Pre-serialized] Record acknowledged with offset ID: 1
-[Backward-compatible] Record sent with offset ID: 2
-[Backward-compatible] Record acknowledged with offset ID: 2
+=== Offset-based API (Recommended) ===
+[Auto-serializing] Record queued with offset ID: 0
+[Pre-serialized] Record queued with offset ID: 1
+[Backward-compatible] Record queued with offset ID: 2
+All records acknowledged
 Stream closed successfully
 ```
 
@@ -99,8 +102,8 @@ stream.flush().await?;
 ```rust
 let stream = sdk
     .stream_builder()
-    .table(TABLE_NAME)
-    .oauth(DATABRICKS_CLIENT_ID, DATABRICKS_CLIENT_SECRET)
+    .table(&config.table_name)
+    .oauth(&config.client_id, &config.client_secret)
     .json()
     .build()
     .await?;
@@ -110,7 +113,7 @@ let stream = sdk
 
 ### Running the Example
 
-1. Configure credentials in `batch.rs` (see [Prerequisites](../README.md#prerequisites))
+1. Export the environment variables listed in [Prerequisites](../README.md#3-configure-credentials)
 
 2. Run the example:
    ```bash
@@ -119,12 +122,11 @@ let stream = sdk
 
 **Expected output:**
 ```
-[Auto-serializing] Batch of 3 records sent with offset ID: 0
-[Auto-serializing] Batch acknowledged with offset ID: 0
-[Pre-serialized] Batch of 3 records sent with offset ID: 1
-[Pre-serialized] Batch acknowledged with offset ID: 1
-[Backward-compatible] Batch of 3 records sent with offset ID: 2
-[Backward-compatible] Batch acknowledged with offset ID: 2
+=== Offset-based API (Recommended) ===
+[Auto-serializing] Batch of 3 records queued with offset ID: 0
+[Pre-serialized] Batch of 3 records queued with offset ID: 1
+[Backward-compatible] Batch of 3 records queued with offset ID: 2
+All offset-API batches acknowledged
 Stream closed successfully
 ```
 
@@ -133,53 +135,92 @@ Stream closed successfully
 ```rust
 use databricks_zerobus_ingest_sdk::{JsonValue, JsonString};
 
-// 1. Auto-serializing: Vec of wrapped structs
-let batch: Vec<JsonValue<Order>> = vec![
+let batch1: Vec<JsonValue<Order>> = vec![
     JsonValue(Order { id: 1, /* ... */ }),
     JsonValue(Order { id: 2, /* ... */ }),
     JsonValue(Order { id: 3, /* ... */ }),
 ];
-if let Some(offset) = stream.ingest_records_offset(batch).await? {
-    stream.wait_for_offset(offset).await?;
-}
+stream.ingest_records_offset(batch1).await?;
 
-// 2. Pre-serialized: Vec of wrapped strings
-let batch: Vec<JsonString> = vec![
-    JsonString(r#"{
-        "id": 4
-    }"#.to_string()),
-    JsonString(r#"{
-        "id": 5
-    }"#.to_string()),
-    JsonString(r#"{
-        "id": 6
-    }"#.to_string()),
+let batch2: Vec<JsonString> = vec![
+    JsonString(r#"{ "id": 4 }"#.to_string()),
+    JsonString(r#"{ "id": 5 }"#.to_string()),
+    JsonString(r#"{ "id": 6 }"#.to_string()),
 ];
-if let Some(offset) = stream.ingest_records_offset(batch).await? {
-    stream.wait_for_offset(offset).await?;
-}
+stream.ingest_records_offset(batch2).await?;
 
-// 3. Backward-compatible: Vec of raw strings
-let batch: Vec<String> = vec![
-    r#"{
-        "id": 7
-    }"#.to_string(),
-    r#"{
-        "id": 8
-    }"#.to_string(),
-    r#"{
-        "id": 9
-    }"#.to_string(),
+let batch3: Vec<String> = vec![
+    r#"{ "id": 7 }"#.to_string(),
+    r#"{ "id": 8 }"#.to_string(),
+    r#"{ "id": 9 }"#.to_string(),
 ];
-if let Some(offset) = stream.ingest_records_offset(batch).await? {
-    stream.wait_for_offset(offset).await?;
-}
+stream.ingest_records_offset(batch3).await?;
+
+stream.flush().await?;
 ```
 
 **Batch semantics:**
 - **All-or-nothing**: The entire batch succeeds or fails as a unit
 - **Single acknowledgment**: One offset ID for the whole batch
 - **Empty batches**: Returns `None` (no-op)
+
+## Persistent Stream Example
+
+Persistent streams retain their identity and committed offset on the server,
+allowing a later process to resume ingestion without restarting offsets.
+
+On the first run, leave `ZEROBUS_PERSISTENT_STREAM_ID` unset:
+
+```bash
+cargo run -p rust-examples-json --example json_persistent
+```
+
+The example prints the newly assigned stream ID. Save it, then resume on a
+later run:
+
+```bash
+ZEROBUS_PERSISTENT_STREAM_ID=<stream-id> \
+  cargo run -p rust-examples-json --example json_persistent
+```
+
+The example queues records in a loop and calls `flush()` once afterward. Each run
+writes new records. The record ids continue after the last committed offset: the
+first run writes ids 1 and 2, and the next run writes ids 3 and 4. Its final
+`close()` ends only the current connection; the durable stream remains available
+for another resume.
+
+## Unary Example
+
+A unary client sends each batch in one call and returns once the batch is
+durable. It opens no stream, so it suits sparse traffic, such as a few batches
+per minute. For continuous ingestion, use a stream as in `batch.rs`.
+
+```bash
+cargo run -p rust-examples-json --example json_unary
+```
+
+**Expected output:**
+```
+Batch of 3 records is durable
+```
+
+```rust
+let client = sdk
+    .unary_client_builder()
+    .table(&config.table_name)
+    .oauth(&config.client_id, &config.client_secret)
+    .json()
+    .build()
+    .await?;
+
+// One call for the whole batch; nothing to flush or close afterwards.
+client.ingest_records(batch).await?;
+```
+
+Build the client once and reuse it. Send the records you have in one
+`ingest_records()` call; never one record per call in a loop. See
+[Unary Ingestion](../../README.md#unary-ingestion-sparse-traffic) for the full
+behavior.
 
 ## Adapting for Your Custom Table
 
@@ -206,4 +247,5 @@ let json = r#"{
 }"#.to_string();
 ```
 
-**3. Update table name and credentials** in the constants at the top of `main.rs`.
+**3. Configure the environment variables** listed in the
+[examples prerequisites](../README.md#3-configure-credentials).

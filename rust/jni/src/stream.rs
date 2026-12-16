@@ -5,27 +5,52 @@
 
 use crate::async_bridge::{create_completable_future, spawn_and_complete_void};
 use crate::class_cache::{as_jclass, get_class_cache};
-use crate::errors::{throw_from_zerobus_error, throw_zerobus_exception};
+use crate::errors::{guard, guard_or, throw_from_zerobus_error, throw_zerobus_exception};
 use crate::runtime::block_on;
 use databricks_zerobus_ingest_sdk::ZerobusStream;
-use databricks_zerobus_ingest_sdk::{EncodedBatch, EncodedRecord};
+use databricks_zerobus_ingest_sdk::{EncodedBatch, EncodedRecord, RecordType};
 use jni::objects::{JByteArray, JClass, JList, JObject, JValue};
-use jni::sys::{jboolean, jlong, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+/// Wrap payload bytes as the `EncodedRecord` variant for the stream's `RecordType`.
+pub(crate) fn encoded_record_from(
+    record_type: RecordType,
+    bytes: Vec<u8>,
+) -> Result<EncodedRecord, String> {
+    match record_type {
+        RecordType::Proto => Ok(EncodedRecord::Proto(bytes)),
+        RecordType::Json => String::from_utf8(bytes)
+            .map(EncodedRecord::Json)
+            .map_err(|e| format!("Invalid UTF-8 in JSON payload: {}", e)),
+        #[cfg(feature = "avro")]
+        RecordType::Avro => Ok(EncodedRecord::Avro(bytes)),
+        // `RecordType` is non-exhaustive; without `avro` its `Avro` variant does not exist.
+        other => Err(format!("Unsupported record type: {:?}", other)),
+    }
+}
+
 /// Native stream handle stored in Java.
 pub struct NativeStreamHandle {
     pub stream: Arc<Mutex<Option<ZerobusStream>>>,
+    /// Record format, fixed at creation; the ingest paths read it instead of taking it per call.
+    pub record_type: RecordType,
     pub client_id: String,
     pub client_secret: String,
 }
 
 impl NativeStreamHandle {
-    pub fn new(stream: ZerobusStream, client_id: String, client_secret: String) -> Self {
+    pub fn new(
+        stream: ZerobusStream,
+        record_type: RecordType,
+        client_id: String,
+        client_secret: String,
+    ) -> Self {
         Self {
             stream: Arc::new(Mutex::new(Some(stream))),
+            record_type,
             client_id,
             client_secret,
         }
@@ -50,6 +75,16 @@ impl NativeStreamHandle {
     }
 }
 
+async fn close_native_stream(
+    stream_handle: &NativeStreamHandle,
+) -> databricks_zerobus_ingest_sdk::ZerobusResult<()> {
+    let mut guard = stream_handle.stream.lock().await;
+    if let Some(stream) = guard.as_mut() {
+        stream.close().await?;
+    }
+    Ok(())
+}
+
 /// Destroy a stream handle.
 ///
 /// # JNI Signature
@@ -58,10 +93,14 @@ impl NativeStreamHandle {
 /// ```
 #[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeDestroy<'local>(
-    _env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
     handle: jlong,
 ) {
+    guard(env, |env| native_destroy(env, _class, handle))
+}
+
+fn native_destroy<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: jlong) {
     if handle != 0 {
         // Safety: handle was created by createStream
         unsafe {
@@ -74,15 +113,23 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeDestr
 ///
 /// # JNI Signature
 /// ```java
-/// private native CompletableFuture<Void> nativeIngestRecord(long handle, byte[] payload, boolean isJson);
+/// private native CompletableFuture<Void> nativeIngestRecord(long handle, byte[] payload);
 /// ```
 #[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeIngestRecord<'local>(
+    env: JNIEnv<'local>,
+    _obj: JObject<'local>,
+    handle: jlong,
+    payload: JByteArray<'local>,
+) -> JObject<'local> {
+    guard(env, |env| native_ingest_record(env, _obj, handle, payload))
+}
+
+fn native_ingest_record<'local>(
     mut env: JNIEnv<'local>,
     _obj: JObject<'local>,
     handle: jlong,
     payload: JByteArray<'local>,
-    is_json: jboolean,
 ) -> JObject<'local> {
     // Create the CompletableFuture to return
     let future = match create_completable_future(&mut env) {
@@ -116,17 +163,12 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeInges
     let stream_arc = stream_handle.stream.clone();
 
     // Create the encoded record
-    let record = if is_json != JNI_FALSE {
-        let json_str = match String::from_utf8(bytes) {
-            Ok(s) => s,
-            Err(e) => {
-                throw_zerobus_exception(&mut env, &format!("Invalid UTF-8 in JSON payload: {}", e));
-                return JObject::null();
-            }
-        };
-        EncodedRecord::Json(json_str)
-    } else {
-        EncodedRecord::Proto(bytes)
+    let record = match encoded_record_from(stream_handle.record_type, bytes) {
+        Ok(r) => r,
+        Err(msg) => {
+            throw_zerobus_exception(&mut env, &msg);
+            return JObject::null();
+        }
     };
 
     // Spawn async operation
@@ -150,17 +192,27 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeInges
 ///
 /// # JNI Signature
 /// ```java
-/// private native long nativeIngestRecordOffset(long handle, byte[] payload, boolean isJson);
+/// private native long nativeIngestRecordOffset(long handle, byte[] payload);
 /// ```
 #[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeIngestRecordOffset<
     'local,
 >(
+    env: JNIEnv<'local>,
+    _obj: JObject<'local>,
+    handle: jlong,
+    payload: JByteArray<'local>,
+) -> jlong {
+    guard_or(env, -1, |env| {
+        native_ingest_record_offset(env, _obj, handle, payload)
+    })
+}
+
+fn native_ingest_record_offset<'local>(
     mut env: JNIEnv<'local>,
     _obj: JObject<'local>,
     handle: jlong,
     payload: JByteArray<'local>,
-    is_json: jboolean,
 ) -> jlong {
     // Extract payload bytes
     let bytes: Vec<u8> = match env.convert_byte_array(payload) {
@@ -175,17 +227,12 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeInges
     let stream_handle = unsafe { NativeStreamHandle::borrow_from_raw(handle) };
 
     // Create the encoded record
-    let record = if is_json != JNI_FALSE {
-        let json_str = match String::from_utf8(bytes) {
-            Ok(s) => s,
-            Err(e) => {
-                throw_zerobus_exception(&mut env, &format!("Invalid UTF-8 in JSON payload: {}", e));
-                return -1;
-            }
-        };
-        EncodedRecord::Json(json_str)
-    } else {
-        EncodedRecord::Proto(bytes)
+    let record = match encoded_record_from(stream_handle.record_type, bytes) {
+        Ok(r) => r,
+        Err(msg) => {
+            throw_zerobus_exception(&mut env, &msg);
+            return -1;
+        }
     };
 
     // Block on the async operation
@@ -213,18 +260,31 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeInges
 ///
 /// # JNI Signature
 /// ```java
-/// private native long nativeIngestRecordsOffset(long handle, List<byte[]> payloads, boolean isJson);
+/// private native long nativeIngestRecordsOffset(long handle, List<byte[]> payloads);
 /// ```
 #[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeIngestRecordsOffset<
     'local,
 >(
+    env: JNIEnv<'local>,
+    _obj: JObject<'local>,
+    handle: jlong,
+    payloads: JObject<'local>,
+) -> jlong {
+    guard_or(env, -1, |env| {
+        native_ingest_records_offset(env, _obj, handle, payloads)
+    })
+}
+
+fn native_ingest_records_offset<'local>(
     mut env: JNIEnv<'local>,
     _obj: JObject<'local>,
     handle: jlong,
     payloads: JObject<'local>,
-    is_json: jboolean,
 ) -> jlong {
+    // Get stream handle
+    let stream_handle = unsafe { NativeStreamHandle::borrow_from_raw(handle) };
+
     // Convert Java List to Vec of byte arrays
     let list = match JList::from_env(&mut env, &payloads) {
         Ok(l) => l,
@@ -261,20 +321,12 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeInges
             }
         };
 
-        let record = if is_json != JNI_FALSE {
-            let json_str = match String::from_utf8(bytes) {
-                Ok(s) => s,
-                Err(e) => {
-                    throw_zerobus_exception(
-                        &mut env,
-                        &format!("Invalid UTF-8 in JSON payload: {}", e),
-                    );
-                    return -1;
-                }
-            };
-            EncodedRecord::Json(json_str)
-        } else {
-            EncodedRecord::Proto(bytes)
+        let record = match encoded_record_from(stream_handle.record_type, bytes) {
+            Ok(r) => r,
+            Err(msg) => {
+                throw_zerobus_exception(&mut env, &msg);
+                return -1;
+            }
         };
 
         records.push(record);
@@ -283,9 +335,6 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeInges
     if records.is_empty() {
         return -1;
     }
-
-    // Get stream handle
-    let stream_handle = unsafe { NativeStreamHandle::borrow_from_raw(handle) };
 
     // Block on the async operation
     let result = block_on(async {
@@ -317,6 +366,15 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeInges
 /// ```
 #[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeWaitForOffset<'local>(
+    env: JNIEnv<'local>,
+    _obj: JObject<'local>,
+    handle: jlong,
+    offset: jlong,
+) {
+    guard(env, |env| native_wait_for_offset(env, _obj, handle, offset))
+}
+
+fn native_wait_for_offset<'local>(
     mut env: JNIEnv<'local>,
     _obj: JObject<'local>,
     handle: jlong,
@@ -350,10 +408,14 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeWaitF
 /// ```
 #[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeFlush<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _obj: JObject<'local>,
     handle: jlong,
 ) {
+    guard(env, |env| native_flush(env, _obj, handle))
+}
+
+fn native_flush<'local>(mut env: JNIEnv<'local>, _obj: JObject<'local>, handle: jlong) {
     // Get stream handle
     let stream_handle = unsafe { NativeStreamHandle::borrow_from_raw(handle) };
 
@@ -382,21 +444,19 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeFlush
 /// ```
 #[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeClose<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _obj: JObject<'local>,
     handle: jlong,
 ) {
+    guard(env, |env| native_close(env, _obj, handle))
+}
+
+fn native_close<'local>(mut env: JNIEnv<'local>, _obj: JObject<'local>, handle: jlong) {
     // Get stream handle
     let stream_handle = unsafe { NativeStreamHandle::borrow_from_raw(handle) };
 
     // Block on the async operation
-    let result = block_on(async {
-        let mut guard = stream_handle.stream.lock().await;
-        if let Some(mut stream) = guard.take() {
-            stream.close().await?;
-        }
-        Ok::<_, databricks_zerobus_ingest_sdk::ZerobusError>(())
-    });
+    let result = block_on(close_native_stream(stream_handle));
 
     if let Err(e) = result {
         throw_from_zerobus_error(&mut env, &e);
@@ -411,6 +471,14 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeClose
 /// ```
 #[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeIsClosed<'local>(
+    env: JNIEnv<'local>,
+    _obj: JObject<'local>,
+    handle: jlong,
+) -> jboolean {
+    guard(env, |env| native_is_closed(env, _obj, handle))
+}
+
+fn native_is_closed<'local>(
     _env: JNIEnv<'local>,
     _obj: JObject<'local>,
     handle: jlong,
@@ -434,6 +502,13 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeIsClo
     }
 }
 
+/// Error thrown when an unacknowledged record has a type the Java API cannot represent.
+fn unsupported_record_type_error() -> databricks_zerobus_ingest_sdk::ZerobusError {
+    databricks_zerobus_ingest_sdk::ZerobusError::InvalidStateError(
+        "unacknowledged records include a record type the Java API does not support".to_string(),
+    )
+}
+
 /// Get unacked records as a list of byte arrays.
 ///
 /// # JNI Signature
@@ -444,6 +519,14 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeIsClo
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeGetUnackedRecords<
     'local,
 >(
+    env: JNIEnv<'local>,
+    _obj: JObject<'local>,
+    handle: jlong,
+) -> JObject<'local> {
+    guard(env, |env| native_get_unacked_records(env, _obj, handle))
+}
+
+fn native_get_unacked_records<'local>(
     mut env: JNIEnv<'local>,
     _obj: JObject<'local>,
     handle: jlong,
@@ -487,6 +570,12 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeGetUn
         let bytes = match record {
             EncodedRecord::Proto(p) => p,
             EncodedRecord::Json(j) => j.into_bytes(),
+            #[cfg(feature = "avro")]
+            EncodedRecord::Avro(a) => a,
+            _ => {
+                throw_from_zerobus_error(&mut env, &unsupported_record_type_error());
+                return JObject::null();
+            }
         };
 
         let byte_array = match env.byte_array_from_slice(&bytes) {
@@ -511,6 +600,10 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeGetUn
     list
 }
 
+#[cfg(test)]
+#[path = "stream/tests.rs"]
+mod tests;
+
 /// Get unacked batches as a list of EncodedBatch objects.
 ///
 /// # JNI Signature
@@ -521,6 +614,14 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeGetUn
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeGetUnackedBatches<
     'local,
 >(
+    env: JNIEnv<'local>,
+    _obj: JObject<'local>,
+    handle: jlong,
+) -> JObject<'local> {
+    guard(env, |env| native_get_unacked_batches(env, _obj, handle))
+}
+
+fn native_get_unacked_batches<'local>(
     mut env: JNIEnv<'local>,
     _obj: JObject<'local>,
     handle: jlong,
@@ -563,10 +664,21 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeGetUn
 
     // Add each batch to the list
     for batch in batches {
-        let (is_json, records): (bool, Vec<Vec<u8>>) = match batch {
-            EncodedBatch::Proto(records) => (false, records.into_iter().collect()),
-            EncodedBatch::Json(records) => {
-                (true, records.into_iter().map(|r| r.into_bytes()).collect())
+        let (format_code, records): (jint, Vec<Vec<u8>>) = match batch {
+            EncodedBatch::Proto(records) => {
+                (RecordType::Proto as jint, records.into_iter().collect())
+            }
+            EncodedBatch::Json(records) => (
+                RecordType::Json as jint,
+                records.into_iter().map(|r| r.into_bytes()).collect(),
+            ),
+            #[cfg(feature = "avro")]
+            EncodedBatch::Avro(records) => {
+                (RecordType::Avro as jint, records.into_iter().collect())
+            }
+            _ => {
+                throw_from_zerobus_error(&mut env, &unsupported_record_type_error());
+                return JObject::null();
             }
         };
 
@@ -605,14 +717,11 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeGetUn
             }
         }
 
-        // Create EncodedBatch object
+        // Package-private EncodedBatch(List<byte[]>, int formatCode).
         let batch_obj = match env.new_object(
             &encoded_batch_class,
-            "(Ljava/util/List;Z)V",
-            &[
-                JValue::Object(&records_list),
-                JValue::Bool(if is_json { JNI_TRUE } else { JNI_FALSE }),
-            ],
+            "(Ljava/util/List;I)V",
+            &[JValue::Object(&records_list), JValue::Int(format_code)],
         ) {
             Ok(b) => b,
             Err(e) => {

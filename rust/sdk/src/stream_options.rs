@@ -1,15 +1,16 @@
 //! Shared configuration options for stream creation and operation.
 //!
-//! This module provides common configuration constants shared between gRPC and Arrow Flight streams.
+//! This module provides common configuration constants shared between JSON/protobuf
+//! and Arrow Flight streams.
 
 /// Default values for stream configuration options.
-/// These are shared between gRPC and Arrow Flight streams.
+/// These are shared between JSON/protobuf and Arrow Flight streams.
 pub mod defaults {
     /// Default: enable automatic stream recovery
     pub const RECOVERY: bool = true;
     /// Default: 15 seconds per recovery attempt
     pub const RECOVERY_TIMEOUT_MS: u64 = 15_000;
-    /// Default: 2 seconds backoff between retries
+    /// Default: 2 seconds base backoff between retries (plus jitter)
     pub const RECOVERY_BACKOFF_MS: u64 = 2_000;
     /// Default: 4 retry attempts
     pub const RECOVERY_RETRIES: u32 = 4;

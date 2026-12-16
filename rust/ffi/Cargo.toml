@@ -1,22 +1,36 @@
 [package]
 name = "zerobus-ffi"
-version = "1.3.0"
+version = "1.9.0"
 edition = "2021"
 description = "C FFI bindings for the Zerobus Rust SDK"
 license = "Apache-2.0"
 publish = false
 
 [lib]
-crate-type = ["staticlib", "cdylib"]
+# `rlib` is used only by workspace integration tests that call the real C ABI.
+# Published FFI artifacts remain the static and dynamic libraries.
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[features]
+default = []
+# Personal access token auth (Private Preview; needs server-side enablement).
+# Exports `zerobus_sdk_create_stream_with_pat[_async]`; `zerobus.h` declares
+# them under `ZEROBUS_PAT_AUTH`. No new dependencies or toolchain floor.
+pat-auth = ["databricks-zerobus-ingest-sdk/pat-auth"]
+# Persistent (Eos) streams (in development; the API can change in a minor
+# release). Exports `CZerobusPersistentStream` and the `zerobus_*persistent_stream*`
+# functions; `zerobus.h` declares them under `ZEROBUS_EOS`. No new dependencies
+# or toolchain floor. The Go SDK build paths turn it on.
+eos = ["databricks-zerobus-ingest-sdk/eos"]
 
 [dependencies]
-databricks-zerobus-ingest-sdk = { path = "../sdk", version = "2.0.1", features = ["arrow-flight", "testing"] }
+databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.0.0", features = ["arrow-flight", "internal-arrow-c-data", "testing"] }
 
-# Arrow IPC for serializing/deserializing RecordBatches across the FFI boundary
+# Arrow IPC fallback plus schema and unacknowledged-batch serialization.
 arrow-ipc.workspace = true
 
 # FFI helpers
-tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
 once_cell.workspace = true
 prost.workspace = true
 prost-types.workspace = true
@@ -31,7 +45,12 @@ prost-reflect = { workspace = true, features = ["serde"] }
 serde_json.workspace = true
 
 # Logging
+tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt"] }
+
+[dev-dependencies]
+arrow-array = { workspace = true, features = ["ffi"] }
+arrow-schema = { workspace = true, features = ["ffi"] }
 
 [build-dependencies]
 cbindgen.workspace = true

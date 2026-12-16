@@ -15,6 +15,23 @@ cargo build -p zerobus-ffi --release
 # target/release/zerobus_ffi.dll     (Windows dynamic library)
 ```
 
+The personal access token entry points (Private Preview, see
+[Authentication](#authentication)) are compiled only with the `pat-auth`
+feature. It is off by default and can be added to any build command on this
+page:
+
+```bash
+cargo build -p zerobus-ffi --release --features pat-auth
+```
+
+The persistent stream entry points (in development, see
+[Persistent streams](#persistent-streams)) are compiled only with the `eos`
+feature. It is off by default. The Go SDK build turns it on:
+
+```bash
+cargo build -p zerobus-ffi --release --features eos
+```
+
 ## Cross-compilation
 
 ```bash
@@ -43,6 +60,59 @@ cargo build -p zerobus-ffi --release --target x86_64-pc-windows-gnu
 
 ## Usage
 
+### Persistent streams
+
+**In development:** the persistent stream API can change in a minor release.
+
+A persistent (Eos) stream keeps its identity and committed offset on the
+server, so you can resume it after a restart. The entry points are exported
+only when the library is built with `--features eos`. `zerobus.h` declares
+them only when `ZEROBUS_EOS` is defined before it is included. The prebuilt
+FFI release libraries do not include them.
+
+| Operation | Entry points |
+|-----------|--------------|
+| Create or resume | `zerobus_sdk_create_persistent_stream`, `zerobus_sdk_create_persistent_stream_with_headers_provider` |
+| Ingest | `zerobus_persistent_stream_ingest_{proto,json}_record`, `zerobus_persistent_stream_ingest_{proto,json}_records` |
+| Confirm and close | `zerobus_persistent_stream_flush`, `zerobus_persistent_stream_wait_for_offset`, `zerobus_persistent_stream_close`, `zerobus_persistent_stream_is_closed`, `zerobus_persistent_stream_free` |
+| Identity | `zerobus_persistent_stream_id`, `zerobus_persistent_stream_resume_watermark` |
+
+Pass NULL as `resume_stream_id` to create a stream, or a saved stream ID to
+resume it. A resumed stream numbers its offsets from the resume watermark plus
+one. Only JSON and compiled protobuf records are supported.
+
+### Authentication
+
+JSON and protobuf streams authenticate in one of three ways, each with a
+synchronous and an asynchronous entry point:
+
+| Authentication | Entry points |
+|----------------|--------------|
+| OAuth (service principal client ID and secret) | `zerobus_sdk_create_stream`, `zerobus_sdk_create_stream_async` |
+| Custom headers provider callback | `zerobus_sdk_create_stream_with_headers_provider`, `zerobus_sdk_create_stream_with_headers_provider_async` |
+| Personal access token (Private Preview, `pat-auth` feature) | `zerobus_sdk_create_stream_with_pat`, `zerobus_sdk_create_stream_with_pat_async` |
+
+A headers provider callback reports a temporary failure when it stores the
+message from `zerobus_alloc_retryable_error_message` in `CHeaders.error_message`;
+the SDK retries it when recovery is enabled. A message from
+`zerobus_alloc_cstring` still reports a permanent, non-retryable error.
+
+**Private Preview:** PAT authentication for Zerobus requires server-side
+enablement and is opt-in at build time. The two entry points are exported only
+when the library is built with `--features pat-auth`, and `zerobus.h` declares
+them only when `ZEROBUS_PAT_AUTH` is defined before it is included; the
+prebuilt release libraries do not include them. Create the PAT with the
+`zerobus` API scope in the workspace the Zerobus endpoint belongs to. It is
+sent as a bearer token and cannot be refreshed, so once it expires or is
+revoked, creating or recovering the stream fails with a non-retryable
+authentication error (`is_retryable == false`). That failure is immediate: the
+one-shot credential-refresh retry that OAuth streams get at creation is
+skipped, because a PAT cannot be refreshed. The workspace URL is not used for
+PAT streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
+passed as `zerobus_sdk_new`'s `unity_catalog_url`). PATs are not available for
+Arrow Flight streams yet: use `zerobus_sdk_create_arrow_stream` (OAuth) or
+`zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+
 ### Go (CGO with static library)
 
 ```go
@@ -68,6 +138,45 @@ private static extern IntPtr zerobus_sdk_new(string endpoint, string ucUrl, ref 
 // Link with -lzerobus_ffi
 ```
 
+### SDK connection ownership
+
+Each JSON/protobuf stream uses a dedicated gRPC connection by default. To
+restore shared HTTP/2 multiplexing, configure the builder before consuming it:
+
+```c
+CZerobusSdkBuilder *builder = zerobus_sdk_builder_new();
+zerobus_sdk_builder_connection_per_stream(builder, false);
+```
+
+Arrow Flight streams already use dedicated connections and are unaffected.
+
+HTTP/2 multiplexes logical streams over one TCP connection. On high-throughput
+workloads over the public internet, packet loss and TCP retransmissions can
+cause head-of-line blocking across every stream on that connection, reducing
+aggregate throughput. Dedicated connections isolate that loss. For many
+smaller, low-throughput streams, shared multiplexing is recommended to reduce
+connection overhead.
+
+### Async stream creation callback
+
+For callers that do not want to block a thread in the synchronous stream
+creation functions, use `zerobus_sdk_create_stream_async`,
+`zerobus_sdk_create_stream_with_headers_provider_async`, or
+`zerobus_sdk_create_stream_with_pat_async` (`pat-auth` feature). Each
+validates the request, writes `result`, and queues the work on the Rust
+runtime, which invokes a one-shot `CreateStreamAsyncCallback` with either the
+created `CZerobusStream*` or a null stream plus a failure `CResult`. The
+callback runs on a runtime thread and can run before the scheduling call
+returns; `result` is already written by then.
+
+The callback receives a `const CResult*` that is valid only for the duration of
+the call, so copy `error_message` if you need to keep it. All string,
+descriptor, and config inputs are copied before the async create call returns.
+The SDK handle must be valid during each create call; do not free it while a
+call is starting. Free does not cancel pending creates, which may still return
+a stream. Keep callback user data valid until the callback runs (`callback_user_data`
+for headers-provider creates).
+
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 
 Build a protobuf descriptor and encode records straight from Unity Catalog
@@ -78,22 +187,66 @@ CResult r = {0};
 
 /* init: fetch GET /api/2.1/unity-catalog/tables/{name} and pass its JSON body */
 CZerobusProtoSchema *schema = zerobus_proto_schema_from_uc_json(uc_table_json, &r);
-/* on error schema == NULL; read r.error_message then zerobus_free_error_message(r.error_message) */
-
-uintptr_t dlen;
-const uint8_t *desc = zerobus_proto_schema_descriptor_bytes(schema, &dlen);
-CZerobusStream *stream = zerobus_sdk_create_stream(sdk, table_name, desc, dlen,
-                                                   client_id, client_secret, &opts, &r);
-
-/* per record, at flush time */
-uint8_t *buf; uintptr_t len;
-if (zerobus_proto_schema_encode_json(schema, record_json, &buf, &len, &r)) {
-    /* collect buf/len into a batch, ingest via zerobus_stream_ingest_proto_records(...) */
-    zerobus_free_proto_bytes(buf, len);
+if (schema == NULL) {
+    zerobus_free_error_message(r.error_message);
+    return;
 }
 
-/* shutdown */
+uintptr_t dlen = 0;
+const uint8_t *desc = zerobus_proto_schema_descriptor_bytes(schema, &dlen);
+if (desc == NULL) {
+    zerobus_proto_schema_free(schema);
+    return;
+}
+
+r = (CResult){0};
+CZerobusStream *stream = zerobus_sdk_create_stream(
+    sdk, table_name, desc, dlen, client_id, client_secret, &opts, &r);
+if (stream == NULL) {
+    zerobus_free_error_message(r.error_message);
+    zerobus_proto_schema_free(schema);
+    return;
+}
+
+uint8_t *buf = NULL;
+uintptr_t len = 0;
+r = (CResult){0};
+if (!zerobus_proto_schema_encode_json(schema, record_json, &buf, &len, &r)) {
+    zerobus_free_error_message(r.error_message);
+    zerobus_stream_free(stream);
+    zerobus_proto_schema_free(schema);
+    return;
+}
+
+const uint8_t *records[] = { buf };
+const uintptr_t record_lens[] = { len };
+r = (CResult){0};
+if (zerobus_stream_ingest_proto_records(stream, records, record_lens, 1, &r) < 0) {
+    zerobus_free_error_message(r.error_message);
+    zerobus_free_proto_bytes(buf, len);
+    zerobus_stream_free(stream);
+    zerobus_proto_schema_free(schema);
+    return;
+}
+zerobus_free_proto_bytes(buf, len);
+
+int failed = 0;
+r = (CResult){0};
+if (!zerobus_stream_flush(stream, &r)) {
+    zerobus_free_error_message(r.error_message);
+    failed = 1;
+}
+r = (CResult){0};
+if (!zerobus_stream_close(stream, &r)) {
+    zerobus_free_error_message(r.error_message);
+    failed = 1;
+}
+zerobus_stream_free(stream);
+zerobus_sdk_free(sdk);
 zerobus_proto_schema_free(schema);
+if (failed) {
+    return;
+}
 ```
 
 Encoding contract: record object keys are matched to column names; unknown keys

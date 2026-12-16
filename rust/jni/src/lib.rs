@@ -8,12 +8,17 @@ mod async_bridge;
 mod callbacks;
 mod class_cache;
 mod errors;
+mod federated_auth;
+mod headers_provider;
 mod options;
+mod persistent_stream;
 mod runtime;
 mod sdk;
 mod stream;
 #[cfg(feature = "test-helpers")]
 mod test_helper;
+mod tls_options;
+mod token;
 
 use jni::sys::jint;
 use jni::JavaVM;
@@ -24,10 +29,13 @@ pub use async_bridge::*;
 pub use callbacks::*;
 pub use class_cache::*;
 pub use errors::*;
+pub use headers_provider::*;
 pub use options::*;
+pub use persistent_stream::*;
 pub use runtime::*;
 pub use sdk::*;
 pub use stream::*;
+pub use token::*;
 
 /// JNI version required by this library.
 const JNI_VERSION: jint = jni::sys::JNI_VERSION_1_8;
@@ -35,9 +43,17 @@ const JNI_VERSION: jint = jni::sys::JNI_VERSION_1_8;
 /// Called by the JVM when the native library is loaded.
 ///
 /// This function initializes the Tokio runtime that will be used for all async
-/// operations in the Zerobus SDK.
+/// operations in the Zerobus SDK. A panic during initialization fails the load
+/// (`System.load` throws `UnsatisfiedLinkError`) instead of aborting the JVM.
 #[no_mangle]
 pub extern "system" fn JNI_OnLoad(vm: JavaVM, _reserved: *mut c_void) -> jint {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_load(vm))).unwrap_or_else(|_| {
+        tracing::error!("Panic while loading the Zerobus JNI library");
+        jni::sys::JNI_ERR
+    })
+}
+
+fn on_load(vm: JavaVM) -> jint {
     // Initialize the global Tokio runtime
     runtime::init_runtime();
 

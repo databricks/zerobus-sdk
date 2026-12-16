@@ -1,8 +1,28 @@
 use std::sync::Arc;
 
 use crate::callbacks::AckCallback;
-use crate::databricks::zerobus::RecordType;
 use crate::stream_options::defaults;
+
+/// Record encoding of a JSON, Protocol Buffers, or Avro stream.
+// The discriminants match the wire protocol's values, so `as i32` casts give
+// the same numbers as the generated enum this type replaced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RecordType {
+    /// Protocol Buffers records.
+    Proto = 1,
+    /// JSON records.
+    Json = 2,
+    /// Avro records (requires the `avro` feature).
+    #[cfg(feature = "avro")]
+    Avro = 4,
+}
+
+impl RecordType {
+    pub(crate) fn to_wire(self) -> i32 {
+        self as i32
+    }
+}
 
 /// Configuration options for stream creation, recovery of broken streams and flushing.
 ///
@@ -30,7 +50,8 @@ pub struct StreamConfigurationOptions {
     /// Maximum number of requests that can be sending or pending acknowledgement at any given time.
     ///
     /// This limit controls memory usage and backpressure. When this limit is reached,
-    /// `ingest_record()` and `ingest_records()` calls will block until acknowledgments free up space.
+    /// `ingest_record_offset()` and `ingest_records_offset()` calls will wait until
+    /// acknowledgments free up space.
     ///
     /// Default: 1,000,000
     pub max_inflight_requests: usize,
@@ -38,7 +59,12 @@ pub struct StreamConfigurationOptions {
     /// Whether to enable automatic stream recovery on failure.
     ///
     /// When enabled, the SDK will automatically attempt to reconnect and recover
-    /// the stream when encountering retryable errors.
+    /// the stream when encountering retryable errors. When disabled, a stream that
+    /// was lost is not reconnected.
+    ///
+    /// This also decides the first open when [`create_retries`](Self::create_retries)
+    /// is `None`: with `false`, the first open makes one attempt. An explicit
+    /// `create_retries` retries the first open regardless of this flag.
     ///
     /// Default: `true`
     pub recovery: bool,
@@ -47,12 +73,22 @@ pub struct StreamConfigurationOptions {
     ///
     /// If a recovery attempt takes longer than this, it will be retried.
     ///
+    /// For streams authenticated with OAuth or federated auth, this also caps a
+    /// proactive token refresh at half its value, but only when the cached token
+    /// has more life left than that cap, so a stalled endpoint falls back to the
+    /// cached token before the attempt deadline. When too little of the token's
+    /// life remains, the refresh runs unbounded, like a cold miss.
+    ///
     /// Default: 15,000 (15 seconds)
     pub recovery_timeout_ms: u64,
 
-    /// Backoff time in milliseconds between stream recovery retry attempts.
+    /// Base backoff time in milliseconds between stream creation and recovery retry attempts.
     ///
-    /// The SDK will wait this duration before attempting another recovery after a failure.
+    /// The SDK waits at least this long before retrying. Each wait is this value plus random jitter
+    /// of up to the same amount, so it lies between this value and twice this value. A longer
+    /// server RetryInfo delay, or a token endpoint's `Retry-After` after a 408 or 429 (honored up
+    /// to 60 s), takes the place of this value in both, so a 60 s delay waits 60 to 120 s. A
+    /// value of 0 retries immediately unless the server sends such a delay.
     ///
     /// Default: 2,000 (2 seconds)
     pub recovery_backoff_ms: u64,
@@ -61,8 +97,41 @@ pub struct StreamConfigurationOptions {
     ///
     /// After this many failed attempts, the stream will close and return an error.
     ///
+    /// Reconnects after an established stream is lost always use this value. The first
+    /// open of the stream uses it too when [`create_retries`](Self::create_retries) is
+    /// `None` and `recovery` is `true`.
+    ///
     /// Default: 4
     pub recovery_retries: u32,
+
+    /// Maximum number of retries of the first open of the stream.
+    ///
+    /// The first open is the creation that `build()` performs (`resume()` for a persistent
+    /// stream; `ZerobusSdk::recreate_stream` opens its new stream the same way). Any later
+    /// open of the same stream is a reconnect.
+    ///
+    /// - `Some(n)`: the first open is retried up to `n` times, even when `recovery` is
+    ///   `false`.
+    /// - `None` (the default): the first open is retried up to
+    ///   [`recovery_retries`](Self::recovery_retries) times when `recovery` is `true`, and
+    ///   not at all when it is `false`, as before this field existed.
+    ///
+    /// Reconnects are not affected: they follow `recovery` and `recovery_retries`, so with
+    /// `recovery` set to `false` a lost stream is never reconnected, whatever this is set to.
+    ///
+    /// Each retry waits between `recovery_backoff_ms` and twice that (a random jitter of up
+    /// to the backoff); when the server sends a longer `RetryInfo` delay or token endpoint
+    /// `Retry-After`, it waits between that delay and twice it. Each attempt is bounded by
+    /// `recovery_timeout_ms`.
+    ///
+    /// An auth rejection on the first open always invalidates the rejected credential, and
+    /// may spend one of these retries on another attempt with a refreshed one, when the
+    /// headers provider can refresh. With no first-open retries (`Some(0)`, or `None` with
+    /// `recovery` off or `recovery_retries` at 0), a retryable error or an auth rejection
+    /// fails the open at once.
+    ///
+    /// Default: `None`
+    pub create_retries: Option<u32>,
 
     /// Timeout in milliseconds for waiting for server acknowledgements.
     ///
@@ -79,28 +148,24 @@ pub struct StreamConfigurationOptions {
     /// Default: 300,000 (5 minutes)
     pub flush_timeout_ms: u64,
 
-    /// Type of record to ingest.
+    /// Type of record to ingest. The stream builder sets this from the chosen format.
     ///
-    /// Supported values:
-    /// - RecordType::Proto
-    /// - RecordType::Json
-    /// - RecordType::Unspecified
-    ///
-    /// Default: RecordType::Proto
+    /// Default: `RecordType::Proto`
     pub record_type: RecordType,
 
     /// Maximum time in milliseconds to wait during graceful stream close.
     ///
     /// When the server sends a CloseStreamSignal indicating it will close the stream,
     /// the SDK can enter a "paused" state where it:
-    /// - Continues accepting and buffering new ingest_record() calls
+    /// - Continues accepting and buffering new ingest calls
     /// - Stops sending buffered records to the server
     /// - Continues processing acknowledgments for in-flight records
     /// - Waits for either all in-flight records to be acknowledged or the timeout to expire
     ///
     /// Configuration values:
     /// - `None`: Wait for the full server-specified duration (most graceful)
-    /// - `Some(0)`: Immediate recovery, close stream right away (current behavior)
+    /// - `Some(0)`: Do not wait for acknowledgments. Standard streams still drain final
+    ///   acknowledgments from the connection.
     /// - `Some(x)`: Wait up to min(x, server_duration) milliseconds
     ///
     /// Default: `None` (wait for full server duration)
@@ -161,7 +226,7 @@ pub struct StreamConfigurationOptions {
     /// Maximum total encoded record byte size allowed per ingest call.
     ///
     /// This is the sum of all record bytes passed to a single
-    /// `ingest_record()` / `ingest_records()` (and their `_offset` variants) call.
+    /// `ingest_record_offset()` or `ingest_records_offset()` call.
     /// Calls exceeding this limit fail fast with
     /// [`ZerobusError::InvalidArgument`](crate::ZerobusError::InvalidArgument)
     /// before any network I/O, matching the server-side limit.
@@ -169,6 +234,18 @@ pub struct StreamConfigurationOptions {
     /// Default: 10 MiB minus envelope headroom (see
     /// [`defaults::MAX_INGEST_PAYLOAD_BYTES`](crate::stream_options::defaults::MAX_INGEST_PAYLOAD_BYTES)).
     pub max_ingest_payload_bytes: usize,
+}
+
+impl StreamConfigurationOptions {
+    /// The retry count of the first open: `create_retries` when set (whatever `recovery`
+    /// is); unset, `recovery_retries` when `recovery` is on and 0 when it is off.
+    pub(crate) fn effective_create_retries(&self) -> u32 {
+        match self.create_retries {
+            Some(retries) => retries,
+            None if self.recovery => self.recovery_retries,
+            None => 0,
+        }
+    }
 }
 
 impl Default for StreamConfigurationOptions {
@@ -179,6 +256,7 @@ impl Default for StreamConfigurationOptions {
             recovery_timeout_ms: defaults::RECOVERY_TIMEOUT_MS,
             recovery_backoff_ms: defaults::RECOVERY_BACKOFF_MS,
             recovery_retries: defaults::RECOVERY_RETRIES,
+            create_retries: None,
             server_lack_of_ack_timeout_ms: defaults::SERVER_LACK_OF_ACK_TIMEOUT_MS,
             flush_timeout_ms: defaults::FLUSH_TIMEOUT_MS,
             record_type: RecordType::Proto,
@@ -187,5 +265,38 @@ impl Default for StreamConfigurationOptions {
             callback_max_wait_time_ms: Some(defaults::CALLBACK_MAX_WAIT_TIME_MS),
             max_ingest_payload_bytes: defaults::MAX_INGEST_PAYLOAD_BYTES,
         }
+    }
+}
+
+#[cfg(test)]
+mod create_retries_tests {
+    use super::*;
+
+    fn options(
+        recovery: bool,
+        recovery_retries: u32,
+        create_retries: Option<u32>,
+    ) -> StreamConfigurationOptions {
+        StreamConfigurationOptions {
+            recovery,
+            recovery_retries,
+            create_retries,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn unset_follows_recovery() {
+        // Unset, the first open uses recovery_retries only while recovery is on.
+        assert_eq!(options(true, 4, None).effective_create_retries(), 4);
+        assert_eq!(options(false, 4, None).effective_create_retries(), 0);
+    }
+
+    #[test]
+    fn explicit_value_applies_regardless_of_recovery() {
+        assert_eq!(options(true, 4, Some(2)).effective_create_retries(), 2);
+        assert_eq!(options(false, 4, Some(3)).effective_create_retries(), 3);
+        assert_eq!(options(false, 0, Some(0)).effective_create_retries(), 0);
+        assert_eq!(options(true, 0, Some(5)).effective_create_retries(), 5);
     }
 }

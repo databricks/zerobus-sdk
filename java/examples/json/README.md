@@ -12,28 +12,57 @@ This directory contains examples for ingesting data using `ZerobusJsonStream`.
 
 ## Building and Running
 
+Find the endpoint values in the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
+
 ```bash
 cd examples
+SDK_JAR=$(ls ../target/zerobus-ingest-sdk-*-jar-with-dependencies.jar | head -n 1)
 
 # Compile
-javac -d . -cp "../target/classes:$(cd .. && mvn dependency:build-classpath -q -DincludeScope=runtime -Dmdep.outputFile=/dev/stdout)" \
+javac -d . -cp "$SDK_JAR" \
   json/SingleRecordExample.java \
-  json/BatchIngestionExample.java
+  json/BatchIngestionExample.java \
+  json/FederatedAuthExample.java \
+  json/PatAuthExample.java \
+  json/PersistentStreamExample.java
 
 # Set environment variables
-export ZEROBUS_SERVER_ENDPOINT="https://<workspace-id>.zerobus.<region>.cloud.databricks.com"
-export DATABRICKS_WORKSPACE_URL="https://<workspace>.cloud.databricks.com"
+export ZEROBUS_SERVER_ENDPOINT="<your-zerobus-server-endpoint>"
+export DATABRICKS_WORKSPACE_URL="<your-databricks-workspace-url>"
 export ZEROBUS_TABLE_NAME="catalog.schema.table"
 export DATABRICKS_CLIENT_ID="your-client-id"
 export DATABRICKS_CLIENT_SECRET="your-client-secret"
 
 # Run single record example
-java -cp ".:../target/classes:$(cd .. && mvn dependency:build-classpath -q -DincludeScope=runtime -Dmdep.outputFile=/dev/stdout)" \
+java -cp ".:$SDK_JAR" \
   com.databricks.zerobus.examples.json.SingleRecordExample
 
 # Run batch example
-java -cp ".:../target/classes:$(cd .. && mvn dependency:build-classpath -q -DincludeScope=runtime -Dmdep.outputFile=/dev/stdout)" \
+java -cp ".:$SDK_JAR" \
   com.databricks.zerobus.examples.json.BatchIngestionExample
+
+# Run the federated auth example (Entra ID instead of a Databricks OAuth secret)
+export ENTRA_TENANT_ID="your-entra-tenant-id"
+export ENTRA_CLIENT_ID="your-entra-app-client-id"
+export ENTRA_CLIENT_SECRET="your-entra-app-client-secret"
+# Optional: workload identity federation as this Databricks service principal.
+# Leave unset for account-level federation.
+export DATABRICKS_SP_CLIENT_ID="your-databricks-sp-client-id"
+java -cp ".:$SDK_JAR" \
+  com.databricks.zerobus.examples.json.FederatedAuthExample
+
+# Run the personal access token example (Private Preview; needs server-side enablement)
+export DATABRICKS_TOKEN="your-personal-access-token"
+java -cp ".:$SDK_JAR" \
+  com.databricks.zerobus.examples.json.PatAuthExample
+
+# Run the persistent stream example. The first run creates a stream and prints its ID.
+java -cp ".:$SDK_JAR" \
+  com.databricks.zerobus.examples.json.PersistentStreamExample
+# A later run resumes the same stream with the saved ID.
+export ZEROBUS_PERSISTENT_STREAM_ID="<the-printed-stream-id>"
+java -cp ".:$SDK_JAR" \
+  com.databricks.zerobus.examples.json.PersistentStreamExample
 ```
 
 ## API Overview
@@ -41,26 +70,62 @@ java -cp ".:../target/classes:$(cd .. && mvn dependency:build-classpath -q -Dinc
 ### Creating a JSON Stream
 
 ```java
-ZerobusJsonStream stream = sdk.createJsonStream(
-    tableName,
-    clientId,
-    clientSecret
-).join();
+try (ZerobusJsonStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .oauth(clientId, clientSecret)
+        .json()
+        .build()
+        .join()) {
+    // ingest...
+}
+```
+
+With a personal access token (Private Preview; requires server-side enablement):
+
+```java
+try (ZerobusJsonStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .personalAccessToken(System.getenv("DATABRICKS_TOKEN"))
+        .json()
+        .build()
+        .join()) {
+    // ingest...
+}
+```
+
+For custom authentication, provide the authorization and table name headers:
+
+```java
+HeadersProvider provider = () -> {
+    Map<String, String> headers = new HashMap<>();
+    headers.put("authorization", "Bearer " + fetchToken());
+    headers.put("x-databricks-zerobus-table-name", tableName);
+    return headers;
+};
+
+try (ZerobusJsonStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .headersProvider(provider)
+        .json()
+        .build()
+        .join()) {
+    // ingest...
+}
 ```
 
 ### Single Record Ingestion
 
 ```java
 // Method 1: Raw JSON string
-long offset = stream.ingestRecordOffset("{\"device_name\": \"sensor-1\", \"temp\": 25}");
+stream.ingestRecordOffset("{\"device_name\": \"sensor-1\", \"temp\": 25}");
 
 // Method 2: Object with serializer (Gson, Jackson, or custom)
 Map<String, Object> data = new HashMap<>();
 data.put("device_name", "sensor-1");
 data.put("temp", 25);
-offset = stream.ingestRecordOffset(data, gson::toJson);
+stream.ingestRecordOffset(data, gson::toJson);
 
-stream.waitForOffset(offset);
+stream.flush();
 ```
 
 ### Batch Ingestion
@@ -71,23 +136,23 @@ List<String> jsonBatch = Arrays.asList(
     "{\"device_name\": \"s1\", \"temp\": 20}",
     "{\"device_name\": \"s2\", \"temp\": 21}"
 );
-Optional<Long> offset = stream.ingestRecordsOffset(jsonBatch);
+stream.ingestRecordsOffset(jsonBatch);
 
 // Method 2: List of objects with serializer
 List<Map<String, Object>> objectBatch = ...;
-offset = stream.ingestRecordsOffset(objectBatch, gson::toJson);
+stream.ingestRecordsOffset(objectBatch, gson::toJson);
 
-offset.ifPresent(stream::waitForOffset);
+stream.flush();
 ```
 
 ### Getting Unacknowledged Records
 
 ```java
 // As JSON strings
-List<String> unacked = stream.getUnackedRecords();
+List<String> unackedJson = stream.getUnackedRecords();
 
 // As deserialized objects
-List<MyData> unacked = stream.getUnackedRecords(json -> gson.fromJson(json, MyData.class));
+List<MyData> unackedObjects = stream.getUnackedRecords(json -> gson.fromJson(json, MyData.class));
 ```
 
 ## Examples
@@ -95,11 +160,11 @@ List<MyData> unacked = stream.getUnackedRecords(json -> gson.fromJson(json, MyDa
 ### SingleRecordExample
 
 Demonstrates both single-record ingestion methods plus recreateStream:
-1. **Object with serializer** - 11 records (1 + 10)
-2. **String directly** - 11 records (1 + 10)
+1. **Object with serializer** - 10 records, then flush
+2. **String directly** - 10 records, then flush
 3. **RecreateStream demo** - 3 records
 
-**Total: 25 records**
+**Total: 23 records**
 
 ### BatchIngestionExample
 
@@ -109,6 +174,30 @@ Demonstrates both batch ingestion methods plus recreateStream:
 3. **RecreateStream demo** - 5 records
 
 **Total: 225 records**
+
+### FederatedAuthExample
+
+Authenticates with an Entra ID token instead of a Databricks OAuth secret, then ingests 100 records and flushes once:
+
+1. **Token supplier** - Requests an Entra ID token with the client credentials grant. The SDK calls it only when it must mint or refresh the exchanged Databricks token.
+2. **Mode selection** - `FederatedToken.accountLevel(...)`, or `FederatedToken.workloadIdentity(..., spClientId)` when `DATABRICKS_SP_CLIENT_ID` is set.
+
+See [External-IdP federation](../../README.md#external-idp-federation-eg-entra-id) in the SDK README.
+
+### PatAuthExample
+
+Authenticates with a Databricks personal access token (Private Preview; requires server-side enablement) read from `DATABRICKS_TOKEN`, then ingests 100 records and flushes once. The PAT must have the `zerobus` API scope in the workspace that the Zerobus endpoint belongs to. The SDK never refreshes it, so an expired or revoked token makes stream creation and recovery fail with `NonRetriableException`.
+
+See [Personal access token](../../README.md#personal-access-token-private-preview) in the SDK README.
+
+### PersistentStreamExample
+
+Creates a persistent (Eos) stream, or resumes one when `ZEROBUS_PERSISTENT_STREAM_ID` is set. Then it ingests 100 records and flushes once:
+
+1. **First run** - `build()` opens a new stream. The example prints the stream ID. Save it.
+2. **Later runs** - `resume(streamId)` reconnects to the same stream and prints the resume watermark, which is the last offset the server committed. The example sends only the records after the watermark, so it does not write a record twice.
+
+Closing the stream ends this connection only. The stream stays available to resume. See [Persistent Streams](../../README.md#persistent-streams-in-development) in the SDK README.
 
 ## Using JSON Libraries
 
@@ -149,7 +238,7 @@ stream.ingestRecordOffset(myObject, obj -> {
 
 | Use Case | Recommended |
 |----------|-------------|
-| Rapid prototyping | SON |
+| Rapid prototyping | JSON |
 | Data already in JSON format | JSON |
 | Schema changes frequently | JSON |
 | Production with stable schema | Proto |

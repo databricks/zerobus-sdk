@@ -10,9 +10,21 @@ use tokio::time::Duration;
 use tracing::{debug, error, instrument, trace};
 
 use super::ZerobusStream;
+use crate::grpc_status::GrpcStatus;
 use crate::{EncodedBatch, EncodedRecord, OffsetId, ZerobusError, ZerobusResult};
 
 impl ZerobusStream {
+    /// Once a stream has opened, a later stream-creation failure belongs to a
+    /// recovery attempt. Preserve its status while presenting it through the
+    /// established stream-operation error variant. The raw terminal cause stays
+    /// in `server_error_rx` for mux poisoning and internal diagnostics.
+    fn normalize_wait_error(error: ZerobusError) -> ZerobusError {
+        match error {
+            ZerobusError::CreateStreamError(status) => ZerobusError::StreamClosedError(status),
+            error => error,
+        }
+    }
+
     /// Internal method to wait for a specific offset to be acknowledged.
     /// Used by both `flush()` and `wait_for_offset()`.
     async fn wait_for_offset_internal(
@@ -59,13 +71,13 @@ impl ZerobusStream {
                             return Ok(());
                         }
                     }
-                    // The supervisor always sends the real error to server_error_tx
-                    // before setting is_closed=true, so check error_rx first to
-                    // return the actual error instead of a generic one.
+                    // fail_stream sets is_closed, publishes the error, then cancels
+                    // terminal_token. This path can observe closure before the final
+                    // watch value; the mux terminal-cause hook waits on the token before reading it.
                     if let Some(server_error) = error_rx.borrow().clone() {
-                        return Err(server_error);
+                        return Err(Self::normalize_wait_error(server_error));
                     }
-                    return Err(ZerobusError::StreamClosedError(tonic::Status::internal(
+                    return Err(ZerobusError::StreamClosedError(GrpcStatus::internal(
                         format!("Stream closed during {}", operation_name.to_lowercase()),
                     )));
                 }
@@ -89,7 +101,7 @@ impl ZerobusStream {
                                         return Ok(());
                                     }
                                 }
-                                return Err(server_error);
+                                return Err(Self::normalize_wait_error(server_error));
                             }
                         }
                     }
@@ -98,11 +110,11 @@ impl ZerobusStream {
 
             if let Some(server_error) = error_rx.borrow().clone() {
                 if self.is_closed.load(Ordering::Relaxed) {
-                    return Err(server_error);
+                    return Err(Self::normalize_wait_error(server_error));
                 }
             }
 
-            Err(ZerobusError::StreamClosedError(tonic::Status::internal(
+            Err(ZerobusError::StreamClosedError(GrpcStatus::internal(
                 format!("Stream closed during {}", operation_name.to_lowercase()),
             )))
         };
@@ -122,7 +134,7 @@ impl ZerobusStream {
                     error!(table_name = %self.table_properties.table_name, "{} timed out", operation_name);
                 }
                 Err(ZerobusError::StreamClosedError(
-                    tonic::Status::deadline_exceeded(format!("{} timed out", operation_name)),
+                    GrpcStatus::deadline_exceeded(format!("{} timed out", operation_name)),
                 ))
             }
         }
@@ -191,15 +203,12 @@ impl ZerobusStream {
     /// # use databricks_zerobus_ingest_sdk::*;
     /// # async fn example(stream: ZerobusStream) -> Result<(), ZerobusError> {
     /// # let my_record = vec![1, 2, 3];
-    /// // Ingest multiple records and collect their offsets
-    /// let mut offsets = Vec::new();
+    /// // Queue records, then wait once on the last offset (or call flush()).
+    /// let mut last_offset = None;
     /// for i in 0..100 {
-    ///     let offset = stream.ingest_record_offset(vec![i as u8]).await?;
-    ///     offsets.push(offset);
+    ///     last_offset = Some(stream.ingest_record_offset(vec![i as u8]).await?);
     /// }
-    ///
-    /// // Wait for specific offsets
-    /// for offset in offsets {
+    /// if let Some(offset) = last_offset {
     ///     stream.wait_for_offset(offset).await?;
     /// }
     /// println!("All records acknowledged");
@@ -227,7 +236,7 @@ impl ZerobusStream {
     ///
     /// An iterator over individual `EncodedRecord` items. All unacknowledged records are
     /// flattened into a single sequence, regardless of how they were originally ingested
-    /// (via `ingest_record()` or `ingest_records()`).
+    /// (via `ingest_record_offset()` or `ingest_records_offset()`).
     ///
     /// # Errors
     ///
@@ -268,8 +277,8 @@ impl ZerobusStream {
     ///
     /// **Note:** This method returns the unacknowledged records as a vector of `EncodedBatch` items,
     /// where each batch corresponds to how records were ingested:
-    /// - Each `ingest_record()` call creates a single batch containing one record
-    /// - Each `ingest_records()` call creates a single batch containing multiple records
+    /// - Each `ingest_record_offset()` call creates a single batch containing one record
+    /// - Each `ingest_records_offset()` call creates a single batch containing multiple records
     ///
     /// For alternatives, see `ZerobusStream::get_unacked_records()` and `ZerobusSdk::recreate_stream()`.
     ///
@@ -279,11 +288,9 @@ impl ZerobusStream {
     pub async fn get_unacked_batches(&self) -> ZerobusResult<Vec<EncodedBatch>> {
         if self.is_closed.load(Ordering::Relaxed) {
             // The supervisor only moves landing-zone records into
-            // `failed_records` on a stream failure. A stream torn down without
-            // one (flush timed out during `close`, or `signal_shutdown` from a
-            // poisoned MultiplexedStream) can still hold unacked records in the
-            // landing zone; drain them here so they are reported too and so
-            // repeat calls return the same result.
+            // `failed_records` on a stream failure. A close whose flush timed
+            // out can still leave unacked records in the landing zone; drain
+            // them here too and retain them so repeat calls return the same result.
             let mut failed = self.failed_records.write().await;
             failed.extend(
                 self.landing_zone

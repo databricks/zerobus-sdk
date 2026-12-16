@@ -19,7 +19,40 @@ namespace zerobus {
 #endif  // __cplusplus
 
 /**
+ * A single header key-value pair for C FFI.
+ *
+ * `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
+ */
+typedef struct CHeader {
+  char *key;
+  char *value;
+} CHeader;
+
+/**
+ * A collection of headers returned from the headers provider callback.
+ *
+ * `error_message` is null on success. A plain message reports a permanent
+ * error; a message built by `zerobus_alloc_retryable_error_message` reports a
+ * temporary error the SDK retries when recovery is enabled.
+ * `zerobus_alloc_cstring` can return null. Store a non-null message on failure,
+ * because a null `error_message` means success.
+ *
+ * `headers` must come from `zerobus_alloc_header_array`, and `error_message`
+ * from `zerobus_alloc_cstring` or `zerobus_alloc_retryable_error_message`. The
+ * SDK takes ownership of the whole `CHeaders` and frees it after each call, so
+ * the callback must not free it or return static or shared memory.
+ */
+typedef struct CHeaders {
+  struct CHeader *headers;
+  uintptr_t count;
+  char *error_message;
+} CHeaders;
+
+/**
  * Opaque handle for an Arrow Flight stream.
+ *
+ * FFI pointers are `Box<ZerobusArrowStream>` addresses cast to this type.
+ * Creation, validation, test-hook casts, and `Box::from_raw` must stay coupled.
  */
 typedef struct CArrowStream {
   uint8_t _private[0];
@@ -48,8 +81,10 @@ typedef struct CArrowStreamConfigurationOptions {
    */
   int32_t ipc_compression;
   /**
-   * Maximum time in milliseconds to wait during graceful stream close.
-   * -1 = None (wait full server duration), 0 = immediate recovery, >0 = wait up to min(this, server_duration).
+   * Maximum acknowledgment wait in milliseconds during graceful stream close.
+   * -1 = use the available server grace period, 0 = no ACK wait, >0 = capped ACK wait.
+   * Bounded transport cleanup still runs with 0; very short server grace periods get a
+   * best-effort local cleanup window even if the server may already have hard-closed.
    */
   int64_t stream_paused_max_wait_time_ms;
 } CArrowStreamConfigurationOptions;
@@ -61,28 +96,66 @@ typedef struct CResult {
 } CResult;
 
 /**
- * A single header key-value pair for C FFI
- */
-typedef struct CHeader {
-  char *key;
-  char *value;
-} CHeader;
-
-/**
- * A collection of headers returned from Go callback
- */
-typedef struct CHeaders {
-  struct CHeader *headers;
-  uintptr_t count;
-  char *error_message;
-} CHeaders;
-
-/**
- * Function pointer type for the headers provider callback
- * The callback should return a CHeaders struct
- * The caller is responsible for freeing the returned CHeaders using zerobus_free_headers
+ * Function pointer type for the headers provider callback.
+ * The callback should return a CHeaders struct.
+ * A plain `error_message` reports a permanent error; one built with
+ * `zerobus_alloc_retryable_error_message` reports a temporary error the SDK
+ * retries when recovery is enabled.
+ * The SDK frees the returned CHeaders (see `CHeaders`); the callback must not.
  */
 typedef struct CHeaders (*HeadersProviderCallback)(void *user_data);
+
+/**
+ * The result of an IdP token callback.
+ *
+ * On success set `token` and leave `error_message` null. On failure set
+ * `error_message` (and `is_retryable`) and leave `token` null. Allocate both
+ * strings with `zerobus_alloc_cstring`, not `malloc`: the FFI takes ownership
+ * and frees them with its own allocator, and on Windows the caller's heap and
+ * this library's can differ. If both are set, the error wins and both are
+ * freed.
+ */
+typedef struct CIdpToken {
+  /**
+   * The current external IdP token, or null on failure.
+   */
+  char *token;
+  /**
+   * A description of the failure, or null on success.
+   */
+  char *error_message;
+  /**
+   * Whether the failure is transient. A retryable failure is retried like a
+   * failed OAuth token request; a non-retryable one stops stream recovery.
+   * Ignored on success.
+   */
+  bool is_retryable;
+} CIdpToken;
+
+/**
+ * Function pointer type for the IdP token callback.
+ *
+ * Called only when the SDK must mint or refresh the exchanged Databricks token
+ * (a cache miss or a proactive refresh), never per request. It runs on an
+ * internal blocking thread, may run concurrently for streams on different
+ * tables, and may perform a network call, so it must be thread-safe. It must
+ * not unwind across the FFI boundary.
+ */
+typedef struct CIdpToken (*IdpTokenSupplierCallback)(void *user_data);
+
+/**
+ * Opaque C ABI view of a canonical Arrow C Data Interface ArrowArray.
+ */
+typedef struct CArrowArray {
+  uint8_t _private[0];
+} CArrowArray;
+
+/**
+ * Opaque C ABI view of a canonical Arrow C Data Interface ArrowSchema.
+ */
+typedef struct CArrowSchema {
+  uint8_t _private[0];
+} CArrowSchema;
 
 /**
  * An array of Arrow IPC-encoded batches, returned by `zerobus_arrow_stream_get_unacked_batches`.
@@ -128,7 +201,64 @@ typedef struct CStreamConfigurationOptions {
   bool has_stream_paused_max_wait_time_ms;
   uint64_t callback_max_wait_time_ms;
   bool has_callback_max_wait_time_ms;
+  /**
+   * Optional ack callback. When either pointer is non-null, acks/errors are
+   * delivered asynchronously instead of only via wait_for_offset / flush.
+   * Callbacks run serialized per stream on a background task, so keep them
+   * lightweight; ack_user_data and shared state need their own sync. A
+   * stream recreated from it shares the callback, so the two streams can
+   * call it at the same time.
+   * ack_on_ack: once per logical ingest submission (one batch call produces
+   * one callback), in order; monotonic (offset N => all <= N).
+   * ack_on_error: relays core error text as-is; may also surface from ingest / flush.
+   * A callback can still run after close() returns, but not after
+   * zerobus_stream_free (or zerobus_persistent_stream_free) returns: free
+   * waits for a running callback to finish and skips later ones. So keep
+   * both pointers and ack_user_data alive until free returns. A stream
+   * recreated with zerobus_sdk_recreate_stream (or _async) shares the
+   * callback, so then keep them alive until the last of those streams is
+   * freed; a recreate that is still running counts as one of them, until
+   * it completes. Because free can block while
+   * a callback runs, a callback must not wait for something the freeing
+   * thread holds (deadlock). A free called from inside the callback does
+   * not wait for that callback.
+   * error_message is valid only during the call (copy to keep). Callbacks must
+   * not unwind across the C boundary (panics are contained and logged).
+   */
+  void (*ack_on_ack)(int64_t offset_id, void *user_data);
+  void (*ack_on_error)(int64_t offset_id, const char *error_message, void *user_data);
+  void *ack_user_data;
 } CStreamConfigurationOptions;
+
+/**
+ * Function pointer type for async stream creation completion.
+ *
+ * `stream` is non-null on success and null on failure. `result` points to a
+ * `CResult` valid only for the duration of the call; copy any error text during
+ * the callback if you need to retain it.
+ *
+ * Invoked from a background task, so it must be thread-safe and must not
+ * unwind across the FFI boundary.
+ */
+typedef void (*CreateStreamAsyncCallback)(struct CZerobusStream *stream,
+                                          const struct CResult *result,
+                                          void *user_data);
+
+/**
+ * Function pointer type for async offset-returning operations.
+ *
+ * `result` points to a `CResult` valid only for the duration of the call; copy
+ * any error text during the callback if you need to retain it.
+ */
+typedef void (*OffsetAsyncCallback)(int64_t offset, const struct CResult *result, void *user_data);
+
+/**
+ * Function pointer type for async bool-returning operations.
+ *
+ * `result` points to a `CResult` valid only for the duration of the call; copy
+ * any error text during the callback if you need to retain it.
+ */
+typedef void (*BoolAsyncCallback)(bool value, const struct CResult *result, void *user_data);
 
 /**
  * Represents a single record (either Proto or JSON)
@@ -148,6 +278,18 @@ typedef struct CRecordArray {
 } CRecordArray;
 
 /**
+ * Function pointer type for async `CRecordArray`-returning operations.
+ *
+ * On success, ownership of `records` transfers to the callback recipient, who
+ * must free it with `zerobus_free_record_array`. `result` points to a `CResult`
+ * valid only for the duration of the call; copy any error text during the
+ * callback if you need to retain it.
+ */
+typedef void (*RecordArrayAsyncCallback)(struct CRecordArray records,
+                                         const struct CResult *result,
+                                         void *user_data);
+
+/**
  * Opaque handle to a table's protobuf schema: its serialized descriptor plus a
  * prepared encoder. C code only ever holds a pointer to it; the backing
  * allocation is owned by the SDK and released by zerobus_proto_schema_free.
@@ -156,9 +298,81 @@ typedef struct CZerobusProtoSchema {
   uint8_t _private[0];
 } CZerobusProtoSchema;
 
+/**
+ * Filled by `zerobus_get_token`; release it with `zerobus_free_token`.
+ */
+typedef struct CZerobusToken {
+  /**
+   * NUL-terminated.
+   */
+  char *access_token;
+  /**
+   * Unix epoch milliseconds, or 0 if the server reported no lifetime.
+   */
+  uint64_t expires_at_unix_ms;
+} CZerobusToken;
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Opaque handle to a persistent stream. Rust owns the memory; free it with
+ * `zerobus_persistent_stream_free`.
+ *
+ * Exported only when the library is built with the `eos` Cargo feature;
+ * define `ZEROBUS_EOS` before including `zerobus.h` to declare it and the
+ * `zerobus_*persistent_stream*` functions.
+ */
+typedef struct CZerobusPersistentStream {
+  uint8_t _private[0];
+} CZerobusPersistentStream;
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
+
+/**
+ * Allocate a zeroed `CHeader` array of `count` elements for a headers callback
+ * to populate and return in a `CHeaders`.
+ *
+ * Uses the same allocator `zerobus_free_headers` frees with (`libc::calloc` /
+ * `libc::free`), keeping the alloc/free pair on one heap — needed on Windows,
+ * where the caller and this static library can resolve to different CRT heaps.
+ * Zero-initialised so a partially populated array is safe to free (unset
+ * pointers are null and skipped). Returns null if `count` is 0 or alloc fails.
+ */
+struct CHeader *zerobus_alloc_header_array(uintptr_t count);
+
+/**
+ * Duplicate `len` bytes from `data` into a NUL-terminated C string for a
+ * headers callback to store in a `CHeader` key/value or `CHeaders`
+ * error_message.
+ *
+ * Allocated as a Rust `CString`, matching the `CString::from_raw` that
+ * `zerobus_free_headers` frees it with (see `zerobus_alloc_header_array` for
+ * why same-allocator matters). `len` of 0 yields an empty string. Returns null
+ * on alloc failure or if the input has an interior NUL byte.
+ */
+char *zerobus_alloc_cstring(const uint8_t *data, uintptr_t len);
+
+/**
+ * Build a retryable error message for a headers callback to store in
+ * `CHeaders.error_message`, reporting a temporary failure the SDK retries when
+ * recovery is enabled (a message from `zerobus_alloc_cstring` reports a
+ * permanent error).
+ *
+ * The result is `len` bytes from `data` prefixed with a private marker the SDK
+ * strips. A null `data` or `len` of 0 yields a marker-only message. Interior
+ * NUL bytes are replaced with spaces, since a C string cannot carry them.
+ * Never returns null. Allocated as a Rust `CString`; the SDK frees it with the
+ * headers like any `error_message`, and the caller must not free it.
+ * Thread-safe: can be called from any thread.
+ */
+char *zerobus_alloc_retryable_error_message(const uint8_t *data, uintptr_t len);
+
+/**
+ * Free headers returned from callback
+ */
+void zerobus_free_headers(struct CHeaders headers);
 
 /**
  * Creates an Arrow Flight stream authenticated with OAuth client credentials.
@@ -179,6 +393,12 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream(struct CZerobusSdk *sdk,
  * Creates an Arrow Flight stream with a custom headers provider callback.
  *
  * `schema_ipc_bytes` must point to Arrow IPC stream bytes encoding only the schema.
+ *
+ * Ownership of `user_data` / `free_user_data` follows
+ * `zerobus_sdk_create_stream_with_headers_provider` — once called the FFI owns
+ * `user_data` and invokes `free_user_data` exactly once on every path (on
+ * success after any in-flight `get_headers` returns; on failure before
+ * returning null). The caller must never free `user_data` itself.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                            const char *table_name,
@@ -186,11 +406,57 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(struc
                                                                            uintptr_t schema_ipc_len,
                                                                            HeadersProviderCallback headers_callback,
                                                                            void *user_data,
+                                                                           void (*free_user_data)(void *user_data),
                                                                            const struct CArrowStreamConfigurationOptions *options,
                                                                            struct CResult *result);
 
 /**
+ * Creates an Arrow Flight stream authenticated by external-IdP token
+ * federation (for example Microsoft Entra ID).
+ *
+ * `schema_ipc_bytes` must point to Arrow IPC stream bytes encoding only the
+ * schema. `idp_token_callback`, `client_id`, and `cache_identity` follow
+ * `zerobus_sdk_create_stream_with_federated_token`, as does the ownership of
+ * `user_data` / `free_user_data`: once called the FFI owns `user_data` and
+ * invokes `free_user_data` exactly once on every path, possibly just after a
+ * failed create returns. The caller must never free `user_data` itself.
+ */
+struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct CZerobusSdk *sdk,
+                                                                          const char *table_name,
+                                                                          const uint8_t *schema_ipc_bytes,
+                                                                          uintptr_t schema_ipc_len,
+                                                                          IdpTokenSupplierCallback idp_token_callback,
+                                                                          void *user_data,
+                                                                          void (*free_user_data)(void *user_data),
+                                                                          const char *client_id,
+                                                                          const char *cache_identity,
+                                                                          const struct CArrowStreamConfigurationOptions *options,
+                                                                          struct CResult *result);
+
+/**
  * Frees an Arrow Flight stream instance.
+ *
+ * IPC-only streams preserve best-effort, nonblocking destruction. Once a stream accepts an
+ * Arrow C Data batch, this call instead blocks until background shutdown completes, every Flight
+ * request body reaches EOF or is dropped, and all retained foreign owners are released. If that
+ * shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while continuing to
+ * wait; it does not return on a timeout.
+ * When the calling restrictions below are respected, no Arrow C Data release callback for that
+ * stream can run after this function returns. During required C Data shutdown, an internal
+ * shutdown panic, a required helper-thread spawn failure, or a helper-thread panic terminates the
+ * process rather than returning without that guarantee.
+ *
+ * Do not call this function from the only thread, event loop, or runtime lock that a release
+ * callback needs in order to complete. For example, a caller must not hold the Python GIL if a
+ * release callback must reacquire it, or block a single-threaded event loop/runtime used by that
+ * callback. Offload this synchronous function to a blocking or OS thread, release any required
+ * runtime locks, and continue servicing the event loop until the call completes.
+ *
+ * Do not race this function with another operation on the same stream handle. After C Data import,
+ * freeing this same stream reentrantly from one of its SDK callbacks is unsupported because
+ * complete shutdown would wait for the callback making the call. IPC-only concurrent or reentrant
+ * free remains invalid because the opaque handle has single ownership. Freeing a different stream
+ * from a callback remains supported.
  */
 void zerobus_arrow_stream_free(struct CArrowStream *stream);
 
@@ -205,6 +471,33 @@ int64_t zerobus_arrow_stream_ingest_batch(struct CArrowStream *stream,
                                           const uint8_t *ipc_bytes,
                                           uintptr_t ipc_len,
                                           struct CResult *result);
+
+/**
+ * Ingests one canonical Arrow C Data Interface RecordBatch.
+ *
+ * When both `array` and `schema` are non-null, this function consumes them on
+ * every success or error path. Their release callbacks are cleared before
+ * validation, and the imported buffers may remain owned by the stream until
+ * acknowledgment, recovery finalization, or stream destruction.
+ * Once valid C Data is imported, `zerobus_arrow_stream_free` uses complete
+ * shutdown for that stream; later IPC ingestion does not revert this mode.
+ *
+ * Every non-null pointer must address a valid, properly aligned canonical
+ * `ArrowArray` / `ArrowSchema` structure satisfying the Arrow C Data
+ * Interface. All referenced children, dictionaries, buffers, `private_data`,
+ * and release callbacks must remain valid for the lifetime required by the
+ * producer contract. After ownership transfer, release callbacks may run on
+ * any thread that drops the final owner, including SDK runtime/transport
+ * threads or the thread calling `zerobus_arrow_stream_free`. They must be
+ * thread-safe and must not unwind or throw across the C ABI.
+ *
+ * Malformed, dangling, or malicious structures are caller undefined behavior
+ * and cannot be safely validated by this function.
+ */
+int64_t zerobus_arrow_stream_ingest_c_data(struct CArrowStream *stream,
+                                           struct CArrowArray *array,
+                                           struct CArrowSchema *schema,
+                                           struct CResult *result);
 
 /**
  * Ingests one Arrow RecordBatch supplied as Arrow IPC stream bytes.
@@ -261,11 +554,6 @@ bool zerobus_arrow_stream_is_closed(struct CArrowStream *stream);
 struct CArrowStreamConfigurationOptions zerobus_arrow_get_default_config(void);
 
 /**
- * Free headers returned from callback
- */
-void zerobus_free_headers(struct CHeaders headers);
-
-/**
  * Allocates a new SDK builder. Must be terminated by exactly one of
  * `_build` or `_free`.
  */
@@ -277,8 +565,9 @@ struct CZerobusSdkBuilder *zerobus_sdk_builder_new(void);
 void zerobus_sdk_builder_endpoint(struct CZerobusSdkBuilder *builder, const char *value);
 
 /**
- * Sets the Unity Catalog URL. Optional with a custom headers provider.
- * No-op on null.
+ * Sets the workspace URL (used for Unity Catalog and OAuth). Optional with a
+ * custom headers provider or a personal access token
+ * (`zerobus_sdk_create_stream_with_pat[_async]`). No-op on null.
  */
 void zerobus_sdk_builder_unity_catalog_url(struct CZerobusSdkBuilder *builder, const char *value);
 
@@ -295,6 +584,13 @@ void zerobus_sdk_builder_sdk_identifier(struct CZerobusSdkBuilder *builder, cons
  * no-ops.
  */
 void zerobus_sdk_builder_application_name(struct CZerobusSdkBuilder *builder, const char *value);
+
+/**
+ * Controls whether each JSON/protobuf stream receives a dedicated gRPC
+ * connection. Enabled by default. Set to false to share one connection across
+ * all streams created from the SDK. No-op on null.
+ */
+void zerobus_sdk_builder_connection_per_stream(struct CZerobusSdkBuilder *builder, bool enabled);
 
 /**
  * Selects a no-TLS gRPC channel. TLS is on by default.
@@ -328,7 +624,9 @@ struct CZerobusSdk *zerobus_sdk_new(const char *zerobus_endpoint,
                                     struct CResult *result);
 
 /**
- * Free the SDK instance
+ * Frees the SDK handle. Pending creates are not cancelled and may return a stream.
+ * The handle must be valid throughout each call. Do not free it while a call
+ * is starting on the same handle.
  */
 void zerobus_sdk_free(struct CZerobusSdk *sdk);
 
@@ -354,8 +652,138 @@ struct CZerobusStream *zerobus_sdk_create_stream(struct CZerobusSdk *sdk,
                                                  struct CResult *result);
 
 /**
+ * Create a stream with OAuth authentication on a background task.
+ *
+ * Returns `true` once the request has been validated and scheduled. The
+ * callback is invoked exactly once with either a non-null stream pointer and a
+ * success result, or a null stream pointer and a failure result. The SDK
+ * handle must be valid during this call; free must not race its start. Free
+ * does not cancel pending creates, which may still return a stream. The caller
+ * must keep callback `user_data` valid until the callback runs.
+ */
+bool zerobus_sdk_create_stream_async(struct CZerobusSdk *sdk,
+                                     const char *table_name,
+                                     const uint8_t *descriptor_proto_bytes,
+                                     uintptr_t descriptor_proto_len,
+                                     const char *client_id,
+                                     const char *client_secret,
+                                     const struct CStreamConfigurationOptions *options,
+                                     CreateStreamAsyncCallback callback,
+                                     void *user_data,
+                                     struct CResult *result);
+
+#if defined(ZEROBUS_PAT_AUTH)
+/**
+ * Create a stream with personal access token (PAT) authentication
+ * descriptor_proto_bytes: protobuf-encoded DescriptorProto (can be NULL for JSON streams)
+ *
+ * Private Preview: PAT authentication for Zerobus requires server-side
+ * enablement. The PAT must be created with the `zerobus` API scope in the
+ * workspace the Zerobus endpoint belongs to. It is sent as a bearer token and
+ * cannot be refreshed, so once it expires or is revoked, creating or recovering
+ * the stream fails with a non-retryable authentication error
+ * (`is_retryable == false`). That failure is immediate: the one-shot
+ * credential-refresh retry that OAuth streams get at creation is skipped,
+ * because a PAT cannot be refreshed. The workspace URL is not used for PAT
+ * streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
+ * passed as `zerobus_sdk_new`'s `unity_catalog_url`). Not available for Arrow
+ * Flight streams yet; use `zerobus_sdk_create_arrow_stream` or
+ * `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+ *
+ * Exported only when the library is built with the `pat-auth` Cargo feature;
+ * define `ZEROBUS_PAT_AUTH` before including `zerobus.h` to declare it.
+ *
+ * `token` is copied before this function returns; the caller keeps ownership
+ * of it. An empty token fails with a non-retryable error.
+ *
+ * # Safety
+ * `sdk` must be a valid, unfreed SDK handle. `table_name` and `token` must be
+ * NUL-terminated UTF-8 strings (null is rejected with an error). When non-null,
+ * `descriptor_proto_bytes` must point to `descriptor_proto_len` readable bytes,
+ * `options` to a valid `CStreamConfigurationOptions`, and `result` to a
+ * writable `CResult` whose `error_message` is NULL (for example
+ * `CResult r = {0};`).
+ */
+struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sdk,
+                                                          const char *table_name,
+                                                          const uint8_t *descriptor_proto_bytes,
+                                                          uintptr_t descriptor_proto_len,
+                                                          const char *token,
+                                                          const struct CStreamConfigurationOptions *options,
+                                                          struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_PAT_AUTH)
+/**
+ * Create a stream with personal access token (PAT) authentication on a
+ * background task.
+ *
+ * Returns `true` once the request has been validated and scheduled. The
+ * callback is invoked exactly once with either a non-null stream pointer and a
+ * success result, or a null stream pointer and a failure result. The SDK
+ * handle must be valid during this call; free must not race its start. Free
+ * does not cancel pending creates, which may still return a stream. The caller
+ * must keep callback `user_data` valid until the callback runs.
+ *
+ * Private Preview: PAT authentication for Zerobus requires server-side
+ * enablement. The PAT must be created with the `zerobus` API scope in the
+ * workspace the Zerobus endpoint belongs to. It is sent as a bearer token and
+ * cannot be refreshed, so once it expires or is revoked, creating or recovering
+ * the stream fails with a non-retryable authentication error
+ * (`is_retryable == false`). That failure is immediate: the one-shot
+ * credential-refresh retry that OAuth streams get at creation is skipped,
+ * because a PAT cannot be refreshed. The workspace URL is not used for PAT
+ * streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
+ * passed as `zerobus_sdk_new`'s `unity_catalog_url`). Not available for Arrow
+ * Flight streams yet; use `zerobus_sdk_create_arrow_stream` or
+ * `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+ *
+ * Exported only when the library is built with the `pat-auth` Cargo feature;
+ * define `ZEROBUS_PAT_AUTH` before including `zerobus.h` to declare it.
+ *
+ * `token` is copied before this function returns; the caller keeps ownership
+ * of it. An empty token is reported through the callback as a non-retryable
+ * error.
+ *
+ * # Safety
+ * `sdk` must be a valid, unfreed SDK handle during this call.
+ * `table_name` and `token` must be NUL-terminated UTF-8 strings (null is
+ * rejected with an error). When non-null, `descriptor_proto_bytes` must point
+ * to `descriptor_proto_len` readable bytes, `options` to a valid
+ * `CStreamConfigurationOptions`, and `result` to a writable `CResult` whose
+ * `error_message` is NULL (for example `CResult r = {0};`). `user_data` is
+ * passed to `callback` unchanged; keeping it valid is the caller's
+ * responsibility.
+ */
+bool zerobus_sdk_create_stream_with_pat_async(struct CZerobusSdk *sdk,
+                                              const char *table_name,
+                                              const uint8_t *descriptor_proto_bytes,
+                                              uintptr_t descriptor_proto_len,
+                                              const char *token,
+                                              const struct CStreamConfigurationOptions *options,
+                                              CreateStreamAsyncCallback callback,
+                                              void *user_data,
+                                              struct CResult *result);
+#endif
+
+/**
  * Create a stream with a custom headers provider callback
- * This allows you to provide custom authentication headers via a Go callback function
+ * This allows you to provide custom authentication headers via a Go/C callback function.
+ *
+ * Ownership: once this function is called, the FFI owns `user_data`. When
+ * `free_user_data` is set it is invoked exactly once, on every path:
+ * - on success, when the last internal reference to the provider drops — after
+ *   any in-flight `get_headers` callback has returned (this is what closes the
+ *   recovery-vs-teardown use-after-free);
+ * - on failure (this call returns null), before returning.
+ *
+ * The caller must therefore hand ownership across and never free `user_data`
+ * itself, not even when create fails. Pass a null `free_user_data` to opt out
+ * (the caller then owns `user_data` and must keep it alive for the stream's
+ * whole lifetime, including in-flight recovery callbacks).
+ *
+ * `free_user_data` may run on an internal SDK thread, so it must be safe to
+ * call from any thread.
  */
 struct CZerobusStream *zerobus_sdk_create_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                        const char *table_name,
@@ -363,11 +791,120 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_headers_provider(struct CZ
                                                                        uintptr_t descriptor_proto_len,
                                                                        HeadersProviderCallback headers_callback,
                                                                        void *user_data,
+                                                                       void (*free_user_data)(void *user_data),
                                                                        const struct CStreamConfigurationOptions *options,
                                                                        struct CResult *result);
 
 /**
- * Free a stream instance
+ * Create a stream with a custom headers provider callback on a background task.
+ *
+ * Returns `true` once the request has been validated and scheduled. The
+ * callback is invoked exactly once with either a non-null stream pointer and a
+ * success result, or a null stream pointer and a failure result. The SDK
+ * handle must be valid during this call; free must not race its start. Free
+ * does not cancel pending creates, which may still return a stream. The caller
+ * must keep `callback_user_data` valid until the callback runs.
+ *
+ * Ownership follows the synchronous `zerobus_sdk_create_stream_with_headers_provider`:
+ * once this function is called, the FFI owns `user_data`. When `free_user_data`
+ * is set it is invoked exactly once, on every path:
+ * - on a synchronous scheduling failure (this call returns false), before returning;
+ * - on an asynchronous creation failure, when the provider drops in the spawned
+ *   task before the completion callback fires with the error;
+ * - on success, when the last internal reference to the provider drops — after
+ *   any in-flight `get_headers` callback has returned (closing the
+ *   recovery-vs-teardown use-after-free).
+ *
+ * The caller must therefore hand ownership across and never free `user_data`
+ * itself, not even when creation fails. Pass a null `free_user_data` to opt out
+ * (the caller then owns `user_data` and must keep it alive for the stream's
+ * whole lifetime, including in-flight recovery callbacks).
+ *
+ * `free_user_data` may run on an internal SDK thread, so it must be safe to
+ * call from any thread.
+ */
+bool zerobus_sdk_create_stream_with_headers_provider_async(struct CZerobusSdk *sdk,
+                                                           const char *table_name,
+                                                           const uint8_t *descriptor_proto_bytes,
+                                                           uintptr_t descriptor_proto_len,
+                                                           HeadersProviderCallback headers_callback,
+                                                           void *user_data,
+                                                           void (*free_user_data)(void *user_data),
+                                                           const struct CStreamConfigurationOptions *options,
+                                                           CreateStreamAsyncCallback callback,
+                                                           void *callback_user_data,
+                                                           struct CResult *result);
+
+/**
+ * Create a stream authenticated by external-IdP token federation (for example
+ * Microsoft Entra ID).
+ *
+ * The SDK calls `idp_token_callback` for the current IdP token, exchanges it
+ * for a Zerobus-scoped Databricks token (RFC 8693 token exchange), caches the
+ * exchanged token, and refreshes it before it expires. The callback runs only
+ * when a token must be minted or refreshed, never per request. A federation
+ * policy must already be configured in Databricks.
+ *
+ * - `client_id`: the Databricks service principal for workload identity
+ *   federation, or null for account-level federation.
+ * - `cache_identity`: a stable, non-empty id for one logical federated
+ *   identity. For account-level federation, streams with the same id share one
+ *   exchanged token and two ids never share one. Workload identity federation
+ *   caches by `client_id` instead. Never derive it from a pointer, which can be
+ *   reused.
+ *
+ * Ownership: once this function is called the FFI owns `user_data` and invokes
+ * `free_user_data` exactly once on every path, never while an
+ * `idp_token_callback` is running:
+ * - on success, once the stream is freed and its internal tasks have finished;
+ * - on failure, when the last internal reference drops. For an invalid
+ *   argument that is before this call returns. For a failure while the stream
+ *   starts (for example the callback's error, or a failed connection) it can be
+ *   just after this call returns, on an internal SDK thread.
+ *
+ * The caller must never free `user_data` itself, not even when create fails.
+ * `free_user_data` may run on an internal SDK thread.
+ */
+struct CZerobusStream *zerobus_sdk_create_stream_with_federated_token(struct CZerobusSdk *sdk,
+                                                                      const char *table_name,
+                                                                      const uint8_t *descriptor_proto_bytes,
+                                                                      uintptr_t descriptor_proto_len,
+                                                                      IdpTokenSupplierCallback idp_token_callback,
+                                                                      void *user_data,
+                                                                      void (*free_user_data)(void *user_data),
+                                                                      const char *client_id,
+                                                                      const char *cache_identity,
+                                                                      const struct CStreamConfigurationOptions *options,
+                                                                      struct CResult *result);
+
+/**
+ * Recreate a stream from an existing stream
+ * This is used for recovery scenarios where the stream needs to be re-established
+ */
+struct CZerobusStream *zerobus_sdk_recreate_stream(struct CZerobusSdk *sdk,
+                                                   struct CZerobusStream *stream,
+                                                   struct CResult *result);
+
+/**
+ * Recreate a stream from an existing stream on a background task.
+ * The SDK handle must be valid during this call; free must not race its start.
+ * Free does not cancel pending creates, which may still return a stream. The
+ * caller must keep callback `user_data` valid until the callback runs.
+ */
+bool zerobus_sdk_recreate_stream_async(struct CZerobusSdk *sdk,
+                                       struct CZerobusStream *stream,
+                                       CreateStreamAsyncCallback callback,
+                                       void *user_data,
+                                       struct CResult *result);
+
+/**
+ * Frees a stream instance.
+ *
+ * If the stream has an ack callback that is running now, free waits until it
+ * returns. No ack callback runs after free returns (for a recreated stream:
+ * after the last of the streams that share the callback is freed, and every
+ * recreate has completed). A free called from inside the ack callback does
+ * not wait for that callback.
  */
 void zerobus_stream_free(struct CZerobusStream *stream);
 
@@ -382,6 +919,16 @@ int64_t zerobus_stream_ingest_proto_record(struct CZerobusStream *stream,
                                            struct CResult *result);
 
 /**
+ * Ingest a protobuf record on a background task and report the assigned offset via callback.
+ */
+bool zerobus_stream_ingest_proto_record_async(struct CZerobusStream *stream,
+                                              const uint8_t *data,
+                                              uintptr_t data_len,
+                                              OffsetAsyncCallback callback,
+                                              void *user_data,
+                                              struct CResult *result);
+
+/**
  * Ingest a JSON record
  * Returns the offset directly
  * Returns -1 on error
@@ -391,8 +938,18 @@ int64_t zerobus_stream_ingest_json_record(struct CZerobusStream *stream,
                                           struct CResult *result);
 
 /**
+ * Ingest a JSON record on a background task and report the assigned offset via callback.
+ */
+bool zerobus_stream_ingest_json_record_async(struct CZerobusStream *stream,
+                                             const char *json_data,
+                                             OffsetAsyncCallback callback,
+                                             void *user_data,
+                                             struct CResult *result);
+
+/**
  * Ingest a batch of protobuf records
- * Returns the offset of the last record in the batch, or -1 on error
+ * Returns the logical offset of the batch submission, or -1 on error.
+ * The core assigns one offset to the entire batch, not one per record.
  * Returns -2 if batch is empty
  */
 int64_t zerobus_stream_ingest_proto_records(struct CZerobusStream *stream,
@@ -402,14 +959,38 @@ int64_t zerobus_stream_ingest_proto_records(struct CZerobusStream *stream,
                                             struct CResult *result);
 
 /**
+ * Ingest a batch of protobuf records on a background task and report the batch
+ * submission offset via callback.
+ */
+bool zerobus_stream_ingest_proto_records_async(struct CZerobusStream *stream,
+                                               const uint8_t *const *records,
+                                               const uintptr_t *record_lens,
+                                               uintptr_t num_records,
+                                               OffsetAsyncCallback callback,
+                                               void *user_data,
+                                               struct CResult *result);
+
+/**
  * Ingest a batch of JSON records
- * Returns the offset of the last record in the batch, or -1 on error
+ * Returns the logical offset of the batch submission, or -1 on error.
+ * The core assigns one offset to the entire batch, not one per record.
  * Returns -2 if batch is empty
  */
 int64_t zerobus_stream_ingest_json_records(struct CZerobusStream *stream,
                                            const char *const *json_records,
                                            uintptr_t num_records,
                                            struct CResult *result);
+
+/**
+ * Ingest a batch of JSON records on a background task and report the batch
+ * submission offset via callback.
+ */
+bool zerobus_stream_ingest_json_records_async(struct CZerobusStream *stream,
+                                              const char *const *json_records,
+                                              uintptr_t num_records,
+                                              OffsetAsyncCallback callback,
+                                              void *user_data,
+                                              struct CResult *result);
 
 /**
  * Ingest a protobuf record without waiting for the record to be queued (fire-and-forget).
@@ -475,9 +1056,26 @@ bool zerobus_stream_wait_for_offset(struct CZerobusStream *stream,
                                     struct CResult *result);
 
 /**
+ * Wait for an offset on a background task and report completion via callback.
+ */
+bool zerobus_stream_wait_for_offset_async(struct CZerobusStream *stream,
+                                          int64_t offset,
+                                          BoolAsyncCallback callback,
+                                          void *user_data,
+                                          struct CResult *result);
+
+/**
  * Flush all pending records
  */
 bool zerobus_stream_flush(struct CZerobusStream *stream, struct CResult *result);
+
+/**
+ * Flush all pending records on a background task and report completion via callback.
+ */
+bool zerobus_stream_flush_async(struct CZerobusStream *stream,
+                                BoolAsyncCallback callback,
+                                void *user_data,
+                                struct CResult *result);
 
 /**
  * Get unacknowledged records from a closed stream
@@ -485,6 +1083,14 @@ bool zerobus_stream_flush(struct CZerobusStream *stream, struct CResult *result)
  */
 struct CRecordArray zerobus_stream_get_unacked_records(struct CZerobusStream *stream,
                                                        struct CResult *result);
+
+/**
+ * Get unacknowledged records from a closed stream on a background task.
+ */
+bool zerobus_stream_get_unacked_records_async(struct CZerobusStream *stream,
+                                              RecordArrayAsyncCallback callback,
+                                              void *user_data,
+                                              struct CResult *result);
 
 /**
  * Free a CRecordArray returned by zerobus_stream_get_unacked_records
@@ -495,6 +1101,19 @@ void zerobus_free_record_array(struct CRecordArray array);
  * Close the stream gracefully
  */
 bool zerobus_stream_close(struct CZerobusStream *stream, struct CResult *result);
+
+/**
+ * Close the stream gracefully on a background task.
+ */
+bool zerobus_stream_close_async(struct CZerobusStream *stream,
+                                BoolAsyncCallback callback,
+                                void *user_data,
+                                struct CResult *result);
+
+/**
+ * Returns whether the stream has been closed.
+ */
+bool zerobus_stream_is_closed(struct CZerobusStream *stream);
 
 /**
  * Free error message string
@@ -562,6 +1181,197 @@ void zerobus_free_proto_bytes(uint8_t *data, uintptr_t len);
  * must not race any of them.
  */
 void zerobus_proto_schema_free(struct CZerobusProtoSchema *schema);
+
+/**
+ * Fetch the table-scoped OAuth token the SDK uses for its streams, e.g. for a
+ * Kafka client's SASL/OAUTHBEARER. Every call mints a new token. Blocks for at
+ * most 30 seconds.
+ *
+ * On success returns true and fills `out_token`. On failure returns false,
+ * leaves `out_token` zeroed, and fills `result`.
+ */
+bool zerobus_get_token(const char *workspace_url,
+                       const char *table_name,
+                       const char *client_id,
+                       const char *client_secret,
+                       const char *workspace_id,
+                       struct CZerobusToken *out_token,
+                       struct CResult *result);
+
+/**
+ * Free a token and zero it. Accepts null and an already-freed token.
+ */
+void zerobus_free_token(struct CZerobusToken *token);
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Creates a persistent stream with OAuth client credentials, or resumes one.
+ *
+ * Blocks until the stream opens. A NULL `resume_stream_id` creates a new stream
+ * with `build()`. A non-NULL one resumes that stream with `resume()`; an empty
+ * string is rejected. Creating a stream fails if the server returns no stream
+ * ID.
+ *
+ * `descriptor_proto_bytes` is a protobuf-encoded `DescriptorProto`. It is
+ * required for protobuf records and may be NULL for JSON. `options` may be NULL
+ * for defaults. `stream_paused_max_wait_time_ms` has no effect on a persistent
+ * stream. A set value is ignored, and the SDK logs a warning.
+ *
+ * Returns NULL on error; see `result`. Free the handle with
+ * `zerobus_persistent_stream_free`.
+ */
+struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream(struct CZerobusSdk *sdk,
+                                                                      const char *table_name,
+                                                                      const uint8_t *descriptor_proto_bytes,
+                                                                      uintptr_t descriptor_proto_len,
+                                                                      const char *client_id,
+                                                                      const char *client_secret,
+                                                                      const char *resume_stream_id,
+                                                                      const struct CStreamConfigurationOptions *options,
+                                                                      struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Creates a persistent stream with a custom headers provider callback, or resumes one.
+ *
+ * Blocks until the stream opens. Parameters and errors match
+ * `zerobus_sdk_create_persistent_stream`.
+ *
+ * Ownership of `user_data` follows `zerobus_sdk_create_stream_with_headers_provider`:
+ * once this function is called, the FFI owns `user_data`. When `free_user_data`
+ * is set it runs exactly once, on every path, including failure. The caller
+ * must not free `user_data` itself.
+ */
+struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream_with_headers_provider(struct CZerobusSdk *sdk,
+                                                                                            const char *table_name,
+                                                                                            const uint8_t *descriptor_proto_bytes,
+                                                                                            uintptr_t descriptor_proto_len,
+                                                                                            HeadersProviderCallback headers_callback,
+                                                                                            void *user_data,
+                                                                                            void (*free_user_data)(void *user_data),
+                                                                                            const char *resume_stream_id,
+                                                                                            const struct CStreamConfigurationOptions *options,
+                                                                                            struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Ingest a protobuf record. Returns the offset once queued, or -1 on error.
+ */
+int64_t zerobus_persistent_stream_ingest_proto_record(struct CZerobusPersistentStream *stream,
+                                                      const uint8_t *data,
+                                                      uintptr_t data_len,
+                                                      struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Ingest a JSON record. Returns the offset once queued, or -1 on error.
+ */
+int64_t zerobus_persistent_stream_ingest_json_record(struct CZerobusPersistentStream *stream,
+                                                     const char *json_data,
+                                                     struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Ingest a batch of protobuf records. The core assigns one offset to the whole
+ * batch. Returns that offset, -2 for an empty batch, or -1 on error.
+ */
+int64_t zerobus_persistent_stream_ingest_proto_records(struct CZerobusPersistentStream *stream,
+                                                       const uint8_t *const *records,
+                                                       const uintptr_t *record_lens,
+                                                       uintptr_t num_records,
+                                                       struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Ingest a batch of JSON records. The core assigns one offset to the whole
+ * batch. Returns that offset, -2 for an empty batch, or -1 on error.
+ */
+int64_t zerobus_persistent_stream_ingest_json_records(struct CZerobusPersistentStream *stream,
+                                                      const char *const *json_records,
+                                                      uintptr_t num_records,
+                                                      struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Waits until the server acknowledges `offset`. Returns true once acknowledged.
+ */
+bool zerobus_persistent_stream_wait_for_offset(struct CZerobusPersistentStream *stream,
+                                               int64_t offset,
+                                               struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Flushes all pending records and waits for their acknowledgments.
+ */
+bool zerobus_persistent_stream_flush(struct CZerobusPersistentStream *stream,
+                                     struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Closes the stream after flushing all pending records. The handle stays valid
+ * until `zerobus_persistent_stream_free`. Returns true on success.
+ *
+ * Close waits for the calls that already hold the stream, then flushes. A
+ * `zerobus_persistent_stream_flush` or `zerobus_persistent_stream_wait_for_offset`
+ * call can run for up to `flush_timeout_ms`, and the flush in close can take up
+ * to `flush_timeout_ms` more. With acknowledgments stalled, close can therefore
+ * take up to twice `flush_timeout_ms`. An ingest that is waiting for in-flight
+ * capacity also delays close, until an acknowledgment frees capacity or the
+ * stream fails. Return from the other calls before you call close to keep the
+ * bound at one `flush_timeout_ms`.
+ */
+bool zerobus_persistent_stream_close(struct CZerobusPersistentStream *stream,
+                                     struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Returns whether the stream is closed. A close that has started counts as
+ * closed. An invalid handle counts as closed.
+ */
+bool zerobus_persistent_stream_is_closed(struct CZerobusPersistentStream *stream);
+#endif
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Returns the durable stream ID, or NULL for an invalid handle.
+ *
+ * The string is owned by the handle. It stays valid until
+ * `zerobus_persistent_stream_free`, and the caller must not free it.
+ */
+const char *zerobus_persistent_stream_id(struct CZerobusPersistentStream *stream);
+#endif
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Writes the resume watermark to `out` and returns true when one exists.
+ *
+ * The watermark is the committed offset when the stream opened. A new stream
+ * has none, so the function returns false. A resumed stream numbers its next
+ * offsets from watermark + 1. Returns false if `stream` or `out` is NULL.
+ */
+bool zerobus_persistent_stream_resume_watermark(struct CZerobusPersistentStream *stream,
+                                                int64_t *out);
+#endif
+
+#if defined(ZEROBUS_EOS)
+/**
+ * Frees a persistent stream handle. Close the stream first, so that pending
+ * records are flushed. No other call on this handle may still be running.
+ * If an ack callback runs now, free waits until it returns; no ack callback
+ * runs after free returns. A free called from inside the ack callback does
+ * not wait for that callback.
+ */
+void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
+#endif
 
 #ifdef __cplusplus
 }  // extern "C"

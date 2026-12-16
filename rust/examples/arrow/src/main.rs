@@ -4,8 +4,13 @@ use std::sync::Arc;
 use arrow_array::{
     Float64Array, Int32Array, LargeStringArray, RecordBatch, TimestampMicrosecondArray,
 };
-use arrow_ipc::CompressionType;
-use databricks_zerobus_ingest_sdk::{ArrowSchema, DataType, Field, TimeUnit, ZerobusSdk};
+use databricks_zerobus_ingest_sdk::{
+    channel_exporter, ArrowCompression, ArrowSchema, DataType, Field, TimeUnit, ZerobusSdk,
+};
+
+#[path = "../../config.rs"]
+mod config;
+use config::ExampleConfig;
 
 /// One row of the `orders` table.
 #[derive(Clone)]
@@ -19,21 +24,6 @@ struct Order {
     created_at: i64,
     updated_at: i64,
 }
-
-// Change constants to match your data.
-const TABLE_NAME: &str = "<your_table_name>";
-const DATABRICKS_CLIENT_ID: &str = "<your_databricks_client_id>";
-const DATABRICKS_CLIENT_SECRET: &str = "<your_databricks_client_secret>";
-
-// Uncomment the appropriate lines for your cloud.
-
-// For AWS:
-const DATABRICKS_WORKSPACE_URL: &str = "https://<your-workspace>.cloud.databricks.com";
-const SERVER_ENDPOINT: &str = "https://<your-shard-id>.zerobus.<region>.cloud.databricks.com";
-
-// For Azure:
-// const DATABRICKS_WORKSPACE_URL: &str = "https://<your-workspace>.azuredatabricks.net";
-// const SERVER_ENDPOINT: &str = "https://<your-shard-id>.zerobus.<region>.azuredatabricks.net";
 
 /// Builds the Arrow schema for the `orders` table, matching the canonical
 /// Arrow schema the Databricks Arrow Flight server derives from a Delta
@@ -83,29 +73,43 @@ fn build_orders_batch(schema: &Arc<ArrowSchema>, orders: &[Order]) -> RecordBatc
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    let config = ExampleConfig::from_env()?;
     let schema = orders_schema();
 
     let sdk_handle = ZerobusSdk::builder()
-        .endpoint(SERVER_ENDPOINT)
-        .unity_catalog_url(DATABRICKS_WORKSPACE_URL)
+        .endpoint(&config.server_endpoint)
+        .unity_catalog_url(&config.workspace_url)
         .build()?;
 
-    // Optional IPC compression. Trades client CPU for fewer bytes on the wire —
-    // enable only when network bandwidth limits throughput. `LZ4_FRAME` is fast
-    // with a modest ratio; `ZSTD` compresses more at higher CPU cost.
+    let (stats_exporter, mut stats_rx) =
+        channel_exporter(std::num::NonZeroUsize::new(1024).unwrap());
+
+    // For managed fan-out across Flight streams, see ../multiplexed.rs.
+    // IPC compression defaults to `ZSTD`, trading client CPU for fewer bytes on
+    // the wire. `LZ4_FRAME` is faster with a modest ratio; `None` disables it.
     let mut stream = sdk_handle
         .stream_builder()
-        .table(TABLE_NAME)
-        .oauth(DATABRICKS_CLIENT_ID, DATABRICKS_CLIENT_SECRET)
+        .table(&config.table_name)
+        .oauth(&config.client_id, &config.client_secret)
         .arrow(schema.clone())
-        .ipc_compression(Some(CompressionType::ZSTD))
+        .compression(ArrowCompression::IpcZstd)
         .max_inflight_batches(100)
+        .stats_exporter(stats_exporter)
         .build_arrow()
         .await?;
 
-    const NUM_BATCHES: usize = 100;
-    const ROWS_PER_BATCH: usize = 3;
-    const WAIT_EVERY: usize = 10;
+    // Drain concurrently so console output runs outside the SDK's IO tasks.
+    let telemetry = tokio::spawn(async move {
+        while let Some(stat) = stats_rx.recv().await {
+            // BatchSent includes sizes and attempts; BatchAcked confirms durability;
+            // Reconnected includes the reason. Print all event variants.
+            println!("{stat:?}");
+        }
+    });
+
+    // Use application-sized batches to amortize Arrow encoding and Flight RPC overhead.
+    const NUM_BATCHES: usize = 10;
+    const ROWS_PER_BATCH: usize = 10_000;
 
     let now = chrono::Utc::now().timestamp_micros();
 
@@ -124,16 +128,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .collect();
 
         let batch = build_orders_batch(&schema, &orders);
-        let offset_id = stream.ingest_batch(batch).await?;
-
-        if (i + 1) % WAIT_EVERY == 0 {
-            stream.wait_for_offset(offset_id).await?;
-            println!(
-                "Acknowledged through batch {} (offset ID {})",
-                i + 1,
-                offset_id
-            );
-        }
+        stream.ingest_batch(batch).await?;
     }
 
     stream.flush().await?;
@@ -141,6 +136,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     stream.close().await?;
     println!("Stream closed successfully");
+
+    // Release the stream's exporter so the receiver ends, then finish draining.
+    drop(stream);
+    telemetry.await?;
 
     Ok(())
 }

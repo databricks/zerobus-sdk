@@ -1,7 +1,11 @@
 package com.databricks.zerobus;
 
 import com.google.protobuf.Message;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.slf4j.Logger;
@@ -36,30 +40,38 @@ import org.slf4j.LoggerFactory;
  *
  * <h3>Example Usage</h3>
  *
+ * <p>Use {@link #streamBuilder()} to create streams. Find cloud-specific endpoint formats in the <a
+ * href="https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id">connection
+ * URL table</a>:
+ *
  * <pre>{@code
  * try (ZerobusSdk sdk = new ZerobusSdk(
- *         "https://server-endpoint.databricks.com",
- *         "https://workspace.databricks.com")) {
- *
- *     // For JSON ingestion (recommended):
- *     try (ZerobusJsonStream jsonStream = sdk.createJsonStream(
- *             "catalog.schema.table",
- *             clientId,
- *             clientSecret).join()) {
- *         jsonStream.ingestRecordOffset(myObject, gson::toJson);
- *     }
+ *         serverEndpoint,
+ *         workspaceUrl)) {
  *
  *     // For Protocol Buffer ingestion:
- *     try (ZerobusProtoStream protoStream = sdk.createProtoStream(
- *             "catalog.schema.table",
- *             descriptorProto,
- *             clientId,
- *             clientSecret).join()) {
+ *     try (ZerobusProtoStream protoStream = sdk.streamBuilder()
+ *             .table("catalog.schema.table")
+ *             .oauth(clientId, clientSecret)
+ *             .compiledProto(descriptorProto)
+ *             .build()
+ *             .join()) {
  *         protoStream.ingestRecordOffset(myProtoMessage);
+ *     }
+ *
+ *     // For JSON ingestion:
+ *     try (ZerobusJsonStream jsonStream = sdk.streamBuilder()
+ *             .table("catalog.schema.table")
+ *             .oauth(clientId, clientSecret)
+ *             .json()
+ *             .build()
+ *             .join()) {
+ *         jsonStream.ingestRecordOffset(myObject, gson::toJson);
  *     }
  * }
  * }</pre>
  *
+ * @see StreamBuilder
  * @see ZerobusJsonStream
  * @see ZerobusProtoStream
  * @see StreamConfigurationOptions
@@ -88,17 +100,191 @@ public class ZerobusSdk implements AutoCloseable {
    * Creates a new ZerobusSdk instance.
    *
    * @param serverEndpoint The gRPC endpoint URL for the Zerobus service.
-   * @param unityCatalogEndpoint The Unity Catalog endpoint URL.
+   * @param unityCatalogEndpoint The Databricks workspace URL, used for Unity Catalog and OAuth.
    * @throws ZerobusException if the SDK cannot be initialized
    */
   public ZerobusSdk(String serverEndpoint, String unityCatalogEndpoint) {
+    this(serverEndpoint, unityCatalogEndpoint, null);
+  }
+
+  /**
+   * Creates a new ZerobusSdk instance with configurable connection ownership.
+   *
+   * @param serverEndpoint The gRPC endpoint URL for the Zerobus service.
+   * @param unityCatalogEndpoint The Databricks workspace URL, used for Unity Catalog and OAuth.
+   * @param connectionPerStream Whether every JSON/protobuf stream receives a dedicated gRPC
+   *     connection. Pass {@code false} to share one connection across streams.
+   * @throws ZerobusException if the SDK cannot be initialized
+   */
+  public ZerobusSdk(
+      String serverEndpoint, String unityCatalogEndpoint, boolean connectionPerStream) {
+    this(serverEndpoint, unityCatalogEndpoint, null, connectionPerStream);
+  }
+
+  /**
+   * Creates a new ZerobusSdk instance with an optional application identifier.
+   *
+   * @param serverEndpoint The gRPC endpoint URL for the Zerobus service.
+   * @param unityCatalogEndpoint The Databricks workspace URL, used for Unity Catalog and OAuth.
+   * @param applicationName Optional application identifier appended to the HTTP {@code user-agent}
+   *     header, conventionally {@code "<product>/<version>"} (e.g. {@code "my-app/1.0"}). When set,
+   *     the header becomes {@code "zerobus-sdk-java/<version> <applicationName>"}. Pass {@code
+   *     null} to omit.
+   * @throws ZerobusException if the SDK cannot be initialized
+   */
+  public ZerobusSdk(String serverEndpoint, String unityCatalogEndpoint, String applicationName) {
     this.serverEndpoint = serverEndpoint;
     this.unityCatalogEndpoint = unityCatalogEndpoint;
-    this.nativeHandle = nativeCreate(serverEndpoint, unityCatalogEndpoint);
+    this.nativeHandle = nativeCreate(serverEndpoint, unityCatalogEndpoint, applicationName);
     if (this.nativeHandle == 0) {
       throw new RuntimeException("Failed to create native SDK instance");
     }
     logger.debug("ZerobusSdk created for endpoint: {}", serverEndpoint);
+  }
+
+  /**
+   * Creates a new ZerobusSdk instance with an optional application identifier and configurable
+   * connection ownership.
+   *
+   * @param serverEndpoint The gRPC endpoint URL for the Zerobus service.
+   * @param unityCatalogEndpoint The Databricks workspace URL, used for Unity Catalog and OAuth.
+   * @param applicationName Optional application identifier appended to the HTTP {@code user-agent}
+   *     header, or {@code null} to omit.
+   * @param connectionPerStream Whether every JSON/protobuf stream receives a dedicated gRPC
+   *     connection. This is {@code true} in the other constructors; pass {@code false} to share one
+   *     connection across streams.
+   * @throws ZerobusException if the SDK cannot be initialized
+   */
+  public ZerobusSdk(
+      String serverEndpoint,
+      String unityCatalogEndpoint,
+      String applicationName,
+      boolean connectionPerStream) {
+    this.serverEndpoint = serverEndpoint;
+    this.unityCatalogEndpoint = unityCatalogEndpoint;
+    this.nativeHandle =
+        nativeCreateWithConnectionPerStream(
+            serverEndpoint, unityCatalogEndpoint, applicationName, connectionPerStream);
+    if (this.nativeHandle == 0) {
+      throw new RuntimeException("Failed to create native SDK instance");
+    }
+    logger.debug("ZerobusSdk created for endpoint: {}", serverEndpoint);
+  }
+
+  ZerobusSdk(
+      String serverEndpoint,
+      String unityCatalogEndpoint,
+      String applicationName,
+      boolean connectionPerStream,
+      TlsOptions tlsOptions) {
+    this.serverEndpoint = serverEndpoint;
+    this.unityCatalogEndpoint = unityCatalogEndpoint;
+    logger.debug("Creating ZerobusSdk for endpoint: {}", serverEndpoint);
+    this.nativeHandle =
+        nativeCreateWithOptions(
+            serverEndpoint, unityCatalogEndpoint, applicationName, connectionPerStream, tlsOptions);
+    if (this.nativeHandle == 0) {
+      throw new RuntimeException("Failed to create native SDK instance");
+    }
+  }
+
+  /**
+   * Returns a fluent {@link ZerobusSdkBuilder} for creating an SDK. Use it to set TLS options,
+   * which the constructors cannot express.
+   *
+   * @return a new SDK builder
+   * @see ZerobusSdkBuilder
+   * @see TlsOptions
+   */
+  public static ZerobusSdkBuilder builder() {
+    return new ZerobusSdkBuilder();
+  }
+
+  /**
+   * TESTING ONLY. Creates an SDK that connects over plaintext gRPC (no TLS) to an {@code http://}
+   * endpoint, for conformance harnesses and local tests against a mock server. Requires a native
+   * library built with the {@code testing} cargo feature; otherwise a {@link ZerobusException} is
+   * thrown when the native handle is created.
+   *
+   * @param serverEndpoint Plaintext endpoint, e.g. {@code http://127.0.0.1:50051}.
+   * @return a new SDK instance. Call {@link #close()} when done.
+   * @throws ZerobusException if the native SDK cannot be created (for example, the native library
+   *     was built without the {@code testing} feature)
+   */
+  static ZerobusSdk forTestingNoTls(String serverEndpoint) throws ZerobusException {
+    long handle = nativeCreateNoTls(serverEndpoint);
+    if (handle == 0) {
+      throw new ZerobusException("Failed to create native SDK instance");
+    }
+    return new ZerobusSdk(handle, serverEndpoint, "");
+  }
+
+  private ZerobusSdk(long handle, String serverEndpoint, String unityCatalogEndpoint) {
+    this.nativeHandle = handle;
+    this.serverEndpoint = serverEndpoint;
+    this.unityCatalogEndpoint = unityCatalogEndpoint;
+  }
+
+  // ==================== Stream Builder ====================
+
+  /**
+   * Returns a fluent {@link StreamBuilder} for creating a stream on this SDK.
+   *
+   * <p>This is the recommended way to create streams. It supports JSON, Protocol Buffer, and Arrow
+   * Flight streams via a single chainable API.
+   *
+   * @return a new stream builder bound to this SDK
+   * @see StreamBuilder
+   */
+  public StreamBuilder streamBuilder() {
+    return new StreamBuilder(this);
+  }
+
+  /**
+   * Returns a fluent {@link PersistentStreamBuilder} for creating or resuming a persistent (Eos)
+   * stream on this SDK.
+   *
+   * <p><b>In development:</b> the persistent stream API in the Rust core can change in a minor
+   * release.
+   *
+   * <p>A persistent stream records its identity and committed offset on the server. Save its stream
+   * ID and call {@code resume(streamId)} to reconnect to the same stream after a restart.
+   * Persistent streams support the JSON and Protocol Buffer record formats.
+   *
+   * @return a new persistent stream builder bound to this SDK
+   * @see PersistentStreamBuilder
+   */
+  public PersistentStreamBuilder persistentStreamBuilder() {
+    return new PersistentStreamBuilder(this);
+  }
+
+  // ==================== OAuth Token ====================
+
+  /**
+   * Fetches the table-scoped OAuth token the SDK uses for its streams, e.g. for a Kafka client's
+   * SASL/OAUTHBEARER. Every call mints a new token. Blocks for at most 30 seconds.
+   *
+   * @throws NullPointerException if any argument is null
+   * @throws NonRetriableException if the input is invalid or the request is rejected
+   * @throws ZerobusException if the token endpoint fails or times out
+   */
+  public static OAuthToken getToken(
+      String workspaceUrl,
+      String tableName,
+      String clientId,
+      String clientSecret,
+      String workspaceId)
+      throws ZerobusException {
+    Objects.requireNonNull(workspaceUrl, "workspaceUrl");
+    Objects.requireNonNull(tableName, "tableName");
+    Objects.requireNonNull(clientId, "clientId");
+    Objects.requireNonNull(clientSecret, "clientSecret");
+    Objects.requireNonNull(workspaceId, "workspaceId");
+    long[] expiresAtOut = new long[1];
+    String accessToken =
+        nativeGetToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId, expiresAtOut);
+    Instant expiresAt = expiresAtOut[0] == 0 ? null : Instant.ofEpochMilli(expiresAtOut[0]);
+    return new OAuthToken(accessToken, expiresAt);
   }
 
   // ==================== Proto Stream Creation ====================
@@ -106,22 +292,20 @@ public class ZerobusSdk implements AutoCloseable {
   /**
    * Creates a new Protocol Buffer stream for ingesting proto records into a table.
    *
-   * <p>This is the recommended method for Protocol Buffer ingestion. It provides a flexible API
-   * with method-level generics and batch ingestion support.
-   *
    * <p>Example usage:
    *
    * <pre>{@code
-   * ZerobusProtoStream stream = sdk.createProtoStream(
-   *     "catalog.schema.table",
-   *     MyProto.getDescriptor().toProto(),
-   *     clientId,
-   *     clientSecret
-   * ).join();
-   *
-   * long offset = stream.ingestRecordOffset(myProtoMessage);
-   * stream.waitForOffset(offset);
-   * stream.close();
+   * try (ZerobusProtoStream stream = sdk.streamBuilder()
+   *         .table("catalog.schema.table")
+   *         .oauth(clientId, clientSecret)
+   *         .compiledProto(MyProto.getDescriptor().toProto())
+   *         .build()
+   *         .join()) {
+   *     for (MyProto record : records) {
+   *         stream.ingestRecordOffset(record);
+   *     }
+   *     stream.flush();
+   * }
    * }</pre>
    *
    * @param tableName The fully qualified table name (catalog.schema.table).
@@ -130,13 +314,19 @@ public class ZerobusSdk implements AutoCloseable {
    * @param clientSecret The OAuth client secret for authentication.
    * @return A CompletableFuture that completes with the ZerobusProtoStream when the stream is
    *     ready.
+   * @deprecated Use {@link #streamBuilder()} instead, for example {@code
+   *     sdk.streamBuilder().table(tableName).oauth(clientId,
+   *     clientSecret).compiledProto(descriptorProto).build()}. This method will be removed in the
+   *     next major release.
    */
+  @Deprecated
   public CompletableFuture<ZerobusProtoStream> createProtoStream(
       String tableName,
       com.google.protobuf.DescriptorProtos.DescriptorProto descriptorProto,
       String clientId,
       String clientSecret) {
-    return createProtoStream(tableName, descriptorProto, clientId, clientSecret, DEFAULT_OPTIONS);
+    return createProtoStreamInternal(
+        tableName, descriptorProto, clientId, clientSecret, null, DEFAULT_OPTIONS);
   }
 
   /**
@@ -150,12 +340,32 @@ public class ZerobusSdk implements AutoCloseable {
    * @param options Configuration options for the stream.
    * @return A CompletableFuture that completes with the ZerobusProtoStream when the stream is
    *     ready.
+   * @deprecated Use {@link #streamBuilder()} instead, for example {@code
+   *     sdk.streamBuilder().table(tableName).oauth(clientId,
+   *     clientSecret).compiledProto(descriptorProto).build()}. This method will be removed in the
+   *     next major release.
    */
+  @Deprecated
   public CompletableFuture<ZerobusProtoStream> createProtoStream(
       String tableName,
       com.google.protobuf.DescriptorProtos.DescriptorProto descriptorProto,
       String clientId,
       String clientSecret,
+      StreamConfigurationOptions options) {
+    return createProtoStreamInternal(
+        tableName, descriptorProto, clientId, clientSecret, null, options);
+  }
+
+  /**
+   * Shared implementation for creating a Protocol Buffer stream. Used by {@link #streamBuilder()}
+   * and the deprecated {@code createProtoStream} overloads.
+   */
+  CompletableFuture<ZerobusProtoStream> createProtoStreamInternal(
+      String tableName,
+      com.google.protobuf.DescriptorProtos.DescriptorProto descriptorProto,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider,
       StreamConfigurationOptions options) {
 
     ensureOpen();
@@ -165,16 +375,20 @@ public class ZerobusSdk implements AutoCloseable {
     logger.debug("Creating Proto stream for table: {}", tableName);
 
     byte[] descriptorProtoBytes = descriptorProto.toByteArray();
+    String effectiveClientId = headersProvider == null ? clientId : "";
+    String effectiveClientSecret = headersProvider == null ? clientSecret : "";
 
     CompletableFuture<Long> handleFuture =
-        nativeCreateStream(
+        createNativeStream(
             nativeHandle,
             tableName,
             descriptorProtoBytes,
-            clientId,
-            clientSecret,
+            null,
+            effectiveClientId,
+            effectiveClientSecret,
+            headersProvider,
             effectiveOptions,
-            false);
+            RecordFormat.PROTO.code());
 
     return handleFuture.thenApply(
         handle -> {
@@ -182,7 +396,13 @@ public class ZerobusSdk implements AutoCloseable {
             throw new RuntimeException("Failed to create proto stream: null handle returned");
           }
           return new ZerobusProtoStream(
-              handle, tableName, effectiveOptions, descriptorProtoBytes, clientId, clientSecret);
+              handle,
+              tableName,
+              effectiveOptions,
+              descriptorProtoBytes,
+              effectiveClientId,
+              effectiveClientSecret,
+              headersProvider);
         });
   }
 
@@ -191,37 +411,40 @@ public class ZerobusSdk implements AutoCloseable {
   /**
    * Creates a new JSON stream for ingesting JSON records into a table.
    *
-   * <p>This is the recommended method for JSON ingestion as it provides a clean API without
-   * requiring Protocol Buffer types.
-   *
    * <p>Example usage:
    *
    * <pre>{@code
-   * ZerobusJsonStream stream = sdk.createJsonStream(
-   *     "catalog.schema.table",
-   *     clientId,
-   *     clientSecret
-   * ).join();
+   * try (ZerobusJsonStream stream = sdk.streamBuilder()
+   *         .table("catalog.schema.table")
+   *         .oauth(clientId, clientSecret)
+   *         .json()
+   *         .build()
+   *         .join()) {
+   *     // Main: Ingest objects with a serializer
+   *     Gson gson = new Gson();
+   *     for (MyData record : records) {
+   *         stream.ingestRecordOffset(record, gson::toJson);
+   *     }
+   *     stream.flush();
    *
-   * // Main: Ingest objects with a serializer
-   * Gson gson = new Gson();
-   * long offset = stream.ingestRecordOffset(myObject, gson::toJson);
-   * stream.waitForOffset(offset);
-   *
-   * // Or: Ingest raw JSON strings
-   * stream.ingestRecordOffset("{\"field\": \"value\"}");
-   *
-   * stream.close();
+   *     // Or: Ingest raw JSON strings
+   *     stream.ingestRecordOffset("{\"field\": \"value\"}");
+   *     stream.flush();
+   * }
    * }</pre>
    *
    * @param tableName The fully qualified table name (catalog.schema.table).
    * @param clientId The OAuth client ID for authentication.
    * @param clientSecret The OAuth client secret for authentication.
    * @return A CompletableFuture that completes with the ZerobusJsonStream when the stream is ready.
+   * @deprecated Use {@link #streamBuilder()} instead, for example {@code
+   *     sdk.streamBuilder().table(tableName).oauth(clientId, clientSecret).json().build()}. This
+   *     method will be removed in the next major release.
    */
+  @Deprecated
   public CompletableFuture<ZerobusJsonStream> createJsonStream(
       String tableName, String clientId, String clientSecret) {
-    return createJsonStream(tableName, clientId, clientSecret, DEFAULT_OPTIONS);
+    return createJsonStreamInternal(tableName, clientId, clientSecret, null, DEFAULT_OPTIONS);
   }
 
   /**
@@ -232,26 +455,276 @@ public class ZerobusSdk implements AutoCloseable {
    * @param clientSecret The OAuth client secret for authentication.
    * @param options Configuration options for the stream.
    * @return A CompletableFuture that completes with the ZerobusJsonStream when the stream is ready.
+   * @deprecated Use {@link #streamBuilder()} instead, for example {@code
+   *     sdk.streamBuilder().table(tableName).oauth(clientId, clientSecret).json().build()}. This
+   *     method will be removed in the next major release.
    */
+  @Deprecated
   public CompletableFuture<ZerobusJsonStream> createJsonStream(
       String tableName, String clientId, String clientSecret, StreamConfigurationOptions options) {
+    return createJsonStreamInternal(tableName, clientId, clientSecret, null, options);
+  }
+
+  /**
+   * Shared implementation for creating a JSON stream. Used by {@link #streamBuilder()} and the
+   * deprecated {@code createJsonStream} overloads.
+   */
+  CompletableFuture<ZerobusJsonStream> createJsonStreamInternal(
+      String tableName,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider,
+      StreamConfigurationOptions options) {
 
     ensureOpen();
 
     StreamConfigurationOptions effectiveOptions = options != null ? options : DEFAULT_OPTIONS;
+    String effectiveClientId = headersProvider == null ? clientId : "";
+    String effectiveClientSecret = headersProvider == null ? clientSecret : "";
 
     logger.debug("Creating JSON stream for table: {}", tableName);
 
     CompletableFuture<Long> handleFuture =
-        nativeCreateStream(
-            nativeHandle, tableName, null, clientId, clientSecret, effectiveOptions, true);
+        createNativeStream(
+            nativeHandle,
+            tableName,
+            null,
+            null,
+            effectiveClientId,
+            effectiveClientSecret,
+            headersProvider,
+            effectiveOptions,
+            RecordFormat.JSON.code());
 
     return handleFuture.thenApply(
         handle -> {
           if (handle == null || handle == 0) {
             throw new RuntimeException("Failed to create JSON stream: null handle returned");
           }
-          return new ZerobusJsonStream(handle, tableName, effectiveOptions, clientId, clientSecret);
+          return new ZerobusJsonStream(
+              handle,
+              tableName,
+              effectiveOptions,
+              effectiveClientId,
+              effectiveClientSecret,
+              headersProvider);
+        });
+  }
+
+  // ==================== Persistent Stream Creation ====================
+
+  /**
+   * Shared implementation for creating or resuming a persistent JSON stream. Used by {@link
+   * #persistentStreamBuilder()}. A {@code null} {@code resumeStreamId} creates a new stream.
+   */
+  CompletableFuture<ZerobusPersistentJsonStream> createPersistentJsonStreamInternal(
+      String tableName,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider,
+      StreamConfigurationOptions options,
+      String resumeStreamId) {
+
+    ensureOpen();
+
+    StreamConfigurationOptions effectiveOptions = options != null ? options : DEFAULT_OPTIONS;
+    String effectiveClientId = headersProvider == null ? clientId : "";
+    String effectiveClientSecret = headersProvider == null ? clientSecret : "";
+
+    logger.debug(
+        "{} persistent JSON stream for table: {}",
+        resumeStreamId == null ? "Creating" : "Resuming",
+        tableName);
+
+    CompletableFuture<Long> handleFuture =
+        nativeCreatePersistentStream(
+            nativeHandle,
+            tableName,
+            null,
+            effectiveClientId,
+            effectiveClientSecret,
+            headersProvider,
+            effectiveOptions,
+            RecordFormat.JSON.code(),
+            resumeStreamId);
+
+    return handleFuture.thenApply(
+        handle -> {
+          if (handle == null || handle == 0) {
+            throw new RuntimeException(
+                "Failed to create persistent JSON stream: null handle returned");
+          }
+          return new ZerobusPersistentJsonStream(handle, tableName, effectiveOptions);
+        });
+  }
+
+  /**
+   * Shared implementation for creating or resuming a persistent Protocol Buffer stream. Used by
+   * {@link #persistentStreamBuilder()}. A {@code null} {@code resumeStreamId} creates a new stream.
+   */
+  CompletableFuture<ZerobusPersistentProtoStream> createPersistentProtoStreamInternal(
+      String tableName,
+      com.google.protobuf.DescriptorProtos.DescriptorProto descriptorProto,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider,
+      StreamConfigurationOptions options,
+      String resumeStreamId) {
+
+    ensureOpen();
+
+    StreamConfigurationOptions effectiveOptions = options != null ? options : DEFAULT_OPTIONS;
+    String effectiveClientId = headersProvider == null ? clientId : "";
+    String effectiveClientSecret = headersProvider == null ? clientSecret : "";
+
+    logger.debug(
+        "{} persistent Proto stream for table: {}",
+        resumeStreamId == null ? "Creating" : "Resuming",
+        tableName);
+
+    CompletableFuture<Long> handleFuture =
+        nativeCreatePersistentStream(
+            nativeHandle,
+            tableName,
+            descriptorProto.toByteArray(),
+            effectiveClientId,
+            effectiveClientSecret,
+            headersProvider,
+            effectiveOptions,
+            RecordFormat.PROTO.code(),
+            resumeStreamId);
+
+    return handleFuture.thenApply(
+        handle -> {
+          if (handle == null || handle == 0) {
+            throw new RuntimeException(
+                "Failed to create persistent proto stream: null handle returned");
+          }
+          return new ZerobusPersistentProtoStream(handle, tableName, effectiveOptions);
+        });
+  }
+
+  // ==================== Avro Stream Creation ====================
+
+  /**
+   * Shared implementation for creating an Avro stream. Used by {@link #streamBuilder()}.
+   *
+   * <p>Ingesting record objects requires Java 11+ and the {@code org.apache.avro:avro} dependency
+   * on the classpath; the pre-encoded {@code byte[]} path needs neither.
+   */
+  CompletableFuture<ZerobusAvroStream> createAvroStreamInternal(
+      String tableName,
+      String avroSchemaJson,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider,
+      StreamConfigurationOptions options) {
+
+    ensureOpen();
+
+    StreamConfigurationOptions effectiveOptions = options != null ? options : DEFAULT_OPTIONS;
+    String effectiveClientId = headersProvider == null ? clientId : "";
+    String effectiveClientSecret = headersProvider == null ? clientSecret : "";
+
+    logger.debug("Creating Avro stream for table: {}", tableName);
+
+    // The native layer validates the writer schema; a bad one fails the future below.
+    CompletableFuture<Long> handleFuture =
+        createNativeStream(
+            nativeHandle,
+            tableName,
+            null,
+            avroSchemaJson,
+            effectiveClientId,
+            effectiveClientSecret,
+            headersProvider,
+            effectiveOptions,
+            RecordFormat.AVRO.code());
+
+    return handleFuture.thenApply(
+        handle -> {
+          if (handle == null || handle == 0) {
+            throw new RuntimeException("Failed to create Avro stream: null handle returned");
+          }
+          return new ZerobusAvroStream(
+              handle,
+              tableName,
+              effectiveOptions,
+              avroSchemaJson,
+              effectiveClientId,
+              effectiveClientSecret,
+              headersProvider);
+        });
+  }
+
+  /**
+   * Recreates an Avro stream from a closed stream, re-ingesting unacknowledged records.
+   *
+   * <p>The original stream must be closed before calling this method.
+   *
+   * @param closedStream the closed stream to recreate
+   * @return a future that completes with the new stream after unacked records are re-ingested
+   * @throws IllegalStateException if the original stream is not closed
+   */
+  public CompletableFuture<ZerobusAvroStream> recreateStream(ZerobusAvroStream closedStream) {
+    if (!closedStream.isClosed()) {
+      throw new IllegalStateException("Stream must be closed before recreation");
+    }
+
+    ensureOpen();
+
+    List<EncodedBatch> unackedBatches;
+    try {
+      unackedBatches = closedStream.cacheAndReleaseUnackedBatches();
+    } catch (ZerobusException e) {
+      CompletableFuture<ZerobusAvroStream> failed = new CompletableFuture<>();
+      failed.completeExceptionally(e);
+      return failed;
+    }
+
+    CompletableFuture<Long> handleFuture =
+        createNativeStream(
+            nativeHandle,
+            closedStream.getTableName(),
+            null,
+            closedStream.getAvroSchemaJson(),
+            closedStream.getClientId(),
+            closedStream.getClientSecret(),
+            closedStream.getHeadersProvider(),
+            closedStream.getOptions(),
+            RecordFormat.AVRO.code());
+
+    return handleFuture.thenApply(
+        handle -> {
+          if (handle == null || handle == 0) {
+            throw new RuntimeException("Failed to recreate Avro stream: null handle returned");
+          }
+          ZerobusAvroStream newStream =
+              new ZerobusAvroStream(
+                  handle,
+                  closedStream.getTableName(),
+                  closedStream.getOptions(),
+                  closedStream.getAvroSchemaJson(),
+                  closedStream.getClientId(),
+                  closedStream.getClientSecret(),
+                  closedStream.getHeadersProvider());
+
+          boolean replaySucceeded = false;
+          try {
+            for (EncodedBatch batch : unackedBatches) {
+              newStream.ingestRecordsOffset(batch.getRecords());
+            }
+            newStream.flush();
+            replaySucceeded = true;
+          } catch (ZerobusException e) {
+            throw new RuntimeException("Failed to re-ingest unacked records", e);
+          } finally {
+            if (!replaySucceeded) {
+              newStream.discardFailedRecreation();
+            }
+          }
+
+          return newStream;
         });
   }
 
@@ -267,9 +740,7 @@ public class ZerobusSdk implements AutoCloseable {
    * @param options Configuration options for the stream.
    * @param <RecordType> The type of records to be ingested (must extend Message).
    * @return A CompletableFuture that completes with the ZerobusStream when the stream is ready.
-   * @deprecated Use {@link #createProtoStream(String,
-   *     com.google.protobuf.DescriptorProtos.DescriptorProto, String, String,
-   *     StreamConfigurationOptions)} instead.
+   * @deprecated Use {@link #streamBuilder()} instead.
    */
   @Deprecated
   public <RecordType extends Message> CompletableFuture<ZerobusStream<RecordType>> createStream(
@@ -287,14 +758,16 @@ public class ZerobusSdk implements AutoCloseable {
     byte[] descriptorProtoBytes = tableProperties.getDescriptorProto().toByteArray();
 
     CompletableFuture<Long> handleFuture =
-        nativeCreateStream(
+        createNativeStream(
             nativeHandle,
             tableProperties.getTableName(),
             descriptorProtoBytes,
+            null,
             clientId,
             clientSecret,
+            null,
             effectiveOptions,
-            false);
+            RecordFormat.PROTO.code());
 
     return handleFuture.thenApply(
         handle -> {
@@ -314,8 +787,7 @@ public class ZerobusSdk implements AutoCloseable {
    * @param clientSecret The OAuth client secret for authentication.
    * @param <RecordType> The type of records to be ingested (must extend Message).
    * @return A CompletableFuture that completes with the ZerobusStream when the stream is ready.
-   * @deprecated Use {@link #createProtoStream(String,
-   *     com.google.protobuf.DescriptorProtos.DescriptorProto, String, String)} instead.
+   * @deprecated Use {@link #streamBuilder()} instead.
    */
   @Deprecated
   public <RecordType extends Message> CompletableFuture<ZerobusStream<RecordType>> createStream(
@@ -328,19 +800,21 @@ public class ZerobusSdk implements AutoCloseable {
   /**
    * Creates a new Arrow Flight stream for ingesting Arrow record batches into a table.
    *
-   * <p><b>Beta:</b> Arrow Flight ingestion is in Beta. The API is stabilising but may still change
-   * before reaching GA.
-   *
    * @param tableName The fully qualified table name (catalog.schema.table).
    * @param schema The Arrow schema describing the columns of the target table.
    * @param clientId The OAuth client ID for authentication.
    * @param clientSecret The OAuth client secret for authentication.
    * @return A CompletableFuture that completes with the ZerobusArrowStream when the stream is
    *     ready.
+   * @deprecated Use {@link #streamBuilder()} instead, for example {@code
+   *     sdk.streamBuilder().table(tableName).oauth(clientId, clientSecret).arrow(schema).build()}.
+   *     This method will be removed in the next major release.
    */
+  @Deprecated
   public CompletableFuture<ZerobusArrowStream> createArrowStream(
       String tableName, Schema schema, String clientId, String clientSecret) {
-    return createArrowStream(tableName, schema, clientId, clientSecret, DEFAULT_ARROW_OPTIONS);
+    return createArrowStreamInternal(
+        tableName, schema, clientId, clientSecret, null, DEFAULT_ARROW_OPTIONS);
   }
 
   /**
@@ -354,18 +828,38 @@ public class ZerobusSdk implements AutoCloseable {
    * @param options Configuration options for the Arrow stream.
    * @return A CompletableFuture that completes with the ZerobusArrowStream when the stream is
    *     ready.
+   * @deprecated Use {@link #streamBuilder()} instead, for example {@code
+   *     sdk.streamBuilder().table(tableName).oauth(clientId, clientSecret).arrow(schema).build()}.
+   *     This method will be removed in the next major release.
    */
+  @Deprecated
   public CompletableFuture<ZerobusArrowStream> createArrowStream(
       String tableName,
       Schema schema,
       String clientId,
       String clientSecret,
       ArrowStreamConfigurationOptions options) {
+    return createArrowStreamInternal(tableName, schema, clientId, clientSecret, null, options);
+  }
+
+  /**
+   * Shared implementation for creating an Arrow Flight stream. Used by {@link #streamBuilder()} and
+   * the deprecated {@code createArrowStream} overloads.
+   */
+  CompletableFuture<ZerobusArrowStream> createArrowStreamInternal(
+      String tableName,
+      Schema schema,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider,
+      ArrowStreamConfigurationOptions options) {
 
     ensureOpen();
 
     ArrowStreamConfigurationOptions effectiveOptions =
         options != null ? options : DEFAULT_ARROW_OPTIONS;
+    String effectiveClientId = headersProvider == null ? clientId : "";
+    String effectiveClientSecret = headersProvider == null ? clientSecret : "";
 
     logger.debug("Creating Arrow stream for table: {}", tableName);
 
@@ -379,8 +873,14 @@ public class ZerobusSdk implements AutoCloseable {
     }
 
     CompletableFuture<Long> handleFuture =
-        nativeCreateArrowStream(
-            nativeHandle, tableName, schemaIpc, clientId, clientSecret, effectiveOptions);
+        createNativeArrowStream(
+            nativeHandle,
+            tableName,
+            schemaIpc,
+            effectiveClientId,
+            effectiveClientSecret,
+            headersProvider,
+            effectiveOptions);
 
     return handleFuture.thenApply(
         handle -> {
@@ -388,7 +888,13 @@ public class ZerobusSdk implements AutoCloseable {
             throw new RuntimeException("Failed to create Arrow stream: null handle returned");
           }
           return new ZerobusArrowStream(
-              handle, tableName, effectiveOptions, schemaIpc, clientId, clientSecret);
+              handle,
+              tableName,
+              effectiveOptions,
+              schemaIpc,
+              effectiveClientId,
+              effectiveClientSecret,
+              headersProvider);
         });
   }
 
@@ -417,7 +923,7 @@ public class ZerobusSdk implements AutoCloseable {
     // Get unacked batches from the closed stream
     List<EncodedBatch> unackedBatches;
     try {
-      unackedBatches = closedStream.getUnackedBatches();
+      unackedBatches = closedStream.cacheAndReleaseUnackedBatches();
     } catch (ZerobusException e) {
       CompletableFuture<ZerobusProtoStream> failed = new CompletableFuture<>();
       failed.completeExceptionally(e);
@@ -426,14 +932,16 @@ public class ZerobusSdk implements AutoCloseable {
 
     // Create new stream with same parameters
     CompletableFuture<Long> handleFuture =
-        nativeCreateStream(
+        createNativeStream(
             nativeHandle,
             closedStream.getTableName(),
             closedStream.getDescriptorProtoBytes(),
+            null,
             closedStream.getClientId(),
             closedStream.getClientSecret(),
+            closedStream.getHeadersProvider(),
             closedStream.getOptions(),
-            false);
+            RecordFormat.PROTO.code());
 
     return handleFuture.thenApply(
         handle -> {
@@ -447,16 +955,23 @@ public class ZerobusSdk implements AutoCloseable {
                   closedStream.getOptions(),
                   closedStream.getDescriptorProtoBytes(),
                   closedStream.getClientId(),
-                  closedStream.getClientSecret());
+                  closedStream.getClientSecret(),
+                  closedStream.getHeadersProvider());
 
           // Re-ingest unacked records
+          boolean replaySucceeded = false;
           try {
             for (EncodedBatch batch : unackedBatches) {
               newStream.ingestRecordsOffset(batch.getRecords());
             }
             newStream.flush();
+            replaySucceeded = true;
           } catch (ZerobusException e) {
             throw new RuntimeException("Failed to re-ingest unacked records", e);
+          } finally {
+            if (!replaySucceeded) {
+              newStream.discardFailedRecreation();
+            }
           }
 
           return newStream;
@@ -486,7 +1001,11 @@ public class ZerobusSdk implements AutoCloseable {
     // Get unacked records from the closed stream
     List<String> unackedRecords;
     try {
-      unackedRecords = closedStream.getUnackedRecords();
+      List<byte[]> encodedRecords = closedStream.cacheAndReleaseUnackedRecords();
+      unackedRecords = new ArrayList<>(encodedRecords.size());
+      for (byte[] record : encodedRecords) {
+        unackedRecords.add(new String(record, StandardCharsets.UTF_8));
+      }
     } catch (ZerobusException e) {
       CompletableFuture<ZerobusJsonStream> failed = new CompletableFuture<>();
       failed.completeExceptionally(e);
@@ -495,14 +1014,16 @@ public class ZerobusSdk implements AutoCloseable {
 
     // Create new stream with same parameters
     CompletableFuture<Long> handleFuture =
-        nativeCreateStream(
+        createNativeStream(
             nativeHandle,
             closedStream.getTableName(),
             null,
+            null,
             closedStream.getClientId(),
             closedStream.getClientSecret(),
+            closedStream.getHeadersProvider(),
             closedStream.getOptions(),
-            true);
+            RecordFormat.JSON.code());
 
     return handleFuture.thenApply(
         handle -> {
@@ -515,16 +1036,23 @@ public class ZerobusSdk implements AutoCloseable {
                   closedStream.getTableName(),
                   closedStream.getOptions(),
                   closedStream.getClientId(),
-                  closedStream.getClientSecret());
+                  closedStream.getClientSecret(),
+                  closedStream.getHeadersProvider());
 
           // Re-ingest unacked records
+          boolean replaySucceeded = false;
           try {
             for (String json : unackedRecords) {
               newStream.ingestRecordOffset(json);
             }
             newStream.flush();
+            replaySucceeded = true;
           } catch (ZerobusException e) {
             throw new RuntimeException("Failed to re-ingest unacked records", e);
+          } finally {
+            if (!replaySucceeded) {
+              newStream.discardFailedRecreation();
+            }
           }
 
           return newStream;
@@ -549,7 +1077,7 @@ public class ZerobusSdk implements AutoCloseable {
 
     List<byte[]> unackedBatches;
     try {
-      unackedBatches = closedStream.getUnackedBatches();
+      unackedBatches = closedStream.cacheAndReleaseUnackedBatches();
     } catch (ZerobusException e) {
       CompletableFuture<ZerobusArrowStream> failed = new CompletableFuture<>();
       failed.completeExceptionally(e);
@@ -557,12 +1085,13 @@ public class ZerobusSdk implements AutoCloseable {
     }
 
     CompletableFuture<Long> handleFuture =
-        nativeCreateArrowStream(
+        createNativeArrowStream(
             nativeHandle,
             closedStream.getTableName(),
             closedStream.getSchemaIpc(),
             closedStream.getClientId(),
             closedStream.getClientSecret(),
+            closedStream.getHeadersProvider(),
             closedStream.getOptions());
 
     return handleFuture.thenApply(
@@ -577,15 +1106,22 @@ public class ZerobusSdk implements AutoCloseable {
                   closedStream.getOptions(),
                   closedStream.getSchemaIpc(),
                   closedStream.getClientId(),
-                  closedStream.getClientSecret());
+                  closedStream.getClientSecret(),
+                  closedStream.getHeadersProvider());
 
+          boolean replaySucceeded = false;
           try {
             for (byte[] batchIpc : unackedBatches) {
               newStream.ingestBatchIpc(batchIpc);
             }
             newStream.flush();
+            replaySucceeded = true;
           } catch (ZerobusException e) {
             throw new RuntimeException("Failed to re-ingest unacked Arrow batches", e);
+          } finally {
+            if (!replaySucceeded) {
+              newStream.discardFailedRecreation();
+            }
           }
 
           return newStream;
@@ -625,14 +1161,16 @@ public class ZerobusSdk implements AutoCloseable {
 
     // Create new stream with same parameters
     CompletableFuture<Long> handleFuture =
-        nativeCreateStream(
+        createNativeStream(
             nativeHandle,
             tableProperties.getTableName(),
             descriptorProtoBytes,
+            null,
             closedStream.getClientId(),
             closedStream.getClientSecret(),
+            null,
             closedStream.getOptions(),
-            false);
+            RecordFormat.PROTO.code());
 
     return handleFuture.thenApply(
         handle -> {
@@ -648,13 +1186,19 @@ public class ZerobusSdk implements AutoCloseable {
                   closedStream.getClientSecret());
 
           // Re-ingest unacked records as raw bytes
+          boolean replaySucceeded = false;
           try {
             for (byte[] record : unackedRecords) {
-              newStream.nativeIngestRecordOffset(newStream.nativeHandle, record, false);
+              newStream.ingestEncoded(record);
             }
             newStream.flush();
+            replaySucceeded = true;
           } catch (ZerobusException e) {
             throw new RuntimeException("Failed to re-ingest unacked records", e);
+          } finally {
+            if (!replaySucceeded) {
+              newStream.discardFailedRecreation();
+            }
           }
 
           return newStream;
@@ -681,20 +1225,172 @@ public class ZerobusSdk implements AutoCloseable {
     }
   }
 
+  private CompletableFuture<Long> createNativeStream(
+      long sdkHandle,
+      String tableName,
+      byte[] descriptorProto,
+      String avroSchemaJson,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider,
+      Object options,
+      int formatCode) {
+    if (headersProvider instanceof FederatedAuthHeadersProvider) {
+      FederatedToken token = ((FederatedAuthHeadersProvider) headersProvider).token();
+      return nativeCreateStreamWithFederatedAuth(
+          sdkHandle,
+          tableName,
+          descriptorProto,
+          avroSchemaJson,
+          token.getIdpTokenSupplier(),
+          token.getClientId(),
+          token.getCacheIdentity(),
+          options,
+          formatCode);
+    }
+    if (headersProvider instanceof PatAuthHeadersProvider) {
+      return nativeCreateStreamWithPat(
+          sdkHandle,
+          tableName,
+          descriptorProto,
+          avroSchemaJson,
+          ((PatAuthHeadersProvider) headersProvider).token(),
+          options,
+          formatCode);
+    }
+    if (headersProvider == null) {
+      return nativeCreateStream(
+          sdkHandle,
+          tableName,
+          descriptorProto,
+          avroSchemaJson,
+          clientId,
+          clientSecret,
+          options,
+          formatCode);
+    }
+    return nativeCreateStreamWithHeadersProvider(
+        sdkHandle,
+        tableName,
+        descriptorProto,
+        avroSchemaJson,
+        clientId,
+        clientSecret,
+        headersProvider,
+        options,
+        formatCode);
+  }
+
+  private CompletableFuture<Long> createNativeArrowStream(
+      long sdkHandle,
+      String tableName,
+      byte[] arrowSchema,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider,
+      Object options) {
+    if (headersProvider instanceof FederatedAuthHeadersProvider) {
+      FederatedToken token = ((FederatedAuthHeadersProvider) headersProvider).token();
+      return nativeCreateArrowStreamWithFederatedAuth(
+          sdkHandle,
+          tableName,
+          arrowSchema,
+          token.getIdpTokenSupplier(),
+          token.getClientId(),
+          token.getCacheIdentity(),
+          options);
+    }
+    if (headersProvider == null) {
+      return nativeCreateArrowStream(
+          sdkHandle, tableName, arrowSchema, clientId, clientSecret, options);
+    }
+    return nativeCreateArrowStreamWithHeadersProvider(
+        sdkHandle, tableName, arrowSchema, clientId, clientSecret, headersProvider, options);
+  }
+
   // Native methods implemented in Rust
 
-  private static native long nativeCreate(String serverEndpoint, String unityCatalogEndpoint);
+  private static native long nativeCreate(
+      String serverEndpoint, String unityCatalogEndpoint, String applicationName);
+
+  private static native long nativeCreateWithConnectionPerStream(
+      String serverEndpoint,
+      String unityCatalogEndpoint,
+      String applicationName,
+      boolean connectionPerStream);
+
+  private static native long nativeCreateWithOptions(
+      String serverEndpoint,
+      String unityCatalogEndpoint,
+      String applicationName,
+      boolean connectionPerStream,
+      TlsOptions tlsOptions);
+
+  // TESTING ONLY: see forTestingNoTls(). Requires the `testing` feature on zerobus-jni.
+  private static native long nativeCreateNoTls(String serverEndpoint);
 
   private static native void nativeDestroy(long handle);
+
+  private static native String nativeGetToken(
+      String workspaceUrl,
+      String tableName,
+      String clientId,
+      String clientSecret,
+      String workspaceId,
+      long[] expiresAtOut)
+      throws ZerobusException;
 
   private native CompletableFuture<Long> nativeCreateStream(
       long sdkHandle,
       String tableName,
       byte[] descriptorProto,
+      String avroSchemaJson,
       String clientId,
       String clientSecret,
       Object options,
-      boolean isJson);
+      int formatCode);
+
+  private native CompletableFuture<Long> nativeCreateStreamWithHeadersProvider(
+      long sdkHandle,
+      String tableName,
+      byte[] descriptorProto,
+      String avroSchemaJson,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider,
+      Object options,
+      int formatCode);
+
+  private native CompletableFuture<Long> nativeCreateStreamWithFederatedAuth(
+      long sdkHandle,
+      String tableName,
+      byte[] descriptorProto,
+      String avroSchemaJson,
+      IdpTokenSupplier idpTokenSupplier,
+      String federatedClientId,
+      String cacheIdentity,
+      Object options,
+      int formatCode);
+
+  private native CompletableFuture<Long> nativeCreateStreamWithPat(
+      long sdkHandle,
+      String tableName,
+      byte[] descriptorProto,
+      String avroSchemaJson,
+      String token,
+      Object options,
+      int formatCode);
+
+  private native CompletableFuture<Long> nativeCreatePersistentStream(
+      long sdkHandle,
+      String tableName,
+      byte[] descriptorProto,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider,
+      Object options,
+      int formatCode,
+      String resumeStreamId);
 
   private native CompletableFuture<Long> nativeCreateArrowStream(
       long sdkHandle,
@@ -702,5 +1398,23 @@ public class ZerobusSdk implements AutoCloseable {
       byte[] arrowSchema,
       String clientId,
       String clientSecret,
+      Object options);
+
+  private native CompletableFuture<Long> nativeCreateArrowStreamWithHeadersProvider(
+      long sdkHandle,
+      String tableName,
+      byte[] arrowSchema,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider,
+      Object options);
+
+  private native CompletableFuture<Long> nativeCreateArrowStreamWithFederatedAuth(
+      long sdkHandle,
+      String tableName,
+      byte[] arrowSchema,
+      IdpTokenSupplier idpTokenSupplier,
+      String federatedClientId,
+      String cacheIdentity,
       Object options);
 }

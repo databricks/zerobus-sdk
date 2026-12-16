@@ -1,8 +1,5 @@
 //! PyO3 bindings for Arrow Flight stream support.
 //!
-//! **Beta**: Arrow Flight ingestion is in Beta. The API is stabilising but
-//! may still change before reaching GA.
-//!
 //! These types are always compiled into the wheel, but the Python-side API
 //! gates usage on `pyarrow` being installed at runtime.
 
@@ -13,12 +10,12 @@ use pyo3::types::PyBytes;
 use tokio::sync::RwLock;
 
 use databricks_zerobus_ingest_sdk::{
-    StreamBuilder, ZerobusArrowStream as RustZerobusArrowStream, ZerobusError as RustError,
-    ZerobusSdk as RustSdk,
+    ArrowCompression, StreamBuilder, ZerobusArrowStream as RustZerobusArrowStream,
+    ZerobusError as RustError, ZerobusSdk as RustSdk,
 };
 
 use crate::auth::HeadersProviderWrapper;
-use crate::common::map_error;
+use crate::common::{fmt_create_retries, map_error};
 
 // =============================================================================
 // IPC HELPERS
@@ -84,16 +81,16 @@ fn ipc_schema_bytes_to_arrow_schema(
 // =============================================================================
 
 /// Arrow IPC compression codec.
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IPCCompression {
-    /// No compression (default).
+    /// No compression.
     #[pyo3(name = "NONE")]
     Uncompressed = 0,
     /// LZ4 frame compression.
     #[pyo3(name = "LZ4_FRAME")]
     LZ4Frame = 1,
-    /// Zstandard compression.
+    /// Zstandard compression (default).
     #[pyo3(name = "ZSTD")]
     Zstd = 2,
 }
@@ -110,20 +107,18 @@ impl IPCCompression {
 }
 
 impl IPCCompression {
-    fn to_rust(self) -> Option<arrow_ipc::CompressionType> {
+    fn to_rust(self) -> ArrowCompression {
         match self {
-            IPCCompression::Uncompressed => None,
-            IPCCompression::LZ4Frame => Some(arrow_ipc::CompressionType::LZ4_FRAME),
-            IPCCompression::Zstd => Some(arrow_ipc::CompressionType::ZSTD),
+            IPCCompression::Uncompressed => ArrowCompression::Uncompressed,
+            IPCCompression::LZ4Frame => ArrowCompression::IpcLz4,
+            IPCCompression::Zstd => ArrowCompression::IpcZstd,
         }
     }
 }
 
 /// Configuration options for Arrow Flight streams.
 ///
-/// **Beta**: Arrow Flight ingestion is in Beta. The API is stabilising but
-/// may still change before reaching GA.
-#[pyclass]
+#[pyclass(from_py_object)]
 #[derive(Clone)]
 pub struct ArrowStreamConfigurationOptions {
     #[pyo3(get, set)]
@@ -141,6 +136,10 @@ pub struct ArrowStreamConfigurationOptions {
     #[pyo3(get, set)]
     pub recovery_retries: i32,
 
+    /// First-open retry count (`None` = unset, follow `recovery_retries`). Exposed through
+    /// the `create_retries` getter/setter, which validate the range.
+    pub create_retries: Option<u32>,
+
     #[pyo3(get, set)]
     pub server_lack_of_ack_timeout_ms: i64,
 
@@ -150,7 +149,7 @@ pub struct ArrowStreamConfigurationOptions {
     #[pyo3(get, set)]
     pub connection_timeout_ms: i64,
 
-    /// IPC compression codec. Default: IPCCompression.NONE
+    /// IPC compression codec. Default: IPCCompression.ZSTD
     #[pyo3(get, set)]
     pub ipc_compression: IPCCompression,
 
@@ -162,7 +161,7 @@ pub struct ArrowStreamConfigurationOptions {
 
 impl Default for ArrowStreamConfigurationOptions {
     fn default() -> Self {
-        // Mirror the Rust SDK 2.0.0 `ArrowStreamConfigurationOptions` defaults.
+        // Mirror the Rust SDK `ArrowStreamConfigurationOptions` defaults.
         // Hardcoded because the upstream struct is `#[non_exhaustive]` and
         // its `Default::default()` can no longer be destructured here.
         Self {
@@ -171,10 +170,11 @@ impl Default for ArrowStreamConfigurationOptions {
             recovery_timeout_ms: 15_000,
             recovery_backoff_ms: 2_000,
             recovery_retries: 4,
+            create_retries: None,
             server_lack_of_ack_timeout_ms: 60_000,
             flush_timeout_ms: 300_000,
             connection_timeout_ms: 30_000,
-            ipc_compression: IPCCompression::Uncompressed,
+            ipc_compression: IPCCompression::Zstd,
             stream_paused_max_wait_time_ms: None,
         }
     }
@@ -182,20 +182,44 @@ impl Default for ArrowStreamConfigurationOptions {
 
 #[pymethods]
 impl ArrowStreamConfigurationOptions {
+    /// Maximum retries for a first open, including creation and recreation.
+    /// `None` follows `recovery_retries` when `recovery` is enabled and otherwise
+    /// means no retries. An integer in `0..=4294967295` permits up to that many
+    /// retries regardless of `recovery`; other non-retryable errors are not retried.
+    /// While the first open has at least one retry, one auth rejection is retried
+    /// once after the credential is refreshed (not with a personal access token,
+    /// which can't be refreshed), and that retry uses one of the retries; with `0`
+    /// an auth rejection is not retried. The persistent builder's
+    /// matching method applies to `build()` and `resume()`.
+    #[getter(create_retries)]
+    fn get_create_retries(&self) -> Option<u32> {
+        self.create_retries
+    }
+
+    #[setter(create_retries)]
+    fn set_create_retries(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.create_retries = crate::common::checked_create_retries(value)?;
+        Ok(())
+    }
+
     #[new]
     #[pyo3(signature = (**kwargs))]
-    fn new(kwargs: Option<&pyo3::types::PyDict>) -> PyResult<Self> {
+    fn new(kwargs: Option<&Bound<'_, pyo3::types::PyDict>>) -> PyResult<Self> {
         let mut options = Self::default();
 
         if let Some(kwargs) = kwargs {
-            for (key, value) in kwargs {
-                let key_str: &str = key.extract()?;
+            for (key, value) in kwargs.iter() {
+                let key_str: String = key.extract()?;
+                let key_str = key_str.as_str();
                 match key_str {
                     "max_inflight_batches" => options.max_inflight_batches = value.extract()?,
                     "recovery" => options.recovery = value.extract()?,
                     "recovery_timeout_ms" => options.recovery_timeout_ms = value.extract()?,
                     "recovery_backoff_ms" => options.recovery_backoff_ms = value.extract()?,
                     "recovery_retries" => options.recovery_retries = value.extract()?,
+                    "create_retries" => {
+                        options.create_retries = crate::common::checked_create_retries(&value)?
+                    }
                     "server_lack_of_ack_timeout_ms" => {
                         options.server_lack_of_ack_timeout_ms = value.extract()?
                     }
@@ -225,7 +249,7 @@ impl ArrowStreamConfigurationOptions {
     fn __repr__(&self) -> String {
         format!(
             "ArrowStreamConfigurationOptions(max_inflight_batches={}, recovery={}, \
-             recovery_timeout_ms={}, recovery_backoff_ms={}, recovery_retries={}, \
+             recovery_timeout_ms={}, recovery_backoff_ms={}, recovery_retries={}, create_retries={}, \
              server_lack_of_ack_timeout_ms={}, flush_timeout_ms={}, connection_timeout_ms={}, \
              ipc_compression={}, stream_paused_max_wait_time_ms={:?})",
             self.max_inflight_batches,
@@ -233,6 +257,7 @@ impl ArrowStreamConfigurationOptions {
             self.recovery_timeout_ms,
             self.recovery_backoff_ms,
             self.recovery_retries,
+            fmt_create_retries(self.create_retries),
             self.server_lack_of_ack_timeout_ms,
             self.flush_timeout_ms,
             self.connection_timeout_ms,
@@ -276,7 +301,7 @@ impl ArrowStreamConfigurationOptions {
     /// Apply Arrow options to a `StreamBuilder` via setters.
     pub(crate) fn apply<'a>(&self, builder: StreamBuilder<'a>) -> PyResult<StreamBuilder<'a>> {
         self.validate()?;
-        let b = builder
+        let mut b = builder
             .max_inflight_batches(self.max_inflight_batches as usize)
             .recovery(self.recovery)
             .recovery_timeout_ms(self.recovery_timeout_ms as u64)
@@ -285,8 +310,12 @@ impl ArrowStreamConfigurationOptions {
             .server_lack_of_ack_timeout_ms(self.server_lack_of_ack_timeout_ms as u64)
             .flush_timeout_ms(self.flush_timeout_ms as u64)
             .connection_timeout_ms(self.connection_timeout_ms as u64)
-            .ipc_compression(self.ipc_compression.to_rust())
+            .compression(self.ipc_compression.to_rust())
             .stream_paused_max_wait_time_ms(self.stream_paused_max_wait_time_ms.map(|v| v as u64));
+        // Unset (`None`) leaves the core's default: the first open follows `recovery_retries`.
+        if let Some(n) = self.create_retries {
+            b = b.create_retries(n);
+        }
         Ok(b)
     }
 }
@@ -297,8 +326,6 @@ impl ArrowStreamConfigurationOptions {
 
 /// Synchronous Arrow Flight stream for ingesting pyarrow RecordBatches.
 ///
-/// **Beta**: Arrow Flight ingestion is in Beta. The API is stabilising but
-/// may still change before reaching GA.
 #[pyclass]
 pub struct ZerobusArrowStream {
     pub(crate) inner: Arc<RwLock<RustZerobusArrowStream>>,
@@ -308,11 +335,11 @@ pub struct ZerobusArrowStream {
 #[pymethods]
 impl ZerobusArrowStream {
     /// Ingest a single Arrow RecordBatch (as IPC bytes) and return the offset.
-    fn ingest_batch(&self, py: Python, ipc_bytes: &PyBytes) -> PyResult<i64> {
+    fn ingest_batch(&self, py: Python, ipc_bytes: &Bound<'_, PyBytes>) -> PyResult<i64> {
         let batch = ipc_bytes_to_record_batch(ipc_bytes.as_bytes()).map_err(map_error)?;
         let stream = self.inner.clone();
         let runtime = self.runtime.clone();
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime.block_on(async move {
                 let guard = stream.read().await;
                 guard.ingest_batch(batch).await.map_err(map_error)
@@ -325,7 +352,7 @@ impl ZerobusArrowStream {
         let stream = self.inner.clone();
         let runtime = self.runtime.clone();
 
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime.block_on(async move {
                 let guard = stream.read().await;
                 guard.wait_for_offset(offset).await.map_err(map_error)
@@ -338,7 +365,7 @@ impl ZerobusArrowStream {
         let stream = self.inner.clone();
         let runtime = self.runtime.clone();
 
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime.block_on(async move {
                 let guard = stream.read().await;
                 guard.flush().await.map_err(map_error)
@@ -351,7 +378,7 @@ impl ZerobusArrowStream {
         let stream = self.inner.clone();
         let runtime = self.runtime.clone();
 
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime.block_on(async move {
                 let mut guard = stream.write().await;
                 guard.close().await.map_err(map_error)
@@ -364,7 +391,7 @@ impl ZerobusArrowStream {
     fn is_closed(&self, py: Python) -> bool {
         let stream = self.inner.clone();
         let runtime = self.runtime.clone();
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime.block_on(async move {
                 let guard = stream.read().await;
                 guard.is_closed()
@@ -377,7 +404,7 @@ impl ZerobusArrowStream {
     fn table_name(&self, py: Python) -> String {
         let stream = self.inner.clone();
         let runtime = self.runtime.clone();
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime.block_on(async move {
                 let guard = stream.read().await;
                 guard.table_name().to_string()
@@ -386,16 +413,16 @@ impl ZerobusArrowStream {
     }
 
     /// Get unacknowledged batches as a list of Arrow IPC byte buffers.
-    fn get_unacked_batches(&self, py: Python) -> PyResult<Vec<PyObject>> {
+    fn get_unacked_batches(&self, py: Python) -> PyResult<Vec<Py<PyAny>>> {
         let stream = self.inner.clone();
         let runtime = self.runtime.clone();
 
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime.block_on(async move {
                 let guard = stream.read().await;
                 let batches = guard.get_unacked_batches().await.map_err(map_error)?;
 
-                Python::with_gil(|py| {
+                Python::attach(|py| {
                     let mut out = Vec::with_capacity(batches.len());
                     for batch in &batches {
                         let ipc = record_batch_to_ipc_bytes(batch).map_err(map_error)?;
@@ -414,8 +441,6 @@ impl ZerobusArrowStream {
 
 /// Asynchronous Arrow Flight stream for ingesting pyarrow RecordBatches.
 ///
-/// **Beta**: Arrow Flight ingestion is in Beta. The API is stabilising but
-/// may still change before reaching GA.
 #[pyclass(name = "AsyncZerobusArrowStream")]
 pub struct AsyncZerobusArrowStream {
     pub(crate) inner: Arc<RwLock<RustZerobusArrowStream>>,
@@ -424,20 +449,24 @@ pub struct AsyncZerobusArrowStream {
 #[pymethods]
 impl AsyncZerobusArrowStream {
     /// Ingest a single Arrow RecordBatch (as IPC bytes) and return the offset.
-    fn ingest_batch<'py>(&self, py: Python<'py>, ipc_bytes: &PyBytes) -> PyResult<&'py PyAny> {
+    fn ingest_batch<'py>(
+        &self,
+        py: Python<'py>,
+        ipc_bytes: &Bound<'_, PyBytes>,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let batch = ipc_bytes_to_record_batch(ipc_bytes.as_bytes()).map_err(map_error)?;
         let stream = self.inner.clone();
-        pyo3_asyncio::tokio::future_into_py(py, async move {
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
             let guard = stream.read().await;
             guard.ingest_batch(batch).await.map_err(map_error)
         })
     }
 
     /// Wait for a specific offset to be acknowledged.
-    fn wait_for_offset<'py>(&self, py: Python<'py>, offset: i64) -> PyResult<&'py PyAny> {
+    fn wait_for_offset<'py>(&self, py: Python<'py>, offset: i64) -> PyResult<Bound<'py, PyAny>> {
         let stream = self.inner.clone();
 
-        pyo3_asyncio::tokio::future_into_py(py, async move {
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
             let guard = stream.read().await;
             guard.wait_for_offset(offset).await.map_err(map_error)?;
             Ok(())
@@ -445,10 +474,10 @@ impl AsyncZerobusArrowStream {
     }
 
     /// Flush all pending batches.
-    fn flush<'py>(&self, py: Python<'py>) -> PyResult<&'py PyAny> {
+    fn flush<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let stream = self.inner.clone();
 
-        pyo3_asyncio::tokio::future_into_py(py, async move {
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
             let guard = stream.read().await;
             guard.flush().await.map_err(map_error)?;
             Ok(())
@@ -456,10 +485,10 @@ impl AsyncZerobusArrowStream {
     }
 
     /// Close the stream gracefully.
-    fn close<'py>(&self, py: Python<'py>) -> PyResult<&'py PyAny> {
+    fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let stream = self.inner.clone();
 
-        pyo3_asyncio::tokio::future_into_py(py, async move {
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
             let mut guard = stream.write().await;
             guard.close().await.map_err(map_error)?;
             Ok(())
@@ -489,15 +518,15 @@ impl AsyncZerobusArrowStream {
     }
 
     /// Get unacknowledged batches as a list of Arrow IPC byte buffers.
-    fn get_unacked_batches<'py>(&self, py: Python<'py>) -> PyResult<&'py PyAny> {
+    fn get_unacked_batches<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let stream = self.inner.clone();
 
-        pyo3_asyncio::tokio::future_into_py(py, async move {
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
             let guard = stream.read().await;
             let batches = guard.get_unacked_batches().await.map_err(map_error)?;
 
-            Python::with_gil(|py| {
-                let mut out: Vec<PyObject> = Vec::with_capacity(batches.len());
+            Python::attach(|py| {
+                let mut out: Vec<Py<PyAny>> = Vec::with_capacity(batches.len());
                 for batch in &batches {
                     let ipc = record_batch_to_ipc_bytes(batch).map_err(map_error)?;
                     out.push(PyBytes::new(py, &ipc).into());
@@ -519,7 +548,7 @@ fn build_arrow_builder<'a>(
     schema_ipc_bytes: &[u8],
     client_id: Option<String>,
     client_secret: Option<String>,
-    headers_provider: Option<PyObject>,
+    headers_provider: Option<Py<PyAny>>,
     options: &ArrowStreamConfigurationOptions,
 ) -> PyResult<StreamBuilder<'a>> {
     let schema = ipc_schema_bytes_to_arrow_schema(schema_ipc_bytes).map_err(map_error)?;
@@ -556,7 +585,7 @@ pub fn create_arrow_stream_sync(
     let runtime_for_return = runtime.clone();
     let schema_bytes = schema_ipc_bytes.to_vec();
 
-    let stream = py.allow_threads(|| {
+    let stream = py.detach(|| {
         runtime.block_on(async move {
             let sdk_guard = sdk.read().await;
             let builder = build_arrow_builder(
@@ -585,7 +614,7 @@ pub fn create_arrow_stream_with_headers_provider_sync(
     py: Python,
     table_name: String,
     schema_ipc_bytes: &[u8],
-    headers_provider: PyObject,
+    headers_provider: Py<PyAny>,
     options: Option<&ArrowStreamConfigurationOptions>,
 ) -> PyResult<ZerobusArrowStream> {
     let opts = options.cloned().unwrap_or_default();
@@ -594,7 +623,7 @@ pub fn create_arrow_stream_with_headers_provider_sync(
     let runtime_for_return = runtime.clone();
     let schema_bytes = schema_ipc_bytes.to_vec();
 
-    let stream = py.allow_threads(|| {
+    let stream = py.detach(|| {
         runtime.block_on(async move {
             let sdk_guard = sdk.read().await;
             let builder = build_arrow_builder(
@@ -628,7 +657,7 @@ pub fn recreate_arrow_stream_sync(
     let runtime = runtime.clone();
     let runtime_for_return = runtime.clone();
 
-    let stream = py.allow_threads(|| {
+    let stream = py.detach(|| {
         runtime.block_on(async move {
             let old_guard = old.read().await;
             let sdk_guard = sdk.read().await;
@@ -655,11 +684,11 @@ pub fn create_arrow_stream_async<'py>(
     client_id: String,
     client_secret: String,
     options: Option<ArrowStreamConfigurationOptions>,
-) -> PyResult<&'py PyAny> {
+) -> PyResult<Bound<'py, PyAny>> {
     let opts = options.unwrap_or_default();
     let sdk = sdk.clone();
 
-    pyo3_asyncio::tokio::future_into_py(py, async move {
+    pyo3_async_runtimes::tokio::future_into_py(py, async move {
         let sdk_guard = sdk.read().await;
         let builder = build_arrow_builder(
             &*sdk_guard,
@@ -683,13 +712,13 @@ pub fn create_arrow_stream_with_headers_provider_async<'py>(
     py: Python<'py>,
     table_name: String,
     schema_ipc_bytes: Vec<u8>,
-    headers_provider: PyObject,
+    headers_provider: Py<PyAny>,
     options: Option<ArrowStreamConfigurationOptions>,
-) -> PyResult<&'py PyAny> {
+) -> PyResult<Bound<'py, PyAny>> {
     let opts = options.unwrap_or_default();
     let sdk = sdk.clone();
 
-    pyo3_asyncio::tokio::future_into_py(py, async move {
+    pyo3_async_runtimes::tokio::future_into_py(py, async move {
         let sdk_guard = sdk.read().await;
         let builder = build_arrow_builder(
             &*sdk_guard,
@@ -712,11 +741,11 @@ pub fn recreate_arrow_stream_async<'py>(
     sdk: &Arc<RwLock<RustSdk>>,
     py: Python<'py>,
     old_stream: &AsyncZerobusArrowStream,
-) -> PyResult<&'py PyAny> {
+) -> PyResult<Bound<'py, PyAny>> {
     let sdk = sdk.clone();
     let old = old_stream.inner.clone();
 
-    pyo3_asyncio::tokio::future_into_py(py, async move {
+    pyo3_async_runtimes::tokio::future_into_py(py, async move {
         let old_guard = old.read().await;
         let sdk_guard = sdk.read().await;
         let stream = sdk_guard

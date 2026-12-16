@@ -14,6 +14,7 @@ JSON examples are recommended for getting started - they're simpler and don't re
 **Available examples:**
 - **`single.ts`** - Ingest records one at a time using `ingestRecordOffset()` / `ingestRecord()`
 - **`batch.ts`** - Ingest multiple records at once using `ingestRecordsOffset()` / `ingestRecords()`
+- **`pat.ts`** *(Private Preview)* - Authenticate with a personal access token using `createStreamWithPersonalAccessToken()`
 
 ## Two Ways to Pass Data
 
@@ -65,22 +66,16 @@ Stream closed successfully
 **Offset-based API (Recommended):**
 
 ```typescript
-// 1. Auto-serializing: pass object directly
-const record = { device_name: 'sensor-001', temp: 22, humidity: 65 };
-const offset = await stream.ingestRecordOffset(record);
-await stream.waitForOffset(offset);
-
-// 2. Pre-serialized: pass JSON string
-const jsonString = JSON.stringify({ device_name: 'sensor-002', temp: 24, humidity: 70 });
-const offset = await stream.ingestRecordOffset(jsonString);
-await stream.waitForOffset(offset);
-
-// 3. High-throughput: send many, wait once
-let lastOffset: bigint;
+// Queue records, then wait once. Immediate waitForOffset after a single ingest
+// is valid for low-volume strict confirmation, not the default bulk pattern.
+const records = [
+    { device_name: 'sensor-001', temp: 22, humidity: 65 },
+    { device_name: 'sensor-002', temp: 24, humidity: 70 }
+];
 for (const record of records) {
-    lastOffset = await stream.ingestRecordOffset(record);
+    await stream.ingestRecordOffset(record);
 }
-await stream.waitForOffset(lastOffset);
+await stream.flush();
 ```
 
 **Future-based API (Deprecated):**
@@ -116,13 +111,12 @@ JSON Batch Ingestion Example
 Stream created
 
 === Offset-based API (Recommended) ===
-[Auto-serializing] Batch of 3 records sent with offset ID: 0
-[Auto-serializing] Batch acknowledged with offset ID: 0
-[Pre-serialized] Batch of 3 records sent with offset ID: 1
-[Pre-serialized] Batch acknowledged with offset ID: 1
+[Auto-serializing] Batch of 3 records queued with offset ID: 0
+[Pre-serialized] Batch of 3 records queued with offset ID: 1
 
-[Large batch] Sending batch of 100 records...
-[Large batch] 100 records acknowledged with offset ID: 2
+[Large batch] Queueing batch of 100 records...
+[Large batch] 100 records queued with offset ID: 2
+All offset-API batches acknowledged
 [Empty batch] Returns: null
 
 === Future-based API (Deprecated) ===
@@ -137,28 +131,74 @@ Stream closed successfully
 
 ```typescript
 // 1. Auto-serializing: array of objects
-const batch = [
+const objectBatch = [
     { device_name: 'sensor-001', temp: 22, humidity: 65 },
     { device_name: 'sensor-002', temp: 23, humidity: 67 },
     { device_name: 'sensor-003', temp: 24, humidity: 69 }
 ];
-const offset = await stream.ingestRecordsOffset(batch);
-if (offset !== null) {
-    await stream.waitForOffset(offset);
-}
+const objectBatchOffset = await stream.ingestRecordsOffset(objectBatch);
 
 // 2. Pre-serialized: array of JSON strings
-const batch = [
+const stringBatch = [
     JSON.stringify({ device_name: 'sensor-004', temp: 25, humidity: 71 }),
     JSON.stringify({ device_name: 'sensor-005', temp: 26, humidity: 73 })
 ];
-const offset = await stream.ingestRecordsOffset(batch);
+const stringBatchOffset = await stream.ingestRecordsOffset(stringBatch);
+
+await stream.flush();
 ```
 
 **Batch semantics:**
 - **All-or-nothing**: The entire batch succeeds or fails as a unit
 - **Single acknowledgment**: One offset ID for the whole batch
 - **Empty batches**: Returns `null` (no-op)
+
+## Personal Access Token Example (Private Preview)
+
+PAT authentication for Zerobus requires server-side enablement and the `pat-auth` Cargo
+feature. Published packages include it; for source builds, see the
+[PAT build instructions](../../README.md#personal-access-token-private-preview).
+
+### Running the Example
+
+1. Set `ZEROBUS_SERVER_ENDPOINT`, `DATABRICKS_WORKSPACE_URL`, and `ZEROBUS_TABLE_NAME`
+   (see [Prerequisites](../README.md#prerequisites)), plus `DATABRICKS_TOKEN`: a personal
+   access token created with the `zerobus` API scope in the workspace that the Zerobus
+   endpoint belongs to. The client ID and secret are not needed. The user who owns the PAT
+   needs the same Unity Catalog grants on the table as the service principal
+   (`USE CATALOG`, `USE SCHEMA`, `SELECT`, `MODIFY`).
+
+2. Run the example:
+   ```bash
+   npm run example:json:pat
+   ```
+
+**Expected output:**
+```
+JSON Ingestion Example (personal access token)
+============================================================
+Stream created for catalog.schema.air_quality
+Ingested and acknowledged 100 records
+Stream closed
+```
+
+### Code Highlights
+
+```typescript
+const stream = await sdk.createStreamWithPersonalAccessToken(
+    tableProperties,
+    process.env.DATABRICKS_TOKEN!,
+    options
+);
+for (const record of records) {
+    await stream.ingestRecordOffset(record);
+}
+await stream.flush();
+```
+
+The SDK sends the token as a bearer token and does not refresh it: once it expires or is
+revoked, creating or recovering a stream fails. Arrow Flight streams do not support PAT
+authentication yet.
 
 ## Adapting for Your Custom Table
 

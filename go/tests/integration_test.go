@@ -116,8 +116,10 @@ func TestNonRetriableErrorDuringStreamCreation(t *testing.T) {
 	}
 	defer grpcServer.Stop()
 
+	// A non-auth non-retriable error (auth rejections may get one initial-setup
+	// retry; a permanent error like InvalidArgument must still fail at once).
 	mockServer.InjectResponses(testTableName, []MockResponse{
-		ErrorResponse(codes.Unauthenticated, "Non-retriable error", 0),
+		ErrorResponse(codes.InvalidArgument, "Non-retriable error", 0),
 	})
 
 	sdk, err := zerobus.NewZerobusSdk(serverURL, "https://mock-uc.com")
@@ -141,6 +143,91 @@ func TestNonRetriableErrorDuringStreamCreation(t *testing.T) {
 	_, err = sdk.CreateStreamWithHeadersProvider(tableProps, headersProvider, options)
 	if err == nil {
 		t.Fatal("Expected stream creation to fail, but it succeeded")
+	}
+}
+
+// TestInitialAuthRejectionRetriesOnceThenSucceeds verifies that a single
+// Unauthenticated response during initial setup consumes one recovery retry and
+// the stream is then created.
+func TestInitialAuthRejectionRetriesOnceThenSucceeds(t *testing.T) {
+	mockServer, serverURL, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatalf("Failed to start mock server: %v", err)
+	}
+	defer grpcServer.Stop()
+
+	mockServer.InjectResponses(testTableName, []MockResponse{
+		ErrorResponse(codes.Unauthenticated, "initial authentication rejected", 0),
+		CreateStreamResponse("test_stream_1", 0),
+	})
+
+	sdk, err := zerobus.NewZerobusSdk(serverURL, "https://mock-uc.com")
+	if err != nil {
+		t.Fatalf("Failed to create SDK: %v", err)
+	}
+	defer sdk.Free()
+
+	tableProps := zerobus.TableProperties{
+		TableName:       testTableName,
+		DescriptorProto: CreateTestDescriptorProto(),
+	}
+
+	options := &zerobus.StreamConfigurationOptions{
+		MaxInflightRequests: 100,
+		Recovery:            true,
+		RecoveryBackoffMs:   0,
+		RecoveryRetries:     1,
+	}
+
+	headersProvider := &TestHeadersProvider{}
+
+	stream, err := sdk.CreateStreamWithHeadersProvider(tableProps, headersProvider, options)
+	if err != nil {
+		t.Fatalf("Expected stream creation to succeed after one retry, got: %v", err)
+	}
+	defer stream.Close()
+}
+
+// TestRepeatedInitialAuthRejectionIsTerminal verifies that a second authentication
+// rejection during initial setup is terminal: only one setup retry is allowed.
+func TestRepeatedInitialAuthRejectionIsTerminal(t *testing.T) {
+	mockServer, serverURL, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatalf("Failed to start mock server: %v", err)
+	}
+	defer grpcServer.Stop()
+
+	mockServer.InjectResponses(testTableName, []MockResponse{
+		ErrorResponse(codes.Unauthenticated, "initial authentication rejected", 0),
+		ErrorResponse(codes.PermissionDenied, "second authentication rejected", 0),
+		// A regression that retries auth failures repeatedly would consume this
+		// third response instead of surfacing the second rejection.
+		CreateStreamResponse("unexpected_third_attempt", 0),
+	})
+
+	sdk, err := zerobus.NewZerobusSdk(serverURL, "https://mock-uc.com")
+	if err != nil {
+		t.Fatalf("Failed to create SDK: %v", err)
+	}
+	defer sdk.Free()
+
+	tableProps := zerobus.TableProperties{
+		TableName:       testTableName,
+		DescriptorProto: CreateTestDescriptorProto(),
+	}
+
+	options := &zerobus.StreamConfigurationOptions{
+		MaxInflightRequests: 100,
+		Recovery:            true,
+		RecoveryBackoffMs:   0,
+		RecoveryRetries:     5,
+	}
+
+	headersProvider := &TestHeadersProvider{}
+
+	_, err = sdk.CreateStreamWithHeadersProvider(tableProps, headersProvider, options)
+	if err == nil {
+		t.Fatal("Expected the second auth rejection to terminate stream creation")
 	}
 }
 
@@ -488,6 +575,105 @@ func TestIngestMultipleRecords(t *testing.T) {
 	}
 
 	t.Logf("✓ Successfully ingested %d records", numRecords)
+}
+
+// TestIngestBatchWithEmptyRecord checks that a batch can hold an empty []byte.
+// Go passes a NULL pointer for an empty record, and the FFI must not build a
+// slice from it.
+func TestIngestBatchWithEmptyRecord(t *testing.T) {
+	mockServer, serverURL, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatalf("Failed to start mock server: %v", err)
+	}
+	defer grpcServer.Stop()
+
+	mockServer.InjectResponses(testTableName, []MockResponse{
+		CreateStreamResponse("test_stream_1", 0),
+		RecordAckResponse(0, 0),
+	})
+
+	sdk, err := zerobus.NewZerobusSdk(serverURL, "https://mock-uc.com")
+	if err != nil {
+		t.Fatalf("Failed to create SDK: %v", err)
+	}
+	defer sdk.Free()
+
+	tableProps := zerobus.TableProperties{
+		TableName:       testTableName,
+		DescriptorProto: CreateTestDescriptorProto(),
+	}
+	options := &zerobus.StreamConfigurationOptions{MaxInflightRequests: 100, Recovery: false}
+
+	stream, err := sdk.CreateStreamWithHeadersProvider(tableProps, &TestHeadersProvider{}, options)
+	if err != nil {
+		t.Fatalf("Failed to create stream: %v", err)
+	}
+	defer stream.Close()
+
+	offset, err := stream.IngestRecordsOffset([]interface{}{[]byte("record 1"), []byte{}})
+	if err != nil || offset != 0 {
+		t.Fatalf("batch with an empty record: offset=%d err=%v; want 0, nil", offset, err)
+	}
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+}
+
+// TestIngestEmptyProtoRecord checks that the single-record calls accept a
+// zero-length protobuf record, which is how a message with every field unset
+// encodes. The FFI rejects a NULL data pointer, so Go must pass a non-nil one.
+func TestIngestEmptyProtoRecord(t *testing.T) {
+	mockServer, serverURL, grpcServer, err := StartMockServer()
+	if err != nil {
+		t.Fatalf("Failed to start mock server: %v", err)
+	}
+	defer grpcServer.Stop()
+
+	mockServer.InjectResponses(testTableName, []MockResponse{
+		CreateStreamResponse("test_stream_1", 0),
+		RecordAckResponse(2, 0),
+	})
+
+	sdk, err := zerobus.NewZerobusSdk(serverURL, "https://mock-uc.com")
+	if err != nil {
+		t.Fatalf("Failed to create SDK: %v", err)
+	}
+	defer sdk.Free()
+
+	tableProps := zerobus.TableProperties{
+		TableName:       testTableName,
+		DescriptorProto: CreateTestDescriptorProto(),
+	}
+	options := &zerobus.StreamConfigurationOptions{MaxInflightRequests: 100, Recovery: false}
+
+	stream, err := sdk.CreateStreamWithHeadersProvider(tableProps, &TestHeadersProvider{}, options)
+	if err != nil {
+		t.Fatalf("Failed to create stream: %v", err)
+	}
+	defer stream.Close()
+
+	if offset, err := stream.IngestRecordOffset([]byte{}); err != nil || offset != 0 {
+		t.Fatalf("empty record: offset=%d err=%v; want 0, nil", offset, err)
+	}
+	if offset, err := stream.IngestRecordOffset([]byte(nil)); err != nil || offset != 1 {
+		t.Fatalf("nil record: offset=%d err=%v; want 1, nil", offset, err)
+	}
+	if err := stream.IngestRecordNowait([]byte{}); err != nil {
+		t.Fatalf("IngestRecordNowait with an empty record: %v", err)
+	}
+
+	// IngestRecordNowait queues in the background, so wait for the server to
+	// receive all three before the flush.
+	deadline := time.Now().Add(5 * time.Second)
+	for mockServer.GetWriteCount() != 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := mockServer.GetWriteCount(); got != 3 {
+		t.Fatalf("server received %d records; want 3", got)
+	}
+	if err := stream.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
 }
 
 // TestIngestBatchRecords tests ingesting a batch of records

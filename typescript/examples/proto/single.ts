@@ -12,36 +12,20 @@
 
 import * as path from 'path';
 import * as fs from 'fs';
-import { ZerobusSdk, StreamConfigurationOptions, TableProperties, RecordType } from '../../index';
+import { ZerobusSdk, StreamConfigurationOptions, TableProperties, RecordType } from '../../wrapper';
 import { loadDescriptorProto } from '../../utils/descriptor';
 import * as airQuality from '../generated/air_quality';
+import { requiredEnv } from '../config';
 
-// Configuration - set via environment variables or modify these defaults
-const SERVER_ENDPOINT = process.env.ZEROBUS_SERVER_ENDPOINT || 'https://your-workspace-id.zerobus.region.cloud.databricks.com';
-const DATABRICKS_WORKSPACE_URL = process.env.DATABRICKS_WORKSPACE_URL || 'https://your-workspace.cloud.databricks.com';
-const TABLE_NAME = process.env.ZEROBUS_TABLE_NAME || 'catalog.schema.table';
-const CLIENT_ID = process.env.DATABRICKS_CLIENT_ID || 'your-oauth-client-id';
-const CLIENT_SECRET = process.env.DATABRICKS_CLIENT_SECRET || 'your-oauth-client-secret';
+const SERVER_ENDPOINT = requiredEnv('ZEROBUS_SERVER_ENDPOINT');
+const WORKSPACE_URL = requiredEnv('DATABRICKS_WORKSPACE_URL');
+const TABLE_NAME = requiredEnv('ZEROBUS_TABLE_NAME');
+const CLIENT_ID = requiredEnv('DATABRICKS_CLIENT_ID');
+const CLIENT_SECRET = requiredEnv('DATABRICKS_CLIENT_SECRET');
 
 async function main() {
     console.log('Protocol Buffers Single-Record Ingestion Example');
     console.log('='.repeat(60));
-
-    // Validate configuration
-    if (CLIENT_ID === 'your-oauth-client-id' || CLIENT_SECRET === 'your-oauth-client-secret') {
-        console.error('Error: Please set DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET environment variables');
-        process.exit(1);
-    }
-
-    if (SERVER_ENDPOINT === 'https://your-workspace-id.zerobus.region.cloud.databricks.com') {
-        console.error('Error: Please set ZEROBUS_SERVER_ENDPOINT environment variable');
-        process.exit(1);
-    }
-
-    if (TABLE_NAME === 'catalog.schema.table') {
-        console.error('Error: Please set ZEROBUS_TABLE_NAME environment variable');
-        process.exit(1);
-    }
 
     // Load protobuf descriptor
     const descriptorPath = path.join(__dirname, '..', '..', 'schemas', 'air_quality_descriptor.pb');
@@ -60,7 +44,7 @@ async function main() {
     console.log('Protobuf descriptor loaded');
 
     // Initialize SDK
-    const sdk = new ZerobusSdk(SERVER_ENDPOINT, DATABRICKS_WORKSPACE_URL);
+    const sdk = new ZerobusSdk(SERVER_ENDPOINT, WORKSPACE_URL);
 
     // Configure table properties with descriptor (required for Protocol Buffers)
     const tableProperties: TableProperties = {
@@ -110,7 +94,7 @@ async function main() {
 
         // 1. Auto-encoding: Message object - SDK handles encoding
         const record1 = AirQuality.create({
-            device_name: 'sensor-001',
+            deviceName: 'sensor-001',
             temp: 22,
             humidity: 65
         });
@@ -122,7 +106,7 @@ async function main() {
 
         // 2. Pre-encoded: Buffer - pass pre-serialized bytes
         const record2 = AirQuality.create({
-            device_name: 'sensor-002',
+            deviceName: 'sensor-002',
             temp: 24,
             humidity: 70
         });
@@ -138,7 +122,7 @@ async function main() {
         let lastOffset: bigint = BigInt(0);
         for (let i = 0; i < 10; i++) {
             const record = AirQuality.create({
-                device_name: `sensor-${i.toString().padStart(3, '0')}`,
+                deviceName: `sensor-${i.toString().padStart(3, '0')}`,
                 temp: 20 + i,
                 humidity: 50 + i * 2
             });
@@ -156,7 +140,7 @@ async function main() {
 
         // 1. Auto-encoding: Message object
         const record1 = AirQuality.create({
-            device_name: 'sensor-legacy-001',
+            deviceName: 'sensor-legacy-001',
             temp: 23,
             humidity: 68
         });
@@ -166,7 +150,7 @@ async function main() {
 
         // 2. Pre-encoded: Buffer
         const record2 = AirQuality.create({
-            device_name: 'sensor-legacy-002',
+            deviceName: 'sensor-legacy-002',
             temp: 25,
             humidity: 72
         });

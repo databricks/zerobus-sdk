@@ -21,17 +21,24 @@
 //! }
 //! ```
 
-use crate::offset_generator::OffsetId;
+use std::any::Any;
+
+use crate::OffsetId;
 
 /// Callback trait for receiving acknowledgment notifications.
 ///
 /// Implement this trait to receive callbacks when records/batches are acknowledged
-/// by the server or when errors occur.
+/// by the server or when errors occur. Single streams use the default [`OffsetId`]
+/// identifier. Other stream types can select an identifier that matches their
+/// ingestion API.
 ///
 /// # Thread Safety and Performance
 ///
 /// Implementations must be `Send + Sync` as callbacks are invoked from
-/// a dedicated background callback handler task.
+/// background callback handler tasks. An ordinary stream has one callback
+/// worker. A multiplexed stream shares one callback object across its
+/// sub-stream workers, so calls from different sub-streams can be concurrent
+/// and have no global order.
 ///
 /// **Important**: Callbacks are executed synchronously in a separate callback handler task.
 /// Keep implementations lightweight (simple logging, metrics increment, etc.) to avoid
@@ -58,7 +65,7 @@ use crate::offset_generator::OffsetId;
 ///     }
 /// }
 /// ```
-pub trait AckCallback: Send + Sync {
+pub trait AckCallback<Id = OffsetId>: Send + Sync {
     /// Called when a record/batch is successfully acknowledged by the server.
     ///
     /// **Note**: This runs synchronously in a dedicated callback handler task.
@@ -66,8 +73,8 @@ pub trait AckCallback: Send + Sync {
     ///
     /// # Parameters
     ///
-    /// * `offset_id` - The logical offset ID that was acknowledged
-    fn on_ack(&self, offset_id: OffsetId);
+    /// * `id` - The identifier that was acknowledged
+    fn on_ack(&self, id: Id);
 
     /// Called when an error occurs for a specific record/batch.
     ///
@@ -76,11 +83,19 @@ pub trait AckCallback: Send + Sync {
     ///
     /// # Parameters
     ///
-    /// * `offset_id` - The logical offset ID that encountered an error
+    /// * `id` - The identifier that encountered an error
     /// * `error_message` - Human-readable error description
-    fn on_error(&self, offset_id: OffsetId, error_message: &str);
+    fn on_error(&self, id: Id, error_message: &str);
+
+    /// Returns the callback as [`Any`] so a binding can downcast it to its own
+    /// type. The default returns `None`. Not part of the public API.
+    #[doc(hidden)]
+    fn as_any(&self) -> Option<&dyn Any> {
+        None
+    }
 }
 
+#[allow(dead_code)]
 #[cfg(test)]
 mod tests {
     use super::*;

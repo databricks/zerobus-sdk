@@ -10,31 +10,33 @@ import java.util.Optional;
  *
  * <p>This class provides a clean API for JSON ingestion that doesn't require Protocol Buffer types.
  *
- * <p>Create instances using {@link ZerobusSdk#createJsonStream}:
+ * <p>Create instances using {@link ZerobusSdk#streamBuilder()}:
  *
  * <pre>{@code
- * ZerobusJsonStream stream = sdk.createJsonStream(
- *     "catalog.schema.table",
- *     clientId,
- *     clientSecret
- * ).join();
+ * try (ZerobusJsonStream stream = sdk.streamBuilder()
+ *         .table("catalog.schema.table")
+ *         .oauth(clientId, clientSecret)
+ *         .json()
+ *         .build()
+ *         .join()) {
+ *     // Main: Ingest objects with a serializer
+ *     Gson gson = new Gson();
+ *     for (MyData record : records) {
+ *         stream.ingestRecordOffset(record, gson::toJson);
+ *     }
+ *     stream.flush();
  *
- * // Main: Ingest objects with a serializer
- * Gson gson = new Gson();
- * long offset = stream.ingestRecordOffset(myObject, gson::toJson);
- * stream.waitForOffset(offset);
+ *     // Alt: Ingest raw JSON strings
+ *     stream.ingestRecordOffset("{\"field\": \"value\"}");
+ *     stream.flush();
  *
- * // Alt: Ingest raw JSON strings
- * stream.ingestRecordOffset("{\"field\": \"value\"}");
- *
- * // Batch ingestion
- * List<MyData> records = ...;
- * Optional<Long> batchOffset = stream.ingestRecordsOffset(records, gson::toJson);
- *
- * stream.close();
+ *     // Batch ingestion
+ *     stream.ingestRecordsOffset(records, gson::toJson);
+ *     stream.flush();
+ * }
  * }</pre>
  *
- * @see ZerobusSdk#createJsonStream(String, String, String)
+ * @see ZerobusSdk#streamBuilder()
  */
 public class ZerobusJsonStream extends BaseZerobusStream {
 
@@ -106,17 +108,29 @@ public class ZerobusJsonStream extends BaseZerobusStream {
   // Stream creation parameters (stored for recreateStream)
   private final String clientId;
   private final String clientSecret;
+  private final HeadersProvider headersProvider;
 
-  /** Package-private constructor. Use {@link ZerobusSdk#createJsonStream} to create instances. */
+  /** Package-private constructor. Use {@link ZerobusSdk#streamBuilder()} to create instances. */
   ZerobusJsonStream(
       long nativeHandle,
       String tableName,
       StreamConfigurationOptions options,
       String clientId,
       String clientSecret) {
-    super(nativeHandle, tableName, options, true);
+    this(nativeHandle, tableName, options, clientId, clientSecret, null);
+  }
+
+  ZerobusJsonStream(
+      long nativeHandle,
+      String tableName,
+      StreamConfigurationOptions options,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider) {
+    super(nativeHandle, tableName, options);
     this.clientId = clientId;
     this.clientSecret = clientSecret;
+    this.headersProvider = headersProvider;
   }
 
   /** Returns the client ID used to create this stream. */
@@ -127,6 +141,10 @@ public class ZerobusJsonStream extends BaseZerobusStream {
   /** Returns the client secret used to create this stream. */
   public String getClientSecret() {
     return clientSecret;
+  }
+
+  HeadersProvider getHeadersProvider() {
+    return headersProvider;
   }
 
   // ==================== Single Record Ingestion ====================
@@ -152,13 +170,13 @@ public class ZerobusJsonStream extends BaseZerobusStream {
    * @param serializer a function that converts the object to a JSON string
    * @param <T> the type of the object
    * @return the offset ID assigned to this record
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public <T> long ingestRecordOffset(T object, JsonSerializer<T> serializer)
       throws ZerobusException {
     ensureOpen();
-    String json = serializer.serialize(object);
-    return nativeIngestRecordOffset(nativeHandle, json.getBytes(StandardCharsets.UTF_8), true);
+    return ingestEncoded(serializer.serialize(object).getBytes(StandardCharsets.UTF_8));
   }
 
   /**
@@ -168,11 +186,11 @@ public class ZerobusJsonStream extends BaseZerobusStream {
    *
    * @param json the JSON string to ingest
    * @return the offset ID assigned to this record
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public long ingestRecordOffset(String json) throws ZerobusException {
-    ensureOpen();
-    return nativeIngestRecordOffset(nativeHandle, json.getBytes(StandardCharsets.UTF_8), true);
+    return ingestEncoded(json.getBytes(StandardCharsets.UTF_8));
   }
 
   // ==================== Batch Ingestion ====================
@@ -191,20 +209,17 @@ public class ZerobusJsonStream extends BaseZerobusStream {
    * @param serializer a function that converts each object to a JSON string
    * @param <T> the type of the objects
    * @return the offset ID for the batch, or empty if the iterable is empty
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public <T> Optional<Long> ingestRecordsOffset(Iterable<T> objects, JsonSerializer<T> serializer)
       throws ZerobusException {
+    ensureOpen();
     List<byte[]> payloads = new ArrayList<>();
     for (T obj : objects) {
-      String json = serializer.serialize(obj);
-      payloads.add(json.getBytes(StandardCharsets.UTF_8));
+      payloads.add(serializer.serialize(obj).getBytes(StandardCharsets.UTF_8));
     }
-    if (payloads.isEmpty()) {
-      return Optional.empty();
-    }
-    ensureOpen();
-    return Optional.of(nativeIngestRecordsOffset(nativeHandle, payloads, true));
+    return ingestEncoded(payloads);
   }
 
   /**
@@ -214,6 +229,7 @@ public class ZerobusJsonStream extends BaseZerobusStream {
    *
    * @param jsonStrings the JSON strings to ingest
    * @return the offset ID for the batch, or empty if the iterable is empty
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public Optional<Long> ingestRecordsOffset(Iterable<String> jsonStrings) throws ZerobusException {
@@ -221,11 +237,7 @@ public class ZerobusJsonStream extends BaseZerobusStream {
     for (String json : jsonStrings) {
       payloads.add(json.getBytes(StandardCharsets.UTF_8));
     }
-    if (payloads.isEmpty()) {
-      return Optional.empty();
-    }
-    ensureOpen();
-    return Optional.of(nativeIngestRecordsOffset(nativeHandle, payloads, true));
+    return ingestEncoded(payloads);
   }
 
   // ==================== Unacknowledged Records ====================

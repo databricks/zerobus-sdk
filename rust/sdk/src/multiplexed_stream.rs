@@ -12,29 +12,44 @@
 //! [`wait_for_message_id`](MultiplexedStream::wait_for_message_id) without
 //! needing to know which sub-stream handled the record.
 //!
-//! The mux is poisoned on the first unrecoverable sub-stream error: remaining
-//! sub-streams are flushed and further ingest calls fail. Any records still
-//! buffered can be recovered via
+//! After a mux operation observes an unrecoverable sub-stream error, the mux
+//! stops accepting new records. Healthy sub-streams remain alive until the mux
+//! is closed or dropped, and any records still buffered can be recovered via
 //! [`get_unacked_records`](MultiplexedStream::get_unacked_records) or
 //! [`get_unacked_batches`](MultiplexedStream::get_unacked_batches).
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 
-use futures::future::join_all;
-use tracing::{error, info, warn};
+#[cfg(feature = "arrow-flight")]
+mod arrow;
+mod core;
+pub(crate) mod lane;
+#[cfg(feature = "arrow-flight")]
+pub use arrow::MultiplexedArrowStream;
+use core::MuxCore;
 
-use crate::{EncodedBatch, EncodedRecord, OffsetId, ZerobusError, ZerobusResult, ZerobusStream};
+use crate::{
+    AckCallback, DynamicRecord, EncodedBatch, EncodedRecord, MessageDescriptor, OffsetId,
+    PreparedInput, ZerobusResult, ZerobusStream,
+};
 
 /// Number of bits reserved for the stream index.
 /// 6 bits supports up to 64 sub-streams.
 const STREAM_BITS: u32 = 6;
+pub(crate) const MAX_STREAMS: usize = 1 << STREAM_BITS;
 const OFFSET_MASK: i64 = (1i64 << (64 - STREAM_BITS)) - 1;
 
-/// Opaque identifier returned by ingest methods on MultiplexedStream.
+/// Opaque identifier returned by ingest methods on gRPC and Arrow mux streams.
 /// Encodes the sub-stream index and sub-stream offset in a single i64.
 ///
 /// Unlike a `ZerobusStream` offset, `MessageId` values are not ordered — pass
-/// them to [`MultiplexedStream::wait_for_message_id`] to await acknowledgment.
+/// them to the originating mux's `wait_for_message_id` to await acknowledgment.
+/// An Arrow ID identifies an entire batch and completes once all its rows are
+/// acknowledged. IDs must only be used with the mux that produced them.
+///
+/// # Beta
+///
+/// Multiplexed streams are a Beta API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MessageId(i64);
 
@@ -50,7 +65,7 @@ impl std::fmt::Display for MessageId {
 }
 
 impl MessageId {
-    fn new(stream_index: usize, sub_offset: OffsetId) -> Self {
+    pub(crate) fn new(stream_index: usize, sub_offset: OffsetId) -> Self {
         debug_assert!(stream_index < (1 << STREAM_BITS));
         debug_assert!((0..=OFFSET_MASK).contains(&sub_offset));
         Self(((stream_index as i64) << (64 - STREAM_BITS)) | (sub_offset & OFFSET_MASK))
@@ -81,139 +96,90 @@ impl MessageId {
     }
 }
 
+struct MultiplexedAckCallbackAdapter {
+    stream_index: usize,
+    callback: Arc<dyn AckCallback<MessageId>>,
+}
+
+impl AckCallback for MultiplexedAckCallbackAdapter {
+    fn on_ack(&self, offset_id: OffsetId) {
+        self.callback
+            .on_ack(MessageId::new(self.stream_index, offset_id));
+    }
+
+    fn on_error(&self, offset_id: OffsetId, error_message: &str) {
+        self.callback
+            .on_error(MessageId::new(self.stream_index, offset_id), error_message);
+    }
+}
+
+/// Creates the callback installed on one multiplexed sub-stream.
+///
+/// The adapter captures the sub-stream index and converts each stream-local
+/// [`OffsetId`] into the [`MessageId`] exposed by [`MultiplexedStream`].
+pub(crate) fn multiplexed_ack_callback(
+    stream_index: usize,
+    callback: Arc<dyn AckCallback<MessageId>>,
+) -> Arc<dyn AckCallback> {
+    assert!(
+        stream_index < (1 << STREAM_BITS),
+        "MultiplexedStream supports at most {} sub-streams",
+        1 << STREAM_BITS
+    );
+    Arc::new(MultiplexedAckCallbackAdapter {
+        stream_index,
+        callback,
+    })
+}
+
 /// Distributes ingestion round-robin across a fixed set of [`ZerobusStream`]s.
 ///
-/// See the [module-level documentation](self) for routing, `MessageId`, and
-/// poisoning semantics.
+/// A selected sub-stream that is at capacity waits for room rather than
+/// rerouting, preserving ordering within each lane. There is no global record,
+/// [`MessageId`], acknowledgment, callback, or recovery order across lanes.
+///
+/// After a mux operation observes a terminal lane failure, the mux rejects new
+/// ingestion and preserves that lane's typed error. Healthy lanes remain alive
+/// to process already-accepted records until [`close`](Self::close) or drop.
+/// [`flush`](Self::flush) waits for every lane's flush attempt, and unacknowledged
+/// records can be recovered with [`get_unacked_records`](Self::get_unacked_records)
+/// or [`get_unacked_batches`](Self::get_unacked_batches).
+///
+/// # Beta
+///
+/// This API is in Beta.
 pub struct MultiplexedStream {
-    streams: Vec<ZerobusStream>,
-    round_robin_counter: AtomicUsize,
-    is_closed: AtomicBool,
+    core: MuxCore<ZerobusStream>,
 }
 
 impl MultiplexedStream {
     /// Creates a multiplexed stream over the given sub-streams.
     ///
+    /// Ingest waits up to 30 seconds for capacity on its selected sub-stream.
+    ///
     /// # Panics
     ///
     /// Panics if `streams` is empty or holds more than 64 sub-streams.
+    #[cfg(feature = "testing")]
     pub fn new(streams: Vec<ZerobusStream>) -> Self {
-        assert!(
-            !streams.is_empty(),
-            "MultiplexedStream requires at least one sub-stream"
-        );
-        assert!(
-            streams.len() <= (1 << STREAM_BITS),
-            "MultiplexedStream supports at most {} sub-streams",
-            1 << STREAM_BITS
-        );
+        Self::from_streams(streams)
+    }
+
+    pub(crate) fn from_streams(streams: Vec<ZerobusStream>) -> Self {
         Self {
-            streams,
-            round_robin_counter: AtomicUsize::new(0),
-            is_closed: AtomicBool::new(false),
+            core: MuxCore::from_streams(streams),
         }
     }
 
-    #[allow(clippy::result_large_err)]
-    fn check_closed(&self) -> ZerobusResult<()> {
-        if self.is_closed_fast() {
-            return Err(ZerobusError::InvalidStateError(
-                "MultiplexedStream is closed".to_string(),
-            ));
-        }
-        Ok(())
+    /// Returns the schema descriptor configured with [`crate::StreamBuilder::dynamic_proto`].
+    /// Returns an error if this is not a dynamic-protobuf stream.
+    pub fn message_descriptor(&self) -> ZerobusResult<MessageDescriptor> {
+        self.core.first().message_descriptor()
     }
 
-    fn is_closed_fast(&self) -> bool {
-        self.is_closed.load(Ordering::Relaxed)
-    }
-
-    async fn shutdown_on_failure(&self, trigger_index: usize, cause: &ZerobusError) {
-        if self.is_closed.swap(true, Ordering::Relaxed) {
-            return;
-        }
-
-        error!(
-            trigger_stream_index = trigger_index,
-            cause = %cause,
-            num_streams = self.streams.len(),
-            "MultiplexedStream poisoned due to sub-stream failure"
-        );
-
-        let flush_results = join_all(self.streams.iter().map(|s| s.flush())).await;
-        for (i, result) in flush_results.into_iter().enumerate() {
-            if let Err(e) = result {
-                warn!(stream_index = i, error = %e, "Failed to flush sub-stream during shutdown");
-            }
-        }
-
-        // Signal each sub-stream to tear down its background tasks (gRPC
-        // connection, supervisor, callback handler). Full join/abort of the
-        // task handles happens later in `close` or `Drop`.
-        for s in &self.streams {
-            s.signal_shutdown();
-        }
-    }
-
-    // TODO: if the picked sub-stream is at capacity, try the next one before
-    // falling back to waiting.
-    fn pick_substream(&self) -> usize {
-        self.round_robin_counter.fetch_add(1, Ordering::Relaxed) % self.streams.len()
-    }
-
-    async fn wait_for_capacity(&self, stream: &ZerobusStream, idx: usize) -> ZerobusResult<()> {
-        let mut backoff_ms = 1u64;
-        let mut total_wait_ms = 0u64;
-        let mut logged_backpressure = false;
-
-        loop {
-            self.check_closed()?;
-
-            if stream.is_closed() {
-                let err = ZerobusError::InvalidStateError(format!(
-                    "Sub-stream {} closed unexpectedly",
-                    idx
-                ));
-                self.shutdown_on_failure(idx, &err).await;
-                return Err(err);
-            }
-
-            if stream.has_capacity() {
-                return Ok(());
-            }
-
-            tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
-            total_wait_ms += backoff_ms;
-            backoff_ms = (backoff_ms * 2).min(50);
-
-            if !logged_backpressure && total_wait_ms >= 1000 {
-                warn!(
-                    stream_index = idx,
-                    total_wait_ms, "Backpressure: sub-stream at capacity, waiting for drain"
-                );
-                logged_backpressure = true;
-            }
-        }
-    }
-
-    // Only poison the mux when the sub-stream itself has reached a terminal
-    // state (`is_closed`): recovery is exhausted or a non-retryable server
-    // error fired, so its offsets/pending records are unrecoverable. Other
-    // ingest errors (e.g. `InvalidArgument` on a record-type mismatch) leave
-    // the sub-stream healthy and would be wrong to escalate — one bad payload
-    // shouldn't kill the other sub-streams.
-    async fn handle_ingest_error(
-        &self,
-        e: ZerobusError,
-        stream: &ZerobusStream,
-        idx: usize,
-    ) -> ZerobusError {
-        if stream.is_closed() {
-            self.shutdown_on_failure(idx, &e).await;
-        } else {
-            warn!(stream_index = idx, error = %e, "Ingest errored but sub-stream still alive");
-        }
-        e
+    /// Creates an empty record using this mux's dynamic-protobuf schema.
+    pub fn new_record(&self) -> ZerobusResult<DynamicRecord> {
+        self.core.first().new_record()
     }
 
     /// Ingests a single record into the next sub-stream (round-robin).
@@ -224,171 +190,81 @@ impl MultiplexedStream {
     /// this waits for it to drain rather than rerouting.
     pub async fn ingest_record(
         &self,
-        payload: impl Into<EncodedRecord>,
+        payload: impl Into<PreparedInput>,
     ) -> ZerobusResult<MessageId> {
-        self.check_closed()?;
-        let record = payload.into();
-        let idx = self.pick_substream();
-        let stream = &self.streams[idx];
-        self.wait_for_capacity(stream, idx).await?;
-        self.check_closed()?;
-
-        match stream.ingest_record_offset(record).await {
-            Ok(off) => Ok(MessageId::new(idx, off)),
-            Err(e) => Err(self.handle_ingest_error(e, stream, idx).await),
-        }
+        self.core
+            .ingest(|stream| stream.prepare_record(payload))
+            .await
     }
 
     /// Ingests a batch of records into a single sub-stream (round-robin).
     ///
     /// The whole batch lands on one sub-stream so a single returned id covers
-    /// it. Returns `None` for an empty batch.
+    /// it. Returns `None` for an empty batch unless the mux is already closed
+    /// or poisoned, in which case it returns an error.
+    ///
+    /// # Errors
+    ///
+    /// * `InvalidArgument` - If a record doesn't match the stream's format, or if
+    ///   the batch exceeds `max_ingest_payload_bytes`. The call then fails as a
+    ///   whole and queues no records. The message names the 0-based index of the
+    ///   first record over the limit and the total size up to it; don't resend
+    ///   only the records from that index on.
     // TODO: Check if there is a performance advantage in splitting this payload in multiple streams
     pub async fn ingest_records<I, T>(&self, payload: I) -> ZerobusResult<Option<MessageId>>
     where
         I: IntoIterator<Item = T>,
-        T: Into<EncodedRecord>,
+        T: Into<PreparedInput>,
     {
-        self.check_closed()?;
-        let records: Vec<EncodedRecord> = payload.into_iter().map(Into::into).collect();
-        if records.is_empty() {
+        self.core.check_closed()?;
+        let mut records = payload.into_iter().peekable();
+        if records.peek().is_none() {
             return Ok(None);
         }
-        let idx = self.pick_substream();
-        let stream = &self.streams[idx];
-        self.wait_for_capacity(stream, idx).await?;
-        self.check_closed()?;
-
-        match stream.ingest_records_offset(records).await {
-            Ok(sub_offset) => Ok(sub_offset.map(|off| MessageId::new(idx, off))),
-            Err(e) => Err(self.handle_ingest_error(e, stream, idx).await),
-        }
+        self.core
+            .ingest(|stream| stream.prepare_records(records))
+            .await
+            .map(Some)
     }
 
     /// Waits until every record already queued on every sub-stream is
     /// acknowledged by the server.
     ///
     /// If a sub-stream flush fails because that sub-stream reached a terminal
-    /// state, the mux is poisoned. The first flush error is returned;
-    /// additional ones are logged.
+    /// state, the mux is poisoned after every healthy lane has completed its
+    /// flush attempt. A stored terminal mux failure takes precedence;
+    /// otherwise the first flush error is returned. Additional errors are
+    /// logged.
     pub async fn flush(&self) -> ZerobusResult<()> {
-        self.check_closed()?;
-        let results = join_all(self.streams.iter().map(|s| s.flush())).await;
-        let mut first_error: Option<ZerobusError> = None;
-        let mut first_closed: Option<(usize, ZerobusError)> = None;
-        for (i, result) in results.into_iter().enumerate() {
-            if let Err(e) = result {
-                if self.streams[i].is_closed() && first_closed.is_none() {
-                    first_closed = Some((i, e.clone()));
-                }
-                if first_error.is_none() {
-                    first_error = Some(e);
-                } else {
-                    warn!(
-                        stream_index = i,
-                        error = %e,
-                        "Additional sub-stream flush error (first error will be returned)"
-                    );
-                }
-            }
-        }
-        match first_error {
-            Some(e) => {
-                if let Some((closed_idx, closed_err)) = first_closed {
-                    self.shutdown_on_failure(closed_idx, &closed_err).await;
-                } else {
-                    warn!(error = %e, "flush errored but sub-streams still alive");
-                }
-                Err(e)
-            }
-            None => Ok(()),
-        }
+        self.core.flush().await
     }
 
     /// Waits for server acknowledgment of the record or batch behind a
     /// [`MessageId`] returned from [`ingest_record`](Self::ingest_record) or
     /// [`ingest_records`](Self::ingest_records).
+    ///
+    /// Only the lane that owns this message can complete or fail the wait; a
+    /// failure on another lane does not make an acknowledged record retryable.
     pub async fn wait_for_message_id(&self, message_id: MessageId) -> ZerobusResult<()> {
-        let idx = message_id.stream_index();
-        if idx >= self.streams.len() {
-            return Err(ZerobusError::InvalidArgument(format!(
-                "Invalid stream index {} in message id",
-                idx
-            )));
-        }
-        match self.streams[idx]
-            .wait_for_offset(message_id.sub_offset())
-            .await
-        {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                if self.streams[idx].is_closed() {
-                    self.shutdown_on_failure(idx, &e).await;
-                } else {
-                    warn!(
-                        stream_index = idx,
-                        error = %e,
-                        "wait_for_offset errored but sub-stream still alive"
-                    );
-                }
-                Err(e)
-            }
-        }
+        self.core.wait_for_message_id(message_id).await
     }
 
     /// Flushes and closes all sub-streams, releasing their resources.
     ///
-    /// The first flush/close error is returned (additional ones are logged);
-    /// on error, use [`get_unacked_records`](Self::get_unacked_records) to
+    /// A stored or detected terminal lane failure takes precedence; otherwise
+    /// the first flush error is returned and additional ones are logged.
+    /// On error, use [`get_unacked_records`](Self::get_unacked_records) to
     /// recover records that were never acknowledged.
+    /// Retrying a cancelled close resumes teardown once its flush attempt has
+    /// completed, retaining both the flush result and terminal lane failures.
     pub async fn close(&mut self) -> ZerobusResult<()> {
-        info!("Closing MultiplexedStream");
-        self.is_closed.store(true, Ordering::Relaxed);
-
-        let mut first_error: Option<ZerobusError> = None;
-
-        // Flush all sub-streams in parallel first; the per-stream `close`
-        // below flushes again, but by then each stream is already drained so
-        // the sequential pass is cheap.
-        let flush_results = join_all(self.streams.iter().map(|s| s.flush())).await;
-        for (i, result) in flush_results.into_iter().enumerate() {
-            if let Err(e) = result {
-                if first_error.is_none() {
-                    first_error = Some(e);
-                } else {
-                    warn!(
-                        stream_index = i,
-                        error = %e,
-                        "Additional sub-stream flush error during close"
-                    );
-                }
-            }
-        }
-
-        for (i, stream) in self.streams.iter_mut().enumerate() {
-            if let Err(e) = stream.close().await {
-                if first_error.is_none() {
-                    first_error = Some(e);
-                } else {
-                    warn!(
-                        stream_index = i,
-                        error = %e,
-                        "Additional sub-stream close error"
-                    );
-                }
-            }
-        }
-
-        match first_error {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
+        self.core.close().await
     }
 
     /// Returns whether the mux is closed — either via [`close`](Self::close)
-    /// or because a sub-stream failure poisoned it.
+    /// or because a mux operation observed a sub-stream failure.
     pub fn is_closed(&self) -> bool {
-        self.is_closed_fast() || self.streams.iter().any(ZerobusStream::is_closed)
+        self.core.is_closed()
     }
 
     /// Returns records that were ingested but not acknowledged.
@@ -399,12 +275,7 @@ impl MultiplexedStream {
     pub async fn get_unacked_records(
         &mut self,
     ) -> ZerobusResult<impl Iterator<Item = EncodedRecord>> {
-        let _ = self.close().await;
-        let mut all_records = Vec::new();
-        for stream in &self.streams {
-            all_records.extend(stream.get_unacked_records().await?);
-        }
-        Ok(all_records.into_iter())
+        Ok(self.get_unacked_batches().await?.into_iter().flatten())
     }
 
     /// Returns batches that were ingested but not acknowledged.
@@ -413,36 +284,38 @@ impl MultiplexedStream {
     /// so results are always complete. Any error from close is swallowed — if records can
     /// still be recovered, they will be returned.
     pub async fn get_unacked_batches(&mut self) -> ZerobusResult<Vec<EncodedBatch>> {
-        let _ = self.close().await;
-        let mut all_batches = Vec::new();
-        for stream in &self.streams {
-            all_batches.extend(stream.get_unacked_batches().await?);
-        }
-        Ok(all_batches)
-    }
-}
-
-impl Drop for MultiplexedStream {
-    fn drop(&mut self) {
-        self.is_closed.store(true, Ordering::Relaxed);
-        // Fire cancellation on every sub-stream in parallel so their
-        // background tasks can start unwinding concurrently. The Vec drop
-        // below then runs each `ZerobusStream::Drop`, which aborts any
-        // JoinHandles that haven't already exited.
-        for stream in &self.streams {
-            stream.signal_shutdown();
-        }
+        self.core.get_unacked_batches().await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct RecordingMultiplexedCallback {
+        acks: Mutex<Vec<MessageId>>,
+        errors: Mutex<Vec<(MessageId, String)>>,
+    }
+
+    impl AckCallback<MessageId> for RecordingMultiplexedCallback {
+        fn on_ack(&self, message_id: MessageId) {
+            self.acks.lock().unwrap().push(message_id);
+        }
+
+        fn on_error(&self, message_id: MessageId, error_message: &str) {
+            self.errors
+                .lock()
+                .unwrap()
+                .push((message_id, error_message.to_string()));
+        }
+    }
 
     #[test]
     #[should_panic(expected = "MultiplexedStream requires at least one sub-stream")]
     fn test_constructor_panics_on_empty_streams() {
-        MultiplexedStream::new(vec![]);
+        MultiplexedStream::from_streams(vec![]);
     }
 
     #[test]
@@ -471,5 +344,32 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(a.sub_offset(), b.sub_offset());
         assert_ne!(a.stream_index(), b.stream_index());
+    }
+
+    #[test]
+    fn test_multiplexed_ack_callback_routes_substream_ids() {
+        let callback = Arc::new(RecordingMultiplexedCallback::default());
+        let stream_0 = multiplexed_ack_callback(0, callback.clone());
+        let stream_1 = multiplexed_ack_callback(1, callback.clone());
+
+        stream_0.on_ack(42);
+        stream_1.on_ack(42);
+        stream_1.on_error(43, "test error");
+
+        assert_eq!(
+            callback.acks.lock().unwrap().as_slice(),
+            &[MessageId::new(0, 42), MessageId::new(1, 42)]
+        );
+        assert_eq!(
+            callback.errors.lock().unwrap().as_slice(),
+            &[(MessageId::new(1, 43), "test error".to_string())]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "MultiplexedStream supports at most 64 sub-streams")]
+    fn test_multiplexed_ack_callback_rejects_invalid_stream_index() {
+        let callback = Arc::new(RecordingMultiplexedCallback::default());
+        multiplexed_ack_callback(64, callback);
     }
 }

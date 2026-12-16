@@ -12,36 +12,20 @@
 
 import * as path from 'path';
 import * as fs from 'fs';
-import { ZerobusSdk, StreamConfigurationOptions, TableProperties, RecordType } from '../../index';
+import { ZerobusSdk, StreamConfigurationOptions, TableProperties, RecordType } from '../../wrapper';
 import { loadDescriptorProto } from '../../utils/descriptor';
 import * as airQuality from '../generated/air_quality';
+import { requiredEnv } from '../config';
 
-// Configuration - set via environment variables or modify these defaults
-const SERVER_ENDPOINT = process.env.ZEROBUS_SERVER_ENDPOINT || 'https://your-workspace-id.zerobus.region.cloud.databricks.com';
-const DATABRICKS_WORKSPACE_URL = process.env.DATABRICKS_WORKSPACE_URL || 'https://your-workspace.cloud.databricks.com';
-const TABLE_NAME = process.env.ZEROBUS_TABLE_NAME || 'catalog.schema.table';
-const CLIENT_ID = process.env.DATABRICKS_CLIENT_ID || 'your-oauth-client-id';
-const CLIENT_SECRET = process.env.DATABRICKS_CLIENT_SECRET || 'your-oauth-client-secret';
+const SERVER_ENDPOINT = requiredEnv('ZEROBUS_SERVER_ENDPOINT');
+const WORKSPACE_URL = requiredEnv('DATABRICKS_WORKSPACE_URL');
+const TABLE_NAME = requiredEnv('ZEROBUS_TABLE_NAME');
+const CLIENT_ID = requiredEnv('DATABRICKS_CLIENT_ID');
+const CLIENT_SECRET = requiredEnv('DATABRICKS_CLIENT_SECRET');
 
 async function main() {
     console.log('Protocol Buffers Batch Ingestion Example');
     console.log('='.repeat(60));
-
-    // Validate configuration
-    if (CLIENT_ID === 'your-oauth-client-id' || CLIENT_SECRET === 'your-oauth-client-secret') {
-        console.error('Error: Please set DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET environment variables');
-        process.exit(1);
-    }
-
-    if (SERVER_ENDPOINT === 'https://your-workspace-id.zerobus.region.cloud.databricks.com') {
-        console.error('Error: Please set ZEROBUS_SERVER_ENDPOINT environment variable');
-        process.exit(1);
-    }
-
-    if (TABLE_NAME === 'catalog.schema.table') {
-        console.error('Error: Please set ZEROBUS_TABLE_NAME environment variable');
-        process.exit(1);
-    }
 
     // Load protobuf descriptor
     const descriptorPath = path.join(__dirname, '..', '..', 'schemas', 'air_quality_descriptor.pb');
@@ -60,7 +44,7 @@ async function main() {
     console.log('Protobuf descriptor loaded');
 
     // Initialize SDK
-    const sdk = new ZerobusSdk(SERVER_ENDPOINT, DATABRICKS_WORKSPACE_URL);
+    const sdk = new ZerobusSdk(SERVER_ENDPOINT, WORKSPACE_URL);
 
     // Configure table properties with descriptor (required for Protocol Buffers)
     const tableProperties: TableProperties = {
@@ -105,37 +89,33 @@ async function main() {
 
         // 1. Auto-encoding: array of Message objects - SDK handles encoding
         const batch1 = [
-            AirQuality.create({ device_name: 'sensor-001', temp: 22, humidity: 65 }),
-            AirQuality.create({ device_name: 'sensor-002', temp: 23, humidity: 67 }),
-            AirQuality.create({ device_name: 'sensor-003', temp: 24, humidity: 69 })
+            AirQuality.create({ deviceName: 'sensor-001', temp: 22, humidity: 65 }),
+            AirQuality.create({ deviceName: 'sensor-002', temp: 23, humidity: 67 }),
+            AirQuality.create({ deviceName: 'sensor-003', temp: 24, humidity: 69 })
         ];
 
         const offset1 = await stream.ingestRecordsOffset(batch1);
         if (offset1 !== null) {
-            console.log(`[Auto-encoding] Batch of 3 records sent with offset ID: ${offset1}`);
-            await stream.waitForOffset(offset1);
-            console.log(`[Auto-encoding] Batch acknowledged with offset ID: ${offset1}`);
+            console.log(`[Auto-encoding] Batch of 3 records queued with offset ID: ${offset1}`);
         }
 
         // 2. Pre-encoded: array of Buffers
         const batch2 = [
-            AirQuality.create({ device_name: 'sensor-004', temp: 25, humidity: 71 }),
-            AirQuality.create({ device_name: 'sensor-005', temp: 26, humidity: 73 }),
-            AirQuality.create({ device_name: 'sensor-006', temp: 27, humidity: 75 })
+            AirQuality.create({ deviceName: 'sensor-004', temp: 25, humidity: 71 }),
+            AirQuality.create({ deviceName: 'sensor-005', temp: 26, humidity: 73 }),
+            AirQuality.create({ deviceName: 'sensor-006', temp: 27, humidity: 75 })
         ].map(record => Buffer.from(AirQuality.encode(record).finish()));
 
         const offset2 = await stream.ingestRecordsOffset(batch2);
         if (offset2 !== null) {
-            console.log(`[Pre-encoded] Batch of 3 records sent with offset ID: ${offset2}`);
-            await stream.waitForOffset(offset2);
-            console.log(`[Pre-encoded] Batch acknowledged with offset ID: ${offset2}`);
+            console.log(`[Pre-encoded] Batch of 3 records queued with offset ID: ${offset2}`);
         }
 
         // 3. Large batch example
-        console.log('\n[Large batch] Sending batch of 100 records...');
+        console.log('\n[Large batch] Queueing batch of 100 records...');
         const largeBatch = Array.from({ length: 100 }, (_, i) =>
             AirQuality.create({
-                device_name: `sensor-${i.toString().padStart(3, '0')}`,
+                deviceName: `sensor-${i.toString().padStart(3, '0')}`,
                 temp: 20 + (i % 15),
                 humidity: 50 + (i % 40)
             })
@@ -143,9 +123,11 @@ async function main() {
 
         const offset3 = await stream.ingestRecordsOffset(largeBatch);
         if (offset3 !== null) {
-            await stream.waitForOffset(offset3);
-            console.log(`[Large batch] 100 records acknowledged with offset ID: ${offset3}`);
+            console.log(`[Large batch] 100 records queued with offset ID: ${offset3}`);
         }
+
+        await stream.flush();
+        console.log('All offset-API batches acknowledged');
 
         // 4. Empty batch returns null
         const emptyOffset = await stream.ingestRecordsOffset([]);
@@ -160,9 +142,9 @@ async function main() {
 
         // 1. Auto-encoding: array of Message objects
         const batch1 = [
-            AirQuality.create({ device_name: 'sensor-legacy-001', temp: 28, humidity: 77 }),
-            AirQuality.create({ device_name: 'sensor-legacy-002', temp: 29, humidity: 79 }),
-            AirQuality.create({ device_name: 'sensor-legacy-003', temp: 30, humidity: 81 })
+            AirQuality.create({ deviceName: 'sensor-legacy-001', temp: 28, humidity: 77 }),
+            AirQuality.create({ deviceName: 'sensor-legacy-002', temp: 29, humidity: 79 }),
+            AirQuality.create({ deviceName: 'sensor-legacy-003', temp: 30, humidity: 81 })
         ];
 
         const offset1 = await stream.ingestRecords(batch1);
@@ -172,9 +154,9 @@ async function main() {
 
         // 2. Pre-encoded: array of Buffers
         const batch2 = [
-            AirQuality.create({ device_name: 'sensor-legacy-004', temp: 31, humidity: 83 }),
-            AirQuality.create({ device_name: 'sensor-legacy-005', temp: 32, humidity: 85 }),
-            AirQuality.create({ device_name: 'sensor-legacy-006', temp: 33, humidity: 87 })
+            AirQuality.create({ deviceName: 'sensor-legacy-004', temp: 31, humidity: 83 }),
+            AirQuality.create({ deviceName: 'sensor-legacy-005', temp: 32, humidity: 85 }),
+            AirQuality.create({ deviceName: 'sensor-legacy-006', temp: 33, humidity: 87 })
         ].map(record => Buffer.from(AirQuality.encode(record).finish()));
 
         const offset2 = await stream.ingestRecords(batch2);

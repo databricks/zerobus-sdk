@@ -5,17 +5,24 @@
 extern crate libc;
 
 // Module declaration order is load-bearing. cbindgen emits functions in source
-// walk order (module declaration order, then top-to-bottom within each module),
-// and `ffi/zerobus.h` must stay byte-identical for the Go/Java ABI. The exported
-// functions must concatenate as: arrow fns + `zerobus_free_headers` (arrow) →
-// builder fns → sdk fns → stream fns ending with `zerobus_free_error_message`
-// and `zerobus_get_default_config` → proto fns. `common` declares the shared
-// types and has no exported functions.
+// walk order (module declaration order, then top-to-bottom within each module).
+// The generated `ffi/zerobus.h` declares the exported functions in that order;
+// C symbols link by name, so the order is not an ABI contract, but keeping it
+// stable minimises header churn. The exported functions concatenate as: the
+// shared header helpers from `common` (`zerobus_alloc_header_array`,
+// `zerobus_alloc_cstring`, `zerobus_free_headers`) → arrow fns → builder fns →
+// sdk fns → stream fns ending with `zerobus_free_error_message` and
+// `zerobus_get_default_config` → proto fns → token fns. `common` also declares
+// the shared types and the header helpers listed above.
 //
 // A comment between each declaration breaks rustfmt's contiguous-`mod` grouping,
 // so it cannot alphabetize them and reorder the generated header.
 mod common;
-// arrow must follow common and precede builder/sdk/stream/proto_schema.
+// federated declares callback types only (no exported functions).
+mod federated;
+// C Data types must precede the Arrow entry points that reference them.
+mod arrow_c_data;
+// arrow must follow common and arrow_c_data and precede builder/sdk/stream/proto_schema.
 mod arrow;
 // builder follows arrow.
 mod builder;
@@ -23,22 +30,30 @@ mod builder;
 mod sdk;
 // stream follows sdk.
 mod stream;
-// proto_schema must be declared last.
+// proto_schema follows stream.
 mod proto_schema;
+// token follows sdk and stream. persistent_stream is declared last so its
+// declarations append to the generated header and existing ones stay put.
+mod token;
+// persistent_stream follows token.
+#[cfg(feature = "eos")]
+mod persistent_stream;
 
 // Test module
 #[cfg(test)]
 mod tests;
 
 pub use arrow::*;
+pub use arrow_c_data::*;
 pub use builder::*;
 pub use common::*;
+pub use federated::{CIdpToken, IdpTokenSupplierCallback};
+// Re-exported SDK types referenced via `crate::` paths by the test module.
+#[cfg(test)]
+pub(crate) use databricks_zerobus_ingest_sdk::ZerobusError;
+#[cfg(feature = "eos")]
+pub use persistent_stream::*;
 pub use proto_schema::*;
 pub use sdk::*;
 pub use stream::*;
-
-// Re-exported SDK types referenced via `crate::` paths by the test module.
-#[cfg(test)]
-pub(crate) use databricks_zerobus_ingest_sdk::databricks::zerobus::RecordType;
-#[cfg(test)]
-pub(crate) use databricks_zerobus_ingest_sdk::ZerobusError;
+pub use token::*;

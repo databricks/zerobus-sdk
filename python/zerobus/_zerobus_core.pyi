@@ -1,6 +1,6 @@
 """Type stubs for _zerobus_core Rust module."""
 
-from typing import Any, List, Optional, Tuple, Union
+from typing import Any, Awaitable, Callable, List, Optional, Tuple, Union
 
 from typing_extensions import Self
 
@@ -12,8 +12,10 @@ class RecordType:
     """Type of records to ingest into the stream."""
 
     value: int
+    UNSPECIFIED: RecordType
     PROTO: RecordType
     JSON: RecordType
+    AVRO: RecordType
 
     def __int__(self) -> int: ...
     def __eq__(self, other: Self) -> bool: ...
@@ -22,10 +24,20 @@ class RecordType:
 class TableProperties:
     """Table properties for the stream."""
 
+    # Readable attributes (getters). descriptor_proto is a constructor-only param
+    # (no getter), so it is intentionally not listed here.
     table_name: str
-    descriptor_proto: Optional[bytes]
+    # Avro writer schema (JSON); mutually exclusive with descriptor_proto
+    avro_schema: Optional[str]
+    # Record format this stream will use: "proto", "json", or "avro"
+    record_format: str
 
-    def __init__(self, table_name: str, descriptor_proto: Optional[Union[bytes, Any]] = None) -> None:
+    def __init__(
+        self,
+        table_name: str,
+        descriptor_proto: Optional[Union[bytes, Any]] = None,
+        avro_schema: Optional[str] = None,
+    ) -> None:
         """
         Create table properties.
 
@@ -35,6 +47,7 @@ class TableProperties:
                 - bytes: Serialized FileDescriptorProto
                 - Descriptor: Protobuf Descriptor object (e.g., MyMessage.DESCRIPTOR)
                 - None: For JSON mode (no descriptor needed)
+            avro_schema: Avro writer schema (JSON string); mutually exclusive with descriptor_proto
         """
         ...
 
@@ -42,36 +55,43 @@ class TableProperties:
 
 class AckCallback:
     """
-    Base class for record acknowledgment callbacks.
+    Base class for logical ingest submission acknowledgment callbacks.
 
     Subclass this in Python to create custom callbacks that are invoked
-    when records are acknowledged or encounter errors.
+    once per successfully queued logical ingest submission that later
+    acknowledges or fails. A batch that is accepted by the stream produces
+    one callback, not one callback per record in the batch. Pre-queue
+    validation, size, type, and closed-stream failures raise immediately
+    and do not generate a callback. ``close()`` waits at most
+    ``callback_max_wait_time_ms`` (default 5000) for in-flight callbacks,
+    so a callback per queued submission is not guaranteed if that budget
+    expires.
 
     Example:
         class MyCallback(AckCallback):
             def on_ack(self, offset: int):
-                print(f"Record acknowledged at offset {offset}")
+                print(f"Submission acknowledged at offset {offset}")
 
             def on_error(self, offset: int, error_message: str):
-                print(f"Record at offset {offset} failed: {error_message}")
+                print(f"Submission at offset {offset} failed: {error_message}")
     """
 
     def __init__(self) -> None: ...
     def on_ack(self, offset: int) -> None:
         """
-        Called when a record is acknowledged by the server.
+        Called when a logical ingest submission is acknowledged by the server.
 
         Args:
-            offset: The offset of the acknowledged record
+            offset: The offset of the acknowledged submission
         """
         ...
 
     def on_error(self, offset: int, error_message: str) -> None:
         """
-        Called when a record encounters an error.
+        Called when a logical ingest submission encounters an error.
 
         Args:
-            offset: The offset of the failed record
+            offset: The offset of the failed submission
             error_message: Description of the error
         """
         ...
@@ -87,16 +107,40 @@ class StreamConfigurationOptions:
     """Maximum number of records that can be sent to the server before waiting for acknowledgment (default: 1000000)"""
 
     recovery: bool
-    """Whether to enable automatic recovery of the stream in case of failure (default: True)"""
+    """Enable reconnects after an established stream is lost. When create_retries is None,
+    this also determines whether the first open is retried (default: True)."""
 
     recovery_timeout_ms: int
     """Timeout for stream recovery in milliseconds for one attempt (default: 15000)"""
 
     recovery_backoff_ms: int
-    """Backoff time in milliseconds between recovery attempts (default: 2000)"""
+    """Base backoff in milliseconds between stream creation and recovery retries (default: 2000).
+
+    Each wait is this value plus random jitter of up to the same amount, so it lies
+    between this value and twice this value. A longer server RetryInfo delay, or a token
+    endpoint's Retry-After after a 408 or 429 (honored up to 60 s), takes the place of
+    this value in both, so a 60 s delay waits 60 to 120 s. A value of 0 retries
+    immediately unless the server sends such a delay.
+    """
 
     recovery_retries: int
-    """Number of retries for stream recovery (default: 3)"""
+    """Maximum reconnect attempts after an established stream is lost. While create_retries is None, also bounds first-open retries when recovery is enabled (default: 4)"""
+
+    create_retries: Optional[int]
+    """Maximum retries for a first open, or None to follow recovery_retries (default: None).
+
+    First opens include stream creation and recreate_stream(). The corresponding builder
+    and Arrow options apply to persistent build() and resume(), create_arrow_stream(),
+    and recreate_arrow_stream(). None: the first open is retried up to recovery_retries
+    times when recovery is True, and not at all when recovery is False. An integer n from
+    0 to 4294967295 retries the first open up to n times regardless of recovery; other
+    non-retryable errors are not retried. While the first open has at least one retry,
+    one auth rejection is retried once after the credential is refreshed (not with a
+    personal access token, which can't be refreshed), and that retry uses one of the
+    retries; with 0 an auth rejection is not retried. Reconnects still
+    follow recovery and recovery_retries. A non-integer value, including bool, raises
+    TypeError; an integer outside that range raises ValueError.
+    """
 
     server_lack_of_ack_timeout_ms: int
     """Number of ms in which, if we do not receive an acknowledgement, the server is considered unresponsive (default: 60000)"""
@@ -105,7 +149,7 @@ class StreamConfigurationOptions:
     """Timeout for flushing the stream in milliseconds (default: 300000)"""
 
     record_type: RecordType
-    """Type of records to ingest into the stream (default: RecordType.PROTO)"""
+    """Optional record format; when not UNSPECIFIED it must match the format inferred from TableProperties (default: RecordType.UNSPECIFIED)"""
 
     stream_paused_max_wait_time_ms: Optional[int]
     """Maximum time in milliseconds to wait during graceful stream close (default: None - wait for full server duration)"""
@@ -114,7 +158,7 @@ class StreamConfigurationOptions:
     """Maximum time in milliseconds to wait for callbacks to finish after calling close() (default: 5000)"""
 
     ack_callback: Optional[AckCallback]
-    """Callback to be invoked when records are acknowledged (default: None)"""
+    """Callback invoked once per successfully queued ingest submission that later acknowledges or fails (default: None)"""
 
     def __init__(
         self,
@@ -122,40 +166,71 @@ class StreamConfigurationOptions:
         recovery: bool = True,
         recovery_timeout_ms: int = 15000,
         recovery_backoff_ms: int = 2000,
-        recovery_retries: int = 3,
+        recovery_retries: int = 4,
         server_lack_of_ack_timeout_ms: int = 60000,
         flush_timeout_ms: int = 300000,
         record_type: RecordType = ...,
         stream_paused_max_wait_time_ms: Optional[int] = None,
         callback_max_wait_time_ms: Optional[int] = 5000,
         ack_callback: Optional[AckCallback] = None,
+        create_retries: Optional[int] = None,
     ) -> None:
         """
         Create stream configuration options.
 
         Args:
             max_inflight_records: Maximum number of unacknowledged records (default: 1000000)
-            recovery: Enable automatic stream recovery (default: True)
+            recovery: Enable automatic stream recovery of established streams; with recovery off and create_retries unset, a refused first open is not retried (default: True)
             recovery_timeout_ms: Recovery operation timeout in ms (default: 15000)
-            recovery_backoff_ms: Delay between recovery attempts in ms (default: 2000)
-            recovery_retries: Maximum number of recovery attempts (default: 3)
+            recovery_backoff_ms: Base delay between retry attempts in ms; plus random
+            jitter of up to the same amount; a server RetryInfo delay or a token
+            endpoint's Retry-After after a 408 or 429 (honored up to 60 s), when sent, is
+            a minimum. (default: 2000)
+            recovery_retries: Maximum number of reconnect attempts; while create_retries is None, also bounds first-open retries when recovery is enabled (default: 4)
             server_lack_of_ack_timeout_ms: Server acknowledgment timeout in ms (default: 60000)
             flush_timeout_ms: Flush operation timeout in ms (default: 300000)
-            record_type: Serialization format (default: RecordType.PROTO)
+            record_type: Optional record format; must match the format inferred from TableProperties when not UNSPECIFIED (default: RecordType.UNSPECIFIED)
             stream_paused_max_wait_time_ms: Max wait time during graceful close in ms (default: None)
             callback_max_wait_time_ms: Max wait time for callbacks after close in ms (default: 5000)
-            ack_callback: Callback invoked on record acknowledgment (default: None)
+            ack_callback: Callback invoked once per successfully queued ingest submission that later acknowledges or fails (default: None)
+            create_retries: Retries for the first open, 0 to 4294967295, or None to follow recovery_retries (default: None). See the create_retries attribute.
         """
         ...
 
     def __repr__(self) -> str: ...
+
+class PersistentStreamSettings:
+    """Settings collected by ``PersistentStreamBuilder``. Internal; not for direct use."""
+
+    def __init__(
+        self,
+        client_id: Optional[str] = None,
+        client_secret: Optional[str] = None,
+        headers_provider: Optional[Any] = None,
+        personal_access_token: Optional[str] = None,
+        recovery: Optional[bool] = None,
+        recovery_timeout_ms: Optional[int] = None,
+        recovery_backoff_ms: Optional[int] = None,
+        recovery_retries: Optional[int] = None,
+        create_retries: Optional[int] = None,
+        server_lack_of_ack_timeout_ms: Optional[int] = None,
+        flush_timeout_ms: Optional[int] = None,
+        max_inflight_requests: Optional[int] = None,
+        max_ingest_payload_bytes: Optional[int] = None,
+        ack_callback: Optional[AckCallback] = None,
+        callback_max_wait_time_ms_set: bool = False,
+        callback_max_wait_time_ms: Optional[int] = None,
+    ) -> None: ...
 
 # =============================================================================
 # EXCEPTIONS
 # =============================================================================
 
 class ZerobusException(Exception):
-    """Base class for all exceptions in the Zerobus SDK."""
+    """Base class for all exceptions in the Zerobus SDK.
+
+    Retryable failures (network issues, temporary server errors) are raised as this type.
+    """
 
     ...
 
@@ -187,6 +262,43 @@ class HeadersProvider:
         - ("x-databricks-zerobus-table-name", "<table_name>")
         """
         ...
+
+    def invalidate(self) -> None:
+        """Optional hook to drop cached auth state after the server rejects a token.
+
+        The default is a no-op. Override it in a subclass that caches credentials
+        so a rejected token is re-fetched on the next get_headers() call.
+        """
+        ...
+
+class IdpSupplier:
+    """
+    Opaque, short-lived handle wrapping one external-IdP token supplier.
+
+    Rebuilt per create_stream from a FederatedToken's idp_token_supplier callback
+    and bound to that SDK's event loop and sync/async policy (via allow_async).
+    Cross-stream cache sharing is preserved by cache_identity, the owning
+    FederatedToken's stable per-instance id, which partitions the account-level
+    token cache. Managed internally by the SDK; not constructed directly by user
+    code.
+    """
+
+    def __init__(
+        self,
+        idp_token_supplier: Callable[[], Union[str, Awaitable[str]]],
+        allow_async: bool,
+        cache_identity: str,
+    ) -> None: ...
+
+def get_token(
+    workspace_url: str,
+    table_name: str,
+    client_id: str,
+    client_secret: str,
+    workspace_id: str,
+) -> Tuple[str, Optional[int]]:
+    """Backs ``zerobus.get_token``; returns ``(access_token, expires_at_unix_ms)``."""
+    ...
 
 # =============================================================================
 # SYNC SDK
@@ -301,10 +413,69 @@ class sync:
             """Get the number of unacknowledged records."""
             ...
 
+    class PersistentStream:
+        """A durable, recoverable ingestion stream (Eos).
+
+        Create or resume one with ``ZerobusSdk.persistent_stream_builder()``. Ingest in a loop,
+        then call ``flush()`` once to confirm the batch.
+        """
+
+        @property
+        def stream_id(self) -> Optional[str]:
+            """The durable stream identity. Persist it to resume the stream later."""
+            ...
+
+        @property
+        def resume_watermark(self) -> Optional[int]:
+            """The offset the server had committed when the stream opened, or ``None`` if nothing
+            was committed yet (always ``None`` for a new stream)."""
+            ...
+
+        @property
+        def is_closed(self) -> bool:
+            """Whether the stream is closed. A close that is in progress counts as closed."""
+            ...
+
+        def ingest_record_offset(self, payload: Any) -> int:
+            """Queue a record and return its offset. Does not wait for the acknowledgment."""
+            ...
+
+        def ingest_records_offset(self, payloads: Any) -> Optional[int]:
+            """Queue a batch and return one offset for it, or ``None`` for an empty batch."""
+            ...
+
+        def wait_for_offset(self, offset: int) -> None:
+            """Wait until the server acknowledges ``offset``."""
+            ...
+
+        def flush(self) -> None:
+            """Wait until the server acknowledges all pending records."""
+            ...
+
+        def close(self) -> None:
+            """Flush pending records and close the stream."""
+            ...
+
     class ZerobusSdk:
         """Main entry point for synchronous Zerobus ingestion."""
 
-        def __init__(self, host: str, unity_catalog_url: str, application_name: Optional[str] = None) -> None:
+        def open_persistent_stream(
+            self,
+            table_properties: TableProperties,
+            settings: PersistentStreamSettings,
+            resume_stream_id: Optional[str] = None,
+        ) -> "PersistentStream":
+            """Open a new persistent stream, or resume one when ``resume_stream_id`` is set."""
+            ...
+
+        def __init__(
+            self,
+            host: str,
+            unity_catalog_url: str,
+            application_name: Optional[str] = None,
+            connection_per_stream: bool = True,
+            no_tls: bool = False,  # TESTING ONLY; requires the `testing` build feature
+        ) -> None:
             """
             Create a synchronous Zerobus SDK instance.
 
@@ -314,6 +485,8 @@ class sync:
                 application_name: Optional caller identifier (conventionally
                     "<product>/<version>") appended to the HTTP user-agent header on
                     gRPC requests toward the Zerobus server.
+                connection_per_stream: Whether each JSON/protobuf stream gets a
+                    dedicated gRPC connection. Defaults to True.
             """
             ...
 
@@ -361,6 +534,78 @@ class sync:
             Args:
                 table_properties: Table properties
                 headers_provider: Custom headers provider
+                options: Optional configuration options
+
+            Returns:
+                A new ZerobusStream
+            """
+            ...
+
+        def create_stream_pat(
+            self,
+            table_properties: TableProperties,
+            token: str,
+            options: Optional[StreamConfigurationOptions] = None,
+        ) -> "ZerobusStream":
+            """
+            Create a new stream authenticated with a Databricks personal access token.
+
+            Private Preview: PAT authentication for Zerobus requires server-side
+            enablement.
+
+            Args:
+                table_properties: Table properties
+                token: Personal access token created with the ``zerobus`` API scope
+                    in the workspace the Zerobus endpoint belongs to; must be non-empty
+                options: Optional configuration options
+
+            Returns:
+                A new ZerobusStream
+            """
+            ...
+
+        def create_stream_no_auth(
+            self,
+            table_properties: TableProperties,
+            options: Optional[StreamConfigurationOptions] = None,
+        ) -> "ZerobusStream":
+            """
+            TESTING ONLY: create a new stream that sends no authentication headers.
+
+            For the conformance harness against a local mock; never use it against a
+            real endpoint. Raises ``ValueError`` unless the wheel was built with
+            ``--features testing``.
+
+            Args:
+                table_properties: Table properties
+                options: Optional configuration options
+
+            Returns:
+                A new ZerobusStream
+            """
+            ...
+
+        def create_stream_federated(
+            self,
+            table_properties: TableProperties,
+            idp_supplier: IdpSupplier,
+            databricks_client_id: Optional[str] = None,
+            options: Optional[StreamConfigurationOptions] = None,
+        ) -> "ZerobusStream":
+            """
+            Create a new stream with external-IdP federation (RFC 8693 token exchange).
+
+            Args:
+                table_properties: Table properties
+                idp_supplier: Short-lived supplier handle, rebuilt per create_stream
+                    (so it binds to this SDK's event loop and sync/async policy); the
+                    cache identity carried on the FederatedToken partitions the
+                    account-level token cache. The supplier carries a GC-visible
+                    holder for the callback (and any async context) that it references
+                    only weakly; the stream takes the sole retained strong reference,
+                    so a self-referential owner/stream/callback cycle stays collectable
+                databricks_client_id: Service principal client_id for workload
+                    identity federation, or None for account-level federation
                 options: Optional configuration options
 
             Returns:
@@ -454,10 +699,68 @@ class aio:
             """Get the number of unacknowledged records."""
             ...
 
+    class PersistentStream:
+        """A durable, recoverable ingestion stream (Eos).
+
+        Create or resume one with ``ZerobusSdk.persistent_stream_builder()``. Ingest in a loop,
+        then call ``flush()`` once to confirm the batch.
+        """
+
+        @property
+        def stream_id(self) -> Optional[str]:
+            """The durable stream identity. Persist it to resume the stream later."""
+            ...
+
+        @property
+        def resume_watermark(self) -> Optional[int]:
+            """The offset the server had committed when the stream opened, or ``None`` if nothing
+            was committed yet (always ``None`` for a new stream)."""
+            ...
+
+        @property
+        def is_closed(self) -> bool:
+            """Whether the stream is closed. A close that is in progress counts as closed."""
+            ...
+
+        async def ingest_record_offset(self, payload: Any) -> int:
+            """Queue a record and return its offset. Does not wait for the acknowledgment."""
+            ...
+
+        async def ingest_records_offset(self, payloads: Any) -> Optional[int]:
+            """Queue a batch and return one offset for it, or ``None`` for an empty batch."""
+            ...
+
+        async def wait_for_offset(self, offset: int) -> None:
+            """Wait until the server acknowledges ``offset``."""
+            ...
+
+        async def flush(self) -> None:
+            """Wait until the server acknowledges all pending records."""
+            ...
+
+        async def close(self) -> None:
+            """Flush pending records and close the stream."""
+            ...
+
     class ZerobusSdk:
         """Main entry point for asynchronous Zerobus ingestion."""
 
-        def __init__(self, host: str, unity_catalog_url: str, application_name: Optional[str] = None) -> None:
+        async def open_persistent_stream(
+            self,
+            table_properties: TableProperties,
+            settings: PersistentStreamSettings,
+            resume_stream_id: Optional[str] = None,
+        ) -> "PersistentStream":
+            """Open a new persistent stream, or resume one when ``resume_stream_id`` is set."""
+            ...
+
+        def __init__(
+            self,
+            host: str,
+            unity_catalog_url: str,
+            application_name: Optional[str] = None,
+            connection_per_stream: bool = True,
+        ) -> None:
             """
             Create an asynchronous Zerobus SDK instance.
 
@@ -467,6 +770,8 @@ class aio:
                 application_name: Optional caller identifier (conventionally
                     "<product>/<version>") appended to the HTTP user-agent header on
                     gRPC requests toward the Zerobus server.
+                connection_per_stream: Whether each JSON/protobuf stream gets a
+                    dedicated gRPC connection. Defaults to True.
             """
             ...
 
@@ -521,6 +826,57 @@ class aio:
             """
             ...
 
+        async def create_stream_pat(
+            self,
+            table_properties: TableProperties,
+            token: str,
+            options: Optional[StreamConfigurationOptions] = None,
+        ) -> "ZerobusStream":
+            """
+            Create a new stream authenticated with a Databricks personal access token.
+
+            Private Preview: PAT authentication for Zerobus requires server-side
+            enablement.
+
+            Args:
+                table_properties: Table properties
+                token: Personal access token created with the ``zerobus`` API scope
+                    in the workspace the Zerobus endpoint belongs to; must be non-empty
+                options: Optional configuration options
+
+            Returns:
+                A new ZerobusStream
+            """
+            ...
+
+        async def create_stream_federated(
+            self,
+            table_properties: TableProperties,
+            idp_supplier: IdpSupplier,
+            databricks_client_id: Optional[str] = None,
+            options: Optional[StreamConfigurationOptions] = None,
+        ) -> "ZerobusStream":
+            """
+            Create a new stream with external-IdP federation (RFC 8693 token exchange).
+
+            Args:
+                table_properties: Table properties
+                idp_supplier: Short-lived supplier handle, rebuilt per create_stream
+                    (so it binds to this SDK's event loop and sync/async policy); the
+                    cache identity carried on the FederatedToken partitions the
+                    account-level token cache. The supplier carries a GC-visible
+                    holder for the callback (and any async context) that it references
+                    only weakly; the stream takes the sole retained strong reference,
+                    so a self-referential owner/stream/callback cycle stays collectable
+                databricks_client_id: Service principal client_id for workload
+                    identity federation, or None for account-level federation
+                options: Optional configuration options
+
+            Returns:
+                A new ZerobusStream
+            """
+            ...
+
         async def recreate_stream(self, old_stream: "ZerobusStream") -> "ZerobusStream":
             """
             Recreate a closed stream with the same configuration.
@@ -533,9 +889,18 @@ class aio:
             """
             ...
 
-# =============================================================================
-# ARROW (EXPERIMENTAL)
-# =============================================================================
+    @staticmethod
+    async def get_token(
+        workspace_url: str,
+        table_name: str,
+        client_id: str,
+        client_secret: str,
+        workspace_id: str,
+    ) -> Tuple[str, Optional[int]]:
+        """Backs ``zerobus.sdk.aio.get_token``; returns ``(access_token, expires_at_unix_ms)``."""
+        ...
+
+# Arrow Flight
 
 class arrow:
     """Arrow Flight support submodule."""
@@ -544,13 +909,13 @@ class arrow:
         """Arrow IPC compression codec."""
 
         NONE: "IPCCompression"
-        """No compression (default)."""
+        """No compression."""
 
         LZ4_FRAME: "IPCCompression"
         """LZ4 frame compression."""
 
         ZSTD: "IPCCompression"
-        """Zstandard compression."""
+        """Zstandard compression (default)."""
 
     class ArrowStreamConfigurationOptions:
         """Configuration options for Arrow Flight streams."""
@@ -559,16 +924,44 @@ class arrow:
         """Maximum number of batches in-flight (pending acknowledgment). Default: 1000"""
 
         recovery: bool
-        """Enable automatic stream recovery on retryable failures. Default: True"""
+        """Enable reconnects after an established stream is lost. When create_retries is
+        None, this also determines whether the first open is retried. Default: True"""
 
         recovery_timeout_ms: int
         """Timeout per recovery attempt in milliseconds. Default: 15000"""
 
         recovery_backoff_ms: int
-        """Backoff between recovery attempts in milliseconds. Default: 2000"""
+        """Base backoff between stream creation and recovery retries in milliseconds.
+
+        Each wait is this value plus random jitter of up to the same amount, so it lies
+        between this value and twice this value. A longer server RetryInfo delay, or a
+        token endpoint's Retry-After after a 408 or 429 (honored up to 60 s), takes the
+        place of this value in both, so a 60 s delay waits 60 to 120 s. A value of 0
+        retries immediately unless the server sends such a delay. A
+        server-initiated stream rotation is not a failure: its reconnect waits only a
+        random 0 to 250 ms, at most this value.
+        Default: 2000
+        """
 
         recovery_retries: int
-        """Maximum recovery retry attempts. Default: 4"""
+        """Maximum reconnect attempts after an established stream is lost. While create_retries is None, also bounds first-open retries when recovery is enabled. Default: 4"""
+
+        create_retries: Optional[int]
+        """Maximum retries for a first open, or None to follow recovery_retries.
+
+        First opens include create_arrow_stream() and recreate_arrow_stream(). The
+        corresponding regular stream and builder options apply to stream creation and
+        recreation and persistent build() and resume(). None: the first open is retried up
+        to recovery_retries times when recovery is True, and not at all when recovery is
+        False. An integer n from 0 to 4294967295 retries the first open up to n times
+        regardless of recovery; other non-retryable errors are not retried. While the
+        first open has at least one retry, one auth rejection is retried once after the
+        credential is refreshed (not with a personal access token, which can't be
+        refreshed), and that retry uses one of the retries; with 0 an auth rejection is
+        not retried. Reconnects still follow recovery and recovery_retries.
+        A non-integer value, including bool, raises TypeError; an integer outside that
+        range raises ValueError. Default: None
+        """
 
         server_lack_of_ack_timeout_ms: int
         """Server acknowledgment timeout in milliseconds. Default: 60000"""
@@ -580,7 +973,14 @@ class arrow:
         """Connection establishment timeout in milliseconds. Default: 30000"""
 
         ipc_compression: "arrow.IPCCompression"
-        """IPC compression codec. Default: IPCCompression.None"""
+        """IPC compression codec. Default: IPCCompression.ZSTD"""
+
+        stream_paused_max_wait_time_ms: Optional[int]
+        """Maximum ACK-wait cap during server-initiated graceful rotation.
+        None uses the server grace period available after reserving bounded
+        transport-cleanup time, 0 skips ACK waiting, and positive values cap the
+        ACK wait at min(value, remaining grace) milliseconds. Bounded transport
+        cleanup still runs when ACK waiting is skipped. Default: None"""
 
         def __init__(
             self,
@@ -594,6 +994,8 @@ class arrow:
             flush_timeout_ms: int = 300000,
             connection_timeout_ms: int = 30000,
             ipc_compression: "arrow.IPCCompression" = ...,
+            stream_paused_max_wait_time_ms: Optional[int] = None,
+            create_retries: Optional[int] = None,
         ) -> None: ...
         def __repr__(self) -> str: ...
 

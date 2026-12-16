@@ -3,9 +3,6 @@ package com.databricks.zerobus;
 /**
  * Configuration options for Arrow Flight streams.
  *
- * <p><b>Beta:</b> Arrow Flight ingestion is in Beta. The API is stabilising but may still change
- * before reaching GA.
- *
  * <p>This class provides settings to control Arrow Flight stream behavior including performance
  * tuning, recovery, and connection management.
  *
@@ -20,7 +17,7 @@ package com.databricks.zerobus;
  * }</pre>
  *
  * @see ZerobusArrowStream
- * @see ZerobusSdk#createArrowStream
+ * @see ZerobusSdk#streamBuilder()
  */
 public class ArrowStreamConfigurationOptions {
 
@@ -32,7 +29,7 @@ public class ArrowStreamConfigurationOptions {
   private long serverLackOfAckTimeoutMs = 60000;
   private long flushTimeoutMs = 300000;
   private long connectionTimeoutMs = 30000;
-  private IPCCompressionType ipcCompression = IPCCompressionType.NONE;
+  private IPCCompressionType ipcCompression = IPCCompressionType.ZSTD;
   private long streamPausedMaxWaitTimeMs = -1;
 
   private ArrowStreamConfigurationOptions() {}
@@ -94,7 +91,17 @@ public class ArrowStreamConfigurationOptions {
   }
 
   /**
-   * Returns the backoff delay between recovery attempts.
+   * Returns the base backoff delay between retry attempts.
+   *
+   * <p>This is the base delay before retrying stream creation or recovery. The SDK waits at least
+   * this long. Each wait is this value plus random jitter of up to the same amount, so it lies
+   * between this value and twice this value. A longer server RetryInfo delay, or a token endpoint's
+   * {@code Retry-After} after a 408 or 429 (honored up to 60 s), takes the place of this value in
+   * both, so a 60 s delay waits 60 to 120 s. A value of 0 retries immediately unless the server
+   * sends such a delay.
+   *
+   * <p>A server-initiated stream rotation is not a failure: its reconnect waits only a random 0 to
+   * 250 ms, at most this value.
    *
    * @return the recovery backoff delay in milliseconds
    */
@@ -179,7 +186,7 @@ public class ArrowStreamConfigurationOptions {
    *   <li>serverLackOfAckTimeoutMs: 60000
    *   <li>flushTimeoutMs: 300000
    *   <li>connectionTimeoutMs: 30000
-   *   <li>ipcCompression: {@link IPCCompressionType#NONE}
+   *   <li>ipcCompression: {@link IPCCompressionType#ZSTD}
    *   <li>streamPausedMaxWaitTimeMs: -1 (wait full server duration)
    * </ul>
    *
@@ -254,7 +261,17 @@ public class ArrowStreamConfigurationOptions {
     }
 
     /**
-     * Sets the backoff delay between recovery attempts.
+     * Sets the base backoff delay between retry attempts.
+     *
+     * <p>This is the base delay before retrying stream creation or recovery. The SDK waits at least
+     * this long. Each wait is this value plus random jitter of up to the same amount, so it lies
+     * between this value and twice this value. A longer server RetryInfo delay, or a token
+     * endpoint's {@code Retry-After} after a 408 or 429 (honored up to 60 s), takes the place of
+     * this value in both, so a 60 s delay waits 60 to 120 s. A value of 0 retries immediately
+     * unless the server sends such a delay.
+     *
+     * <p>A server-initiated stream rotation is not a failure: its reconnect waits only a random 0
+     * to 250 ms, at most this value.
      *
      * @param recoveryBackoffMs the recovery backoff delay in milliseconds
      * @return this builder for method chaining
@@ -315,17 +332,17 @@ public class ArrowStreamConfigurationOptions {
      * <p>Compression reduces network bandwidth at the cost of CPU. Supported codecs:
      *
      * <ul>
-     *   <li>{@link IPCCompressionType#NONE} - No compression (default)
+     *   <li>{@link IPCCompressionType#NONE} - No compression
      *   <li>{@link IPCCompressionType#LZ4_FRAME} - LZ4 frame compression
-     *   <li>{@link IPCCompressionType#ZSTD} - Zstandard compression
+     *   <li>{@link IPCCompressionType#ZSTD} - Zstandard compression (default)
      * </ul>
      *
-     * @param ipcCompression the compression type to use
+     * @param ipcCompression the compression type to use, or {@code null} for the default
      * @return this builder for method chaining
      */
     public ArrowStreamConfigurationOptionsBuilder setIpcCompression(
         IPCCompressionType ipcCompression) {
-      this.ipcCompression = ipcCompression != null ? ipcCompression : IPCCompressionType.NONE;
+      this.ipcCompression = ipcCompression != null ? ipcCompression : defaults.ipcCompression;
       return this;
     }
 

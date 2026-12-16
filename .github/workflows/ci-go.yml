@@ -3,10 +3,10 @@ name: Go CI
 on:
   workflow_call:
     inputs:
-      use_local_sdk:
-        description: 'Override databricks-zerobus-ingest-sdk with the local path dep (for integration testing unreleased Rust changes)'
+      run_published_artifact_tests:
+        description: 'Run smoke tests that download and consume published FFI artifacts'
         type: boolean
-        default: false
+        default: true
 
 jobs:
   fmt:
@@ -139,10 +139,6 @@ jobs:
         if: runner.os == 'Windows'
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
 
-      - name: Patch Rust workspace to use local SDK
-        if: inputs.use_local_sdk
-        run: printf '\n[patch.crates-io]\ndatabricks-zerobus-ingest-sdk = { path = "sdk" }\n' >> ../rust/Cargo.toml
-
       - name: Build Rust FFI
         run: make build-rust
 
@@ -156,8 +152,7 @@ jobs:
         run: make examples
 
   user-experience:
-    # Skip when testing local SDK — this job tests the published release download flow
-    if: ${{ !inputs.use_local_sdk }}
+    if: inputs.run_published_artifact_tests
     strategy:
       fail-fast: false
       matrix:
@@ -214,6 +209,10 @@ jobs:
 
       - name: Test JSON batch example builds
         working-directory: go/examples/json/batch
+        run: go build -v
+
+      - name: Test JSON persistent example builds
+        working-directory: go/examples/json/persistent
         run: go build -v
 
       - name: Test Proto single example builds

@@ -32,7 +32,7 @@ public class StreamConfigurationOptions {
   private boolean recovery = true;
   private int recoveryTimeoutMs = 15000;
   private int recoveryBackoffMs = 2000;
-  private int recoveryRetries = 3;
+  private int recoveryRetries = 4;
   private int flushTimeoutMs = 300000;
   private int serverLackOfAckTimeoutMs = 60000;
   private Optional<Consumer<IngestRecordResponse>> ackCallback = Optional.empty();
@@ -98,10 +98,14 @@ public class StreamConfigurationOptions {
   }
 
   /**
-   * Returns the backoff delay between recovery attempts.
+   * Returns the base backoff delay between retry attempts.
    *
-   * <p>This is the delay to wait between consecutive recovery attempts when automatic recovery is
-   * enabled.
+   * <p>This is the base delay before retrying stream creation or recovery. The SDK waits at least
+   * this long. Each wait is this value plus random jitter of up to the same amount, so it lies
+   * between this value and twice this value. A longer server RetryInfo delay, or a token endpoint's
+   * {@code Retry-After} after a 408 or 429 (honored up to 60 s), takes the place of this value in
+   * both, so a 60 s delay waits 60 to 120 s. A value of 0 retries immediately unless the server
+   * sends such a delay.
    *
    * @return the recovery backoff delay in milliseconds
    */
@@ -182,7 +186,7 @@ public class StreamConfigurationOptions {
    *   <li>recovery: true
    *   <li>recoveryTimeoutMs: 15000
    *   <li>recoveryBackoffMs: 2000
-   *   <li>recoveryRetries: 3
+   *   <li>recoveryRetries: 4
    *   <li>flushTimeoutMs: 300000
    *   <li>serverLackOfAckTimeoutMs: 60000
    *   <li>ackCallback: empty
@@ -283,14 +287,17 @@ public class StreamConfigurationOptions {
     }
 
     /**
-     * Sets the backoff delay between recovery attempts.
+     * Sets the base backoff delay between retry attempts.
      *
-     * <p>This is the delay to wait between consecutive recovery attempts when automatic recovery is
-     * enabled.
+     * <p>This is the base delay before retrying stream creation or recovery. The SDK waits at least
+     * this long. Each wait is this value plus random jitter of up to the same amount, so it lies
+     * between this value and twice this value. A longer server RetryInfo delay, or a token
+     * endpoint's {@code Retry-After} after a 408 or 429 (honored up to 60 s), takes the place of
+     * this value in both, so a 60 s delay waits 60 to 120 s. A value of 0 retries immediately
+     * unless the server sends such a delay.
      *
      * @param recoveryBackoffMs the recovery backoff delay in milliseconds
      * @return this builder for method chaining
-     * @throws IllegalArgumentException if recoveryBackoffMs is less than 0
      */
     public StreamConfigurationOptionsBuilder setRecoveryBackoffMs(int recoveryBackoffMs) {
       this.recoveryBackoffMs = recoveryBackoffMs;

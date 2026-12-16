@@ -1,5 +1,403 @@
 # Version changelog
 
+## Release v1.10.0
+
+### Major Changes
+
+- This version requires a `libzerobus_jni` built from the same release. If you
+  load the library from `java.library.path`, rebuild it before you upgrade. The
+  SDK rejects an older library when it loads.
+
+### New Features and Improvements
+
+- Added persistent (Eos) streams *(in development)*. Call
+  `ZerobusSdk.persistentStreamBuilder()`, select `json()` or
+  `compiledProto(descriptorProto)`, and then call `build()` to open a new
+  stream or `resume(streamId)` to reconnect to an existing one, also from a new
+  process. The server records the stream's identity and committed offset.
+  `ZerobusPersistentJsonStream` and `ZerobusPersistentProtoStream` have the
+  same ingest methods as the ephemeral streams, plus `getStreamId()` and
+  `getResumeWatermark()`, which is the offset the server had committed when the
+  stream opened. Persistent streams support OAuth and a custom
+  `HeadersProvider`; they do not support Arrow Flight, Avro, or external-IdP
+  federation. The API can change in a minor release. See
+  `examples/json/PersistentStreamExample.java`.
+
+- Behavior change (no API change): stream creation and recovery retries now wait
+  `recoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
+  `recoveryBackoffMs` interval. The wait is never shorter than `recoveryBackoffMs`; with
+  the default 2 s it is 2–4 s per retry. If the server rejects a stream with
+  ResourceExhausted and sends a RetryInfo delay, the retry waits at least that delay,
+  plus jitter. Recovery of a gRPC stream after a failure also waits once before its
+  first reconnect (2–4 s by default), so streams the server drops together don't
+  reconnect together. A gRPC stream that ends cleanly from the server reconnects
+  immediately; an Arrow Flight rotation that winds down cleanly waits only 0–250 ms.
+
+  With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
+  stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
+  window close to the previous one, lower `recoveryRetries`.
+- Added personal access token (PAT) authentication (Private Preview). PAT
+  authentication for Zerobus requires server-side enablement. Call
+  `StreamBuilder.personalAccessToken(String)` with a PAT created with the
+  `zerobus` API scope in the workspace that the Zerobus endpoint belongs to. The
+  SDK sends it as a bearer token when it creates or recovers a stream and never
+  exchanges, caches, or refreshes it, so once it expires or is revoked, creating
+  or recovering a stream fails with `NonRetriableException`. Works with JSON,
+  protobuf, and Avro streams, and `recreateStream` reuses the stream's token.
+  Arrow Flight streams do not support it yet: `ArrowStreamBuilder.build()`
+  throws `IllegalStateException`. See `examples/json/PatAuthExample.java`.
+
+- `ZerobusSdk.getToken()` returns the table-scoped OAuth token the SDK uses for its
+  streams, with its expiry, to authenticate Zerobus' other [API
+  protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
+  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
+
+### Bug Fixes
+
+### Documentation
+
+### Internal Changes
+
+- The JNI library enables the Rust SDK's `eos` feature and adds the native
+  methods for persistent streams. The native ABI version is now 4.
+- Native ABI version 4 also covers the new `nativeGetToken` method. Release a
+  `jni/v*` build from this source before the Java release, and rebuild any
+  laptop-built macOS dylibs that `release-java.yml` imports through
+  `macos-binaries-release`.
+- The JNI crate now enables the Rust SDK's `pat-auth` feature (Private
+  Preview), so every `libzerobus_jni` build includes PAT authentication. Its
+  native method is part of native ABI version 4.
+
+### Breaking Changes
+
+### Deprecations
+
+### API Changes
+
+- Add static `ZerobusSdk.getToken(String workspaceUrl, String tableName, String clientId,
+  String clientSecret, String workspaceId)` and the `OAuthToken` class
+  (`getAccessToken()`, `getExpiresAt()`), whose `toString()` redacts the access token.
+- New public API (Private Preview): `StreamBuilder.personalAccessToken(String)`.
+
+## Release v1.9.0
+
+### Major Changes
+
+- This version requires a `libzerobus_jni` built from the same release, even if
+  you don't use federated auth. If you load the library from
+  `java.library.path`, rebuild it before upgrading: the SDK tries that path
+  first and fails to load an older library instead of falling back to the
+  bundled one.
+
+### New Features and Improvements
+
+- Added external-IdP token federation (for example Microsoft Entra ID). Call
+  `StreamBuilder.federatedAuth(FederatedToken)` to authenticate without a
+  Databricks OAuth secret. The SDK exchanges the token from your
+  `IdpTokenSupplier` for a Zerobus-scoped Databricks token (RFC 8693 token
+  exchange), caches it, and refreshes it before it expires. Use
+  `FederatedToken.accountLevel(supplier)` for account-level federation, or
+  `FederatedToken.workloadIdentity(supplier, clientId)` for workload identity
+  federation as a service principal. Works with JSON, protobuf, Avro, and Arrow
+  streams, and `recreateStream` reuses the stream's `FederatedToken`. See
+  `examples/json/FederatedAuthExample.java`.
+- The regular JAR now works with an application-supplied protobuf-java runtime, tested with 3.25.9
+  and 4.33.0. Declare `protobuf-java` in your own build file, and put `slf4j-api` on the classpath
+  through an SLF4J implementation rather than declaring it directly. The regular JAR's POM does not
+  declare either library. The fat JAR still bundles protobuf-java 4.33.0.
+- Add `ZerobusSdk.builder()` returning a `ZerobusSdkBuilder`, which sets the endpoints, application
+  name, connection mode, and TLS options. The existing `ZerobusSdk` constructors still work and
+  keep their defaults.
+- Add `TlsOptions` to configure TLS: trust only the CA certificates you add
+  (`trustSystemRoots(false)`), add CA certificates as PEM text or as files, present a client
+  certificate for mutual TLS as PEM text or as files, and override the server domain name.
+  Certificate files are read on each new connection, so rotated files take effect without a restart.
+  Previously the SDK always used the operating system's CA certificates. These settings apply to the
+  Zerobus gRPC connection only. OAuth and federated token requests to the workspace URL trust the
+  operating system's CA certificates and the SDK's bundled public roots, ignore TlsOptions, and
+  present no client certificate.
+- `HeadersProvider` header names ending in `-bin` are now accepted. The value must be the standard
+  base64 encoding of the bytes, and the SDK sends the decoded bytes as binary gRPC metadata. Names
+  beginning with `grpc-` and ending in `-bin` are reserved and rejected.
+
+### Bug Fixes
+
+- Fix `AckCallback` notifications being silently dropped after a callback throws. An exception from `onAck` or `onError` was left pending on the SDK thread that ran the callback, so every later callback on that thread, including callbacks of other streams, failed without reaching Java. The exception is now cleared and normally logged at ERROR level with its stack trace through the SDK's SLF4J logger (visible when an SLF4J binding is configured; if logging itself fails, the exception is dropped), and later callbacks are delivered. Callbacks also no longer leave the thrown exception and the `onError` message referenced by native code after they return.
+- Fix the JVM aborting when the native library panics. A panic reaching the JNI boundary aborted the whole process. A panic during a native method call now surfaces as a `NonRetriableException`, and a panic while the library loads makes `System.load` fail with `UnsatisfiedLinkError`.
+- Calling a blocking SDK or stream method, such as `flush()`, `close()`, `waitForOffset()`, or `isClosed()`, from an `AckCallback` now throws `IllegalStateException`. Previously it aborted the JVM. Hand such work to another thread instead.
+
+### Documentation
+
+- Built on Rust SDK 3.3.0. Wrapper-facing notes for that core are in
+  `rust/CHANGELOG.md` and https://github.com/databricks/zerobus-sdk/releases/tag/rust/v3.3.0.
+- Documented the GCP workspace URL and Zerobus endpoint formats. The formats for
+  AWS, Azure, and GCP now live in one [connection URL
+  table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id),
+  and this SDK's README, examples, proto generator docs, and API docs link to it
+  instead of repeating cloud-specific URLs.
+
+### Internal Changes
+
+- Bumped the native JNI ABI version to 3 for the new federated stream-creation
+  methods and the TLS-options constructor. Release a `jni/v*` build from this
+  source before the Java release, and rebuild any laptop-built macOS dylibs that
+  `release-java.yml` imports through `macos-binaries-release`.
+
+### Breaking Changes
+
+### Deprecations
+
+### API Changes
+
+- The JAR now includes the generated `InsertRecordsRequest` and
+  `InsertRecordsResponse` classes from the shared service proto. They are wire
+  types, not a supported API.
+- New public API: `ZerobusSdk.builder()` returning `ZerobusSdkBuilder`; `TlsOptions` and
+  `TlsOptions.Builder` (created with `TlsOptions.builder()`). `ZerobusSdkBuilder.tlsOptions(...)` takes
+  a `TlsOptions`.
+
+## Release v1.8.1
+
+### Major Changes
+
+### New Features and Improvements
+
+### Bug Fixes
+
+### Documentation
+
+- Built on Rust SDK 3.1.0. Wrapper-facing notes for that core are in
+  `rust/CHANGELOG.md` and https://github.com/databricks/zerobus-sdk/releases/tag/rust/v3.1.0.
+
+### Internal Changes
+
+- Bump `central-publishing-maven-plugin` from 0.11.0 to 0.12.0 so the Maven
+  Central deployment bundle no longer includes Maven 3.10 local-repository
+  files that caused Central to reject the upload.
+- Set the JNI crate version to 1.8.1 so the wire user-agent is
+  `zerobus-sdk-java/1.8.1`.
+
+### Breaking Changes
+
+### Deprecations
+
+### API Changes
+
+## Release v1.8.0
+
+### Major Changes
+
+### New Features and Improvements
+
+- Arrow Flight streams now compress IPC payloads with ZSTD by default.
+  `ArrowStreamConfigurationOptions.ipcCompression()` defaults to `IPCCompressionType.ZSTD` instead
+  of `IPCCompressionType.NONE`, and `setIpcCompression(null)` now resets it to that default. To keep
+  sending uncompressed payloads, pass `IPCCompressionType.NONE` to `ipcCompression(...)` or
+  `setIpcCompression(...)`.
+- Add Avro record format (Beta) via `streamBuilder().avro(schemaJson)`, producing a
+  `ZerobusAvroStream`. Ingest `GenericRecord` objects (encoded against the writer schema) or
+  pre-encoded Avro datums (`byte[]`), one at a time or in batches. Ingesting record objects requires
+  Java 11+ and the `org.apache.avro:avro` dependency (supplied by the caller, like `arrow-vector`);
+  the pre-encoded `byte[]` path and the rest of the SDK run on Java 8. A record's schema must match
+  the writer schema (field order and namespace matter; metadata is ignored), and encode failures are
+  non-retriable. See the README for the Java value each Avro type expects.
+
+### Bug Fixes
+
+### Documentation
+
+- Built on Rust SDK 3.0.0. Wrapper-facing notes for that core are in
+  `rust/CHANGELOG.md` and https://github.com/databricks/zerobus-sdk/releases/tag/rust/v3.0.0.
+  Rust 3.0.0 breaking changes (Arrow 60 type mixing, `tonic` types leaving the
+  public API, `TlsConfig`, generated gRPC types, and `EncodedBatch` storage)
+  do not change the Java public API.
+
+### Internal Changes
+
+- Set the JNI crate version to 1.8.0 so the wire user-agent is
+  `zerobus-sdk-java/1.8.0`.
+
+### Breaking Changes
+
+### Deprecations
+
+- `EncodedBatch(List<byte[]>, boolean)` — use `EncodedBatch(List<byte[]>, RecordFormat)` instead; the
+  boolean cannot represent the Avro format (it maps `false` to Protocol Buffers).
+
+### API Changes
+
+- New public API: `RecordFormat` enum; `EncodedBatch.getFormat()` and the
+  `EncodedBatch(List<byte[]>, RecordFormat)` constructor; and `ZerobusSdk.recreateStream(ZerobusAvroStream)`.
+
+## Release v1.7.0
+
+### Major Changes
+
+### New Features and Improvements
+
+- JSON and protobuf streams now use a dedicated gRPC connection by default.
+  New `ZerobusSdk` constructor overloads accept a `connectionPerStream`
+  boolean; pass `false` to share one HTTP/2 connection across streams.
+
+### Bug Fixes
+
+### Documentation
+
+- Built on Rust SDK 2.9.0. Wrapper-facing notes for that core are in
+  `rust/CHANGELOG.md` and https://github.com/databricks/zerobus-sdk/releases/tag/rust/v2.9.0.
+
+### Internal Changes
+
+### Breaking Changes
+
+### Deprecations
+
+### API Changes
+
+## Release v1.6.0
+
+### Major Changes
+
+### New Features and Improvements
+
+- Promoted Arrow Flight ingestion to general availability across its APIs,
+  documentation, and examples.
+
+### Bug Fixes
+
+### Documentation
+
+- Built on Rust SDK 2.8.0. Wrapper-facing notes for that core are in
+  `rust/CHANGELOG.md` and https://github.com/databricks/zerobus-sdk/releases/tag/rust/v2.8.0.
+
+### Internal Changes
+
+### Breaking Changes
+
+### Deprecations
+
+### API Changes
+
+## Release v1.5.0
+
+### Major Changes
+
+### New Features and Improvements
+
+### Bug Fixes
+
+### Documentation
+
+- Updated dependency snippets to version 1.4.0 and corrected README and example
+  code for stream cleanup, recreation, unique local variables, and a single
+  durability barrier after queued ingestion. Clarified that acknowledgment
+  callbacks fire once per logical ingest submission, including one callback per
+  batch ingest call.
+- Documented that published JARs support Java 8 while source builds need JDK 11,
+  that macOS JNI artifacts are not in the current release set, that
+  `recoveryRetries` defaults to 4, and that `flush()` waits for durability rather
+  than callback completion.
+- Maven Central snippets no longer tell users to redeclare compile-scope
+  transitives (`protobuf-java`, `slf4j-api`). Stream-builder examples use
+  try-with-resources. GenerateProto docs no longer claim STRUCT support, JAR
+  examples use `zerobus-ingest-sdk` 1.4.0, and proto examples generate
+  `AirQualityProto.java` with `protoc` instead of treating it as checked in.
+  Example README snippets and the JSON/proto `SingleRecordExample` programs
+  queue records or batches and call `flush()` once instead of
+  `waitForOffset()` after a single ingest.
+- Built on Rust SDK 2.7.1. Wrapper-facing notes for that core are in
+  `rust/CHANGELOG.md` and https://github.com/databricks/zerobus-sdk/releases/tag/rust/v2.7.1.
+
+### Internal Changes
+
+- Bumped `central-publishing-maven-plugin` from 0.5.0 to 0.11.0 so Maven Central
+  deploy can parse the Portal status response that now includes a `warnings` field.
+  0.5.0 crashed after a successful upload, which made the publisher job look failed
+  even when the bundle was already in the Portal.
+- The JNI and Java release workflows can optionally import laptop-built macOS
+  dylibs from a GitHub Release when CI has no macOS runners.
+
+### Breaking Changes
+
+### Deprecations
+
+### API Changes
+
+## Release v1.4.0
+
+### New Features and Improvements
+
+- Added `HeadersProvider` support to `StreamBuilder` for custom authentication on JSON, Protocol Buffer, and Arrow streams, including stream recreation and credential invalidation callbacks.
+
+### Bug Fixes
+
+- Arrow builders now reject unsupported ACK callbacks instead of silently
+  discarding them. Configuring `ackCallback` before calling `ArrowStreamBuilder.build()`
+  throws `IllegalStateException`.
+- Fixed proto, JSON, and Arrow stream recovery losing unacknowledged data during `close()`. Closed
+  native streams now remain available until Java has cached their recovery records or batches, and
+  recreation releases retained source streams after copying their recovery data. Failed recreation
+  attempts also release their temporary native streams.
+
+### API Changes
+
+- Added `HeadersProvider` and `StreamBuilder.headersProvider()` for custom authentication.
+
+## Release v1.3.0
+
+### New Features and Improvements
+
+- Built on Rust SDK 2.3.1: the JNI layer (`rust/jni/`) now depends on
+  `databricks-zerobus-ingest-sdk = "2.3.1"` (was 2.0.1).
+- Added native library support for Linux musl (Alpine) on x86_64 and aarch64. The libc flavor is detected automatically at runtime; override with `-Dzerobus.libc=musl|glibc`.
+- Added `ZerobusSdk.streamBuilder()`, a fluent builder for creating streams that mirrors the Rust SDK's `stream_builder()`. It supports JSON, Protocol Buffer, and Arrow Flight streams through a single chainable API and is now the recommended way to create streams. See `StreamBuilder`.
+- `ZerobusSdk` now has a three-argument constructor accepting an optional `applicationName`
+  parameter. When set, it is appended to the HTTP `user-agent` header on gRPC requests to the
+  Zerobus service (it is not sent on requests to the login service that mint the OAuth token),
+  so callers can be identified in server-side telemetry. The wire value becomes
+  `zerobus-sdk-java/<version> <applicationName>` (e.g. `zerobus-sdk-java/1.3.0 my-app/1.0`).
+  The existing two-argument constructor is unchanged.
+
+### Bug Fixes
+
+- Lowered the glibc baseline for bundled Java JNI Linux artifacts to glibc 2.26, enabling the
+  standard Java SDK JAR to run on Amazon Linux 2 environments such as Mule Runtime 4.11.6e without
+  requiring customers to rebuild the native library.
+- Fixed the `GenerateProto` tool rejecting `VARIANT` columns with `Unsupported column type` (and `Unsupported array/map element type` when nested). `VARIANT` now maps to `string` (unshredded JSON-encoded text) at the top level and inside `ARRAY`/`MAP`, matching the other SDKs.
+- Fixed the default `recoveryRetries`, which was `3` instead of the `4` used by the Rust core and every other SDK (Go, TypeScript, C++). A stream left with the default now makes 4 recovery attempts on transient failures instead of 3, matching the documented cross-SDK behavior. Callers that set `recoveryRetries` explicitly are unaffected. (#438)
+
+### Documentation
+
+- Reworked README and Javadoc to steer users toward the high-throughput ingestion pattern: ingest with `ingestRecordOffset()` in a loop without waiting, then `flush()` (or `waitForOffset()` on the last offset) once. Added a performance callout warning against waiting for an acknowledgment after every record, documented `AckCallback` as the non-blocking alternative, and rewrote the Quick Start example to use the offset-based API instead of the deprecated `ingestRecord().join()` loop.
+
+### Internal Changes
+
+- The Java SDK now generates its protobuf classes from the canonical `rust/sdk/zerobus_service.proto` instead of a local copy under `src/main/proto/`. This reconciles schema drift: the generated classes now include the batch-ingest messages (`JsonRecordBatch`, `ProtoEncodedRecordBatch`, `IngestRecordBatchRequest`) that the canonical schema already defined. Purely additive — no change to the hand-written `com.databricks.zerobus` public API, and batch ingestion (`ingestRecordsOffset`) already worked via the JNI boundary.
+- Added a `maven-enforcer-plugin` rule that fails `mvn package`/`install`/`deploy`
+  if the JNI native libraries (`linux-x86_64`, `linux-aarch64`,
+  `linux-musl-x86_64`, `linux-musl-aarch64`, `windows-x86_64`) aren't staged
+  under `src/main/resources/native/`. v1.2.0 was published with an empty JAR
+  because the release pipeline ran `mvn deploy` on a fresh checkout without
+  staging natives; this guard makes that failure mode impossible going forward.
+  Local Java-only builds that don't need packaged natives can skip this specific
+  rule with `-Dzerobus.skipNativeLibCheck=true`.
+
+### Deprecations
+
+- Deprecated `ZerobusSdk.createJsonStream`, `ZerobusSdk.createProtoStream`, and
+  `ZerobusSdk.createArrowStream` (all overloads) in favor of `ZerobusSdk.streamBuilder()`. The
+  deprecated methods continue to work unchanged and are scheduled for removal in the next major
+  release.
+
+### API Changes
+
+- Added `StreamBuilder` and its typed sub-builders (`StreamBuilder.JsonStreamBuilder`,
+  `StreamBuilder.ProtoStreamBuilder`, `StreamBuilder.ArrowStreamBuilder`), returned by
+  `ZerobusSdk.streamBuilder()`.
+- Added a three-argument `ZerobusSdk(String serverEndpoint, String unityCatalogEndpoint, String
+  applicationName)` constructor. The existing two-argument constructor delegates to it with a
+  `null` application name.
+
 ## Release v1.2.0
 
 ### New Features and Improvements

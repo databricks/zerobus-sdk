@@ -1,6 +1,7 @@
 # Zerobus SDK Examples
 
-This directory contains runnable example applications demonstrating both synchronous and asynchronous usage of the Zerobus Ingest SDK for Python, with examples for both both record type modes: **protobuf** and **JSON**.
+This directory contains runnable synchronous and asynchronous examples for Protobuf,
+JSON, Avro, and Arrow Flight ingestion with the Zerobus Ingest SDK for Python.
 
 For complete SDK documentation including installation, API reference, and configuration details, see the [main README](../README.md).
 
@@ -16,24 +17,23 @@ cd zerobus-sdk/python
 ### 2. Install Dependencies
 
 ```bash
-pip install -e .
+pip install -e ".[arrow,avro]"
 ```
 
+The `avro` extra installs `fastavro`, which the Avro examples use to encode dict records.
 The examples use a pre-generated protobuf file (`record_pb2.py`) based on the included `record.proto` schema.
 
 ### 3. Configure Credentials
 
-Set the following environment variables:
+Set the following environment variables. See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for the endpoint and workspace URL formats on each cloud:
 
 ```bash
 export DATABRICKS_CLIENT_ID="your-service-principal-application-id"
 export DATABRICKS_CLIENT_SECRET="your-service-principal-secret"
-# For AWS:
-export ZEROBUS_SERVER_ENDPOINT="https://workspace-id.zerobus.region.cloud.databricks.com"
-export DATABRICKS_WORKSPACE_URL="https://your-workspace.cloud.databricks.com"
-# For Azure:
-# export ZEROBUS_SERVER_ENDPOINT="https://workspace-id.zerobus.region.azuredatabricks.net"
-# export DATABRICKS_WORKSPACE_URL="https://your-workspace.azuredatabricks.net"
+export DATABRICKS_TOKEN="<your-personal-access-token>"  # only for sync_example_pat.py
+export ZEROBUS_SERVER_ENDPOINT="<your-zerobus-server-endpoint>"
+export DATABRICKS_WORKSPACE_URL="<your-databricks-workspace-url>"
 export ZEROBUS_TABLE_NAME="catalog.schema.table"
 ```
 
@@ -43,26 +43,34 @@ export ZEROBUS_TABLE_NAME="catalog.schema.table"
 # Synchronous examples (blocking I/O)
 python examples/sync_example_proto.py     # Protobuf
 python examples/sync_example_json.py      # JSON
+python examples/sync_example_avro.py      # Avro
+python examples/sync_example_arrow.py     # Arrow Flight
+python examples/sync_example_persistent.py # Persistent stream (set ZEROBUS_PERSISTENT_STREAM_ID to resume)
+python examples/sync_example_pat.py       # Personal access token auth (set DATABRICKS_TOKEN)
 
 # Asynchronous examples (non-blocking I/O)
 python examples/async_example_proto.py    # Protobuf
 python examples/async_example_json.py     # JSON
+python examples/async_example_avro.py     # Avro
+python examples/async_example_arrow.py    # Arrow Flight
+python examples/async_example_persistent.py # Persistent stream (set ZEROBUS_PERSISTENT_STREAM_ID to resume)
 ```
 
 ## Examples Overview
 
-All examples demonstrate multiple ingestion methods:
+All examples demonstrate the recommended offset APIs:
 
-1. **`ingest_record_offset()`** - Single record with offset tracking
-2. **`ingest_records_offset()`** - Batch ingestion with offset tracking
-3. **`ingest_record_nowait()`** - Fire-and-forget single record
-4. **`ingest_records_nowait()`** - Fire-and-forget batch (highest throughput)
+1. `ingest_record_offset()` - Single record with offset tracking
+2. `ingest_records_offset()` - Batch ingestion with offset tracking (preferred bulk path)
 
-Each example includes detailed comments explaining when to use each method and their performance characteristics.
+Queue records or batches, then call `flush()` once to confirm durability. The nowait APIs
+are not shown because they spawn detached tasks and are not safely synchronized with
+`flush()`.
 
 ### Serialization Formats
 
-The SDK supports two serialization formats:
+The row-oriented examples cover three serialization formats (Protobuf, JSON, Avro). The
+Arrow Flight examples use `pyarrow.RecordBatch` data instead.
 
 #### Protocol Buffers
 **Files:** `sync_example_proto.py`, `async_example_proto.py`
@@ -75,17 +83,26 @@ More efficient over the wire. You can pass either:
 # Create protobuf record
 record = record_pb2.AirQuality(device_name="sensor-1", temp=25, humidity=60)
 table_properties = TableProperties(TABLE_NAME, record_pb2.AirQuality.DESCRIPTOR)
-options = StreamConfigurationOptions(record_type=RecordType.PROTO)
 
-# Recommended: Use ingest_record_offset() for better performance
+# Recommended: ingest_record_offset() then flush() once
 offset = stream.ingest_record_offset(record)
+stream.flush()
 
-# Or fire-and-forget for maximum throughput
-stream.ingest_record_nowait(record)
+# Preferred bulk path: ingest_records_offset() then flush() once
+# batch_offset = stream.ingest_records_offset([record])
+# stream.flush()
 
 # Option 2: Pass pre-serialized bytes (client controls serialization)
 # offset = stream.ingest_record_offset(record.SerializeToString())
 ```
+
+#### Persistent stream
+**Files:** `sync_example_persistent.py`, `async_example_persistent.py`
+
+Creates a persistent (Eos) stream, or resumes one, and ingests JSON records. On the first
+run, leave `ZEROBUS_PERSISTENT_STREAM_ID` unset. The example prints the new `stream_id`. Save
+it, then set `ZEROBUS_PERSISTENT_STREAM_ID` to that value on a later run to resume the same
+stream. Delivery into Delta stays exactly-once.
 
 #### JSON
 **Files:** `sync_example_json.py`, `async_example_json.py`
@@ -98,16 +115,34 @@ Good for getting started. No protobuf schema required. You can pass either:
 # Create JSON record
 record_dict = {"device_name": "sensor-1", "temp": 25, "humidity": 60}
 table_properties = TableProperties(TABLE_NAME)
-options = StreamConfigurationOptions(record_type=RecordType.JSON)
 
-# Recommended: Use ingest_record_offset() for better performance
+# Recommended: ingest_record_offset() then flush() once
 offset = stream.ingest_record_offset(record_dict)
+stream.flush()
 
-# Or fire-and-forget for maximum throughput
-stream.ingest_record_nowait(record_dict)
+# Preferred bulk path: ingest_records_offset() then flush() once
+# batch_offset = stream.ingest_records_offset([record_dict])
+# stream.flush()
 
 # Option 2: Pass pre-serialized JSON string (client controls serialization)
 # offset = stream.ingest_record_offset(json.dumps(record_dict))
+```
+
+#### Avro (beta)
+**Files:** `sync_example_avro.py`, `async_example_avro.py`
+
+Row-oriented binary encoding against a declared writer schema. You can pass either:
+- **dict** (encoded with `fastavro`; install the `avro` extra)
+- **Pre-encoded Avro bytes** (client controls encoding; no extra needed)
+
+```python
+import json
+
+table_properties = TableProperties(TABLE_NAME, avro_schema=json.dumps(schema))
+
+# Recommended: ingest_record_offset() then flush() once
+offset = stream.ingest_record_offset({"device_name": "sensor-1", "temp": 25})
+stream.flush()
 ```
 
 ### Synchronous vs Asynchronous APIs
@@ -148,7 +183,7 @@ Both APIs provide the same functionality and performance. The key differences ar
 | Import | `from zerobus.sdk.sync import ZerobusSdk` | `from zerobus.sdk.aio import ZerobusSdk` |
 | Stream creation | `stream = sdk.create_stream(...)` | `stream = await sdk.create_stream(...)` |
 | Record ingestion (with offset) | `offset = stream.ingest_record_offset(record)` | `offset = await stream.ingest_record_offset(record)` |
-| Record ingestion (fire-and-forget) | `stream.ingest_record_nowait(record)` | `stream.ingest_record_nowait(record)` |
+| Batch ingestion (with offset) | `offset = stream.ingest_records_offset(records)` | `offset = await stream.ingest_records_offset(records)` |
 | Flush | `stream.flush()` | `await stream.flush()` |
 | Close | `stream.close()` | `await stream.close()` |
 | Execution context | Standard Python | Requires asyncio event loop |
@@ -156,29 +191,33 @@ Both APIs provide the same functionality and performance. The key differences ar
 
 **Performance:** Both APIs offer equivalent throughput and durability. Choose based on your application's architecture, not performance needs.
 
-**Recommended Methods:**
+Recommended methods:
 
-**Single Record Ingestion:**
-- `ingest_record_offset()` - Returns offset immediately, use when you need to track offsets
-- `ingest_record_nowait()` - Fire-and-forget, best for maximum throughput
+- `ingest_records_offset()` - Preferred bulk path: queue a batch, then `flush()` once
+- `ingest_record_offset()` - Single records: ingest in a loop, then `flush()` once
 
-**Batch Ingestion:**
-- `ingest_records_offset()` - Batch multiple records, returns final offset
-- `ingest_records_nowait()` - Fire-and-forget batch ingestion, most efficient for bulk data
+Deprecated:
 
-**Deprecated:**
-- `ingest_record()` - Use `ingest_record_offset()` instead (2-40x slower)
+- `ingest_record()` - Use `ingest_record_offset()` instead
+
+The nowait APIs spawn detached tasks and are not safely synchronized with `flush()`.
 
 ### Serialization Format Comparison
 
 | Format | Record Input | Configuration |
 |--------|-------------|---------------|
-| **Protobuf** (Default) | `Message` object or `bytes` | `TableProperties(table_name, descriptor)` |
-| **JSON** | `dict` or `str` (JSON string) | `TableProperties(table_name)` + `StreamConfigurationOptions(record_type=RecordType.JSON)` |
+| **Protobuf** | `Message` object or `bytes` | `TableProperties(table_name, descriptor_proto=descriptor)` |
+| **JSON** | `dict` or `str` (JSON string) | `TableProperties(table_name)` |
+| **Avro** (beta) | `dict` or pre-encoded `bytes` | `TableProperties(table_name, avro_schema=json_schema)` |
 
 ## Authentication
 
-All examples use OAuth 2.0 authentication with `create_stream()`. The SDK automatically handles secure TLS connections.
+The examples use OAuth 2.0 authentication with `create_stream()` unless noted below. The SDK automatically handles secure TLS connections.
+
+`sync_example_pat.py` authenticates with a Databricks personal access token instead. Create the token with the
+`zerobus` API scope in the workspace that the Zerobus endpoint belongs to, and export it as `DATABRICKS_TOKEN`
+(the `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET` variables are not needed for that example). PAT
+authentication is in Private Preview and requires server-side enablement.
 
 For advanced configurations with custom headers, see the commented examples of `CustomHeadersProvider` in each example file.
 
@@ -203,7 +242,7 @@ To use your own JSON structure:
    ```python
    json_record = json.dumps({"field1": "value1", "field2": 123})
    ```
-2. Configure `StreamConfigurationOptions` with `record_type=RecordType.JSON`
+2. Construct `TableProperties` without a Protobuf descriptor to select JSON
 3. Ensure your JSON structure matches the schema of your Databricks table
 
 Note: The SDK sends JSON strings directly without client-side schema validation.

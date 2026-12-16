@@ -13,32 +13,32 @@ import java.util.Optional;
  * <p>This class provides a flexible API for Protocol Buffer ingestion with method-level generics,
  * allowing different message types to be ingested through the same stream.
  *
- * <p>Create instances using {@link ZerobusSdk#createProtoStream}:
+ * <p>Create instances using {@link ZerobusSdk#streamBuilder()}:
  *
  * <pre>{@code
- * ZerobusProtoStream stream = sdk.createProtoStream(
- *     "catalog.schema.table",
- *     MyProto.getDescriptor().toProto(),
- *     clientId,
- *     clientSecret
- * ).join();
+ * try (ZerobusProtoStream stream = sdk.streamBuilder()
+ *         .table("catalog.schema.table")
+ *         .oauth(clientId, clientSecret)
+ *         .compiledProto(MyProto.getDescriptor().toProto())
+ *         .build()
+ *         .join()) {
+ *     // Ingest proto messages
+ *     for (MyProto record : records) {
+ *         stream.ingestRecordOffset(record);
+ *     }
+ *     stream.flush();
  *
- * // Ingest proto messages
- * long offset = stream.ingestRecordOffset(myProtoMessage);
- * stream.waitForOffset(offset);
+ *     // Or ingest pre-encoded bytes
+ *     stream.ingestRecordOffset(protoBytes);
+ *     stream.flush();
  *
- * // Or ingest pre-encoded bytes
- * stream.ingestRecordOffset(protoBytes);
- *
- * // Batch ingestion
- * List<MyProto> records = ...;
- * Optional<Long> batchOffset = stream.ingestRecordsOffset(records);
- *
- * stream.close();
+ *     // Batch ingestion
+ *     stream.ingestRecordsOffset(records);
+ *     stream.flush();
+ * }
  * }</pre>
  *
- * @see ZerobusSdk#createProtoStream(String, com.google.protobuf.DescriptorProtos.DescriptorProto,
- *     String, String)
+ * @see ZerobusSdk#streamBuilder()
  */
 public class ZerobusProtoStream extends BaseZerobusStream {
 
@@ -46,8 +46,9 @@ public class ZerobusProtoStream extends BaseZerobusStream {
   private final byte[] descriptorProtoBytes;
   private final String clientId;
   private final String clientSecret;
+  private final HeadersProvider headersProvider;
 
-  /** Package-private constructor. Use {@link ZerobusSdk#createProtoStream} to create instances. */
+  /** Package-private constructor. Use {@link ZerobusSdk#streamBuilder()} to create instances. */
   ZerobusProtoStream(
       long nativeHandle,
       String tableName,
@@ -55,10 +56,22 @@ public class ZerobusProtoStream extends BaseZerobusStream {
       byte[] descriptorProtoBytes,
       String clientId,
       String clientSecret) {
-    super(nativeHandle, tableName, options, false);
+    this(nativeHandle, tableName, options, descriptorProtoBytes, clientId, clientSecret, null);
+  }
+
+  ZerobusProtoStream(
+      long nativeHandle,
+      String tableName,
+      StreamConfigurationOptions options,
+      byte[] descriptorProtoBytes,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider) {
+    super(nativeHandle, tableName, options);
     this.descriptorProtoBytes = descriptorProtoBytes;
     this.clientId = clientId;
     this.clientSecret = clientSecret;
+    this.headersProvider = headersProvider;
   }
 
   /** Returns the descriptor proto bytes used to create this stream. */
@@ -76,6 +89,10 @@ public class ZerobusProtoStream extends BaseZerobusStream {
     return clientSecret;
   }
 
+  HeadersProvider getHeadersProvider() {
+    return headersProvider;
+  }
+
   // ==================== Single Record Ingestion ====================
 
   /**
@@ -91,11 +108,11 @@ public class ZerobusProtoStream extends BaseZerobusStream {
    * @param record the Protocol Buffer message to ingest
    * @param <T> the message type
    * @return the offset ID assigned to this record
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public <T extends Message> long ingestRecordOffset(T record) throws ZerobusException {
-    ensureOpen();
-    return nativeIngestRecordOffset(nativeHandle, record.toByteArray(), false);
+    return ingestEncoded(record.toByteArray());
   }
 
   /**
@@ -106,11 +123,11 @@ public class ZerobusProtoStream extends BaseZerobusStream {
    *
    * @param encodedBytes the pre-encoded protobuf bytes
    * @return the offset ID assigned to this record
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public long ingestRecordOffset(byte[] encodedBytes) throws ZerobusException {
-    ensureOpen();
-    return nativeIngestRecordOffset(nativeHandle, encodedBytes, false);
+    return ingestEncoded(encodedBytes);
   }
 
   // ==================== Batch Ingestion ====================
@@ -127,6 +144,7 @@ public class ZerobusProtoStream extends BaseZerobusStream {
    * @param records the Protocol Buffer messages to ingest
    * @param <T> the message type
    * @return the offset ID for the batch, or empty if the iterable is empty
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public <T extends Message> Optional<Long> ingestRecordsOffset(Iterable<T> records)
@@ -135,11 +153,7 @@ public class ZerobusProtoStream extends BaseZerobusStream {
     for (T record : records) {
       payloads.add(record.toByteArray());
     }
-    if (payloads.isEmpty()) {
-      return Optional.empty();
-    }
-    ensureOpen();
-    return Optional.of(nativeIngestRecordsOffset(nativeHandle, payloads, false));
+    return ingestEncoded(payloads);
   }
 
   /**
@@ -150,14 +164,11 @@ public class ZerobusProtoStream extends BaseZerobusStream {
    *
    * @param encodedRecords the pre-encoded protobuf byte arrays
    * @return the offset ID for the batch, or empty if the list is empty
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public Optional<Long> ingestRecordsOffset(List<byte[]> encodedRecords) throws ZerobusException {
-    if (encodedRecords.isEmpty()) {
-      return Optional.empty();
-    }
-    ensureOpen();
-    return Optional.of(nativeIngestRecordsOffset(nativeHandle, encodedRecords, false));
+    return ingestEncoded(encodedRecords);
   }
 
   // ==================== Unacknowledged Records ====================

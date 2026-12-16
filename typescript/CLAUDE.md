@@ -22,15 +22,26 @@ since that limits throughput to one record per round-trip.
 ```
 typescript/
 ├── src/lib.rs        # NAPI-RS bindings (Rust ↔ Node.js bridge)
+├── index.js/.d.ts    # NAPI-generated native binding (gitignored build output)
+├── wrapper.js/.d.ts  # Public entry point: thin JS wrapper over the native binding; encodes
+│                     #   Avro record objects (via the optional `avsc` dependency)
 ├── Cargo.toml        # Rust crate config for NAPI-RS
-├── package.json      # npm package config
+├── package.json      # npm package config (main → wrapper.js)
 ├── test/             # Node.js test runner tests
 ├── examples/         # Usage examples
 ├── schemas/          # Proto schema files for examples
 └── utils/            # Helper utilities
 ```
 
-The native addon compiles to a platform-specific `.node` binary. NAPI-RS generates TypeScript type definitions automatically.
+The native addon compiles to a platform-specific `.node` binary. NAPI-RS generates TypeScript
+type definitions automatically. The package entry point is `wrapper.js` (not the generated
+`index.js`): it encodes Avro record objects to bytes and forwards everything else unchanged.
+The `avro`, `arrow-flight`, and `pat-auth` Cargo features are off by default for a from-source
+`npm run build`, but CI and release builds enable all three (`npm run build:all`).
+
+Personal access token (PAT) authentication is in Private Preview and needs server-side enablement.
+The `pat-auth` feature enables `createStreamWithPersonalAccessToken()`; without it the method
+reports that the feature is required. Arrow Flight streams do not support PAT yet.
 
 ## Build commands
 
@@ -39,7 +50,9 @@ Run from `typescript/`:
 - `npm install` — Install dependencies
 - `npm run build` — Release build
 - `npm run build:debug` — Debug build (faster iteration)
-- `npm run build:arrow` — Build with Arrow Flight support
+- `npm run build:arrow` / `npm run build:avro` — Same builds with Arrow Flight / Avro
+- `npm run build -- --features pat-auth` — Release build with PAT authentication
+- `npm run build:all` — Release build with Arrow Flight, Avro, and PAT (what CI and release use)
 - `npm test` — Run all tests
 - `npm run test:unit` / `npm run test:integration` — Targeted test runs
 - `cargo fmt --all` and `cargo clippy --all-targets --all-features` — Lint/format Rust code
@@ -50,12 +63,12 @@ NAPI-RS bridges Rust types to JavaScript with automatic type conversions. Key co
 
 - **Memory**: NAPI external objects are ref-counted by Node.js GC. Cleanup triggers Rust `Drop`. No explicit free needed, but `close()` should be called to flush.
 - **Async**: Rust futures become JavaScript Promises. The tokio runtime runs on a separate thread pool — Node.js event loop is never blocked.
-- **Payload conversion**: The binding auto-detects payload types:
-  - `Buffer` → proto bytes
-  - `string` → JSON
-  - Objects with `.encode()` → protobuf message (calls encode, passes bytes)
-  - Plain objects → JSON.stringify'd
-- **Error mapping**: `ZerobusError` struct with `message` and `isRetryable` fields, thrown as JS exceptions.
+- **Payload conversion**: The binding coerces payloads by the stream's record type:
+  - Proto / JSON streams: `Buffer` → proto bytes, `string` → JSON, objects with `.encode()` →
+    protobuf message (calls encode, passes bytes), plain objects → JSON.stringify'd.
+  - Avro streams: `Buffer` → Avro datum. Record objects are encoded to bytes JS-side (by the
+    wrapper, via `avsc`) before they reach the native binding — the native layer only sees bytes.
+- **Error mapping**: native ingest callbacks set `code` and `isRetryable` on the thrown error; cold async-fn methods prefix the message with a `ZBRETRYABLE:` marker that `wrapper.js` decodes into `isRetryable`.
 
 ## Breaking change rules
 
@@ -83,7 +96,8 @@ The public API is what TypeScript consumers see — the generated `.d.ts` types 
 ## Release
 
 - Version source: `typescript/package.json` (`"version": "x.y.z"`).
-- Tag: `typescript/v<semver>` → triggers `release-typescript.yml` → builds native `.node` binaries for all platforms → publishes to npm.
+- Tag: `typescript/v<semver>` → triggers `release-typescript.yml` → builds Linux and Windows `.node` binaries with Arrow Flight, Avro, and PAT (`npm run build:all`) → publishes to npm.
+- macOS `.node` binaries are supplied via the `macos-binaries-release` workflow input. They must be built with `npm run build:all`; `npm run build` omits all three features.
 - On version bump PR: update version in `package.json`, move `NEXT_CHANGELOG.md` contents to `CHANGELOG.md`, reset `NEXT_CHANGELOG.md`.
 
 ## Platform targets

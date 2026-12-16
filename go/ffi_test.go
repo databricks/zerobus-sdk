@@ -3,116 +3,31 @@ package zerobus
 import (
 	"runtime/cgo"
 	"testing"
-	"unsafe"
 )
 
-// TestStreamHandleRegistry tests the stream handle registry
-func TestStreamHandleRegistry(t *testing.T) {
-	// Create a test handle
-	testProvider := &mockHeadersProvider{}
-	handle := cgo.NewHandle(testProvider)
+// TestGoFreeHeadersProviderReleasesHandle verifies the FFI-owned destroy path:
+// goFreeHeadersProvider must delete the cgo.Handle it is handed, releasing the
+// Go provider. This is the Go side of the ownership transfer that closes the
+// recovery-vs-teardown use-after-free.
+func TestGoFreeHeadersProviderReleasesHandle(t *testing.T) {
+	raw := newHeadersProviderHandle(&mockHeadersProvider{})
+	handle := cgo.Handle(raw)
 
-	// Create a real allocated pointer (not a fake one)
-	dummyStream := struct{ id int }{1234}
-	dummyStreamPtr := unsafe.Pointer(&dummyStream)
-
-	// Store in registry
-	streamHandleRegistryMu.Lock()
-	streamHandleRegistry[dummyStreamPtr] = handle
-	streamHandleRegistryMu.Unlock()
-
-	// Verify it's stored
-	streamHandleRegistryMu.Lock()
-	storedHandle, exists := streamHandleRegistry[dummyStreamPtr]
-	streamHandleRegistryMu.Unlock()
-
-	if !exists {
-		t.Fatal("Handle not found in registry")
+	// The handle resolves to the provider while live.
+	if _, ok := handle.Value().(HeadersProvider); !ok {
+		t.Fatal("handle should resolve to the provider before free")
 	}
 
-	if storedHandle != handle {
-		t.Fatal("Retrieved handle doesn't match stored handle")
-	}
+	// The destroy callback releases it; the handle must no longer be valid.
+	goFreeHeadersProvider(raw)
+	goFreeHeadersProvider(0) // a zero handle is ignored
 
-	// Clean up
-	streamHandleRegistryMu.Lock()
-	delete(streamHandleRegistry, dummyStreamPtr)
-	streamHandleRegistryMu.Unlock()
-	handle.Delete()
-}
-
-// TestStreamHandleCleanup tests that handles are properly cleaned up
-func TestStreamHandleCleanup(t *testing.T) {
-	testProvider := &mockHeadersProvider{}
-	handle := cgo.NewHandle(testProvider)
-
-	dummyStream := struct{ id int }{5678}
-	dummyStreamPtr := unsafe.Pointer(&dummyStream)
-
-	// Store in registry
-	streamHandleRegistryMu.Lock()
-	streamHandleRegistry[dummyStreamPtr] = handle
-	streamHandleRegistryMu.Unlock()
-
-	// Simulate streamFree cleanup logic
-	streamHandleRegistryMu.Lock()
-	if h, exists := streamHandleRegistry[dummyStreamPtr]; exists {
-		h.Delete()
-		delete(streamHandleRegistry, dummyStreamPtr)
-	}
-	streamHandleRegistryMu.Unlock()
-
-	// Verify it's removed
-	streamHandleRegistryMu.Lock()
-	_, exists := streamHandleRegistry[dummyStreamPtr]
-	streamHandleRegistryMu.Unlock()
-
-	if exists {
-		t.Fatal("Handle should have been removed from registry")
-	}
-}
-
-// TestHandleConcurrency tests concurrent access to the handle registry
-func TestHandleConcurrency(t *testing.T) {
-	const numGoroutines = 10
-
-	done := make(chan bool, numGoroutines)
-
-	for i := 0; i < numGoroutines; i++ {
-		go func(id int) {
-			testProvider := &mockHeadersProvider{}
-			handle := cgo.NewHandle(testProvider)
-			dummyStream := struct{ id int }{1000 + id}
-			ptr := unsafe.Pointer(&dummyStream)
-
-			// Store
-			streamHandleRegistryMu.Lock()
-			streamHandleRegistry[ptr] = handle
-			streamHandleRegistryMu.Unlock()
-
-			// Retrieve
-			streamHandleRegistryMu.Lock()
-			_, exists := streamHandleRegistry[ptr]
-			streamHandleRegistryMu.Unlock()
-
-			if !exists {
-				t.Errorf("Handle %d not found", id)
-			}
-
-			// Clean up
-			streamHandleRegistryMu.Lock()
-			delete(streamHandleRegistry, ptr)
-			streamHandleRegistryMu.Unlock()
-			handle.Delete()
-
-			done <- true
-		}(i)
-	}
-
-	// Wait for all goroutines
-	for i := 0; i < numGoroutines; i++ {
-		<-done
-	}
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("expected handle.Value() to panic after goFreeHeadersProvider")
+		}
+	}()
+	_ = handle.Value() // panics: handle was deleted
 }
 
 // Mock HeadersProvider for testing
@@ -164,6 +79,91 @@ func TestMockHeadersProviderWithError(t *testing.T) {
 
 	if err != testErr {
 		t.Errorf("Expected error %v, got %v", testErr, err)
+	}
+}
+
+func TestNewZerobusSdkSignatureRemainsCompatible(t *testing.T) {
+	var constructor func(string, string) (*ZerobusSdk, error) = NewZerobusSdk
+	if constructor == nil {
+		t.Fatal("expected NewZerobusSdk constructor")
+	}
+}
+
+func TestSdkIdentifierFormat(t *testing.T) {
+	got := sdkIdentifier()
+	want := "zerobus-sdk-go/" + sdkVersion
+	if got != want {
+		t.Errorf("sdkIdentifier() = %q, want %q", got, want)
+	}
+}
+
+func TestWithApplicationName(t *testing.T) {
+	var options sdkOptions
+	WithApplicationName("  my-app/1.0  ")(&options)
+	if options.applicationName != "my-app/1.0" {
+		t.Errorf("WithApplicationName did not normalize application name, got %q", options.applicationName)
+	}
+}
+
+func TestNewZerobusSdkWithOptionsSkipsNilOption(t *testing.T) {
+	sdk, err := NewZerobusSdkWithOptions(
+		"https://workspace.zerobus.databricks.com",
+		"https://workspace.cloud.databricks.com",
+		nil,
+		WithApplicationName("my-app/1.0"),
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("NewZerobusSdkWithOptions should ignore nil options: %v", err)
+	}
+	sdk.Free()
+}
+
+func TestNewZerobusSdkWithOptionsAcceptsSharedConnectionMode(t *testing.T) {
+	sdk, err := NewZerobusSdkWithOptions(
+		"https://workspace.zerobus.databricks.com",
+		"https://workspace.databricks.com",
+		WithConnectionPerStream(false),
+	)
+	if err != nil {
+		t.Fatalf("NewZerobusSdkWithOptions: %v", err)
+	}
+	sdk.Free()
+}
+
+func TestNewZerobusSdkWithOptionsRejectsInvalidApplicationName(t *testing.T) {
+	sdk, err := NewZerobusSdkWithOptions(
+		"https://workspace.zerobus.databricks.com",
+		"https://workspace.cloud.databricks.com",
+		WithApplicationName("my-app/1.0\ninvalid"),
+	)
+	if err == nil {
+		sdk.Free()
+		t.Fatal("expected an invalid application name error")
+	}
+}
+
+func TestNewZerobusSdkWithOptionsRejectsNULApplicationName(t *testing.T) {
+	sdk, err := NewZerobusSdkWithOptions(
+		"https://workspace.zerobus.databricks.com",
+		"https://workspace.cloud.databricks.com",
+		WithApplicationName("my-app\x00ignored"),
+	)
+	if err == nil {
+		sdk.Free()
+		t.Fatal("expected an embedded NUL error")
+	}
+}
+
+func TestNewZerobusSdkWithOptionsRejectsInvalidUTF8ApplicationName(t *testing.T) {
+	sdk, err := NewZerobusSdkWithOptions(
+		"https://workspace.zerobus.databricks.com",
+		"https://workspace.cloud.databricks.com",
+		WithApplicationName(string([]byte{0xff})),
+	)
+	if err == nil {
+		sdk.Free()
+		t.Fatal("expected an invalid UTF-8 error")
 	}
 }
 

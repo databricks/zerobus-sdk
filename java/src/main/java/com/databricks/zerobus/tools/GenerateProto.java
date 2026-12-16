@@ -19,23 +19,23 @@ import java.util.regex.Pattern;
  * Generate proto2 file from Unity Catalog table schema.
  *
  * <p>This tool fetches table schema from Unity Catalog and generates a corresponding proto2
- * definition file. It supports all Delta data types and maps them to appropriate Protocol Buffer
- * types.
+ * definition file. It supports scalar Delta types plus ARRAY and MAP, and maps them to Protocol
+ * Buffer types. STRUCT columns are not generated.
  *
  * <p>Usage: java GenerateProto --uc-endpoint &lt;endpoint&gt; --client-id &lt;id&gt;
  * --client-secret &lt;secret&gt; --table &lt;catalog.schema.table&gt; --output &lt;output.proto&gt;
  * [--proto-msg &lt;message_name&gt;]
  *
- * <p>Type mappings: INT -&gt; int32 STRING -&gt; string FLOAT -&gt; float LONG/BIGINT -&gt; int64
- * SHORT/SMALLINT -&gt; int32 DOUBLE -&gt; double BOOLEAN -&gt; bool BINARY -&gt; bytes DATE -&gt;
- * int32 TIMESTAMP -&gt; int64 ARRAY&lt;type&gt; -&gt; repeated type MAP&lt;key_type, value_type&gt;
- * -&gt; map&lt;key_type, value_type&gt;
+ * <p>Type mappings: INT -&gt; int32 STRING/VARIANT -&gt; string FLOAT -&gt; float LONG/BIGINT -&gt;
+ * int64 SHORT/SMALLINT -&gt; int32 DOUBLE -&gt; double BOOLEAN -&gt; bool BINARY -&gt; bytes DATE
+ * -&gt; int32 TIMESTAMP -&gt; int64 ARRAY&lt;type&gt; -&gt; repeated type MAP&lt;key_type,
+ * value_type&gt; -&gt; map&lt;key_type, value_type&gt;
  */
 public class GenerateProto {
 
   private static final String USAGE =
       "Usage: java GenerateProto \n"
-          + "  --uc-endpoint <endpoint>      Unity Catalog endpoint URL\n"
+          + "  --uc-endpoint <endpoint>      Databricks workspace URL\n"
           + "  --client-id <id>              OAuth client ID\n"
           + "  --client-secret <secret>      OAuth client secret\n"
           + "  --table <catalog.schema.table> Full table name\n"
@@ -44,7 +44,7 @@ public class GenerateProto {
           + "\n"
           + "Examples:\n"
           + "  java GenerateProto \\\n"
-          + "    --uc-endpoint \"https://your-workspace.cloud.databricks.com\" \\\n"
+          + "    --uc-endpoint \"<your-databricks-workspace-url>\" \\\n"
           + "    --client-id \"your-client-id\" \\\n"
           + "    --client-secret \"your-client-secret\" \\\n"
           + "    --table \"catalog.schema.table_name\" \\\n"
@@ -55,6 +55,7 @@ public class GenerateProto {
           + "  Delta            -> Proto2\n"
           + "  INT              -> int32\n"
           + "  STRING           -> string\n"
+          + "  VARIANT          -> string\n"
           + "  FLOAT            -> float\n"
           + "  LONG             -> int64\n"
           + "  SHORT            -> int32\n"
@@ -286,6 +287,7 @@ public class GenerateProto {
         protoType = "int64";
         break;
       case "STRING":
+      case "VARIANT":
         protoType = "string";
         break;
       case "FLOAT":
@@ -365,6 +367,7 @@ public class GenerateProto {
       case "TIMESTAMP":
         return "int64";
       case "STRING":
+      case "VARIANT":
         return "string";
       case "FLOAT":
         return "float";

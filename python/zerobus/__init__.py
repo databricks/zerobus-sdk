@@ -5,39 +5,54 @@ High-performance SDK for ingesting records into Databricks tables via the Zerobu
 This version is backed by a Rust core for optimal performance while maintaining a Pythonic API.
 
 Example (Sync):
+    >>> import os
     >>> from zerobus import ZerobusSdk, TableProperties, AckCallback
+    >>> server_endpoint = os.environ["ZEROBUS_SERVER_ENDPOINT"]
+    >>> workspace_url = os.environ["DATABRICKS_WORKSPACE_URL"]
     >>>
     >>> # Define a custom callback
     >>> class MyCallback(AckCallback):
     ...     def on_ack(self, offset):
-    ...         print(f"Record acknowledged at offset {offset}")
+    ...         print(f"Submission acknowledged at offset {offset}")
     >>>
     >>> sdk = ZerobusSdk(
-    ...     host="https://your-shard-id.zerobus.region.cloud.databricks.com",
-    ...     unity_catalog_url="https://your-workspace.cloud.databricks.com",
+    ...     host=server_endpoint,
+    ...     unity_catalog_url=workspace_url,
     ...     application_name="my-app/1.0",  # optional
     ... )
     >>>
     >>> props = TableProperties("catalog.schema.table")
     >>> stream = sdk.create_stream(
-    ...     table_properties=props,
     ...     client_id="your-client-id",
-    ...     client_secret="your-client-secret"
+    ...     client_secret="your-client-secret",
+    ...     table_properties=props
     ... )
     >>>
     >>> # New optimized API
-    >>> offset = stream.ingest_record_offset(b"data")
+    >>> offset = stream.ingest_record_offset('{"value": "data"}')
     >>> stream.flush()
     >>> stream.close()
 
 Example (Async):
     >>> import asyncio
+    >>> import os
     >>> from zerobus.sdk.aio import ZerobusSdk, TableProperties
+    >>> server_endpoint = os.environ["ZEROBUS_SERVER_ENDPOINT"]
+    >>> workspace_url = os.environ["DATABRICKS_WORKSPACE_URL"]
     >>>
     >>> async def main():
-    ...     sdk = ZerobusSdk(host, unity_catalog_url, application_name="my-app/1.0")
-    ...     stream = await sdk.create_stream(props, client_id, client_secret)
-    ...     offset = await stream.ingest_record_offset(b"data")
+    ...     sdk = ZerobusSdk(
+    ...         host=server_endpoint,
+    ...         unity_catalog_url=workspace_url,
+    ...         application_name="my-app/1.0",
+    ...     )
+    ...     props = TableProperties("catalog.schema.table")
+    ...     stream = await sdk.create_stream(
+    ...         client_id="your-client-id",
+    ...         client_secret="your-client-secret",
+    ...         table_properties=props,
+    ...     )
+    ...     offset = await stream.ingest_record_offset('{"value": "data"}')
     ...     await stream.flush()
     ...     await stream.close()
     >>>
@@ -47,9 +62,11 @@ Example (Async):
 # Import from Rust core
 import zerobus._zerobus_core as _core
 from zerobus.sdk.shared.arrow import ArrowStreamConfigurationOptions, IPCCompression
-from zerobus.sdk.sync import ZerobusArrowStream, ZerobusSdk, ZerobusStream
+from zerobus.sdk.shared.auth import FederatedToken, PersonalAccessToken
+from zerobus.sdk.shared.oauth import OAuthToken
+from zerobus.sdk.sync import ZerobusArrowStream, ZerobusSdk, ZerobusStream, get_token
 
-__version__ = "1.3.0"
+__version__ = "1.6.1"
 
 # Re-export common types
 TableProperties = _core.TableProperties
@@ -65,7 +82,7 @@ __all__ = [
     # Sync SDK (default)
     "ZerobusSdk",
     "ZerobusStream",
-    # Arrow (Beta)
+    # Arrow
     "ZerobusArrowStream",
     "ArrowStreamConfigurationOptions",
     "IPCCompression",
@@ -77,6 +94,10 @@ __all__ = [
     "AckCallback",
     # Authentication
     "HeadersProvider",
+    "FederatedToken",
+    "PersonalAccessToken",
+    "OAuthToken",
+    "get_token",
     # Exceptions
     "ZerobusException",
     "NonRetriableException",

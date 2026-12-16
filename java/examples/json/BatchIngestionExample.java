@@ -39,8 +39,13 @@ public class BatchIngestionExample {
 
         System.out.println("=== JSON Batch Ingestion Example ===\n");
 
-        ZerobusSdk sdk = new ZerobusSdk(serverEndpoint, workspaceUrl);
-        ZerobusJsonStream stream = sdk.createJsonStream(tableName, clientId, clientSecret).join();
+        try (ZerobusSdk sdk = new ZerobusSdk(serverEndpoint, workspaceUrl)) {
+        ZerobusJsonStream stream = sdk.streamBuilder()
+                .table(tableName)
+                .oauth(clientId, clientSecret)
+                .json()
+                .build()
+                .join();
 
         int totalRecords = 0;
 
@@ -142,12 +147,11 @@ public class BatchIngestionExample {
         System.out.println("\n--- Demonstrating recreateStream ---");
 
         // Recreate the stream (would re-ingest any unacked records if there were any)
-        ZerobusJsonStream newStream = sdk.recreateStream(stream).join();
+        try (ZerobusJsonStream newStream = sdk.recreateStream(stream).join()) {
         System.out.println("  New stream created successfully");
 
         // Ingest a batch on the new stream
         int newRecords = 0;
-        try {
             List<String> newBatch = new ArrayList<>();
             for (int i = 0; i < 5; i++) {
                 newBatch.add(String.format(
@@ -159,13 +163,11 @@ public class BatchIngestionExample {
             newRecords = 5;
             newStream.flush();
             System.out.println("  " + newRecords + " new records ingested on recreated stream");
-        } finally {
-            newStream.close();
         }
 
         System.out.println("\n=== RecreateStream demo complete ===");
 
-        sdk.close();
+        }
     }
 
     // Simple JSON parser for Map (in production, use Gson or Jackson)

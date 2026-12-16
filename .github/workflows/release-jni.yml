@@ -3,8 +3,53 @@ run-name: "Build JNI ${{ github.ref_name }}"
 
 on:
   workflow_dispatch:
+    inputs:
+      macos-binaries-release:
+        description: "Optional GitHub Release tag holding laptop-built libzerobus_jni-osx-*.dylib files. Leave empty to skip macOS."
+        required: false
+        type: string
+        default: ""
 
 jobs:
+  import-macos:
+    if: inputs.macos-binaries-release != ''
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download macOS dylibs from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.macos-binaries-release }}
+        run: |
+          set -euo pipefail
+          for arch in x86_64 aarch64; do
+            mkdir -p "jni-osx-$arch"
+            gh release download "$REF" \
+              --repo "${{ github.repository }}" \
+              --pattern "libzerobus_jni-osx-$arch.dylib" \
+              --dir "jni-osx-$arch"
+            test -f "jni-osx-$arch/libzerobus_jni-osx-$arch.dylib"
+            mv "jni-osx-$arch/libzerobus_jni-osx-$arch.dylib" \
+               "jni-osx-$arch/libzerobus_jni.dylib"
+          done
+
+      - name: Upload osx-x86_64
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: jni-osx-x86_64
+          path: jni-osx-x86_64/libzerobus_jni.dylib
+          if-no-files-found: error
+
+      - name: Upload osx-aarch64
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: jni-osx-aarch64
+          path: jni-osx-aarch64/libzerobus_jni.dylib
+          if-no-files-found: error
+
   build-jni:
     strategy:
       fail-fast: false
@@ -13,15 +58,19 @@ jobs:
           - os: linux-ubuntu-latest
             runner: { group: databricks-protected-runner-group, labels: linux-ubuntu-latest }
             target: x86_64-unknown-linux-gnu
+            build_target: x86_64-unknown-linux-gnu.2.26
             artifact: libzerobus_jni.so
             native_dir: linux-x86_64
             cross: false
+            zigbuild: true
           - os: linux-ubuntu-latest
             runner: { group: databricks-protected-runner-group, labels: linux-ubuntu-latest }
             target: aarch64-unknown-linux-gnu
+            build_target: aarch64-unknown-linux-gnu.2.26
             artifact: libzerobus_jni.so
             native_dir: linux-aarch64
-            cross: true
+            cross: false
+            zigbuild: true
           - os: linux-ubuntu-latest
             runner: { group: databricks-protected-runner-group, labels: linux-ubuntu-latest }
             target: x86_64-unknown-linux-musl
@@ -83,25 +132,25 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install Zig (musl cross-builds)
+      - name: Install Zig (zigbuild targets)
         if: matrix.zigbuild
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.13.0
 
-      - name: Install cargo-zigbuild (musl cross-builds)
+      - name: Install cargo-zigbuild (zigbuild targets)
         if: matrix.zigbuild
-        run: cargo install cargo-zigbuild --locked --version 0.19.8
+        run: cargo install cargo-zigbuild --locked --version 0.23.0
 
       - name: Build JNI library
         if: '!matrix.zigbuild'
-        run: cargo build --release -p zerobus-jni --target ${{ matrix.target }}
+        run: cargo build --release -p zerobus-jni --features avro --target ${{ matrix.target }}
 
       - name: Build JNI library (zigbuild)
         if: matrix.zigbuild
         env:
           RUSTFLAGS: -C target-feature=-crt-static
-        run: cargo zigbuild --release -p zerobus-jni --target ${{ matrix.target }}
+        run: cargo zigbuild --release -p zerobus-jni --features avro --target ${{ matrix.build_target || matrix.target }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

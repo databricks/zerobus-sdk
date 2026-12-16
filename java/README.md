@@ -13,7 +13,13 @@ The Databricks Zerobus Ingest SDK for Java provides a high-performance client fo
 - [Usage Examples](#usage-examples)
   - [Protocol Buffers Examples](#protocol-buffers-examples)
   - [JSON Examples](#json-examples)
-  - [Arrow Flight Examples (Beta)](#arrow-flight-examples-beta)
+  - [Arrow Flight Examples](#arrow-flight-examples)
+- [Persistent Streams (In Development)](#persistent-streams-in-development)
+- [Authentication](#authentication)
+  - [External-IdP federation (e.g. Entra ID)](#external-idp-federation-eg-entra-id)
+  - [Personal access token (Private Preview)](#personal-access-token-private-preview)
+  - [TLS Configuration](#tls-configuration)
+  - [Binary Headers](#binary-headers)
 - [API Styles](#api-styles)
   - [Offset-Based API (Recommended)](#offset-based-api-recommended)
   - [Future-Based API (Deprecated)](#future-based-api-deprecated)
@@ -33,9 +39,14 @@ The Databricks Zerobus Ingest SDK for Java provides a high-performance client fo
 - **Flexible configuration**: Customizable stream behavior and timeouts
 - **Protocol Buffers**: Strongly-typed schema using protobuf
 - **JSON support**: Ingest JSON records without Protocol Buffer schemas
-- **Arrow Flight (Beta)**: Columnar ingestion of Apache Arrow `VectorSchemaRoot` batches
+- **Arrow Flight**: Columnar ingestion of Apache Arrow `VectorSchemaRoot` batches
+- **Avro** *(Beta)*: Ingest Avro record objects (need Java 11+) or pre-encoded datums (see [Avro Examples](#avro-examples))
+- **Persistent streams** *(In Development)*: Resume a stream by its stream ID after a restart (see [Persistent Streams](#persistent-streams-in-development))
 - **Offset-based API**: Low-overhead alternative to CompletableFuture for high throughput
 - **OAuth 2.0 authentication**: Secure authentication with client credentials
+- **Custom authentication**: Supply request headers with `HeadersProvider`
+- **External-IdP federation**: Authenticate with a token from an external identity provider such as Microsoft Entra ID, with no Databricks OAuth secret
+- **Personal access token authentication** *(Private Preview)*: Authenticate with a Databricks personal access token (see [Personal access token](#personal-access-token-private-preview))
 - **Framework compatible**: Works inside Spring Boot and other frameworks with isolated classloaders
 
 ## Architecture
@@ -66,7 +77,7 @@ The Java SDK uses JNI (Java Native Interface) to call a high-performance Rust im
 
 ### Runtime Requirements
 
-- **Java**: 8 or higher - [Download Java](https://adoptium.net/)
+- **Java**: 8 or higher to run a published JAR. Building and testing from source requires JDK 11 or higher.
 - **Databricks workspace** with Zerobus access enabled
 
 ### Supported Platforms
@@ -80,18 +91,28 @@ This SDK includes native libraries for the following platforms:
 | Linux (musl / Alpine) | x86_64  | Supported |
 | Linux (musl / Alpine) | aarch64 | Supported |
 | Windows  | x86_64       | Supported |
-| macOS    | x86_64       | Supported |
-| macOS    | aarch64 (Apple Silicon) | Supported |
+| macOS    | x86_64       | Source-build only; the published JNI artifacts currently include Linux and Windows |
+| macOS    | aarch64 (Apple Silicon) | Source-build only; the published JNI artifacts currently include Linux and Windows |
 
+Linux glibc builds support glibc 2.26 and newer, including Amazon Linux 2.
 On Linux, the libc flavor (glibc vs musl) is detected at runtime. To override detection, set
 `-Dzerobus.libc=musl` or `-Dzerobus.libc=glibc` on the JVM command line.
 
 ### Dependencies
 
-**When using the fat JAR** (recommended for most users):
-- No additional dependencies required - all dependencies are bundled
+**When using Maven or Gradle** (regular JAR, recommended):
+- The regular JAR does not bring in `protobuf-java`. Declare it in your build file. The SDK is built and tested against protobuf-java 4.33.0, which the fat JAR bundles. From SDK v1.9.0, protobuf-java 3.25.x is supported too, and that release is tested with 3.25.9. Maven uses the version your project declares directly. Gradle picks the highest version in the graph, so if another dependency in your graph brings a newer protobuf-java, force the 3.25.x version you declare (for example with `resolutionStrategy.force`). Check the resolved version with `dependencies`.
+- `slf4j-api` must be on the classpath. An SLF4J implementation such as [`slf4j-simple` 2.0.17](https://mvnrepository.com/artifact/org.slf4j/slf4j-simple/2.0.17) or [`logback-classic` 1.4.14](https://mvnrepository.com/artifact/ch.qos.logback/logback-classic/1.4.14) brings in a matching `slf4j-api`. Avoid declaring `slf4j-api` directly: a 2.x declaration overrides the 1.x API that a binding such as `log4j-slf4j-impl` expects, and then its logging silently stops.
 
-**When using the regular JAR**:
+**When using the fat JAR** (standalone scripts or CLI tools without a build system):
+- No additional dependencies required - all dependencies are bundled. The bundled `protobuf-java` is 4.33.0. If your application uses protobuf-java 3.x, use the regular JAR with your build tool instead, because the bundled 4.x protobuf classes take precedence over yours when the fat JAR comes first on the classpath.
+
+**When shrinking or obfuscating with ProGuard or R8**: keep `com.databricks.zerobus.**`
+(for example `-keep class com.databricks.zerobus.** { *; }`). The native library binds the SDK's
+native methods and the classes it calls back by name, so renamed or removed members make it fail
+to load.
+
+**When using the regular JAR as a file on the classpath** (without Maven or Gradle):
 - [`protobuf-java` 4.33.0](https://mvnrepository.com/artifact/com.google.protobuf/protobuf-java/4.33.0)
 - [`slf4j-api` 2.0.17](https://mvnrepository.com/artifact/org.slf4j/slf4j-api/2.0.17)
 - An SLF4J implementation such as [`slf4j-simple` 2.0.17](https://mvnrepository.com/artifact/org.slf4j/slf4j-simple/2.0.17) or [`logback-classic` 1.4.14](https://mvnrepository.com/artifact/ch.qos.logback/logback-classic/1.4.14)
@@ -114,11 +135,22 @@ On Linux, the libc flavor (glibc vs musl) is detected at runtime. To override de
 </dependency>
 ```
 
+**When ingesting Avro record objects (`ZerobusAvroStream`, Beta)** — additional dependency, opt-in, and requires **Java 11+** at runtime (Apache Avro 1.12 is compiled for Java 11). The pre-encoded `byte[]` path needs neither:
+- [`avro` 1.12.2](https://mvnrepository.com/artifact/org.apache.avro/avro/1.12.2)
+
+```xml
+<dependency>
+    <groupId>org.apache.avro</groupId>
+    <artifactId>avro</artifactId>
+    <version>1.12.2</version>
+</dependency>
+```
+
 ### Build Requirements (only for building from source)
 
-- **Java**: 8 or higher - [Download Java](https://adoptium.net/)
+- **Java**: 8 or higher to run a published JAR. Building and testing from source requires JDK 11 or higher.
 - **Maven**: 3.6 or higher - [Download Maven](https://maven.apache.org/download.cgi)
-- **Protocol Buffers Compiler** (`protoc`): 33.0 - [Download protoc](https://github.com/protocolbuffers/protobuf/releases/tag/v33.0) (for compiling your own `.proto` schemas)
+- **Protocol Buffers Compiler** (`protoc`): not needed on your `PATH` to build the SDK. Maven downloads the `protoc` version set in the POM. Compiling your own schemas needs a standalone `protoc`; see [Define Your Protocol Buffer Schema](#define-your-protocol-buffer-schema).
 
 ## Quick Start User Guide
 
@@ -139,7 +171,12 @@ Add the SDK as a dependency in your `pom.xml`:
     <dependency>
         <groupId>com.databricks</groupId>
         <artifactId>zerobus-ingest-sdk</artifactId>
-        <version>0.2.0</version>
+        <version>1.4.0</version>
+    </dependency>
+    <dependency>
+        <groupId>com.google.protobuf</groupId>
+        <artifactId>protobuf-java</artifactId>
+        <version>4.33.0</version>
     </dependency>
 </dependencies>
 ```
@@ -148,39 +185,19 @@ Or with Gradle (`build.gradle`):
 
 ```groovy
 dependencies {
-    implementation 'com.databricks:zerobus-ingest-sdk:0.2.0'
+    implementation 'com.databricks:zerobus-ingest-sdk:1.4.0'
+    implementation 'com.google.protobuf:protobuf-java:4.33.0'
 }
 ```
 
-**Important**: You must also add the required dependencies manually, as they are not automatically included:
+Add an SLF4J implementation. It brings in `slf4j-api`, which the SDK uses:
 
 ```xml
-<!-- Add these dependencies in addition to the SDK -->
-<dependencies>
-    <!-- Zerobus SDK -->
-    <dependency>
-        <groupId>com.databricks</groupId>
-        <artifactId>zerobus-ingest-sdk</artifactId>
-        <version>0.2.0</version>
-    </dependency>
-
-    <!-- Required dependencies -->
-    <dependency>
-        <groupId>com.google.protobuf</groupId>
-        <artifactId>protobuf-java</artifactId>
-        <version>4.33.0</version>
-    </dependency>
-    <dependency>
-        <groupId>org.slf4j</groupId>
-        <artifactId>slf4j-api</artifactId>
-        <version>2.0.17</version>
-    </dependency>
-    <dependency>
-        <groupId>org.slf4j</groupId>
-        <artifactId>slf4j-simple</artifactId>
-        <version>2.0.17</version>
-    </dependency>
-</dependencies>
+<dependency>
+    <groupId>org.slf4j</groupId>
+    <artifactId>slf4j-simple</artifactId>
+    <version>2.0.17</version>
+</dependency>
 ```
 
 **Fat JAR (with all dependencies bundled):**
@@ -192,7 +209,7 @@ If you prefer the self-contained fat JAR with all dependencies included:
     <dependency>
         <groupId>com.databricks</groupId>
         <artifactId>zerobus-ingest-sdk</artifactId>
-        <version>0.2.0</version>
+        <version>1.4.0</version>
         <classifier>jar-with-dependencies</classifier>
     </dependency>
 </dependencies>
@@ -202,7 +219,7 @@ Or with Gradle:
 
 ```groovy
 dependencies {
-    implementation 'com.databricks:zerobus-ingest-sdk:0.2.0:jar-with-dependencies'
+    implementation 'com.databricks:zerobus-ingest-sdk:1.4.0:jar-with-dependencies'
 }
 ```
 
@@ -215,16 +232,21 @@ Clone and build the SDK:
 ```bash
 git clone https://github.com/databricks/zerobus-sdk.git
 cd zerobus-sdk/java
-mvn clean package
+mvn clean package -Dzerobus.skipNativeLibCheck=true
 ```
 
-This generates two JAR files in the `target/` directory:
+`-Dzerobus.skipNativeLibCheck=true` compiles the Java sources without staging JNI
+libraries. The JARs in `target/` do not include native libraries and cannot ingest
+until you either install a published artifact from Maven Central, or stage the JNI
+libraries under `src/main/resources/native/` and run Maven without that flag.
 
-- **Regular JAR**: `zerobus-ingest-sdk-0.2.0.jar` (~12MB, includes native libraries)
+A release build (natives staged, no skip flag) generates two JAR files in `target/`:
+
+- **Regular JAR**: `zerobus-ingest-sdk-1.4.0.jar` (~12MB, includes native libraries)
   - Contains only the SDK classes
   - Requires all dependencies on the classpath
 
-- **Fat JAR**: `zerobus-ingest-sdk-0.2.0-jar-with-dependencies.jar` (~19MB, includes native libraries + all dependencies)
+- **Fat JAR**: `zerobus-ingest-sdk-1.4.0-jar-with-dependencies.jar` (~19MB, includes native libraries + all dependencies)
   - Contains SDK classes plus all dependencies bundled
   - Self-contained, easier to deploy
 
@@ -268,16 +290,22 @@ Create `pom.xml`:
         <dependency>
             <groupId>com.databricks</groupId>
             <artifactId>zerobus-ingest-sdk</artifactId>
-            <version>0.2.0</version>
+            <version>1.4.0</version>
         </dependency>
 
-        <!-- Required dependencies (see above for full list) -->
+        <!-- protobuf-java runtime the SDK is built against; with SDK v1.9.0 or later you can declare 3.25.x instead -->
         <dependency>
             <groupId>com.google.protobuf</groupId>
             <artifactId>protobuf-java</artifactId>
             <version>4.33.0</version>
         </dependency>
-        <!-- Add other dependencies from the list above -->
+
+        <!-- SLF4J implementation (brings in the slf4j-api the SDK uses) -->
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-simple</artifactId>
+            <version>2.0.17</version>
+        </dependency>
     </dependencies>
 </project>
 ```
@@ -308,15 +336,13 @@ message AirQuality {
 }
 ```
 
-**Compile the protobuf:**
+**Compile the protobuf** with a standalone `protoc` installed locally. Use the release that matches the protobuf-java runtime your application declares: 33.0 for 4.33.0, or 25.x for 3.25.x (see [Dependencies](#dependencies)). [Download protoc](https://github.com/protocolbuffers/protobuf/releases)
 
 ```bash
 protoc --java_out=src/main/java src/main/proto/record.proto
 ```
 
 This generates `src/main/java/com/example/proto/Record.java`.
-
-**Note**: Ensure you have `protoc` version 33.0 installed. [Download protoc](https://github.com/protocolbuffers/protobuf/releases/tag/v33.0) if needed. The generated Java files are compatible with `protobuf-java` 4.33.0.
 
 ### Generate Protocol Buffer Schema from Unity Catalog (Alternative)
 
@@ -332,17 +358,17 @@ The proto generation tool requires the fat JAR (all dependencies included):
 
 ```bash
 # Download from Maven Central
-wget https://repo1.maven.org/maven2/com/databricks/zerobus-ingest-sdk/0.2.0/zerobus-ingest-sdk-0.2.0-jar-with-dependencies.jar
+wget https://repo1.maven.org/maven2/com/databricks/zerobus-ingest-sdk/1.4.0/zerobus-ingest-sdk-1.4.0-jar-with-dependencies.jar
 
 # Or if you built from source, it's in target/
-# cp target/zerobus-ingest-sdk-0.2.0-jar-with-dependencies.jar .
+# cp target/zerobus-ingest-sdk-1.4.0-jar-with-dependencies.jar .
 ```
 
 **Run the tool:**
 
 ```bash
-java -jar zerobus-ingest-sdk-0.2.0-jar-with-dependencies.jar \
-  --uc-endpoint "https://dbc-a1b2c3d4-e5f6.cloud.databricks.com" \
+java -jar zerobus-ingest-sdk-1.4.0-jar-with-dependencies.jar \
+  --uc-endpoint "<your-databricks-workspace-url>" \
   --client-id "your-service-principal-application-id" \
   --client-secret "your-service-principal-secret" \
   --table "main.default.air_quality" \
@@ -351,7 +377,7 @@ java -jar zerobus-ingest-sdk-0.2.0-jar-with-dependencies.jar \
 ```
 
 **Parameters:**
-- `--uc-endpoint`: Your workspace URL (e.g., `https://dbc-a1b2c3d4-e5f6.cloud.databricks.com`)
+- `--uc-endpoint`: Your workspace URL from the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
 - `--client-id`: Service principal application ID
 - `--client-secret`: Service principal secret
 - `--table`: Fully qualified table name (catalog.schema.table)
@@ -374,11 +400,6 @@ Running the generation tool will create `src/main/proto/record.proto`:
 ```protobuf
 syntax = "proto2";
 
-package com.example;
-
-option java_package = "com.example.proto";
-option java_outer_classname = "Record";
-
 message AirQuality {
     optional string device_name = 1;
     optional int32 temp = 2;
@@ -386,7 +407,9 @@ message AirQuality {
 }
 ```
 
-After generating the proto file, compile it as shown above:
+The tool writes a proto2 message only. It does not emit `package`, `java_package`,
+or `java_outer_classname`. Add those yourself if you need a Java package, then
+compile as shown above:
 ```bash
 protoc --java_out=src/main/java src/main/proto/record.proto
 ```
@@ -408,12 +431,13 @@ The tool automatically maps Unity Catalog types to proto2 types:
 | TIMESTAMP | int64 |
 | ARRAY\<type\> | repeated type |
 | MAP\<key, value\> | map\<key, value\> |
-| STRUCT\<fields\> | nested message |
+
+`STRUCT` columns are not generated. Map those fields by hand if needed.
 
 **Benefits:**
 - No manual schema creation required
 - Ensures schema consistency between your table and protobuf definitions
-- Automatically handles complex types (arrays, maps, structs)
+- Automatically handles ARRAY and MAP columns (`STRUCT` is not generated)
 - Reduces errors from manual type mapping
 - No need to clone the repository - runs directly from the SDK JAR
 
@@ -425,7 +449,9 @@ For detailed documentation and examples, see [tools/README.md](https://github.co
 > [Acknowledgments and throughput](#acknowledgments-and-throughput) below the example for
 > how acknowledgment works and when to use `waitForOffset()` or an `AckCallback`.
 
-Create `src/main/java/com/example/ZerobusClient.java`:
+Create `src/main/java/com/example/ZerobusClient.java`. It reads the connection settings from
+environment variables; see the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for the `ZEROBUS_SERVER_ENDPOINT` and `DATABRICKS_WORKSPACE_URL` formats on each cloud:
 
 ```java
 package com.example;
@@ -436,26 +462,19 @@ import com.example.proto.Record.AirQuality;
 public class ZerobusClient {
     public static void main(String[] args) throws Exception {
         // Configuration
-        String serverEndpoint = "https://1234567890123456.zerobus.us-west-2.cloud.databricks.com";
-        String workspaceUrl = "https://dbc-a1b2c3d4-e5f6.cloud.databricks.com";
-        String tableName = "main.default.air_quality";
-        String clientId = "your-service-principal-application-id";
-        String clientSecret = "your-service-principal-secret";
+        String serverEndpoint = System.getenv("ZEROBUS_SERVER_ENDPOINT");
+        String workspaceUrl = System.getenv("DATABRICKS_WORKSPACE_URL");
+        String tableName = System.getenv("ZEROBUS_TABLE_NAME");
+        String clientId = System.getenv("DATABRICKS_CLIENT_ID");
+        String clientSecret = System.getenv("DATABRICKS_CLIENT_SECRET");
 
-        // Initialize SDK
-        ZerobusSdk sdk = new ZerobusSdk(serverEndpoint, workspaceUrl);
-
-        // Create stream (recommended offset-based proto stream)
-        ZerobusProtoStream stream = sdk.createProtoStream(
-            tableName,
-            AirQuality.getDescriptor().toProto(),
-            clientId,
-            clientSecret
-        ).join();
-
-        try {
-            long lastOffset = -1;
-
+        try (ZerobusSdk sdk = new ZerobusSdk(serverEndpoint, workspaceUrl);
+             ZerobusProtoStream stream = sdk.streamBuilder()
+                 .table(tableName)
+                 .oauth(clientId, clientSecret)
+                 .compiledProto(AirQuality.getDescriptor().toProto())
+                 .build()
+                 .join()) {
             // Ingest in a loop. ingestRecordOffset() returns as soon as the record is
             // queued; the SDK sends it and tracks its acknowledgment in the background.
             for (int i = 0; i < 100; i++) {
@@ -465,17 +484,13 @@ public class ZerobusClient {
                     .setHumidity(50 + (i % 40))
                     .build();
 
-                lastOffset = stream.ingestRecordOffset(record); // returns immediately
+                stream.ingestRecordOffset(record); // returns immediately
             }
 
-            // Confirm everything is durably committed. flush() does the same;
-            // waiting on the last offset works because acks are ordered.
-            stream.waitForOffset(lastOffset);
+            // Confirm everything is durably committed with one barrier.
+            stream.flush();
 
             System.out.println("Successfully ingested 100 records!");
-        } finally {
-            stream.close();
-            sdk.close();
         }
     }
 }
@@ -488,6 +503,13 @@ public class ZerobusClient {
 ```bash
 # First, compile the proto file to generate Java classes
 protoc --java_out=src/main/java src/main/proto/record.proto
+
+# Set the connection settings
+export ZEROBUS_SERVER_ENDPOINT="<your-zerobus-server-endpoint>"
+export DATABRICKS_WORKSPACE_URL="<your-databricks-workspace-url>"
+export ZEROBUS_TABLE_NAME="main.default.air_quality"
+export DATABRICKS_CLIENT_ID="<your-oauth-client-id>"
+export DATABRICKS_CLIENT_SECRET="<your-oauth-client-secret>"
 
 # Compile and run
 mvn compile
@@ -555,12 +577,66 @@ examples/
 │   ├── README.md
 │   ├── SingleRecordExample.java
 │   └── BatchIngestionExample.java
-├── arrow/                 # ZerobusArrowStream example (Beta)
+├── arrow/                 # ZerobusArrowStream example
 │   ├── README.md
 │   └── ArrowIngestionExample.java
 └── legacy/                # ZerobusStream (deprecated)
     └── LegacyStreamExample.java
 ```
+
+### Creating Streams (Stream Builder)
+
+`ZerobusSdk.streamBuilder()` is the recommended way to create a stream. It exposes a single fluent
+API for all stream types and mirrors the Rust SDK's `stream_builder()`:
+
+```java
+// Protocol Buffer
+try (ZerobusProtoStream protoStream = sdk.streamBuilder()
+        .table("catalog.schema.table")
+        .oauth(clientId, clientSecret)
+        .compiledProto(MyProto.getDescriptor().toProto())
+        .build()
+        .join()) {
+    // ingest...
+}
+
+// JSON
+try (ZerobusJsonStream jsonStream = sdk.streamBuilder()
+        .table("catalog.schema.table")
+        .oauth(clientId, clientSecret)
+        .json()
+        .build()
+        .join()) {
+    // ingest...
+}
+
+// Arrow Flight
+try (ZerobusArrowStream arrowStream = sdk.streamBuilder()
+        .table("catalog.schema.table")
+        .oauth(clientId, clientSecret)
+        .arrow(schema)
+        .build()
+        .join()) {
+    // ingest...
+}
+
+// Avro (Beta; record objects need Java 11+ and org.apache.avro:avro)
+try (ZerobusAvroStream avroStream = sdk.streamBuilder()
+        .table("catalog.schema.table")
+        .oauth(clientId, clientSecret)
+        .avro(schemaJson)
+        .build()
+        .join()) {
+    // ingest...
+}
+```
+
+Stream configuration is set directly on the builder (for example `.maxInflightRecords(50000)`,
+`.recovery(true)`, `.recoveryRetries(5)`). Arrow-specific options such as `.maxInflightBatches(...)`
+and `.ipcCompression(...)` are available after calling `.arrow(...)`.
+
+> **Note:** `createJsonStream`, `createProtoStream`, and `createArrowStream` are deprecated in favor
+> of `streamBuilder()` and will be removed in the next major release.
 
 ### Protocol Buffers Examples
 
@@ -568,14 +644,22 @@ Best for production systems with type safety and schema validation:
 
 ```bash
 # Single record ingestion
-cd examples/proto
-protoc --java_out=. air_quality.proto
-javac -d . -cp "../../target/zerobus-ingest-sdk-*-jar-with-dependencies.jar:." *.java
-java -cp "../../target/zerobus-ingest-sdk-*-jar-with-dependencies.jar:." \
+cd examples
+SDK_JAR=$(ls ../target/zerobus-ingest-sdk-*-jar-with-dependencies.jar | head -n 1)
+
+# Generate proto class and compile examples
+protoc --java_out=proto proto/air_quality.proto
+javac -d . -cp "$SDK_JAR" \
+  proto/com/databricks/zerobus/examples/proto/AirQualityProto.java \
+  proto/SingleRecordExample.java \
+  proto/BatchIngestionExample.java
+
+# Run single record example
+java -cp ".:$SDK_JAR" \
   com.databricks.zerobus.examples.proto.SingleRecordExample
 
-# Batch ingestion
-java -cp "../../target/zerobus-ingest-sdk-*-jar-with-dependencies.jar:." \
+# Run batch example
+java -cp ".:$SDK_JAR" \
   com.databricks.zerobus.examples.proto.BatchIngestionExample
 ```
 
@@ -584,23 +668,32 @@ java -cp "../../target/zerobus-ingest-sdk-*-jar-with-dependencies.jar:." \
 Best for rapid prototyping and flexible schemas. No Protocol Buffer types required:
 
 ```bash
-cd examples/json
-javac -d . -cp "../../target/zerobus-ingest-sdk-*-jar-with-dependencies.jar:." *.java
-java -cp "../../target/zerobus-ingest-sdk-*-jar-with-dependencies.jar:." \
+cd examples
+SDK_JAR=$(ls ../target/zerobus-ingest-sdk-*-jar-with-dependencies.jar | head -n 1)
+javac -d . -cp "$SDK_JAR" \
+  json/SingleRecordExample.java \
+  json/BatchIngestionExample.java
+java -cp ".:$SDK_JAR" \
   com.databricks.zerobus.examples.json.SingleRecordExample
 ```
 
-**Clean JSON API** - use `createJsonStream()` for a simplified experience:
+**Clean JSON API** - use the stream builder for a simplified experience:
 
 ```java
-// No proto types or configuration needed!
-ZerobusJsonStream stream = sdk.createJsonStream(tableName, clientId, clientSecret).join();
-stream.ingestRecordOffset("{\"field\": \"value\"}");
+try (ZerobusJsonStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .oauth(clientId, clientSecret)
+        .json()
+        .build()
+        .join()) {
+    stream.ingestRecordOffset("{\"field\": \"value\"}");
+    stream.flush();
+}
 ```
 
 See [`examples/README.md`](https://github.com/databricks/zerobus-sdk/blob/main/java/examples/README.md) for detailed documentation.
 
-### Arrow Flight Examples (Beta)
+### Arrow Flight Examples
 
 Best for columnar data, wide/numeric schemas, or applications that already produce Apache Arrow `VectorSchemaRoot` batches (Spark, pandas via PyArrow bridges, columnar gateways). Requires the `arrow-vector` and `arrow-memory-netty` dependencies plus the JDK 9+ `--add-opens` flags (see [Dependencies](#dependencies) and [`examples/arrow/README.md`](https://github.com/databricks/zerobus-sdk/blob/main/java/examples/arrow/README.md)):
 
@@ -621,18 +714,402 @@ Schema schema = new Schema(Arrays.asList(
     Field.nullable("device_name", ArrowType.LargeUtf8.INSTANCE),
     Field.nullable("temp", new ArrowType.Int(32, true))));
 
-ZerobusArrowStream stream = sdk.createArrowStream(
-    tableName, schema, clientId, clientSecret).join();
-
-try (VectorSchemaRoot batch = VectorSchemaRoot.create(schema, allocator)) {
+try (ZerobusArrowStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .oauth(clientId, clientSecret)
+        .arrow(schema)
+        .build()
+        .join();
+     VectorSchemaRoot batch = VectorSchemaRoot.create(schema, allocator)) {
     // populate batch...
-    Optional<Long> offset = stream.ingestBatch(batch);
-    offset.ifPresent(stream::waitForOffset);
+    stream.ingestBatch(batch);
+    stream.flush();
 }
-stream.close();
 ```
 
-> **Beta.** Arrow Flight ingestion is in Beta. The API is stabilising but may still change before reaching GA.
+### Avro Examples
+
+*(Beta.)* Best when your data is already Avro-native. Declare the writer schema as JSON, then ingest
+`GenericRecord` objects (encoded against the schema) or pre-encoded Avro datums (`byte[]`). Ingesting
+`GenericRecord`s requires **Java 11+** and the `org.apache.avro:avro` dependency; the `byte[]` path
+needs neither.
+
+```java
+String schemaJson = "{\"type\":\"record\",\"name\":\"Order\",\"fields\":["
+    + "{\"name\":\"id\",\"type\":\"long\"},{\"name\":\"customer\",\"type\":\"string\"}]}";
+Schema schema = new Schema.Parser().parse(schemaJson);
+
+try (ZerobusAvroStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .oauth(clientId, clientSecret)
+        .avro(schemaJson)
+        .build()
+        .join()) {
+    for (Order order : orders) {
+        GenericRecord record = new GenericData.Record(schema);
+        record.put("id", order.id);
+        record.put("customer", order.customer);
+        stream.ingestRecordOffset(record);     // GenericRecord, or a pre-encoded byte[]
+    }
+    stream.flush();                            // confirm durability once, not per record
+}
+```
+
+A pre-encoded `byte[]` must be a **bare** Avro binary datum written with the writer schema. Framed
+forms — Avro container files, single-object encoding, and Confluent-framed bytes — are not accepted.
+
+Build records with the Java value each Avro type expects. Date/time, `decimal`, and `uuid` logical
+types also accept their raw underlying primitive.
+
+| Avro type | Java value |
+|-----------|------------|
+| boolean / int / long / float / double | `Boolean` / `Integer` / `Long` / `Float` / `Double` |
+| string | `String` |
+| bytes | `java.nio.ByteBuffer` |
+| record / array / map | `GenericRecord` / `java.util.List` / `java.util.Map<String,?>` |
+| enum | `GenericData.EnumSymbol` |
+| fixed | `GenericData.Fixed` |
+| union | the branch value (resolved by its Java type); `null` for a null branch |
+| date | `java.time.LocalDate` |
+| time-millis / time-micros | `java.time.LocalTime` |
+| timestamp-millis / timestamp-micros | `java.time.Instant` |
+| local-timestamp-millis / local-timestamp-micros | `java.time.LocalDateTime` |
+| decimal | `java.math.BigDecimal` |
+| uuid | `java.util.UUID` |
+
+Notes: a `BigDecimal` may have fewer fractional digits than the schema scale but not more (Avro
+won't round) and must fit the precision. Schema defaults are **not** applied to unset fields of a
+`GenericData.Record` — set every field, or use `GenericRecordBuilder`. Each record's schema (nested
+records included) must match the writer schema: field order matters and the namespace must match,
+though metadata such as `avro.java.string` or docs is ignored.
+
+---
+
+## Persistent Streams (In Development)
+
+A persistent (Eos) stream records its identity and committed offset on the server. After a
+restart, you resume the same stream by its stream ID.
+
+Persistent streams support JSON and Protocol Buffer records. They authenticate with OAuth or a
+custom `HeadersProvider`. They do not support Arrow Flight, Avro, or external-IdP federation.
+
+> **In development.** The persistent stream API in the Rust core is in development. It can
+> change in a minor release.
+
+```java
+PersistentStreamBuilder.PersistentJsonStreamBuilder builder = sdk.persistentStreamBuilder()
+        .table("catalog.schema.events")
+        .oauth(clientId, clientSecret)
+        .json();
+
+// First run: create a stream. The server assigns the stream ID.
+// Later runs: resume the stream with the saved stream ID.
+String savedId = System.getenv("ZEROBUS_PERSISTENT_STREAM_ID");
+ZerobusPersistentJsonStream stream;
+if (savedId != null) {
+    stream = builder.resume(savedId).join(); // use the same table and record format
+    System.out.println(stream.getResumeWatermark()); // committed offset, or Optional.empty
+} else {
+    stream = builder.build().join();
+    System.out.println("Save this stream ID to resume later: " + stream.getStreamId());
+}
+
+// Each ingestRecordOffset() call uses one offset, so records.get(i) has offset i.
+// The records up to the committed offset are already in the table: send only the rest.
+long next = stream.getResumeWatermark().map(w -> w + 1).orElse(0L);
+for (long i = next; i < records.size(); i++) {
+    stream.ingestRecordOffset(records.get((int) i));
+}
+stream.flush();
+stream.close(); // ends this connection only; the stream stays available to resume
+```
+
+Run the program once with no stream ID. Save the printed stream ID. After a restart, run it
+again with the saved ID. `getResumeWatermark()` is empty when the server has committed nothing
+yet. This is always the case for a new stream, and it can also be the case after `resume()`.
+
+For Protocol Buffer records, call `compiledProto(descriptorProto)` instead of `json()`. It returns
+a builder for a `ZerobusPersistentProtoStream`.
+
+### Recovering after a failure
+
+Save the stream ID as soon as `build()` returns, before you ingest any record. If the process
+stops before you save it, you cannot resume the stream.
+
+A persistent stream has no `getUnackedRecords()` and no `recreateStream()`. To recover, follow
+these steps:
+
+1. Close the failed stream with `close()`. Try-with-resources does this for you. If the failure
+   left records unacknowledged, `close()` throws it; the native stream is released either way. A
+   `flush()` or `waitForOffset()` timeout does not close the stream.
+2. Call `resume(streamId)` with the same table and record format.
+3. Read `getResumeWatermark()`. This is the last offset the server committed, or empty if it
+   committed nothing.
+4. Send again every record that your source holds after that offset. If `getResumeWatermark()`
+   is empty, send again every record.
+
+The SDK does not store your records. Your application must know which of its records match
+which offsets, for example by storing its own source position with each batch.
+
+Use one process per stream ID. The SDK does not check whether another client has resumed the
+same stream.
+
+`PersistentStreamBuilder` has the same shared setters as `StreamBuilder`: `table`, `oauth`,
+`headersProvider`, `recovery`, `recoveryTimeoutMs`, `recoveryBackoffMs`, `recoveryRetries`,
+`serverLackOfAckTimeoutMs`, `flushTimeoutMs`, `maxInflightRecords`, and `ackCallback`. Unset
+values use the SDK defaults. Of `oauth` and `headersProvider`, the last call wins.
+
+`ZerobusPersistentJsonStream` and `ZerobusPersistentProtoStream` have the same
+`ingestRecordOffset()` and `ingestRecordsOffset()` overloads as `ZerobusJsonStream` and
+`ZerobusProtoStream`, and also `waitForOffset()`, `flush()`, `close()`, `isClosed()`,
+`getStreamId()`, and `getResumeWatermark()`. They have no `getUnacked*()` methods and no
+future-based `ingestRecord()`.
+
+See [`examples/json/PersistentStreamExample.java`](examples/json/PersistentStreamExample.java). It
+reads the optional `ZEROBUS_PERSISTENT_STREAM_ID` environment variable.
+
+---
+
+## Authentication
+
+OAuth client credentials are the default authentication mechanism. To authenticate with a
+personal access token, use `personalAccessToken(...)` (see
+[Personal access token](#personal-access-token-private-preview)). For custom identity providers or
+externally managed credentials, implement `HeadersProvider`:
+
+```java
+HeadersProvider provider = () -> {
+    Map<String, String> headers = new HashMap<>();
+    headers.put("authorization", "Bearer " + fetchToken());
+    headers.put("x-databricks-zerobus-table-name", tableName);
+    return headers;
+};
+
+try (ZerobusJsonStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .headersProvider(provider)
+        .json()
+        .build()
+        .join()) {
+    // ingest...
+}
+```
+
+The same provider works with the builder's `compiledProto()`, `avro()`, and `arrow()` format
+selectors.
+Providers may override `invalidate()` to clear cached credentials after an authentication
+rejection. Implementations must be thread-safe because the SDK can invoke them from internal
+threads during creation and recovery.
+
+### External-IdP federation (e.g. Entra ID)
+
+Use `federatedAuth(FederatedToken)` to authenticate with a token from an external identity
+provider instead of a Databricks OAuth secret. You provide an `IdpTokenSupplier` that returns the
+current IdP token. The SDK exchanges it for a Zerobus-scoped Databricks token (RFC 8693 token
+exchange), caches the exchanged token, and refreshes it before it expires. The federation policy
+must already be configured in Databricks.
+
+```java
+IdpTokenSupplier idpToken = () -> fetchEntraIdToken(); // return the current IdP access token
+
+// Account-level federation: no Databricks service principal. The identity is synced into
+// Databricks through automatic identity management.
+FederatedToken auth = FederatedToken.accountLevel(idpToken);
+
+// Workload identity federation: a Databricks service principal with a federation policy and no
+// secret, named by its client ID.
+FederatedToken workloadAuth = FederatedToken.workloadIdentity(idpToken, spClientId);
+
+try (ZerobusJsonStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .federatedAuth(auth)
+        .json()
+        .build()
+        .join()) {
+    // ingest...
+}
+```
+
+`federatedAuth` works with every format selector (`json()`, `compiledProto()`, `avro()`, and
+`arrow()`), and `recreateStream` reuses the stream's `FederatedToken`.
+
+- **Reuse one `FederatedToken` per identity.** Exchanged Databricks tokens are cached per table.
+  For account-level federation the cache is per `FederatedToken` instance, so a new instance, even
+  with the same supplier, mints its own token. For workload identity federation it is per service
+  principal client ID, so two instances with the same client ID share a token.
+- **The supplier is called only when a token must be minted** (on a cache miss or a proactive
+  refresh), not on every request. It runs on an SDK thread, so it may call the identity provider
+  over the network, but a slow supplier delays stream creation and recovery.
+- **Errors:** an exception from `getToken()` is treated as retryable. Throw
+  `NonRetriableException` for a permanent failure. Returning `null` or an empty string, or
+  throwing an `Error`, is also a non-retryable error.
+- **Set timeouts on the IdP request.** The SDK can't interrupt `getToken()`, and the recovery
+  timeout does not bound it. Set connect and read timeouts on the IdP request so a hung call can't
+  stall stream creation. While a call is stuck, the stream waits for it instead of starting
+  another one.
+- Implementations must be thread-safe: the SDK may call the supplier concurrently for streams on
+  different tables.
+
+See [`examples/json/FederatedAuthExample.java`](examples/json/FederatedAuthExample.java) for a
+complete example.
+
+### Personal access token (Private Preview)
+
+> **Private Preview.** PAT authentication for Zerobus requires server-side enablement.
+
+Use `personalAccessToken(String)` to authenticate with a Databricks personal access token (PAT).
+Create the PAT with the `zerobus` API scope in the workspace that the Zerobus endpoint belongs to.
+The SDK sends it as a bearer token when it creates or recovers a stream. It does not exchange,
+cache, or refresh the token. Once the token expires or is revoked, creating or recovering a stream
+fails with `NonRetriableException`.
+
+```java
+String token = System.getenv("DATABRICKS_TOKEN");
+
+try (ZerobusJsonStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .personalAccessToken(token)
+        .json()
+        .build()
+        .join()) {
+    for (String record : records) {
+        stream.ingestRecordOffset(record); // queue only; do not wait per record
+    }
+    stream.flush(); // wait once for all pending acknowledgments
+}
+```
+
+`personalAccessToken` works with the `json()`, `compiledProto()`, and `avro()` format selectors,
+and `recreateStream` reuses the stream's token. Arrow Flight streams do not support PAT
+authentication yet: `arrow(...).build()` throws `IllegalStateException`, so use `oauth(...)`,
+`federatedAuth(...)`, or a `HeadersProvider` for them. The `ZerobusSdk` constructor still needs the
+workspace URL, but PAT authentication does not use it.
+
+`personalAccessToken` throws `NullPointerException` for a `null` token and
+`IllegalArgumentException` for a blank one. Of `oauth(...)`, `headersProvider(...)`,
+`federatedAuth(...)`, and `personalAccessToken(...)`, the last call wins. The SDK never logs the
+token.
+
+See [`examples/json/PatAuthExample.java`](examples/json/PatAuthExample.java) for a complete example.
+
+### TLS Configuration
+
+By default the SDK trusts the operating system's CA certificates. To trust a private CA, present a
+client certificate for mutual TLS, or check the server certificate against a different name, pass
+`TlsOptions` to a `ZerobusSdk` built with `ZerobusSdk.builder()`. These settings apply to the gRPC connection to the Zerobus endpoint only. OAuth and federated token
+requests to the workspace URL trust the operating system's CA certificates and the SDK's bundled
+public roots, ignore TlsOptions, and present no client certificate. A workspace behind a private CA
+must therefore be trusted by the operating system.
+
+```java
+TlsOptions tls = TlsOptions.builder()
+    .trustSystemRoots(false)
+    .addCaCertificateFile("/etc/zerobus/ca.pem")
+    .clientIdentityFiles("/etc/zerobus/tls.crt", "/etc/zerobus/tls.key")
+    .domainName("zerobus.example.com")
+    .build();
+
+try (ZerobusSdk sdk = ZerobusSdk.builder()
+        .serverEndpoint(serverEndpoint)
+        .unityCatalogEndpoint(workspaceUrl)
+        .tlsOptions(tls)
+        .build()) {
+    // Create streams with sdk.streamBuilder()
+}
+```
+
+- `trustSystemRoots(false)` trusts only the CA certificates you add. At least one CA certificate
+  is required in that case.
+- `addCaCertificatePem(...)` and `clientIdentityPem(certPem, keyPem)` take PEM text instead of
+  paths. Use them when the certificates come from a secret store rather than the file system.
+- `domainName(...)` checks the server certificate against a name other than the endpoint host. Pass
+  a DNS name or an IP address, for example `zerobus.example.com`, not a URL. A value with a scheme,
+  a port, a path or query, brackets, whitespace, or a control character fails with
+  `IllegalArgumentException` when the builder is called. Another malformed name passes this check
+  and fails when the SDK sets up TLS for the connection. Whether recovery retries that failure
+  depends on the rest of the TLS configuration.
+
+Certificate files are read each time the SDK opens a connection, so a rotated certificate takes
+effect without restarting the process. Replace the certificate and its key together, for example by
+writing both into a new directory and switching a symbolic link to it, as Kubernetes secret volumes
+do. Use absolute paths.
+
+A missing or unreadable file fails stream creation with a `NonRetriableException` that names the
+file, and the SDK does not retry it. Rotating by deleting a file and then writing its replacement can
+therefore fail a stream that is created or recovered during the gap. Switch to the new files with a
+single rename or symbolic link change instead. Content the SDK cannot use, such as a file with no
+certificate, fails with a `ZerobusException`, which is retried, because a rotation may be in
+progress.
+
+With `connectionPerStream(true)`, each new stream reads the files again and reports any failure.
+With `connectionPerStream(false)`, JSON, protobuf and Avro streams share one channel, and the next
+stream of those formats reads changed files again. If the SDK cannot apply the new settings locally,
+that stream keeps the previous channel without reporting the failure, until local setup succeeds; a
+readable certificate or key that the server rejects in the handshake fails the stream. Arrow streams
+open their own channel and always read the files themselves.
+
+### Binary Headers
+
+A `HeadersProvider` header whose name ends in `-bin` is sent as binary gRPC metadata. Its value must
+be the standard base64 encoding of the bytes, padded or unpadded. The SDK decodes the value before
+sending it:
+
+```java
+HeadersProvider provider = () -> {
+    Map<String, String> headers = new HashMap<>();
+    headers.put("authorization", "Bearer " + fetchToken());
+    headers.put("x-databricks-zerobus-table-name", tableName);
+    headers.put("x-context-bin", Base64.getEncoder().encodeToString(contextBytes));
+    return headers;
+};
+```
+
+Any other header value is sent as ASCII text. Names beginning with `grpc-` and ending in `-bin` are
+reserved for gRPC and are rejected.
+
+### OAuth tokens for other clients
+
+`ZerobusSdk.getToken()` mints the same table-scoped OAuth token the SDK uses for its streams
+and returns an `OAuthToken` with `getAccessToken()` and `getExpiresAt()` (empty if the server
+reported no lifetime). Use it to authenticate clients of Zerobus' other
+[API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols), such as
+REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new token, so call it
+from the client's refresh hook.
+
+For example, a `kafka-clients` producer writing to Zerobus'
+[Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka) can
+authenticate with SASL/OAUTHBEARER through a login callback handler:
+
+```java
+// Producer config: sasl.mechanism=OAUTHBEARER, sasl.login.callback.handler.class=ZerobusLoginCallbackHandler.
+// configure() reads the getToken arguments; close() is a no-op.
+public class ZerobusLoginCallbackHandler implements AuthenticateCallbackHandler {
+    @Override
+    public void handle(Callback[] callbacks) throws IOException, UnsupportedCallbackException {
+        for (Callback callback : callbacks) {
+            if (!(callback instanceof OAuthBearerTokenCallback)) throw new UnsupportedCallbackException(callback);
+            OAuthToken token;
+            try {
+                token = ZerobusSdk.getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
+            } catch (ZerobusException e) {
+                throw new IOException(e);
+            }
+            long lifetimeMs = token.getExpiresAt().orElseThrow(() -> new IOException("no expiry")).toEpochMilli();
+            ((OAuthBearerTokenCallback) callback).token(new OAuthBearerToken() {
+                public String value() { return token.getAccessToken(); }
+                public long lifetimeMs() { return lifetimeMs; }
+                public String principalName() { return clientId; }
+                public Set<String> scope() { return Collections.emptySet(); }
+                public Long startTimeMs() { return null; }
+            });
+        }
+    }
+}
+```
+
+See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for the workspace URL and workspace ID, and the Zerobus Kafka documentation linked above for the
+rest of the producer setup.
 
 ---
 
@@ -658,11 +1135,12 @@ Use `ZerobusProtoStream` or `ZerobusJsonStream` for all new code. They use offse
 > [Acknowledgments and throughput](#acknowledgments-and-throughput) for the full picture.
 
 ```java
-ZerobusProtoStream stream = sdk.createProtoStream(
-    tableName, AirQuality.getDescriptor().toProto(), clientId, clientSecret
-).join();
-
-try {
+try (ZerobusProtoStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .oauth(clientId, clientSecret)
+        .compiledProto(AirQuality.getDescriptor().toProto())
+        .build()
+        .join()) {
     long lastOffset = -1;
 
     // Ingest in a loop
@@ -679,9 +1157,6 @@ try {
 
     // Confirm all records are acknowledged
     stream.waitForOffset(lastOffset);
-} finally {
-    stream.close();
-    sdk.close();
 }
 ```
 
@@ -709,23 +1184,34 @@ try {
         lastFuture.join();  // wait once, after the loop
     }
 } finally {
-    stream.close();
-    sdk.close();
+    try {
+        stream.close();  // throws if a failure left records unacknowledged
+    } finally {
+        sdk.close();
+    }
 }
 ```
 
 **Migration:**
 ```java
-// Before (deprecated ZerobusStream):
-stream.ingestRecord(record).join();
+// Before (deprecated ZerobusStream): wait once after the loop
+CompletableFuture<Void> last = null;
+for (AirQuality record : records) {
+    last = stream.ingestRecord(record);
+}
+if (last != null) {
+    last.join();
+}
 
-// After (recommended ZerobusProtoStream):
-long offset = stream.ingestRecordOffset(record);
-stream.waitForOffset(offset);
+// After (recommended ZerobusProtoStream): queue, then flush once
+for (AirQuality record : records) {
+    stream.ingestRecordOffset(record);
+}
+stream.flush();
 
 // Batch ingestion:
-Optional<Long> batchOffset = stream.ingestRecordsOffset(batch);
-batchOffset.ifPresent(o -> { try { stream.waitForOffset(o); } catch (Exception e) { throw new RuntimeException(e); } });
+stream.ingestRecordsOffset(batch);
+stream.flush();
 ```
 
 ---
@@ -736,53 +1222,48 @@ batchOffset.ifPresent(o -> { try { stream.waitForOffset(o); } catch (Exception e
 |--------|----------|------|------|
 | **Protocol Buffers** | Production systems | Type-safe, compact, fast | Requires schema compilation |
 | **JSON** | Prototyping, flexible schemas | Human-readable, no compilation, clean API | Larger payload, slower |
-| **Arrow Flight** (Beta) | Columnar/analytics workloads, wide/numeric schemas, applications that already produce Arrow data | High throughput, native Apache Arrow types, optional IPC compression (LZ4 / ZSTD) | Requires `arrow-vector` + `arrow-memory-netty` deps and JDK 9+ `--add-opens` flags; API may still change before GA |
+| **Arrow Flight** | Columnar/analytics workloads, wide/numeric schemas, applications that already produce Arrow data | High throughput, native Apache Arrow types, IPC compression (ZSTD by default; LZ4 or none optional) | Requires `arrow-vector` + `arrow-memory-netty` deps and JDK 9+ `--add-opens` flags |
 
 ### JSON Streams (Recommended for JSON)
 
-Use `createJsonStream()` for a clean API that doesn't require Protocol Buffer types:
+Use the stream builder for a clean API that doesn't require Protocol Buffer types:
 
 ```java
-// Create JSON stream - no proto types needed!
-ZerobusJsonStream stream = sdk.createJsonStream(
-    "catalog.schema.table",
-    clientId,
-    clientSecret
-).join();
+try (ZerobusJsonStream stream = sdk.streamBuilder()
+        .table("catalog.schema.table")
+        .oauth(clientId, clientSecret)
+        .json()
+        .build()
+        .join()) {
+    stream.ingestRecordOffset("{\"device_name\": \"sensor-1\", \"temp\": 25}");
 
-try {
-    // Ingest JSON string directly
-    long offset = stream.ingestRecordOffset("{\"device_name\": \"sensor-1\", \"temp\": 25}");
-    stream.waitForOffset(offset);
-
-    // Or use objects with a serializer (Gson, Jackson, etc.)
     Gson gson = new Gson();
-    Map<String, Object> data = Map.of("device_name", "sensor-2", "temp", 26);
-    offset = stream.ingestRecordOffset(data, gson::toJson);
+    Map<String, Object> data = new HashMap<>();
+    data.put("device_name", "sensor-2");
+    data.put("temp", 26);
+    stream.ingestRecordOffset(data, gson::toJson);
 
-    // Batch ingestion
     List<String> batch = Arrays.asList(
         "{\"device_name\": \"sensor-1\", \"temp\": 25}",
         "{\"device_name\": \"sensor-2\", \"temp\": 26}"
     );
-    Optional<Long> batchOffset = stream.ingestRecordsOffset(batch);
-    batchOffset.ifPresent(stream::waitForOffset);
-} finally {
-    stream.close();
-    sdk.close();
+    stream.ingestRecordsOffset(batch);
+    stream.flush();
 }
 ```
 
-With custom options:
+With custom configuration set directly on the builder:
 
 ```java
-StreamConfigurationOptions options = StreamConfigurationOptions.builder()
-    .setMaxInflightRecords(10000)
-    .build();
-
-ZerobusJsonStream stream = sdk.createJsonStream(
-    tableName, clientId, clientSecret, options
-).join();
+try (ZerobusJsonStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .oauth(clientId, clientSecret)
+        .maxInflightRecords(50000)
+        .json()
+        .build()
+        .join()) {
+    // ingest...
+}
 ```
 
 ## Configuration
@@ -794,13 +1275,13 @@ ZerobusJsonStream stream = sdk.createJsonStream(
 | `maxInflightRecords` | 1000000 | Maximum number of unacknowledged records |
 | `recovery` | true | Enable automatic stream recovery |
 | `recoveryTimeoutMs` | 15000 | Timeout for recovery operations (ms) |
-| `recoveryBackoffMs` | 2000 | Delay between recovery attempts (ms) |
-| `recoveryRetries` | 3 | Maximum number of recovery attempts |
+| `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
+| `recoveryRetries` | 4 | Maximum number of recovery attempts |
 | `flushTimeoutMs` | 300000 | Timeout for flush operations (ms) |
 | `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms) |
 | `ackCallback` | None | Callback invoked on record acknowledgment |
 
-### Arrow Stream Configuration Options (Beta)
+### Arrow Stream Configuration Options
 
 Used with `ZerobusArrowStream`. Build via `ArrowStreamConfigurationOptions.builder()`.
 
@@ -809,17 +1290,19 @@ Used with `ZerobusArrowStream`. Build via `ArrowStreamConfigurationOptions.build
 | `maxInflightBatches` | 1000 | Maximum number of unacknowledged Arrow batches |
 | `recovery` | true | Enable automatic stream recovery |
 | `recoveryTimeoutMs` | 15000 | Timeout for recovery operations (ms) |
-| `recoveryBackoffMs` | 2000 | Delay between recovery attempts (ms) |
+| `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; a server-initiated rotation waits 0.5 to 1.5 times this value |
 | `recoveryRetries` | 4 | Maximum number of recovery attempts |
 | `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms) |
 | `flushTimeoutMs` | 300000 | Timeout for flush operations (ms) |
 | `connectionTimeoutMs` | 30000 | Timeout for establishing a gRPC connection (ms) |
-| `ipcCompression` | `IPCCompressionType.NONE` | Arrow IPC compression codec on the wire (`NONE`, `LZ4_FRAME`, `ZSTD`) |
+| `ipcCompression` | `IPCCompressionType.ZSTD` | Arrow IPC compression codec on the wire (`NONE`, `LZ4_FRAME`, `ZSTD`). Pass `NONE` to send uncompressed payloads |
 | `streamPausedMaxWaitTimeMs` | `-1` | Max time to wait in the paused state during graceful close. `-1` = full server duration, `0` = immediate recovery, `>0` = `min(this, server_duration)` ms |
+
+`ackCallback` is not supported for Arrow Flight streams. Configuring it on `StreamBuilder` before calling `ArrowStreamBuilder.build()` throws `IllegalStateException`.
 
 ## Logging
 
-The Databricks Zerobus Ingest SDK for Java uses the standard [SLF4J logging framework](https://www.slf4j.org/). The SDK only depends on `slf4j-api`, which means **you need to add an SLF4J implementation** to your classpath to see log output.
+The Databricks Zerobus Ingest SDK for Java uses the standard [SLF4J logging framework](https://www.slf4j.org/). The SDK uses `slf4j-api`, which must be on your classpath. An SLF4J implementation brings it in. **You need to add an SLF4J implementation** to your classpath to see log output.
 
 ### Adding a Logging Implementation
 
@@ -931,13 +1414,16 @@ At the **ERROR** level, the SDK logs:
 The SDK throws two types of exceptions:
 
 - `ZerobusException`: Retriable errors (e.g., network issues, temporary server errors)
-- `NonRetriableException`: Non-retriable errors (e.g., invalid credentials, missing table)
+- `NonRetriableException`: Non-retriable errors (e.g., invalid credentials, missing table, closed stream)
+
+An operation that requires an open stream throws `NonRetriableException` if the stream is closed. The SDK also closes the stream itself after an unrecoverable failure; the original error goes to pending `waitForOffset()` and `flush()` calls and to `AckCallback.onError()` (not Arrow). To recover, use `recreateStream(...)` (Arrow: `recreateArrowStream(...)`). For a persistent stream, follow [Recovering after a failure](#recovering-after-a-failure).
 
 ```java
 try {
-    stream.ingestRecord(record);
+    stream.ingestRecordOffset(record);
 } catch (NonRetriableException e) {
-    // Fatal error - do not retry
+    // Fatal error - do not retry this call. If stream.isClosed(), the stream is closed for good:
+    // recover with recreateStream(...) (Arrow: recreateArrowStream(...)), or for a persistent stream see "Recovering after a failure".
     logger.error("Non-retriable error: " + e.getMessage());
     throw e;
 } catch (ZerobusException e) {
@@ -953,16 +1439,49 @@ try {
 
 Main entry point for the SDK.
 
-**Constructor:**
+**Constructors:**
 ```java
 ZerobusSdk(String serverEndpoint, String unityCatalogEndpoint)
+ZerobusSdk(String serverEndpoint, String unityCatalogEndpoint, boolean connectionPerStream)
+ZerobusSdk(String serverEndpoint, String unityCatalogEndpoint, String applicationName)
+ZerobusSdk(String serverEndpoint, String unityCatalogEndpoint, String applicationName, boolean connectionPerStream)
 ```
-- `serverEndpoint` - The Zerobus gRPC endpoint (e.g., `https://<workspace-id>.zerobus.region.cloud.databricks.com`)
-- `unityCatalogEndpoint` - The Unity Catalog endpoint (your workspace URL)
+- `serverEndpoint` - The Zerobus gRPC endpoint from the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+- `unityCatalogEndpoint` - Your Databricks workspace URL, used for Unity Catalog and OAuth
+- `applicationName` (optional) - Application identifier appended to the HTTP `user-agent` header, conventionally `"<product>/<version>"` (e.g. `"my-app/1.0"`). Pass `null` to omit.
+- `connectionPerStream` (optional) - Gives each JSON/protobuf stream a dedicated
+  gRPC connection. Constructors without this argument default to `true`; pass
+  `false` to share one HTTP/2 connection. Arrow Flight streams are unaffected.
+
+HTTP/2 multiplexes logical streams over one TCP connection. On high-throughput
+workloads over the public internet, packet loss and TCP retransmissions can
+cause head-of-line blocking across every stream on that connection, reducing
+aggregate throughput. Dedicated connections isolate that loss. For many
+smaller, low-throughput streams, pass `false`; shared multiplexing is
+recommended there to reduce connection overhead.
+
+**Static methods:**
+
+```java
+ZerobusSdkBuilder builder()
+```
+Returns a [`ZerobusSdkBuilder`](#zerobussdkbuilder) for setting the endpoints, the application name,
+the connection mode, and [TLS options](#tls-configuration). The constructors above remain available
+and create an SDK with the same defaults.
 
 **Methods:**
 
 ```java
+StreamBuilder streamBuilder()
+```
+Returns a fluent [`StreamBuilder`](#streambuilder) for creating JSON, Protocol Buffer, or Arrow Flight streams. This is the recommended way to create streams.
+
+```java
+PersistentStreamBuilder persistentStreamBuilder()
+```
+Returns a [`PersistentStreamBuilder`](#persistentstreambuilder-in-development) for creating or resuming a persistent stream. _In development._ See [Persistent Streams](#persistent-streams-in-development).
+
+```java
 <RecordType extends Message> CompletableFuture<ZerobusStream<RecordType>> createStream(
     TableProperties<RecordType> tableProperties,
     String clientId,
@@ -970,7 +1489,7 @@ ZerobusSdk(String serverEndpoint, String unityCatalogEndpoint)
     StreamConfigurationOptions options
 )
 ```
-Creates a new Protocol Buffer ingestion stream with custom configuration. Returns a CompletableFuture that completes when the stream is ready.
+Creates a new Protocol Buffer ingestion stream with custom configuration. Returns a CompletableFuture that completes when the stream is ready. _Deprecated — use [`streamBuilder()`](#streambuilder)._
 
 ```java
 <RecordType extends Message> CompletableFuture<ZerobusStream<RecordType>> createStream(
@@ -979,7 +1498,7 @@ Creates a new Protocol Buffer ingestion stream with custom configuration. Return
     String clientSecret
 )
 ```
-Creates a new Protocol Buffer ingestion stream with default configuration. Returns a CompletableFuture that completes when the stream is ready.
+Creates a new Protocol Buffer ingestion stream with default configuration. Returns a CompletableFuture that completes when the stream is ready. _Deprecated — use [`streamBuilder()`](#streambuilder)._
 
 ```java
 CompletableFuture<ZerobusJsonStream> createJsonStream(
@@ -988,7 +1507,7 @@ CompletableFuture<ZerobusJsonStream> createJsonStream(
     String clientSecret
 )
 ```
-Creates a new JSON ingestion stream with default configuration. No Protocol Buffer types required.
+Creates a new JSON ingestion stream with default configuration. No Protocol Buffer types required. _Deprecated — use [`streamBuilder()`](#streambuilder)._
 
 ```java
 CompletableFuture<ZerobusJsonStream> createJsonStream(
@@ -998,7 +1517,7 @@ CompletableFuture<ZerobusJsonStream> createJsonStream(
     StreamConfigurationOptions options
 )
 ```
-Creates a new JSON ingestion stream with custom configuration. No Protocol Buffer types required.
+Creates a new JSON ingestion stream with custom configuration. No Protocol Buffer types required. _Deprecated — use [`streamBuilder()`](#streambuilder)._
 
 ```java
 CompletableFuture<ZerobusProtoStream> recreateStream(ZerobusProtoStream closedStream)
@@ -1018,7 +1537,7 @@ CompletableFuture<ZerobusArrowStream> createArrowStream(
     String clientSecret
 )
 ```
-**Beta.** Creates a new Arrow Flight ingestion stream with default configuration. Requires `arrow-vector` + `arrow-memory-netty` on the classpath.
+Creates a new Arrow Flight ingestion stream with default configuration. Requires `arrow-vector` + `arrow-memory-netty` on the classpath. _Deprecated — use [`streamBuilder()`](#streambuilder)._
 
 ```java
 CompletableFuture<ZerobusArrowStream> createArrowStream(
@@ -1029,18 +1548,100 @@ CompletableFuture<ZerobusArrowStream> createArrowStream(
     ArrowStreamConfigurationOptions options
 )
 ```
-**Beta.** Same as above with custom configuration.
+Same as above with custom configuration. _Deprecated — use [`streamBuilder()`](#streambuilder)._
 
 ```java
 CompletableFuture<ZerobusArrowStream> recreateArrowStream(ZerobusArrowStream closedStream)
 ```
-**Beta.** Recreates an Arrow stream from a closed stream, re-ingesting unacknowledged batches and flushing.
+Recreates an Arrow stream from a closed stream, re-ingesting unacknowledged batches and flushing.
+
+```java
+static OAuthToken getToken(
+    String workspaceUrl,
+    String tableName,
+    String clientId,
+    String clientSecret,
+    String workspaceId
+) throws ZerobusException
+```
+Mints a table-scoped OAuth token and its expiry. See [OAuth tokens for other clients](#oauth-tokens-for-other-clients).
+
+---
+
+### ZerobusSdkBuilder
+
+Fluent builder for `ZerobusSdk`, returned by [`ZerobusSdk.builder()`](#zerobussdk). Only
+`serverEndpoint` is required.
+
+- `serverEndpoint(String)` - The Zerobus gRPC endpoint. Required.
+- `unityCatalogEndpoint(String)` - The Databricks workspace URL, used for Unity Catalog and OAuth.
+  Streams that use a `HeadersProvider` can omit it.
+- `applicationName(String)` - Application identifier for the `user-agent` header. Pass `null` to omit.
+- `connectionPerStream(boolean)` - Dedicated connection per JSON/protobuf stream. Defaults to `true`.
+- `tlsOptions(TlsOptions)` - TLS settings. Defaults to the operating system's CA certificates.
+- `build()` - Creates the SDK. Throws `IllegalStateException` if the server endpoint is not set.
+
+---
+
+### TlsOptions
+
+Immutable TLS settings, created with `TlsOptions.builder()` and passed to
+`ZerobusSdkBuilder.tlsOptions(...)`. See [TLS Configuration](#tls-configuration).
+
+- `trustSystemRoots(boolean)` - Also trust the operating system's CA certificates. Defaults to `true`.
+- `addCaCertificatePem(String)`, `addCaCertificateFile(String)` - Trust more CA certificates, as PEM text or a PEM file. Call more than once to add several.
+- `clientIdentityPem(String certPem, String keyPem)`, `clientIdentityFiles(String certPath, String keyPath)` - Client certificate chain and key for mutual TLS.
+- `domainName(String)` - Server name to check the certificate against. Rejects a pasted URL.
+- `build()` - Returns the options. Throws `IllegalStateException` if `trustSystemRoots(false)` is set without a CA certificate.
+
+`toString()` reports counts and the kind of client identity. It never includes certificate or key material.
+
+---
+
+### StreamBuilder
+
+Fluent builder for creating streams, returned by [`ZerobusSdk.streamBuilder()`](#zerobussdk). Set the table, authentication, and stream configuration, then select a record format to obtain a typed sub-builder whose `build()` returns the matching stream type.
+
+```java
+StreamBuilder table(String tableName)
+StreamBuilder oauth(String clientId, String clientSecret)
+StreamBuilder headersProvider(HeadersProvider headersProvider)
+StreamBuilder federatedAuth(FederatedToken federatedToken)
+StreamBuilder personalAccessToken(String token)  // Private Preview; JSON/proto/Avro (not Arrow)
+StreamBuilder recovery(boolean recovery)
+StreamBuilder recoveryTimeoutMs(int ms)
+StreamBuilder recoveryBackoffMs(int ms)
+StreamBuilder recoveryRetries(int n)
+StreamBuilder serverLackOfAckTimeoutMs(int ms)
+StreamBuilder flushTimeoutMs(int ms)
+StreamBuilder maxInflightRecords(int n)          // JSON/proto/Avro (not Arrow)
+StreamBuilder ackCallback(AckCallback callback)  // JSON/proto/Avro (not Arrow)
+
+// Format selection -> typed sub-builder:
+JsonStreamBuilder  json()
+ProtoStreamBuilder compiledProto(DescriptorProto descriptorProto)
+AvroStreamBuilder  avro(String schemaJson)       // Beta; GenericRecord ingestion needs Java 11 + org.apache.avro:avro
+ArrowStreamBuilder arrow(Schema schema)
+```
+
+Each sub-builder exposes `build()`:
+
+```java
+CompletableFuture<ZerobusJsonStream>  StreamBuilder.JsonStreamBuilder.build()
+CompletableFuture<ZerobusProtoStream> StreamBuilder.ProtoStreamBuilder.build()
+CompletableFuture<ZerobusAvroStream>  StreamBuilder.AvroStreamBuilder.build()
+CompletableFuture<ZerobusArrowStream> StreamBuilder.ArrowStreamBuilder.build()
+```
+
+`ArrowStreamBuilder` additionally supports `maxInflightBatches(int)`, `connectionTimeoutMs(long)`, `ipcCompression(IPCCompressionType)`, and `streamPausedMaxWaitTimeMs(long)`.
+
+Configuring `ackCallback` before calling `ArrowStreamBuilder.build()` throws `IllegalStateException` because Arrow Flight streams do not support ACK callbacks. Authenticating with `personalAccessToken` (Private Preview) also makes `ArrowStreamBuilder.build()` throw `IllegalStateException`, because Arrow Flight streams do not support PAT authentication yet.
 
 ---
 
 ### ZerobusProtoStream
 
-Stream for Protocol Buffer ingestion with method-level generics. Use `ZerobusSdk.createProtoStream()` to create instances.
+Stream for Protocol Buffer ingestion with method-level generics. Use `ZerobusSdk.streamBuilder()` to create instances.
 
 **Single Record Methods:**
 
@@ -1089,7 +1690,7 @@ Returns unacknowledged records grouped by batch.
 
 ### ZerobusJsonStream
 
-Stream for JSON ingestion with method-level generics. Use `ZerobusSdk.createJsonStream()` to create instances.
+Stream for JSON ingestion with method-level generics. Use `ZerobusSdk.streamBuilder().json()` to create instances.
 
 **Single Record Methods:**
 
@@ -1136,11 +1737,45 @@ Returns unacknowledged records grouped by batch.
 
 ---
 
-### ZerobusArrowStream (Beta)
+### ZerobusAvroStream
 
-> **Beta.** Arrow Flight ingestion is in Beta. The API is stabilising but may still change before reaching GA.
+Stream for Avro ingestion (Beta). Use `ZerobusSdk.streamBuilder().avro(schemaJson)` to create instances. Ingesting `GenericRecord`s requires Java 11+ and `org.apache.avro:avro` on the classpath; the pre-encoded `byte[]` path needs neither.
 
-Stream for Apache Arrow Flight ingestion of `VectorSchemaRoot` batches. Use `ZerobusSdk.createArrowStream()` to create instances. Requires `arrow-vector` + `arrow-memory-netty` on the classpath and JDK 9+ `--add-opens` flags (see [Dependencies](#dependencies)).
+**Single Record Methods:**
+
+```java
+long ingestRecordOffset(GenericRecord record) throws ZerobusException
+```
+Encodes a record against the writer schema and returns the offset immediately.
+
+```java
+long ingestRecordOffset(byte[] encodedBytes) throws ZerobusException
+```
+Ingests a bare, pre-encoded Avro datum (no container/single-object/Confluent framing) and returns the offset immediately.
+
+**Batch Methods:**
+
+```java
+Optional<Long> ingestRecordsOffset(Iterable<? extends GenericRecord> records) throws ZerobusException
+Optional<Long> ingestRecordsOffset(List<byte[]> encodedRecords) throws ZerobusException
+```
+Ingests a batch of records (encoded) or bare pre-encoded datums and returns the batch offset.
+
+**Recovery Methods:**
+
+```java
+List<byte[]> getUnackedRecords() throws ZerobusException
+List<EncodedBatch> getUnackedBatches() throws ZerobusException
+```
+Returns unacknowledged records as raw Avro datums, or grouped by batch.
+
+**Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`, `getTableName()`, `getOptions()`
+
+---
+
+### ZerobusArrowStream
+
+Stream for Apache Arrow Flight ingestion of `VectorSchemaRoot` batches. Use `ZerobusSdk.streamBuilder().arrow()` to create instances. Requires `arrow-vector` + `arrow-memory-netty` on the classpath and JDK 9+ `--add-opens` flags (see [Dependencies](#dependencies)).
 
 **Batch Ingestion:**
 
@@ -1160,9 +1795,64 @@ Returns unacknowledged batches as serialized Arrow IPC byte arrays. After the st
 
 ---
 
-### ArrowStreamConfigurationOptions (Beta)
+### PersistentStreamBuilder (In Development)
 
-Configuration options for `ZerobusArrowStream`. Build via `ArrowStreamConfigurationOptions.builder()`. See [Arrow Stream Configuration Options](#arrow-stream-configuration-options-beta) for the full table of fields and defaults.
+Builder for persistent streams, returned by [`ZerobusSdk.persistentStreamBuilder()`](#zerobussdk). It has the same shared setters as [`StreamBuilder`](#streambuilder), without `federatedAuth`. See [Persistent Streams](#persistent-streams-in-development).
+
+```java
+PersistentStreamBuilder table(String tableName)
+PersistentStreamBuilder oauth(String clientId, String clientSecret)
+PersistentStreamBuilder headersProvider(HeadersProvider headersProvider)
+PersistentStreamBuilder recovery(boolean recovery)
+PersistentStreamBuilder recoveryTimeoutMs(int ms)
+PersistentStreamBuilder recoveryBackoffMs(int ms)
+PersistentStreamBuilder recoveryRetries(int n)
+PersistentStreamBuilder serverLackOfAckTimeoutMs(int ms)
+PersistentStreamBuilder flushTimeoutMs(int ms)
+PersistentStreamBuilder maxInflightRecords(int n)
+PersistentStreamBuilder ackCallback(AckCallback callback)
+
+// Format selection -> typed sub-builder:
+PersistentJsonStreamBuilder  json()
+PersistentProtoStreamBuilder compiledProto(DescriptorProto descriptorProto)
+```
+
+Each sub-builder has `build()`, which opens a new stream, and `resume(String streamId)`, which reconnects to an existing stream:
+
+```java
+CompletableFuture<ZerobusPersistentJsonStream>  PersistentJsonStreamBuilder.build()
+CompletableFuture<ZerobusPersistentJsonStream>  PersistentJsonStreamBuilder.resume(String streamId)
+CompletableFuture<ZerobusPersistentProtoStream> PersistentProtoStreamBuilder.build()
+CompletableFuture<ZerobusPersistentProtoStream> PersistentProtoStreamBuilder.resume(String streamId)
+```
+
+---
+
+### ZerobusPersistentJsonStream / ZerobusPersistentProtoStream (In Development)
+
+Persistent streams for JSON and Protocol Buffer ingestion. Use [`PersistentStreamBuilder`](#persistentstreambuilder-in-development) to create or resume instances.
+
+**Ingestion:** the same `ingestRecordOffset()` and `ingestRecordsOffset()` overloads as [`ZerobusJsonStream`](#zerobusjsonstream) and [`ZerobusProtoStream`](#zerobusprotostream).
+
+**Stream identity:**
+
+```java
+String getStreamId()
+```
+Returns the stream ID. Save it to resume the stream later.
+
+```java
+Optional<Long> getResumeWatermark()
+```
+Returns the offset that the server had committed when the stream opened, or empty if the server had committed nothing. The value does not change after the stream opens.
+
+**Lifecycle Methods:** `waitForOffset()`, `flush()`, `close()`, `isClosed()`, `getTableName()`, `getOptions()`. `close()` ends this connection only; the stream stays available to resume. There are no `getUnacked*()` methods.
+
+---
+
+### ArrowStreamConfigurationOptions
+
+Configuration options for `ZerobusArrowStream`. Build via `ArrowStreamConfigurationOptions.builder()`. See [Arrow Stream Configuration Options](#arrow-stream-configuration-options) for the full table of fields and defaults.
 
 **Static Methods:**
 
@@ -1192,7 +1882,7 @@ Example:
 ```java
 ArrowStreamConfigurationOptions options = ArrowStreamConfigurationOptions.builder()
     .setMaxInflightBatches(2000)
-    .setIpcCompression(IPCCompressionType.ZSTD)
+    .setIpcCompression(IPCCompressionType.LZ4_FRAME)
     .setRecovery(true)
     .setRecoveryRetries(5)
     .build();
@@ -1200,17 +1890,17 @@ ArrowStreamConfigurationOptions options = ArrowStreamConfigurationOptions.builde
 
 ---
 
-### IPCCompressionType (Enum, Beta)
+### IPCCompressionType (Enum)
 
 Selects the Arrow IPC compression codec applied to each batch on the wire. Set via `ArrowStreamConfigurationOptions.builder().setIpcCompression(...)`.
 
 **Values:**
 
-- `NONE` — No compression (default).
+- `NONE` — No compression.
 - `LZ4_FRAME` — LZ4 frame compression. Fast, modest ratio.
-- `ZSTD` — Zstandard. Higher ratio at higher CPU cost.
+- `ZSTD` — Zstandard (default). Higher ratio at higher CPU cost.
 
-Compression trades client CPU for fewer bytes on the wire. Enable only when network bandwidth limits throughput.
+Compression trades client CPU for fewer bytes on the wire. Pass `NONE` if client CPU, not network bandwidth, limits throughput.
 
 ---
 
@@ -1290,7 +1980,7 @@ Builder for creating `StreamConfigurationOptions`.
 ```java
 StreamConfigurationOptionsBuilder setMaxInflightRecords(int maxInflightRecords)
 ```
-Sets the maximum number of unacknowledged records (default: 50000).
+Sets the maximum number of unacknowledged records (default: 1000000).
 
 ```java
 StreamConfigurationOptionsBuilder setRecovery(boolean recovery)
@@ -1305,12 +1995,12 @@ Sets the recovery operation timeout in milliseconds (default: 15000).
 ```java
 StreamConfigurationOptionsBuilder setRecoveryBackoffMs(int recoveryBackoffMs)
 ```
-Sets the delay between recovery attempts in milliseconds (default: 2000).
+Sets the base delay between stream creation and recovery retries in milliseconds (default: 2000). Each wait is this value plus random jitter of up to the same amount, so it lies between this value and twice this value. A longer server RetryInfo delay, or a token endpoint's `Retry-After` after a 408 or 429 (honored up to 60 s), takes the place of this value in both, so a 60 s delay waits 60 to 120 s.
 
 ```java
 StreamConfigurationOptionsBuilder setRecoveryRetries(int recoveryRetries)
 ```
-Sets the maximum number of recovery attempts (default: 3).
+Sets the maximum number of recovery attempts (default: 4).
 
 ```java
 StreamConfigurationOptionsBuilder setFlushTimeoutMs(int flushTimeoutMs)
@@ -1384,7 +2074,7 @@ ZerobusException(String message, Throwable cause)
 
 ### NonRetriableException
 
-Exception for non-retriable errors (extends `ZerobusException`).
+Exception for non-retriable errors (extends `ZerobusException`). Also thrown by an operation that requires an open stream when the stream is closed.
 
 **Constructors:**
 ```java
@@ -1425,19 +2115,41 @@ List<MyData> unacked = stream.getUnackedRecords(json -> gson.fromJson(json, MyDa
 
 ---
 
+### FederatedToken
+
+Authenticates a stream by federating an external IdP token. Pass it to `StreamBuilder.federatedAuth()`. Instances are immutable. Exchanged tokens are cached per table, and per instance for account-level federation or per client ID for workload identity federation. See [External-IdP federation](#external-idp-federation-eg-entra-id).
+
+```java
+static FederatedToken accountLevel(IdpTokenSupplier idpTokenSupplier)
+static FederatedToken workloadIdentity(IdpTokenSupplier idpTokenSupplier, String clientId)
+```
+
+---
+
+### IdpTokenSupplier (Functional Interface)
+
+Supplies the current external IdP token for `FederatedToken`. Called only when a Databricks token must be minted. Implementations must be thread-safe.
+
+```java
+String getToken() throws Exception  // throw NonRetriableException for permanent failures
+```
+
+---
+
 ### AckCallback (Interface)
 
-Callback interface for acknowledgment notifications.
+Callback interface for acknowledgment notifications. The callback is invoked once per logical
+ingest submission, so a batch ingest call produces one callback rather than one per record.
 
 ```java
 void onAck(long offsetId)
 ```
-Called when records up to `offsetId` are acknowledged.
+Called when a logical ingest submission is acknowledged. Records up to `offsetId` are durable.
 
 ```java
 void onError(long offsetId, String errorMessage)
 ```
-Called when an error occurs for records at or after `offsetId`.
+Called when an error occurs for the logical ingest submission at `offsetId`.
 
 **Track durability progress without blocking.** Register an `AckCallback` to observe
 acknowledgments as they arrive on a background thread while you keep ingesting — a natural
@@ -1454,27 +2166,41 @@ AckCallback callback = new AckCallback() {
     }
 };
 
-StreamConfigurationOptions options = StreamConfigurationOptions.builder()
-    .setAckCallback(callback)
-    .build();
-
-ZerobusProtoStream stream = sdk.createProtoStream(
-    tableName, descriptor, clientId, clientSecret, options).join();
-
-// Ingest without blocking; the callback fires as acks arrive.
-for (AirQuality record : records) {
-    stream.ingestRecordOffset(record);
+try (ZerobusProtoStream stream = sdk.streamBuilder()
+        .table(tableName)
+        .oauth(clientId, clientSecret)
+        .ackCallback(callback)
+        .compiledProto(descriptor)
+        .build()
+        .join()) {
+    for (AirQuality record : records) {
+        stream.ingestRecordOffset(record);
+    }
+    stream.flush(); // wait for durability; callbacks may still be running
 }
-stream.flush(); // drain remaining acks before close
 ```
 
 Implementations must be thread-safe and lightweight (callbacks run on internal
-processing threads).
+processing threads). `close()` waits at most five seconds for in-flight
+callbacks; remaining callbacks may still be pending when it returns.
+
+**What a callback may do.** Keep callbacks to quick, non-blocking work such as logging,
+updating metrics, or incrementing counters, and hand anything else (I/O, retries,
+re-ingesting records) to another thread or executor. Streams are not thread-safe, so that
+thread must not call the stream concurrently with others: queue the work for the thread
+that owns the stream, or guard every call with your own lock. A callback must not call
+stream or SDK methods that block on native work: `ingestRecordOffset`,
+`ingestRecordsOffset`, the deprecated `ZerobusStream.ingestRecord`, `ingestBatch` (Arrow),
+`waitForOffset`, `flush`, `close`, `isClosed`, `getUnackedRecords`, `getUnackedBatches`,
+`ZerobusSdk.recreateStream`, and `recreateArrowStream`. Called from a callback, these
+throw `IllegalStateException`. A callback should not throw; if it does, the exception is
+normally logged at ERROR level through SLF4J (if logging itself fails, it is dropped) and
+later callbacks are still delivered.
 
 ## Best Practices
 
 1. **Reuse SDK instances**: Create one `ZerobusSdk` instance per application
-2. **Stream lifecycle**: Always close streams in a `finally` block or use try-with-resources
+2. **Stream lifecycle**: Wrap the SDK and each stream in try-with-resources. Streams hold native resources that the garbage collector does not release.
 3. **Use offset-based API for high throughput**: `ingestRecordOffset()` avoids `CompletableFuture` overhead
 4. **Ingest in a loop, then `flush()`**: Confirm durability once after a batch with `flush()` (or `waitForOffset()` on the last offset, since acks are ordered). Use per-record waits only when a specific record must be confirmed before continuing.
 5. **Batch records when possible**: Use `ingestRecordsOffset()` for multiple records
@@ -1486,7 +2212,8 @@ processing threads).
     - `ingestRecordOffset()` + final `flush()` / `waitForOffset(lastOffset)` → High throughput (recommended)
     - `ingestRecordOffset()` + `waitForOffset()` per record → When a specific record must be confirmed before continuing
     - `ingestRecord().join()` → Deprecated; prefer the offset-based API
-11. **Recovery pattern**: Use `sdk.recreateStream(closedStream)` to automatically re-ingest unacknowledged records, or manually use `getUnackedBatches()` after stream close
+11. **Thread safety**: `ZerobusSdk` and streams are not thread-safe. Synchronize externally if more than one thread uses the same instance.
+12. **Recovery**: Use `recreateStream()` on a closed stream to re-ingest unacknowledged records. Inspect `getUnackedBatches()` after close when you need the payloads yourself.
 
 ## Community and Contributing
 

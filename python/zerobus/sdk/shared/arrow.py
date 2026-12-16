@@ -1,9 +1,6 @@
 """
 Arrow Flight support for the Zerobus SDK.
 
-**Beta**: Arrow Flight support is in Beta. The API is stabilising but may
-still change before reaching GA.
-
 Requires pyarrow to be installed:
     pip install databricks-zerobus-ingest-sdk[arrow]
 
@@ -19,7 +16,7 @@ Example (Sync):
     ... )
     >>> batch = pa.record_batch({"device_name": ["s1"], "temp": [22]}, schema=schema)
     >>> offset = stream.ingest_batch(batch)
-    >>> stream.wait_for_offset(offset)
+    >>> stream.flush()
     >>> stream.close()
 """
 

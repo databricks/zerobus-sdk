@@ -15,6 +15,7 @@ A high-performance Python client for streaming data ingestion into Databricks De
   - [JSON (Simplest)](#option-1-json-simplest)
   - [Protocol Buffers](#option-2-protocol-buffers)
   - [Acknowledgments and throughput](#acknowledgments-and-throughput)
+- [Persistent Streams](#persistent-streams)
 - [Configuration](#configuration)
 - [Error Handling](#error-handling)
 - [Handling Stream Failures](#handling-stream-failures)
@@ -61,7 +62,7 @@ The Zerobus Python SDK is a thin wrapper around the [Zerobus Rust SDK](../rust/)
 - **Rust-backed performance** - Native Rust implementation via PyO3 bindings for maximum throughput
 - **Sync and Async support** - Both synchronous and asynchronous Python APIs
 - **Automatic recovery** - Built-in retry and reconnection for transient failures
-- **Multiple serialization formats** - JSON (simple) and Protocol Buffers (type-safe)
+- **Multiple serialization formats** - JSON, Protocol Buffers, Avro, and Arrow Flight ingestion
 - **OAuth 2.0 authentication** - Secure authentication with client credentials, automatically refreshed
 - **Acknowledgment callbacks** - Receive notifications when records are acknowledged or encounter errors
 - **Flexible configuration** - Fine-tune timeouts, retries, and recovery behavior
@@ -75,13 +76,18 @@ pip install databricks-zerobus-ingest-sdk
 ```
 
 Pre-built wheels are available for:
+
 - **Linux**: x86_64, aarch64 (manylinux)
 - **macOS**: x86_64, arm64
 - **Windows**: x86_64
 
 ### Python Version
 
-Requires **Python 3.9 or higher**.
+Requires **Python 3.9-3.14**. The SDK is tested on CPython 3.9 through 3.14.
+
+The wheel uses the CPython stable ABI (`abi3`), so one wheel works on every
+supported version. The free-threaded builds (like `3.14t`) are not
+supported, because the stable ABI does not cover them.
 
 ### Dependencies
 
@@ -90,28 +96,58 @@ Requires **Python 3.9 or higher**.
 
 All core ingestion functionality (gRPC, OAuth, stream management) is handled by the native Rust implementation.
 
+Arrow Flight ingestion needs `pyarrow`. Install it with the `arrow` extra:
+
+```bash
+pip install "databricks-zerobus-ingest-sdk[arrow]"
+```
+
+The extra selects the `pyarrow` version for your interpreter, because no single
+`pyarrow` release covers Python 3.9 through 3.14. On Python 3.14 the extra
+installs `pyarrow` 22.0.0 or later, which is the first release with 3.14 wheels.
+On earlier versions it installs `pyarrow` below 22.0.0. Core ingestion (Protobuf
+and JSON) does not need `pyarrow` at all.
+
+Avro record format is built in (beta). Encoding **dict** records needs `fastavro`, installed
+with the `avro` extra; pre-encoded Avro bytes need no extra:
+
+```bash
+pip install "databricks-zerobus-ingest-sdk[avro]"
+```
+
 ## Quick Start
 
 ### Choose Your Serialization Format
 
 1. **Protocol Buffers** (Recommended) - Strongly-typed schemas with compact binary encoding. More efficient over the wire and the best choice for production and high-throughput workloads.
 2. **JSON** - Simple, no schema compilation needed. Good for getting started or quick prototyping, but each record carries higher per-record overhead (text serialization plus UTF-8 validation), so it is slower than Protocol Buffers for high-volume ingestion.
+3. **Avro** (beta) - Row-oriented binary encoding against a declared writer schema. See the [sync](examples/sync_example_avro.py) or [async](examples/async_example_avro.py) example.
+   - If you're sending **dict records**, they're encoded with `fastavro` — install the `avro` extra.
+   - If you're sending **pre-encoded Avro bytes**, they pass through unchanged — no extra needed.
+4. Arrow Flight - High-throughput columnar ingestion for applications that already produce Arrow data. Install the `arrow` extra and see the [sync](examples/sync_example_arrow.py) or [async](examples/async_example_arrow.py) example.
 
 ### Option 1: JSON (Simplest)
+
+The snippets read the connection settings from environment variables. See the
+[connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id) for the
+`ZEROBUS_SERVER_ENDPOINT` and `DATABRICKS_WORKSPACE_URL` formats on each cloud.
 
 **Synchronous:**
 
 ```python
-from zerobus.sdk.sync import ZerobusSdk
-from zerobus.sdk.shared import RecordType, StreamConfigurationOptions, TableProperties
+import os
 
-server_endpoint = "https://1234567890123456.zerobus.us-west-2.cloud.databricks.com"
-workspace_url = "https://dbc-a1b2c3d4-e5f6.cloud.databricks.com"
+from zerobus.sdk.sync import ZerobusSdk
+from zerobus.sdk.shared import TableProperties
+
+server_endpoint = os.environ["ZEROBUS_SERVER_ENDPOINT"]
+workspace_url = os.environ["DATABRICKS_WORKSPACE_URL"]
+client_id = os.environ["DATABRICKS_CLIENT_ID"]
+client_secret = os.environ["DATABRICKS_CLIENT_SECRET"]
 
 sdk = ZerobusSdk(server_endpoint, workspace_url)
-table_properties = TableProperties("main.default.air_quality")
-options = StreamConfigurationOptions(record_type=RecordType.JSON)
-stream = sdk.create_stream(client_id, client_secret, table_properties, options)
+table_properties = TableProperties(os.environ["ZEROBUS_TABLE_NAME"])
+stream = sdk.create_stream(client_id, client_secret, table_properties)
 
 try:
     for i in range(100):
@@ -129,17 +165,20 @@ finally:
 
 ```python
 import asyncio
+import os
+
 from zerobus.sdk.aio import ZerobusSdk
-from zerobus.sdk.shared import RecordType, StreamConfigurationOptions, TableProperties
+from zerobus.sdk.shared import TableProperties
 
 async def main():
-    server_endpoint = "https://1234567890123456.zerobus.us-west-2.cloud.databricks.com"
-    workspace_url = "https://dbc-a1b2c3d4-e5f6.cloud.databricks.com"
+    server_endpoint = os.environ["ZEROBUS_SERVER_ENDPOINT"]
+    workspace_url = os.environ["DATABRICKS_WORKSPACE_URL"]
+    client_id = os.environ["DATABRICKS_CLIENT_ID"]
+    client_secret = os.environ["DATABRICKS_CLIENT_SECRET"]
 
     sdk = ZerobusSdk(server_endpoint, workspace_url)
-    table_properties = TableProperties("main.default.air_quality")
-    options = StreamConfigurationOptions(record_type=RecordType.JSON)
-    stream = await sdk.create_stream(client_id, client_secret, table_properties, options)
+    table_properties = TableProperties(os.environ["ZEROBUS_TABLE_NAME"])
+    stream = await sdk.create_stream(client_id, client_secret, table_properties)
 
     try:
         for i in range(100):
@@ -207,7 +246,7 @@ Alternatively, generate the schema automatically from an existing Unity Catalog 
 
 ```bash
 python -m zerobus.tools.generate_proto \
-    --uc-endpoint "https://dbc-a1b2c3d4-e5f6.cloud.databricks.com" \
+    --uc-endpoint "<your-databricks-workspace-url>" \
     --client-id "your-client-id" \
     --client-secret "your-client-secret" \
     --table "main.default.air_quality" \
@@ -236,7 +275,7 @@ try:
             temp=20 + (i % 15),
             humidity=50 + (i % 40)
         )
-        stream.ingest_record_nowait(record)
+        stream.ingest_record_offset(record)
     stream.flush()
 finally:
     stream.close()
@@ -262,7 +301,7 @@ async def main():
                 temp=20 + (i % 15),
                 humidity=50 + (i % 40)
             )
-            stream.ingest_record_nowait(record)
+            await stream.ingest_record_offset(record)
         await stream.flush()
     finally:
         await stream.close()
@@ -272,12 +311,260 @@ asyncio.run(main())
 
 See the [`examples/`](examples/) directory for complete runnable examples.
 
+## Authentication
+
+`create_stream()` supports four authentication methods: `client_id`/`client_secret`
+(OAuth), `auth=FederatedToken(...)` (external-IdP federation),
+`auth=PersonalAccessToken(...)` (a Databricks personal access token; Private
+Preview), and a custom `headers_provider`. `auth` and `client_id`/`client_secret` are
+mutually exclusive — passing both raises `ValueError` rather than silently preferring
+one. When `auth` is given alongside `headers_provider`, `auth` takes precedence.
+
+### OAuth client credentials (default)
+
+```python
+stream = sdk.create_stream(
+    client_id="your-client-id",
+    client_secret="your-client-secret",
+    table_properties=table_properties,
+)
+```
+
+### External-IdP federation (e.g. Entra ID)
+
+Use `auth=FederatedToken(...)` to authenticate with an external identity
+provider instead of a Databricks OAuth secret. You provide a callback that
+returns the current external IdP token; the SDK exchanges it for a
+Zerobus-scoped Databricks token (RFC 8693 token exchange) and caches and
+refreshes that token for you. The callback may be synchronous (sync SDK) or
+asynchronous (async SDK).
+
+```python
+from zerobus import FederatedToken
+
+def get_idp_token():
+    # Return the current external IdP (e.g. Entra ID) access token.
+    ...
+
+# Account-level federation: no Databricks service principal. The identity is
+# synced into Databricks via Automatic Identity Management (SCIM). Build the
+# FederatedToken once and reuse it across create_stream calls: the exchanged
+# Databricks token is cached per token instance, so reusing one shares that cache
+# (a distinct instance is a distinct identity and re-mints its own token).
+auth = FederatedToken(idp_token_supplier=get_idp_token)
+stream = sdk.create_stream(table_properties=table_properties, auth=auth)
+another_stream = sdk.create_stream(table_properties=other_table, auth=auth)
+
+# Workload identity federation: a Databricks service principal with a client_id
+# and no secret, with a federation policy attached.
+workload_auth = FederatedToken(
+    idp_token_supplier=get_idp_token, databricks_client_id="<sp-client-id>"
+)
+stream = sdk.create_stream(table_properties=table_properties, auth=workload_auth)
+```
+
+The callback is invoked only when a fresh token must be minted (a cache miss or
+refresh), not on every request, so keep it reasonably fast — ideally returning a
+cached IdP token rather than doing a blocking network call on each invocation.
+
+> **Note:** A **synchronous** callback runs inline while it blocks, holding the
+> interpreter (GIL), so a slow blocking one stalls the SDK for the whole IdP
+> round-trip and cannot be interrupted by `recovery_timeout_ms`. This holds on the
+> **async** SDK too: a sync callback is invoked before the await point, so it
+> blocks the event loop / a worker just as it blocks the sync SDK. For IdP calls
+> that may do real network I/O, use the **async** SDK with an `async def` callback
+> (the SDK awaits it without holding the GIL), or keep a sync callback fast by
+> returning an already-cached token.
+
+See [`examples/sync_example_federated.py`](examples/sync_example_federated.py) for a complete example.
+
+### Personal access token (Private Preview)
+
+> **Private Preview.** PAT authentication for Zerobus requires server-side
+> enablement. It is compiled into the wheel, so no extra is needed.
+
+Use `auth=PersonalAccessToken(...)` to authenticate with a Databricks personal access
+token (PAT). Create the PAT with the `zerobus` API scope in the workspace that the
+Zerobus endpoint belongs to. The SDK sends it as a bearer token when it creates or
+recovers a stream. It does not exchange, cache, or refresh the token. Once the token
+expires or is revoked, creating or recovering a stream fails with
+`NonRetriableException`.
+
+PAT authentication works with `create_stream()` and, through `personal_access_token()`,
+with the persistent stream builder. Arrow Flight streams (`create_arrow_stream()`) do not
+support it yet. `ZerobusSdk` still needs the workspace URL, but PAT authentication does
+not use it.
+
+```python
+import os
+
+from zerobus import PersonalAccessToken
+
+auth = PersonalAccessToken(os.environ["DATABRICKS_TOKEN"])
+stream = sdk.create_stream(table_properties=table_properties, auth=auth)
+for record in records:
+    stream.ingest_record_offset(record)  # queue only; do not wait per record
+stream.flush()  # wait once for all pending acknowledgments
+stream.close()
+```
+
+`PersonalAccessToken` raises `ValueError` for an empty token, is immutable, and leaves
+the token out of its `repr()`. The async SDK takes the same `auth=` argument. Persistent
+streams use the builder method `personal_access_token(token)` instead; it takes the token
+string or a `PersonalAccessToken`.
+
+See [`examples/sync_example_pat.py`](examples/sync_example_pat.py) for a complete example.
+
+### Custom headers provider
+
+For advanced cases you can supply your own `HeadersProvider` via
+`headers_provider=`; see the [`HeadersProvider`](#headersprovider) reference.
+
+### OAuth tokens for other clients
+
+`get_token()` mints the same table-scoped OAuth token the SDK uses for its
+streams and returns it as an `OAuthToken` with `access_token` and `expires_at`
+(a UTC `datetime`, or `None` if the server reported no lifetime). Use it to
+authenticate clients of Zerobus' other
+[API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols),
+such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints
+a new token, so call it from the client's refresh hook. The async SDK has the
+same function as `zerobus.sdk.aio.get_token()`.
+
+For example, a [kafka-python](https://github.com/dpkp/kafka-python) producer
+writing to Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka)
+can authenticate with SASL/OAUTHBEARER. kafka-python asks for a token on every
+broker connection, so the provider reuses one until a minute before it expires:
+
+```python
+import threading
+from datetime import datetime, timedelta, timezone
+
+from kafka import KafkaProducer
+from kafka.sasl.oauth import AbstractTokenProvider
+from zerobus import get_token
+
+
+class ZerobusTokenProvider(AbstractTokenProvider):
+    def __init__(self):
+        super().__init__()
+        self._lock = threading.Lock()
+        self._token = None
+
+    def token(self):
+        with self._lock:
+            refresh_at = datetime.now(timezone.utc) + timedelta(minutes=1)
+            if self._token is None or self._token.expires_at is None or self._token.expires_at <= refresh_at:
+                self._token = get_token(workspace_url, table_name, client_id, client_secret, workspace_id)
+            return self._token.access_token
+
+
+producer = KafkaProducer(
+    bootstrap_servers=bootstrap_servers,
+    security_protocol="SASL_SSL",
+    sasl_mechanism="OAUTHBEARER",
+    sasl_oauth_token_provider=ZerobusTokenProvider(),
+)
+```
+
+Clients that need the token's lifetime, such as confluent-kafka's `oauth_cb`,
+can return `(token.access_token, token.expires_at.timestamp())`. See the
+[connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for the workspace URL and workspace ID, and the Zerobus Kafka documentation
+linked above for the rest of the producer setup.
+
+## Persistent Streams
+
+A persistent (Eos) stream records its identity and committed offset on the server. After a
+restart, you resume the same stream by its `stream_id`, and delivery into Delta stays
+exactly-once.
+
+Persistent streams support JSON and protobuf records. They authenticate with OAuth, a
+personal access token (Private Preview), or a custom headers provider. They do not
+support Avro or external-IdP federation. The SDK cannot refresh a PAT; once it expires,
+call `resume(stream_id)` on a new builder that has a fresh token.
+
+> **Experimental.** The persistent stream API in the Rust core is in development. It can
+> change in a minor release.
+
+```python
+import os
+
+from zerobus.sdk.sync import ZerobusSdk
+
+sdk = ZerobusSdk(host, unity_catalog_url)
+builder = sdk.persistent_stream_builder().table("catalog.schema.events").oauth(client_id, client_secret).json()
+
+# First run: create a stream. The server assigns the stream_id.
+# Later runs: resume the stream with the saved stream_id.
+saved_id = os.getenv("ZEROBUS_PERSISTENT_STREAM_ID")
+if saved_id:
+    stream = builder.resume(saved_id)  # use the same table and record format
+    print(stream.resume_watermark)  # offset the server had committed, or None if none
+else:
+    stream = builder.build()
+    print(f"Save this stream_id to resume later: {stream.stream_id}")
+
+for record in records:
+    stream.ingest_record_offset(record)
+stream.flush()
+stream.close()  # ends this connection only; the stream stays available to resume
+```
+
+Run the program once with no stream ID. Save the printed `stream_id`. After a restart, run it
+again with the saved ID. `resume_watermark` is `None` when the server has committed nothing
+yet. This is always the case for a new stream, and it can also be the case after `resume()`.
+
+In the async SDK, `build()` and `resume()` are coroutines, and the stream methods are awaited.
+
+### Recovering after a failure
+
+Save the `stream_id` as soon as `build()` returns, before you ingest any record. If the
+process stops before you save it, you cannot resume the stream.
+
+A retry of `build()` is not idempotent: if the server creates the stream but the response
+is lost, the retry creates a second stream, and the first one is never returned. By default
+`build()` is retried up to `recovery_retries` times while `recovery` is enabled. A retry of
+`resume()` reuses the stream ID and is safe. Call `create_retries(0)` on the builder to keep
+`build()` to one attempt. It also makes `resume()` on that builder a single attempt, so call
+`resume()` on a builder without it; reconnects of an open stream keep their retries.
+
+A persistent stream has no `get_unacked_records()` and no `recreate_stream()`. If the stream
+failed while records were unacknowledged, `close()` raises that failure, so you know to resume
+and replay. To recover, follow these steps:
+
+1. Call `resume(stream_id)` with the same table and record format.
+2. Read `resume_watermark`. This is the last offset the server committed, or `None` if it
+   committed nothing.
+3. Send again every record that your source holds after that offset. If `resume_watermark` is
+   `None`, send again every record.
+
+The SDK does not store your records. Your application must know which of its records
+match which offsets, for example by storing its own source position with each batch.
+
+Use one process per `stream_id`. The SDK does not check whether another client has
+resumed the same stream.
+
+The builder has these setters: `table`, `oauth`, `headers_provider`,
+`personal_access_token`, `json`, `compiled_proto`, `recovery`, `recovery_timeout_ms`,
+`recovery_backoff_ms`, `recovery_retries`, `create_retries`, `server_lack_of_ack_timeout_ms`,
+`flush_timeout_ms`, `max_inflight_requests`, `max_ingest_payload_bytes`, `ack_callback`,
+and `callback_max_wait_time_ms`. Unset values use the SDK defaults. Of `oauth`,
+`headers_provider`, and `personal_access_token`, the last call wins.
+
+`PersistentStream` has `ingest_record_offset()`, `ingest_records_offset()`,
+`wait_for_offset()`, `flush()`, and `close()`. It also has the properties `stream_id`,
+`resume_watermark`, and `is_closed`. Unlike `ZerobusStream`, it has no `ingest_record()`,
+no `*_nowait()` methods, and no `get_unacked_*()` methods.
+
+See `examples/sync_example_persistent.py` and `examples/async_example_persistent.py`. Both examples read the optional `ZEROBUS_PERSISTENT_STREAM_ID` environment variable.
+
 ## Configuration
 
 Configure stream behavior by passing a `StreamConfigurationOptions` object to `create_stream()`:
 
 ```python
-from zerobus.sdk.shared import StreamConfigurationOptions, RecordType, AckCallback
+from zerobus.sdk.shared import AckCallback, StreamConfigurationOptions
 
 class MyCallback(AckCallback):
     def on_ack(self, offset: int):
@@ -287,7 +574,6 @@ class MyCallback(AckCallback):
         print(f"Error at offset {offset}: {error_message}")
 
 options = StreamConfigurationOptions(
-    record_type=RecordType.JSON,
     max_inflight_records=10000,
     recovery=True,
     ack_callback=MyCallback()
@@ -298,26 +584,43 @@ stream = sdk.create_stream(client_id, client_secret, table_properties, options)
 
 ### Available Options
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `record_type` | `RecordType` | `RecordType.PROTO` | Serialization format: `PROTO` or `JSON` |
-| `max_inflight_records` | `int` | `1000000` | Maximum number of unacknowledged records |
-| `recovery` | `bool` | `True` | Enable automatic stream recovery |
-| `recovery_timeout_ms` | `int` | `15000` | Timeout for recovery operations (ms) |
-| `recovery_backoff_ms` | `int` | `2000` | Delay between recovery attempts (ms) |
-| `recovery_retries` | `int` | `3` | Maximum number of recovery attempts |
-| `flush_timeout_ms` | `int` | `300000` | Timeout for flush operations (ms) |
-| `server_lack_of_ack_timeout_ms` | `int` | `60000` | Server acknowledgment timeout (ms) |
-| `stream_paused_max_wait_time_ms` | `Optional[int]` | `None` | Max wait during graceful stream close. `None` = full server duration, `0` = immediate, `x` = min(x, server_duration) |
-| `callback_max_wait_time_ms` | `Optional[int]` | `5000` | Max wait for callbacks after `close()`. `None` = wait forever |
-| `ack_callback` | `AckCallback` | `None` | Callback invoked on record acknowledgment or error |
+The record format is inferred from `TableProperties`: a Protobuf descriptor selects Protobuf,
+an `avro_schema` selects Avro, and neither selects JSON. `record_type` defaults to
+`RecordType.UNSPECIFIED` (infer from `TableProperties`); a non-`UNSPECIFIED` value does not
+select the format but must match the inferred one, otherwise stream creation raises `ValueError`.
+
+| Option                           | Type            | Default            | Description                                                                                                          |
+| -------------------------------- | --------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `record_type`                    | `RecordType`    | `RecordType.UNSPECIFIED` | Optional; when not `UNSPECIFIED` it must match the format inferred from `TableProperties`                       |
+| `max_inflight_records`           | `int`           | `1000000`          | Maximum number of unacknowledged records                                                                             |
+| `recovery`                       | `bool`          | `True`             | Enable automatic stream recovery (reconnects after an established stream is lost); with `recovery=False` and `create_retries` unset, a refused first open is not retried |
+| `recovery_timeout_ms`            | `int`           | `15000`            | Timeout for recovery operations (ms)                                                                                 |
+| `recovery_backoff_ms`            | `int`           | `2000`             | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
+| `recovery_retries`               | `int`           | `4`                | Maximum number of reconnect attempts after an established stream is lost; while `create_retries` is `None`, also bounds first-open retries when `recovery=True` |
+| `create_retries`                 | `Optional[int]` | `None`             | Maximum retries for a first open, `0` to `4294967295`. `None` = follow `recovery_retries` (retried when `recovery=True`, not when `False`). An integer `n` retries the first open up to `n` times whether or not `recovery` is enabled; other non-retryable errors are not retried. While the first open has at least one retry, one auth rejection is retried once after the credential is refreshed (not with a personal access token, which can't be refreshed), and that retry uses one of the retries; with `0` an auth rejection is not retried. A non-integer value (including `bool`) raises `TypeError`, an integer outside the range raises `ValueError`. Reconnects still follow `recovery` and `recovery_retries`. |
+| `flush_timeout_ms`               | `int`           | `300000`           | Timeout for flush operations (ms)                                                                                    |
+| `server_lack_of_ack_timeout_ms`  | `int`           | `60000`            | Server acknowledgment timeout (ms)                                                                                   |
+| `stream_paused_max_wait_time_ms` | `Optional[int]` | `None`             | Max wait during graceful stream close. `None` = full server duration, `0` = immediate, `x` = min(x, server_duration) |
+| `callback_max_wait_time_ms`      | `Optional[int]` | `5000`             | Max wait for callbacks after `close()`. `None` = wait forever                                                        |
+| `ack_callback`                   | `AckCallback`   | `None`             | Callback invoked once per successfully queued ingest submission that later acknowledges or fails                     |
+
+A first open includes `create_stream()`, persistent builder `build()` and `resume()`,
+`create_arrow_stream()`, and recreation through `recreate_stream()` or
+`recreate_arrow_stream()`. Each uses its corresponding configuration or builder's
+`create_retries`. In particular, `resume()` is a first open, not an automatic reconnect.
 
 ## Error Handling
 
-The SDK raises two types of exceptions:
+The SDK raises two categories of exception. Handle them differently:
 
-- `ZerobusException` - Retriable errors (network issues, temporary server errors)
-- `NonRetriableException` - Non-retriable errors (invalid credentials, missing table)
+- **Retriable** (`ZerobusException`): transient conditions such as network issues or
+  temporary server errors. Safe to retry, ideally with backoff. The SDK's built-in
+  recovery already handles many of these for you.
+- **Non-retriable** (`NonRetriableException`): fatal conditions such as invalid
+  credentials or a missing table. Retrying won't help. Fix the underlying problem.
+
+`NonRetriableException` is a subclass of `ZerobusException`, so a bare
+`except ZerobusException` still catches both.
 
 ```python
 from zerobus.sdk.shared import ZerobusException, NonRetriableException
@@ -325,77 +628,101 @@ from zerobus.sdk.shared import ZerobusException, NonRetriableException
 try:
     stream.ingest_record_offset(record)
 except NonRetriableException as e:
-    print(f"Fatal error: {e}")
+    # Fatal: do not retry; fix the cause (credentials, table, schema)
     raise
 except ZerobusException as e:
-    print(f"Retriable error: {e}")
+    # Transient: retry with backoff
+    ...
 ```
 
 ## Handling Stream Failures
 
-The SDK automatically handles retries for transient errors. Use `get_unacked_records()` only when a stream has **permanently failed** (non-retriable error or max retries exceeded):
+The SDK automatically handles retries for transient errors. Enqueue, flush, and close
+failures surface as `ZerobusException` or `NonRetriableException`. `get_unacked_records()`
+and `recreate_stream()` succeed only after the stream has already closed, which a terminal
+failure does. An enqueue failure leaves the stream active, so those calls fail; raise
+the original error and keep the stream. `recreate_stream()` re-queues records that were
+already accepted; it does not retry a payload that failed to enqueue.
 
 ```python
-from zerobus.sdk.shared import NonRetriableException
+from zerobus.sdk.shared import ZerobusException
 
 try:
     for i in range(10000):
         stream.ingest_record_offset(record)
     stream.flush()
-except NonRetriableException as e:
-    unacked = stream.get_unacked_records()  # Returns List[bytes]
-    print(f"Stream failed: {e}. {len(unacked)} records unacknowledged.")
-
-    # Retry with a new stream
-    new_stream = sdk.create_stream(client_id, client_secret, table_properties, options)
-    for record_bytes in unacked:
-        new_stream.ingest_record_offset(record_bytes)  # Pass bytes directly
-    new_stream.flush()
-    new_stream.close()
+except ZerobusException as e:
+    print(f"Ingestion failed: {e}")
+    try:
+        unacked = list(stream.get_unacked_records())
+    except ZerobusException:
+        raise e
+    print(f"{len(unacked)} previously queued records were unacknowledged.")
+    try:
+        new_stream = sdk.recreate_stream(stream)
+        try:
+            new_stream.flush()
+        finally:
+            new_stream.close()
+    except ZerobusException:
+        raise e
+else:
+    stream.close()
 ```
 
-Use `get_unacked_batches()` for batch-level retry:
+Use `get_unacked_batches()` to inspect the original batch grouping after the stream closes:
 
 ```python
-unacked_batches = stream.get_unacked_batches()  # Returns List[List[bytes]]
-for batch in unacked_batches:
-    new_stream.ingest_records_offset(batch)
+unacked_batches = list(stream.get_unacked_batches())
+print(f"{len(unacked_batches)} batches remain unacknowledged")
 ```
 
 **Decoding unacked records:**
+
 - **JSON mode**: `json.loads(record_bytes.decode('utf-8'))`
 - **Protobuf mode**: `YourMessage.FromString(record_bytes)`
 
 ## Performance Tips
 
-The idiomatic flow is to ingest in a loop and `flush()` once — ingest calls queue
-immediately and the SDK acknowledges records in the background, so a single `flush()`
-confirms everything queued so far. The ack watermark is monotonic, so if you want a
-durability checkpoint mid-stream, waiting on the last offset returned confirms every
-prior record. In async code, an [`AckCallback`](#ackcallback) tracks durability without
-blocking. Calling `wait_for_offset()` after every record in a tight loop limits
+The reliable bulk path is `ingest_records_offset()` plus one `flush()`. That call
+amortizes the Python-to-Rust crossing and returns an offset after the batch is queued.
+For single records, use `ingest_record_offset()` in a loop and `flush()` once. Ingest
+calls queue immediately and the SDK acknowledges records in the background, so a single
+`flush()` confirms everything queued so far. The ack watermark is monotonic, so if you
+want a durability checkpoint mid-stream, waiting on the last offset returned confirms
+every prior record. In async code, an [`AckCallback`](#ackcallback) tracks durability
+without blocking. Calling `wait_for_offset()` after every record in a tight loop limits
 throughput to one record per round-trip, so save it for confirming a specific record.
 
-| Method | Throughput | Use case |
-|--------|------------|----------|
-| `ingest_record_nowait()` | **Highest** | Fire-and-forget: no offset returned; maximum throughput when you do not need per-record ack tracking in the hot path |
-| `ingest_record_offset()` | Medium | Recommended for most apps: returns an offset after queueing. Ingest in a loop, then `flush()` once |
-| `ingest_record()` | Low | **Deprecated** — prefer offset-based APIs |
+`ingest_record_nowait()` and `ingest_records_nowait()` spawn detached tasks and discard
+enqueue errors. `flush()` can complete before those tasks allocate offsets, so they are
+not a safe durability path. Prefer the offset APIs.
 
-**Idiomatic flow:**
+| Method                     | Throughput | Use case                                                                                          |
+| -------------------------- | ---------- | ------------------------------------------------------------------------------------------------- |
+| `ingest_records_offset()`  | Highest    | Recommended bulk path: queue a batch, then `flush()` once                                         |
+| `ingest_record_offset()`   | Medium     | Recommended for single records: ingest in a loop, then `flush()` once                             |
+| `ingest_record()`          | Low        | Deprecated; prefer offset-based APIs                                                              |
+| `ingest_record_nowait()`   | Unsafe     | Detached fire-and-forget; enqueue errors can be lost and are not synchronized with `flush()`      |
+| `ingest_records_nowait()`  | Unsafe     | Detached batch fire-and-forget; same durability caveats as `ingest_record_nowait()`               |
+
+Idiomatic flow:
 
 ```python
-for record in records:
-    await stream.ingest_record_offset(record)   # queues immediately, no round-trip
-await stream.flush()                            # one wait for everything
+async def ingest_all(stream, records):
+    await stream.ingest_records_offset(records)     # queues the batch, no round-trip
+    await stream.flush()                            # one wait for everything
 ```
 
 **Confirming a specific record** (waiting on the last offset confirms all prior records):
 
 ```python
-for record in records:
-    offset = await stream.ingest_record_offset(record)
-await stream.wait_for_offset(offset)            # confirm the run before continuing
+async def ingest_and_confirm(stream, records):
+    offset = None
+    for record in records:
+        offset = await stream.ingest_record_offset(record)
+    if offset is not None:
+        await stream.wait_for_offset(offset)        # confirm the run before continuing
 ```
 
 ## API Reference
@@ -405,36 +732,54 @@ await stream.wait_for_offset(offset)            # confirm the run before continu
 Main entry point. Sync: `from zerobus.sdk.sync import ZerobusSdk` / Async: `from zerobus.sdk.aio import ZerobusSdk`
 
 ```python
-sdk = ZerobusSdk(server_endpoint: str, unity_catalog_endpoint: str, application_name: Optional[str] = None)
+sdk = ZerobusSdk(
+    host=server_endpoint,
+    unity_catalog_url=workspace_url,
+    application_name="my-app/1.0",
+    connection_per_stream=True,
+)
 ```
 
 `application_name` is optional; when set it is appended to the `user-agent` header on gRPC requests to the Zerobus server (not on the OAuth token requests to the login service). It follows the `"<product>/<version>"` convention (e.g. `my-app/1.0`).
 
+`connection_per_stream` gives every JSON/protobuf stream a dedicated gRPC
+connection by default. Set it to `False` to share one HTTP/2 connection across
+streams. Arrow Flight streams are unaffected.
+
+HTTP/2 multiplexes logical streams over one TCP connection. On high-throughput
+workloads over the public internet, packet loss and TCP retransmissions can
+cause head-of-line blocking across every stream on that connection, reducing
+aggregate throughput. Dedicated connections isolate that loss. For many
+smaller, low-throughput streams, set `connection_per_stream=False`; shared
+multiplexing is recommended there to reduce connection overhead.
+
 ```python
 # Sync
-stream = sdk.create_stream(client_id, client_secret, table_properties, options=None, headers_provider=None)
+stream = sdk.create_stream(client_id, client_secret, table_properties, options=None, headers_provider=None, auth=None)
 # Async
-stream = await sdk.create_stream(client_id, client_secret, table_properties, options=None, headers_provider=None)
+async def create_async_stream(sdk):
+    return await sdk.create_stream(client_id, client_secret, table_properties, options=None, headers_provider=None, auth=None)
 ```
 
 ### `ZerobusStream`
 
 **Single record ingestion:**
 
-| Method | Sync | Async | Notes |
-|--------|------|-------|-------|
-| `ingest_record_nowait(record)` | `→ None` | `→ None` (not async) | Fire-and-forget, highest throughput |
-| `ingest_record_offset(record)` | `→ int` | `await → int` | Returns offset after queueing |
-| `ingest_record(record)` | `→ RecordAcknowledgment` | `await → Awaitable` | **Deprecated** since v0.3.0 |
+| Method                         | Sync                     | Async                | Notes                                                                 |
+| ------------------------------ | ------------------------ | -------------------- | --------------------------------------------------------------------- |
+| `ingest_record_offset(record)` | `→ int`                  | `await → int`        | Recommended for single records; returns offset after queueing         |
+| `ingest_record(record)`        | `→ RecordAcknowledgment` | `await → Awaitable`  | Deprecated since v0.3.0                                               |
+| `ingest_record_nowait(record)` | `→ None`                 | `→ None` (not async) | Detached fire-and-forget; enqueue errors are not synchronized with `flush()` |
 
 **Batch ingestion:**
 
-| Method | Sync | Async | Notes |
-|--------|------|-------|-------|
-| `ingest_records_nowait(records)` | `→ None` | `→ None` (not async) | Fire-and-forget |
-| `ingest_records_offset(records)` | `→ int` | `await → int` | Returns final offset |
+| Method                           | Sync     | Async                | Notes                                                                 |
+| -------------------------------- | -------- | -------------------- | --------------------------------------------------------------------- |
+| `ingest_records_offset(records)` | `→ int`  | `await → int`        | Recommended bulk path; returns the batch's final offset               |
+| `ingest_records_nowait(records)` | `→ None` | `→ None` (not async) | Detached fire-and-forget; same durability caveats as `ingest_record_nowait()` |
 
 **Accepted record types:**
+
 - **JSON mode**: `dict` (SDK serializes) or `str` (pre-serialized JSON)
 - **Protobuf mode**: `Message` object (SDK serializes) or `bytes` (pre-serialized)
 
@@ -448,9 +793,10 @@ offset = stream.ingest_record_offset(record)
 stream.wait_for_offset(offset)  # Block until durably written
 
 # Async
-offset = await stream.ingest_record_offset(record)
-# ... do other work ...
-await stream.wait_for_offset(offset)  # Block until durably written
+async def confirm_async(stream, record):
+    offset = await stream.ingest_record_offset(record)
+    # ... do other work ...
+    await stream.wait_for_offset(offset)  # Block until durably written
 ```
 
 Acks are ordered, so waiting on the last offset returned confirms all prior records too.
@@ -463,32 +809,36 @@ stream.flush()   # Wait for all pending records to be acknowledged
 stream.close()   # Flush and close gracefully (always call in finally)
 
 # Async
-await stream.flush()
-await stream.close()
+async def close_async(stream):
+    await stream.flush()
+    await stream.close()
 ```
 
 **Unacknowledged records:**
 
 ```python
 # Sync
-records = stream.get_unacked_records()   # List[bytes]
-batches = stream.get_unacked_batches()  # List[List[bytes]]
+records = stream.get_unacked_records()   # Iterator[bytes]
+batches = stream.get_unacked_batches()  # Iterator[List[bytes]]
 
 # Async
-records = await stream.get_unacked_records()
-batches = await stream.get_unacked_batches()
+async def get_unacked_async(stream):
+    records = await stream.get_unacked_records()
+    batches = await stream.get_unacked_batches()
+    return records, batches
 ```
 
 ### `TableProperties`
 
 ```python
-TableProperties(table_name: str, descriptor: Descriptor = None)
-
 # JSON mode
 TableProperties("catalog.schema.table")
 
 # Protobuf mode
-TableProperties("catalog.schema.table", MyMessage.DESCRIPTOR)
+TableProperties("catalog.schema.table", descriptor_proto=MyMessage.DESCRIPTOR)
+
+# Avro mode (beta) — mutually exclusive with descriptor_proto
+TableProperties("catalog.schema.table", avro_schema=json_schema)
 ```
 
 ### `StreamConfigurationOptions`
@@ -502,30 +852,33 @@ from zerobus.sdk.shared import AckCallback
 
 class MyCallback(AckCallback):
     def on_ack(self, offset: int) -> None:
-        # Called when a record is acknowledged by the server
+        # Called once for each acknowledged single-record or batch submission
         pass
 
     def on_error(self, offset: int, error_message: str) -> None:
-        # Called when a record encounters an error
+        # Called once when a single-record or batch submission encounters an error
         pass
 ```
 
+`close()` waits at most `callback_max_wait_time_ms` (default 5000 ms) for
+in-flight callbacks. A callback per queued submission is not guaranteed if that
+budget expires.
+
 ### `HeadersProvider`
 
-For custom authentication (e.g. custom token providers), implement `HeadersProvider` and pass it to `create_stream()`. Must include both `authorization` and `x-databricks-zerobus-table-name` headers. See [`examples/`](examples/) for implementation details.
+For custom authentication (e.g. custom token providers), implement `HeadersProvider` and pass it to `create_stream()`. Must include both `authorization` and `x-databricks-zerobus-table-name` headers. You may also override the optional `invalidate(self)` hook to drop cached auth state after the server rejects a token; the SDK calls it so a fresh token is fetched on the next `get_headers()`. See [`examples/`](examples/) for implementation details.
 
 ### `RecordAcknowledgment` (Sync only, deprecated)
 
-```python
+```text
 ack.wait_for_ack(timeout_sec=None)  # Block until acknowledged
 ack.is_done() -> bool
-ack.add_done_callback(callback)
 ```
 
 ### Exceptions
 
-- `ZerobusException(message, cause=None)` - Retriable errors
-- `NonRetriableException(message, cause=None)` - Non-retriable errors (extends `ZerobusException`)
+- `ZerobusException(message, cause=None)` - Base exception; retryable SDK failures are raised as this type
+- `NonRetriableException(message, cause=None)` - Subclass for fatal errors (`ZerobusError::is_retryable()` is false)
 
 ## Debugging
 
@@ -540,7 +893,7 @@ export RUST_LOG=zerobus_sdk=debug  # Only SDK components
 
 ## Building from Source
 
-Building from source requires the **Rust toolchain** (install from [rustup.rs](https://rustup.rs/)).
+Building from source requires the Rust toolchain 1.88 or newer (install from [rustup.rs](https://rustup.rs/)).
 
 ```bash
 git clone https://github.com/databricks/zerobus-sdk.git

@@ -11,15 +11,20 @@ from zerobus._zerobus_core import AckCallback, StreamConfigurationOptions
 
 # Add module-level documentation
 AckCallback.__doc__ = """
-Base class for record acknowledgment callbacks.
+Base class for logical ingest submission acknowledgment callbacks.
 
-Subclass this in Python to create custom callbacks that are invoked
-when records are acknowledged by the server or encounter errors.
+Subclass this in Python to create custom callbacks that are invoked once per
+successfully queued logical ingest submission that later acknowledges or fails.
+A batch that is accepted by the stream produces one callback, not one callback
+per record in the batch. Pre-queue validation, size, type, and closed-stream
+failures raise immediately and do not generate a callback. ``close()`` waits at
+most ``callback_max_wait_time_ms`` (default 5000) for in-flight callbacks, so a
+callback per queued submission is not guaranteed if that budget expires.
 
 Example:
     >>> class MyCallback(AckCallback):
     ...     def on_ack(self, offset: int):
-    ...         print(f"Record acknowledged at offset {offset}")
+    ...         print(f"Submission acknowledged at offset {offset}")
     ...
     ...     def on_error(self, offset: int, error_message: str):
     ...         print(f"Error at offset {offset}: {error_message}")
@@ -28,16 +33,16 @@ Example:
 
 Methods:
     on_ack(offset: int) -> None:
-        Called when a record is successfully acknowledged by the server.
+        Called when a logical ingest submission is acknowledged by the server.
 
         Args:
-            offset: The offset of the acknowledged record
+            offset: The offset of the acknowledged submission
 
     on_error(offset: int, error_message: str) -> None:
-        Called when a record encounters an error.
+        Called when a logical ingest submission encounters an error.
 
         Args:
-            offset: The offset of the failed record
+            offset: The offset of the failed submission
             error_message: Description of the error
 """
 
@@ -47,17 +52,40 @@ Configuration options for stream behavior.
 All parameters are optional and will use defaults if not specified.
 
 Args:
-    record_type: Serialization format (RecordType.PROTO or RecordType.JSON).
-        Default: RecordType.PROTO
+    record_type: Optional. The record format is inferred from TableProperties (a
+        descriptor selects Protobuf, an avro_schema selects Avro, neither selects JSON).
+        A value other than RecordType.UNSPECIFIED must match that inferred format, else
+        stream creation raises ValueError. Default: RecordType.UNSPECIFIED
     max_inflight_records: Maximum number of records that can be sent to the
         server before waiting for acknowledgment. Default: 1000000
     recovery: Whether to enable automatic recovery of the stream in case of
-        failure. Default: True
+        failure (reconnects after an established stream is lost). With recovery off
+        and create_retries unset, a refused first open is not retried. Default: True
     recovery_timeout_ms: Timeout for stream recovery in milliseconds (for one
         attempt of recovery). Default: 15000
-    recovery_backoff_ms: Backoff time in milliseconds between recovery attempts.
+    recovery_backoff_ms: Base backoff time in milliseconds between stream creation
+        and recovery retries. Each wait is this value plus random jitter of up to the
+        same amount, so it lies between this value and twice this value. A longer server
+        RetryInfo delay, or a token endpoint's Retry-After after a 408 or 429 (honored up
+        to 60 s), takes the place of this value in both, so a 60 s delay waits 60 to
+        120 s. A value of 0 retries immediately unless the server sends such a delay.
         Default: 2000
-    recovery_retries: Number of retries for stream recovery. Default: 3
+    recovery_retries: Maximum number of reconnect attempts after an established stream
+        is lost. While create_retries is None, it also bounds the first-open retries
+        when recovery is enabled. Default: 4
+    create_retries: Maximum retries for a first open, including create_stream(),
+        recreate_stream(), and, with the corresponding builder or Arrow option,
+        persistent build() and resume(), create_arrow_stream(), and
+        recreate_arrow_stream(). None (default) follows recovery_retries: the first open
+        is retried up to recovery_retries times when recovery is True, and not at all
+        when it is False. An integer n from 0 to 4294967295 retries the first open up to
+        n times whether or not recovery is enabled; other non-retryable errors are not
+        retried. While the first open has at least one retry, one auth rejection is
+        retried once after the credential is refreshed (not with a personal access
+        token, which can't be refreshed), and that retry uses one of the retries; with 0
+        an auth rejection is not retried. A non-integer value, including
+        bool, raises TypeError; an integer outside that range raises ValueError.
+        Reconnects still follow recovery and recovery_retries. Default: None
     server_lack_of_ack_timeout_ms: The number of ms in which, if we do not
         receive an acknowledgement, the server is considered unresponsive.
         Default: 60000
@@ -75,18 +103,19 @@ Args:
         - None: Wait forever
         - x: Wait up to x milliseconds
         Default: 5000
-    ack_callback: Callback to be invoked when records are acknowledged or encounter
-        errors. Must be a class extending AckCallback. Default: None
+    ack_callback: Callback invoked once per successfully queued logical ingest
+        submission when it later acknowledges or fails. A batch that is accepted
+        by the stream produces one callback. Pre-queue failures do not generate a
+        callback. Must be a class extending AckCallback. Default: None
 
 Example:
-    >>> from zerobus.sdk.shared import StreamConfigurationOptions, RecordType, AckCallback
+    >>> from zerobus.sdk.shared import StreamConfigurationOptions, AckCallback
     >>>
     >>> class MyCallback(AckCallback):
     ...     def on_ack(self, offset: int):
     ...         print(f"Ack: {offset}")
     ...
     >>> options = StreamConfigurationOptions(
-    ...     record_type=RecordType.JSON,
     ...     max_inflight_records=10000,
     ...     recovery=True,
     ...     ack_callback=MyCallback()

@@ -18,8 +18,10 @@ A high-performance Rust client for streaming data ingestion into Databricks Delt
   - [5. Ingest Data](#5-ingest-data)
   - [6. Handle Acknowledgments](#6-handle-acknowledgments)
   - [7. Close the Stream](#7-close-the-stream)
+- [Unary Ingestion (sparse traffic)](#unary-ingestion-sparse-traffic)
 - [Client-side warnings](#client-side-warnings)
 - [Configuration Options](#configuration-options)
+- [Proxy Configuration](#proxy-configuration)
 - [Error Handling](#error-handling)
 - [Examples](#examples)
 - [Best Practices](#best-practices)
@@ -48,7 +50,12 @@ The Zerobus Rust SDK provides a robust, async-first interface for ingesting larg
 - **Flexible Configuration** - Fine-tune timeouts, retries, and recovery behavior
 - **Graceful Stream Management** - Proper flushing and acknowledgment tracking
 - **Acknowledgment Callbacks** - Receive notifications when records are acknowledged or encounter errors
-- **Arrow Flight Ingestion** *(Beta, opt-in)* — Stream Apache Arrow `RecordBatch` data directly to Zerobus over the Arrow Flight protocol on the same gRPC connection. Enable with `features = ["arrow-flight"]`; see [`examples/arrow/`](https://github.com/databricks/zerobus-sdk/tree/main/rust/examples/arrow).
+- **Multiplexed Streams** *(Beta)* - Raise aggregate ingestion throughput when one stream is the bottleneck while the SDK manages sub-stream routing and lifecycles
+- **Arrow Flight Ingestion** (opt-in) — Stream Apache Arrow `RecordBatch` data directly to Zerobus using Arrow Flight's gRPC transport. Enable with `features = ["arrow-flight"]`; see [`examples/arrow/`](https://github.com/databricks/zerobus-sdk/tree/main/rust/examples/arrow). Note: the `arrow-flight` feature requires Rust 1.88 (via Arrow 60); default builds are unaffected.
+- **Avro Ingestion** *(Beta, opt-in)* — Ingest Avro records on ephemeral streams. Enable with `features = ["avro"]`, select via `.avro(schema_json)`. Build records as `AvroValue` and let the stream encode them against the writer schema (`AvroRecord`), or ingest pre-encoded datums via `AvroBytes`. See [`examples/avro/`](https://github.com/databricks/zerobus-sdk/tree/main/rust/examples/avro). Note: the `avro` feature requires Rust 1.88 (via `apache-avro`); default builds are unaffected. Feature in development.
+- **Personal Access Token Authentication** *(Private Preview, opt-in)* — Authenticate with a Databricks personal access token via `.personal_access_token(token)`. Enable with `features = ["pat-auth"]`; see [Personal access token](#personal-access-token-private-preview-opt-in). Requires server-side enablement; not available for Arrow Flight streams yet; default builds are unaffected.
+- **Persistent Streams** *(opt-in, in development)* — Create a durable stream, save its `stream_id()`, and resume it later from the server's committed offset, even from a new process. Enable with `features = ["eos"]`; see [Persistent Stream](#persistent-stream-in-development-opt-in) and [`examples/json/persistent.rs`](https://github.com/databricks/zerobus-sdk/blob/main/rust/examples/json/persistent.rs). JSON and compiled Protocol Buffers only. Default builds are unaffected.
+- **Unary Ingestion** — For sparse traffic, send a batch in one request and get back once it is durable, without opening a stream. Create a client with `unary_client_builder()`; see [Unary Ingestion](#unary-ingestion-sparse-traffic).
 - **Zeroparser** *(opt-in)* — Zero-copy, single-pass protobuf parser for runtime-known schemas. Enable with `features = ["zeroparser"]`; see [`sdk/src/zeroparser/README.md`](https://github.com/databricks/zerobus-sdk/blob/main/rust/sdk/src/zeroparser/README.md).
 
 ## Installation
@@ -57,15 +64,19 @@ Add the SDK to your `Cargo.toml`:
 
 ```bash
 cargo add databricks-zerobus-ingest-sdk
+cargo add async-trait
 cargo add prost prost-types
 cargo add tokio --features macros,rt-multi-thread
 ```
 **Why these dependencies?**
 - **`databricks-zerobus-ingest-sdk`** - The SDK itself
+- **`async-trait`** - Required when implementing the async `HeadersProvider` trait
 - **`prost`** and **`prost-types`** - Required for encoding your data to Protocol Buffers and loading schema descriptors
 - **`tokio`** - Async runtime required for running async functions (the SDK is fully async)
 
 > **What's in the crates.io package?** The published crate contains only the core Zerobus ingestion SDK. Tools for schema generation (`tools/generate_files`) and working examples (`examples/`) are only available in the [GitHub repository](https://github.com/databricks/zerobus-sdk). You'll need to clone the repo to generate protobuf schemas from your Unity Catalog tables.
+
+The default `webpki-version-floor` feature requires `rustls-webpki` 0.103.16 or later and `webpki-roots` 1.0.11 or later, which stop trusting the compromised eMudhra (emSign) CAs. The SDK does not use these crates itself; the feature only raises their minimum versions in your dependency graph. If you set `default-features = false`, add `webpki-version-floor` back to `features` unless you get the eMudhra distrust some other way.
 
 ### For Local Development
 
@@ -88,11 +99,12 @@ tokio = { version = "1.52", features = ["macros", "rt-multi-thread"] }
 
 ## Quick Start
 
-The SDK supports two serialization formats and two ingestion methods:
+JSON and Protocol Buffers share one stream API, with two ingestion methods. Avro *(Beta, opt-in)* rides the same stream API. Arrow Flight is a separate columnar API.
 
 **Serialization:**
 - **JSON** (Recommended for getting started): Simpler approach using JSON strings, no schema generation required
 - **Protocol Buffers** (Recommended for production): Type-safe approach with schema validation at compile time
+- **Avro** *(Beta, opt-in)*: Row-oriented encoding against a writer schema. Enable with `features = ["avro"]`; feature in development
 
 **Ingestion Methods:**
 - **Single-record** (`ingest_record_offset`): Ingest records one at a time with per-record acknowledgment
@@ -106,12 +118,39 @@ See [`examples/README.md`](https://github.com/databricks/zerobus-sdk/blob/main/r
 zerobus_rust_sdk/
 ├── sdk/                                # Core SDK library
 │   ├── src/
-│   │   ├── lib.rs                      # Main SDK and stream implementation
+│   │   ├── lib.rs                      # Crate root and public re-exports
+│   │   ├── sdk.rs                      # Main SDK client implementation
 │   │   ├── builder/                    # Builder pattern for SDK initialization
+│   │   ├── stream/                     # Ingestion streams by transport
+│   │   │   ├── mod.rs                  # Stream module entry point
+│   │   │   ├── grpc/                   # Proto/JSON gRPC stream internals
+│   │   │   │   ├── mod.rs
+│   │   │   │   ├── connection.rs       # Connection setup and management
+│   │   │   │   ├── ingest.rs           # Record ingestion path
+│   │   │   │   ├── sender.rs           # Outbound request sender
+│   │   │   │   ├── receiver.rs         # Inbound response receiver
+│   │   │   │   ├── acks.rs             # Acknowledgement tracking
+│   │   │   │   ├── callback_handler.rs # Ack/error callback dispatch
+│   │   │   │   ├── supervisor.rs       # Stream supervision and reconnect
+│   │   │   │   ├── close.rs            # Graceful close handling
+│   │   │   │   └── types.rs            # Shared gRPC stream types
+│   │   │   └── arrow/                  # Arrow Flight stream (feature: arrow-flight)
+│   │   │       ├── mod.rs              # Public stream API and lifecycle
+│   │   │       ├── connection.rs       # Flight transport and request encoding
+│   │   │       ├── acks.rs             # ACK processing and server rotation
+│   │   │       ├── supervisor.rs       # Recovery, replay, and finalization
+│   │   │       ├── batch.rs            # Pending batches and IPC helpers
+│   │   │       ├── metadata.rs         # Flight request/ack metadata
+│   │   │       ├── options.rs          # Arrow Flight stream options
+│   │   │       ├── close.rs            # Close coordination and terminal finalization
+│   │   │       └── README.md           # Arrow Flight internal architecture
+│   │   ├── multiplexed_stream.rs       # Multiplexed stream implementation
 │   │   ├── default_token_factory.rs    # OAuth 2.0 token handling
+│   │   ├── token_cache.rs              # OAuth token caching
 │   │   ├── errors.rs                   # Error types and retryable logic
 │   │   ├── headers_provider.rs         # Trait for custom authentication headers
 │   │   ├── callbacks.rs                # Ack/error callback traits
+│   │   ├── client_warnings.rs          # Client-side warning diagnostics
 │   │   ├── record_types.rs             # Record encoding types (JSON, proto, raw)
 │   │   ├── schema.rs                   # Unity Catalog → proto/Arrow schema generation
 │   │   ├── stream_configuration.rs     # Stream options
@@ -120,9 +159,6 @@ zerobus_rust_sdk/
 │   │   ├── landing_zone.rs             # Inflight record buffer
 │   │   ├── offset_generator.rs         # Logical offset tracking
 │   │   ├── proxy.rs                    # HTTP proxy support
-│   │   ├── arrow_stream.rs             # Arrow Flight stream (feature: arrow-flight)
-│   │   ├── arrow_configuration.rs      # Arrow Flight options (feature: arrow-flight)
-│   │   ├── arrow_metadata.rs           # Arrow Flight metadata (feature: arrow-flight)
 │   │   └── zeroparser/                 # Descriptor-driven protobuf parser (feature: zeroparser)
 │   ├── zerobus_service.proto           # gRPC protocol definition
 │   ├── build.rs                        # Build script for protobuf compilation
@@ -130,7 +166,13 @@ zerobus_rust_sdk/
 │
 ├── ffi/                                # C FFI bindings for other languages
 │   ├── src/
-│   │   ├── lib.rs                      # FFI implementation
+│   │   ├── lib.rs                      # FFI entry point and exports
+│   │   ├── sdk.rs                      # SDK lifecycle FFI
+│   │   ├── stream.rs                   # Stream FFI
+│   │   ├── builder.rs                  # Builder FFI
+│   │   ├── proto_schema.rs             # Proto schema FFI
+│   │   ├── arrow.rs                    # Arrow Flight FFI (feature: arrow-flight)
+│   │   ├── common.rs                   # Shared FFI helpers
 │   │   └── tests.rs                    # FFI unit tests
 │   ├── zerobus.h                       # Generated C header
 │   ├── cbindgen.toml                   # Header generation config
@@ -139,14 +181,25 @@ zerobus_rust_sdk/
 │
 ├── jni/                                # JNI bindings for Java SDK
 │   ├── src/
-│   │   └── lib.rs                      # JNI implementation
+│   │   ├── lib.rs                      # JNI entry point
+│   │   ├── sdk.rs                      # SDK lifecycle JNI
+│   │   ├── stream.rs                   # Stream JNI
+│   │   ├── arrow_stream.rs             # Arrow Flight stream JNI (feature: arrow-flight)
+│   │   ├── async_bridge.rs             # Async runtime bridge
+│   │   ├── callbacks.rs                # Ack/error callback bridge
+│   │   ├── class_cache.rs              # Cached JNI class/method handles
+│   │   ├── errors.rs                   # Error mapping to Java exceptions
+│   │   ├── options.rs                  # Stream/SDK option parsing
+│   │   ├── runtime.rs                  # Tokio runtime management
+│   │   └── test_helper.rs              # JNI test helpers
 │   └── Cargo.toml
 │
 ├── tools/
 │   └── generate_files/                 # Schema generation CLI tool (package `tools`)
 │       ├── src/
 │       │   ├── main.rs                 # CLI entry point
-│       │   └── generate.rs             # Unity Catalog -> Proto conversion
+│       │   ├── generate.rs             # Unity Catalog -> Proto conversion
+│       │   └── token_factory.rs        # OAuth token factory for the CLI
 │       ├── README.md                   # Tool documentation
 │       └── Cargo.toml
 │
@@ -156,28 +209,50 @@ zerobus_rust_sdk/
 │   │   ├── README.md
 │   │   ├── Cargo.toml
 │   │   ├── single.rs                   # JSON single-record example
-│   │   └── batch.rs                    # JSON batch ingestion example
+│   │   ├── batch.rs                    # JSON batch ingestion example
+│   │   └── unary.rs                    # JSON unary (sparse traffic) example
 │   ├── proto/                          # Protocol Buffers examples (single Cargo package)
 │   │   ├── README.md
 │   │   ├── Cargo.toml
 │   │   ├── single.rs                   # Protocol Buffers single-record example
 │   │   ├── batch.rs                    # Protocol Buffers batch ingestion example
 │   │   └── output/                     # Generated schema files (shared)
-│   └── arrow/                          # Arrow Flight example (feature: arrow-flight, Beta)
+│   ├── arrow/                          # Arrow Flight example (feature: arrow-flight)
+│   │   ├── README.md
+│   │   ├── Cargo.toml
+│   │   └── src/main.rs                 # Arrow `RecordBatch` ingestion example
+│   └── avro/                           # Avro examples (excluded crate, feature: avro; Beta)
 │       ├── README.md
 │       ├── Cargo.toml
-│       └── src/main.rs                 # Arrow `RecordBatch` ingestion example
+│       ├── single.rs                   # Avro single-record example
+│       └── batch.rs                    # Avro batch ingestion example
 │
 ├── tests/                              # Integration tests crate
 │   ├── src/
-│   │   ├── mock_grpc.rs                # Mock Zerobus gRPC server
-│   │   ├── mock_arrow_flight.rs        # Mock Arrow Flight server
 │   │   ├── rust_tests.rs               # Core SDK test suite
 │   │   ├── proxy_tests.rs              # HTTP proxy tests
 │   │   ├── arrow_tests.rs              # Arrow Flight test suite
+│   │   ├── multiplexed_stream_tests.rs # Multiplexed stream test suite
+│   │   ├── unary_tests.rs              # Unary client test suite
+│   │   ├── unary_live_tests.rs         # Unary client against a real server
 │   │   └── utils.rs                    # Shared test utilities
+│   └── Cargo.toml
+│
+├── test-support/                       # Test-only crate shared by tests/, jni/ and examples/avro
+│   ├── src/
+│   │   ├── lib.rs                      # Server bindings generated from sdk/zerobus_service.proto
+│   │   ├── stream/                     # Shared stream engine (ResponsePolicy seam)
+│   │   ├── grpc/                       # Mock Zerobus gRPC server + policies (ephemeral + persistent)
+│   │   └── flight/                     # Mock Arrow Flight server + policy (feature: arrow-flight)
 │   ├── build.rs
 │   └── Cargo.toml
+│
+├── third_party/
+│   └── arrow-flight/                   # Vendored arrow-flight fork (slice-aware batch-split patch)
+│       ├── src/                        # Fork sources (encode/decode/client/sql/…)
+│       ├── Cargo.toml
+│       ├── regen.sh                    # Re-sync script for the vendored fork
+│       └── README.md
 │
 ├── Cargo.toml                          # Workspace configuration
 └── README.md                           # This file
@@ -194,7 +269,11 @@ zerobus_rust_sdk/
 
 ## How It Works
 
-### Architecture Overview
+### JSON / Protocol Buffers Architecture Overview
+
+The following diagram describes the JSON / Protocol Buffers stream (Avro, when enabled,
+uses this same stream). Arrow Flight uses a separate Flight request/response exchange and
+lifecycle state machine.
 
 ```
 +-----------------+
@@ -218,7 +297,7 @@ zerobus_rust_sdk/
 |                  |                   |
 |      +-----------+-----------+       |
 |      v                       v       |
-| +----------+          +----------+   | 
+| +----------+          +----------+   |
 | |  Sender  |          | Receiver |   | Parallel tasks
 | |  Task    |          |  Task    |   |
 | +----------+          +----------+   |
@@ -236,7 +315,7 @@ zerobus_rust_sdk/
 +-----------------------+
 ```
 
-### Data Flow
+### JSON / Protocol Buffers Data Flow
 
 1. **Ingestion** - Your app calls `stream.ingest_record_offset(data)` or `stream.ingest_records_offset(batch)`
 2. **Buffering** - Records are placed in the landing zone with logical offsets
@@ -244,12 +323,125 @@ zerobus_rust_sdk/
 4. **Acknowledgment** - Receiver task gets server ack; callers wait via `stream.wait_for_offset(offset)`
 5. **Recovery** - If connection fails, supervisor reconnects and resends unacked records
 
+### Arrow Flight Lifecycle
+
+Arrow Flight uses a dedicated DoPut request/response exchange:
+
+```text
+ingest_batch -> Flight encoder -> DoPut -> ack_up_to_records
+```
+
+1. Build the stream with `.arrow(schema).build_arrow()`.
+2. Queue application-sized `RecordBatch`es with `ingest_batch()`.
+3. Call `flush()` once at a durability boundary.
+4. Call `close()` to half-close and drain the active Flight exchange.
+
+Each input `RecordBatch` receives one logical SDK offset even if Flight splits it
+into several wire messages. Durability is tracked through the cumulative
+`ack_up_to_records` watermark. Arrow Flight does not support `ack_callback`.
+
+Recovery reconnects and replays only unacknowledged batch suffixes. After a failed
+`close()`, call `get_unacked_batches()` to inspect the retained work; the returned
+set can be empty when every record was already durable.
+
+#### Telemetry *(Beta)*
+
+Arrow Flight streams do not support `ack_callback`, but you can register a
+`StatsExporter` to receive per-batch telemetry:
+
+```rust,ignore
+use std::num::NonZeroUsize;
+use databricks_zerobus_ingest_sdk::{channel_exporter, StreamStat};
+
+let (exporter, mut stats_rx) = channel_exporter(NonZeroUsize::new(1024).unwrap());
+let mut stream = sdk
+    .stream_builder()
+    .table("catalog.schema.table")
+    .oauth("client-id", "client-secret")
+    .arrow(schema)
+    .stats_exporter(exporter)
+    .build_arrow()
+    .await?;
+
+// Drain concurrently: the bounded channel drops events when full. recv() ends
+// after all exporter clones are dropped and the queued events are consumed.
+let telemetry = tokio::spawn(async move {
+    while let Some(stat) = stats_rx.recv().await {
+        if let StreamStat::BatchSent { offset, attempt, stats } = stat {
+            // stats.approximate_wire_bytes: FlightData payload after IPC or gRPC
+            //   compression (excludes transport overhead and schema; does not measure
+            //   socket writes)
+            // stats.uncompressed_bytes: emitted IPC buffer bytes before compression
+            // stats.records: rows in this transmission; offset: the batch's ingest offset
+            // attempt: 0 = first send, >0 = retransmit of the unacked suffix after reconnect
+            let _ = (offset, attempt, stats);
+        }
+    }
+});
+
+// Ingest in a loop, then flush() once — never wait per batch.
+for batch in batches {
+    stream.ingest_batch(batch).await?;
+}
+stream.flush().await?;
+stream.close().await?;
+
+// Release the stream's exporter. Drop any retained exporter clones too.
+drop(stream);
+telemetry.await?;
+```
+
+`StreamStat` events:
+- `BatchSent { offset, attempt, stats }` — a batch was encoded and yielded to the transport.
+  This does not confirm network delivery. `stats` is a `BatchStats`
+  with `records`, `approximate_wire_bytes`, and `uncompressed_bytes`. Emitted with the **final data
+  frame**, including on retransmission, even if the batch is never acknowledged. Later cancellation
+  or drop preserves the event; a transmission canceled before its final frame emits none. `attempt`
+  is `0` on the first send and `> 0` on a retransmit after a reconnect. Batches buffered
+  during recovery still use `0` on their first send; a replay canceled before its first
+  data frame does not advance the count.
+- `BatchAcked { offset }` — a batch was durably acknowledged. Pure durability signal;
+  byte sizes are on `BatchSent`.
+- `Reconnected { reason }` — an automatic reconnect completed setup, queued replay, and
+  published its sender. Replay events may precede it. `reason` is
+  `ReconnectReason::TransientFailure(err)` (the failure that triggered the successful attempt,
+  including an authentication rejection recovered by refreshing credentials) or
+  `ReconnectReason::ServerRotation` (a routine server-requested rotation).
+
+Each reported retry counts every frame it emits: the whole batch if no rows were
+acknowledged, otherwise only the unacknowledged suffix. Summing `BatchSent` events
+gives payload totals for reported completed transmissions. Incomplete transmissions
+emit no event. If IPC statistics cannot be read, the SDK logs a warning and omits
+that transmission's event; ingestion and attempt counting continue. The first event
+can therefore have `attempt > 0`; filtering for `attempt == 0` can miss the batch entirely.
+These events do not guarantee an original-batch size sample for every offset.
+
+The [runnable Arrow example](examples/arrow/README.md#telemetry) prints telemetry
+concurrently with ingestion and drains remaining events during shutdown.
+
+Implement `StatsExporter` directly for custom routing. Its `record` runs inline on the
+stream's IO tasks, which may call it concurrently; keep it lightweight. Unwinding panics
+are caught and logged. `channel_exporter` counts events dropped when its channel is full
+or closed; `flush()` does not wait for the consumer to process queued telemetry.
+
+Offsets and attempts are scoped to one stream instance; events carry no stream identifier.
+`recreate_arrow_stream` shares the exporter but starts offsets and attempts over, without
+emitting `Reconnected`. Build with separate exporters if you need to distinguish streams.
+
+`uncompressed_bytes` counts the emitted IPC buffers before compression, including
+dictionary buffers when sent. It follows the encoder's treatment of slices and
+shared buffers and excludes IPC metadata, alignment padding, and compression
+length prefixes. It measures encoded payload, not retained heap memory.
+
+For state ownership, replay, rotation, and concurrency invariants, see the
+[Arrow Flight maintainer architecture guide](https://github.com/databricks/zerobus-sdk/blob/main/rust/sdk/src/stream/arrow/README.md).
+
 ### Authentication Flow
 
 The SDK uses OAuth 2.0 client credentials flow:
 
 1. SDK constructs authorization request with Unity Catalog privileges
-2. Sends request to `{uc_endpoint}/oidc/v1/token` with client credentials
+2. Sends request to `{workspace_url}/oidc/v1/token` with client credentials
 3. Token includes scoped permissions for the specific table
 4. Token is attached to gRPC metadata as Bearer token
 5. Tokens are cached per table and reused across connections until they near expiry (see Token Caching below)
@@ -258,17 +450,19 @@ The SDK uses OAuth 2.0 client credentials flow:
 
 OAuth tokens minted via Unity Catalog have a lifetime chosen by Unity Catalog (currently one hour) that the SDK cannot configure, while a single stream lives at most ~15 minutes. By default the SDK caches the token for each table on the `ZerobusSdk` instance and reuses it across stream creations and recoveries, refreshing it only once it nears the expiry the server reported (so it adapts to whatever lifetime UC returns). This avoids minting a fresh token on every stream and reduces load on the Unity Catalog token endpoint.
 
-Caching applies only to the built-in OAuth path (`.oauth(...)`). Tokens are shared only across streams created from the same `ZerobusSdk`, so reuse a single SDK instance rather than constructing a new one per stream. Custom `HeadersProvider` implementations manage their own caching.
+Caching applies to the built-in OAuth path (`.oauth(...)`) and to federated authentication (`.federated_auth(...)`). Both share one cache on the `ZerobusSdk` instance, but never share a cached token: each slot is keyed by auth scheme, the token's identity (OAuth client_id, or the federation identity / service principal client_id), and the table, so OAuth and federated tokens (and distinct identities) stay in separate slots. Tokens are shared only across streams created from the same `ZerobusSdk`, so reuse a single SDK instance rather than constructing a new one per stream. A personal access token (`.personal_access_token(...)`, feature `pat-auth`, Private Preview) is sent as given and never cached. Custom `HeadersProvider` implementations manage their own caching.
 
-Two builder options tune the behavior:
+SDK builder options tune connection and token behavior. Here and in the snippets below,
+`server_endpoint` and `workspace_url` hold your Zerobus server endpoint and workspace URL
+(see the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)):
 
 ```rust
 use databricks_zerobus_ingest_sdk::ZerobusSdk;
 use std::time::Duration;
 
 let sdk = ZerobusSdk::builder()
-    .endpoint("https://<your-workspace>.zerobus.<region>.cloud.databricks.com")
-    .unity_catalog_url("https://<your-workspace>.cloud.databricks.com")
+    .endpoint(server_endpoint)
+    .unity_catalog_url(workspace_url)
     // Refresh a cached token once it is within 10 minutes of expiry (default: 5 minutes).
     .token_refresh_buffer(Duration::from_secs(600))
     // Or disable caching entirely to mint a fresh token per stream.
@@ -276,6 +470,8 @@ let sdk = ZerobusSdk::builder()
     .build()?;
 # Ok::<(), databricks_zerobus_ingest_sdk::ZerobusError>(())
 ```
+
+When a proactive refresh fails, the SDK keeps serving the still-valid cached token rather than failing stream creation, including on non-retryable failures such as revoked credentials. The cached token is served until it actually expires, after which the next call mints a fresh one and any failure then surfaces. A proactive refresh is also capped at half the stream's [`recovery_timeout_ms`](#configuration-options), but only when the cached token has more life left than that cap, so a stalled endpoint falls back to the cached token in time. When too little of the token's life remains, the refresh runs unbounded instead, like a cold miss.
 
 ### Custom Authentication
 
@@ -316,40 +512,69 @@ async fn example(sdk: ZerobusSdk) -> ZerobusResult<()> {
 }
 ```
 
+### OAuth Tokens for Other Clients
+
+`DefaultTokenFactory::get_token_with_expiry` mints the same table-scoped OAuth token the SDK uses for its streams and returns it with its expiry. Use it to authenticate clients of Zerobus' other [API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols), such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new token, so call it from the client's refresh hook. The workspace URL must use `https`, and `schema::SchemaFetchOptions` sets the request timeout (30 seconds by default). Neither `get_token`, `get_token_with_expiry` nor `schema::fetch_uc_read_token` retries: a token endpoint 408 or 429 returns a retryable `TokenTemporarilyUnavailable` (with the server's `Retry-After` hint, capped at 60 s), which you can retry after that wait.
+
+For example, an [rdkafka](https://crates.io/crates/rdkafka) producer writing to Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka) can authenticate with SASL/OAUTHBEARER:
+
+```rust
+use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
+use databricks_zerobus_ingest_sdk::DefaultTokenFactory;
+use rdkafka::client::{ClientContext, OAuthToken};
+use std::time::UNIX_EPOCH;
+
+// ZerobusAuth holds a tokio runtime handle and the get_token arguments. Create the
+// producer with it as its context and sasl.mechanism=OAUTHBEARER.
+impl ClientContext for ZerobusAuth {
+    const ENABLE_REFRESH_OAUTH_TOKEN: bool = true;
+
+    fn generate_oauth_token(&self, _: Option<&str>) -> Result<OAuthToken, Box<dyn std::error::Error>> {
+        let token = self.runtime.block_on(DefaultTokenFactory::get_token_with_expiry(
+            &self.workspace_url, &self.table_name, &self.client_id, &self.client_secret, &self.workspace_id,
+            &SchemaFetchOptions::default(),
+        ))?;
+        let expires_at = token.expires_at.ok_or("token has no expiry")?;
+        Ok(OAuthToken {
+            token: token.access_token,
+            principal_name: self.client_id.clone(),
+            lifetime_ms: expires_at.duration_since(UNIX_EPOCH)?.as_millis() as i64,
+        })
+    }
+}
+```
+
+See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id) for the workspace URL and workspace ID, and the Zerobus Kafka documentation linked above for the rest of the producer setup.
+
 ## Usage Guide
 
-The SDK supports two approaches for data serialization:
+The SDK supports these approaches for data serialization:
 
 1. **JSON** - Simpler approach that uses JSON strings. No schema generation required, making it ideal for quick prototyping. See [`examples/README.md`](https://github.com/databricks/zerobus-sdk/blob/main/rust/examples/README.md) for a complete example.
 2. **Protocol Buffers** - Type-safe approach with schema validation at compile time. Recommended for production use cases. This guide focuses on the Protocol Buffers approach.
+3. **Avro** *(Beta, opt-in)* - Encode against a writer schema declared with `.avro(schema_json)`. Enable with `features = ["avro"]`; feature in development. See [Avro Stream](#avro-stream-beta-opt-in).
 
 For JSON-based ingestion, you can skip the schema generation step and directly pass JSON strings to `ingest_record_offset()`.
 
 ### 1. Generate Protocol Buffer Schema (Protocol Buffers approach only)
 
 > **Important Note**: The schema generation tool and examples are **only available in the GitHub repository**. The crate published on [crates.io](https://crates.io/crates/databricks-zerobus-ingest-sdk) contains only the core Zerobus ingestion SDK logic. To generate protobuf schemas or see working examples, clone the repository:
-> 
+>
 > ```bash
 > git clone https://github.com/databricks/zerobus-sdk.git
 > cd zerobus-sdk/rust
 > ```
 
-Use the included tool to generate schema files from your Unity Catalog table:
+Use the included tool to generate schema files from your Unity Catalog table. Pass your
+workspace URL as `--uc-endpoint`; see the
+[connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for its format:
 
 ```bash
 cd tools/generate_files
 
-# For AWS
 cargo run -- \
-  --uc-endpoint "https://<your-workspace>.cloud.databricks.com" \
-  --client-id "your-client-id" \
-  --client-secret "your-client-secret" \
-  --table "catalog.schema.table" \
-  --output-dir "../../output"
-
-# For Azure
-cargo run -- \
-  --uc-endpoint "https://<your-workspace>.azuredatabricks.net" \
+  --uc-endpoint "<your-databricks-workspace-url>" \
   --client-id "your-client-id" \
   --client-secret "your-client-secret" \
   --table "catalog.schema.table" \
@@ -367,19 +592,14 @@ See [`examples/README.md`](https://github.com/databricks/zerobus-sdk/blob/main/r
 
 ### 2. Initialize the SDK
 
-Create an SDK instance using the builder pattern:
+Create an SDK instance using the builder pattern. See the
+[connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id) for the format of the
+Zerobus server endpoint and workspace URL on each cloud.
 
 ```rust
-// For AWS
 let sdk = ZerobusSdk::builder()
-    .endpoint("https://<your-shard-id>.zerobus.<region>.cloud.databricks.com")
-    .unity_catalog_url("https://<your-workspace>.cloud.databricks.com")
-    .build()?;
-
-// For Azure
-let sdk = ZerobusSdk::builder()
-    .endpoint("https://<your-shard-id>.zerobus.<region>.azuredatabricks.net")
-    .unity_catalog_url("https://<your-workspace>.azuredatabricks.net")
+    .endpoint(server_endpoint)
+    .unity_catalog_url(workspace_url)
     .build()?;
 ```
 
@@ -388,6 +608,10 @@ let sdk = ZerobusSdk::builder()
 #### TLS Configuration
 
 By default, the SDK uses `SecureTlsConfig` which enables TLS with the operating system's trusted CA certificates. For testing against a local `http://` server, use `NoTlsConfig` (requires the `testing` feature):
+
+```bash
+cargo add databricks-zerobus-ingest-sdk --features testing
+```
 
 ```rust
 use databricks_zerobus_ingest_sdk::{ZerobusSdk, NoTlsConfig};
@@ -401,28 +625,58 @@ let sdk = ZerobusSdk::builder()
 
 A `.no_tls()` shorthand on `ZerobusSdkBuilder` is also available behind the `testing` feature and is equivalent to the snippet above. Paired with `StreamBuilder::no_auth()` (also `testing`-gated, uses `NoAuthHeadersProvider`), it covers local testing against an unauthenticated plaintext server.
 
-For custom certificate handling, implement the `TlsConfig` trait:
+For custom certificate handling, describe the TLS setup with `TlsSettings`. A `TlsSettings` value implements `TlsConfig`, so you can pass it to the builder directly. The SDK trusts the operating system's CA certificates by default. You can add CA certificates, set a client identity for mutual TLS, and override the domain name:
 
 ```rust
-use databricks_zerobus_ingest_sdk::{TlsConfig, ZerobusResult};
-use tonic::transport::Endpoint;
+use databricks_zerobus_ingest_sdk::{TlsSettings, ZerobusSdk};
+use std::sync::Arc;
 
-struct MyTlsConfig { /* ... */ }
+let tls = TlsSettings::new()
+    .with_ca_certificate_pem(std::fs::read("private-ca.pem")?)
+    .with_client_identity_pem(std::fs::read("client.pem")?, std::fs::read("client.key")?);
 
-impl TlsConfig for MyTlsConfig {
-    fn configure_endpoint(&self, endpoint: Endpoint) -> ZerobusResult<Endpoint> {
-        // Custom TLS configuration logic
-        Ok(endpoint)
-    }
-}
+let sdk = ZerobusSdk::builder()
+    .endpoint(server_endpoint)
+    .unity_catalog_url(workspace_url)
+    .tls_config(Arc::new(tls))
+    .build()?;
 ```
+
+Call `without_native_roots()` to trust only the CA certificates that you add. You must add at least one PEM certificate. The SDK rejects a CA entry that holds no certificate, such as a private key file. Use `with_domain_name(...)` to check the server certificate against a different domain name.
+
+If the SDK cannot use a CA certificate or a client identity that you pass as PEM data, it returns `ZerobusError::InvalidArgument` with the reason. This error is not retryable, so recovery does not retry a configuration mistake.
+
+To pick up certificates that rotate on disk, pass file paths instead of PEM data:
+
+```rust
+let tls = TlsSettings::new()
+    .without_native_roots()
+    .with_ca_certificate_file("/etc/zerobus/ca.pem")
+    .with_client_identity_files("/etc/zerobus/tls.crt", "/etc/zerobus/tls.key");
+```
+
+The SDK reads the files each time it opens a channel, and before it reuses a gRPC channel. When the files changed, it opens a new channel, so replaced files take effect without a restart:
+
+- A gRPC stream gets its channel when it is created and before each recovery attempt. This holds for a dedicated channel per stream (the `connection_per_stream` default) and for a shared channel. A stream that doesn't reconnect keeps its connection, because certificates are only checked when a connection is set up.
+- An Arrow Flight stream opens a channel on every connection and reconnection.
+- A unary client gets its channel before each call attempt, so the next call after a rotation uses the new files.
+
+If the SDK can't read or use the files before it reuses a gRPC channel, it keeps the channel it has and logs a warning.
+
+Replace the certificate and the key together: write both into a new directory, then switch a symbolic link to that directory, as Kubernetes secret volumes do. The SDK reads the certificate again after the key, and reads the pair again if the certificate changed in between. Use absolute paths, because the SDK resolves a relative path when it opens the channel.
+
+A path that is missing, unreadable, not a regular file, or larger than 1 MiB gives a non-retryable `ZerobusError::InvalidArgument` with the path. Content read from a file that the SDK can't use, such as a file with no certificate or a certificate that doesn't match the key, gives a retryable `ZerobusError::ChannelCreationError`, because a rotation may be in progress. When the settings mix files and PEM data and the SDK can't tell which input it can't use, the error is retryable.
+
+For certificates from another source, implement the `TlsConfig` trait. The SDK calls `tls_settings()` every time it opens a channel and before it reuses a gRPC channel, and opens a new channel when the settings changed. An implementation can return different settings on each call. Because the SDK calls it before every new stream, every recovery attempt, and every unary call attempt, `tls_settings()` should return quickly and not block, for example on a network call. Cache settings that are slow to produce.
+
+A `TlsConfig` describes TLS only. It cannot change other settings of the gRPC endpoint, such as timeouts.
 
 ### 3. Configure Authentication
 
 The SDK handles authentication automatically. You just need to provide:
 - **Client ID** - Your OAuth client ID
 - **Client Secret** - Your OAuth client secret
-- **Unity Catalog Endpoint** - Passed to SDK constructor
+- **Workspace URL** - Passed to the SDK builder
 - **Table Name** - Included in table properties
 
 ```rust
@@ -431,6 +685,96 @@ let client_secret = "your-client-secret".to_string();
 ```
 
 See [`examples/README.md`](https://github.com/databricks/zerobus-sdk/blob/main/rust/examples/README.md) for more information on how to get these credentials.
+
+#### External-IdP federation (e.g. Entra ID)
+
+To authenticate with an external identity provider instead of a Databricks
+OAuth secret, use the `federated_auth` builder method. You provide an
+[`IdpTokenSupplier`] callback that returns the current external IdP token; the
+SDK exchanges it for a Zerobus-scoped Databricks token (RFC 8693 token
+exchange) and caches and refreshes it, exactly like the OAuth path.
+
+```rust,ignore
+use std::sync::Arc;
+
+// Account-level federation: no Databricks service principal. The identity is
+// synced into Databricks via Automatic Identity Management (SCIM). Pass `None`
+// for the client_id. The shared token cache is partitioned by the supplier's
+// identity, so if you drive multiple account-level identities from one SDK
+// instance, give each its own supplier (clone one supplier to share its token).
+let supplier =
+    IdpTokenSupplier::new(Arc::new(|| Box::pin(async { get_idp_token().await })));
+let stream = sdk
+    .stream_builder()
+    .table("catalog.schema.table")
+    .federated_auth(supplier.clone(), None)
+    .json()
+    .build()
+    .await?;
+
+// Workload identity federation: a Databricks service principal with a client_id
+// and no secret, with a federation policy attached. The cache keys by the
+// service principal client_id.
+let stream = sdk
+    .stream_builder()
+    .table("catalog.schema.table")
+    .federated_auth(
+        IdpTokenSupplier::new(Arc::new(|| Box::pin(async { get_idp_token().await }))),
+        Some("<sp-client-id>".to_string()),
+    )
+    .json()
+    .build()
+    .await?;
+```
+
+The existing `.oauth(...)` and `.headers_provider(...)` paths are unchanged.
+
+#### Personal access token (Private Preview, opt-in)
+
+*(Requires `features = ["pat-auth"]`. Private Preview: PAT authentication for Zerobus requires server-side enablement.)*
+
+```bash
+cargo add databricks-zerobus-ingest-sdk --features pat-auth
+```
+
+To authenticate with a Databricks personal access token (PAT), use the
+`personal_access_token` builder method. Create the PAT with the `zerobus` API scope in
+the workspace that the Zerobus endpoint belongs to. The SDK sends it as a bearer token
+when it creates or recovers a stream, or makes a unary call. It does not exchange,
+cache, or refresh the token, so this mode does not need `unity_catalog_url`. Once the
+token expires or is revoked, creating or recovering a stream, or a unary call, fails
+with a non-retryable authentication error. That failure is immediate: the one-shot
+credential-refresh retry that OAuth gets at stream creation or on a unary call is
+skipped, because a PAT cannot be refreshed. Arrow Flight streams do not support PAT
+authentication yet: `build_arrow()` rejects a PAT with `ZerobusError::InvalidArgument`
+before connecting, so use OAuth, federated authentication, or a custom headers
+provider for them.
+
+```rust,ignore
+let token = std::env::var("DATABRICKS_TOKEN").expect("DATABRICKS_TOKEN must be set");
+let mut stream = sdk
+    .stream_builder()
+    .table("catalog.schema.table")
+    .personal_access_token(token)
+    .json()
+    .build()
+    .await?;
+
+for record in records {
+    stream.ingest_record_offset(record).await?; // queue only — do NOT wait here
+}
+stream.flush().await?; // wait once for all pending acknowledgments
+```
+
+An empty token is rejected with `ZerobusError::InvalidArgument`. Of `.oauth(...)`,
+`.federated_auth(...)`, `.personal_access_token(...)`, and `.headers_provider(...)`, the
+last call wins. The token never appears in `Debug` output. `PersistentStreamBuilder` has
+the same method (with the `eos` feature too), and `PatHeadersProvider` is available for use
+with `.headers_provider(...)`. Arrow Flight streams do not accept a PAT passed that way
+either; the `build_arrow()` check covers only `.personal_access_token(...)`.
+
+`UnaryClientBuilder` has the same method too. A unary call whose token is rejected fails at
+once, without the one-shot credential-refresh retry.
 
 ### 4. Create a Stream
 
@@ -490,7 +834,244 @@ let mut stream = sdk
     .await?;
 ```
 
+#### Dynamic Protobuf Stream
+
+When the table's schema is known only at runtime — for example a descriptor fetched from Unity Catalog or built in code with `schema::descriptor_from_uc_columns` — there is no compiled `prost::Message` type. Resolve the descriptor with `message_descriptor`, pass it to `.dynamic_proto(descriptor)`, and fill records field-by-field with `DynamicRecord`:
+
+```rust
+use databricks_zerobus_ingest_sdk::{message_descriptor, ProtoBytes};
+use databricks_zerobus_ingest_sdk::schema::{descriptor_from_uc_columns, UcColumn};
+
+// Build the descriptor at runtime (a column's proto field number is `position + 1`).
+let columns = vec![
+    UcColumn::new("id", "BIGINT").with_nullable(false).with_position(0),
+    UcColumn::new("customer_name", "STRING").with_position(1),
+];
+let descriptor_proto = descriptor_from_uc_columns(&columns, "table_Orders")?;
+let descriptor = message_descriptor(&descriptor_proto)?;
+
+let mut stream = sdk
+    .stream_builder().table("catalog.schema.orders")
+    .oauth(client_id, client_secret)
+    .dynamic_proto(descriptor)
+    .build()
+    .await?;
+
+// Fill records field-by-field; `set()` validates the field name and type (the
+// value must match the field's proto type, e.g. a BIGINT column takes an i64).
+// `encode()` then checks proto2 required fields before producing the bytes.
+for i in 0..100_000i64 {
+    let mut record = stream.new_record()?; // bound to the stream's schema
+    record.set("id", i)?.set("customer_name", "Alice Smith")?;
+    let _offset = stream.ingest_record_offset(ProtoBytes(record.encode()?)).await?; // queue only — do NOT wait here
+}
+stream.flush().await?; // wait once for all pending acknowledgments
+```
+
+`.dynamic_proto()` takes a resolved `MessageDescriptor`. Get one from `message_descriptor(&proto)` or build it against your own `prost_reflect::DescriptorPool`.
+
+To resolve the schema at runtime from Unity Catalog instead of hand-building columns, fetch it with `schema::fetch_uc_table_schema` and feed the result into `descriptor_from_uc_schema`:
+
+```rust
+use databricks_zerobus_ingest_sdk::message_descriptor;
+use databricks_zerobus_ingest_sdk::schema::{
+    descriptor_from_uc_schema, fetch_uc_read_token, fetch_uc_table_schema, SchemaFetchOptions,
+};
+
+let table = "catalog.schema.orders";
+let options = SchemaFetchOptions::default(); // 30-second timeout per request
+let token = fetch_uc_read_token(workspace_url, table, client_id, client_secret, &options).await?;
+let schema = fetch_uc_table_schema(workspace_url, table, &token, &options).await?;
+let descriptor = message_descriptor(&descriptor_from_uc_schema(&schema)?)?;
+```
+
+The token needs permission to read the table's metadata (`USE CATALOG`, `USE SCHEMA`, and `SELECT`). The token a stream authenticates with is scoped to Zerobus writes and is rejected, so `fetch_uc_read_token` mints one from your client credentials that can only read this table; any other token with those privileges works too. The workspace URL must use `https`. The same `UcTableSchema` also drives `arrow_schema_from_uc_schema` for Arrow Flight streams. See the `proto_dynamic_uc_schema` example.
+
+On the wire this is identical to `.compiled_proto(...)`; the difference is that records are built dynamically rather than from a generated struct. See the [`dynamic_proto`](https://docs.rs/databricks-zerobus-ingest-sdk/latest/databricks_zerobus_ingest_sdk/dynamic_proto/) module and the `proto_dynamic_single` example for details.
+
+#### Multiplexed gRPC Stream
+
+When you need more throughput than one gRPC stream can provide and do not
+require global ordering, select multiplexed mode after configuring an ordinary
+builder. The SDK opens all requested sub-streams, routes records round-robin,
+and manages recovery, flush, and close:
+
+> **JSON streams:** First migrate to compiled Protocol Buffers and measure
+> throughput again before considering multiplexing.
+
+```rust
+let mut stream = sdk
+    .stream_builder()
+    .table("catalog.schema.orders")
+    .oauth(client_id, client_secret)
+    .compiled_proto(descriptor_proto)
+    .max_inflight_requests(10_000)
+    .multiplexed(4)
+    .build()
+    .await?;
+
+for record in records {
+    let _message_id = stream.ingest_record(record).await?;
+}
+stream.flush().await?;
+stream.close().await?;
+```
+
+The stream count must be between 1 and 64. JSON, compiled protobuf, dynamic
+protobuf, and Avro (with the `avro` feature) are supported by `build()`.
+Arrow Flight uses `build_arrow()` as shown below. For maximum protobuf encoding throughput,
+prefer compiled protobuf—multiplexing addresses stream/network bottlenecks,
+not the reflection cost of constructing dynamic records.
+
+`max_inflight_requests` is a mux-wide memory and backpressure budget, not a
+per-sub-stream limit. Each sub-stream receives
+`max_inflight_requests / stream_count` capacity using integer division, and any
+remainder is unused. The budget must be at least the stream count.
+
+Each ingest returns a `MessageId` containing the selected sub-stream index and
+its local offset. Per-sub-stream ordering is preserved, but records,
+`MessageId`s, acknowledgments, and recovered unacknowledged records have no
+global order. A `MessageId` must only be used with the mux that created it.
+
+Retryable failures follow each sub-stream's configured recovery policy. If one
+sub-stream reaches a terminal failure observed by a mux operation, the mux is
+poisoned and stops accepting records. Healthy lanes remain active until
+explicit close or drop. `flush()` waits for every lane's flush attempt;
+`close()` flushes once and then closes all lanes concurrently. `get_unacked_records()`
+and `get_unacked_batches()` aggregate recoverable records across streams but
+do not reconstruct submission order. There is no multiplexed recreation API.
+
+Use `multiplexed_ack_callback` with `AckCallback<MessageId>` for mux
+acknowledgments; ordinary `ack_callback` is rejected. One callback object is
+shared across the sub-stream callback workers, which may invoke it concurrently
+and without global ordering.
+
 Setters can be called in any order. The builder validates at `build()` time that both authentication and format have been configured.
+
+#### Multiplexed Arrow Flight Stream
+
+With the `arrow-flight` feature, configure Arrow before selecting mux mode:
+
+```rust,ignore
+let mut stream = sdk.stream_builder()
+    .table("catalog.schema.orders")
+    .oauth(client_id, client_secret)
+    .arrow(schema)
+    .max_inflight_batches(100) // Mux-wide: 25 pending batches per lane.
+    .multiplexed(4)
+    .build_arrow()
+    .await?;
+
+for batch in batches {
+    stream.ingest_batch(batch).await?;
+}
+stream.flush().await?;
+stream.close().await?;
+```
+
+`MultiplexedArrowStream` routes whole `RecordBatch` values round-robin. It also
+accepts one batch encoded as Arrow IPC via `ingest_ipc_batch()`. Both return a
+`MessageId` containing the lane and its local batch offset. There is no global
+ordering. A selected lane waits up to 30 seconds for capacity; a capacity timeout
+leaves the mux usable. `max_inflight_batches / stream_count` bounds pending
+batches on each lane, with any remainder unused. The budget must cover all lanes.
+
+Retryable failures recover within the affected lane. An observed terminal lane
+failure poisons new ingestion, while `wait_for_message_id()` remains lane-specific
+and `flush()` still waits for every lane's flush attempt. A stored terminal error
+takes precedence. `close()` closes lanes concurrently using Arrow's existing
+supervisor, preserving each lane's flush deadline and interrupting active recovery.
+A cancelled close can be resumed. An existing mux failure takes precedence;
+otherwise the first observed lane-close error is returned and later errors are logged.
+`get_unacked_batches()` closes first and returns
+an idempotent snapshot, slicing partially acknowledged batches to their remaining
+rows. Results are grouped by lane, without global submission order.
+
+Construction opens all lanes concurrently with the same bounded startup jitter
+and atomic cleanup as the gRPC mux. Arrow mux streams reject both callback
+setters and `stats_exporter`. See the runnable
+[`arrow_multiplexed`](examples/arrow/multiplexed.rs) example.
+
+#### Avro Stream (Beta, opt-in)
+
+*(Requires `features = ["avro"]`; ephemeral streams only, feature in development.)*
+
+Declare the Avro writer schema (JSON) with `.avro(schema)`, then ingest either an
+`AvroRecord` the stream encodes against that schema, or a pre-encoded `AvroBytes`:
+
+```rust,ignore
+use databricks_zerobus_ingest_sdk::{AvroRecord, AvroValue};
+
+let mut stream = sdk
+    .stream_builder().table("catalog.schema.orders")
+    .oauth(client_id, client_secret)
+    .avro(schema_json)
+    .build()
+    .await?;
+
+let record = AvroValue::Record(vec![
+    ("id".to_string(), AvroValue::Long(1)),
+    ("customer_name".to_string(), AvroValue::String("Alice".to_string())),
+]);
+stream.ingest_record_offset(AvroRecord(record)).await?; // queue only — do NOT wait here
+stream.flush().await?; // wait once for all pending acknowledgments
+```
+
+`AvroValue` is `apache_avro`'s value type (re-exported), so it can represent any Avro
+type — unions, `fixed`, `decimal`, and logical types included. See
+[`examples/avro/`](https://github.com/databricks/zerobus-sdk/tree/main/rust/examples/avro).
+Avro can also be multiplexed by calling `.multiplexed(n)` after `.avro(schema)`;
+all managed sub-streams use the same writer schema. See the
+[`avro_multiplexed`](examples/avro/multiplexed.rs) example.
+
+#### Persistent Stream (in development, opt-in)
+
+*(Requires `features = ["eos"]`. The API is in development and can change. JSON and compiled Protocol Buffers only.)*
+
+A persistent stream has a durable identity on the server. Create one with `persistent_stream_builder()`
+and save its `stream_id()`:
+
+```rust,ignore
+let mut stream = sdk
+    .persistent_stream_builder()
+    .table("catalog.schema.orders")
+    .oauth(client_id, client_secret)
+    .json()
+    .build()
+    .await?;
+
+let stream_id = stream.stream_id().unwrap().to_string(); // save this ID to resume later
+
+for record in records {
+    stream.ingest_record_offset(record).await?; // queue only — do NOT wait here
+}
+stream.flush().await?; // wait once for all pending acknowledgments
+```
+
+To continue in a later process, call `resume()` with the saved ID. Use the same table and record format:
+
+```rust,ignore
+let mut stream = sdk
+    .persistent_stream_builder()
+    .table("catalog.schema.orders")
+    .oauth(client_id, client_secret)
+    .json()
+    .resume(stream_id)
+    .await?;
+```
+
+How offsets and resume work:
+
+- Each `ingest_record_offset()` call uses one offset. Each `ingest_records_offset()` call also uses one offset for the whole batch.
+- `resume_watermark()` returns the offset the server had committed when the stream opened. It returns `None` for a new stream. The value is a snapshot. It does not change as acknowledgments arrive.
+- A resumed stream numbers new records from `resume_watermark() + 1`.
+- The stream does not keep records across a restart. After a restart, replay records from your own source, starting above the watermark. If you ingest a record that the server already committed, the server writes it as a new row.
+- Inside one process, the SDK recovers from transient failures on its own. It reconnects with the same `stream_id` and resends only the records that the server has not committed.
+- `close()` flushes pending records and ends the connection. The stream stays available, and you can resume it later. If the stream already failed while records were unacknowledged, `close()` returns that failure, so you know to resume and replay.
+- `PersistentStream` does not provide `get_unacked_records()`. Use the watermark and your own source to replay.
+
+Arrow Flight, Avro, dynamic Protocol Buffers, multiplexing, and federated authentication are not available on persistent streams.
+See [`examples/json/persistent.rs`](examples/json/persistent.rs) for a complete create-and-resume program.
 
 ### 5. Ingest Data
 
@@ -501,9 +1082,12 @@ The SDK provides flexible ways to ingest data with different levels of abstracti
 | `ProtoMessage<T>` | Proto | Auto-encoding: pass structs, SDK handles encoding |
 | `ProtoBytes` | Proto | Pre-encoded: pass bytes with explicit wrapper |
 | `Vec<u8>` | Proto | Backward-compatible: raw bytes without wrapper |
+| `ProtoBytes(record.encode()?)` | Proto | Dynamic: build fields at runtime against a descriptor, then encode ([`dynamic_proto`](#dynamic-protobuf-stream)) |
 | `JsonValue<T>` | JSON | Auto-serializing: pass structs, SDK handles JSON conversion |
 | `JsonString` | JSON | Pre-serialized: pass JSON strings with explicit wrapper |
 | `String` | JSON | Backward-compatible: raw strings without wrapper |
+| `AvroRecord` | Avro | Object: pass an `AvroValue`, SDK encodes it against the writer schema (feature: `avro`, Beta) |
+| `AvroBytes` | Avro | Pre-encoded: pass a raw Avro datum with explicit wrapper (feature: `avro`, Beta) |
 
 > **How acknowledgment works:** `ingest_record_offset()` returns as soon as the record is **queued**; the SDK sends it and tracks its acknowledgment in the background. To confirm records are durably committed, call `flush()` — it returns once everything queued so far is acknowledged. The returned `OffsetId` is a handle you can also wait on individually with `wait_for_offset()` when a specific record must be confirmed before continuing. Avoid calling `wait_for_offset()` after *every* record in a loop, though: that waits out a full round-trip before sending the next record and limits throughput to one record per round-trip.
 
@@ -679,21 +1263,67 @@ match stream.close().await {
         let unacked = stream.get_unacked_records().await?;
         let total_records = unacked.count();
         println!("Failed to ack {} records", total_records);
-        
+
         // Option 2: Get records grouped by batch (preserves batch structure)
         let unacked_batches = stream.get_unacked_batches().await?;
         let total_records: usize = unacked_batches.iter().map(|batch| batch.get_record_count()).sum();
         println!("Failed to ack {} records in {} batches", total_records, unacked_batches.len());
-        
+
         // Retry with a new stream
     }
     Ok(_) => println!("Stream closed successfully"),
 }
 ```
 
+Multiplexed streams use `multiplexed_ack_callback` with
+`AckCallback<MessageId>`. Different sub-stream workers may call it concurrently,
+so implementations must be thread-safe and must not rely on global ordering. See the complete
+[`proto_compiled_multiplexed`](examples/proto/compiled/multiplexed.rs) example.
+
+## Unary Ingestion (sparse traffic)
+
+A unary client sends each batch in one `InsertRecords` request and returns once the batch is durable. It opens no stream, so there is nothing to flush or close.
+
+**Choose by traffic pattern:**
+
+- **Use a stream** when records arrive continuously or at high volume. A stream keeps many records in flight, so its throughput does not depend on the round-trip time. This is the right default.
+- **Use a unary client** only for sparse traffic, such as a few batches per minute, where keeping a stream open is not worth it. Each call waits for the server, so a loop of unary calls sends one batch per round trip.
+- Never send one record per unary call in a loop. Collect the records you have and send them in one `ingest_records()` call.
+
+```rust,ignore
+let client = sdk
+    .unary_client_builder()
+    .table("catalog.schema.orders")
+    .oauth(client_id, client_secret)
+    .json()
+    .build()
+    .await?;
+
+// One call for the whole batch; it returns once every record is durable.
+client.ingest_records(batch).await?;
+```
+
+Build the client once per table and reuse it. `build()` sends nothing; the connection opens on the first call. An endpoint that can't be parsed fails `build()` with `InvalidZerobusEndpointError`. The client is `Send + Sync`, so you can share it across tasks with an `Arc`, and concurrent calls run in parallel.
+
+How a call behaves:
+
+- **All-or-nothing:** one invalid record rejects the whole batch.
+- **Validation:** every record must be exactly one JSON object. Otherwise the call fails with `InvalidArgument`, names the 0-based index of a bad record, and sends nothing. Field names and types are checked by the server.
+- **Size limit:** `max_ingest_payload_bytes` applies to the whole request body, including the brackets and commas. A larger batch fails with `InvalidArgument` before any network I/O.
+- **Retries:** a retryable error is retried `recovery_retries` times. Each retry waits `recovery_backoff_ms` plus random jitter of up to the same amount, or at least the server's `RetryInfo` delay after a `ResourceExhausted` rejection, or at least a token endpoint's `Retry-After` after a 408 or 429 (honored up to 60 s; at the cap, with the default 2 s backoff, a retry waits 60 to 120 s). A retried batch can be written twice if an earlier attempt reached the server (at-least-once). With `recovery(false)`, nothing is retried, so the SDK never writes a batch twice.
+- **Timeout:** `server_lack_of_ack_timeout_ms` bounds each attempt, from getting the headers until the server confirms the batch.
+- **Errors:** a failed call returns `ZerobusError::UnaryIngestError` with the gRPC status. An attempt that timed out has `GrpcCode::DeadlineExceeded`. If getting the headers fails, the call returns the headers provider's error instead, such as `TokenFetchError`, after retrying it if it is retryable. A server that can't be reached, for example after a DNS, connection or TLS handshake failure, returns `UnaryIngestError` with `GrpcCode::Unavailable`, which is retried. TLS file content that the SDK can't use, such as a certificate that doesn't match the key during a rotation, or a proxy connector that can't be set up returns `ChannelCreationError`, which is retried. Settings the SDK can't use return `InvalidArgument`, are not retried and send nothing: a missing or unreadable TLS file, unusable TLS material passed as PEM data, or an unparsable proxy URL (on the first call), or a custom header with an invalid name or value. A table name or `authorization` value from the headers provider that isn't a valid HTTP header value returns `InvalidTableName` or `InvalidUCTokenError`, which is not retried.
+- **Records:** the same JSON record types as streams: `JsonValue`, `JsonString`, or `String`.
+
+**Connection:** all unary clients of one SDK share one HTTP/2 connection, separate from streams and unaffected by `connection_per_stream`. While a call is in flight, the connection sends keepalive pings, so a connection that dropped silently between calls is detected and the retry opens a new one. Many threads writing many tables through their own unary clients share that one connection; for that much traffic, use streams.
+
+**Settings:** the builder offers `table()`, the authentication setters, `json()`, `recovery()`, `recovery_retries()`, `recovery_backoff_ms()`, `server_lack_of_ack_timeout_ms()`, and `max_ingest_payload_bytes()`, with the same defaults as streams. Stream-only settings are not offered.
+
+See [`examples/json/unary.rs`](examples/json/unary.rs) for a complete program.
+
 ## Client-side warnings
 
-The SDK logs a `WARN`-level message via [`tracing`](https://docs.rs/tracing) when **100 or more** streams for the same table are opened within a 60-second sliding window. This usually indicates a "one stream per record" misuse pattern. The warning fires again if the rate drops below the threshold and later surges again.
+The SDK logs a `WARN`-level message via [`tracing`](https://docs.rs/tracing) when **100 or more** streams for the same table are opened within a 60-second sliding window. This usually indicates a "one stream per record" misuse pattern; for sparse traffic, a [unary client](#unary-ingestion-sparse-traffic) needs no stream. The warning fires again if the rate drops below the threshold and later surges again.
 
 To suppress, set the environment variable before starting the process:
 
@@ -705,24 +1335,106 @@ Also accepts `0` or `no`.
 
 ## Configuration Options
 
+### SDK builder options
+
+| Method | Default | Description |
+|--------|---------|-------------|
+| `endpoint(...)` | Required | Set the Zerobus API endpoint. |
+| `unity_catalog_url(...)` | Unset | Set the Databricks workspace URL. Required for built-in OAuth or federated authentication (both exchange tokens at this URL). |
+| `tls_config(...)` | System CA certificates | Provide custom TLS configuration. |
+| `application_name(...)` | Unset | Append an application identifier to the SDK's HTTP `user-agent` header. |
+| `connection_per_stream(bool)` | `true` | Give each JSON/protobuf stream a dedicated gRPC connection. Pass `false` to multiplex streams over one shared HTTP/2 connection. Arrow Flight streams are unaffected because they already use dedicated connections. |
+| `token_cache_enabled(bool)` | `true` | Enable or disable token caching for the built-in OAuth and federated paths. |
+| `token_refresh_buffer(Duration)` | 5 minutes | Set how long before expiry a cached OAuth or federated token is refreshed. |
+
+HTTP/2 multiplexes logical streams over one TCP connection. On high-throughput
+workloads over the public internet, packet loss and TCP retransmissions can
+cause head-of-line blocking that stalls every stream on that connection and
+reduces aggregate throughput. Dedicated connections isolate that loss. If you
+run many smaller, low-throughput streams, set `connection_per_stream(false)`;
+shared multiplexing is recommended there to reduce connection overhead.
+
 ### StreamConfigurationOptions
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_inflight_requests` | `usize` | 1,000,000 | Maximum unacknowledged requests in flight |
-| `recovery` | `bool` | true | Enable automatic stream recovery on failure |
+| `max_inflight_requests` | `usize` | 1,000,000 | Maximum unacknowledged requests in flight. For a mux, this is divided evenly across sub-streams using integer division. |
+| `recovery` | `bool` | true | Enable automatic stream recovery on failure. With `false`, a lost stream is not reconnected and `recovery_retries` is ignored, so the first open is not retried either unless `create_retries` is set |
 | `recovery_timeout_ms` | `u64` | 15,000 | Timeout for recovery operations (ms) |
-| `recovery_backoff_ms` | `u64` | 2,000 | Delay between recovery retry attempts (ms) |
-| `recovery_retries` | `u32` | 4 | Maximum number of recovery attempts |
+| `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
+| `recovery_retries` | `u32` | 4 | Maximum number of recovery attempts. Reconnects after a lost stream always use it. The first open uses it too while `create_retries` is unset and `recovery` is on |
+| `create_retries` | `Option<u32>` | `None` | Maximum number of retries of the first open (`build()`, `recreate_stream()`, or `resume()` on a persistent stream). `Some(n)` applies even with `recovery(false)`. `None` uses `recovery_retries` when `recovery` is on and no retries when it is off. Reconnects are not affected. See [fail fast on open](#fail-fast-on-open-keep-reconnects) |
 | `server_lack_of_ack_timeout_ms` | `u64` | 60,000 | Timeout waiting for server acks (ms) |
 | `flush_timeout_ms` | `u64` | 300,000 | Timeout for flush operations (ms) |
-| `record_type` | `RecordType` | `RecordType::Proto` | Record serialization format (Proto or Json) |
-| `stream_paused_max_wait_time_ms` | `Option<u64>` | `None` | Max time to wait during graceful close (`None` = full server duration, `Some(0)` = immediate, `Some(x)` = min(x, server_duration)) |
-| `ack_callback` | `Option<Arc<dyn AckCallback>>` | `None` | Optional callback for acknowledgment notifications |
-| `callback_max_wait_time_ms` | `Option<u64>` | `None` | Maximum time to wait for callback processing to complete after closing the stream (`None` = wait indefinitely, `Some(x)` = wait up to `x` ms) |
+| `record_type` | `RecordType` | `RecordType::Proto` | Record serialization format (`Proto`, `Json`, or `Avro` with the `avro` feature); set by the stream builder |
+| `stream_paused_max_wait_time_ms` | `Option<u64>` | `None` | Max time to wait for outstanding acknowledgments after the server signals close (`None` = the full server duration, `Some(0)` = do not wait, `Some(x)` = the smaller of `x` and the server duration). A bounded request/response drain still runs after the ACK wait. |
+| `ack_callback` | `Option<Arc<dyn AckCallback>>` | `None` | **Ordinary JSON and Protocol Buffer gRPC streams only.** Optional callback for acknowledgment notifications. Multiplexed streams use the builder's `multiplexed_ack_callback` method; Arrow Flight does not support acknowledgment callbacks. |
+| `callback_max_wait_time_ms` | `Option<u64>` | `Some(5_000)` | **JSON and Protocol Buffer gRPC streams only.** Maximum time to wait for callback processing to complete after closing the stream (`None` = wait indefinitely, `Some(x)` = wait up to `x` ms) |
 
+### ArrowStreamConfigurationOptions
 
-**Example:**
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `max_inflight_batches` | `usize` | 1,000 | Maximum accepted batches awaiting acknowledgment; bounds memory and applies backpressure |
+| `recovery` | `bool` | true | Reconnect and replay unacknowledged batch suffixes after retryable failures. With `false`, a lost stream is not reconnected and `recovery_retries` is ignored, so the first open is not retried either unless `create_retries` is set |
+| `recovery_timeout_ms` | `u64` | 15,000 | Timeout for one recovery attempt (ms) |
+| `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; the first reconnect after a clean server rotation waits only a random 0 to 250 ms (at most this value) |
+| `recovery_retries` | `u32` | 4 | Maximum recovery attempts. Reconnects after a lost stream always use it. The first open (`build_arrow()`) uses it too while `create_retries` is unset and `recovery` is on |
+| `create_retries` | `Option<u32>` | `None` | Maximum number of retries of the first open (`build_arrow()` or `recreate_arrow_stream()`). `Some(n)` applies even with `recovery(false)`. `None` uses `recovery_retries` when `recovery` is on and no retries when it is off. Reconnects are not affected. See [fail fast on open](#fail-fast-on-open-keep-reconnects) |
+| `server_lack_of_ack_timeout_ms` | `u64` | 60,000 | Maximum pending lifetime for the oldest submitted batch on an active connection |
+| `flush_timeout_ms` | `u64` | 300,000 | Timeout for `flush()`, `wait_for_offset()`, and the explicit-close acknowledgment wait |
+| `connection_timeout_ms` | `u64` | 30,000 | Timeout for Flight connection establishment |
+| `compression` | `ArrowCompression` | `FallbackToLegacy` (uses `ipc_compression`) | Payload compression, set with `StreamBuilder::compression`: `IpcZstd`, `IpcLz4`, `GrpcZstd`, or `Uncompressed`. `GrpcZstd` compresses each whole gRPC request message, which is often smaller than IPC compression for wide or sparse schemas but can use more client CPU, especially on narrow, dense schemas. See the [Arrow example](examples/arrow/README.md#compression) |
+| `ipc_compression` | `Option<CompressionType>` | `Some(ZSTD)` | Deprecated: use `compression`. Arrow IPC compression, used only when `compression` is `FallbackToLegacy` |
+| `dictionary_handling` | `ArrowDictionaryHandling` | `Hydrate` | How dictionary-encoded columns are sent: `Hydrate` decodes them on the client, `Resend` and `Delta` send Arrow IPC dictionaries. Zerobus does not support Arrow dictionaries yet, so keep `Hydrate` |
+| `stream_paused_max_wait_time_ms` | `Option<u64>` | `None` | ACK-wait cap during server rotation; `None` uses the available server grace, while `Some(0)` skips ACK waiting but not bounded transport cleanup |
+
+```rust
+let stream = sdk
+    .stream_builder()
+    .table("catalog.schema.orders")
+    .oauth(client_id, client_secret)
+    .arrow(schema)
+    .max_inflight_batches(1_000)
+    .connection_timeout_ms(30_000)
+    .compression(databricks_zerobus_ingest_sdk::ArrowCompression::IpcZstd)
+    .build_arrow()
+    .await?;
+```
+
+By default, dictionary-encoded columns are decoded on the client and sent as
+plain values. `.dictionary_handling(ArrowDictionaryHandling::Resend)` sends the
+dictionaries instead. `Delta` also sends dictionaries, but when a batch's
+dictionary starts with the previous batch's values for that column, it sends
+only the new values; otherwise it sends the full dictionary. Zerobus does not
+support Arrow dictionaries yet, so keep the default, `Hydrate`. Until it does,
+`Resend` or `Delta` with dictionary-encoded columns makes stream creation fail
+with `ZerobusError::InvalidSchema`.
+
+For Arrow Flight streams, `server_lack_of_ack_timeout_ms` is an
+absolute limit on how long the oldest batch may remain pending during normal
+stream operation, not an inactivity timeout. No timer runs while the stream is
+idle or while a batch is buffered but not submitted. For the oldest submitted
+pending batch, the deadline is based on when it became pending; responses and
+partial acknowledgments do not pause or extend it. Replayed batches receive a
+fresh deadline after the full replay completes and acknowledgment processing
+can resume on the recovered connection. Configure this timeout together with
+`max_inflight_batches` so the server can acknowledge a full allowed backlog
+within the timeout.
+
+Arrow stream construction rejects `recovery_timeout_ms` and
+`server_lack_of_ack_timeout_ms` values whose deadlines cannot be represented by
+the platform monotonic clock. Server-advertised graceful-rotation periods are
+capped at one year. If `ack_callback` or `multiplexed_ack_callback` was
+configured on the builder, `build_arrow()` returns
+`ZerobusError::InvalidArgument` instead of silently ignoring the callback. With
+the `pat-auth` feature, it also returns `ZerobusError::InvalidArgument` before
+connecting if the builder authenticates with `.personal_access_token(...)`.
+
+For internal lifecycle, offset, recovery, and concurrency details, see the
+[Arrow Flight maintainer architecture guide](https://github.com/databricks/zerobus-sdk/blob/main/rust/sdk/src/stream/arrow/README.md).
+
+**JSON / protobuf example:**
 
 ```rust
 let stream = sdk
@@ -739,6 +1451,28 @@ let stream = sdk
     .await?;
 ```
 
+## Proxy Configuration
+
+JSON / Protocol Buffer and Arrow Flight streams use the same proxy policy for initial connections,
+automatic recovery, and stream recreation. By default, the SDK uses the first non-empty
+proxy variable in this order:
+
+1. `grpc_proxy`, then `GRPC_PROXY`
+2. `https_proxy`, then `HTTPS_PROXY`
+3. `http_proxy`, then `HTTP_PROXY`
+
+Set `no_grpc_proxy`/`NO_GRPC_PROXY`, falling back to `no_proxy`/`NO_PROXY`, to a
+comma-separated list of host suffixes that should connect directly. `*` bypasses the
+proxy for every host. Both `http://` and `https://` CONNECT proxies are supported;
+HTTPS proxy certificates are validated with the system trust store.
+
+For application-specific routing, install a `ConnectorFactory` with
+`ZerobusSdkBuilder::connector_factory`. A caller-supplied factory completely replaces
+environment discovery and must implement any desired no-proxy rules itself. Returning
+`None` connects directly; returning a `ProxyConnector` created with
+`ProxyConnector::new` uses that proxy. The selected factory is retained for every Arrow
+replacement channel.
+
 ## Error Handling
 
 The SDK categorizes errors as **retryable** or **non-retryable**:
@@ -749,15 +1483,86 @@ Auto-recovered if `recovery` is enabled:
 - Connection timeouts
 - Temporary server errors
 - Stream closed by server
+- `ChannelCreationError` - The SDK couldn't open a channel, for example while TLS certificate files are being replaced
+- `TokenTemporarilyUnavailable` - The OAuth token endpoint returned a 408 or 429. The SDK honors the response's `Retry-After` header, capped at 60 s. A retry waits between the larger of the hint and `recovery_backoff_ms` and twice that value (60 to 120 s at the cap with the default 2 s backoff). Without a usable hint, the normal backoff applies. With the defaults, four retries of a first stream open or unary call can add up to 8 minutes of backoff, excluding attempt time. A lost gRPC stream can also wait once before its first reconnect. Lower `create_retries` for a first open or `recovery_retries` for recovery and unary calls to fail sooner.
 
 ### Non-Retryable Errors
 Require manual intervention:
-- `InvalidUCTokenError` - Invalid OAuth credentials
+- `InvalidUCTokenError` - Invalid OAuth credentials; a token endpoint 408 or 429 is not this error — it returns the retryable `TokenTemporarilyUnavailable` instead
 - `InvalidTableName` - Table doesn't exist or invalid format
+- `InvalidZerobusEndpointError` - The Zerobus endpoint isn't a valid URI
 - `InvalidArgument` - Invalid parameters, schema mismatch, or payload too large (see [Payload Size Limit](#payload-size-limit))
+- `InvalidSchema` (Arrow Flight) - The client's Arrow schema does not match the target Delta table (see [Schema Mismatch](#schema-mismatch-arrow-flight))
 - `Code::Unauthenticated` - Authentication failure
 - `Code::PermissionDenied` - Insufficient table permissions
-- `ChannelCreationError` - Failed to establish TLS connection
+
+`Code::Unauthenticated` and `Code::PermissionDenied` remain globally non-retryable and
+require manual intervention. The SDK invalidates the rejected credentials on every such
+rejection, whatever the retry settings. During initial stream setup only, if the first
+open has at least one retry (`create_retries` when set, even with `recovery(false)`;
+otherwise `recovery_retries` when recovery is enabled), the SDK may also spend at most
+one of those retries on another setup attempt with a refreshed credential. A second
+authentication rejection is terminal. This one-shot setup exception does not change
+reconnect behavior. A unary call applies the same rule to each call, with
+`recovery_retries` as its retry count when recovery is enabled.
+
+`SchemaFetchError`, from [fetching a schema from Unity Catalog](#dynamic-protobuf-stream), is never retried by the SDK. Its `retryable` flag marks a transient failure (a network error, 408, 429, or 5xx), but the caller owns retry and backoff. `status` holds the HTTP status when Unity Catalog responded, so a 401 (refresh the token) can be told apart from a 403 or a 404.
+
+### Schema Mismatch (Arrow Flight)
+
+(Requires `features = ["arrow-flight"]`.)
+
+When the server rejects an Arrow Flight stream because the client's schema no longer matches the target Delta table — for example, a column was added to or dropped from the table — the SDK surfaces a structured `ZerobusError::InvalidSchema` rather than an opaque `CreateStreamError`. This applies both to initial stream setup (`build_arrow()`) and to mid-stream reconnects: a schema change detected during recovery is surfaced immediately (via `wait_for_offset` / `flush`) instead of being retried until the recovery budget drains.
+
+`InvalidSchema` carries the raw, machine-readable facts the server reported so you can branch programmatically instead of parsing the message string. The SDK deliberately does not decide whether a mismatch is recoverable — that policy is yours (for example, re-resolving the table schema from Unity Catalog and rebuilding the stream):
+
+```rust
+use databricks_zerobus_ingest_sdk::{SchemaValidationCause, ZerobusError};
+
+match stream.wait_for_offset(offset).await {
+    Ok(()) => { /* durable */ }
+    // `InvalidSchema` is #[non_exhaustive], so match with `..`.
+    Err(ZerobusError::InvalidSchema { causes, error_code, message, .. }) => {
+        // `causes` are typed tokens (e.g. FieldNotInTable, MissingRequiredColumn);
+        // `error_code` is the server's numeric code (e.g. "8001") for telemetry;
+        // `message` carries per-field detail for diagnostics.
+        let drift_only = !causes.is_empty()
+            && causes.iter().all(|c| matches!(
+                c,
+                SchemaValidationCause::FieldNotInTable
+                    | SchemaValidationCause::MissingRequiredColumn
+            ));
+        if drift_only {
+            // Re-resolve the table schema and rebuild the stream, then replay.
+        } else {
+            // e.g. TypeIncompatible — a re-resolve won't help; surface to the operator.
+        }
+        let _ = (error_code, message);
+    }
+    Err(e) => { /* handle other errors */ }
+}
+```
+
+`SchemaValidationCause` is `#[non_exhaustive]` and includes an `Unknown(String)` variant, so a newer server cause the SDK doesn't recognize is still surfaced rather than dropped.
+
+### Variant Extension Annotation (Arrow Flight)
+
+(Requires `features = ["arrow-flight"]`.)
+
+`arrow_schema_from_uc_columns` / `arrow_schema_from_uc_schema` build an Arrow schema from Unity Catalog columns. By default `VARIANT` columns become a plain `Struct<metadata, value>` with no marker. Set `annotate_variant_extension` on `ArrowSchemaOptions` to also tag every variant field (top-level and nested) with the canonical `arrow.parquet.variant` Arrow extension, so downstream consumers can tell which fields are variants:
+
+```rust
+use databricks_zerobus_ingest_sdk::schema::{
+    arrow_schema_from_uc_columns_with_options, ArrowSchemaOptions, UcColumn,
+};
+
+let mut options = ArrowSchemaOptions::default();
+options.annotate_variant_extension = true;
+let schema = arrow_schema_from_uc_columns_with_options(&uc_columns, &options)?;
+# Ok::<(), databricks_zerobus_ingest_sdk::schema::SchemaError>(())
+```
+
+The physical `Struct<metadata, value>` shape is unchanged. Leave it off (the default) unless a consumer needs the marker: the Arrow Flight server's target schema is unmarked, so a marked schema forces a per-batch server-side cast. If you enable it, build your `RecordBatch` from the same marked schema — `ingest_batch` compares schemas including field metadata and rejects a marked-stream/unmarked-batch mismatch locally.
 
 ### Payload Size Limit
 
@@ -770,9 +1575,9 @@ let result = stream.ingest_record_offset(oversized).await;
 // Err: Ingest payload too large: 11534336 bytes exceeds the configured limit of 10420224 bytes
 ```
 
-The limit applies to the total encoded size of the call — the sum of all record bytes passed to `ingest_record_offset` or `ingest_records_offset`. Split large payloads across multiple calls to stay within the limit.
+The limit applies to the total encoded size of the call — the sum of all record bytes passed to `ingest_record_offset` or `ingest_records_offset`. For a batch on a stream, a multiplexed stream, or a [unary client](#unary-ingestion-sparse-traffic), the SDK stops at the first record that takes the total over the limit, so an oversized batch is never built in full. The call then fails as a whole and queues or sends no records; the error names the 0-based index of that record and the total size up to it, so resend the whole batch in smaller parts, not only the records from that index on. Split large payloads across multiple calls to stay within the limit. For a unary client, the total counts the whole request body, including the JSON array brackets and commas.
 
-The default limit is set **slightly below 10 MiB** to leave headroom for the request envelope, so that a payload accepted client-side isn't later rejected by the server's transport layer. It is configurable per stream via the builder (gRPC JSON/proto streams only — Arrow Flight streams do not enforce this limit, and setting it before `build_arrow()` logs a warning):
+The default limit is set **slightly below 10 MiB** to leave headroom for the request envelope, so that a payload accepted client-side isn't later rejected by the server's transport layer. It is configurable per stream via the builder (JSON and Protocol Buffer streams only — Arrow Flight streams do not enforce this limit, and setting it before `build_arrow()` logs a warning):
 
 ```rust
 let stream = sdk
@@ -806,15 +1611,23 @@ match stream.ingest_record_offset(payload).await {
 
 ### Complete Working Examples
 
-The `examples/` directory contains four working examples covering different serialization formats and ingestion patterns:
+The `examples/` directory contains working examples covering different serialization formats and ingestion patterns:
 
 | Example | Serialization | Ingestion | Run with |
 |---------|--------------|-----------|----------|
 | `json/single.rs` | JSON | Single-record | `cargo run -p rust-examples-json --example json_single` |
 | `json/batch.rs` | JSON | Batch | `cargo run -p rust-examples-json --example json_batch` |
-| `proto/single.rs` | Protocol Buffers | Single-record | `cargo run -p rust-examples-proto --example proto_single` |
-| `proto/batch.rs` | Protocol Buffers | Batch | `cargo run -p rust-examples-proto --example proto_batch` |
+| `json/persistent.rs` | JSON | Persistent create/resume | `cargo run -p rust-examples-json --example json_persistent` |
+| `json/unary.rs` | JSON | Unary batch | `cargo run -p rust-examples-json --example json_unary` |
+| `proto/compiled/single.rs` | Protocol Buffers | Single-record | `cargo run -p rust-examples-proto --example proto_compiled_single` |
+| `proto/compiled/batch.rs` | Protocol Buffers | Batch | `cargo run -p rust-examples-proto --example proto_compiled_batch` |
+| `proto/dynamic/single.rs` | Protocol Buffers (runtime schema) | Single-record | `cargo run -p rust-examples-proto --example proto_dynamic_single` |
+| `proto/dynamic/batch.rs` | Protocol Buffers (runtime schema) | Batch | `cargo run -p rust-examples-proto --example proto_dynamic_batch` |
+| `avro/single.rs` | Avro (Beta) | Single-record | `cd examples/avro && cargo run --example avro_single` |
+| `avro/batch.rs` | Avro (Beta) | Batch | `cd examples/avro && cargo run --example avro_batch` |
+| `avro/multiplexed.rs` | Avro (Beta) | Multiplexed | `cd examples/avro && cargo run --example avro_multiplexed` |
 
+> The Avro examples live in an excluded crate (`examples/avro`), so they run with `cd examples/avro` rather than `-p`.
 
 Check [`examples/README.md`](https://github.com/databricks/zerobus-sdk/blob/main/rust/examples/README.md) for setup instructions and detailed comparisons.
 
@@ -822,8 +1635,8 @@ Check [`examples/README.md`](https://github.com/databricks/zerobus-sdk/blob/main
 
 ```rust
 let sdk = ZerobusSdk::builder()
-    .endpoint(endpoint)
-    .unity_catalog_url(uc_endpoint)
+    .endpoint(server_endpoint)
+    .unity_catalog_url(workspace_url)
     .build()?;
 
 let mut stream = sdk
@@ -843,17 +1656,43 @@ match stream.close().await {
 }
 ```
 
+### Fail fast on open, keep reconnects
+
+Opening a stream retries a retryable error up to the first-open retry count. `create_retries` sets that count separately from `recovery_retries`, which governs reconnects after a stream is lost. `recreate_stream()` and `recreate_arrow_stream()` open their replacement stream the same way, so the first-open retry count applies to them too. With `create_retries(0)`, a refused open fails `build()` at once, while a stream that has opened still reconnects under `recovery_retries`. The trade-off: with `create_retries(0)` an auth rejection on the first open is not retried either. The SDK still invalidates the rejected token, but `build()` fails with the authentication error instead of retrying once with a fresh token, so a build that would have recovered from a stale OAuth token fails. This is an opt-in setting for callers that prefer to fail fast on open; by default, the first open and reconnects both use `recovery_retries`, and `recovery(false)` turns off both.
+
+```rust
+let stream = sdk
+    .stream_builder()
+    .table("catalog.schema.table")
+    .oauth(client_id, client_secret)
+    .json()
+    .recovery(true)
+    .recovery_retries(4)  // reconnects after the stream is lost
+    .create_retries(0)    // the first open fails at once on a retryable error
+    .build()
+    .await?;
+```
+
+The opposite also works: `recovery(false).create_retries(n)` retries the first open up to `n` times but never reconnects a stream that was lost.
+
 ## Tests
 
-Integration tests live in the `tests/` crate and run against a lightweight mock Zerobus gRPC server.
+Integration tests live in the `tests/` crate and run against lightweight mock Zerobus servers: a gRPC server, and an Arrow Flight server behind the `arrow-flight` feature. Both run on the shared stream engine in `test-support/src/stream/`.
 
-- Mock server: `tests/src/mock_grpc.rs`
+- gRPC mock: `test-support/src/grpc/mod.rs`
+- Arrow Flight mock (feature `arrow-flight`): `test-support/src/flight/`
 - Test suite: `tests/src/rust_tests.rs`
 
 Run tests with logs:
 
 ```bash
 cargo test -p tests -- --nocapture
+```
+
+`tests/src/unary_live_tests.rs` tests the unary client against a real Zerobus server instead. Like the Java and TypeScript integration tests, it runs only when `ZEROBUS_SERVER_ENDPOINT`, `DATABRICKS_WORKSPACE_URL`, `ZEROBUS_TABLE_NAME`, `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET` are set, and otherwise passes without doing anything. `make test` also runs it whenever these variables are set. The table needs the columns `device_name STRING, temp INT, humidity BIGINT`, and the service principal needs `USE CATALOG` on the catalog, `USE SCHEMA` on the schema, and `MODIFY` and `SELECT` on the table:
+
+```bash
+cargo test -p tests --test unary_live_tests -- --nocapture
 ```
 
 ## Best Practices
@@ -872,6 +1711,8 @@ cargo test -p tests -- --nocapture
 9. **Validate Schemas** - Use the schema generation tool to ensure type safety (for Protocol Buffers)
 10. **Secure Credentials** - Never hardcode secrets; use environment variables or secret managers
 11. **Test Recovery** - Simulate failures to verify your error handling logic
+12. **Use Multiplexing for Stream Bottlenecks** - When you need more throughput than one gRPC stream can provide and do not require global ordering, select `.multiplexed(n)`
+13. **Use Unary Clients Only for Sparse Traffic** - Send batches with `ingest_records()`, never one record per call in a loop; for continuous ingestion, use a stream
 
 ## API Reference
 
@@ -882,8 +1723,8 @@ Main entry point for the SDK.
 **Builder:**
 ```rust
 let sdk = ZerobusSdk::builder()
-    .endpoint("https://workspace.zerobus.databricks.com")  // Required
-    .unity_catalog_url("https://workspace.cloud.databricks.com")  // Optional with custom headers
+    .endpoint(server_endpoint)  // Required
+    .unity_catalog_url(workspace_url)  // Optional with custom headers
     .tls_config(Arc::new(SecureTlsConfig::new()))  // Optional, defaults to SecureTlsConfig
     .build()?;
 ```
@@ -894,6 +1735,16 @@ let sdk = ZerobusSdk::builder()
 pub fn stream_builder(&self) -> StreamBuilder<'_>
 ```
 Returns a fluent builder for creating ingestion streams. All setters can be called in any order. Call `validate()` to check the configuration without opening a stream, or `build()` / `build_arrow()` to open the stream. See [Create a Stream](#4-create-a-stream) for usage.
+
+```rust
+pub fn persistent_stream_builder(&self) -> PersistentStreamBuilder<'_>
+```
+Returns a fluent builder for persistent streams. Requires `features = ["eos"]`; the API is in development. See [Persistent Stream](#persistent-stream-in-development-opt-in) for usage.
+
+```rust
+pub fn unary_client_builder(&self) -> UnaryClientBuilder<'_>
+```
+Returns a fluent builder for a unary client bound to one table. See [Unary Ingestion](#unary-ingestion-sparse-traffic) for usage.
 
 ```rust
 pub async fn recreate_stream(
@@ -911,18 +1762,18 @@ Represents an active ingestion stream.
 ```rust
 pub async fn ingest_record_offset(
     &self,
-    payload: impl Into<EncodedRecord>
+    payload: impl Into<PreparedInput>
 ) -> ZerobusResult<OffsetId>
 ```
-Ingests a single encoded record (Protocol Buffers or JSON). The await queues the record for sending and returns the logical offset ID directly. Use `wait_for_offset()` to explicitly wait for server acknowledgment of this offset.
+Ingests a single record — any record wrapper or raw payload matching the stream's format (see [Ingest Data](#5-ingest-data)). The await queues the record for sending and returns the logical offset ID directly. Use `wait_for_offset()` to explicitly wait for server acknowledgment of this offset.
 
 ```rust
 pub async fn ingest_records_offset(
     &self,
-    payloads: Vec<impl Into<EncodedRecord>>
+    payloads: Vec<impl Into<PreparedInput>>
 ) -> ZerobusResult<Option<OffsetId>>
 ```
-Ingests multiple encoded records as a batch with all-or-nothing semantics. The entire batch either succeeds or fails as a unit. The await queues the batch for sending and returns the logical offset ID directly (or `None` for empty batches). Use `wait_for_offset()` to explicitly wait for server acknowledgment.
+Ingests multiple records as a batch with all-or-nothing semantics. The entire batch either succeeds or fails as a unit. The await queues the batch for sending and returns the logical offset ID directly (or `None` for empty batches). Use `wait_for_offset()` to explicitly wait for server acknowledgment.
 
 ```rust
 pub async fn wait_for_offset(&self, offset_id: OffsetId) -> ZerobusResult<()>
@@ -953,9 +1804,129 @@ Returns unacknowledged records grouped by batch, preserving the original batch s
 
 Only call after stream failure.
 
+Each `EncodedBatch` variant holds its records as a read-only `BatchRecords<T>`, which derefs to a slice, iterates by value or by reference, and converts to a `Vec` with `into_vec()`.
+
+`EncodedRecord` and `EncodedBatch` are `#[non_exhaustive]`. The `Avro` variants exist only with the `avro` feature, and later releases may add record formats, so a `match` on either needs a `_` arm:
+
+```rust
+for record in stream.get_unacked_records().await? {
+    match record {
+        EncodedRecord::Json(json) => { /* ... */ }
+        EncodedRecord::Proto(bytes) => { /* ... */ }
+        _ => { /* Avro, or a format added in a later release */ }
+    }
+}
+```
+
 ### `StreamBuilder`
 
 Configure stream parameters via fluent setters; all configuration goes through the builder. See [Create a Stream](#4-create-a-stream) for usage and [Configuration Options](#configuration-options) for the full list of available setters and their defaults.
+
+Calling `multiplexed(stream_count)` consumes the ordinary builder and returns a
+`MultiplexedStreamBuilder`, which exposes `validate()`, `build()`, and (with
+`arrow-flight`) `build_arrow()`.
+Configure ordinary gRPC streams with `ack_callback`; configure gRPC mux streams with
+`multiplexed_ack_callback`. Each terminal build rejects the other callback type.
+
+### `PersistentStreamBuilder`
+
+*(Requires `features = ["eos"]`; in development.)*
+
+Returned by `ZerobusSdk::persistent_stream_builder()`. It has the same setters as `StreamBuilder` for the table, authentication (`personal_access_token` also needs the `pat-auth` feature; `federated_auth` is not available here), `json()` and `compiled_proto()`, recovery and timeouts, backpressure limits, and acknowledgment callbacks. Two methods open a stream:
+
+```rust
+pub async fn build(self) -> ZerobusResult<PersistentStream>
+```
+Opens a new persistent stream. The server assigns its `stream_id`.
+
+```rust
+pub async fn resume(self, stream_id: impl Into<String>) -> ZerobusResult<PersistentStream>
+```
+Reconnects to an existing persistent stream. The table and record format must match the ones the stream was created with.
+
+### `PersistentStream`
+
+*(Requires `features = ["eos"]`; in development.)*
+
+An open persistent stream. See [Persistent Stream](#persistent-stream-in-development-opt-in) for usage.
+
+**Methods:**
+```rust
+pub fn stream_id(&self) -> Option<&str>
+```
+The durable stream ID. Save it to resume the stream later.
+
+```rust
+pub fn resume_watermark(&self) -> Option<OffsetId>
+```
+The offset the server had committed when the stream opened, or `None` for a new stream. A snapshot that does not advance as acknowledgments arrive. New records get offsets from `resume_watermark() + 1`.
+
+```rust
+pub async fn ingest_record_offset(&self, payload: impl Into<EncodedRecord>) -> ZerobusResult<OffsetId>
+pub async fn ingest_records_offset<I, T>(&self, payload: I) -> ZerobusResult<Option<OffsetId>>
+```
+Queue one record or one batch and return its offset. Each call uses one offset.
+
+```rust
+pub async fn flush(&self) -> ZerobusResult<()>
+pub async fn wait_for_offset(&self, offset: OffsetId) -> ZerobusResult<()>
+```
+Wait for the server to acknowledge all pending records, or one offset.
+
+```rust
+pub async fn close(&mut self) -> ZerobusResult<()>
+pub fn is_closed(&self) -> bool
+```
+Flush and end the connection, or check whether the stream is closed. A closed stream can be resumed with `resume()`.
+
+### `UnaryClientBuilder`
+
+Returned by `ZerobusSdk::unary_client_builder()`. Its setters have the same names and defaults as the matching `StreamBuilder` setters: `table()`, `oauth()`, `federated_auth()`, `headers_provider()`, `recovery()`, `recovery_retries()`, `recovery_backoff_ms()`, `server_lack_of_ack_timeout_ms()`, and `max_ingest_payload_bytes()`, plus `personal_access_token()` with the `pat-auth` feature (Private Preview). The format setter is `json()`.
+
+```rust
+pub fn validate(&self) -> ZerobusResult<()>
+```
+Checks that the table, authentication, and format are set, without network I/O.
+
+```rust
+pub async fn build(self) -> ZerobusResult<UnaryClient>
+```
+Validates the configuration and returns the client. Sends nothing; the connection opens on the first call. An endpoint that can't be parsed fails here with `ZerobusError::InvalidZerobusEndpointError`.
+
+### `UnaryClient`
+
+A client that ingests JSON records into one table without opening a stream. See [Unary Ingestion](#unary-ingestion-sparse-traffic) for usage.
+
+**Methods:**
+```rust
+pub async fn ingest_records<I, T>(&self, records: I) -> ZerobusResult<UnaryIngestResult>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<PreparedInput>,
+```
+Sends all records in one call and returns once they are durable. An empty batch returns at once without sending anything.
+
+```rust
+pub async fn ingest_record(&self, record: impl Into<PreparedInput>) -> ZerobusResult<UnaryIngestResult>
+```
+The same as `ingest_records` with one record. For very sparse traffic only.
+
+### `UnaryIngestResult`
+
+The result of a successful unary ingest call. It has no fields: the server returns no data for `InsertRecords`. It is `#[non_exhaustive]`, so fields can be added later without a breaking change.
+
+### `MultiplexedStream`
+
+A managed group of 1–64 homogeneous gRPC sub-streams. Its `ingest_record()`
+and `ingest_records()` methods return `MessageId`s, while `flush()`, `close()`,
+and unacknowledged-record retrieval operate across all sub-streams.
+
+### `MultiplexedArrowStream`
+
+Available with `arrow-flight`. `ingest_batch()` and `ingest_ipc_batch()` return
+`MessageId`s. `wait_for_message_id()` waits on the owning lane; `flush()`,
+`close()`, and `get_unacked_batches()` operate across all lanes. Arrow callbacks
+are unsupported.
 
 ### `AckCallback`
 
@@ -963,9 +1934,9 @@ Trait for receiving acknowledgment notifications.
 
 **Methods:**
 ```rust
-pub trait AckCallback: Send + Sync {
-    fn on_ack(&self, offset_id: OffsetId);
-    fn on_error(&self, offset_id: OffsetId, error_message: &str);
+pub trait AckCallback<Id = OffsetId>: Send + Sync {
+    fn on_ack(&self, id: Id);
+    fn on_error(&self, id: Id, error_message: &str);
 }
 ```
 
@@ -981,10 +1952,15 @@ Trait for custom authentication header providers.
 #[async_trait]
 pub trait HeadersProvider: Send + Sync {
     async fn get_headers(&self) -> ZerobusResult<HashMap<&'static str, String>>;
+    // Defaulted: drop cached state the server just rejected.
+    async fn invalidate(&self) {}
+    // Defaulted: `false` skips the one-shot auth retry at stream creation or on a unary call.
+    fn can_refresh(&self) -> bool { true }
 }
 ```
 
-Implement this trait to provide custom authentication headers. The default implementation (`OAuthHeadersProvider`) handles OAuth 2.0 token management. Use this for:
+Implement this trait to provide custom authentication headers. The default implementation (`OAuthHeadersProvider`) handles OAuth 2.0 token management; `PatHeadersProvider` (feature `pat-auth`, Private Preview) sends a personal access token and returns
+`false` from `can_refresh()`, so a rejected token fails stream creation or the unary call without a retry. Use this for:
 - Custom token caching strategies
 - Alternative authentication mechanisms
 - Integration with centralized credential services
@@ -1001,8 +1977,24 @@ Trait for TLS configuration strategies.
 
 ```rust
 pub trait TlsConfig: Send + Sync {
-    fn configure_endpoint(&self, endpoint: Endpoint) -> ZerobusResult<Endpoint>;
+    fn tls_settings(&self) -> ZerobusResult<TlsSettings>;
 }
+```
+
+### `TlsSettings`
+
+Describes the TLS setup of a gRPC channel. `TlsSettings` implements `TlsConfig`. The `Debug` output never prints certificate or key material.
+
+**Methods:**
+```rust
+pub fn new() -> Self                                  // TLS with the system CA certificates
+pub fn plaintext() -> Self                            // No TLS (requires `testing` feature)
+pub fn without_native_roots(self) -> Self             // Trust only the CA certificates you add
+pub fn with_ca_certificate_pem(self, pem: impl Into<Vec<u8>>) -> Self
+pub fn with_ca_certificate_file(self, path: impl Into<PathBuf>) -> Self             // Read on every new channel
+pub fn with_client_identity_pem(self, cert_pem: impl Into<Vec<u8>>, key_pem: impl Into<Vec<u8>>) -> Self
+pub fn with_client_identity_files(self, cert_path: impl Into<PathBuf>, key_path: impl Into<PathBuf>) -> Self  // Read on every new channel
+pub fn with_domain_name(self, domain_name: impl Into<String>) -> Self
 ```
 
 ### `ZerobusError`
@@ -1014,6 +2006,31 @@ Error type for all SDK operations.
 pub fn is_retryable(&self) -> bool
 ```
 Returns `true` if the error can be automatically recovered by the SDK.
+
+`ZerobusError::CreateStreamError`, `ZerobusError::StreamClosedError`, and `ZerobusError::UnaryIngestError` carry a `GrpcStatus`. Use `code()` to read the gRPC status code as a `GrpcCode`, and `message()` to read the message:
+
+```rust
+use databricks_zerobus_ingest_sdk::{GrpcCode, ZerobusError};
+
+match error {
+    ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::Unauthenticated => {
+        // Refresh the credentials.
+    }
+    other => return Err(other),
+}
+```
+
+### `GrpcStatus` and `GrpcCode`
+
+`GrpcStatus` is the status that the server or the SDK reports for a failed stream. `GrpcCode` lists the 17 gRPC status codes and is `#[non_exhaustive]`. These types replace `tonic::Status` and `tonic::Code` in the public API, so a `tonic` upgrade does not change the SDK API.
+
+```rust
+impl GrpcStatus {
+    pub fn new(code: GrpcCode, message: impl Into<String>) -> Self
+    pub fn code(&self) -> GrpcCode
+    pub fn message(&self) -> &str
+}
+```
 
 ## Language Bindings
 
@@ -1078,11 +2095,22 @@ cargo run -p rust-examples-json --example json_single
 # Build and run JSON batch example
 cargo run -p rust-examples-json --example json_batch
 
-# Build and run Protocol Buffers single-record example
-cargo run -p rust-examples-proto --example proto_single
+# Build and run JSON unary example
+cargo run -p rust-examples-json --example json_unary
 
-# Build and run Protocol Buffers batch example
-cargo run -p rust-examples-proto --example proto_batch
+# Build and run Protocol Buffers single-record example (compiled schema)
+cargo run -p rust-examples-proto --example proto_compiled_single
+
+# Build and run Protocol Buffers batch example (compiled schema)
+cargo run -p rust-examples-proto --example proto_compiled_batch
+
+# Build and run Protocol Buffers dynamic-schema examples
+cargo run -p rust-examples-proto --example proto_dynamic_single
+cargo run -p rust-examples-proto --example proto_dynamic_batch
+
+# Build and run Avro examples (Beta; excluded crate, enables the avro feature)
+(cd examples/avro && cargo run --example avro_single)
+(cd examples/avro && cargo run --example avro_batch)
 ```
 
 ## Community and Contributing

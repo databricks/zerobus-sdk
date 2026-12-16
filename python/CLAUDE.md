@@ -7,10 +7,12 @@ Python wrapper around the Rust core via PyO3 and maturin.
 When writing or reviewing client code that uses this SDK, follow the cross-SDK
 performance flow from the root `CLAUDE.md`:
 
-- **Idiomatic flow:** ingest in a loop (`ingest_record_offset()` or
-  `ingest_record_nowait()`), then call `flush()` once to confirm durability.
-  `ingest_record_offset()` returns as soon as the record is queued; the SDK sends it and
-  tracks its acknowledgment in the background.
+- **Idiomatic flow:** ingest in a loop with `ingest_record_offset()`, or prefer
+  `ingest_records_offset()` for bulk data, then call `flush()` once to confirm
+  durability. `ingest_record_offset()` returns as soon as the record is queued; the SDK
+  sends it and tracks its acknowledgment in the background. Do not feature
+  `ingest_record_nowait()` in examples: it spawns a detached task and is not safely
+  synchronized with `flush()`.
 - In async code, an `AckCallback` is a good way to track durability without blocking.
 - `wait_for_offset()` blocks until a specific offset is acknowledged — use it to confirm
   a specific record before continuing. Acks are ordered, so waiting on the LAST offset
@@ -44,11 +46,22 @@ Run from `python/`:
 - `make lint` — pycodestyle + autoflake
 - `make fmt` — black + autoflake + isort
 
+## Features
+
+Avro record format support is always compiled in — the `avro` feature is enabled on the
+`databricks-zerobus-ingest-sdk` dependency in `python/rust/Cargo.toml`. The `avro` pip
+extra installs `fastavro`, which is required only for encoding dict records; pre-encoded
+Avro bytes need no extra.
+
+Personal access token (PAT) authentication (Private Preview; needs server-side enablement) is compiled in the same
+way: `python/rust/Cargo.toml` enables the SDK's `pat-auth` feature, so every wheel ships it.
+
 ## FFI boundary: PyO3
 
 PyO3 handles memory management automatically via Python reference counting. Key considerations:
 
-- **GIL release**: Async operations release the GIL, allowing concurrent Python threads. The tokio runtime is initialized at module import via `pyo3_asyncio::tokio::init()`.
+- **GIL release**: Async operations release the GIL, allowing concurrent Python threads. The tokio runtime is initialized at module import via `pyo3_async_runtimes::tokio::init()`.
+- **PyO3 API**: The bindings use PyO3 0.29 and the `Bound<'py, T>` API. Use `Python::attach` (not `with_gil`), `Python::detach` (not `allow_threads`), and `cast` (not `downcast`). `Py<T>` is not unconditionally `Clone` — use `clone_ref(py)` under an attached interpreter.
 - **Object lifetime**: PyO3 classes are ref-counted by Python's GC. No explicit free needed, but `close()` should still be called to flush pending records before GC cleanup.
 - **Error mapping**: Rust `ZerobusError` maps to `ZerobusException` / `NonRetriableException` Python exception classes.
 - **Serialization**: Proto descriptors and record payloads cross as Python `bytes`. JSON records cross as Python `str`. No extra serialization layer — PyO3 handles the conversion.
@@ -82,6 +95,7 @@ The public Python API is defined by the classes and functions in `zerobus/`. Cha
 
 ## Config
 
-- Python >= 3.9 required
+- Python >= 3.9 required; tested through 3.14 (free-threaded builds are not supported)
+- Rust >= 1.88 required for the wrapper crate (Tonic 0.14.6 MSRV)
 - Line length: 120 (black)
 - Formatter: black, isort

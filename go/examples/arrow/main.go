@@ -1,6 +1,3 @@
-// **Beta**: Arrow Flight ingestion is in Beta. The API is stabilising but may still
-// change before reaching GA.
-//
 // This example shows how to ingest Apache Arrow RecordBatches into a Databricks
 // Delta table using the high-performance Arrow Flight protocol.
 //
@@ -44,7 +41,13 @@ func main() {
 	}
 
 	// ── 2. Create the SDK instance ────────────────────────────────────────────
-	sdk, err := zerobus.NewZerobusSdk(endpoint, ucURL)
+	// WithApplicationName is optional. It appends an application identifier to
+	// the Go SDK user-agent sent to Zerobus.
+	sdk, err := zerobus.NewZerobusSdkWithOptions(
+		endpoint,
+		ucURL,
+		zerobus.WithApplicationName("my-app/1.0"),
+	)
 	if err != nil {
 		log.Fatalf("Failed to create SDK: %v", err)
 	}

@@ -17,14 +17,11 @@ import org.slf4j.LoggerFactory;
 /**
  * Stream for ingesting Apache Arrow record batches into a table via Arrow Flight.
  *
- * <p><b>Beta:</b> Arrow Flight ingestion is in Beta. The API is stabilising but may still change
- * before reaching GA.
- *
  * <p>This class provides high-performance columnar data ingestion using the Apache Arrow Flight
  * protocol. Data is sent as Arrow {@link VectorSchemaRoot} batches, which are automatically
  * serialized to Arrow IPC format for transmission over the wire.
  *
- * <p>Create instances using {@link ZerobusSdk#createArrowStream}:
+ * <p>Create instances using {@link ZerobusSdk#streamBuilder()}:
  *
  * <pre>{@code
  * Schema schema = new Schema(Arrays.asList(
@@ -32,17 +29,17 @@ import org.slf4j.LoggerFactory;
  *     Field.nullable("age", new ArrowType.Int(32, true))
  * ));
  *
- * ZerobusArrowStream stream = sdk.createArrowStream(
- *     "catalog.schema.table",
- *     schema,
- *     clientId,
- *     clientSecret
- * ).join();
- *
- * // Create and populate a VectorSchemaRoot, then ingest
- * long offset = stream.ingestBatch(batch);
- * stream.waitForOffset(offset);
- * stream.close();
+ * try (ZerobusArrowStream stream = sdk.streamBuilder()
+ *         .table("catalog.schema.table")
+ *         .oauth(clientId, clientSecret)
+ *         .arrow(schema)
+ *         .build()
+ *         .join();
+ *      VectorSchemaRoot batch = VectorSchemaRoot.create(schema, allocator)) {
+ *     // Create and populate a VectorSchemaRoot, then ingest
+ *     stream.ingestBatch(batch);
+ *     stream.flush();
+ * }
  * }</pre>
  *
  * <h3>Resource Management</h3>
@@ -62,7 +59,7 @@ import org.slf4j.LoggerFactory;
  * a memory allocator implementation (e.g., {@code arrow-memory-netty}) to your project
  * dependencies.
  *
- * @see ZerobusSdk#createArrowStream(String, Schema, String, String)
+ * @see ZerobusSdk#streamBuilder()
  * @see ArrowStreamConfigurationOptions
  */
 public class ZerobusArrowStream implements AutoCloseable {
@@ -85,11 +82,12 @@ public class ZerobusArrowStream implements AutoCloseable {
   // Credentials stored for stream recreation.
   private final String clientId;
   private final String clientSecret;
+  private final HeadersProvider headersProvider;
 
   // Cached unacked batches (populated on close for use in recreateArrowStream).
   private volatile List<byte[]> cachedUnackedBatches;
 
-  /** Package-private constructor. Use {@link ZerobusSdk#createArrowStream} to create instances. */
+  /** Package-private constructor. Use {@link ZerobusSdk#streamBuilder()} to create instances. */
   ZerobusArrowStream(
       long nativeHandle,
       String tableName,
@@ -97,12 +95,24 @@ public class ZerobusArrowStream implements AutoCloseable {
       byte[] schemaIpc,
       String clientId,
       String clientSecret) {
+    this(nativeHandle, tableName, options, schemaIpc, clientId, clientSecret, null);
+  }
+
+  ZerobusArrowStream(
+      long nativeHandle,
+      String tableName,
+      ArrowStreamConfigurationOptions options,
+      byte[] schemaIpc,
+      String clientId,
+      String clientSecret,
+      HeadersProvider headersProvider) {
     this.nativeHandle = nativeHandle;
     this.tableName = tableName;
     this.options = options;
     this.schemaIpc = schemaIpc;
     this.clientId = clientId;
     this.clientSecret = clientSecret;
+    this.headersProvider = headersProvider;
   }
 
   // ==================== Batch Ingestion ====================
@@ -116,15 +126,16 @@ public class ZerobusArrowStream implements AutoCloseable {
    *
    * <p>The batch schema must match the schema used to create this stream.
    *
-   * @param batch the Arrow record batch to ingest, or null for a no-op
+   * @param batch the Arrow record batch to ingest, or null for a no-op on an open stream
    * @return the offset ID assigned to this batch, or empty if batch is null
-   * @throws ZerobusException if the stream is closed, the schema doesn't match, or an error occurs
+   * @throws NonRetriableException if the stream is closed
+   * @throws ZerobusException if the schema doesn't match or an error occurs
    */
   public Optional<Long> ingestBatch(VectorSchemaRoot batch) throws ZerobusException {
+    ensureOpen();
     if (batch == null || batch.getRowCount() == 0) {
       return Optional.empty();
     }
-    ensureOpen();
     byte[] ipcBytes = serializeBatchToIpc(batch);
     return Optional.of(nativeIngestBatch(nativeHandle, ipcBytes));
   }
@@ -135,6 +146,7 @@ public class ZerobusArrowStream implements AutoCloseable {
    * Waits for a specific offset to be acknowledged by the server.
    *
    * @param offset the offset to wait for (as returned by {@link #ingestBatch})
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if an error occurs or the wait times out
    */
   public void waitForOffset(long offset) throws ZerobusException {
@@ -147,6 +159,7 @@ public class ZerobusArrowStream implements AutoCloseable {
    *
    * <p>Blocks until all batches that were ingested before this call are acknowledged by the server.
    *
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if an error occurs or the flush times out
    */
   public void flush() throws ZerobusException {
@@ -169,21 +182,38 @@ public class ZerobusArrowStream implements AutoCloseable {
   public void close() throws ZerobusException {
     long handle = nativeHandle;
     if (handle != 0) {
-      // Close the stream first (flushes pending batches)
-      nativeClose(handle);
-
-      // Cache unacked batches before destroying the handle (for recreateArrowStream)
+      ZerobusException closeFailure = null;
       try {
-        cachedUnackedBatches = nativeGetUnackedBatches(handle);
-      } catch (Exception e) {
-        logger.warn("Failed to cache unacked batches: {}", e.getMessage());
-        cachedUnackedBatches = new ArrayList<>();
+        // Close the stream first (flushes pending batches).
+        nativeClose(handle);
+      } catch (ZerobusException e) {
+        // Preserve any unacknowledged batches even when close reports a flush failure.
+        closeFailure = e;
       }
 
-      // Now destroy the handle
+      // Cache unacked batches before destroying the handle (for recreateArrowStream)
+      List<byte[]> unackedBatches;
+      try {
+        unackedBatches = nativeGetUnackedBatches(handle);
+      } catch (ZerobusException cacheFailure) {
+        // Retain the native handle so callers can retry recovery instead of reporting an empty
+        // result and silently losing data.
+        if (closeFailure != null) {
+          closeFailure.addSuppressed(cacheFailure);
+          throw closeFailure;
+        }
+        throw cacheFailure;
+      }
+      cachedUnackedBatches = unackedBatches;
+
+      // Recovery data is safely owned by Java; the native stream can now be destroyed.
       nativeHandle = 0;
       nativeDestroy(handle);
       logger.info("Arrow stream closed");
+
+      if (closeFailure != null) {
+        throw closeFailure;
+      }
     }
   }
 
@@ -254,6 +284,33 @@ public class ZerobusArrowStream implements AutoCloseable {
     return clientSecret;
   }
 
+  HeadersProvider getHeadersProvider() {
+    return headersProvider;
+  }
+
+  /** Ensures recovery batches are owned by Java and releases any retained native source stream. */
+  List<byte[]> cacheAndReleaseUnackedBatches() throws ZerobusException {
+    long handle = nativeHandle;
+    if (handle == 0) {
+      return cachedUnackedBatches != null ? cachedUnackedBatches : new ArrayList<>();
+    }
+
+    List<byte[]> batches = nativeGetUnackedBatches(handle);
+    cachedUnackedBatches = batches;
+    nativeHandle = 0;
+    nativeDestroy(handle);
+    return batches;
+  }
+
+  /** Destroys a replacement stream whose recovery replay failed, without flushing it again. */
+  void discardFailedRecreation() {
+    long handle = nativeHandle;
+    if (handle != 0) {
+      nativeHandle = 0;
+      nativeDestroy(handle);
+    }
+  }
+
   /**
    * Ingests a pre-serialized Arrow IPC batch. Package-private for use by {@link
    * ZerobusSdk#recreateArrowStream} during re-ingestion of unacked batches.
@@ -268,7 +325,7 @@ public class ZerobusArrowStream implements AutoCloseable {
   /**
    * Serializes an Arrow schema to IPC stream format.
    *
-   * <p>Package-private for use by {@link ZerobusSdk#createArrowStream}.
+   * <p>Package-private for use by {@link ZerobusSdk#createArrowStreamInternal}.
    */
   /** Shared allocator for schema serialization — lightweight, only used for empty roots. */
   private static final BufferAllocator SCHEMA_ALLOCATOR = new RootAllocator(1024 * 1024);
@@ -302,12 +359,17 @@ public class ZerobusArrowStream implements AutoCloseable {
     }
   }
 
+  /**
+   * Ensures the stream is open.
+   *
+   * @throws NonRetriableException if the stream is closed
+   */
   private void ensureOpen() throws ZerobusException {
     if (nativeHandle == 0) {
-      throw new ZerobusException("Arrow stream is closed");
+      throw new NonRetriableException("Arrow stream is closed");
     }
     if (nativeIsClosed(nativeHandle)) {
-      throw new ZerobusException("Arrow stream is closed");
+      throw new NonRetriableException("Arrow stream is closed");
     }
   }
 
@@ -321,12 +383,12 @@ public class ZerobusArrowStream implements AutoCloseable {
 
   private native void nativeFlush(long handle);
 
-  private native void nativeClose(long handle);
+  private native void nativeClose(long handle) throws ZerobusException;
 
   private native boolean nativeIsClosed(long handle);
 
   private native String nativeGetTableName(long handle);
 
   @SuppressWarnings("unchecked")
-  private native List<byte[]> nativeGetUnackedBatches(long handle);
+  private native List<byte[]> nativeGetUnackedBatches(long handle) throws ZerobusException;
 }

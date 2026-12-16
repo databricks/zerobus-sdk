@@ -14,6 +14,9 @@ Examples are organized by data format and ingestion pattern:
 | Proto Batch  | Protocol Buffers | Batch               | `examples/proto/batch/main.go`  |
 | Arrow Flight | Arrow IPC        | Batch (RecordBatch) | `examples/arrow/main.go`        |
 
+Every example uses `WithApplicationName` to append an application identifier
+to the SDK's HTTP user-agent header.
+
 ## Prerequisites
 
 ### 1. Create a Delta Table
@@ -32,9 +35,12 @@ Create a service principal with `SELECT` and `MODIFY` permissions on the table. 
 
 ### 3. Set Environment Variables
 
+See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for the endpoint and workspace URL formats on each cloud:
+
 ```bash
-export ZEROBUS_SERVER_ENDPOINT="https://workspace-id.zerobus.region.cloud.databricks.com"
-export DATABRICKS_WORKSPACE_URL="https://your-workspace.cloud.databricks.com"
+export ZEROBUS_SERVER_ENDPOINT="<your-zerobus-server-endpoint>"
+export DATABRICKS_WORKSPACE_URL="<your-databricks-workspace-url>"
 export DATABRICKS_CLIENT_ID="your-client-id"
 export DATABRICKS_CLIENT_SECRET="your-client-secret"
 export ZEROBUS_TABLE_NAME="catalog.schema.air_quality"
@@ -107,7 +113,13 @@ go run main.go
 
 ```go
 jsonRecord := `{"device_name": "sensor-001", "temp": 20, "humidity": 60}`
-offset, err := stream.IngestRecordOffset(jsonRecord)
+_, err := stream.IngestRecordOffset(jsonRecord)
+if err != nil {
+    log.Fatal(err)
+}
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
 ```
 
 **Protocol Buffers:**
@@ -119,7 +131,13 @@ message := &pb.AirQuality{
     Humidity:   proto.Int64(60),
 }
 data, _ := proto.Marshal(message)
-offset, err := stream.IngestRecordOffset(data)
+_, err := stream.IngestRecordOffset(data)
+if err != nil {
+    log.Fatal(err)
+}
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
 ```
 
 ### Batch Ingestion
@@ -131,7 +149,13 @@ records := []interface{}{
     `{"device_name": "sensor-001", "temp": 20, "humidity": 60}`,
     `{"device_name": "sensor-002", "temp": 21, "humidity": 61}`,
 }
-batchOffset, err := stream.IngestRecordsOffset(records)
+_, err := stream.IngestRecordsOffset(records)
+if err != nil {
+    log.Fatal(err)
+}
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
 ```
 
 **Protocol Buffers:**
@@ -143,7 +167,13 @@ for i := 0; i < 5; i++ {
     data, _ := proto.Marshal(message)
     records = append(records, data)
 }
-batchOffset, err := stream.IngestRecordsOffset(records)
+_, err := stream.IngestRecordsOffset(records)
+if err != nil {
+    log.Fatal(err)
+}
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
 ```
 
 ### Fire-and-Forget Ingestion
@@ -164,13 +194,14 @@ err = stream.IngestRecordsNowait([]interface{}{
     `{"device_name": "sensor-001", "temp": 20, "humidity": 60}`,
     `{"device_name": "sensor-002", "temp": 21, "humidity": 61}`,
 })
+if err != nil {
+    log.Fatal(err)
+}
 
 // Call stream.Flush() or stream.Close() before exiting to ensure durability.
 ```
 
-## Running Arrow Flight Examples (Beta)
-
-> **Beta**: Arrow Flight ingestion is in Beta. The API is stabilising but may still change before reaching GA.
+## Running Arrow Flight Examples
 
 The Arrow Flight example demonstrates ingestion of Apache Arrow RecordBatches. The schema defined in the example must match the target Delta table's column names and types.
 

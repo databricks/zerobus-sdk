@@ -1,22 +1,29 @@
 [package]
 name = "zerobus-python"
-version = "1.3.0"
+version = "1.12.0"
 edition = "2021"
+rust-version = "1.88"
 
 [lib]
 name = "_zerobus_core"
 crate-type = ["cdylib"]
 
+[features]
+# TESTING ONLY (conformance harness): exposes the SDK's no_tls()/no_auth() so the
+# harness can talk plaintext to a local mock. Opt-in and off by default, so release
+# wheels never carry these knobs. Build with: maturin develop --features testing
+testing = ["databricks-zerobus-ingest-sdk/testing"]
+
 [dependencies]
-pyo3 = { version = "0.20", features = ["extension-module", "abi3-py39"] }
-pyo3-asyncio = { version = "0.20", features = ["tokio-runtime"] }
+# Relax once 0.29.1 is available.
+pyo3 = { version = "=0.29.0", features = ["extension-module", "abi3-py39"] }
+pyo3-async-runtimes = { version = "=0.29.0", features = ["tokio-runtime"] }
 tokio = { version = "1", features = ["full"] }
-databricks-zerobus-ingest-sdk = { version = "2.0.1", features = ["arrow-flight"] }
+databricks-zerobus-ingest-sdk = { path = "../../rust/sdk", version = "3.3.0", features = ["arrow-flight", "avro", "eos", "pat-auth"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 async-trait = "0.1"
 prost = "0.14"
 prost-types = "0.14"
-tonic = "0.14"
-arrow-ipc = { version = "58.2", default-features = false }
-arrow-schema = { version = "58.2", default-features = false }
-arrow-array = { version = "58.2", default-features = false }
+arrow-ipc = { version = "60.0", default-features = false }
+arrow-schema = { version = "60.0", default-features = false }
+arrow-array = { version = "60.0", default-features = false }

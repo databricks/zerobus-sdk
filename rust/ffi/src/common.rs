@@ -1,17 +1,19 @@
 //! Shared FFI types and helpers used across the FFI surface modules.
 
 use async_trait::async_trait;
-use databricks_zerobus_ingest_sdk::databricks::zerobus::RecordType;
 use databricks_zerobus_ingest_sdk::{
-    HeadersProvider, ZerobusError, ZerobusResult, ZerobusSdk, ZerobusStream,
+    AckCallback, HeadersProvider, OffsetId, ZerobusError, ZerobusResult, ZerobusStream,
 };
 use once_cell::sync::Lazy;
+use std::any::Any;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use tokio::runtime::Runtime;
 use tracing_subscriber::{fmt, EnvFilter};
 
@@ -49,7 +51,11 @@ static HEADER_KEY_CACHE: Lazy<Mutex<HashSet<&'static str>>> =
 /// Intern a header key string to prevent memory leaks
 /// Only leaks memory for unique keys, not on every call
 pub(crate) fn intern_header_key(key: String) -> &'static str {
-    let mut cache = HEADER_KEY_CACHE.lock().unwrap();
+    // Recover from a poisoned lock instead of propagating the panic: the
+    // interned keys remain valid, so reusing the set after a panic is safe.
+    let mut cache = HEADER_KEY_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     // Check if we already have this key
     if let Some(&existing) = cache.iter().find(|&&k| k == key.as_str()) {
@@ -134,7 +140,44 @@ pub struct CStreamConfigurationOptions {
     pub has_stream_paused_max_wait_time_ms: bool,
     pub callback_max_wait_time_ms: u64,
     pub has_callback_max_wait_time_ms: bool,
+    /// Optional ack callback. When either pointer is non-null, acks/errors are
+    /// delivered asynchronously instead of only via wait_for_offset / flush.
+    /// Callbacks run serialized per stream on a background task, so keep them
+    /// lightweight; ack_user_data and shared state need their own sync. A
+    /// stream recreated from it shares the callback, so the two streams can
+    /// call it at the same time.
+    /// ack_on_ack: once per logical ingest submission (one batch call produces
+    /// one callback), in order; monotonic (offset N => all <= N).
+    /// ack_on_error: relays core error text as-is; may also surface from ingest / flush.
+    /// A callback can still run after close() returns, but not after
+    /// zerobus_stream_free (or zerobus_persistent_stream_free) returns: free
+    /// waits for a running callback to finish and skips later ones. So keep
+    /// both pointers and ack_user_data alive until free returns. A stream
+    /// recreated with zerobus_sdk_recreate_stream (or _async) shares the
+    /// callback, so then keep them alive until the last of those streams is
+    /// freed; a recreate that is still running counts as one of them, until
+    /// it completes. Because free can block while
+    /// a callback runs, a callback must not wait for something the freeing
+    /// thread holds (deadlock). A free called from inside the callback does
+    /// not wait for that callback.
+    /// error_message is valid only during the call (copy to keep). Callbacks must
+    /// not unwind across the C boundary (panics are contained and logged).
+    // Signatures are written inline rather than via the AckOn*Callback aliases
+    // so cbindgen emits nullable C function pointers instead of an opaque struct.
+    pub ack_on_ack: Option<extern "C" fn(offset_id: i64, user_data: *mut std::ffi::c_void)>,
+    pub ack_on_error: Option<
+        extern "C" fn(
+            offset_id: i64,
+            error_message: *const c_char,
+            user_data: *mut std::ffi::c_void,
+        ),
+    >,
+    pub ack_user_data: *mut std::ffi::c_void,
 }
+
+// Safety: this POD struct only carries scalars, function pointers, and an
+// opaque user_data pointer whose synchronization remains the caller's contract.
+unsafe impl Send for CStreamConfigurationOptions {}
 
 // Helper to convert C string to Rust String
 pub(crate) unsafe fn c_str_to_string(c_str: *const c_char) -> Result<String, &'static str> {
@@ -147,22 +190,45 @@ pub(crate) unsafe fn c_str_to_string(c_str: *const c_char) -> Result<String, &'s
         .map_err(|_| "Invalid UTF-8 string")
 }
 
-pub(crate) fn c_record_type(value: i32) -> RecordType {
+/// Record type selected through the C API's integer `record_type` option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CRecordType {
+    Unspecified,
+    Proto,
+    Json,
+    Avro,
+}
+
+pub(crate) fn c_record_type(value: i32) -> CRecordType {
     match value {
-        1 => RecordType::Proto,
-        2 => RecordType::Json,
-        _ => RecordType::Unspecified,
+        1 => CRecordType::Proto,
+        2 => CRecordType::Json,
+        4 => CRecordType::Avro,
+        _ => CRecordType::Unspecified,
     }
 }
 
-/// A single header key-value pair for C FFI
+/// A single header key-value pair for C FFI.
+///
+/// `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
 #[repr(C)]
 pub struct CHeader {
     pub key: *mut c_char,
     pub value: *mut c_char,
 }
 
-/// A collection of headers returned from Go callback
+/// A collection of headers returned from the headers provider callback.
+///
+/// `error_message` is null on success. A plain message reports a permanent
+/// error; a message built by `zerobus_alloc_retryable_error_message` reports a
+/// temporary error the SDK retries when recovery is enabled.
+/// `zerobus_alloc_cstring` can return null. Store a non-null message on failure,
+/// because a null `error_message` means success.
+///
+/// `headers` must come from `zerobus_alloc_header_array`, and `error_message`
+/// from `zerobus_alloc_cstring` or `zerobus_alloc_retryable_error_message`. The
+/// SDK takes ownership of the whole `CHeaders` and frees it after each call, so
+/// the callback must not free it or return static or shared memory.
 #[repr(C)]
 pub struct CHeaders {
     pub headers: *mut CHeader,
@@ -170,29 +236,106 @@ pub struct CHeaders {
     pub error_message: *mut c_char,
 }
 
-/// Function pointer type for the headers provider callback
-/// The callback should return a CHeaders struct
-/// The caller is responsible for freeing the returned CHeaders using zerobus_free_headers
+/// Function pointer type for the headers provider callback.
+/// The callback should return a CHeaders struct.
+/// A plain `error_message` reports a permanent error; one built with
+/// `zerobus_alloc_retryable_error_message` reports a temporary error the SDK
+/// retries when recovery is enabled.
+/// The SDK frees the returned CHeaders (see `CHeaders`); the callback must not.
 pub type HeadersProviderCallback = extern "C" fn(user_data: *mut std::ffi::c_void) -> CHeaders;
 
-/// Rust struct that wraps a Go callback and implements HeadersProvider
+/// Function pointer type for releasing the headers provider's `user_data`.
+///
+/// The FFI owns `user_data`: this is invoked exactly once, when the last `Arc`
+/// referencing the provider drops. Because the supervisor task holds its own
+/// `Arc` clone across an in-flight `get_headers` call, that drop is guaranteed
+/// to happen only after any synchronous callback has returned — closing the
+/// use-after-free window that a wrapper freeing `user_data` right after
+/// `close()` would otherwise leave open.
+///
+/// May run on an internal SDK thread (a tokio worker, not necessarily the
+/// thread that created the stream), so it must be safe to call from any thread.
+pub type HeadersProviderFreeCallback = extern "C" fn(user_data: *mut std::ffi::c_void);
+
+/// Function pointer type for async stream creation completion.
+///
+/// `stream` is non-null on success and null on failure. `result` points to a
+/// `CResult` valid only for the duration of the call; copy any error text during
+/// the callback if you need to retain it.
+///
+/// Invoked from a background task, so it must be thread-safe and must not
+/// unwind across the FFI boundary.
+pub type CreateStreamAsyncCallback = extern "C" fn(
+    stream: *mut CZerobusStream,
+    result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+);
+
+/// Function pointer type for async offset-returning operations.
+///
+/// `result` points to a `CResult` valid only for the duration of the call; copy
+/// any error text during the callback if you need to retain it.
+pub type OffsetAsyncCallback =
+    extern "C" fn(offset: i64, result: *const CResult, user_data: *mut std::ffi::c_void);
+
+/// Function pointer type for async bool-returning operations.
+///
+/// `result` points to a `CResult` valid only for the duration of the call; copy
+/// any error text during the callback if you need to retain it.
+pub type BoolAsyncCallback =
+    extern "C" fn(value: bool, result: *const CResult, user_data: *mut std::ffi::c_void);
+
+/// Function pointer type for async `CRecordArray`-returning operations.
+///
+/// On success, ownership of `records` transfers to the callback recipient, who
+/// must free it with `zerobus_free_record_array`. `result` points to a `CResult`
+/// valid only for the duration of the call; copy any error text during the
+/// callback if you need to retain it.
+pub type RecordArrayAsyncCallback =
+    extern "C" fn(records: CRecordArray, result: *const CResult, user_data: *mut std::ffi::c_void);
+
+/// Rust struct that wraps a Go/C callback and implements HeadersProvider.
+///
+/// Owns `user_data` when `free_user_data` is set: the destroy callback fires
+/// from `Drop`, i.e. once every task that could call `get_headers` is gone.
 pub(crate) struct CallbackHeadersProvider {
     callback: HeadersProviderCallback,
     user_data: *mut std::ffi::c_void,
+    free_user_data: Option<HeadersProviderFreeCallback>,
     in_use: AtomicBool, // Track concurrent access to detect thread-safety issues
 }
 
 impl CallbackHeadersProvider {
-    pub(crate) fn new(callback: HeadersProviderCallback, user_data: *mut std::ffi::c_void) -> Self {
+    pub(crate) fn new(
+        callback: HeadersProviderCallback,
+        user_data: *mut std::ffi::c_void,
+        free_user_data: Option<HeadersProviderFreeCallback>,
+    ) -> Self {
         Self {
             callback,
             user_data,
+            free_user_data,
             in_use: AtomicBool::new(false),
         }
     }
 }
 
-// Safety: We assume the Go callback is thread-safe, but we validate at runtime
+impl Drop for CallbackHeadersProvider {
+    fn drop(&mut self) {
+        if let Some(free) = self.free_user_data {
+            let user_data = self.user_data;
+            // Contain panics: unwinding across the FFI boundary is UB.
+            if catch_unwind(AssertUnwindSafe(|| free(user_data))).is_err() {
+                tracing::error!(
+                    "headers provider free callback panicked; contained at FFI boundary"
+                );
+            }
+        }
+    }
+}
+
+// Safety: We assume the headers provider callback is thread-safe, but we
+// validate it at runtime.
 unsafe impl Send for CallbackHeadersProvider {}
 unsafe impl Sync for CallbackHeadersProvider {}
 
@@ -202,12 +345,12 @@ impl HeadersProvider for CallbackHeadersProvider {
         // Check for concurrent access (indicates thread-safety issue)
         if self.in_use.swap(true, Ordering::SeqCst) {
             return Err(ZerobusError::InvalidArgument(
-                "Concurrent headers provider callback detected - Go callback must be thread-safe"
+                "Concurrent headers provider callback detected - the callback must be thread-safe"
                     .to_string(),
             ));
         }
 
-        // Call the Go callback (synchronous)
+        // Call the callback synchronously.
         let c_headers = (self.callback)(self.user_data);
 
         // Release the lock before processing
@@ -220,44 +363,466 @@ impl HeadersProvider for CallbackHeadersProvider {
                     .to_string_lossy()
                     .into_owned()
             };
-            crate::zerobus_free_headers(c_headers);
+            zerobus_free_headers(c_headers);
+            // A message from `zerobus_alloc_retryable_error_message` carries the
+            // marker prefix and reports a temporary failure; strip the marker
+            // and surface it as a retryable error.
+            if let Some(msg) = error_str.strip_prefix(RETRYABLE_ERROR_MARKER) {
+                return Err(ZerobusError::TokenFetchError(format!(
+                    "Headers provider error: {msg}"
+                )));
+            }
             return Err(ZerobusError::InvalidArgument(format!(
                 "Headers provider error: {}",
                 error_str
             )));
         }
 
+        // Validate before converting, so a malformed result interns no keys.
+        if c_headers.count > 0 {
+            let problem = if c_headers.headers.is_null() {
+                Some(format!(
+                    "count {} with a null header array",
+                    c_headers.count
+                ))
+            } else {
+                let headers_slice =
+                    unsafe { std::slice::from_raw_parts(c_headers.headers, c_headers.count) };
+                headers_slice
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, header)| {
+                        if header.key.is_null() {
+                            Some(format!("a null header key at index {index}"))
+                        } else if header.value.is_null() {
+                            Some(format!("a null header value at index {index}"))
+                        } else {
+                            None
+                        }
+                    })
+            };
+            if let Some(problem) = problem {
+                zerobus_free_headers(c_headers);
+                return Err(ZerobusError::InvalidArgument(format!(
+                    "Headers provider error: callback returned {problem}; \
+                     return a header array from zerobus_alloc_header_array \
+                     with every key and value set, or a count of 0"
+                )));
+            }
+        }
+
         // Convert C headers to Rust HashMap
         let mut headers = HashMap::new();
-        if !c_headers.headers.is_null() && c_headers.count > 0 {
+        if c_headers.count > 0 {
             unsafe {
                 let headers_slice = std::slice::from_raw_parts(c_headers.headers, c_headers.count);
                 for header in headers_slice {
-                    if !header.key.is_null() && !header.value.is_null() {
-                        let key = CStr::from_ptr(header.key).to_string_lossy().into_owned();
-                        let value = CStr::from_ptr(header.value).to_string_lossy().into_owned();
+                    let key = CStr::from_ptr(header.key).to_string_lossy().into_owned();
+                    let value = CStr::from_ptr(header.value).to_string_lossy().into_owned();
 
-                        // Use interned keys to minimize memory leaks
-                        // Only unique header names are leaked (typically < 10 strings for lifetime of process)
-                        let static_key = intern_header_key(key);
-                        headers.insert(static_key, value);
-                    }
+                    // Use interned keys to minimize memory leaks.
+                    // Only unique header names are leaked,
+                    // typically fewer than 10 strings per process.
+                    let static_key = intern_header_key(key);
+                    headers.insert(static_key, value);
                 }
             }
         }
 
-        crate::zerobus_free_headers(c_headers);
+        zerobus_free_headers(c_headers);
         Ok(headers)
     }
 }
 
+/// Allocate a zeroed `CHeader` array of `count` elements for a headers callback
+/// to populate and return in a `CHeaders`.
+///
+/// Uses the same allocator `zerobus_free_headers` frees with (`libc::calloc` /
+/// `libc::free`), keeping the alloc/free pair on one heap — needed on Windows,
+/// where the caller and this static library can resolve to different CRT heaps.
+/// Zero-initialised so a partially populated array is safe to free (unset
+/// pointers are null and skipped). Returns null if `count` is 0 or alloc fails.
+// Not wrapped in `ffi_guard`: pure `calloc`, returns null on failure, cannot panic.
+#[no_mangle]
+pub extern "C" fn zerobus_alloc_header_array(count: usize) -> *mut CHeader {
+    if count == 0 {
+        return ptr::null_mut();
+    }
+    unsafe { libc::calloc(count, std::mem::size_of::<CHeader>()) as *mut CHeader }
+}
+
+/// Duplicate `len` bytes from `data` into a NUL-terminated C string for a
+/// headers callback to store in a `CHeader` key/value or `CHeaders`
+/// error_message.
+///
+/// Allocated as a Rust `CString`, matching the `CString::from_raw` that
+/// `zerobus_free_headers` frees it with (see `zerobus_alloc_header_array` for
+/// why same-allocator matters). `len` of 0 yields an empty string. Returns null
+/// on alloc failure or if the input has an interior NUL byte.
+// Not wrapped in `ffi_guard`: null-checks input, returns null on failure, cannot panic.
+#[no_mangle]
+pub extern "C" fn zerobus_alloc_cstring(data: *const u8, len: usize) -> *mut c_char {
+    let bytes: &[u8] = if len == 0 {
+        &[]
+    } else if data.is_null() {
+        return ptr::null_mut();
+    } else {
+        unsafe { std::slice::from_raw_parts(data, len) }
+    };
+    match CString::new(bytes) {
+        Ok(s) => s.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Prefix marking a headers-callback error message as retryable. Written by
+/// `zerobus_alloc_retryable_error_message` and stripped by `get_headers`; kept
+/// private so it never reaches `zerobus.h`.
+const RETRYABLE_ERROR_MARKER: &str = "\x1fzerobus:retryable\x1f";
+
+/// Build a retryable error message for a headers callback to store in
+/// `CHeaders.error_message`, reporting a temporary failure the SDK retries when
+/// recovery is enabled (a message from `zerobus_alloc_cstring` reports a
+/// permanent error).
+///
+/// The result is `len` bytes from `data` prefixed with a private marker the SDK
+/// strips. A null `data` or `len` of 0 yields a marker-only message. Interior
+/// NUL bytes are replaced with spaces, since a C string cannot carry them.
+/// Never returns null. Allocated as a Rust `CString`; the SDK frees it with the
+/// headers like any `error_message`, and the caller must not free it.
+/// Thread-safe: can be called from any thread.
+// Not wrapped in `ffi_guard`: the body only copies bytes and allocates, so it
+// cannot panic (allocation failure aborts), and it never returns null.
+#[no_mangle]
+pub extern "C" fn zerobus_alloc_retryable_error_message(
+    data: *const u8,
+    len: usize,
+) -> *mut c_char {
+    let mut message = RETRYABLE_ERROR_MARKER.as_bytes().to_vec();
+    if len > 0 && !data.is_null() {
+        message.extend(
+            unsafe { std::slice::from_raw_parts(data, len) }
+                .iter()
+                .map(|&byte| if byte == 0 { b' ' } else { byte }),
+        );
+    }
+    match CString::new(message) {
+        Ok(s) => s.into_raw(),
+        // Unreachable: the marker holds no NUL and input NULs were replaced.
+        // Fall back to a marker-only message so the return stays non-null.
+        Err(_) => CString::new(RETRYABLE_ERROR_MARKER)
+            .expect("marker contains no NUL bytes")
+            .into_raw(),
+    }
+}
+
+/// Free headers returned from callback
+#[no_mangle]
+pub extern "C" fn zerobus_free_headers(headers: CHeaders) {
+    ffi_guard(ptr::null_mut(), (), move || {
+        if !headers.headers.is_null() {
+            unsafe {
+                let headers_slice = std::slice::from_raw_parts_mut(headers.headers, headers.count);
+                for header in headers_slice {
+                    if !header.key.is_null() {
+                        let _ = CString::from_raw(header.key);
+                    }
+                    if !header.value.is_null() {
+                        let _ = CString::from_raw(header.value);
+                    }
+                }
+                libc::free(headers.headers as *mut std::ffi::c_void);
+            }
+        }
+        if !headers.error_message.is_null() {
+            unsafe {
+                let _ = CString::from_raw(headers.error_message);
+            }
+        }
+    })
+}
+
+/// Function pointer type for the ack-success callback.
+/// Called with the acknowledged offset and the caller's user_data.
+/// Invoked from a background task, so it must be thread-safe.
+pub type AckOnAckCallback = extern "C" fn(offset_id: i64, user_data: *mut std::ffi::c_void);
+
+/// Function pointer type for the ack-error callback.
+/// The error_message is only valid for the duration of the call; copy it to retain it.
+/// Invoked from a background task, so it must be thread-safe.
+pub type AckOnErrorCallback =
+    extern "C" fn(offset_id: i64, error_message: *const c_char, user_data: *mut std::ffi::c_void);
+
+/// Stops the ack callbacks of a stream when its last FFI handle is freed.
+///
+/// The stream's `Drop` aborts the callback task but does not wait for it, so a
+/// callback that is running at free time would otherwise keep using
+/// `ack_user_data` after free returns. Free closes the gate and waits for the
+/// running callback; a callback that starts after that is skipped.
+///
+/// One gate counts every handle that shares its callback: recreating a stream
+/// reuses the old stream's callback, so the gate closes only when the last of
+/// those handles is freed. A recreate holds a handle from its call until it
+/// completes.
+pub(crate) struct AckGate {
+    state: Mutex<AckGateState>,
+    idle: Condvar,
+}
+
+struct AckGateState {
+    handles: usize,
+    running: usize,
+    closed: bool,
+}
+
+thread_local! {
+    // The gate whose callback this thread runs now, so that a free from inside
+    // the callback does not wait for itself.
+    static RUNNING_ACK_GATE: Cell<*const AckGate> = const { Cell::new(ptr::null()) };
+}
+
+impl AckGate {
+    /// Creates an open gate with one handle.
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(AckGateState {
+                handles: 1,
+                running: 0,
+                closed: false,
+            }),
+            idle: Condvar::new(),
+        }
+    }
+
+    // A user callback panic is contained before the lock is taken again, so
+    // poisoning is not expected; keep going with the inner state if it happens.
+    fn lock(&self) -> MutexGuard<'_, AckGateState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Counts one more handle that shares this gate (a recreate in progress,
+    /// then the recreated stream).
+    pub(crate) fn acquire_handle(&self) {
+        self.lock().handles += 1;
+    }
+
+    /// Releases one handle. The last one closes the gate and waits until no
+    /// callback runs. When this thread is inside a callback of this gate (a
+    /// free from inside the callback), it waits only for the callbacks of
+    /// other threads.
+    pub(crate) fn release_handle(&self) {
+        let mut state = self.lock();
+        state.handles = state.handles.saturating_sub(1);
+        if state.handles > 0 {
+            return;
+        }
+        state.closed = true;
+        let own = usize::from(RUNNING_ACK_GATE.with(|gate| ptr::eq(gate.get(), self)));
+        while state.running > own {
+            state = self
+                .idle
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Releases one handle as `release_handle` does. The last release waits
+    /// for a running callback; on a runtime worker, let the runtime move its
+    /// other tasks away first (as arrow.rs does).
+    pub(crate) fn release_handle_blocking(&self) {
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(|| self.release_handle());
+            }
+            _ => self.release_handle(),
+        }
+    }
+
+    /// Runs `f` unless the gate is closed. `f` must not panic.
+    fn run(&self, f: impl FnOnce()) {
+        {
+            let mut state = self.lock();
+            if state.closed {
+                return;
+            }
+            state.running += 1;
+        }
+        let previous = RUNNING_ACK_GATE.with(|gate| gate.replace(self));
+        f();
+        RUNNING_ACK_GATE.with(|gate| gate.set(previous));
+        let mut state = self.lock();
+        state.running -= 1;
+        // Only the last release waits, and only after it closed the gate.
+        if state.closed {
+            self.idle.notify_all();
+        }
+    }
+}
+
+/// Rust struct that wraps C callbacks and implements the core AckCallback trait.
+/// The caller must keep user_data alive until the last `zerobus_stream_free`
+/// of the stream (and of every stream recreated from it) returns.
+pub(crate) struct CallbackAckCallback {
+    on_ack: Option<AckOnAckCallback>,
+    on_error: Option<AckOnErrorCallback>,
+    user_data: *mut std::ffi::c_void,
+    gate: Arc<AckGate>,
+}
+
+impl CallbackAckCallback {
+    pub(crate) fn new(
+        on_ack: Option<AckOnAckCallback>,
+        on_error: Option<AckOnErrorCallback>,
+        user_data: *mut std::ffi::c_void,
+    ) -> Self {
+        Self {
+            on_ack,
+            on_error,
+            user_data,
+            gate: Arc::new(AckGate::new()),
+        }
+    }
+
+    /// The gate that free closes for this callback.
+    pub(crate) fn gate(&self) -> &Arc<AckGate> {
+        &self.gate
+    }
+}
+
+/// The ack gate of a stream, if the FFI set an ack callback on it.
+pub(crate) fn stream_ack_gate(stream: &ZerobusStream) -> Option<&Arc<AckGate>> {
+    let callback = stream.options.ack_callback.as_ref()?;
+    callback
+        .as_any()?
+        .downcast_ref::<CallbackAckCallback>()
+        .map(|callback| callback.gate())
+}
+
+/// A gate handle that a recreate takes for the new stream. Drop releases it,
+/// so a failed or panicking recreate does not keep the gate open; `keep` hands
+/// it to the new stream instead.
+pub(crate) struct RecreateGateHandle(Option<Arc<AckGate>>);
+
+impl RecreateGateHandle {
+    /// Takes a handle on the ack gate of `stream`, if it has one.
+    pub(crate) fn acquire(stream: &ZerobusStream) -> Self {
+        let gate = stream_ack_gate(stream).cloned();
+        if let Some(gate) = &gate {
+            gate.acquire_handle();
+        }
+        Self(gate)
+    }
+
+    /// Keeps the handle for the new stream, which shares the gate.
+    pub(crate) fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for RecreateGateHandle {
+    fn drop(&mut self) {
+        if let Some(gate) = self.0.take() {
+            gate.release_handle_blocking();
+        }
+    }
+}
+
+// Safety: each stream's callback handler is a single sequential task; a stream
+// recreated from it shares this callback, so two tasks can call it at once.
+// The gate state is behind a mutex. user_data thread-safety is the caller's
+// contract (see the field docs); the raw pointer is only shared, not derefed here.
+unsafe impl Send for CallbackAckCallback {}
+unsafe impl Sync for CallbackAckCallback {}
+
+impl AckCallback for CallbackAckCallback {
+    fn on_ack(&self, offset_id: OffsetId) {
+        if let Some(cb) = self.on_ack {
+            self.gate.run(|| {
+                // Contain panics: unwinding across the FFI boundary is UB. Log
+                // rather than silently discard a panicking user callback.
+                if catch_unwind(AssertUnwindSafe(|| cb(offset_id, self.user_data))).is_err() {
+                    tracing::error!(
+                        offset_id,
+                        "ack on_ack callback panicked; contained at FFI boundary"
+                    );
+                }
+            });
+        }
+    }
+
+    fn on_error(&self, offset_id: OffsetId, error_message: &str) {
+        if let Some(cb) = self.on_error {
+            // NUL-terminated copy valid for the call; fall back on interior NUL.
+            let c_message = CString::new(error_message)
+                .unwrap_or_else(|_| CString::new("error message contained NUL byte").unwrap());
+            self.gate.run(|| {
+                // Contain panics: unwinding across the FFI boundary is UB. Log
+                // rather than silently discard a panicking user callback.
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    cb(offset_id, c_message.as_ptr(), self.user_data)
+                }));
+                if result.is_err() {
+                    tracing::error!(
+                        offset_id,
+                        "ack on_error callback panicked; contained at FFI boundary"
+                    );
+                }
+            });
+        }
+    }
+
+    fn as_any(&self) -> Option<&dyn Any> {
+        Some(self)
+    }
+}
+
+// Test-only drop observation for `CallbackAckCallback` (created internally, so
+// tests can't hold a `Weak`). `#[cfg(test)]` keeps the shipped library
+// unchanged. Counts only drops keyed to `ACK_DROP_SENTINEL_CREATE_FAIL_TESTS`,
+// so other tests' callbacks (null `user_data`) don't perturb the count.
+#[cfg(test)]
+pub(crate) static ACK_CALLBACK_DROP_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Sentinel `ack_user_data` reserved for the create-failure ack-drop tests.
+#[cfg(test)]
+pub(crate) static ACK_DROP_SENTINEL_CREATE_FAIL_TESTS: u8 = 0;
+
+#[cfg(test)]
+impl Drop for CallbackAckCallback {
+    fn drop(&mut self) {
+        if std::ptr::eq(
+            self.user_data as *const u8,
+            &ACK_DROP_SENTINEL_CREATE_FAIL_TESTS,
+        ) {
+            ACK_CALLBACK_DROP_COUNT.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
 /// Safe wrapper to validate SDK pointer
-pub(crate) fn validate_sdk_ptr<'a>(sdk: *mut CZerobusSdk) -> Result<&'a ZerobusSdk, &'static str> {
+pub(crate) fn validate_sdk_ptr(sdk: *mut CZerobusSdk) -> Result<(), &'static str> {
     if sdk.is_null() {
         return Err("SDK pointer is null");
     }
-    // Still unsafe, but centralized and validated
-    unsafe { Ok(&*(sdk as *const ZerobusSdk)) }
+    Ok(())
+}
+
+/// Borrows the bytes of one record in a batch.
+///
+/// A caller can pass a NULL pointer for an empty record (Go does this for an
+/// empty `[]byte`). `slice::from_raw_parts` needs a non-null pointer even for
+/// length 0, so an empty record returns an empty slice without reading `ptr`.
+///
+/// # Safety
+///
+/// If `len > 0`, `ptr` must point to `len` readable bytes that stay valid for `'a`.
+pub(crate) unsafe fn record_bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    if len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(ptr, len)
+    }
 }
 
 /// Safe wrapper to validate stream pointer
@@ -284,6 +849,14 @@ pub(crate) fn validate_stream_ptr_mut<'a>(
 pub(crate) fn write_error_result(result: *mut CResult, message: &str, is_retryable: bool) {
     if !result.is_null() {
         unsafe {
+            // Free any message left by a prior write before overwriting. This closes a
+            // leak on the panic path: a guarded body can populate `result` via
+            // `write_error_result` and then panic, after which `ffi_guard`'s panic arm
+            // writes again. Callers pass a zero-initialized `CResult` (error_message
+            // NULL), so the first write frees nothing.
+            if !(*result).error_message.is_null() {
+                drop(CString::from_raw((*result).error_message));
+            }
             *result = CResult {
                 success: false,
                 error_message: CString::new(message)
@@ -301,5 +874,61 @@ pub(crate) fn write_success_result(result: *mut CResult) {
         unsafe {
             *result = CResult::success();
         }
+    }
+}
+
+/// Best-effort human-readable message extracted from a caught panic payload.
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&'static str>() {
+        format!("Rust panic caught at FFI boundary: {s}")
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        format!("Rust panic caught at FFI boundary: {s}")
+    } else {
+        "Rust panic caught at FFI boundary".to_string()
+    }
+}
+
+/// Runs an FFI entry point's body, catching any panic so it cannot cross the
+/// `extern "C"` boundary. On a caught panic it writes a non-retryable error to
+/// `result` and returns `sentinel`, the function's normal failure value. Pass a
+/// null `result` for entry points that have no `CResult` out-parameter.
+pub(crate) fn ffi_guard<R>(result: *mut CResult, sentinel: R, body: impl FnOnce() -> R) -> R {
+    // AssertUnwindSafe is sound here: on a caught panic the call is abandoned
+    // and the sentinel returned, so partially-updated state is never observed.
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(value) => value,
+        Err(payload) => {
+            write_error_result(result, &panic_message(payload.as_ref()), false);
+            sentinel
+        }
+    }
+}
+
+#[cfg(test)]
+mod common_tests {
+    use super::*;
+
+    /// `intern_header_key` must keep working after its lock is poisoned by a
+    /// panic. Lives here to reach the private `HEADER_KEY_CACHE`.
+    #[test]
+    fn test_intern_header_key_recovers_from_poisoned_lock() {
+        // Poison the global mutex: lock it and panic while holding the guard.
+        let poisoned = std::thread::spawn(|| {
+            let _guard = HEADER_KEY_CACHE.lock().unwrap();
+            panic!("poison HEADER_KEY_CACHE on purpose");
+        })
+        .join();
+        assert!(poisoned.is_err(), "the spawned thread should have panicked");
+        assert!(
+            HEADER_KEY_CACHE.lock().is_err(),
+            "the lock should now be poisoned"
+        );
+
+        // Interning must still work despite the poison — no panic, correct value,
+        // and still interned (same pointer on a second call).
+        let k1 = intern_header_key("X-Poison-Recovery-Test".to_string());
+        assert_eq!(k1, "X-Poison-Recovery-Test");
+        let k2 = intern_header_key("X-Poison-Recovery-Test".to_string());
+        assert_eq!(k1.as_ptr(), k2.as_ptr());
     }
 }

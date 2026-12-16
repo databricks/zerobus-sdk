@@ -5,7 +5,7 @@ This example demonstrates record ingestion using the synchronous API with JSON s
 
 Record Type Mode: JSON
   - Records are sent as JSON-encoded strings
-  - Uses RecordType.JSON to specify JSON serialization
+  - Omitting a descriptor from TableProperties selects JSON serialization
   - Best for dynamic schemas or when working with JSON data
 
 Authentication:
@@ -18,10 +18,11 @@ Choose based on your application's architecture, not performance requirements.
 
 import json
 import logging
-import os
 import time
 
-from zerobus.sdk.shared import RecordType, StreamConfigurationOptions, TableProperties
+from example_config import required_env
+
+from zerobus.sdk.shared import StreamConfigurationOptions, TableProperties
 from zerobus.sdk.shared.headers_provider import HeadersProvider
 from zerobus.sdk.sync import ZerobusSdk
 
@@ -30,25 +31,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(level
 logger = logging.getLogger(__name__)
 
 
-# Configuration - update these with your values
-# For AWS:
-SERVER_ENDPOINT = os.getenv(
-    "ZEROBUS_SERVER_ENDPOINT",
-    "https://your-shard-id.zerobus.region.cloud.databricks.com",
-)
-UNITY_CATALOG_ENDPOINT = os.getenv("DATABRICKS_WORKSPACE_URL", "https://your-workspace.cloud.databricks.com")
-# For Azure:
-# SERVER_ENDPOINT = os.getenv(
-#     "ZEROBUS_SERVER_ENDPOINT", "https://your-shard-id.zerobus.region.azuredatabricks.net"
-# )
-# UNITY_CATALOG_ENDPOINT = os.getenv(
-#     "DATABRICKS_WORKSPACE_URL", "https://your-workspace.azuredatabricks.net"
-# )
-TABLE_NAME = os.getenv("ZEROBUS_TABLE_NAME", "catalog.schema.table")
-
-# For OAuth authentication
-CLIENT_ID = os.getenv("DATABRICKS_CLIENT_ID", "your-oauth-client-id")
-CLIENT_SECRET = os.getenv("DATABRICKS_CLIENT_SECRET", "your-oauth-client-secret")
+SERVER_ENDPOINT = required_env("ZEROBUS_SERVER_ENDPOINT")
+WORKSPACE_URL = required_env("DATABRICKS_WORKSPACE_URL")
+TABLE_NAME = required_env("ZEROBUS_TABLE_NAME")
+CLIENT_ID = required_env("DATABRICKS_CLIENT_ID")
+CLIENT_SECRET = required_env("DATABRICKS_CLIENT_SECRET")
 
 # Number of records to ingest
 NUM_RECORDS = 100
@@ -76,8 +63,9 @@ class CustomHeadersProvider(HeadersProvider):
     for custom headers (e.g., custom metadata, existing token management, etc.).
     """
 
-    def __init__(self, custom_token: str):
+    def __init__(self, custom_token: str, table_name: str):
         self.custom_token = custom_token
+        self.table_name = table_name
 
     def get_headers(self):
         """
@@ -88,33 +76,18 @@ class CustomHeadersProvider(HeadersProvider):
         """
         return [
             ("authorization", f"Bearer {self.custom_token}"),
+            ("x-databricks-zerobus-table-name", self.table_name),
             ("x-custom-header", "custom-value"),
         ]
 
 
 def main():
-    print("Starting synchronous ingestion example (Explicit JSON Mode)...")
+    print("Starting synchronous ingestion example (JSON)...")
     print("=" * 60)
-
-    # Check if credentials are configured
-    if CLIENT_ID == "your-oauth-client-id" or CLIENT_SECRET == "your-oauth-client-secret":
-        logger.error("Please set DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET environment variables")
-        logger.info("Or update the CLIENT_ID and CLIENT_SECRET values in this file")
-        return
-
-    if SERVER_ENDPOINT == "https://your-shard-id.zerobus.region.cloud.databricks.com":
-        logger.error("Please set ZEROBUS_SERVER_ENDPOINT environment variable")
-        logger.info("Or update the SERVER_ENDPOINT value in this file")
-        return
-
-    if TABLE_NAME == "catalog.schema.table":
-        logger.error("Please set ZEROBUS_TABLE_NAME environment variable")
-        logger.info("Or update the TABLE_NAME value in this file")
-        return
 
     try:
         # Step 1: Initialize the SDK
-        sdk = ZerobusSdk(SERVER_ENDPOINT, UNITY_CATALOG_ENDPOINT, application_name="my-app/1.0")
+        sdk = ZerobusSdk(SERVER_ENDPOINT, WORKSPACE_URL, application_name="my-app/1.0")
         logger.info("✓ SDK initialized")
 
         # Step 2: Define table properties
@@ -122,14 +95,13 @@ def main():
         table_properties = TableProperties(TABLE_NAME)
         logger.info(f"✓ Table properties configured for: {TABLE_NAME} (JSON mode)")
 
-        # Step 3: Create stream configuration with JSON record type
+        # Step 3: Create stream configuration
         options = StreamConfigurationOptions(
-            record_type=RecordType.JSON,
             max_inflight_records=1000,
             recovery=True,
             recovery_timeout_ms=15000,
             recovery_backoff_ms=2000,
-            recovery_retries=3,
+            recovery_retries=4,
         )
         logger.info("✓ Stream configuration created")
 
@@ -142,7 +114,7 @@ def main():
 
         # Advanced: Custom headers provider (for special use cases only)
         # Uncomment to use custom headers instead of OAuth:
-        # custom_provider = CustomHeadersProvider(custom_token="your-custom-token")
+        # custom_provider = CustomHeadersProvider("your-custom-token", TABLE_NAME)
         # stream = sdk.create_stream(
         #     CLIENT_ID, CLIENT_SECRET, table_properties, options,
         #     headers_provider=custom_provider
@@ -194,30 +166,11 @@ def main():
                     logger.info(f"  Batch {batch_num + 1}: {len(batch)} records, offset: {batch_offset}")
                     success_count += len(batch)
 
-            # ========================================================================
-            # Method 3: ingest_record_nowait() - Maximum throughput (fire-and-forget)
-            # Use when you don't need individual offsets and want maximum speed
-            # ========================================================================
-            logger.info("\n3. Using ingest_record_nowait() - fire-and-forget")
-            remaining = NUM_RECORDS - success_count
-            if remaining > 0:
-                for i in range(min(10, remaining)):
-                    idx = success_count + i
-                    record_dict = create_sample_json_record(idx)
-                    stream.ingest_record_nowait(record_dict)
-                logger.info(f"  Queued {min(10, remaining)} records (no wait for ack)")
-                success_count += min(10, remaining)
-
-            # ========================================================================
-            # Method 4: ingest_records_nowait() - Batch fire-and-forget
-            # Combines batch efficiency with fire-and-forget speed
-            # ========================================================================
-            logger.info("\n4. Using ingest_records_nowait() - batch fire-and-forget")
             remaining = NUM_RECORDS - success_count
             if remaining > 0:
                 batch = [create_sample_json_record(success_count + i) for i in range(remaining)]
-                stream.ingest_records_nowait(batch)
-                logger.info(f"  Queued {len(batch)} records in batch (no wait for ack)")
+                batch_offset = stream.ingest_records_offset(batch)
+                logger.info(f"  Remaining {len(batch)} records, offset: {batch_offset}")
                 success_count += len(batch)
 
             # ========================================================================
@@ -228,14 +181,14 @@ def main():
             # ack = stream.ingest_record(record_dict)  # Deprecated
             # offset = ack.wait_for_ack()  # Extra step needed
 
-            end_time = time.time()
-            duration_seconds = end_time - start_time
-            records_per_second = NUM_RECORDS / duration_seconds
-
             # Step 6: Flush and close the stream
             logger.info("\nFlushing stream...")
             stream.flush()
             logger.info("✓ Stream flushed")
+
+            end_time = time.time()
+            duration_seconds = end_time - start_time
+            records_per_second = NUM_RECORDS / duration_seconds
 
             stream.close()
             logger.info("✓ Stream closed")
@@ -248,7 +201,7 @@ def main():
             print(f"  Failed: {NUM_RECORDS - success_count}")
             print(f"  Duration: {duration_seconds:.2f} seconds")
             print(f"  Throughput: {records_per_second:.2f} records/sec")
-            print("  Record type: JSON (explicit)")
+            print("  Record type: JSON")
             print("=" * 60)
 
         except Exception as e:

@@ -49,7 +49,7 @@ Run from `go/`:
 
 - `make build` — Build Rust FFI lib + Go SDK
 - `make build-rust` — Build only Rust FFI layer
-- `make build-go` — Build only Go SDK (requires pre-built FFI lib)
+- `make build-go` — Build Rust FFI (via `build-rust`) then the Go SDK
 - `make test` — Run tests
 - `make lint` — go vet + cargo clippy
 - `make fmt` — gofmt + cargo fmt
@@ -63,6 +63,7 @@ This is the most memory-management-sensitive wrapper. Key considerations:
 - **Opaque pointers**: Go holds `unsafe.Pointer` to Rust-allocated `CZerobusSdk` / `CZerobusStream`. Rust owns the memory.
 - **Explicit free required**: `zerobus_sdk_free()`, `zerobus_stream_free()`, `zerobus_arrow_stream_free()`.
 - **Finalizers**: Both `ZerobusSdk` and `ZerobusStream` register `runtime.SetFinalizer` for GC-triggered cleanup, but explicit `Free()`/`Close()` is preferred for deterministic resource release.
+- **`runtime.KeepAlive`**: a method that reads `s.ptr` (or `st.ptr`) and passes it to an FFI call must call `runtime.KeepAlive` on the receiver after the call. Otherwise the receiver is unreachable during the call, and its finalizer can free the native object while Rust still uses it. Never store a native pointer apart from its owner (as `RecordAck` once did); hold the owner instead.
 - **Error strings**: C-allocated error messages (`CResult.error_message`) must be freed via `zerobus_free_error_message()` after converting to Go string with `C.GoString()`.
 
 ### Memory pinning (critical)
@@ -73,18 +74,40 @@ Go's GC can relocate heap objects. When passing Go memory to C:
 - **Never remove `runtime.Pinner` calls** — doing so causes "cgo argument has Go pointer to unpinned Go pointer" panics.
 - Requires Go 1.21+ (the `runtime.Pinner` API).
 
-### Handle registry for callbacks
+### Handle ownership for callbacks
 
 When using custom `HeadersProvider` (instead of default OAuth):
 - A `cgo.Handle` wraps the Go interface value and prevents GC collection.
-- Handles are stored in `streamHandleRegistry` (mutex-protected map, keyed by stream pointer).
-- **Cleanup sequence**: lock registry → delete handle → remove from map → unlock → free C stream.
+- The handle stays a `C.uintptr_t` on the Go side. Only the C stubs in the cgo preambles
+  convert it to and from the FFI's `void* user_data`: a handle held in a pointer-typed Go
+  variable can make the runtime throw `invalid pointer found on stack`.
+- The handle is passed to the FFI as `user_data`, and its **ownership is handed to
+  the FFI** along with a `free_user_data` destroy callback (`goFreeHeadersProvider`).
+  The FFI invokes it exactly once on every path — on success after any in-flight
+  `get_headers` returns, and on a failed create before returning — and that is where
+  `handle.Delete()` runs. The Go side must therefore **never** call `handle.Delete()`
+  itself, not even when create fails; doing so would double-delete the `cgo.Handle`
+  (panic).
+- This replaces the older per-stream handle registry: freeing the handle on `close()`
+  could race a recovery `get_headers` still running on a worker thread (use-after-free).
 - Leaking a handle leaks the Go `HeadersProvider` object and any resources it holds.
+- `CreateStreamWithFederatedToken` / `CreateArrowStreamWithFederatedToken` follow the same
+  contract: each create wraps the `*FederatedToken` in a new `cgo.Handle`, and the FFI releases
+  it via `goFreeIdpTokenSupplier`.
+- Everything a callback hands the FFI to free is allocated by the FFI: strings
+  (`CIdpToken`, `CHeader` keys and values, error messages) with `ffiCString` /
+  `ffiErrorCString` (`zerobus_alloc_cstring`), and the header array with
+  `zerobus_alloc_header_array`. Never `C.CString` or `C.malloc`: on Windows the two
+  heaps can differ. `ffiCString` returns nil for a NUL byte, which is an error, not a
+  truncated value. A header error message must never be nil (nil reads as success), so use
+  `ffiErrorCString`.
+- Both callbacks recover panics (`callHeadersProvider`, `callIdpTokenSupplier`), so
+  none unwinds into Rust.
 
 ### Arrow batch cleanup
 
 - `zerobus_arrow_free_batch_array()` must be called after reading unacknowledged batches.
-- Same handle registry pattern applies for Arrow streams with custom headers.
+- Arrow streams with custom headers use the same FFI-owned handle destroy path.
 
 ## Breaking change rules
 
@@ -103,7 +126,7 @@ Public API is everything exported (capitalized) in the `go/` package:
 
 ## Thread safety
 
-Go SDK is safe for concurrent use from multiple goroutines. Internal synchronization handles concurrent `Ingest` calls. The handle registry uses a mutex.
+Go SDK is safe for concurrent use from multiple goroutines. Internal synchronization handles concurrent `Ingest` calls.
 
 ## Changelog and documentation
 
@@ -115,8 +138,10 @@ Go SDK is safe for concurrent use from multiple goroutines. Internal synchroniza
 ## Release
 
 - Version source: git tag only (no version file in Go).
-- Tag: `go/v<semver>` → triggers `release-go.yml` → creates git tag. Go modules are resolved via git, no artifact upload needed.
-- The Go SDK links pre-built static FFI libraries from `go/lib/`. An FFI release (`ffi/v*`) must happen first if Rust FFI code changed, and the updated `.a` files must be committed to `go/lib/` before the Go release.
+- Dispatch `release-go.yml` (`workflow_dispatch`) on the version-bump branch. It builds FFI archives from `rust/` and uploads `go-lib-*` artifacts; it does not create a tag, and pushing `go/v*` does not start it. Commit the `.a` files into `go/lib/` on that branch, merge, then create the signed `go/v<semver>` tag once on the merge commit.
+- Go modules resolve via git (pkg.go.dev needs no registry upload). The tagged commit is the module, so `go/lib/` must already be in git before the tag. Never move a `go/v*` tag (Go checksum database).
+- The publisher Go job scans and uploads `go-libs-scanned`. It is not the source of the tagged libs and does not cut a GitHub Release.
+- Do not wait on an `ffi/v*` GitHub Release. That release is for C++/FFI consumers; Go rebuilds FFI from `rust/` on the version-bump branch.
 - On version bump PR: move `NEXT_CHANGELOG.md` contents to `CHANGELOG.md`, reset `NEXT_CHANGELOG.md`.
 
 ## Config

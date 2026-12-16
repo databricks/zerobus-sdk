@@ -11,9 +11,9 @@ The tool is **packaged within the Zerobus SDK JAR**, so users can run it directl
 ## Features
 
 - Fetches table schema directly from Unity Catalog
-- Supports all standard Delta data types
+- Supports scalar Delta types plus ARRAY and MAP
 - Generates proto2 format files
-- Handles complex types (arrays and maps)
+- Handles ARRAY and MAP columns (STRUCT / nested messages are not generated)
 - Uses OAuth 2.0 client credentials authentication
 - No external dependencies beyond Java standard library
 - Packaged in SDK JAR for easy distribution
@@ -21,11 +21,15 @@ The tool is **packaged within the Zerobus SDK JAR**, so users can run it directl
 ## Requirements
 
 - Java 8 or higher
-- Zerobus SDK JAR (built with `mvn package`)
+- Zerobus SDK JAR (built with `mvn package -Dzerobus.skipNativeLibCheck=true`)
 - OAuth client ID and client secret with access to Unity Catalog
-- Access to a Unity Catalog endpoint
+- Access to a Databricks workspace with Unity Catalog
 
 ## Usage
+
+Use the workspace URL from the
+[connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for `--uc-endpoint`.
 
 ### Method 1: Using the Helper Script (Recommended for Development)
 
@@ -33,11 +37,11 @@ If you have the SDK source repository:
 
 ```bash
 # First, build the SDK JAR
-mvn package
+mvn package -Dzerobus.skipNativeLibCheck=true
 
 # Then run the tool
 ./tools/generate_proto.sh \
-  --uc-endpoint "https://your-workspace.cloud.databricks.com" \
+  --uc-endpoint "<your-databricks-workspace-url>" \
   --client-id "your-client-id" \
   --client-secret "your-client-secret" \
   --table "catalog.schema.table_name" \
@@ -51,9 +55,9 @@ If you have downloaded the SDK JAR without the source code:
 
 ```bash
 # Using the shaded JAR (includes all dependencies)
-java -cp databricks-zerobus-ingest-sdk-0.1.0-jar-with-dependencies.jar \
+java -cp zerobus-ingest-sdk-1.4.0-jar-with-dependencies.jar \
   com.databricks.zerobus.tools.GenerateProto \
-  --uc-endpoint "https://your-workspace.cloud.databricks.com" \
+  --uc-endpoint "<your-databricks-workspace-url>" \
   --client-id "your-client-id" \
   --client-secret "your-client-secret" \
   --table "catalog.schema.table_name" \
@@ -65,8 +69,8 @@ Or, if the JAR has a Main-Class manifest entry (which it does):
 
 ```bash
 # Even simpler - just use -jar flag
-java -jar databricks-zerobus-ingest-sdk-0.1.0-jar-with-dependencies.jar \
-  --uc-endpoint "https://your-workspace.cloud.databricks.com" \
+java -jar zerobus-ingest-sdk-1.4.0-jar-with-dependencies.jar \
+  --uc-endpoint "<your-databricks-workspace-url>" \
   --client-id "your-client-id" \
   --client-secret "your-client-secret" \
   --table "catalog.schema.table_name" \
@@ -78,7 +82,7 @@ java -jar databricks-zerobus-ingest-sdk-0.1.0-jar-with-dependencies.jar \
 
 | Argument | Required | Description |
 |----------|----------|-------------|
-| `--uc-endpoint` | Yes | Unity Catalog endpoint URL (e.g., `https://your-workspace.cloud.databricks.com`) |
+| `--uc-endpoint` | Yes | Databricks workspace URL used for Unity Catalog |
 | `--client-id` | Yes | OAuth client ID for authentication |
 | `--client-secret` | Yes | OAuth client secret for authentication |
 | `--table` | Yes | Full table name in format `catalog.schema.table_name` |
@@ -103,6 +107,8 @@ The tool automatically maps Delta/Unity Catalog types to Protocol Buffer types:
 | `ARRAY<type>` | `repeated type` |
 | `MAP<key_type, value_type>` | `map<key_type, value_type>` |
 
+`STRUCT` columns are not generated. The tool throws `Unsupported column type` for them; map those fields by hand if needed.
+
 ## Examples
 
 ### Basic Usage
@@ -111,8 +117,8 @@ Generate a proto file for a simple table:
 
 **From the SDK JAR:**
 ```bash
-java -jar databricks-zerobus-ingest-sdk-0.1.0-jar-with-dependencies.jar \
-  --uc-endpoint "https://myworkspace.cloud.databricks.com" \
+java -jar zerobus-ingest-sdk-1.4.0-jar-with-dependencies.jar \
+  --uc-endpoint "<your-databricks-workspace-url>" \
   --client-id "abc123" \
   --client-secret "secret123" \
   --table "my_catalog.my_schema.users" \
@@ -122,7 +128,7 @@ java -jar databricks-zerobus-ingest-sdk-0.1.0-jar-with-dependencies.jar \
 **Or, if you have the source repository:**
 ```bash
 ./tools/generate_proto.sh \
-  --uc-endpoint "https://myworkspace.cloud.databricks.com" \
+  --uc-endpoint "<your-databricks-workspace-url>" \
   --client-id "abc123" \
   --client-secret "secret123" \
   --table "my_catalog.my_schema.users" \
@@ -147,8 +153,8 @@ message users {
 Specify a custom message name:
 
 ```bash
-java -jar databricks-zerobus-ingest-sdk-0.1.0-jar-with-dependencies.jar \
-  --uc-endpoint "https://myworkspace.cloud.databricks.com" \
+java -jar zerobus-ingest-sdk-1.4.0-jar-with-dependencies.jar \
+  --uc-endpoint "<your-databricks-workspace-url>" \
   --client-id "abc123" \
   --client-secret "secret123" \
   --table "my_catalog.my_schema.events" \
@@ -161,8 +167,8 @@ java -jar databricks-zerobus-ingest-sdk-0.1.0-jar-with-dependencies.jar \
 The tool handles complex types like arrays and maps:
 
 ```bash
-java -jar databricks-zerobus-ingest-sdk-0.1.0-jar-with-dependencies.jar \
-  --uc-endpoint "https://myworkspace.cloud.databricks.com" \
+java -jar zerobus-ingest-sdk-1.4.0-jar-with-dependencies.jar \
+  --uc-endpoint "<your-databricks-workspace-url>" \
   --client-id "abc123" \
   --client-secret "secret123" \
   --table "my_catalog.my_schema.products" \
@@ -205,11 +211,15 @@ After generating the `.proto` file:
    ```
 3. Use the generated Java classes with the Zerobus SDK:
    ```java
-   TableProperties<YourMessage> tableProperties =
-       new TableProperties<>("catalog.schema.table", YourMessage.getDefaultInstance());
-
-   ZerobusStream<YourMessage> stream = sdk.createStream(
-       tableProperties, clientId, clientSecret).join();
+   try (ZerobusProtoStream stream = sdk.streamBuilder()
+           .table("catalog.schema.table")
+           .oauth(clientId, clientSecret)
+           .compiledProto(YourMessage.getDescriptor().toProto())
+           .build()
+           .join()) {
+       stream.ingestRecordOffset(record);
+       stream.flush();
+   }
    ```
 
 ## Troubleshooting
@@ -236,14 +246,14 @@ If you encounter unsupported type errors:
 
 ## Distribution
 
-The tool is distributed as part of the Zerobus SDK JAR. When you download or build the SDK, the `GenerateProto` tool is automatically included in the shaded JAR file (`databricks-zerobus-ingest-sdk-*-jar-with-dependencies.jar`).
+The tool is distributed as part of the Zerobus SDK JAR. When you download or build the SDK, the `GenerateProto` tool is automatically included in the shaded JAR file (`zerobus-ingest-sdk-*-jar-with-dependencies.jar`).
 
 Users can run the tool directly from the JAR without needing access to the source code:
 
 ```bash
-# Download the SDK JAR (or build it with mvn package)
+# Download the SDK JAR (or build it with mvn package -Dzerobus.skipNativeLibCheck=true)
 # Then simply run:
-java -jar databricks-zerobus-ingest-sdk-0.1.0-jar-with-dependencies.jar \
+java -jar zerobus-ingest-sdk-1.4.0-jar-with-dependencies.jar \
   --uc-endpoint "..." \
   --client-id "..." \
   --client-secret "..." \

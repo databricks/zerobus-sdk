@@ -36,6 +36,7 @@ typedef struct CHeaders {
 } CHeaders;
 
 typedef CHeaders (*HeadersProviderCallback)(void *user_data);
+typedef void (*HeadersProviderFreeCallback)(void *user_data);
 
 // Arrow stream opaque handle.
 typedef struct CArrowStream { uint8_t _private[0]; } CArrowStream;
@@ -62,8 +63,10 @@ typedef struct CArrowBatchArray {
     uintptr_t  count;
 } CArrowBatchArray;
 
-// Forward declare the Go-exported headers callback (defined in ffi.go).
-extern void goGetHeaders(void *userData, CHeader **headers, uintptr_t *count, char **error);
+// Forward declare the Go-exported callbacks (defined in ffi.go).
+// They take the cgo.Handle as an integer; see ffi.go.
+extern void goGetHeaders(uintptr_t handle, CHeader **headers, uintptr_t *count, char **error);
+extern void goFreeHeadersProvider(uintptr_t handle);
 
 // C callback wrapper for arrow streams — calls the same Go function as the
 // regular stream callback. We define it here as a static so it exists in this
@@ -72,7 +75,7 @@ static CHeaders cArrowHeadersCallback(void *userData) {
     CHeader   *headers = NULL;
     uintptr_t  count   = 0;
     char      *error   = NULL;
-    goGetHeaders(userData, &headers, &count, &error);
+    goGetHeaders((uintptr_t)userData, &headers, &count, &error);
     CHeaders result;
     result.headers       = headers;
     result.count         = count;
@@ -80,8 +83,10 @@ static CHeaders cArrowHeadersCallback(void *userData) {
     return result;
 }
 
-static HeadersProviderCallback getArrowHeadersCallback() {
-    return (HeadersProviderCallback)cArrowHeadersCallback;
+// Same as ffi.go's cFreeHeadersProvider; a distinct static keeps this
+// translation unit self-contained.
+static void cArrowFreeHeadersProvider(void *userData) {
+    goFreeHeadersProvider((uintptr_t)userData);
 }
 
 // Arrow FFI function declarations.
@@ -102,8 +107,78 @@ extern CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(
     uintptr_t schema_ipc_len,
     HeadersProviderCallback headers_callback,
     void *user_data,
+    HeadersProviderFreeCallback free_user_data,
     const CArrowStreamConfigurationOptions *options,
     CResult *result);
+
+// External-IdP token federation (see ffi.go for the callback contract).
+typedef struct CIdpToken {
+    char *token;
+    char *error_message;
+    bool is_retryable;
+} CIdpToken;
+
+typedef CIdpToken (*IdpTokenSupplierCallback)(void *user_data);
+
+extern void goGetIdpToken(uintptr_t handle, char **token, char **error, bool *isRetryable);
+extern void goFreeIdpTokenSupplier(uintptr_t handle);
+
+// Distinct statics from ffi.go's so the two translation units do not conflict.
+static CIdpToken cArrowIdpTokenCallback(void *userData) {
+    CIdpToken result;
+    result.token = NULL;
+    result.error_message = NULL;
+    result.is_retryable = false;
+    goGetIdpToken((uintptr_t)userData, &result.token, &result.error_message, &result.is_retryable);
+    return result;
+}
+
+static void cArrowFreeIdpTokenSupplier(void *userData) {
+    goFreeIdpTokenSupplier((uintptr_t)userData);
+}
+
+extern CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(
+    CZerobusSdk *sdk,
+    const char *table_name,
+    const uint8_t *schema_ipc_bytes,
+    uintptr_t schema_ipc_len,
+    IdpTokenSupplierCallback idp_token_callback,
+    void *user_data,
+    HeadersProviderFreeCallback free_user_data,
+    const char *client_id,
+    const char *cache_identity,
+    const CArrowStreamConfigurationOptions *options,
+    CResult *result);
+
+// Each wrapper takes the cgo.Handle as an integer and passes it as user_data.
+static CArrowStream *createArrowStreamWithHeadersProvider(
+    CZerobusSdk *sdk,
+    const char *table_name,
+    const uint8_t *schema_ipc_bytes,
+    uintptr_t schema_ipc_len,
+    uintptr_t handle,
+    const CArrowStreamConfigurationOptions *options,
+    CResult *result) {
+    return zerobus_sdk_create_arrow_stream_with_headers_provider(
+        sdk, table_name, schema_ipc_bytes, schema_ipc_len,
+        cArrowHeadersCallback, (void *)handle, cArrowFreeHeadersProvider, options, result);
+}
+
+static CArrowStream *createArrowStreamWithFederatedToken(
+    CZerobusSdk *sdk,
+    const char *table_name,
+    const uint8_t *schema_ipc_bytes,
+    uintptr_t schema_ipc_len,
+    uintptr_t handle,
+    const char *client_id,
+    const char *cache_identity,
+    const CArrowStreamConfigurationOptions *options,
+    CResult *result) {
+    return zerobus_sdk_create_arrow_stream_with_federated_token(
+        sdk, table_name, schema_ipc_bytes, schema_ipc_len,
+        cArrowIdpTokenCallback, (void *)handle, cArrowFreeIdpTokenSupplier,
+        client_id, cache_identity, options, result);
+}
 
 extern void    zerobus_arrow_stream_free(CArrowStream *stream);
 extern int64_t zerobus_arrow_stream_ingest_batch(CArrowStream *stream, const uint8_t *ipc_bytes, uintptr_t ipc_len, CResult *result);
@@ -113,7 +188,6 @@ extern bool    zerobus_arrow_stream_close(CArrowStream *stream, CResult *result)
 extern CArrowBatchArray zerobus_arrow_stream_get_unacked_batches(CArrowStream *stream, CResult *result);
 extern void    zerobus_arrow_free_batch_array(CArrowBatchArray array);
 extern bool    zerobus_arrow_stream_is_closed(CArrowStream *stream);
-extern CArrowStreamConfigurationOptions zerobus_arrow_get_default_config(void);
 
 // Shared cleanup helper (from ffi.go's translation unit).
 extern void zerobus_free_error_message(char *message);
@@ -121,16 +195,7 @@ extern void zerobus_free_error_message(char *message);
 import "C"
 import (
 	"runtime"
-	"runtime/cgo"
-	"sync"
 	"unsafe"
-)
-
-// arrowStreamHandleRegistry holds cgo.Handles for arrow streams created with a
-// custom headers provider so the Go object stays alive for the stream lifetime.
-var (
-	arrowStreamHandleRegistry   = make(map[unsafe.Pointer]cgo.Handle)
-	arrowStreamHandleRegistryMu sync.Mutex
 )
 
 // arrowFfiResult converts a C.CResult (from this translation unit) to a Go error.
@@ -154,8 +219,9 @@ func arrowFfiResult(cres C.CResult) error {
 // convertArrowConfigToC converts Go arrow config to the C representation.
 // Zero-valued fields fall back to defaults.
 func convertArrowConfigToC(opts *ArrowStreamConfigurationOptions) C.CArrowStreamConfigurationOptions {
+	// Go owns its defaults so they don't change when the bundled FFI library is rebuilt.
 	if opts == nil {
-		return C.zerobus_arrow_get_default_config()
+		opts = DefaultArrowStreamConfigurationOptions()
 	}
 	d := DefaultArrowStreamConfigurationOptions()
 
@@ -194,12 +260,12 @@ func convertArrowConfigToC(opts *ArrowStreamConfigurationOptions) C.CArrowStream
 	// Map Go IPCCompressionType to the C wire values: -1=None, 0=LZ4, 1=Zstd.
 	var ipcCompression int32
 	switch opts.IPCCompression {
+	case IPCCompressionNone:
+		ipcCompression = -1
 	case IPCCompressionLZ4Frame:
 		ipcCompression = 0
-	case IPCCompressionZstd:
+	default: // IPCCompressionDefault, IPCCompressionZstd
 		ipcCompression = 1
-	default: // IPCCompressionDefault, IPCCompressionNone
-		ipcCompression = -1
 	}
 
 	// Map Go stream_paused_max_wait_time_ms: nil → -1 (wait full server duration).
@@ -279,44 +345,83 @@ func sdkCreateArrowStreamWithHeadersProvider(
 	cSchema := (*C.uint8_t)(unsafe.SliceData(schemaIpcBytes))
 	pinner.Pin(cSchema)
 
-	handle := cgo.NewHandle(headersProvider)
-	handlePtr := *(*unsafe.Pointer)(unsafe.Pointer(&handle))
+	// Hand the provider handle's ownership to the FFI; it is released via
+	// goFreeHeadersProvider once the core is done with it (see ffi.go).
+	handle := newHeadersProviderHandle(headersProvider)
 
 	cOpts := convertArrowConfigToC(options)
 	var cres C.CResult
-	ptr := C.zerobus_sdk_create_arrow_stream_with_headers_provider(
+	ptr := C.createArrowStreamWithHeadersProvider(
 		(*C.CZerobusSdk)(sdkPtr),
 		cTableName,
 		cSchema,
 		C.uintptr_t(len(schemaIpcBytes)),
-		C.getArrowHeadersCallback(),
-		handlePtr,
+		handle,
 		&cOpts,
 		&cres,
 	)
 	if ptr == nil {
-		handle.Delete()
+		// The FFI owns the handle once create is called and releases it via
+		// goFreeHeadersProvider on every path — including this failure — so we
+		// must NOT delete it here (that would double-free the handle).
 		return nil, arrowFfiResult(cres)
 	}
-
-	arrowStreamHandleRegistryMu.Lock()
-	arrowStreamHandleRegistry[unsafe.Pointer(ptr)] = handle
-	arrowStreamHandleRegistryMu.Unlock()
 
 	return unsafe.Pointer(ptr), nil
 }
 
-// arrowStreamFree frees an Arrow Flight stream and its associated handle.
+// sdkCreateArrowStreamWithFederatedToken creates an Arrow Flight stream
+// authenticated by external-IdP token federation.
+func sdkCreateArrowStreamWithFederatedToken(
+	sdkPtr unsafe.Pointer,
+	tableName string,
+	schemaIpcBytes []byte,
+	token *FederatedToken,
+	options *ArrowStreamConfigurationOptions,
+) (unsafe.Pointer, error) {
+	cTableName := C.CString(tableName)
+	defer C.free(unsafe.Pointer(cTableName))
+	var cClientID *C.char
+	if token.clientID != "" {
+		cClientID = C.CString(token.clientID)
+		defer C.free(unsafe.Pointer(cClientID))
+	}
+	cCacheIdentity := C.CString(token.cacheIdentity)
+	defer C.free(unsafe.Pointer(cCacheIdentity))
+
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
+
+	cSchema := (*C.uint8_t)(unsafe.SliceData(schemaIpcBytes))
+	pinner.Pin(cSchema)
+
+	cOpts := convertArrowConfigToC(options)
+	var cres C.CResult
+	ptr := C.createArrowStreamWithFederatedToken(
+		(*C.CZerobusSdk)(sdkPtr),
+		cTableName,
+		cSchema,
+		C.uintptr_t(len(schemaIpcBytes)),
+		newFederatedTokenHandle(token),
+		cClientID,
+		cCacheIdentity,
+		&cOpts,
+		&cres,
+	)
+	if ptr == nil {
+		// The FFI released the handle on this failure path; do not delete it.
+		return nil, arrowFfiResult(cres)
+	}
+
+	return unsafe.Pointer(ptr), nil
+}
+
+// arrowStreamFree frees an Arrow Flight stream. The provider handle (if any) is
+// released by the FFI via goFreeHeadersProvider, not here.
 func arrowStreamFree(ptr unsafe.Pointer) {
 	if ptr == nil {
 		return
 	}
-	arrowStreamHandleRegistryMu.Lock()
-	if handle, ok := arrowStreamHandleRegistry[ptr]; ok {
-		handle.Delete()
-		delete(arrowStreamHandleRegistry, ptr)
-	}
-	arrowStreamHandleRegistryMu.Unlock()
 	C.zerobus_arrow_stream_free((*C.CArrowStream)(ptr))
 }
 

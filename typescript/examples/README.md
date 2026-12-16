@@ -7,7 +7,8 @@ This directory contains examples demonstrating how to use the Zerobus TypeScript
 - [Overview](#overview)
 - [JSON Examples](json/README.md)
 - [Protocol Buffers Examples](proto/README.md)
-- [Arrow Flight Examples](arrow/README.md) (Beta)
+- [Arrow Flight Examples](arrow/README.md)
+- [Avro Examples](avro/README.md)
 - [Prerequisites](#prerequisites)
 - [Common Code Patterns](#common-code-patterns)
 - [API Styles](#api-styles)
@@ -16,12 +17,13 @@ This directory contains examples demonstrating how to use the Zerobus TypeScript
 
 ## Overview
 
-The SDK supports three serialization formats and two ingestion methods:
+The SDK supports four serialization formats and two ingestion methods:
 
 **Serialization Formats:**
 - **[JSON](json/README.md)** - Simpler, no schema generation required. Great for getting started.
 - **[Protocol Buffers](proto/README.md)** - Type-safe with compile-time validation. Better for production.
-- **[Arrow Flight](arrow/README.md)** - High-performance columnar format for analytics. **(Beta)** API is stabilising but may still change before reaching GA.
+- **[Arrow Flight](arrow/README.md)** - High-performance columnar format for analytics.
+- **[Avro](avro/README.md)** *(Beta)* - Row-oriented encoding against a writer schema; object encoding uses the optional `avsc` dependency.
 
 **Ingestion Methods:**
 - **Single-record** (`ingestRecordOffset`) - Ingest records one at a time
@@ -33,6 +35,7 @@ The SDK supports three serialization formats and two ingestion methods:
 |---------|--------|--------|--------|
 | [JSON Single](json/README.md#single-record-example) | JSON | Single-record | `npm run example:json:single` |
 | [JSON Batch](json/README.md#batch-example) | JSON | Batch | `npm run example:json:batch` |
+| [JSON PAT](json/README.md#personal-access-token-example-private-preview) *(Private Preview)* | JSON | Single-record, personal access token auth | `npm run example:json:pat` |
 | [Proto Single](proto/README.md#single-record-example) | Protocol Buffers | Single-record | `npm run example:proto:single` |
 | [Proto Batch](proto/README.md#batch-example) | Protocol Buffers | Batch | `npm run example:proto:batch` |
 | [Arrow](arrow/README.md) | Arrow Flight | Multi-row batches in a loop | `npm run example:arrow` |
@@ -61,16 +64,29 @@ CREATE TABLE catalog.schema.air_quality (
    - `MODIFY` - Write data to the table
    - `USE CATALOG` and `USE SCHEMA` - Access catalog and schema
 
+For the personal access token example (Private Preview), the user who owns the PAT needs the
+same Unity Catalog grants on the table as the service principal (`USE CATALOG`,
+`USE SCHEMA`, `SELECT`, `MODIFY`).
+
 ### 3. Configure Environment Variables
 
-Set the following environment variables:
+Set the following environment variables. See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for the endpoint and workspace URL formats on each cloud:
 
 ```bash
-export ZEROBUS_SERVER_ENDPOINT="https://workspace-id.zerobus.region.cloud.databricks.com"
-export DATABRICKS_WORKSPACE_URL="https://your-workspace.cloud.databricks.com"
+export ZEROBUS_SERVER_ENDPOINT="<your-zerobus-server-endpoint>"
+export DATABRICKS_WORKSPACE_URL="<your-databricks-workspace-url>"
 export ZEROBUS_TABLE_NAME="catalog.schema.air_quality"
 export DATABRICKS_CLIENT_ID="your-client-id"
 export DATABRICKS_CLIENT_SECRET="your-client-secret"
+```
+
+The personal access token example (Private Preview) reads `DATABRICKS_TOKEN` instead of
+the client ID and secret. Create the token with the `zerobus` API scope in the workspace
+that the Zerobus endpoint belongs to:
+
+```bash
+export DATABRICKS_TOKEN="your-personal-access-token"
 ```
 
 ## Common Code Patterns
@@ -80,7 +96,7 @@ All examples follow the same general flow:
 ### 1. Initialize SDK
 
 ```typescript
-const sdk = new ZerobusSdk(SERVER_ENDPOINT, DATABRICKS_WORKSPACE_URL);
+const sdk = new ZerobusSdk(SERVER_ENDPOINT, WORKSPACE_URL);
 ```
 
 ### 2. Configure Table Properties
@@ -88,7 +104,7 @@ const sdk = new ZerobusSdk(SERVER_ENDPOINT, DATABRICKS_WORKSPACE_URL);
 **JSON:**
 ```typescript
 const tableProperties: TableProperties = {
-    tableName: TABLE_NAME
+    tableName: TABLE_NAME,
     // No descriptor needed for JSON
 };
 ```
@@ -125,9 +141,13 @@ const stream = await sdk.createStream(
 
 ### 5. Ingest and Acknowledge
 
+Queue records, then flush once. Immediate `waitForOffset` after a single ingest is a low-volume confirmation pattern, not the default.
+
 ```typescript
-const offset = await stream.ingestRecordOffset(data);
-await stream.waitForOffset(offset);
+for (const record of records) {
+    await stream.ingestRecordOffset(record);
+}
+await stream.flush();
 ```
 
 ### 6. Close Stream
@@ -150,9 +170,10 @@ Both methods return `Promise<bigint>`, but the key difference is **when** the pr
 **Offset-based (Recommended):**
 ```typescript
 // Promise resolves immediately with offset (doesn't wait for server ack)
-const offset = await stream.ingestRecordOffset(data);
-// Do other work, then wait for acknowledgment when needed
-await stream.waitForOffset(offset);
+for (const record of records) {
+    await stream.ingestRecordOffset(record);
+}
+await stream.flush();
 ```
 
 **Future-based (Deprecated):**
@@ -196,6 +217,6 @@ if (offset !== null) {
 | **Performance** | Text-based | Efficient binary encoding | High-performance columnar |
 | **Flexibility** | Easy to modify | Schema changes require regeneration | Dynamic schema |
 | **Best For** | Prototyping, simple use cases | Production, high-throughput | Analytics, data science |
-| **Status** | Stable | Stable | Beta |
+| **Status** | Stable | Stable | Stable |
 
-**Recommendation:** Start with JSON for quick prototyping, then migrate to Protocol Buffers for production row-oriented workloads. Arrow Flight (Beta) is suitable for analytics and columnar workloads; the API is stabilising but may still change before reaching GA.
+**Recommendation:** Start with JSON for quick prototyping, then migrate to Protocol Buffers for production row-oriented workloads. Arrow Flight is suitable for analytics and columnar workloads.

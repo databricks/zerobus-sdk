@@ -1,21 +1,40 @@
 //! Arrow Flight FFI surface.
 
+use crate::arrow_c_data::{CArrowArray, CArrowSchema};
 use crate::common::*;
-use arrow_ipc::{reader::StreamReader, writer::StreamWriter, CompressionType};
+use crate::federated::{federated_auth, CallbackIdpTokenSupplier, IdpTokenSupplierCallback};
+use crate::stream::clone_sdk_arc;
+use arrow_ipc::{reader::StreamReader, writer::StreamWriter};
 use bytes::Bytes;
-use databricks_zerobus_ingest_sdk::{
-    HeadersProvider, RecordBatch, StreamBuilder, ZerobusArrowStream, ZerobusError, ZerobusResult,
+use databricks_zerobus_ingest_sdk::internal::arrow_c_data::{
+    import_c_data_record_batch, FFI_ArrowArray, FFI_ArrowSchema,
 };
-use std::ffi::CString;
+use databricks_zerobus_ingest_sdk::internal::{
+    abort_arrow_stream_and_wait, arrow_stream_has_ingested_c_data,
+    mark_arrow_stream_c_data_ingested,
+};
+use databricks_zerobus_ingest_sdk::{
+    ArrowCompression, HeadersProvider, RecordBatch, StreamBuilder, ZerobusArrowStream,
+    ZerobusError, ZerobusResult,
+};
 use std::os::raw::c_char;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::thread;
+use std::time::Duration;
+use tracing::{error, warn};
 
 // ============================================================================
 // Arrow Flight FFI
 // ============================================================================
 
+const ARROW_STREAM_SHUTDOWN_WARNING_AFTER: Duration = Duration::from_secs(30);
+
 /// Opaque handle for an Arrow Flight stream.
+///
+/// FFI pointers are `Box<ZerobusArrowStream>` addresses cast to this type.
+/// Creation, validation, test-hook casts, and `Box::from_raw` must stay coupled.
 #[repr(C)]
 pub struct CArrowStream {
     _private: [u8; 0],
@@ -37,16 +56,18 @@ pub struct CArrowStreamConfigurationOptions {
     pub connection_timeout_ms: u64,
     /// -1 = None, 0 = LZ4_FRAME, 1 = ZSTD
     pub ipc_compression: i32,
-    /// Maximum time in milliseconds to wait during graceful stream close.
-    /// -1 = None (wait full server duration), 0 = immediate recovery, >0 = wait up to min(this, server_duration).
+    /// Maximum acknowledgment wait in milliseconds during graceful stream close.
+    /// -1 = use the available server grace period, 0 = no ACK wait, >0 = capped ACK wait.
+    /// Bounded transport cleanup still runs with 0; very short server grace periods get a
+    /// best-effort local cleanup window even if the server may already have hard-closed.
     pub stream_paused_max_wait_time_ms: i64,
 }
 
-fn c_to_compression(value: i32) -> Option<CompressionType> {
+fn c_to_compression(value: i32) -> ArrowCompression {
     match value {
-        0 => Some(CompressionType::LZ4_FRAME),
-        1 => Some(CompressionType::ZSTD),
-        _ => None,
+        0 => ArrowCompression::IpcLz4,
+        1 => ArrowCompression::IpcZstd,
+        _ => ArrowCompression::Uncompressed,
     }
 }
 
@@ -134,7 +155,7 @@ fn apply_c_arrow_stream_options<'a>(
         .server_lack_of_ack_timeout_ms(c.server_lack_of_ack_timeout_ms)
         .flush_timeout_ms(c.flush_timeout_ms)
         .connection_timeout_ms(c.connection_timeout_ms)
-        .ipc_compression(c_to_compression(c.ipc_compression))
+        .compression(c_to_compression(c.ipc_compression))
         .stream_paused_max_wait_time_ms(c_to_stream_paused_ms(c.stream_paused_max_wait_time_ms))
 }
 
@@ -155,56 +176,73 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
     options: *const CArrowStreamConfigurationOptions,
     result: *mut CResult,
 ) -> *mut CArrowStream {
-    let sdk_ref = match validate_sdk_ptr(sdk) {
-        Ok(s) => s,
-        Err(msg) => {
-            write_error_result(result, msg, false);
-            return ptr::null_mut();
+    ffi_guard(result, ptr::null_mut(), move || {
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
+            Err(msg) => {
+                write_error_result(result, msg, false);
+                return ptr::null_mut();
+            }
+        };
+
+        let res = RUNTIME.block_on(async {
+            let table_name_str =
+                unsafe { c_str_to_string(table_name).map_err(|e| (e.to_string(), false))? };
+            let client_id_str =
+                unsafe { c_str_to_string(client_id).map_err(|e| (e.to_string(), false))? };
+            let client_secret_str =
+                unsafe { c_str_to_string(client_secret).map_err(|e| (e.to_string(), false))? };
+
+            if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
+                return Err((
+                    "Schema IPC bytes are required for Arrow stream".to_string(),
+                    false,
+                ));
+            }
+            let schema_bytes =
+                unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
+            let schema = ipc_bytes_to_schema(schema_bytes).map_err(|e| (e.to_string(), false))?;
+
+            let mut builder = sdk_ref
+                .stream_builder()
+                .table(table_name_str)
+                .oauth(client_id_str, client_secret_str)
+                .arrow(schema);
+            if !options.is_null() {
+                builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
+            }
+
+            let stream = builder
+                .build_arrow()
+                .await
+                .map_err(|e| (e.to_string(), e.is_retryable()))?;
+
+            let boxed = Box::new(stream);
+            Ok::<*mut CArrowStream, (String, bool)>(Box::into_raw(boxed) as *mut CArrowStream)
+        });
+
+        match res {
+            Ok(ptr) => {
+                write_success_result(result);
+                ptr
+            }
+            Err((msg, retryable)) => {
+                write_error_result(result, &msg, retryable);
+                ptr::null_mut()
+            }
         }
-    };
-
-    let res = RUNTIME.block_on(async {
-        let table_name_str = unsafe { c_str_to_string(table_name).map_err(|e| e.to_string())? };
-        let client_id_str = unsafe { c_str_to_string(client_id).map_err(|e| e.to_string())? };
-        let client_secret_str =
-            unsafe { c_str_to_string(client_secret).map_err(|e| e.to_string())? };
-
-        if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
-            return Err("Schema IPC bytes are required for Arrow stream".to_string());
-        }
-        let schema_bytes = unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
-        let schema = ipc_bytes_to_schema(schema_bytes).map_err(|e| e.to_string())?;
-
-        let mut builder = sdk_ref
-            .stream_builder()
-            .table(table_name_str)
-            .oauth(client_id_str, client_secret_str)
-            .arrow(schema);
-        if !options.is_null() {
-            builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
-        }
-
-        let stream = builder.build_arrow().await.map_err(|e| e.to_string())?;
-
-        let boxed = Box::new(stream);
-        Ok::<*mut CArrowStream, String>(Box::into_raw(boxed) as *mut CArrowStream)
-    });
-
-    match res {
-        Ok(ptr) => {
-            write_success_result(result);
-            ptr
-        }
-        Err(err) => {
-            write_error_result(result, &err, false);
-            ptr::null_mut()
-        }
-    }
+    })
 }
 
 /// Creates an Arrow Flight stream with a custom headers provider callback.
 ///
 /// `schema_ipc_bytes` must point to Arrow IPC stream bytes encoding only the schema.
+///
+/// Ownership of `user_data` / `free_user_data` follows
+/// `zerobus_sdk_create_stream_with_headers_provider` — once called the FFI owns
+/// `user_data` and invokes `free_user_data` exactly once on every path (on
+/// success after any in-flight `get_headers` returns; on failure before
+/// returning null). The caller must never free `user_data` itself.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
     sdk: *mut CZerobusSdk,
@@ -213,64 +251,274 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
     schema_ipc_len: usize,
     headers_callback: HeadersProviderCallback,
     user_data: *mut std::ffi::c_void,
+    // Written inline (not via HeadersProviderFreeCallback) so cbindgen emits a
+    // nullable C function pointer instead of an opaque struct.
+    free_user_data: Option<extern "C" fn(user_data: *mut std::ffi::c_void)>,
     options: *const CArrowStreamConfigurationOptions,
     result: *mut CResult,
 ) -> *mut CArrowStream {
-    let sdk_ref = match validate_sdk_ptr(sdk) {
-        Ok(s) => s,
-        Err(msg) => {
-            write_error_result(result, msg, false);
-            return ptr::null_mut();
+    ffi_guard(result, ptr::null_mut(), move || {
+        // INVARIANT: construct the provider Arc *before* any fallible work (see
+        // the proto path in stream.rs). It owns `user_data`, so its Drop invokes
+        // `free_user_data` exactly once on every path — the free-once contract
+        // the wrappers rely on. Moving this after an early-return would leak
+        // `user_data`, since the wrappers do not free on failure.
+        let headers_provider: Arc<dyn HeadersProvider> = Arc::new(CallbackHeadersProvider::new(
+            headers_callback,
+            user_data,
+            free_user_data,
+        ));
+
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
+            Err(msg) => {
+                write_error_result(result, msg, false);
+                return ptr::null_mut();
+            }
+        };
+
+        let res = RUNTIME.block_on(async {
+            let table_name_str =
+                unsafe { c_str_to_string(table_name).map_err(|e| (e.to_string(), false))? };
+
+            if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
+                return Err((
+                    "Schema IPC bytes are required for Arrow stream".to_string(),
+                    false,
+                ));
+            }
+            let schema_bytes =
+                unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
+            let schema = ipc_bytes_to_schema(schema_bytes).map_err(|e| (e.to_string(), false))?;
+
+            let mut builder = sdk_ref
+                .stream_builder()
+                .table(table_name_str)
+                .headers_provider(headers_provider)
+                .arrow(schema);
+            if !options.is_null() {
+                builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
+            }
+
+            let stream = builder
+                .build_arrow()
+                .await
+                .map_err(|e| (e.to_string(), e.is_retryable()))?;
+
+            let boxed = Box::new(stream);
+            Ok::<*mut CArrowStream, (String, bool)>(Box::into_raw(boxed) as *mut CArrowStream)
+        });
+
+        match res {
+            Ok(ptr) => {
+                write_success_result(result);
+                ptr
+            }
+            Err((msg, retryable)) => {
+                write_error_result(result, &msg, retryable);
+                ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Creates an Arrow Flight stream authenticated by external-IdP token
+/// federation (for example Microsoft Entra ID).
+///
+/// `schema_ipc_bytes` must point to Arrow IPC stream bytes encoding only the
+/// schema. `idp_token_callback`, `client_id`, and `cache_identity` follow
+/// `zerobus_sdk_create_stream_with_federated_token`, as does the ownership of
+/// `user_data` / `free_user_data`: once called the FFI owns `user_data` and
+/// invokes `free_user_data` exactly once on every path, possibly just after a
+/// failed create returns. The caller must never free `user_data` itself.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
+    sdk: *mut CZerobusSdk,
+    table_name: *const c_char,
+    schema_ipc_bytes: *const u8,
+    schema_ipc_len: usize,
+    idp_token_callback: IdpTokenSupplierCallback,
+    user_data: *mut std::ffi::c_void,
+    // Written inline so cbindgen emits a nullable C function pointer.
+    free_user_data: Option<extern "C" fn(user_data: *mut std::ffi::c_void)>,
+    client_id: *const c_char,
+    cache_identity: *const c_char,
+    options: *const CArrowStreamConfigurationOptions,
+    result: *mut CResult,
+) -> *mut CArrowStream {
+    ffi_guard(result, ptr::null_mut(), move || {
+        // INVARIANT: take ownership of `user_data` *before* any fallible work, so
+        // that the supplier's Drop frees it exactly once on every error path below.
+        let owner = CallbackIdpTokenSupplier::new(idp_token_callback, user_data, free_user_data);
+
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
+            Err(msg) => {
+                write_error_result(result, msg, false);
+                return ptr::null_mut();
+            }
+        };
+
+        let res = RUNTIME.block_on(async {
+            let auth = unsafe { federated_auth(owner, client_id, cache_identity)? };
+            let table_name_str = unsafe {
+                c_str_to_string(table_name)
+                    .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?
+            };
+
+            if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
+                return Err(ZerobusError::InvalidArgument(
+                    "Schema IPC bytes are required for Arrow stream".to_string(),
+                ));
+            }
+            let schema_bytes =
+                unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
+            let schema = ipc_bytes_to_schema(schema_bytes)?;
+
+            let mut builder = sdk_ref
+                .stream_builder()
+                .table(table_name_str)
+                .federated_auth(auth.idp_token_supplier, auth.client_id)
+                .arrow(schema);
+            if !options.is_null() {
+                builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
+            }
+
+            let stream = builder.build_arrow().await?;
+            Ok::<*mut CArrowStream, ZerobusError>(
+                Box::into_raw(Box::new(stream)) as *mut CArrowStream
+            )
+        });
+
+        match res {
+            Ok(ptr) => {
+                write_success_result(result);
+                ptr
+            }
+            Err(err) => {
+                // Keep the typed error so a transient IdP failure stays retryable.
+                if !result.is_null() {
+                    unsafe {
+                        *result = CResult::error(err);
+                    }
+                }
+                ptr::null_mut()
+            }
+        }
+    })
+}
+
+fn abort_and_drop_arrow_stream(stream: Box<ZerobusArrowStream>) {
+    let mut stream = Some(stream);
+    let shutdown = catch_unwind(AssertUnwindSafe(|| {
+        let stream_ref = stream
+            .as_ref()
+            .expect("Arrow stream must remain owned during shutdown");
+        RUNTIME.block_on(async {
+            let shutdown = abort_arrow_stream_and_wait(stream_ref);
+            tokio::pin!(shutdown);
+            while tokio::time::timeout(ARROW_STREAM_SHUTDOWN_WARNING_AFTER, &mut shutdown)
+                .await
+                .is_err()
+            {
+                warn!(
+                    threshold_seconds = ARROW_STREAM_SHUTDOWN_WARNING_AFTER.as_secs(),
+                    "Arrow stream background shutdown is still running; continuing to wait"
+                );
+            }
+        });
+        drop(
+            stream
+                .take()
+                .expect("Arrow stream must remain owned until shutdown completes"),
+        );
+    }));
+
+    if shutdown.is_err() {
+        error!("Arrow stream shutdown or destruction panicked; aborting process");
+        std::process::abort();
+    }
+}
+
+fn abort_and_drop_arrow_stream_on_thread(stream: Box<ZerobusArrowStream>) {
+    let stream_slot = Arc::new(StdMutex::new(Some(stream)));
+    let worker_slot = Arc::clone(&stream_slot);
+    let worker = thread::Builder::new()
+        .name("zerobus-arrow-free".to_string())
+        .spawn(move || {
+            let mut slot = worker_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let stream = slot
+                .take()
+                .expect("Arrow stream shutdown has exactly one owner");
+            drop(slot);
+            abort_and_drop_arrow_stream(stream);
+        });
+
+    let worker = match worker {
+        Ok(worker) => worker,
+        Err(error) => {
+            // Leaking only the stream cannot preserve the callback guarantee: an ACK
+            // can already have moved the last SDK-owned batch into the request body,
+            // which may release it after this function returns.
+            error!(%error, "Unable to start Arrow stream shutdown thread; aborting process");
+            std::process::abort();
         }
     };
 
-    let res = RUNTIME.block_on(async {
-        let table_name_str = unsafe { c_str_to_string(table_name).map_err(|e| e.to_string())? };
-
-        if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
-            return Err("Schema IPC bytes are required for Arrow stream".to_string());
-        }
-        let schema_bytes = unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
-        let schema = ipc_bytes_to_schema(schema_bytes).map_err(|e| e.to_string())?;
-
-        let headers_provider: Arc<dyn HeadersProvider> =
-            Arc::new(CallbackHeadersProvider::new(headers_callback, user_data));
-
-        let mut builder = sdk_ref
-            .stream_builder()
-            .table(table_name_str)
-            .headers_provider(headers_provider)
-            .arrow(schema);
-        if !options.is_null() {
-            builder = apply_c_arrow_stream_options(builder, unsafe { &*options });
-        }
-
-        let stream = builder.build_arrow().await.map_err(|e| e.to_string())?;
-
-        let boxed = Box::new(stream);
-        Ok::<*mut CArrowStream, String>(Box::into_raw(boxed) as *mut CArrowStream)
-    });
-
-    match res {
-        Ok(ptr) => {
-            write_success_result(result);
-            ptr
-        }
-        Err(err) => {
-            write_error_result(result, &err, false);
-            ptr::null_mut()
-        }
+    if worker.join().is_err() {
+        error!("Arrow stream shutdown thread panicked; aborting process");
+        std::process::abort();
     }
 }
 
 /// Frees an Arrow Flight stream instance.
+///
+/// IPC-only streams preserve best-effort, nonblocking destruction. Once a stream accepts an
+/// Arrow C Data batch, this call instead blocks until background shutdown completes, every Flight
+/// request body reaches EOF or is dropped, and all retained foreign owners are released. If that
+/// shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while continuing to
+/// wait; it does not return on a timeout.
+/// When the calling restrictions below are respected, no Arrow C Data release callback for that
+/// stream can run after this function returns. During required C Data shutdown, an internal
+/// shutdown panic, a required helper-thread spawn failure, or a helper-thread panic terminates the
+/// process rather than returning without that guarantee.
+///
+/// Do not call this function from the only thread, event loop, or runtime lock that a release
+/// callback needs in order to complete. For example, a caller must not hold the Python GIL if a
+/// release callback must reacquire it, or block a single-threaded event loop/runtime used by that
+/// callback. Offload this synchronous function to a blocking or OS thread, release any required
+/// runtime locks, and continue servicing the event loop until the call completes.
+///
+/// Do not race this function with another operation on the same stream handle. After C Data import,
+/// freeing this same stream reentrantly from one of its SDK callbacks is unsupported because
+/// complete shutdown would wait for the callback making the call. IPC-only concurrent or reentrant
+/// free remains invalid because the opaque handle has single ownership. Freeing a different stream
+/// from a callback remains supported.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_free(stream: *mut CArrowStream) {
-    if !stream.is_null() {
-        unsafe {
-            let _ = Box::from_raw(stream as *mut ZerobusArrowStream);
+    ffi_guard(ptr::null_mut(), (), move || {
+        if !stream.is_null() {
+            unsafe {
+                let stream = Box::from_raw(stream as *mut ZerobusArrowStream);
+                if !arrow_stream_has_ingested_c_data(&stream) {
+                    drop(stream);
+                    return;
+                }
+                match tokio::runtime::Handle::try_current() {
+                    Ok(handle)
+                        if handle.runtime_flavor()
+                            == tokio::runtime::RuntimeFlavor::MultiThread =>
+                    {
+                        tokio::task::block_in_place(|| abort_and_drop_arrow_stream(stream));
+                    }
+                    Ok(_) => abort_and_drop_arrow_stream_on_thread(stream),
+                    Err(_) => abort_and_drop_arrow_stream(stream),
+                }
+            }
         }
-    }
+    })
 }
 
 /// Ingests one Arrow RecordBatch supplied as Arrow IPC stream bytes.
@@ -285,41 +533,126 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch(
     ipc_len: usize,
     result: *mut CResult,
 ) -> i64 {
-    if ipc_bytes.is_null() || ipc_len == 0 {
-        write_error_result(result, "IPC bytes are required", false);
-        return -1;
-    }
-
-    let stream_ref = match validate_arrow_stream_ptr(stream) {
-        Ok(s) => s,
-        Err(msg) => {
-            write_error_result(result, msg, false);
+    ffi_guard(result, -1, move || {
+        if ipc_bytes.is_null() || ipc_len == 0 {
+            write_error_result(result, "IPC bytes are required", false);
             return -1;
         }
-    };
 
-    let bytes = unsafe { std::slice::from_raw_parts(ipc_bytes, ipc_len) };
-
-    let offset_res = RUNTIME.block_on(async {
-        stream_ref
-            .ingest_ipc_batch(Bytes::copy_from_slice(bytes))
-            .await
-    });
-
-    match offset_res {
-        Ok(offset) => {
-            write_success_result(result);
-            offset
-        }
-        Err(err) => {
-            if !result.is_null() {
-                unsafe {
-                    *result = CResult::error(err);
-                }
+        let stream_ref = match validate_arrow_stream_ptr(stream) {
+            Ok(s) => s,
+            Err(msg) => {
+                write_error_result(result, msg, false);
+                return -1;
             }
-            -1
+        };
+
+        let bytes = unsafe { std::slice::from_raw_parts(ipc_bytes, ipc_len) };
+
+        let offset_res = RUNTIME.block_on(async {
+            stream_ref
+                .ingest_ipc_batch(Bytes::copy_from_slice(bytes))
+                .await
+        });
+
+        match offset_res {
+            Ok(offset) => {
+                write_success_result(result);
+                offset
+            }
+            Err(err) => {
+                if !result.is_null() {
+                    unsafe {
+                        *result = CResult::error(err);
+                    }
+                }
+                -1
+            }
         }
-    }
+    })
+}
+
+/// Ingests one canonical Arrow C Data Interface RecordBatch.
+///
+/// When both `array` and `schema` are non-null, this function consumes them on
+/// every success or error path. Their release callbacks are cleared before
+/// validation, and the imported buffers may remain owned by the stream until
+/// acknowledgment, recovery finalization, or stream destruction.
+/// Once valid C Data is imported, `zerobus_arrow_stream_free` uses complete
+/// shutdown for that stream; later IPC ingestion does not revert this mode.
+///
+/// Every non-null pointer must address a valid, properly aligned canonical
+/// `ArrowArray` / `ArrowSchema` structure satisfying the Arrow C Data
+/// Interface. All referenced children, dictionaries, buffers, `private_data`,
+/// and release callbacks must remain valid for the lifetime required by the
+/// producer contract. After ownership transfer, release callbacks may run on
+/// any thread that drops the final owner, including SDK runtime/transport
+/// threads or the thread calling `zerobus_arrow_stream_free`. They must be
+/// thread-safe and must not unwind or throw across the C ABI.
+///
+/// Malformed, dangling, or malicious structures are caller undefined behavior
+/// and cannot be safely validated by this function.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_ingest_c_data(
+    stream: *mut CArrowStream,
+    array: *mut CArrowArray,
+    schema: *mut CArrowSchema,
+    result: *mut CResult,
+) -> i64 {
+    ffi_guard(result, -1, move || {
+        if array.is_null() || schema.is_null() {
+            write_error_result(
+                result,
+                "ArrowArray and ArrowSchema pointers are required",
+                false,
+            );
+            return -1;
+        }
+
+        let array = unsafe { FFI_ArrowArray::from_raw(array.cast::<FFI_ArrowArray>()) };
+        let schema = unsafe { FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()) };
+
+        if array.is_released() || schema.release().is_none() {
+            write_error_result(
+                result,
+                "Arrow C Data input has already been released",
+                false,
+            );
+            return -1;
+        }
+
+        let stream_ref = match validate_arrow_stream_ptr(stream) {
+            Ok(stream) => stream,
+            Err(message) => {
+                write_error_result(result, message, false);
+                return -1;
+            }
+        };
+
+        let batch = match unsafe { import_c_data_record_batch(array, schema) } {
+            Ok(batch) => batch,
+            Err(error) => {
+                if !result.is_null() {
+                    unsafe { *result = CResult::error(error) };
+                }
+                return -1;
+            }
+        };
+        mark_arrow_stream_c_data_ingested(stream_ref);
+
+        match RUNTIME.block_on(stream_ref.ingest_batch(batch)) {
+            Ok(offset) => {
+                write_success_result(result);
+                offset
+            }
+            Err(error) => {
+                if !result.is_null() {
+                    unsafe { *result = CResult::error(error) };
+                }
+                -1
+            }
+        }
+    })
 }
 
 /// Ingests one Arrow RecordBatch supplied as Arrow IPC stream bytes.
@@ -335,41 +668,43 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_via_record_batch(
     ipc_len: usize,
     result: *mut CResult,
 ) -> i64 {
-    if ipc_bytes.is_null() || ipc_len == 0 {
-        write_error_result(result, "IPC bytes are required", false);
-        return -1;
-    }
-
-    let stream_ref = match validate_arrow_stream_ptr(stream) {
-        Ok(s) => s,
-        Err(msg) => {
-            write_error_result(result, msg, false);
+    ffi_guard(result, -1, move || {
+        if ipc_bytes.is_null() || ipc_len == 0 {
+            write_error_result(result, "IPC bytes are required", false);
             return -1;
         }
-    };
 
-    let bytes = unsafe { std::slice::from_raw_parts(ipc_bytes, ipc_len) };
-
-    let offset_res = RUNTIME.block_on(async {
-        stream_ref
-            .ingest_ipc_batch(bytes::Bytes::copy_from_slice(bytes))
-            .await
-    });
-
-    match offset_res {
-        Ok(offset) => {
-            write_success_result(result);
-            offset
-        }
-        Err(err) => {
-            if !result.is_null() {
-                unsafe {
-                    *result = CResult::error(err);
-                }
+        let stream_ref = match validate_arrow_stream_ptr(stream) {
+            Ok(s) => s,
+            Err(msg) => {
+                write_error_result(result, msg, false);
+                return -1;
             }
-            -1
+        };
+
+        let bytes = unsafe { std::slice::from_raw_parts(ipc_bytes, ipc_len) };
+
+        let offset_res = RUNTIME.block_on(async {
+            stream_ref
+                .ingest_ipc_batch(bytes::Bytes::copy_from_slice(bytes))
+                .await
+        });
+
+        match offset_res {
+            Ok(offset) => {
+                write_success_result(result);
+                offset
+            }
+            Err(err) => {
+                if !result.is_null() {
+                    unsafe {
+                        *result = CResult::error(err);
+                    }
+                }
+                -1
+            }
         }
-    }
+    })
 }
 
 /// Waits until the server acknowledges the batch at the given logical offset.
@@ -379,30 +714,32 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset(
     offset: i64,
     result: *mut CResult,
 ) -> bool {
-    let stream_ref = match validate_arrow_stream_ptr(stream) {
-        Ok(s) => s,
-        Err(msg) => {
-            write_error_result(result, msg, false);
-            return false;
-        }
-    };
-
-    let res = RUNTIME.block_on(async { stream_ref.wait_for_offset(offset).await });
-
-    match res {
-        Ok(()) => {
-            write_success_result(result);
-            true
-        }
-        Err(err) => {
-            if !result.is_null() {
-                unsafe {
-                    *result = CResult::error(err);
-                }
+    ffi_guard(result, false, move || {
+        let stream_ref = match validate_arrow_stream_ptr(stream) {
+            Ok(s) => s,
+            Err(msg) => {
+                write_error_result(result, msg, false);
+                return false;
             }
-            false
+        };
+
+        let res = RUNTIME.block_on(async { stream_ref.wait_for_offset(offset).await });
+
+        match res {
+            Ok(()) => {
+                write_success_result(result);
+                true
+            }
+            Err(err) => {
+                if !result.is_null() {
+                    unsafe {
+                        *result = CResult::error(err);
+                    }
+                }
+                false
+            }
         }
-    }
+    })
 }
 
 /// Flushes all pending batches and waits for their acknowledgment.
@@ -411,30 +748,32 @@ pub extern "C" fn zerobus_arrow_stream_flush(
     stream: *mut CArrowStream,
     result: *mut CResult,
 ) -> bool {
-    let stream_ref = match validate_arrow_stream_ptr(stream) {
-        Ok(s) => s,
-        Err(msg) => {
-            write_error_result(result, msg, false);
-            return false;
-        }
-    };
-
-    let res = RUNTIME.block_on(async { stream_ref.flush().await });
-
-    match res {
-        Ok(()) => {
-            write_success_result(result);
-            true
-        }
-        Err(err) => {
-            if !result.is_null() {
-                unsafe {
-                    *result = CResult::error(err);
-                }
+    ffi_guard(result, false, move || {
+        let stream_ref = match validate_arrow_stream_ptr(stream) {
+            Ok(s) => s,
+            Err(msg) => {
+                write_error_result(result, msg, false);
+                return false;
             }
-            false
+        };
+
+        let res = RUNTIME.block_on(async { stream_ref.flush().await });
+
+        match res {
+            Ok(()) => {
+                write_success_result(result);
+                true
+            }
+            Err(err) => {
+                if !result.is_null() {
+                    unsafe {
+                        *result = CResult::error(err);
+                    }
+                }
+                false
+            }
         }
-    }
+    })
 }
 
 /// Gracefully closes the stream, flushing all pending batches first.
@@ -443,30 +782,32 @@ pub extern "C" fn zerobus_arrow_stream_close(
     stream: *mut CArrowStream,
     result: *mut CResult,
 ) -> bool {
-    let stream_ref = match validate_arrow_stream_ptr_mut(stream) {
-        Ok(s) => s,
-        Err(msg) => {
-            write_error_result(result, msg, false);
-            return false;
-        }
-    };
-
-    let res = RUNTIME.block_on(async { stream_ref.close().await });
-
-    match res {
-        Ok(()) => {
-            write_success_result(result);
-            true
-        }
-        Err(err) => {
-            if !result.is_null() {
-                unsafe {
-                    *result = CResult::error(err);
-                }
+    ffi_guard(result, false, move || {
+        let stream_ref = match validate_arrow_stream_ptr_mut(stream) {
+            Ok(s) => s,
+            Err(msg) => {
+                write_error_result(result, msg, false);
+                return false;
             }
-            false
+        };
+
+        let res = RUNTIME.block_on(async { stream_ref.close().await });
+
+        match res {
+            Ok(()) => {
+                write_success_result(result);
+                true
+            }
+            Err(err) => {
+                if !result.is_null() {
+                    unsafe {
+                        *result = CResult::error(err);
+                    }
+                }
+                false
+            }
         }
-    }
+    })
 }
 
 /// Returns all unacknowledged batches from a closed or failed stream as Arrow IPC bytes.
@@ -478,124 +819,144 @@ pub extern "C" fn zerobus_arrow_stream_get_unacked_batches(
     stream: *mut CArrowStream,
     result: *mut CResult,
 ) -> CArrowBatchArray {
-    let empty = CArrowBatchArray {
-        batches: ptr::null_mut(),
-        lengths: ptr::null_mut(),
-        count: 0,
-    };
+    ffi_guard(
+        result,
+        CArrowBatchArray {
+            batches: ptr::null_mut(),
+            lengths: ptr::null_mut(),
+            count: 0,
+        },
+        move || {
+            let empty = CArrowBatchArray {
+                batches: ptr::null_mut(),
+                lengths: ptr::null_mut(),
+                count: 0,
+            };
 
-    let stream_ref = match validate_arrow_stream_ptr(stream) {
-        Ok(s) => s,
-        Err(msg) => {
-            write_error_result(result, msg, false);
-            return empty;
-        }
-    };
+            let stream_ref = match validate_arrow_stream_ptr(stream) {
+                Ok(s) => s,
+                Err(msg) => {
+                    write_error_result(result, msg, false);
+                    return empty;
+                }
+            };
 
-    let batches_res = RUNTIME.block_on(async { stream_ref.get_unacked_batches().await });
+            let batches_res = RUNTIME.block_on(async { stream_ref.get_unacked_batches().await });
 
-    match batches_res {
-        Ok(batches) => {
-            if batches.is_empty() {
-                write_success_result(result);
-                return empty;
-            }
-
-            let count = batches.len();
-            let mut batch_ptrs: Vec<*mut u8> = Vec::with_capacity(count);
-            let mut batch_lens: Vec<usize> = Vec::with_capacity(count);
-
-            for batch in &batches {
-                match record_batch_to_ipc_bytes(batch) {
-                    Ok(bytes) => {
-                        let len = bytes.len();
-                        let ptr = Box::into_raw(bytes.into_boxed_slice()) as *mut u8;
-                        batch_ptrs.push(ptr);
-                        batch_lens.push(len);
-                    }
-                    Err(e) => {
-                        // Free already-allocated batches before returning error.
-                        for (&ptr, &len) in batch_ptrs.iter().zip(batch_lens.iter()) {
-                            if !ptr.is_null() && len > 0 {
-                                // Safe: ptr came from Box::into_raw(bytes.into_boxed_slice()),
-                                // so capacity == len.
-                                unsafe {
-                                    let _ =
-                                        Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len));
-                                }
-                            }
-                        }
-                        write_error_result(result, &e.to_string(), false);
+            match batches_res {
+                Ok(batches) => {
+                    if batches.is_empty() {
+                        write_success_result(result);
                         return empty;
                     }
+
+                    let count = batches.len();
+
+                    // Convert to owning boxes first. If `record_batch_to_ipc_bytes`
+                    // returns an error — or panics and `ffi_guard` unwinds — every
+                    // already-converted batch is freed automatically when `owned`
+                    // drops. (A `Vec<*mut u8>` of raw pointers would not: dropping it
+                    // leaks the slices those pointers own.)
+                    let mut owned: Vec<Box<[u8]>> = Vec::with_capacity(count);
+                    for batch in &batches {
+                        match record_batch_to_ipc_bytes(batch) {
+                            Ok(bytes) => owned.push(bytes.into_boxed_slice()),
+                            Err(e) => {
+                                // `owned` drops here, freeing already-converted batches.
+                                write_error_result(result, &e.to_string(), false);
+                                return empty;
+                            }
+                        }
+                    }
+
+                    // The fallible/panic-prone work is done. Everything below is
+                    // infallible — pre-sized pushes, `Box::into_raw`, and
+                    // `into_boxed_slice` on len==capacity vecs never panic — so no
+                    // batch can leak between taking raw ownership and returning.
+                    let mut batch_ptrs: Vec<*mut u8> = Vec::with_capacity(count);
+                    let mut batch_lens: Vec<usize> = Vec::with_capacity(count);
+                    for bytes in owned {
+                        batch_lens.push(bytes.len());
+                        batch_ptrs.push(Box::into_raw(bytes) as *mut u8);
+                    }
+
+                    // into_boxed_slice() shrinks to fit, guaranteeing capacity == len
+                    // so the corresponding Box::from_raw in free_batch_array is sound.
+                    let ptrs_box = batch_ptrs.into_boxed_slice();
+                    let lens_box = batch_lens.into_boxed_slice();
+                    let ptrs_ptr = Box::into_raw(ptrs_box) as *mut *mut u8;
+                    let lens_ptr = Box::into_raw(lens_box) as *mut usize;
+
+                    write_success_result(result);
+                    CArrowBatchArray {
+                        batches: ptrs_ptr,
+                        lengths: lens_ptr,
+                        count,
+                    }
+                }
+                Err(err) => {
+                    if !result.is_null() {
+                        unsafe {
+                            *result = CResult::error(err);
+                        }
+                    }
+                    empty
                 }
             }
-
-            // into_boxed_slice() shrinks to fit, guaranteeing capacity == len
-            // so the corresponding Box::from_raw in free_batch_array is sound.
-            let ptrs_box = batch_ptrs.into_boxed_slice();
-            let lens_box = batch_lens.into_boxed_slice();
-            let ptrs_ptr = Box::into_raw(ptrs_box) as *mut *mut u8;
-            let lens_ptr = Box::into_raw(lens_box) as *mut usize;
-
-            write_success_result(result);
-            CArrowBatchArray {
-                batches: ptrs_ptr,
-                lengths: lens_ptr,
-                count,
-            }
-        }
-        Err(err) => {
-            if !result.is_null() {
-                unsafe {
-                    *result = CResult::error(err);
-                }
-            }
-            empty
-        }
-    }
+        },
+    )
 }
 
 /// Frees a `CArrowBatchArray` returned by `zerobus_arrow_stream_get_unacked_batches`.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_free_batch_array(array: CArrowBatchArray) {
-    if array.count == 0 {
-        return;
-    }
-    unsafe {
-        if !array.batches.is_null() && !array.lengths.is_null() {
-            // Reconstruct as Box<[T]> using the original length. This is safe because
-            // the pointers were produced by Box::into_raw(vec.into_boxed_slice()),
-            // which guarantees capacity == len.
-            let ptrs = Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                array.batches,
-                array.count,
-            ));
-            let lens = Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                array.lengths,
-                array.count,
-            ));
-            for (&ptr, &len) in ptrs.iter().zip(lens.iter()) {
-                if !ptr.is_null() && len > 0 {
-                    // Each batch slice was produced by Box::into_raw(bytes.into_boxed_slice()),
-                    // so capacity == len and this reconstruction is sound.
-                    let _ = Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len));
+    ffi_guard(ptr::null_mut(), (), move || {
+        if array.count == 0 {
+            return;
+        }
+        unsafe {
+            if !array.batches.is_null() && !array.lengths.is_null() {
+                // Reconstruct as Box<[T]> using the original length. This is safe because
+                // the pointers were produced by Box::into_raw(vec.into_boxed_slice()),
+                // which guarantees capacity == len.
+                let ptrs = Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+                    array.batches,
+                    array.count,
+                ));
+                let lens = Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+                    array.lengths,
+                    array.count,
+                ));
+                for (&ptr, &len) in ptrs.iter().zip(lens.iter()) {
+                    if !ptr.is_null() && len > 0 {
+                        // Each batch slice was produced by Box::into_raw(bytes.into_boxed_slice()),
+                        // so capacity == len and this reconstruction is sound.
+                        let _ = Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len));
+                    }
                 }
             }
         }
-    }
+    })
 }
 
 /// Returns whether the Arrow stream has been closed.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_is_closed(stream: *mut CArrowStream) -> bool {
-    match validate_arrow_stream_ptr(stream) {
-        Ok(s) => s.is_closed(),
-        Err(_) => true,
-    }
+    // No CResult out-param; on a caught panic return `true` (treat as closed),
+    // matching the answer for an invalid handle.
+    ffi_guard(
+        ptr::null_mut(),
+        true,
+        move || match validate_arrow_stream_ptr(stream) {
+            Ok(s) => s.is_closed(),
+            Err(_) => true,
+        },
+    )
 }
 
 /// Returns the default Arrow stream configuration options.
+// Not wrapped in `ffi_guard`: builds a `#[repr(C)]` struct from constants, so
+// nothing here can panic.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_get_default_config() -> CArrowStreamConfigurationOptions {
     use databricks_zerobus_ingest_sdk::stream_options::defaults;
@@ -608,31 +969,7 @@ pub extern "C" fn zerobus_arrow_get_default_config() -> CArrowStreamConfiguratio
         server_lack_of_ack_timeout_ms: defaults::SERVER_LACK_OF_ACK_TIMEOUT_MS,
         flush_timeout_ms: defaults::FLUSH_TIMEOUT_MS,
         connection_timeout_ms: defaults::CONNECTION_TIMEOUT_MS,
-        ipc_compression: -1,
+        ipc_compression: 1,
         stream_paused_max_wait_time_ms: -1,
-    }
-}
-
-/// Free headers returned from callback
-#[no_mangle]
-pub extern "C" fn zerobus_free_headers(headers: CHeaders) {
-    if !headers.headers.is_null() {
-        unsafe {
-            let headers_slice = std::slice::from_raw_parts_mut(headers.headers, headers.count);
-            for header in headers_slice {
-                if !header.key.is_null() {
-                    let _ = CString::from_raw(header.key);
-                }
-                if !header.value.is_null() {
-                    let _ = CString::from_raw(header.value);
-                }
-            }
-            libc::free(headers.headers as *mut std::ffi::c_void);
-        }
-    }
-    if !headers.error_message.is_null() {
-        unsafe {
-            let _ = CString::from_raw(headers.error_message);
-        }
     }
 }

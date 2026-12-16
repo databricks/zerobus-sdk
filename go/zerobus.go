@@ -6,20 +6,23 @@
 //
 // # Installation
 //
-// This package requires a one-time build step to compile the Rust FFI layer:
+// This package is a CGO wrapper around a Rust core. Tagged releases and
+// checkouts that include lib/ archives do not need Rust. Consumers can install
+// with:
 //
-//	go get github.com/databricks/zerobus-sdk/go
-//	go generate github.com/databricks/zerobus-sdk/go
+//	go get github.com/databricks/zerobus-sdk/go@v1.4.0
 //
-// Prerequisites: Go 1.19+, Rust 1.70+, CGO enabled
+// Prerequisites for consumers: Go 1.21+, CGO enabled, a C compiler.
+// Rust and `go generate` are required only when rebuilding the FFI.
 //
 // # Quick Start
 //
 // Create an SDK instance and stream:
 //
-//	sdk, err := zerobus.NewZerobusSdk(
-//	    "https://your-shard.zerobus.databricks.com",
-//	    "https://your-workspace.databricks.com",
+//	sdk, err := zerobus.NewZerobusSdkWithOptions(
+//	    serverEndpoint,
+//	    workspaceURL,
+//	    zerobus.WithApplicationName("my-app/1.0"),
 //	)
 //	if err != nil {
 //	    log.Fatal(err)
@@ -42,14 +45,20 @@
 //
 // # Ingesting Data
 //
-// Recommended API (direct offset return):
+// Queue records in a loop, then wait once for all acknowledgments:
 //
-//	offset, err := stream.IngestRecordOffset(`{"id": 1, "message": "Hello"}`)
-//	if err != nil {
+//	for _, record := range records {
+//	    if _, err := stream.IngestRecordOffset(record); err != nil {
+//	        log.Fatal(err)
+//	    }
+//	}
+//	if err := stream.Flush(); err != nil {
 //	    log.Fatal(err)
 //	}
 //
-// Legacy API (still supported but deprecated):
+// The legacy API is still supported but deprecated. Awaiting each record is
+// appropriate only for low-volume cases that require confirmation before
+// continuing:
 //
 //	ack, err := stream.IngestRecord(`{"id": 1, "message": "Hello"}`)
 //	if err != nil {
@@ -90,7 +99,7 @@
 //
 // Errors are categorized as retryable or non-retryable:
 //
-//	ack, err := stream.IngestRecord(data)
+//	_, err := stream.IngestRecordOffset(data)
 //	if err != nil {
 //	    if zbErr, ok := err.(*zerobus.ZerobusError); ok {
 //	        if zbErr.Retryable() {
@@ -103,20 +112,18 @@
 //
 // # Performance
 //
-// For high throughput, use goroutines for concurrent ingestion:
+// Ingestion is asynchronous and pipelined. Queue records without waiting in
+// the loop, then call Flush once. Prefer IngestRecordsOffset for hot paths to
+// amortize cgo overhead:
 //
-//	var wg sync.WaitGroup
-//	for i := 0; i < 10000; i++ {
-//	    wg.Add(1)
-//	    go func(data []byte) {
-//	        defer wg.Done()
-//	        offset, err := stream.IngestRecordOffset(data)
-//	        if err != nil {
-//	            log.Printf("Failed to ingest: %v", err)
-//	        }
-//	    }(dataToIngest)
+//	for _, data := range records {
+//	    if _, err := stream.IngestRecordOffset(data); err != nil {
+//	        log.Fatal(err)
+//	    }
 //	}
-//	wg.Wait()
+//	if err := stream.Flush(); err != nil {
+//	    log.Fatal(err)
+//	}
 //
 // # Static Linking
 //
@@ -128,6 +135,8 @@ package zerobus
 
 import (
 	"runtime"
+	"strings"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -137,23 +146,114 @@ type ZerobusSdk struct {
 	ptr unsafe.Pointer
 }
 
-// ZerobusStream represents an active bidirectional gRPC stream for ingesting records.
+// ZerobusStream represents an active JSON or Protocol Buffer stream for ingesting records.
 // Records can be ingested concurrently and will be acknowledged asynchronously.
 type ZerobusStream struct {
 	ptr unsafe.Pointer
 }
 
+type sdkOptions struct {
+	applicationName     string
+	connectionPerStream *bool
+}
+
+// SdkOption configures a ZerobusSdk created with NewZerobusSdkWithOptions.
+type SdkOption func(*sdkOptions)
+
+// WithApplicationName appends a caller-supplied identifier, such as
+// "my-app/1.0", to the HTTP user-agent header. Leading and trailing whitespace
+// is trimmed, and empty or whitespace-only names are ignored. The final value
+// is "zerobus-sdk-go/<version> <name>".
+//
+// An invalid UTF-8 name, a name containing a NUL byte, or a name that is not a
+// valid HTTP header value causes NewZerobusSdkWithOptions to return a
+// non-retryable construction error.
+func WithApplicationName(name string) SdkOption {
+	name = strings.TrimSpace(name)
+	return func(options *sdkOptions) {
+		options.applicationName = name
+	}
+}
+
+// WithConnectionPerStream controls whether every JSON/protobuf ingestion
+// stream receives a dedicated gRPC connection. It is enabled by default. Pass
+// false to multiplex all streams created by the SDK over one shared HTTP/2
+// connection.
+func WithConnectionPerStream(enabled bool) SdkOption {
+	return func(options *sdkOptions) {
+		options.connectionPerStream = &enabled
+	}
+}
+
 // NewZerobusSdk creates a new SDK instance.
 //
 // Parameters:
-//   - zerobusEndpoint: The gRPC endpoint for the Zerobus service (e.g., "https://zerobus.databricks.com")
-//   - unityCatalogURL: The Unity Catalog URL for OAuth token acquisition (e.g., "https://workspace.databricks.com")
+//   - zerobusEndpoint: The gRPC endpoint for the Zerobus service
+//   - unityCatalogURL: The Databricks workspace URL for OAuth token acquisition
+//
+// See the [connection URL table] for cloud-specific formats.
 //
 // Returns an error if:
 //   - Invalid endpoint URLs
-//   - Unable to extract workspace ID from Unity Catalog URL
+//   - Unable to extract workspace ID from the Zerobus endpoint
+//
+// [connection URL table]: https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id
 func NewZerobusSdk(zerobusEndpoint, unityCatalogURL string) (*ZerobusSdk, error) {
-	ptr, err := sdkNew(zerobusEndpoint, unityCatalogURL)
+	return newZerobusSdk(zerobusEndpoint, unityCatalogURL, sdkOptions{})
+}
+
+// NewZerobusSdkWithOptions creates an SDK instance with optional settings.
+// Use WithApplicationName to add an application identifier to the user-agent
+// header sent on every Zerobus request. Use WithConnectionPerStream(false) to
+// opt into sharing one connection; dedicated connections are the default.
+//
+// Application names are trimmed before use, and blank values are ignored.
+// Invalid UTF-8, NUL bytes, and values that are invalid in an HTTP header cause
+// this function to return a non-retryable construction error.
+//
+// Existing callers that do not need options should continue to use
+// NewZerobusSdk.
+//
+// Example:
+//
+//	sdk, err := zerobus.NewZerobusSdkWithOptions(
+//	    serverEndpoint,
+//	    workspaceURL,
+//	    zerobus.WithApplicationName("my-app/1.0"),
+//	)
+func NewZerobusSdkWithOptions(
+	zerobusEndpoint string,
+	unityCatalogURL string,
+	opts ...SdkOption,
+) (*ZerobusSdk, error) {
+	var resolved sdkOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&resolved)
+		}
+	}
+	return newZerobusSdk(zerobusEndpoint, unityCatalogURL, resolved)
+}
+
+func newZerobusSdk(
+	zerobusEndpoint string,
+	unityCatalogURL string,
+	opts sdkOptions,
+) (*ZerobusSdk, error) {
+	if strings.IndexByte(opts.applicationName, 0) >= 0 {
+		return nil, &ZerobusError{
+			Message:     "application name must not contain a NUL byte",
+			IsRetryable: false,
+		}
+	}
+	if !utf8.ValidString(opts.applicationName) {
+		return nil, &ZerobusError{
+			Message:     "application name must be valid UTF-8",
+			IsRetryable: false,
+		}
+	}
+
+	ptr, err := sdkNew(zerobusEndpoint, unityCatalogURL, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +271,7 @@ func NewZerobusSdk(zerobusEndpoint, unityCatalogURL string) (*ZerobusSdk, error)
 // Free explicitly releases resources associated with the SDK.
 // The SDK cannot be used after calling Free().
 // Note: This is automatically called by the garbage collector, but can be called explicitly for deterministic cleanup.
+// Free must not run concurrently with other ZerobusSdk methods.
 func (s *ZerobusSdk) Free() {
 	if s.ptr != nil {
 		sdkFree(s.ptr)
@@ -178,7 +279,7 @@ func (s *ZerobusSdk) Free() {
 	}
 }
 
-// CreateStream creates a new bidirectional gRPC stream for ingesting records into a Databricks table.
+// CreateStream creates a new JSON or Protocol Buffer stream for ingesting records into a Databricks table.
 // This method uses OAuth 2.0 client credentials flow for authentication.
 //
 // Parameters:
@@ -222,6 +323,8 @@ func (s *ZerobusSdk) CreateStream(
 		clientSecret,
 		options,
 	)
+	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
+	runtime.KeepAlive(s)
 	if err != nil {
 		return nil, err
 	}
@@ -249,13 +352,23 @@ func (s *ZerobusSdk) CreateStream(
 //	        "x-databricks-zerobus-table-name": "catalog.schema.table",
 //	    }, nil
 //	}
+//
+// The SDK owns the provider for the stream's lifetime and releases it only
+// after any in-flight GetHeaders call (including one during connection
+// recovery) has returned — so a slow GetHeaders racing stream teardown is
+// never invoked on a released provider. GetHeaders may be called from an
+// internal SDK worker thread, so implementations must be safe to use from a
+// goroutine other than the one that created the stream.
+//
+// A header name or value containing a NUL byte, an error, or a panic in
+// GetHeaders fails the request; the SDK sends no headers for it.
 type HeadersProvider interface {
 	// GetHeaders returns the headers to be used for authentication.
 	// This method will be called by the SDK when authentication is needed.
 	GetHeaders() (map[string]string, error)
 }
 
-// CreateStreamWithHeadersProvider creates a new bidirectional gRPC stream using a custom headers provider.
+// CreateStreamWithHeadersProvider creates a new JSON or Protocol Buffer stream using a custom headers provider.
 // This is useful for testing or when you need custom authentication logic.
 //
 // Parameters:
@@ -292,6 +405,67 @@ func (s *ZerobusSdk) CreateStreamWithHeadersProvider(
 		headersProvider,
 		options,
 	)
+	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
+	runtime.KeepAlive(s)
+	if err != nil {
+		return nil, err
+	}
+
+	stream := &ZerobusStream{ptr: ptr}
+
+	// Set up finalizer for automatic cleanup
+	runtime.SetFinalizer(stream, func(st *ZerobusStream) {
+		st.Close()
+	})
+
+	return stream, nil
+}
+
+// CreateStreamWithFederatedToken creates a new JSON or Protocol Buffer stream
+// authenticated by external-IdP token federation (for example Microsoft Entra ID)
+// instead of a Databricks OAuth client secret.
+//
+// The SDK calls the token's IdpTokenSupplier for the current IdP token, exchanges
+// it for a Zerobus-scoped Databricks token, caches the exchanged token, and
+// refreshes it before it expires. See FederatedToken.
+//
+// Parameters:
+//   - tableProps: Table properties including name and optional protobuf descriptor
+//   - token: The federated identity, from NewFederatedToken
+//   - options: Stream configuration options (nil for defaults)
+//
+// Example:
+//
+//	token, err := zerobus.NewFederatedToken(fetchEntraIDToken)
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	stream, err := sdk.CreateStreamWithFederatedToken(
+//	    zerobus.TableProperties{TableName: "catalog.schema.table"},
+//	    token,
+//	    options,
+//	)
+func (s *ZerobusSdk) CreateStreamWithFederatedToken(
+	tableProps TableProperties,
+	token *FederatedToken,
+	options *StreamConfigurationOptions,
+) (*ZerobusStream, error) {
+	if s.ptr == nil {
+		return nil, &ZerobusError{Message: "SDK has been freed", IsRetryable: false}
+	}
+	if !token.usable() {
+		return nil, errUnbuiltFederatedToken()
+	}
+
+	ptr, err := sdkCreateStreamWithFederatedToken(
+		s.ptr,
+		tableProps.TableName,
+		tableProps.DescriptorProto,
+		token,
+		options,
+	)
+	// The FFI borrows the SDK for the whole call; keep the finalizer from freeing it.
+	runtime.KeepAlive(s)
 	if err != nil {
 		return nil, err
 	}
@@ -352,15 +526,16 @@ func (st *ZerobusStream) IngestRecord(payload interface{}) (*RecordAck, error) {
 			IsRetryable: false,
 		}
 	}
+	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	runtime.KeepAlive(st)
 
 	if err != nil {
 		return nil, err
 	}
 
 	return &RecordAck{
-		streamPtr: st.ptr,
-		offset:    offset,
-		err:       nil,
+		stream: st,
+		offset: offset,
 	}, nil
 }
 
@@ -416,6 +591,8 @@ func (st *ZerobusStream) IngestRecordOffset(payload interface{}) (int64, error) 
 			IsRetryable: false,
 		}
 	}
+	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	runtime.KeepAlive(st)
 
 	if err != nil {
 		return -1, err
@@ -442,22 +619,29 @@ func (st *ZerobusStream) IngestRecordOffset(payload interface{}) (int64, error) 
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
+//	if err := stream.Flush(); err != nil {
+//	    log.Fatal(err)
+//	}
 func (st *ZerobusStream) IngestRecordNowait(payload interface{}) error {
 	if st.ptr == nil {
 		return &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
 	}
 
+	var err error
 	switch v := payload.(type) {
 	case []byte:
-		return streamIngestProtoRecordNowait(st.ptr, v)
+		err = streamIngestProtoRecordNowait(st.ptr, v)
 	case string:
-		return streamIngestJSONRecordNowait(st.ptr, v)
+		err = streamIngestJSONRecordNowait(st.ptr, v)
 	default:
 		return &ZerobusError{
 			Message:     "Invalid payload type: must be []byte or string",
 			IsRetryable: false,
 		}
 	}
+	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	runtime.KeepAlive(st)
+	return err
 }
 
 // IngestRecordsNowait ingests a batch of records without waiting for them to be queued (fire-and-forget).
@@ -478,6 +662,12 @@ func (st *ZerobusStream) IngestRecordNowait(payload interface{}) error {
 //	    `{"field": "value1"}`,
 //	    `{"field": "value2"}`,
 //	})
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	if err := stream.Flush(); err != nil {
+//	    log.Fatal(err)
+//	}
 func (st *ZerobusStream) IngestRecordsNowait(records []interface{}) error {
 	if st.ptr == nil {
 		return &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
@@ -496,7 +686,10 @@ func (st *ZerobusStream) IngestRecordsNowait(records []interface{}) error {
 			}
 			byteRecords[i] = b
 		}
-		return streamIngestProtoRecordsNowait(st.ptr, byteRecords)
+		err := streamIngestProtoRecordsNowait(st.ptr, byteRecords)
+		// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+		runtime.KeepAlive(st)
+		return err
 	case string:
 		stringRecords := make([]string, len(records))
 		for i, r := range records {
@@ -506,7 +699,10 @@ func (st *ZerobusStream) IngestRecordsNowait(records []interface{}) error {
 			}
 			stringRecords[i] = s
 		}
-		return streamIngestJSONRecordsNowait(st.ptr, stringRecords)
+		err := streamIngestJSONRecordsNowait(st.ptr, stringRecords)
+		// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+		runtime.KeepAlive(st)
+		return err
 	default:
 		return &ZerobusError{Message: "Invalid payload type: must be []byte or string", IsRetryable: false}
 	}
@@ -549,6 +745,9 @@ func (st *ZerobusStream) IngestRecordsNowait(records []interface{}) error {
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
+//	if err := stream.Flush(); err != nil {
+//	    log.Fatal(err)
+//	}
 //	log.Printf("Batch ingested with offset: %d", batchOffset)
 func (st *ZerobusStream) IngestRecordsOffset(records []interface{}) (int64, error) {
 	if st.ptr == nil {
@@ -574,7 +773,10 @@ func (st *ZerobusStream) IngestRecordsOffset(records []interface{}) (int64, erro
 			}
 			byteRecords[i] = b
 		}
-		return streamIngestProtoRecords(st.ptr, byteRecords)
+		offset, err := streamIngestProtoRecords(st.ptr, byteRecords)
+		// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+		runtime.KeepAlive(st)
+		return offset, err
 
 	case string:
 		// Convert to []string
@@ -589,7 +791,10 @@ func (st *ZerobusStream) IngestRecordsOffset(records []interface{}) (int64, erro
 			}
 			stringRecords[i] = s
 		}
-		return streamIngestJSONRecords(st.ptr, stringRecords)
+		offset, err := streamIngestJSONRecords(st.ptr, stringRecords)
+		// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+		runtime.KeepAlive(st)
+		return offset, err
 
 	default:
 		return -1, &ZerobusError{
@@ -627,17 +832,20 @@ func (st *ZerobusStream) WaitForOffset(offset int64) error {
 		return &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
 	}
 
-	return streamWaitForOffset(st.ptr, offset)
+	err := streamWaitForOffset(st.ptr, offset)
+	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	runtime.KeepAlive(st)
+	return err
 }
 
 // GetUnackedRecords retrieves all records that have not yet been acknowledged by the server.
 //
-// IMPORTANT: This method should only be called AFTER the stream has closed or failed.
-// Calling it on an active stream will return an error.
+// IMPORTANT: Call this on a failed stream before Close(). Close() nils the
+// handle and frees native resources, so a later GetUnackedRecords() call fails.
 //
 // Use this method to:
 //   - Retrieve unacknowledged records after stream failure for retry logic
-//   - Check which records weren't durably written after Close() fails
+//   - Inspect payloads that were queued but not acked, before Close()
 //   - Implement custom retry strategies after stream errors
 //
 // Returns a slice where each element is either:
@@ -648,21 +856,24 @@ func (st *ZerobusStream) WaitForOffset(offset int64) error {
 //
 // Example:
 //
-//	if err := stream.Close(); err != nil {
-//	    // Stream failed, check for unacked records
+//	if err := stream.Flush(); err != nil {
 //	    unacked, err := stream.GetUnackedRecords()
 //	    if err != nil {
-//	        log.Fatal(err)
+//	        log.Printf("could not inspect unacked records: %v", err)
+//	    } else {
+//	        log.Printf("Failed to acknowledge %d records", len(unacked))
 //	    }
-//	    log.Printf("Failed to acknowledge %d records", len(unacked))
-//	    // Retry with a new stream
 //	}
+//	_ = stream.Close()
 func (st *ZerobusStream) GetUnackedRecords() ([]interface{}, error) {
 	if st.ptr == nil {
 		return nil, &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
 	}
 
-	return streamGetUnackedRecords(st.ptr)
+	records, err := streamGetUnackedRecords(st.ptr)
+	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	runtime.KeepAlive(st)
+	return records, err
 }
 
 // Flush blocks until all pending records have been acknowledged by the server.
@@ -680,7 +891,9 @@ func (st *ZerobusStream) GetUnackedRecords() ([]interface{}, error) {
 // Example:
 //
 //	for _, r := range records {
-//	    stream.IngestRecordOffset(r)
+//	    if _, err := stream.IngestRecordOffset(r); err != nil {
+//	        log.Printf("Ingest failed: %v", err)
+//	    }
 //	}
 //	if err := stream.Flush(); err != nil {
 //	    log.Printf("Flush failed: %v", err)
@@ -690,7 +903,10 @@ func (st *ZerobusStream) Flush() error {
 		return &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
 	}
 
-	return streamFlush(st.ptr)
+	err := streamFlush(st.ptr)
+	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	runtime.KeepAlive(st)
+	return err
 }
 
 // Close gracefully closes the stream after flushing all pending records.
@@ -702,7 +918,11 @@ func (st *ZerobusStream) Flush() error {
 //
 // Returns an error if:
 //   - Flush fails
+//   - A stream failure already closed the stream while records were unacknowledged
 //   - Unable to close the gRPC connection
+//
+// A deferred Close drops its error, so call Flush and check its error to confirm that
+// every record was acknowledged.
 //
 // Example:
 //
