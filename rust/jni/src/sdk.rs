@@ -16,7 +16,6 @@ use crate::options::{
     apply_arrow_stream_options, apply_stream_options, extract_arrow_stream_options,
     extract_stream_options,
 };
-use crate::runtime::block_on;
 use crate::stream::NativeStreamHandle;
 use crate::tls_options::extract_tls_options;
 use databricks_zerobus_ingest_sdk::{
@@ -919,88 +918,6 @@ fn create_stream<'local>(
     future
 }
 
-/// Recreate a stream from a failed stream.
-///
-/// # JNI Signature
-/// ```java
-/// private native CompletableFuture<Long> nativeRecreateStream(long sdkHandle, long streamHandle);
-/// ```
-pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeRecreateStream<'local>(
-    env: JNIEnv<'local>,
-    _obj: JObject<'local>,
-    sdk_handle: jlong,
-    stream_handle: jlong,
-) -> JObject<'local> {
-    guard(env, |env| {
-        native_recreate_stream(env, _obj, sdk_handle, stream_handle)
-    })
-}
-
-fn native_recreate_stream<'local>(
-    mut env: JNIEnv<'local>,
-    _obj: JObject<'local>,
-    sdk_handle: jlong,
-    stream_handle: jlong,
-) -> JObject<'local> {
-    // Create the CompletableFuture to return
-    let future = match create_completable_future(&mut env) {
-        Ok(f) => f,
-        Err(e) => {
-            throw_zerobus_exception(&mut env, &format!("Failed to create future: {}", e));
-            return JObject::null();
-        }
-    };
-
-    // Create a global reference to the future
-    let future_ref = match env.new_global_ref(&future) {
-        Ok(r) => r,
-        Err(e) => {
-            throw_zerobus_exception(&mut env, &format!("Failed to create global ref: {}", e));
-            return JObject::null();
-        }
-    };
-
-    // Get SDK and stream handles
-    let sdk = unsafe { NativeSdkHandle::borrow_from_raw(sdk_handle) };
-    let sdk_arc = sdk.sdk.clone();
-
-    let stream = unsafe { NativeStreamHandle::borrow_from_raw(stream_handle) };
-    let client_id = stream.client_id.clone();
-    let client_secret = stream.client_secret.clone();
-    let record_type = stream.record_type;
-
-    // Take the stream out of the handle for recreation
-    let old_stream = {
-        let mut guard = block_on(stream.stream.lock());
-        guard.take()
-    };
-
-    let old_stream = match old_stream {
-        Some(s) => s,
-        None => {
-            throw_zerobus_exception(&mut env, "Stream already closed or recreated");
-            return JObject::null();
-        }
-    };
-
-    // Spawn async operation
-    spawn_and_complete(
-        future_ref,
-        async move {
-            let new_stream = sdk_arc.recreate_stream(&old_stream).await?;
-            Ok(NativeStreamHandle::new(
-                new_stream,
-                record_type,
-                client_id,
-                client_secret,
-            ))
-        },
-        |handle| handle.into_raw(),
-    );
-
-    future
-}
-
 /// Create a new Arrow stream.
 ///
 /// # JNI Signature
@@ -1252,86 +1169,6 @@ fn create_arrow_stream<'local>(
                 stream,
                 credentials.0,
                 credentials.1,
-            ))
-        },
-        |handle| handle.into_raw(),
-    );
-
-    future
-}
-
-/// Recreate an Arrow stream from a failed stream.
-///
-/// # JNI Signature
-/// ```java
-/// private native CompletableFuture<Long> nativeRecreateArrowStream(long sdkHandle, long streamHandle);
-/// ```
-pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeRecreateArrowStream<'local>(
-    env: JNIEnv<'local>,
-    _obj: JObject<'local>,
-    sdk_handle: jlong,
-    stream_handle: jlong,
-) -> JObject<'local> {
-    guard(env, |env| {
-        native_recreate_arrow_stream(env, _obj, sdk_handle, stream_handle)
-    })
-}
-
-fn native_recreate_arrow_stream<'local>(
-    mut env: JNIEnv<'local>,
-    _obj: JObject<'local>,
-    sdk_handle: jlong,
-    stream_handle: jlong,
-) -> JObject<'local> {
-    // Create the CompletableFuture to return
-    let future = match create_completable_future(&mut env) {
-        Ok(f) => f,
-        Err(e) => {
-            throw_zerobus_exception(&mut env, &format!("Failed to create future: {}", e));
-            return JObject::null();
-        }
-    };
-
-    // Create a global reference to the future
-    let future_ref = match env.new_global_ref(&future) {
-        Ok(r) => r,
-        Err(e) => {
-            throw_zerobus_exception(&mut env, &format!("Failed to create global ref: {}", e));
-            return JObject::null();
-        }
-    };
-
-    // Get SDK and stream handles
-    let sdk = unsafe { NativeSdkHandle::borrow_from_raw(sdk_handle) };
-    let sdk_arc = sdk.sdk.clone();
-
-    let stream = unsafe { NativeArrowStreamHandle::borrow_from_raw(stream_handle) };
-    let client_id = stream.client_id.clone();
-    let client_secret = stream.client_secret.clone();
-
-    // Take the stream out of the handle for recreation
-    let old_stream = {
-        let mut guard = block_on(stream.stream.lock());
-        guard.take()
-    };
-
-    let old_stream = match old_stream {
-        Some(s) => s,
-        None => {
-            throw_zerobus_exception(&mut env, "Arrow stream already closed or recreated");
-            return JObject::null();
-        }
-    };
-
-    // Spawn async operation
-    spawn_and_complete(
-        future_ref,
-        async move {
-            let new_stream = sdk_arc.recreate_arrow_stream(&old_stream).await?;
-            Ok(NativeArrowStreamHandle::new(
-                new_stream,
-                client_id,
-                client_secret,
             ))
         },
         |handle| handle.into_raw(),

@@ -44,13 +44,11 @@
   release a `jni/v*` build from this source before the next Java release.
 - JNI native methods are registered at library load time for the package containing the Java SDK.
   The ABI version is now 6; release a matching `jni/v*` build from this source before the next
-  Java release.
+  Java release. The bundled library already matches. If you provide `libzerobus_jni` through
+  `java.library.path`, replace it with the matching JNI build, or remove it so the SDK loads the
+  bundled one.
 
 ### Breaking Changes
-
-- Java SDK 1.11.0 requires JNI ABI 6 exactly. If you provide `libzerobus_jni` through
-  `java.library.path`, replace it with the JNI build matching Java SDK 1.11.0 before upgrading;
-  otherwise remove it from that path so the SDK can load the matching library bundled in its JAR.
 
 ### Deprecations
 

@@ -348,9 +348,14 @@ mod tests {
                     .next()
                     .unwrap()
                     .trim();
-                if crate::registration::java_declares_native_method(export_name)
-                    && !crate::registration::contains_handler(export_name)
-                {
+                if !crate::registration::java_declares_native_method(export_name) {
+                    violations.push(format!(
+                        "  {}:{}: {} has no Java native method; remove it",
+                        file_name,
+                        i + 1,
+                        export_name
+                    ));
+                } else if !crate::registration::contains_handler(export_name) {
                     violations.push(format!(
                         "  {}:{}: {} is not in the RegisterNatives table",
                         file_name,
