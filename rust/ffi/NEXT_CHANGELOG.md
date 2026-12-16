@@ -189,25 +189,24 @@
   `int32_t error_code;` and `int32_t grpc_code;` after `is_retryable`; async
   callback results use the new layout.
 
-- `CStreamConfigurationOptions` starts with a new `uintptr_t struct_size`
-  field, so a newer header can append fields without breaking an older
-  library. A `struct_size` smaller than the end of `ack_user_data` (128 bytes
-  on 64-bit targets) or above 4096 bytes, or a larger struct whose bytes past
-  the known layout are not zero, fails stream creation with a non-retryable
-  error. A struct from an older header (at least the minimum) gets defaults for
-  the fields it does not cover. `zerobus_get_default_config` now takes a
-  `CStreamConfigurationOptions*`, writes only the first `struct_size` bytes,
-  and returns `false` without writing for NULL or a `struct_size` outside the
-  accepted range. `max_inflight_requests` is
-  now `uint64_t`. A `bool` field holding a byte other than 0 or 1 fails
-  stream creation. An unknown `record_type` still fails stream creation;
-  the error now names the value and the accepted
-  `ZEROBUS_RECORD_TYPE_PROTO` and `ZEROBUS_RECORD_TYPE_JSON` constants.
-  Migration: zero-initialize the struct (`= {0}`), set
+- `CStreamConfigurationOptions` starts with a new `uintptr_t struct_size` field,
+  so a newer header can append fields without breaking an older library. A
+  `struct_size` smaller than the end of `ack_user_data` (128 bytes on 64-bit
+  targets) or above 4096 bytes, or a larger struct whose bytes past the known
+  layout are not zero, fails stream creation with a non-retryable error. A
+  struct from an older header (at least the minimum) gets defaults for the
+  fields it does not cover. `zerobus_get_default_config` now takes a
+  `CStreamConfigurationOptions*`, writes only the first `struct_size` bytes, and
+  returns `false` without writing for NULL or a `struct_size` outside the
+  accepted range. `max_inflight_requests` is now `uint64_t`. A `bool` field
+  holding a byte other than 0 or 1 fails stream creation. An unknown
+  `record_type` still fails stream creation; the error now names the value and
+  the accepted `ZEROBUS_RECORD_TYPE_PROTO` and `ZEROBUS_RECORD_TYPE_JSON`
+  constants. Migration: zero-initialize the struct (`= {0}`), set
   `options.struct_size = sizeof(options)`, and call
-  `zerobus_get_default_config(&options)` instead of assigning its return
-  value; declare `max_inflight_requests` as `uint64_t` in mirrored structs;
-  pass a `ZEROBUS_RECORD_TYPE_*` value.
+  `zerobus_get_default_config(&options)` instead of assigning its return value;
+  declare `max_inflight_requests` as `uint64_t` in mirrored structs; pass a
+  `ZEROBUS_RECORD_TYPE_*` value.
 - `CArrowStreamConfigurationOptions` starts with a new `uintptr_t struct_size`
   field. A `struct_size` smaller than the end of
   `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), above 4096
