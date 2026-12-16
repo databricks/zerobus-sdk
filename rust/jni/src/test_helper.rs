@@ -612,7 +612,7 @@ fn native_test_federated_provider_supplier_error<'local>(
 }
 
 struct StatsMockServer {
-    server: zerobus_test_support::mock_grpc::MockZerobusServer,
+    server: zerobus_test_support::grpc::MockZerobusServer,
     url: String,
 }
 
@@ -621,7 +621,7 @@ static STATS_MOCK_SERVER: std::sync::OnceLock<StatsMockServer> = std::sync::Once
 fn stats_mock_server() -> &'static StatsMockServer {
     STATS_MOCK_SERVER.get_or_init(|| {
         let (server, url) = crate::runtime::block_on(async {
-            zerobus_test_support::mock_grpc::start_mock_server()
+            zerobus_test_support::grpc::start_mock_server()
                 .await
                 .expect("start mock Zerobus server")
         });
@@ -635,7 +635,6 @@ fn stats_mock_server() -> &'static StatsMockServer {
 /// ```java
 /// public static native String nativeTestStartStatsMockServer();
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestStartStatsMockServer<
     'local,
 >(
@@ -649,7 +648,7 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestSt
 }
 
 static STATS_GATE: std::sync::Mutex<
-    Option<std::sync::Arc<zerobus_test_support::mock_grpc::MockResponseGate>>,
+    Option<std::sync::Arc<zerobus_test_support::grpc::MockResponseGate>>,
 > = std::sync::Mutex::new(None);
 
 /// Scripts the mock server for one stream on `table`: create the stream, hold the acknowledgment
@@ -661,7 +660,6 @@ static STATS_GATE: std::sync::Mutex<
 /// static native void nativeTestInjectStatsGatedScript(
 ///     String table, long firstAckOffset, long secondAckOffset);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestInjectStatsGatedScript<
     'local,
 >(
@@ -672,7 +670,7 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestIn
     second_ack_offset: jlong,
 ) {
     guard(env, |mut env| {
-        use zerobus_test_support::mock_grpc::{MockResponse, MockResponseGate};
+        use zerobus_test_support::grpc::{MockResponse, MockResponseGate};
 
         let table: String = match env.get_string(&table) {
             Ok(s) => s.into(),
@@ -707,7 +705,6 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestIn
 /// ```java
 /// static native void nativeTestReleaseStatsGate();
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestReleaseStatsGate<
     'local,
 >(
@@ -733,7 +730,6 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestRe
 /// public static native void nativeTestInjectStatsErrorScript(
 ///     String table, int code, long retryDelayMillis);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestInjectStatsErrorScript<
     'local,
 >(
@@ -763,11 +759,11 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestIn
         crate::runtime::block_on(server.inject_responses(
             &table,
             vec![
-                zerobus_test_support::mock_grpc::MockResponse::CreateStream {
+                zerobus_test_support::grpc::MockResponse::CreateStream {
                     stream_id: "stats_java_error_stream".to_string(),
                     delay_ms: 0,
                 },
-                zerobus_test_support::mock_grpc::MockResponse::Error {
+                zerobus_test_support::grpc::MockResponse::Error {
                     status,
                     delay_ms: 0,
                 },

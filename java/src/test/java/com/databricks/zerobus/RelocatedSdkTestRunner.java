@@ -72,13 +72,15 @@ public final class RelocatedSdkTestRunner {
     Path nativeOnlyJar = outputDir.resolve("zerobus-sdk-native-only.jar");
     Path missingNativeJar = outputDir.resolve("zerobus-sdk-missing-native.jar");
     Path missingHelperJar = outputDir.resolve("zerobus-sdk-missing-helper.jar");
+    Path missingStatsJar = outputDir.resolve("zerobus-sdk-missing-stats.jar");
     createJar(classesDir, unshadedJar);
     shadeJar(unshadedJar, shadedJar);
     createJarWithoutNative(unshadedJar, systemPathOnlyJar);
     shadeJar(systemPathOnlyJar, shadedClassesOnlyJar);
     createNativeOnlyJar(unshadedJar, nativeOnlyJar);
     createJarWithoutRegistryMethod(unshadedJar, missingNativeJar);
-    createJarWithoutNativeTestHelper(unshadedJar, missingHelperJar);
+    createJarWithoutClass(unshadedJar, missingHelperJar, "NativeTestHelper");
+    createJarWithoutClass(unshadedJar, missingStatsJar, "StreamStats");
 
     String dependencies =
         new String(Files.readAllBytes(new File(args[4]).toPath()), StandardCharsets.UTF_8).trim();
@@ -89,6 +91,8 @@ public final class RelocatedSdkTestRunner {
         classpath(testClassesDir, missingNativeJar, null, fullDependencies);
     String missingHelperClasspath =
         classpath(testClassesDir, missingHelperJar, null, fullDependencies);
+    String missingStatsClasspath =
+        classpath(testClassesDir, missingStatsJar, null, fullDependencies);
     String provenanceClasspath = classpath(testClassesDir, null, null, fullDependencies);
     String splitDefaultClasspath =
         classpath(testClassesDir, systemPathOnlyJar, nativeOnlyJar, fullDependencies);
@@ -123,6 +127,13 @@ public final class RelocatedSdkTestRunner {
         RelocatedSdkTestRunner.class.getName(),
         "--child",
         "failed-load");
+    runFork(
+        outputDir,
+        nativeDir,
+        missingStatsClasspath,
+        RelocatedSdkTestRunner.class.getName(),
+        "--child",
+        "missing-stats");
     String nativeResource =
         "native/" + nativeDir.getFileName() + "/" + System.mapLibraryName("zerobus_jni");
     runFork(
@@ -218,6 +229,8 @@ public final class RelocatedSdkTestRunner {
       runConcurrentFirstUse();
     } else if (args.length == 2 && "failed-load".equals(args[1])) {
       runFailedLoad();
+    } else if (args.length == 2 && "missing-stats".equals(args[1])) {
+      runMissingStats();
     } else if (args.length == 3 && "split-native".equals(args[1])) {
       assertNativeLibraryUsable(ClassLoader.getSystemClassLoader(), "split native JAR", args[2]);
     } else if (args.length == 5 && "unresolved-code-source".equals(args[1])) {
@@ -281,6 +294,85 @@ public final class RelocatedSdkTestRunner {
       throw new AssertionError(packageName + " SDK close failed", error.getCause());
     }
     verifyExceptionTypes(packageName, helperClass, loader);
+    exerciseStreamStats(packageName, sdkClass, helperClass, loader);
+  }
+
+  private static void exerciseStreamStats(
+      String packageName, Class<?> sdkClass, Class<?> helperClass, ClassLoader loader)
+      throws Exception {
+    java.lang.reflect.Method start =
+        helperClass.getDeclaredMethod("nativeTestStartStatsMockServer");
+    start.setAccessible(true);
+    String endpoint = (String) start.invoke(null);
+    String table = "test_catalog.test_schema.relocated_stats_" + System.nanoTime();
+    java.lang.reflect.Method script =
+        helperClass.getDeclaredMethod(
+            "nativeTestInjectStatsErrorScript", String.class, int.class, long.class);
+    script.setAccessible(true);
+    script.invoke(null, table, 8, 2500L);
+
+    try (AutoCloseable sdk =
+        (AutoCloseable)
+            sdkClass
+                .getConstructor(String.class, String.class)
+                .newInstance(endpoint, "https://mock-uc.invalid")) {
+      Object builder = sdkClass.getMethod("streamBuilder").invoke(sdk);
+      Class<?> builderClass = Class.forName(packageName + ".StreamBuilder", true, loader);
+      builderClass.getMethod("table", String.class).invoke(builder, table);
+      builderClass.getMethod("personalAccessToken", String.class).invoke(builder, "test-token");
+      builderClass.getMethod("recovery", boolean.class).invoke(builder, false);
+      Object jsonBuilder = builderClass.getMethod("json").invoke(builder);
+      java.util.concurrent.CompletableFuture<?> future =
+          (java.util.concurrent.CompletableFuture<?>)
+              jsonBuilder.getClass().getMethod("build").invoke(jsonBuilder);
+      AutoCloseable stream = (AutoCloseable) future.get(30, TimeUnit.SECONDS);
+      try {
+        Class<?> base = Class.forName(packageName + ".BaseZerobusStream", false, loader);
+        java.lang.reflect.Method getStats = base.getDeclaredMethod("getStats");
+        getStats.setAccessible(true);
+        Object initial = getStats.invoke(stream);
+        Class<?> statsClass = Class.forName(packageName + ".StreamStats", false, loader);
+        if (initial.getClass() != statsClass) {
+          throw new AssertionError(packageName + " returned stats from the wrong package");
+        }
+        stream
+            .getClass()
+            .getMethod("ingestRecordOffset", String.class)
+            .invoke(stream, "{\"id\":1}");
+        java.lang.reflect.Method flush = base.getDeclaredMethod("flush");
+        flush.setAccessible(true);
+        try {
+          flush.invoke(stream);
+          throw new AssertionError("Expected scripted stream failure");
+        } catch (java.lang.reflect.InvocationTargetException expected) {
+          if (!Class.forName(packageName + ".ZerobusException", false, loader)
+              .isInstance(expected.getCause())) {
+            throw expected;
+          }
+        }
+        Object stats = getStats.invoke(stream);
+        Object error =
+            ((java.util.Optional<?>) statsClass.getMethod("getLastError").invoke(stats))
+                .orElseThrow(() -> new AssertionError("Missing stream error"));
+        Class<?> errorClass = Class.forName(packageName + ".StreamStats$LastError", false, loader);
+        if (error.getClass() != errorClass
+            || !java.util.OptionalInt.of(8)
+                .equals(errorClass.getMethod("getGrpcStatusCode").invoke(error))
+            || !java.util.Optional.of(java.time.Duration.ofMillis(2500))
+                .equals(errorClass.getMethod("getRetryDelay").invoke(error))) {
+          throw new AssertionError(packageName + " returned incorrect stream error stats");
+        }
+      } finally {
+        try {
+          stream.close();
+        } catch (Exception expectedAfterScriptedFailure) {
+          if (!Class.forName(packageName + ".ZerobusException", false, loader)
+              .isInstance(expectedAfterScriptedFailure)) {
+            throw expectedAfterScriptedFailure;
+          }
+        }
+      }
+    }
   }
 
   private static void verifyExceptionTypes(
@@ -558,6 +650,29 @@ public final class RelocatedSdkTestRunner {
     }
   }
 
+  private static void runMissingStats() throws Exception {
+    Class<?> nativeLoader =
+        Class.forName(ORIGINAL_PACKAGE + ".NativeLoader", true, ClassLoader.getSystemClassLoader());
+    if ((Boolean) nativeLoader.getMethod("isLoaded").invoke(null)) {
+      throw new AssertionError("A library with a missing StreamStats class loaded successfully");
+    }
+    Throwable loadError = (Throwable) nativeLoader.getMethod("getLoadError").invoke(null);
+    if (!hasThrowable(loadError, ClassNotFoundException.class, "StreamStats")) {
+      throw new AssertionError("JNI load did not report the missing StreamStats class", loadError);
+    }
+    assertPackagePropertyCleared();
+    java.lang.reflect.Method nativeAbiVersion = nativeLoader.getDeclaredMethod("nativeAbiVersion");
+    nativeAbiVersion.setAccessible(true);
+    try {
+      nativeAbiVersion.invoke(null);
+      throw new AssertionError("JNI methods were registered after the class-cache failure");
+    } catch (java.lang.reflect.InvocationTargetException error) {
+      if (!(error.getCause() instanceof UnsatisfiedLinkError)) {
+        throw new AssertionError("Unexpected failure calling an unregistered native method", error);
+      }
+    }
+  }
+
   private static void runFailedLoad() throws Exception {
     ClassLoader loader = ClassLoader.getSystemClassLoader();
     Class<?> nativeLoader = Class.forName(ORIGINAL_PACKAGE + ".NativeLoader", true, loader);
@@ -771,7 +886,8 @@ public final class RelocatedSdkTestRunner {
     }
   }
 
-  private static void createJarWithoutNativeTestHelper(Path input, Path output) throws IOException {
+  private static void createJarWithoutClass(Path input, Path output, String className)
+      throws IOException {
     Files.createDirectories(output.getParent());
     boolean[] removedClass = {false};
     try (JarFile inputJar = new JarFile(input.toFile());
@@ -782,7 +898,7 @@ public final class RelocatedSdkTestRunner {
         if (entry.getName().startsWith("native/")) {
           continue;
         }
-        if ("com/databricks/zerobus/NativeTestHelper.class".equals(entry.getName())) {
+        if (("com/databricks/zerobus/" + className + ".class").equals(entry.getName())) {
           removedClass[0] = true;
           continue;
         }
@@ -800,7 +916,7 @@ public final class RelocatedSdkTestRunner {
       }
     }
     if (!removedClass[0]) {
-      throw new AssertionError("Could not remove NativeTestHelper from the fixture");
+      throw new AssertionError("Could not remove " + className + " from the fixture");
     }
   }
 
