@@ -268,7 +268,7 @@ describe('Descriptor utilities', () => {
         }
     });
 
-    it('should resolve the packed helper from CommonJS, ESM, and NodeNext', { timeout: 120_000 }, () => {
+    it('should resolve the packed helper from CommonJS, ESM, and NodeNext and type-check the unary API', { timeout: 120_000 }, () => {
         const packageRoot = path.resolve(__dirname, '..');
         const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'zerobus-package-test-'));
         const consumerRoot = path.join(temporaryRoot, 'consumer');
