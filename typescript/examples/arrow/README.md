@@ -21,7 +21,7 @@ offset, flushes, and closes.
 ## Available data types
 
 `ArrowTableProperties.schemaFields` supports these scalar types. For nested types, use
-`ArrowSchemaTableProperties` with an `apache-arrow` `Schema` as `schema` or a schema-only
+`ArrowSchemaTableProperties` with an `apache-arrow` `Schema` as `arrowSchema` or a schema-only
 IPC `Buffer` as `schemaIpc`. See the
 [Arrow schema rules](../../README.md#option-4-using-arrow-flight).
 

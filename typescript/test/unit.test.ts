@@ -726,16 +726,35 @@ describe('Arrow schema inputs', () => {
 
     it('rejects conflicting or missing schema inputs before connecting', async () => {
         const sdk = new WrappedZerobusSdk(endpoint, workspace);
-        const schema = new arrow.Schema([]);
+        const arrowSchema = new arrow.Schema([]);
         for (const props of [
             { tableName, schemaFields: fields, schemaIpc: Buffer.alloc(0) },
-            { tableName, schema, schemaFields: fields },
-            { tableName, schema, schemaIpc: Buffer.alloc(0) },
-            { tableName, schema, schemaFields: fields, schemaIpc: Buffer.alloc(0) },
+            { tableName, arrowSchema, schemaFields: fields },
+            { tableName, arrowSchema, schemaIpc: Buffer.alloc(0) },
+            { tableName, arrowSchema, schemaFields: fields, schemaIpc: Buffer.alloc(0) },
             { tableName },
         ]) {
-            await expectRejectedInvalid(() => sdk.createArrowStream(props, 'id', 'secret'), 'Exactly one of schema, schemaFields and schemaIpc must be set');
+            await expectRejectedInvalid(() => sdk.createArrowStream(props, 'id', 'secret'), 'Exactly one of arrowSchema, schemaFields and schemaIpc must be set');
         }
+    });
+
+    it('ignores an unrelated schema key next to schemaFields', async () => {
+        const sdk = new WrappedZerobusSdk(endpoint, workspace);
+        let forwarded: any;
+        (sdk as any)._native = { createArrowStream: (props: any) => { forwarded = props; return {}; } };
+        await sdk.createArrowStream({ tableName, schemaFields: fields, schema: 'sales' } as any, 'id', 'secret');
+        assert.deepStrictEqual(forwarded, { tableName, schemaFields: fields, schema: 'sales' });
+    });
+
+    it('forwards an inherited or getter-defined tableName', async () => {
+        const sdk = new WrappedZerobusSdk(endpoint, workspace);
+        let forwarded: any;
+        (sdk as any)._native = { createArrowStream: (props: any) => { forwarded = props; return {}; } };
+        class Props { schemaFields = fields; get tableName() { return tableName; } }
+        await sdk.createArrowStream(new Props(), 'id', 'secret');
+        assert.deepStrictEqual(forwarded, { tableName, schemaFields: fields });
+        await sdk.createArrowStream(Object.assign(Object.create({ tableName }), { schemaIpc: Buffer.alloc(1) }), 'id', 'secret');
+        assert.deepStrictEqual(forwarded, { tableName, schemaIpc: Buffer.alloc(1) });
     });
 
     it('validates native schemaFields and schemaIpc exclusivity before connecting', () => {
@@ -784,24 +803,25 @@ describe('Arrow schema inputs', () => {
         );
     });
 
-    it('accepts valid native schema IPC and null optional inputs before connecting', () => {
+    it('accepts valid native schemaIpc and schemaFields before connecting', () => {
+        // The native method validates the schema synchronously, so a bad input throws here
+        // instead of rejecting the returned Promise.
         const code = `
             const assert = require('node:assert');
             const fs = require('node:fs');
-            const { ZerobusSdk, ArrowDataType } = require(${JSON.stringify(path.join(__dirname, '..', 'wrapper'))});
+            const { ZerobusSdk, ArrowDataType } = require(${JSON.stringify(path.join(__dirname, '..', 'index.js'))});
             const sdk = new ZerobusSdk('http://127.0.0.1:1', 'http://127.0.0.1:1');
             const schemaIpc = fs.readFileSync(${JSON.stringify(path.join(__dirname, 'fixtures/nested-schema.ipc'))});
             const fields = [{ name: 'x', dataType: ArrowDataType.Int32 }];
+            const options = { recovery: false, recoveryRetries: 0, connectionTimeoutMs: 100 };
+            for (const props of [{ tableName: 't', schemaIpc }, { tableName: 't', schemaFields: fields }]) {
+                sdk.createArrowStream(props, 'id', 'secret', options).catch(() => {});
+            }
             for (const props of [
-                { tableName: 't', schemaIpc },
-                { tableName: 't', schemaIpc, schemaFields: null },
-                { tableName: 't', schemaFields: fields, schemaIpc: null },
+                { tableName: 't', schemaIpc: Buffer.alloc(0) },
+                { tableName: 't', schemaFields: [{ name: 'x', dataType: 999 }] },
             ]) {
-                const result = sdk.createArrowStream(props, 'id', 'secret', {
-                    recovery: false, recoveryRetries: 0, connectionTimeoutMs: 100,
-                });
-                assert.ok(result instanceof Promise);
-                result.catch(() => {});
+                assert.throws(() => sdk.createArrowStream(props, 'id', 'secret', options), { code: 'InvalidArg' });
             }
             process.exit(0);
         `;
@@ -953,8 +973,8 @@ describe('Arrow schema inputs', () => {
                         { code: 'InvalidArg', message: 'Unknown Arrow dataType: 999' });
                     await assert.rejects(() => sdk.createArrowStream({ tableName: 't', schemaIpc: Buffer.alloc(0) }, 'id', 'secret'),
                         (error) => error.code === 'InvalidArg' && error.message.startsWith('Invalid schemaIpc Arrow IPC stream:'));
-                    await assert.rejects(() => sdk.createArrowStream({ tableName: 't', schema: { fields: [] } }, 'id', 'secret'),
-                        { message: 'Using schema requires the optional apache-arrow package; install apache-arrow' });
+                    await assert.rejects(() => sdk.createArrowStream({ tableName: 't', arrowSchema: { fields: [] } }, 'id', 'secret'),
+                        { message: 'Using arrowSchema requires the optional apache-arrow package; install apache-arrow' });
                 })().catch((error) => { console.error(error); process.exit(1); });
             `;
             execFileSync(process.execPath, ['-e', code], { cwd: dir, env: { ...process.env, NODE_PATH: '' } });

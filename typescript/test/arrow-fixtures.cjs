@@ -42,7 +42,7 @@ async function serializeViaWrapper(schema) {
   const sdk = new ZerobusSdk('https://1234567890.zerobus.us-west-2.cloud.databricks.com', 'https://example.com');
   let forwarded;
   sdk._native = { createArrowStream: (props) => { forwarded = props; return {}; } };
-  await sdk.createArrowStream({ tableName: 'catalog.schema.table', schema }, 'id', 'secret');
+  await sdk.createArrowStream({ tableName: 'catalog.schema.table', arrowSchema: schema }, 'id', 'secret');
   return forwarded.schemaIpc;
 }
 

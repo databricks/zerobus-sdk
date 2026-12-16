@@ -1737,20 +1737,9 @@ pub struct ArrowField {
 
 /// Properties of the target Delta table for Arrow Flight ingestion.
 ///
-/// Supply exactly one of `schemaFields` (scalar types), `schemaIpc` (a schema-only
-/// Arrow IPC stream Buffer), or `schema` (an apache-arrow Schema, via the public wrapper).
-/// In the public wrapper, `ArrowTableProperties` requires `schemaFields`; use
-/// `ArrowSchemaTableProperties` for `schema` or `schemaIpc` instead.
-/// Batch schemas must match the stream schema, including names, nullability and metadata.
-/// Match the table's field order and nullability at every level; name list children `item`.
-/// Missing nullable top-level columns are filled with nulls; missing nested fields are rejected.
-/// Maps require `keysSorted: false`, a non-nullable entries struct and non-nullable keys;
-/// map entry names may differ. Utf8/Binary are accepted for LargeUtf8/LargeBinary fields.
-/// Extra field metadata is rejected except `ARROW:extension:name` and
-/// `ARROW:extension:metadata`, such as the `arrow.parquet.variant` extension marker.
-/// A VARIANT is `Struct<metadata: Binary, value: Binary>` with non-nullable children
-/// containing pre-encoded variant bytes; the SDK does not encode these bytes.
-///
+/// Set exactly one of `schemaFields` (scalar types) or `schemaIpc` (a schema-only
+/// Arrow IPC stream). Each batch schema must equal the stream schema. See the
+/// README section "Option 4: Using Arrow Flight" for table compatibility rules.
 #[cfg(feature = "arrow-flight")]
 #[napi(object)]
 #[derive(Clone)]
@@ -2031,8 +2020,7 @@ impl ZerobusSdk {
     /// This method establishes an Arrow Flight connection to the Zerobus service
     /// for high-performance columnar data ingestion. It authenticates with OAuth only;
     /// personal access tokens are not supported for Arrow Flight streams yet.
-    /// See `ArrowTableProperties` for schema requirements. In the public wrapper,
-    /// `schema` and `schemaIpc` use `ArrowSchemaTableProperties`.
+    /// See `ArrowTableProperties` for schema requirements.
     ///
     /// # Arguments
     ///

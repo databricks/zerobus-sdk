@@ -534,20 +534,21 @@ a `number` selects `int` and a `BigInt` selects `long`; a same-type union such a
 
 - `schemaFields`: an array of fields using `ArrowDataType` values for scalar types.
   An unknown `dataType` is rejected.
-- `schema`: an `apache-arrow` `Schema`, including nested types. Install the optional
+- `arrowSchema`: an `apache-arrow` `Schema`, including nested types. Install the optional
   peer with `npm install apache-arrow` to use this input.
 - `schemaIpc`: a `Buffer` containing a schema-only Arrow IPC stream. No Arrow peer
   is needed to pass already-serialized IPC bytes.
 
 For TypeScript annotations, use `ArrowTableProperties` with `schemaFields`, or
-`ArrowSchemaTableProperties` with exactly one of `schema` and `schemaIpc`.
+`ArrowSchemaTableProperties` with exactly one of `arrowSchema` and `schemaIpc`.
 
 Use the same schema to construct every batch, and pass its IPC stream bytes to
 `ingestBatch`. The SDK requires the batch and stream schemas to be equal, including
 names, nullability, and metadata. The wrapper does not change the schema. See the
 [runnable nested example](examples/arrow/nested.ts) for struct, list, and map batches.
 
-For compatibility with the target table:
+The [type mappings](../README.md#type-mappings) table lists the canonical Arrow type for
+each Delta type. For compatibility with the target table:
 
 - Field order and nullability must match at every level. Apache Arrow JS `Field`
   defaults to non-nullable, so pass `true` explicitly where the table is nullable.
@@ -555,8 +556,9 @@ For compatibility with the target table:
   rejected. Each list's child field must be named `item`.
 - Maps must have `keysSorted: false` and a non-nullable entries struct with a
   non-nullable key and the table's value nullability. Map entry and key/value field
-  names can differ from the server's names.
-- The server converts `Utf8` to `LargeUtf8` and `Binary` to `LargeBinary`. Extra field
+  names can differ from the `entries`, `keys` and `values` names in that table.
+- The server also accepts `Utf8` for `LargeUtf8` and `Binary` for `LargeBinary` fields,
+  including VARIANT children, and converts them. Extra field
   metadata is rejected except `ARROW:extension:name` and `ARROW:extension:metadata`,
   such as the `arrow.parquet.variant` extension marker.
 

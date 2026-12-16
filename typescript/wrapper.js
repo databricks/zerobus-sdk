@@ -140,13 +140,13 @@ function serializeArrowSchema(schema) {
     arrowPath = require.resolve('apache-arrow');
   } catch (error) {
     if (error.code === 'MODULE_NOT_FOUND') {
-      throw new Error('Using schema requires the optional apache-arrow package; install apache-arrow');
+      throw new Error('Using arrowSchema requires the optional apache-arrow package; install apache-arrow');
     }
     throw error;
   }
   const arrow = require(arrowPath);
   if (!schema || !Array.isArray(schema.fields)) {
-    throw new TypeError('schema must be an apache-arrow Schema');
+    throw new TypeError('arrowSchema must be an apache-arrow Schema');
   }
 
   // Arrow's IPC visitor uses instanceof internally; adapt foreign types without mutating them.
@@ -189,15 +189,17 @@ function serializeArrowSchema(schema) {
 // detection on the wrapper matches the native surface. Normalize cold stream methods in place.
 if (typeof native.ZerobusSdk.prototype.createArrowStream === 'function') {
   ZerobusSdk.prototype.createArrowStream = async function (tableProperties, clientId, clientSecret, options) {
-    const { schema, schemaFields, schemaIpc, ...rest } = tableProperties;
-    if ([schema, schemaFields, schemaIpc].filter(value => value != null).length !== 1) {
-      const error = new Error('Exactly one of schema, schemaFields and schemaIpc must be set');
+    const { arrowSchema, schemaFields, schemaIpc, ...rest } = tableProperties;
+    if ([arrowSchema, schemaFields, schemaIpc].filter(value => value != null).length !== 1) {
+      const error = new Error('Exactly one of arrowSchema, schemaFields and schemaIpc must be set');
       error.code = 'InvalidArg';
       throw error;
     }
-    const normalized = schema != null
-      ? { ...rest, schemaIpc: serializeArrowSchema(schema) }
-      : schemaFields != null ? { ...rest, schemaFields } : { ...rest, schemaIpc };
+    // Rest spread copies only own properties, so read tableName directly to keep an inherited value or getter.
+    const normalized = { ...rest, tableName: tableProperties.tableName };
+    if (arrowSchema != null) normalized.schemaIpc = serializeArrowSchema(arrowSchema);
+    else if (schemaFields != null) normalized.schemaFields = schemaFields;
+    else normalized.schemaIpc = schemaIpc;
     try {
       const nativeStream = await this._native.createArrowStream(normalized, clientId, clientSecret, options);
       return wrapStreamErrors(nativeStream);

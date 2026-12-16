@@ -38,16 +38,22 @@ try {
     const missingFields: ArrowTableProperties = { tableName: 't' };
     const extended: ExtendedArrowTableProperties = { ...fields, label: 'table' };
     const ipc: ArrowSchemaTableProperties = { tableName: 't', schemaIpc: Buffer.from([]) };
-    const object: ArrowSchemaTableProperties = { tableName: 't', schema };
+    const object: ArrowSchemaTableProperties = { tableName: 't', arrowSchema: schema };
+    // @ts-expect-error ArrowSchemaTableProperties needs arrowSchema or schemaIpc.
+    const noSchema: ArrowSchemaTableProperties = { tableName: 't' };
+    // @ts-expect-error ArrowSchemaTableProperties accepts only one of arrowSchema and schemaIpc.
+    const bothSchemas: ArrowSchemaTableProperties = { tableName: 't', arrowSchema: schema, schemaIpc: Buffer.from([]) };
+    // @ts-expect-error Null inputs do not count as a schema.
+    const nullSchemas: ArrowSchemaTableProperties = { tableName: 't', arrowSchema: null, schemaIpc: null };
     const results: Promise<ZerobusArrowStream>[] = [
       sdk.createArrowStream(fields, 'id', 'secret'), sdk.createArrowStream(ipc, 'id', 'secret'),
       sdk.createArrowStream(object, 'id', 'secret', { maxInflightBatches: 10 }),
     ];
-    void [results, countFields(fields), readFields(fields), extended, missingFields];
+    void [results, countFields(fields), readFields(fields), extended, missingFields, noSchema, bothSchemas, nullSchemas];
   `;
   const featureless = `
     // @ts-expect-error Arrow Flight is not present in a featureless build.
-    sdk.createArrowStream({ tableName: 't', schema }, 'id', 'secret');
+    sdk.createArrowStream({ tableName: 't', arrowSchema: schema }, 'id', 'secret');
   `;
   const consumer = path.join(dir, 'consumer.ts');
   fs.writeFileSync(consumer, common + (process.argv[2] === 'arrow' ? arrow : featureless));

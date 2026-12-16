@@ -52,7 +52,7 @@ function buildBatchIpc(batchIndex: number): Buffer {
 
 export async function main() {
     const sdk = new ZerobusSdk(SERVER_ENDPOINT, WORKSPACE_URL);
-    const tableProperties: ArrowSchemaTableProperties = { tableName: TABLE_NAME, schema };
+    const tableProperties: ArrowSchemaTableProperties = { tableName: TABLE_NAME, arrowSchema: schema };
     const stream = await sdk.createArrowStream(tableProperties, CLIENT_ID, CLIENT_SECRET);
     try {
         for (let i = 0; i < 10; i++) {

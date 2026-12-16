@@ -19,9 +19,8 @@ type NativeArrowProperties = ArrowArguments extends [infer P, ...unknown[]] ? P 
 type ArrowFields<T> = T extends { schemaFields?: infer F } ? NonNullable<F> : never
 
 /**
- * Arrow table name and required scalar schema fields. Batches must have the same schema,
- * including names, nullability, field order and metadata. Table field order and nullability
- * must match at every level.
+ * Arrow table name and required scalar schema fields. Batches must match the stream schema.
+ * See the README section "Option 4: Using Arrow Flight" for table compatibility rules.
  */
 export interface ArrowTableProperties {
   /** Full table name in Unity Catalog (e.g., "catalog.schema.table"). */
@@ -36,29 +35,33 @@ export interface ArrowSchemaLike {
 }
 
 /**
- * Arrow table name and exactly one of `schema` or `schemaIpc`.
- * `schema` accepts an apache-arrow Schema; `schemaIpc` is a schema-only IPC stream Buffer.
- * Batches must match the stream schema. Match table field order and nullability at every
- * level, name list children `item`, and use a non-nullable map entries struct and key with
- * `keysSorted: false`. VARIANT is `Struct<metadata: Binary, value: Binary>` containing
- * pre-encoded bytes. See {@link ArrowTableProperties} for scalar schema fields.
+ * Arrow table name and exactly one of `arrowSchema`, an apache-arrow Schema, or `schemaIpc`,
+ * a schema-only IPC stream Buffer. Both accept nested types. Batches must match the stream
+ * schema. See the README section "Option 4: Using Arrow Flight" for table compatibility rules.
  */
-export interface ArrowSchemaTableProperties {
-  /** Full table name in Unity Catalog (e.g., "catalog.schema.table"). */
-  tableName: string
-  /** An apache-arrow Schema, including nested fields. */
-  schema?: ArrowSchemaLike | null
-  /** A schema-only Arrow IPC stream Buffer, including nested fields. */
-  schemaIpc?: Buffer | null
-}
+export type ArrowSchemaTableProperties =
+  | {
+      /** Full table name in Unity Catalog (e.g., "catalog.schema.table"). */
+      tableName: string
+      /** An apache-arrow Schema, including nested fields. */
+      arrowSchema: ArrowSchemaLike
+      schemaIpc?: never
+    }
+  | {
+      /** Full table name in Unity Catalog (e.g., "catalog.schema.table"). */
+      tableName: string
+      /** A schema-only Arrow IPC stream Buffer, including nested fields. */
+      schemaIpc: Buffer
+      arrowSchema?: never
+    }
 
 type ArrowSupport<T> = T extends { createArrowStream: (...args: infer A) => infer R }
   ? A extends [unknown, ...infer Rest]
     ? {
         /**
          * Creates an Arrow Flight stream using `ArrowTableProperties` with `schemaFields`, or
-         * `ArrowSchemaTableProperties` with exactly one of `schema` and `schemaIpc`. Schema
-         * objects require apache-arrow. Batches must have the same schema as the stream.
+         * `ArrowSchemaTableProperties` with exactly one of `arrowSchema` and `schemaIpc`.
+         * `arrowSchema` requires apache-arrow. Batches must have the same schema as the stream.
          */
         createArrowStream(tableProperties: ArrowTableProperties | ArrowSchemaTableProperties, ...args: Rest): R
       }
