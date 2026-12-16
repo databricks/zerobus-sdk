@@ -18,9 +18,9 @@
   `CResult.is_retryable == false`.
 
   Callers who relied on the automatic retries for this status now get the error
-  at once and must correct the failed condition before retrying; the
-  unacknowledged records are available through the retrieval calls so nothing is
-  silently re-sent.
+  at once and must correct the failed condition before retrying. Where the
+  stream type exposes them, the unacknowledged records are available through
+  the retrieval calls, so nothing is silently re-sent.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
