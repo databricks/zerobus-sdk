@@ -39,8 +39,9 @@ import org.slf4j.LoggerFactory;
  *
  * <p>{@link #getStats()} and {@link #isClosed()} may be called from any thread. {@code getStats()}
  * does not wait for ingest or acknowledgment work. {@code isClosed()} can wait while an ingest call
- * is blocked waiting for capacity. Both may wait briefly while {@code close()} releases the native
- * handle.
+ * is blocked waiting for capacity. Both may overlap a {@code close()} made by the owning thread and
+ * may wait briefly while it releases the native handle. Closing the same stream from several
+ * threads at once is not supported.
  */
 abstract class BaseZerobusStream implements AutoCloseable {
 
@@ -285,8 +286,8 @@ abstract class BaseZerobusStream implements AutoCloseable {
 
   /**
    * Captures the final counters and destroys the native handle. Runs under the write lock, so it
-   * waits for in-flight {@code getStats()} and {@code isClosed()} reads, and destroys the handle at
-   * most once even if two closes race.
+   * waits for in-flight {@code getStats()} and {@code isClosed()} reads. Only this step is
+   * serialized; the rest of {@code close()} assumes a single closing thread.
    */
   private void releaseNativeHandle(long handle) {
     handleLock.writeLock().lock();

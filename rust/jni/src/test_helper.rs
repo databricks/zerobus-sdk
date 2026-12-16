@@ -648,40 +648,80 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestSt
     })
 }
 
-/// Scripts the mock server for one stream on `table`: create the stream, then withhold the
-/// acknowledgment of the first three records for 500 ms and acknowledge up to offset 2.
+static STATS_GATE: std::sync::Mutex<
+    Option<std::sync::Arc<zerobus_test_support::mock_grpc::MockResponseGate>>,
+> = std::sync::Mutex::new(None);
+
+/// Scripts the mock server for one stream on `table`: create the stream, hold the acknowledgment
+/// up to `first_ack_offset` until `nativeTestReleaseStatsGate` is called, then acknowledge up to
+/// `second_ack_offset` right away when it is not negative.
 ///
 /// # JNI Signature
 /// ```java
-/// public static native void nativeTestInjectStatsScript(String table);
+/// static native void nativeTestInjectStatsGatedScript(
+///     String table, long firstAckOffset, long secondAckOffset);
 /// ```
 #[no_mangle]
-pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestInjectStatsScript<
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestInjectStatsGatedScript<
     'local,
 >(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
     table: JString<'local>,
+    first_ack_offset: jlong,
+    second_ack_offset: jlong,
 ) {
     guard(env, |mut env| {
+        use zerobus_test_support::mock_grpc::{MockResponse, MockResponseGate};
+
         let table: String = match env.get_string(&table) {
             Ok(s) => s.into(),
             Err(_) => return,
         };
+        let gate = Arc::new(MockResponseGate::new());
+        *STATS_GATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&gate));
+        let mut responses = vec![
+            MockResponse::CreateStream {
+                stream_id: "stats_java_stream".to_string(),
+                delay_ms: 0,
+            },
+            MockResponse::GatedRecordAck {
+                ack_up_to_offset: first_ack_offset,
+                gate,
+            },
+        ];
+        if second_ack_offset >= 0 {
+            responses.push(MockResponse::RecordAck {
+                ack_up_to_offset: second_ack_offset,
+                delay_ms: 0,
+            });
+        }
         let server = &stats_mock_server().server;
-        crate::runtime::block_on(server.inject_responses(
-            &table,
-            vec![
-                zerobus_test_support::mock_grpc::MockResponse::CreateStream {
-                    stream_id: "stats_java_stream".to_string(),
-                    delay_ms: 0,
-                },
-                zerobus_test_support::mock_grpc::MockResponse::RecordAck {
-                    ack_up_to_offset: 2,
-                    delay_ms: 500,
-                },
-            ],
-        ));
+        crate::runtime::block_on(server.inject_responses(&table, responses));
+    })
+}
+
+/// Releases the acknowledgment held by `nativeTestInjectStatsGatedScript`.
+///
+/// # JNI Signature
+/// ```java
+/// static native void nativeTestReleaseStatsGate();
+/// ```
+#[no_mangle]
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestReleaseStatsGate<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    guard(env, |_env| {
+        if let Some(gate) = STATS_GATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            gate.release();
+        }
     })
 }
 

@@ -1327,7 +1327,7 @@ Used with `ZerobusArrowStream`. Build via `ArrowStreamConfigurationOptions.build
 
 ## Stream Statistics
 
-Every stream class has `getStats()`, which returns an immutable `StreamStats` snapshot of the stream's counters:
+Every ephemeral stream class (`ZerobusProtoStream`, `ZerobusJsonStream`, `ZerobusAvroStream`, `ZerobusArrowStream` and the deprecated `ZerobusStream`) has `getStats()`, which returns an immutable `StreamStats` snapshot of the stream's counters:
 
 ```java
 StreamStats stats = stream.getStats();
@@ -1345,10 +1345,10 @@ stats.getLastError().ifPresent(e -> {
 - `getLastAckedOffset()` is empty until the first acknowledgment. It is the offset of the most recent batch the server fully acknowledged, and it never decreases.
 - `getReconnects()` counts automatic recoveries that completed successfully. The initial stream creation is not counted.
 - `getLastError()` is the most recent error the stream recorded, including errors it recovered from. It is kept after a successful recovery. A server close that ends the stream is recorded, including one with recovery turned off.
-- `getLastError().getGrpcStatusCode()` is the numeric gRPC status code of the last error, such as 8 for `RESOURCE_EXHAUSTED` or 14 for `UNAVAILABLE`. It is empty when the error did not come from a gRPC status, such as a local validation error, so branch on it instead of parsing the message. A status that the SDK reports as an invalid argument, such as a server `INVALID_ARGUMENT`, is reported without a code.
-- `getLastError().getRetryDelay()` is the delay the server sent in the `RetryInfo` detail of the status. It is empty when the error has no gRPC status or the server sent no delay.
+- `getLastError().getGrpcStatusCode()` is the numeric gRPC status code of the last error, such as 8 for `RESOURCE_EXHAUSTED` or 14 for `UNAVAILABLE`. It is empty when the error did not come from a gRPC status, such as a local validation error, so branch on it instead of parsing the message. The code is the one on the error the SDK recorded, so the SDK can set it without a server status: when the server stops acknowledging, the code is 4 (`DEADLINE_EXCEEDED`). A server `INVALID_ARGUMENT` that ends a stream keeps its code in the stats, although `flush()` and `waitForOffset()` report it as an invalid-argument exception.
+- `getLastError().getRetryDelay()` is the delay the server sent in the `RetryInfo` detail of the status. It is empty when the error has no gRPC status or the server sent none. It is the server's hint: it does not authorize a retry and does not report how long the SDK waited, since the SDK honors it only for `RESOURCE_EXHAUSTED`.
 
-`getStats()` reads in-memory counters. It never waits for the stream's ingest or acknowledgment work, so it can be called from another thread while the ingest thread is blocked, for example waiting for capacity. After `close()`, it returns the snapshot taken when the stream closed.
+`getStats()` reads in-memory counters. It never waits for the stream's ingest or acknowledgment work, so it can be called from another thread while the ingest thread is blocked, for example waiting for capacity. It can also overlap a `close()` made by the owning thread; closing from several threads at once is not supported. Persistent streams do not have `getStats()`. After `close()`, it returns the snapshot taken when the stream closed.
 
 The fields are read one at a time, so a snapshot taken during concurrent ingest can mix values from slightly different moments. Multiplexed streams do not expose these counters.
 

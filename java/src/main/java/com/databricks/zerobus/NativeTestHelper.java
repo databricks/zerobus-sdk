@@ -114,15 +114,22 @@ public class NativeTestHelper {
    *
    * @return the mock server's {@code http://} endpoint
    */
-  public static native String nativeTestStartStatsMockServer();
+  static native String nativeTestStartStatsMockServer();
 
   /**
-   * Scripts the mock server for one stream on the given table. See the Rust helper for the exact
-   * acknowledgment sequence.
+   * Scripts the mock server for one stream on the given table: it opens, holds the acknowledgment
+   * up to {@code firstAckOffset} until {@link #nativeTestReleaseStatsGate()}, then acknowledges up
+   * to {@code secondAckOffset} immediately when it is not negative.
    *
    * @param table the table name the stream will be created for
+   * @param firstAckOffset the offset acknowledged once the gate is released
+   * @param secondAckOffset the offset acknowledged next, or a negative value for none
    */
-  public static native void nativeTestInjectStatsScript(String table);
+  static native void nativeTestInjectStatsGatedScript(
+      String table, long firstAckOffset, long secondAckOffset);
+
+  /** Releases the acknowledgment held by {@link #nativeTestInjectStatsGatedScript}. */
+  static native void nativeTestReleaseStatsGate();
 
   /**
    * Scripts the mock server for one stream on the given table: it opens, then fails with a gRPC
@@ -132,6 +139,6 @@ public class NativeTestHelper {
    * @param code the numeric gRPC status code of the failure
    * @param retryDelayMillis the {@code RetryInfo} delay to attach, or a negative value for none
    */
-  public static native void nativeTestInjectStatsErrorScript(
+  static native void nativeTestInjectStatsErrorScript(
       String table, int code, long retryDelayMillis);
 }
