@@ -554,8 +554,9 @@ typedef struct CStreamConfigurationOptions {
    * Maximum total encoded record bytes per ingest call, for JSON and proto
    * records. Must be at least 1 when `has_max_ingest_payload_bytes` is true.
    * A larger ingest call fails with a non-retryable error before any send;
-   * the `_nowait` calls drop such a record without reporting it. The server
-   * limit is 10 MiB, so a value above the default does not allow larger calls.
+   * the `_nowait` calls drop such a record without reporting it. A value
+   * above the default passes this check, but the server rejects a request
+   * above 10 MiB.
    */
   uint64_t max_ingest_payload_bytes;
 } CStreamConfigurationOptions;
