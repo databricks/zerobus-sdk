@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import java.util.Collections;
+import java.util.OptionalInt;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -161,6 +162,21 @@ public class PersistentStreamBuilderTest {
     assertEquals(33, options.serverLackOfAckTimeoutMs());
     assertEquals(44, options.flushTimeoutMs());
     assertSame(callback, options.getNewAckCallback().get());
+  }
+
+  @Test
+  void createRetriesIsUnsetByDefaultAndDistinctFromZero() {
+    assertFalse(builder().toStreamOptions().createRetries().isPresent());
+    assertEquals(OptionalInt.of(0), builder().createRetries(0).toStreamOptions().createRetries());
+    assertEquals(OptionalInt.of(3), builder().createRetries(3).toStreamOptions().createRetries());
+  }
+
+  @Test
+  void createRetriesRejectsNegativeButAllowsZero() {
+    IllegalArgumentException ex =
+        assertThrows(IllegalArgumentException.class, () -> builder().createRetries(-1));
+    assertEquals("createRetries must not be negative, got: -1", ex.getMessage());
+    assertDoesNotThrow(() -> builder().createRetries(0));
   }
 
   // ==================== Routing ====================

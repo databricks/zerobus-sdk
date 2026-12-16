@@ -42,9 +42,12 @@ public final class NativeLoader {
   private static final String LIBRARY_NAME = "zerobus_jni";
   private static final String NATIVE_RESOURCE_PATH = "/native";
 
-  // Bumped with the Rust NATIVE_ABI_VERSION whenever native signatures change, to reject a stale
-  // libzerobus_jni (natives bind by name only, so an old one would read arguments from wrong
-  // slots).
+  // Bumped with the Rust NATIVE_ABI_VERSION whenever native signatures change, or the Java members
+  // the native code reads from option objects change, to reject a stale libzerobus_jni (natives
+  // bind by name only, so an old one would read arguments from wrong slots or fail on a missing
+  // member). A version that no release has shipped yet can absorb such changes without a new bump.
+  // History: 3 -> 4 (Java 1.10.0) added persistent streams; 4 -> 5 added the createRetries() read
+  // on the stream option objects and the testing-only nativeCreateNoTls export.
   static final int EXPECTED_NATIVE_ABI = 5;
 
   private static volatile boolean loaded = false;

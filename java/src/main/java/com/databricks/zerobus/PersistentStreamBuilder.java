@@ -36,6 +36,10 @@ import java.util.concurrent.CompletableFuture;
  *     savedId == null ? builder.build().join() : builder.resume(savedId).join();
  * }</pre>
  *
+ * <p>A setting on the builder applies to both calls. In particular, {@link #createRetries(int)
+ * createRetries(0)} makes {@code resume()} a single attempt as well as {@code build()}, so use a
+ * separate builder for {@code resume()} if you set it.
+ *
  * <h3>Thread Safety</h3>
  *
  * <p>A {@code PersistentStreamBuilder} is not thread-safe and is intended to be configured and
@@ -99,6 +103,9 @@ public final class PersistentStreamBuilder {
   /**
    * Enables or disables automatic stream recovery.
    *
+   * <p>When disabled, {@code build()} and {@code resume()} make a single attempt unless {@link
+   * #createRetries(int)} is set.
+   *
    * @param recovery true to enable automatic recovery, false to disable
    * @return this builder for method chaining
    */
@@ -141,12 +148,50 @@ public final class PersistentStreamBuilder {
   /**
    * Sets the maximum number of recovery attempts.
    *
+   * <p>Unless {@link #createRetries(int)} is set, this also bounds the retries of {@code build()}
+   * and {@code resume()}, when recovery is enabled.
+   *
    * @param recoveryRetries the maximum number of recovery attempts
    * @return this builder for method chaining
    * @throws IllegalArgumentException if {@code recoveryRetries} is negative
    */
   public PersistentStreamBuilder recoveryRetries(int recoveryRetries) {
     base.recoveryRetries(recoveryRetries);
+    return this;
+  }
+
+  /**
+   * Sets the number of retries for the first open of the stream, which is {@code build()} or {@code
+   * resume()}.
+   *
+   * <p>Leave this unset (the default) to use {@link #recoveryRetries(int)} when recovery is
+   * enabled, or a single attempt when it is disabled. A value that is set applies even when
+   * recovery is disabled. A value of {@code 0} fails a refused open at once, including an
+   * authentication rejection, without the one-time credential refresh. Reconnects after the stream
+   * is open still follow {@link #recovery(boolean)} and {@link #recoveryRetries(int)}.
+   *
+   * <p><b>A retry of {@code build()} is not idempotent.</b> The create request carries no
+   * client-supplied ID, so if the server creates the stream and its response is lost, the retry
+   * creates a second stream and the first one is never returned to you. A retry of {@code
+   * resume(streamId)} reuses the stream ID and is safe. Use {@code createRetries(0)} to keep {@code
+   * build()} to one attempt. It also makes {@code resume()} on the same builder a single attempt,
+   * so call {@code resume()} on a builder without it. A stream that is already open still
+   * reconnects by ID and follows {@code recoveryRetries}.
+   *
+   * <p><b>Duration:</b> each retry waits between {@code recoveryBackoffMs} and twice that (2 to 4 s
+   * by default). A longer server RetryInfo delay, or a token endpoint's {@code Retry-After} after a
+   * 408 or 429 (honored up to 60 s), takes its place in both. Without a longer server delay, {@code
+   * n} retries wait between {@code n} and {@code 2n} times {@code recoveryBackoffMs} in total, plus
+   * the time spent on attempts. To keep retrying for about 60 s with the default backoff, set
+   * {@code n} to at least 30, because each wait can be as short as 2 s, or raise {@code
+   * recoveryBackoffMs}.
+   *
+   * @param createRetries the number of retries for the first open, zero or more
+   * @return this builder for method chaining
+   * @throws IllegalArgumentException if {@code createRetries} is negative
+   */
+  public PersistentStreamBuilder createRetries(int createRetries) {
+    base.createRetries(createRetries);
     return this;
   }
 

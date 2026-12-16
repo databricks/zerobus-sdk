@@ -20,7 +20,7 @@ From `rust/`: `make build` / `build-release`, `build-ffi` (rebuilds `zerobus.h`)
 
 - **Regenerate the header after FFI changes.** `ffi/build.rs` writes `zerobus.h`. After editing `rust/ffi/src`, run `cargo build -p zerobus-ffi` and commit it. A non-additive change breaks Go/C++/.NET — treat it as public-API.
 - **Don't let rustfmt reorder `ffi/src/lib.rs`.** The comments between `mod` lines block alphabetizing; that order is the header's declaration order.
-- **Keep the JNI ABI version in sync.** Bump `NATIVE_ABI_VERSION` (`jni/src/sdk.rs`) and `EXPECTED_NATIVE_ABI` (`NativeLoader.java`) together on any native-signature change; a mismatch is rejected at load.
+- **Keep the JNI ABI version in sync.** Bump `NATIVE_ABI_VERSION` (`jni/src/sdk.rs`) and `EXPECTED_NATIVE_ABI` (`NativeLoader.java`) together on any native-signature change, and also when a Java member that the native code reads from an option object changes (such as a new getter read in `jni/src/options.rs`); a mismatch is rejected at load. A version that no release has shipped yet can absorb further such changes without another bump (note it in `java/NEXT_CHANGELOG.md`); a shipped version cannot, so check the last `java/v*` release tag first.
 - **Leave `panic = "unwind"` (root `[profile.release]`).** `panic = "abort"` turns the FFI `catch_unwind` guards into process aborts, and Cargo ignores member-crate profiles.
 - **No ambient runtime** — the FFI and JNI crates each run their own tokio runtime.
 

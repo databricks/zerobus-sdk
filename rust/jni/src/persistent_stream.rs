@@ -137,7 +137,7 @@ pub(crate) async fn open_persistent_stream(
 ) -> ZerobusResult<NativePersistentStreamHandle> {
     let (record_type, mut builder) = apply_format(builder, format_code, descriptor_proto)?;
     if let Some(opts) = options {
-        builder = apply_persistent_stream_options(builder, opts);
+        builder = apply_persistent_stream_options(builder, opts)?;
     }
     let stream = match resume_stream_id {
         Some(id) => builder.resume(id).await?,

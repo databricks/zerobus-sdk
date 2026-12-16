@@ -856,8 +856,29 @@ same stream.
 
 `PersistentStreamBuilder` has the same shared setters as `StreamBuilder`: `table`, `oauth`,
 `headersProvider`, `recovery`, `recoveryTimeoutMs`, `recoveryBackoffMs`, `recoveryRetries`,
-`serverLackOfAckTimeoutMs`, `flushTimeoutMs`, `maxInflightRecords`, and `ackCallback`. Unset
-values use the SDK defaults. Of `oauth` and `headersProvider`, the last call wins.
+`createRetries`, `serverLackOfAckTimeoutMs`, `flushTimeoutMs`, `maxInflightRecords`, and
+`ackCallback`. Unset values use the SDK defaults. Of `oauth` and `headersProvider`, the last call
+wins.
+
+`createRetries` sets the retries of the first open, which is `build()` or `resume()`. While it is
+unset, a persistent `build()` is retried up to `recoveryRetries` times when `recovery` is on, and
+makes one attempt when it is off. A retry of `build()` is not idempotent: the create request
+carries no client-supplied ID, so if the server creates the stream and its response is lost, the
+retry creates a second stream and you never receive the first one. A retry of `resume(streamId)`
+reuses the stream ID and is safe. To make `build()` a single attempt, set `createRetries(0)` on
+the builder. That also makes `resume()` on the same builder a single attempt, so call `resume()`
+on a builder without it. Reconnects of an open stream keep following `recoveryRetries`:
+
+```java
+sdk.persistentStreamBuilder().table(table).oauth(id, secret).createRetries(0).json().build();
+```
+
+Each retry waits `recoveryBackoffMs` to twice that (2-4 s by default). A longer server RetryInfo
+delay, or a token endpoint's `Retry-After` after a 408 or 429 (honored up to 60 s), takes its
+place in both. Without a longer server delay, `n` retries wait `n` to `2n` times
+`recoveryBackoffMs`, plus the time spent on attempts. For example, a `resume()` that must outlast
+a server-side session that lingers for about 60 s needs `n` of at least 30 with the default backoff,
+or a larger `recoveryBackoffMs`.
 
 `ZerobusPersistentJsonStream` and `ZerobusPersistentProtoStream` have the same
 `ingestRecordOffset()` and `ingestRecordsOffset()` overloads as `ZerobusJsonStream` and
@@ -1273,10 +1294,11 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
 | Option | Default | Description |
 |--------|---------|-------------|
 | `maxInflightRecords` | 1000000 | Maximum number of unacknowledged records |
-| `recovery` | true | Enable automatic stream recovery |
+| `recovery` | true | Enable automatic stream recovery. With `false`, a lost stream is not reconnected and `recoveryRetries` is ignored, so the first open is not retried either unless `createRetries` is set |
 | `recoveryTimeoutMs` | 15000 | Timeout for recovery operations (ms) |
 | `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
-| `recoveryRetries` | 4 | Maximum number of recovery attempts |
+| `recoveryRetries` | 4 | Maximum number of recovery attempts. Also bounds the first open unless `createRetries` is set |
+| `createRetries` | unset | Retries for the first open of a stream, whether or not `recovery` is on. Unset uses `recoveryRetries` when `recovery` is on, and no retries when it is off. `0` fails a refused open at once, including an auth rejection. Reconnects still follow `recovery` and `recoveryRetries`. A stream opened by `recreateStream` is a first open too. Each retry waits `recoveryBackoffMs` to twice that (2-4 s by default). A longer server RetryInfo delay, or a token endpoint's `Retry-After` after a 408 or 429 (honored up to 60 s), takes its place in both. Without a longer server delay, `n` retries wait `n` to `2n` times `recoveryBackoffMs`, plus the time spent on attempts. To keep retrying for about 60 s with the default backoff, set `n` to at least 30, or raise `recoveryBackoffMs`. |
 | `flushTimeoutMs` | 300000 | Timeout for flush operations (ms) |
 | `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms) |
 | `ackCallback` | None | Callback invoked on record acknowledgment |
@@ -1288,10 +1310,11 @@ Used with `ZerobusArrowStream`. Build via `ArrowStreamConfigurationOptions.build
 | Option | Default | Description |
 |--------|---------|-------------|
 | `maxInflightBatches` | 1000 | Maximum number of unacknowledged Arrow batches |
-| `recovery` | true | Enable automatic stream recovery |
+| `recovery` | true | Enable automatic stream recovery. With `false`, a lost stream is not reconnected and `recoveryRetries` is ignored, so the first open is not retried either unless `createRetries` is set |
 | `recoveryTimeoutMs` | 15000 | Timeout for recovery operations (ms) |
 | `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; a server-initiated rotation waits 0.5 to 1.5 times this value |
-| `recoveryRetries` | 4 | Maximum number of recovery attempts |
+| `recoveryRetries` | 4 | Maximum number of recovery attempts. Also bounds the first open unless `createRetries` is set |
+| `createRetries` | unset | Retries for the first open of a stream, whether or not `recovery` is on. Unset uses `recoveryRetries` when `recovery` is on, and no retries when it is off. `0` fails a refused open at once, including an auth rejection. Reconnects still follow `recovery` and `recoveryRetries`. A stream opened by `recreateArrowStream` is a first open too. Each retry waits `recoveryBackoffMs` to twice that (2-4 s by default). A longer server RetryInfo delay, or a token endpoint's `Retry-After` after a 408 or 429 (honored up to 60 s), takes its place in both. Without a longer server delay, `n` retries wait `n` to `2n` times `recoveryBackoffMs`, plus the time spent on attempts. To keep retrying for about 60 s with the default backoff, set `n` to at least 30, or raise `recoveryBackoffMs`. |
 | `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms) |
 | `flushTimeoutMs` | 300000 | Timeout for flush operations (ms) |
 | `connectionTimeoutMs` | 30000 | Timeout for establishing a gRPC connection (ms) |
@@ -1612,6 +1635,7 @@ StreamBuilder recovery(boolean recovery)
 StreamBuilder recoveryTimeoutMs(int ms)
 StreamBuilder recoveryBackoffMs(int ms)
 StreamBuilder recoveryRetries(int n)
+StreamBuilder createRetries(int n)               // unset: first open uses recoveryRetries (recovery on) or no retries (off)
 StreamBuilder serverLackOfAckTimeoutMs(int ms)
 StreamBuilder flushTimeoutMs(int ms)
 StreamBuilder maxInflightRecords(int n)          // JSON/proto/Avro (not Arrow)
@@ -1807,6 +1831,7 @@ PersistentStreamBuilder recovery(boolean recovery)
 PersistentStreamBuilder recoveryTimeoutMs(int ms)
 PersistentStreamBuilder recoveryBackoffMs(int ms)
 PersistentStreamBuilder recoveryRetries(int n)
+PersistentStreamBuilder createRetries(int n)      // unset: build()/resume() use recoveryRetries (recovery on) or one attempt (off); a retried build() can orphan a stream
 PersistentStreamBuilder serverLackOfAckTimeoutMs(int ms)
 PersistentStreamBuilder flushTimeoutMs(int ms)
 PersistentStreamBuilder maxInflightRecords(int n)
@@ -1869,6 +1894,7 @@ setRecovery(boolean)
 setRecoveryTimeoutMs(long)
 setRecoveryBackoffMs(long)
 setRecoveryRetries(int)
+setCreateRetries(int)
 setServerLackOfAckTimeoutMs(long)
 setFlushTimeoutMs(long)
 setConnectionTimeoutMs(long)
@@ -1985,7 +2011,7 @@ Sets the maximum number of unacknowledged records (default: 1000000).
 ```java
 StreamConfigurationOptionsBuilder setRecovery(boolean recovery)
 ```
-Enables or disables automatic stream recovery (default: true).
+Enables or disables automatic stream recovery (default: true). With `false`, a lost stream is not reconnected and `recoveryRetries` is ignored, so the first open is not retried either unless `createRetries` is set.
 
 ```java
 StreamConfigurationOptionsBuilder setRecoveryTimeoutMs(int recoveryTimeoutMs)
@@ -2000,7 +2026,12 @@ Sets the base delay between stream creation and recovery retries in milliseconds
 ```java
 StreamConfigurationOptionsBuilder setRecoveryRetries(int recoveryRetries)
 ```
-Sets the maximum number of recovery attempts (default: 4).
+Sets the maximum number of recovery attempts (default: 4). Unless `setCreateRetries` is set, it also bounds the retries of the first open of a stream when recovery is enabled.
+
+```java
+StreamConfigurationOptionsBuilder setCreateRetries(int createRetries)
+```
+Sets the number of retries for the first open of a stream, whether or not recovery is enabled. The first open is the connection made when the stream is created. Unset by default, so the first open uses `recoveryRetries` when recovery is on and makes a single attempt when it is off. `0` fails a refused open at once, including an auth rejection, without the one-time credential refresh. Reconnects still follow `recovery` and `recoveryRetries`. A stream opened by `recreateStream` is a first open too. Each retry waits `recoveryBackoffMs` to twice that (2-4 s by default). A longer server RetryInfo delay, or a token endpoint's `Retry-After` after a 408 or 429 (honored up to 60 s), takes its place in both. Without a longer server delay, `n` retries wait `n` to `2n` times `recoveryBackoffMs`, plus the time spent on attempts. To keep retrying for about 60 s with the default backoff, set `n` to at least 30, or raise `recoveryBackoffMs`. Throws `IllegalArgumentException` if negative.
 
 ```java
 StreamConfigurationOptionsBuilder setFlushTimeoutMs(int flushTimeoutMs)

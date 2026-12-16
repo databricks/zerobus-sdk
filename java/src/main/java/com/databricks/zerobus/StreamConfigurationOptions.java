@@ -1,6 +1,7 @@
 package com.databricks.zerobus;
 
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.function.Consumer;
 
 /**
@@ -33,6 +34,7 @@ public class StreamConfigurationOptions {
   private int recoveryTimeoutMs = 15000;
   private int recoveryBackoffMs = 2000;
   private int recoveryRetries = 4;
+  private OptionalInt createRetries = OptionalInt.empty();
   private int flushTimeoutMs = 300000;
   private int serverLackOfAckTimeoutMs = 60000;
   private Optional<Consumer<IngestRecordResponse>> ackCallback = Optional.empty();
@@ -46,6 +48,7 @@ public class StreamConfigurationOptions {
       int recoveryTimeoutMs,
       int recoveryBackoffMs,
       int recoveryRetries,
+      OptionalInt createRetries,
       int flushTimeoutMs,
       int serverLackOfAckTimeoutMs,
       Optional<Consumer<IngestRecordResponse>> ackCallback,
@@ -55,6 +58,7 @@ public class StreamConfigurationOptions {
     this.recoveryTimeoutMs = recoveryTimeoutMs;
     this.recoveryBackoffMs = recoveryBackoffMs;
     this.recoveryRetries = recoveryRetries;
+    this.createRetries = createRetries;
     this.flushTimeoutMs = flushTimeoutMs;
     this.serverLackOfAckTimeoutMs = serverLackOfAckTimeoutMs;
     this.ackCallback = ackCallback;
@@ -77,7 +81,8 @@ public class StreamConfigurationOptions {
    * Returns whether automatic recovery is enabled.
    *
    * <p>When enabled, the SDK will automatically attempt to recover from stream failures by
-   * recreating the stream and resending unacknowledged records.
+   * recreating the stream and resending unacknowledged records. When disabled, the first open of a
+   * stream is not retried unless {@link #createRetries()} is set.
    *
    * @return true if automatic recovery is enabled, false otherwise
    */
@@ -117,12 +122,32 @@ public class StreamConfigurationOptions {
    * Returns the maximum number of recovery attempts.
    *
    * <p>This is the maximum number of times the SDK will attempt to recover from a stream failure
-   * before giving up.
+   * before giving up. Unless {@link #createRetries()} is set, it also bounds the retries of the
+   * first open of a stream, when recovery is enabled.
    *
    * @return the maximum number of recovery attempts
    */
   public int recoveryRetries() {
     return this.recoveryRetries;
+  }
+
+  /**
+   * Returns the number of retries for the first open of a stream, if set.
+   *
+   * <p>The first open is the connection made when the stream is created. When this value is unset
+   * (the default), the first open uses {@link #recoveryRetries()} if {@link #recovery()} is true,
+   * and makes a single attempt if it is false. When set, it is the number of retries for the first
+   * open whether or not recovery is enabled. A value of {@code 0} fails a refused open at once,
+   * including an authentication rejection, without the one-time credential refresh. Reconnects
+   * after the stream is open still follow {@link #recovery()} and {@link #recoveryRetries()}.
+   *
+   * <p>A stream opened by {@code ZerobusSdk.recreateStream} is a first open too. It is created
+   * through the stored options, so this value applies to it.
+   *
+   * @return the first-open retry count, or an empty {@link OptionalInt} if unset
+   */
+  public OptionalInt createRetries() {
+    return this.createRetries;
   }
 
   /**
@@ -187,6 +212,7 @@ public class StreamConfigurationOptions {
    *   <li>recoveryTimeoutMs: 15000
    *   <li>recoveryBackoffMs: 2000
    *   <li>recoveryRetries: 4
+   *   <li>createRetries: unset (the first open uses recoveryRetries when recovery is enabled)
    *   <li>flushTimeoutMs: 300000
    *   <li>serverLackOfAckTimeoutMs: 60000
    *   <li>ackCallback: empty
@@ -237,6 +263,7 @@ public class StreamConfigurationOptions {
     private int recoveryTimeoutMs = defaultOptions.recoveryTimeoutMs;
     private int recoveryBackoffMs = defaultOptions.recoveryBackoffMs;
     private int recoveryRetries = defaultOptions.recoveryRetries;
+    private OptionalInt createRetries = defaultOptions.createRetries;
     private int flushTimeoutMs = defaultOptions.flushTimeoutMs;
     private int serverLackOfAckTimeoutMs = defaultOptions.serverLackOfAckTimeoutMs;
     private Optional<Consumer<IngestRecordResponse>> ackCallback = defaultOptions.ackCallback;
@@ -263,6 +290,9 @@ public class StreamConfigurationOptions {
      *
      * <p>When enabled, the SDK will automatically attempt to recover from stream failures by
      * recreating the stream and resending unacknowledged records.
+     *
+     * <p>When disabled, the first open of a stream is not retried unless {@code createRetries} is
+     * set.
      *
      * @param recovery true to enable automatic recovery, false to disable
      * @return this builder for method chaining
@@ -308,13 +338,46 @@ public class StreamConfigurationOptions {
      * Sets the maximum number of recovery attempts.
      *
      * <p>This is the maximum number of times the SDK will attempt to recover from a stream failure
-     * before giving up.
+     * before giving up. Unless {@link #setCreateRetries(int)} is set, it also bounds the retries of
+     * the first open of a stream, when recovery is enabled.
      *
      * @param recoveryRetries the maximum number of recovery attempts
      * @return this builder for method chaining
      */
     public StreamConfigurationOptionsBuilder setRecoveryRetries(int recoveryRetries) {
       this.recoveryRetries = recoveryRetries;
+      return this;
+    }
+
+    /**
+     * Sets the number of retries for the first open of a stream.
+     *
+     * <p>The first open is the connection made when the stream is created. Leave this unset (the
+     * default) to use {@link #setRecoveryRetries(int)} when recovery is enabled, or a single
+     * attempt when it is disabled. A value of {@code 0} fails a refused open at once, including an
+     * authentication rejection, without the one-time credential refresh, while reconnects after the
+     * stream is open still follow {@link #setRecovery(boolean)} and {@link
+     * #setRecoveryRetries(int)}. A stream opened by {@code ZerobusSdk.recreateStream} is a first
+     * open too, so this value applies to it.
+     *
+     * <p><b>Duration:</b> each retry waits between {@code recoveryBackoffMs} and twice that (2 to 4
+     * s by default). A longer server RetryInfo delay, or a token endpoint's {@code Retry-After}
+     * after a 408 or 429 (honored up to 60 s), takes its place in both. Without a longer server
+     * delay, {@code n} retries wait between {@code n} and {@code 2n} times {@code
+     * recoveryBackoffMs} in total, plus the time spent on attempts. To keep retrying for about 60 s
+     * with the default backoff, set {@code n} to at least 30, because each wait can be as short as
+     * 2 s, or raise {@code recoveryBackoffMs}.
+     *
+     * @param createRetries the number of retries for the first open, zero or more
+     * @return this builder for method chaining
+     * @throws IllegalArgumentException if {@code createRetries} is negative
+     */
+    public StreamConfigurationOptionsBuilder setCreateRetries(int createRetries) {
+      if (createRetries < 0) {
+        throw new IllegalArgumentException(
+            "createRetries must not be negative, got: " + createRetries);
+      }
+      this.createRetries = OptionalInt.of(createRetries);
       return this;
     }
 
@@ -389,6 +452,7 @@ public class StreamConfigurationOptions {
           this.recoveryTimeoutMs,
           this.recoveryBackoffMs,
           this.recoveryRetries,
+          this.createRetries,
           this.flushTimeoutMs,
           this.serverLackOfAckTimeoutMs,
           this.ackCallback,
