@@ -21,12 +21,16 @@ pub fn stats_to_java<'local>(env: &mut JNIEnv<'local>, stats: &StreamStats) -> J
         Some(error) => (error.is_retryable, epoch_millis(error.timestamp)),
         None => (false, 0),
     };
-    let (grpc_code, retry_delay_nanos) = match stats.last_error.as_ref() {
-        Some(error) => (
-            error.grpc_code().map_or(ABSENT_CODE, grpc_code_number),
-            error.retry_delay().map_or(ABSENT_DELAY, delay_nanos),
-        ),
-        None => (ABSENT_CODE, ABSENT_DELAY),
+    let (grpc_code, retry_delay_seconds, retry_delay_nanos) = match stats.last_error.as_ref() {
+        Some(error) => {
+            let (seconds, nanos) = error.retry_delay().map_or((ABSENT_DELAY, 0), delay_parts);
+            (
+                error.grpc_code().map_or(ABSENT_CODE, grpc_code_number),
+                seconds,
+                nanos,
+            )
+        }
+        None => (ABSENT_CODE, ABSENT_DELAY, 0),
     };
     let class = as_jclass(&get_class_cache().stream_stats_class);
     let args = [
@@ -37,9 +41,10 @@ pub fn stats_to_java<'local>(env: &mut JNIEnv<'local>, stats: &StreamStats) -> J
         JValue::Bool(u8::from(retryable)),
         JValue::Long(timestamp_millis),
         JValue::Int(grpc_code),
-        JValue::Long(retry_delay_nanos),
+        JValue::Long(retry_delay_seconds),
+        JValue::Int(retry_delay_nanos),
     ];
-    env.new_object(class, "(JJJLjava/lang/String;ZJIJ)V", &args)
+    env.new_object(class, "(JJJLjava/lang/String;ZJIJI)V", &args)
         .unwrap_or_else(|_| JObject::null())
 }
 
@@ -71,8 +76,12 @@ fn grpc_code_number(code: GrpcCode) -> i32 {
     }
 }
 
-fn delay_nanos(delay: Duration) -> i64 {
-    i64::try_from(delay.as_nanos()).unwrap_or(i64::MAX)
+/// Whole seconds, saturating at `i64::MAX`, and the nanosecond remainder.
+fn delay_parts(delay: Duration) -> (i64, i32) {
+    (
+        i64::try_from(delay.as_secs()).unwrap_or(i64::MAX),
+        delay.subsec_nanos() as i32,
+    )
 }
 
 fn epoch_millis(time: SystemTime) -> i64 {
@@ -93,10 +102,14 @@ mod tests {
     }
 
     #[test]
-    fn delay_nanos_saturates() {
-        assert_eq!(delay_nanos(Duration::from_millis(1500)), 1_500_000_000);
-        assert_eq!(delay_nanos(Duration::ZERO), 0);
-        assert_eq!(delay_nanos(Duration::MAX), i64::MAX);
+    fn delay_parts_split_seconds_and_nanos_without_clipping() {
+        assert_eq!(delay_parts(Duration::new(2, 500_000_000)), (2, 500_000_000));
+        assert_eq!(delay_parts(Duration::ZERO), (0, 0));
+        assert_eq!(
+            delay_parts(Duration::new(10_000_000_000, 7)),
+            (10_000_000_000, 7)
+        );
+        assert_eq!(delay_parts(Duration::MAX), (i64::MAX, 999_999_999));
     }
 
     #[test]

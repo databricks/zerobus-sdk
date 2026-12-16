@@ -16,7 +16,7 @@ import java.util.OptionalLong;
  *
  * <p>Multiplexed streams do not expose these counters.
  *
- * @since 1.9.0
+ * @since 1.11.0
  */
 public final class StreamStats {
 
@@ -33,7 +33,8 @@ public final class StreamStats {
       boolean lastErrorRetryable,
       long lastErrorTimestampMillis,
       int lastErrorGrpcStatusCode,
-      long lastErrorRetryDelayNanos) {
+      long lastErrorRetryDelaySeconds,
+      int lastErrorRetryDelayNanos) {
     this.recordsInFlight = recordsInFlight;
     this.lastAckedOffset = lastAckedOffset;
     this.reconnects = reconnects;
@@ -45,11 +46,12 @@ public final class StreamStats {
                 lastErrorRetryable,
                 Instant.ofEpochMilli(lastErrorTimestampMillis),
                 lastErrorGrpcStatusCode,
+                lastErrorRetryDelaySeconds,
                 lastErrorRetryDelayNanos);
   }
 
   static StreamStats empty() {
-    return new StreamStats(0, -1, 0, null, false, 0, -1, -1);
+    return new StreamStats(0, -1, 0, null, false, 0, -1, -1, 0);
   }
 
   /**
@@ -135,18 +137,22 @@ public final class StreamStats {
     private final boolean retryable;
     private final Instant timestamp;
     private final int grpcStatusCode;
-    private final long retryDelayNanos;
+    private final long retryDelaySeconds;
+    private final int retryDelayNanos;
 
+    // A negative retryDelaySeconds means the server sent no delay.
     LastError(
         String message,
         boolean retryable,
         Instant timestamp,
         int grpcStatusCode,
-        long retryDelayNanos) {
+        long retryDelaySeconds,
+        int retryDelayNanos) {
       this.message = message;
       this.retryable = retryable;
       this.timestamp = timestamp;
       this.grpcStatusCode = grpcStatusCode;
+      this.retryDelaySeconds = retryDelaySeconds;
       this.retryDelayNanos = retryDelayNanos;
     }
 
@@ -182,7 +188,10 @@ public final class StreamStats {
      * or 14 for {@code UNAVAILABLE}. See the <a
      * href="https://grpc.github.io/grpc/core/md_doc_statuscodes.html">gRPC status codes</a>.
      *
-     * <p>Use this instead of parsing {@link #getMessage()}.
+     * <p>Use this instead of parsing {@link #getMessage()}. The code is the one on the error the
+     * SDK recorded, so the SDK can set it itself without a server status, for example {@code 4}
+     * ({@code DEADLINE_EXCEEDED}) when the server stops acknowledging. A server {@code
+     * INVALID_ARGUMENT} that ends a stream keeps its code.
      *
      * @return the gRPC status code, or an empty value when the error did not come from a gRPC
      *     status, such as a local validation error
@@ -199,9 +208,9 @@ public final class StreamStats {
      *     server sent no delay
      */
     public Optional<Duration> getRetryDelay() {
-      return retryDelayNanos < 0
+      return retryDelaySeconds < 0
           ? Optional.empty()
-          : Optional.of(Duration.ofNanos(retryDelayNanos));
+          : Optional.of(Duration.ofSeconds(retryDelaySeconds, retryDelayNanos));
     }
 
     @Override
@@ -215,6 +224,7 @@ public final class StreamStats {
       LastError other = (LastError) o;
       return retryable == other.retryable
           && grpcStatusCode == other.grpcStatusCode
+          && retryDelaySeconds == other.retryDelaySeconds
           && retryDelayNanos == other.retryDelayNanos
           && message.equals(other.message)
           && timestamp.equals(other.timestamp);
@@ -222,7 +232,8 @@ public final class StreamStats {
 
     @Override
     public int hashCode() {
-      return Objects.hash(message, retryable, timestamp, grpcStatusCode, retryDelayNanos);
+      return Objects.hash(
+          message, retryable, timestamp, grpcStatusCode, retryDelaySeconds, retryDelayNanos);
     }
 
     @Override
