@@ -1,5 +1,5 @@
 from zerobus_test_runner import formats
-from zerobus_test_runner.capability import State, classify, is_supported, valid_tuples
+from zerobus_test_runner.capability import State, classify, is_supported, needs_preencoded, valid_tuples
 
 PROTO_ONLY = formats("proto")
 AVRO_ONLY = formats("avro")
@@ -54,5 +54,15 @@ def test_supported_but_unwired_reports_not_wired_not_unsupported():
     # go ships Arrow Flight but has no harness yet.
     c2 = classify("go", "arrow_flight", "arrow", None, frozenset({"arrow"}))
     assert c2.state is State.NOT_WIRED and "no conformance harness" in c2.reason
+
+
+def test_dotnet_proto_is_wired_and_preencoded():
+    # Wired via orchestrator-supplied bytes (issue #1329): it runs, and it is the pre-encoded path.
+    assert classify("dotnet", "grpc", "proto", None, SIMPLE).runs
+    assert needs_preencoded("dotnet", "grpc", "proto")
+    # Other proto SDKs encode in their own harness, so they are not pre-encoded.
+    assert not needs_preencoded("rust", "grpc", "proto")
+    # .NET JSON is a plain pass-through, not pre-encoded.
+    assert not needs_preencoded("dotnet", "grpc", "json")
     # Contrast: a genuinely unsupported tuple stays UNSUPPORTED.
     assert classify("dotnet", "arrow_flight", "arrow", None, frozenset({"arrow"})).state is State.UNSUPPORTED
