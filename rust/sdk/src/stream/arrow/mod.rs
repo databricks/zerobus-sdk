@@ -657,6 +657,7 @@ impl ZerobusArrowStream {
                 warn!(table_name = %self.table_properties.table_name, "Send failed: {}", e);
                 if self.options.recovery {
                     debug!(
+                        table_name = %self.table_properties.table_name,
                         offset_id = offset_id,
                         "Send failed but recovery enabled - supervisor will handle recovery"
                     );
