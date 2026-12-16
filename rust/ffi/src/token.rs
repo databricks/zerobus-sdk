@@ -301,6 +301,51 @@ pub(crate) mod token_tests {
     }
 
     #[test]
+    fn classifies_the_failed_input() {
+        let c = |s: &str| CString::new(s).unwrap();
+        let bad_url = CString::from_vec_with_nul(b"\xff\0".to_vec()).unwrap();
+        let (table, id, secret, ws) = (c("c.s.t"), c("id"), c("secret"), c("ws"));
+
+        // The workspace URL fails first. The NULL secret must not change its code.
+        let cases = [
+            (
+                ptr::null(),
+                secret.as_ptr(),
+                crate::ZEROBUS_ERROR_INVALID_POINTER,
+                "Invalid argument: workspace_url: Null pointer passed.",
+            ),
+            (
+                bad_url.as_ptr(),
+                ptr::null(),
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+                "Invalid argument: workspace_url: Invalid UTF-8 string.",
+            ),
+        ];
+        for (workspace_url, client_secret, code, message) in cases {
+            let mut token = CZerobusToken::empty();
+            let mut result = CResult::success();
+            let ok = zerobus_get_token(
+                workspace_url,
+                table.as_ptr(),
+                id.as_ptr(),
+                client_secret,
+                ws.as_ptr(),
+                &mut token,
+                &mut result,
+            );
+
+            assert!(!ok && !result.success && !result.is_retryable);
+            assert_eq!(result.error_code, code);
+            assert_eq!(
+                unsafe { CStr::from_ptr(result.error_message) }.to_str(),
+                Ok(message)
+            );
+            assert!(token.access_token.is_null());
+            zerobus_free_error_message(result.error_message);
+        }
+    }
+
+    #[test]
     fn throttled_request_is_retryable_token_unavailable() {
         let url = serve_once("429 Too Many Requests", "{}");
         let (ok, token, result) = get_token(&url);
