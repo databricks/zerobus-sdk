@@ -184,6 +184,8 @@ struct InsertState {
 enum PersistentOpenFault {
     MissingStreamId,
     UnexpectedResponse,
+    /// Reject the open (create or resume) with `Unauthenticated` before reading it.
+    Unauthenticated,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -418,6 +420,14 @@ impl MockZerobusServer {
         peers.len()
     }
 
+    /// Reject the next persistent open (create or resume) with `Unauthenticated`, as the
+    /// server does for an expired or revoked token. The rejected attempt's auth headers are
+    /// still captured.
+    #[allow(dead_code)]
+    pub async fn reject_next_persistent_open_unauthenticated(&self) {
+        *self.persistent_open_fault.lock().await = Some(PersistentOpenFault::Unauthenticated);
+    }
+
     /// Reset the server state
     #[allow(dead_code)]
     pub async fn reset(&self) {
@@ -487,6 +497,13 @@ impl Zerobus for MockZerobusServer {
             .lock()
             .await
             .push(capture_auth_headers(request.metadata()));
+        {
+            let mut fault = self.persistent_open_fault.lock().await;
+            if matches!(*fault, Some(PersistentOpenFault::Unauthenticated)) {
+                *fault = None;
+                return Err(Status::unauthenticated("stale token"));
+            }
+        }
         Ok(stream::run_persistent_stream(
             request.into_inner(),
             PersistentScriptedPolicy::new(self),

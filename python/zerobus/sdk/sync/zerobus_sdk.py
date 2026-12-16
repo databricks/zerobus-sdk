@@ -433,7 +433,7 @@ class ZerobusSdk:
             # first loop's task-locals and policy). allow_async=False: the sync SDK
             # cannot drive an awaitable, so an async callback is rejected as misuse.
             # Reuse still shares the cache via the stable _cache_identity.
-            native_supplier = _core.IdpSupplier(auth.idp_token_supplier, False, auth._cache_identity)
+            native_supplier = auth._native_supplier(allow_async=False)
             # The native supplier holds the callback (and any async context) on a
             # GC-visible holder that it references only weakly; create_stream_federated
             # moves the sole retained strong reference onto the stream, keeping a
@@ -458,8 +458,8 @@ class ZerobusSdk:
         A persistent stream records its identity and committed offset on the server, so
         ``PersistentStreamBuilder.resume()`` can open it after a restart with exactly-once
         delivery. Resume is a first open governed by ``create_retries``. It supports JSON
-        and protobuf records, with OAuth, a personal access token, or a custom headers
-        provider.
+        and protobuf records, with OAuth, external-IdP federation, a personal access token,
+        or a custom headers provider.
         """
         return PersistentStreamBuilder(self._inner)
 

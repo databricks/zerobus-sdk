@@ -315,10 +315,28 @@ pub struct PersistentStream {
     /// Captured when the stream opens; neither value changes afterwards.
     stream_id: Option<String>,
     resume_watermark: Option<i64>,
+    /// For a federated stream, a strong reference to the IdP callback holder (the native
+    /// supplier holds only a weak one), so recovery can still mint a token. Exposed to the
+    /// cyclic GC so an `owner -> stream -> holder -> callback -> owner` cycle is
+    /// collectable. `None` for the other authentication methods.
+    idp_holder: Option<Py<IdpCallbackHolder>>,
 }
 
 #[pymethods]
 impl PersistentStream {
+    /// Let the cyclic GC see the strong reference to the IdP callback holder.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Some(holder) = &self.idp_holder {
+            visit.call(holder)?;
+        }
+        Ok(())
+    }
+
+    /// Drop the strong reference when the GC breaks a cycle (the stream is being torn down).
+    fn __clear__(&mut self) {
+        self.idp_holder = None;
+    }
+
     /// The durable stream identity. Persist it to resume the stream later.
     #[getter]
     fn stream_id(&self) -> Option<String> {
@@ -410,6 +428,32 @@ impl PersistentStream {
             guard.close().await.map_err(map_error)?;
             Ok(())
         })
+    }
+}
+
+/// Holds a Python reference across an async open and drops it with the interpreter
+/// attached, on every exit: an error, a cancelled await, or a panic. The open runs on a
+/// Tokio worker; dropped there without the interpreter, the IdP callback holder's decref
+/// would wait in PyO3's deferred pool, keeping the callback's owner uncollectable until
+/// some later call drained that pool.
+struct AttachedDrop<T>(Option<T>);
+
+impl<T> AttachedDrop<T> {
+    fn new(value: T) -> Self {
+        Self(Some(value))
+    }
+
+    /// Hands the value to the opened stream, so the guard has nothing left to drop.
+    fn into_inner(mut self) -> T {
+        self.0.take().expect("AttachedDrop value is taken once")
+    }
+}
+
+impl<T> Drop for AttachedDrop<T> {
+    fn drop(&mut self) {
+        if let Some(value) = self.0.take() {
+            Python::attach(|_| drop(value));
+        }
     }
 }
 
@@ -585,6 +629,7 @@ impl ZerobusSdk {
                 )
             })?
             .clone_ref(py);
+        let idp_holder = AttachedDrop::new(idp_holder);
 
         future_into_py(py, async move {
             let sdk_guard = sdk.read().await;
@@ -596,7 +641,7 @@ impl ZerobusSdk {
             Ok(ZerobusStream {
                 inner: Arc::new(RwLock::new(stream)),
                 format,
-                idp_holder: Some(idp_holder),
+                idp_holder: Some(idp_holder.into_inner()),
             })
         })
     }
@@ -611,8 +656,9 @@ impl ZerobusSdk {
         resume_stream_id: Option<String>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let sdk = self.inner.clone();
-        let config = PersistentConfig::resolve(py, settings, table_properties)?;
+        let mut config = PersistentConfig::resolve(py, settings, table_properties)?;
         let format = config.format();
+        let idp_holder = AttachedDrop::new(config.take_idp_holder());
 
         future_into_py(py, async move {
             let sdk_guard = sdk.read().await;
@@ -625,6 +671,7 @@ impl ZerobusSdk {
                 resume_watermark: stream.resume_watermark(),
                 inner: Arc::new(RwLock::new(stream)),
                 format,
+                idp_holder: idp_holder.into_inner(),
             })
         })
     }
@@ -691,7 +738,7 @@ impl ZerobusSdk {
         let format = old_stream.format;
         // Carry the strong holder reference across recovery, or the native
         // supplier's weak reference would resolve to None on the new stream.
-        let idp_holder = old_stream.idp_holder.as_ref().map(|h| h.clone_ref(py));
+        let idp_holder = AttachedDrop::new(old_stream.idp_holder.as_ref().map(|h| h.clone_ref(py)));
 
         future_into_py(py, async move {
             let guard = old_stream_inner.read().await;
@@ -704,7 +751,7 @@ impl ZerobusSdk {
             Ok(ZerobusStream {
                 inner: Arc::new(RwLock::new(new_stream)),
                 format,
-                idp_holder,
+                idp_holder: idp_holder.into_inner(),
             })
         })
     }

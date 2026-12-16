@@ -18,6 +18,10 @@ Record Type Mode: JSON (omitting a descriptor from TableProperties selects JSON)
 
 Note: the existing client_id/client_secret and headers_provider authentication
 paths are unchanged; `auth=FederatedToken(...)` is a new, opt-in argument.
+
+Optional: set ZEROBUS_FEDERATED_PERSISTENT=1 to also open a persistent (exactly-once)
+stream with the same FederatedToken. Persistent streams are experimental and need
+server-side enablement on the workspace, so this part is off by default.
 """
 
 import json
@@ -49,6 +53,7 @@ ENTRA_SCOPE = os.getenv("ENTRA_SCOPE", "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.de
 # Set to the Databricks service principal for workload identity federation;
 # leave unset (None) for account-level federation.
 DATABRICKS_SP_CLIENT_ID = os.getenv("DATABRICKS_SP_CLIENT_ID") or None
+RUN_PERSISTENT = os.getenv("ZEROBUS_FEDERATED_PERSISTENT") == "1"
 
 NUM_RECORDS = 100
 
@@ -117,6 +122,21 @@ def main():
         logger.info("Ingested and acknowledged %d records", NUM_RECORDS)
     finally:
         stream.close()
+
+    if not RUN_PERSISTENT:
+        return
+
+    # Persistent (exactly-once) streams take the same FederatedToken through the
+    # builder. Reusing `auth` reuses its cached exchanged token, so no new exchange.
+    persistent = sdk.persistent_stream_builder().table(TABLE_NAME).federated_auth(auth).json().build()
+    try:
+        for i in range(NUM_RECORDS):
+            persistent.ingest_record_offset(json.dumps(create_sample_json_record(i)))
+        persistent.flush()
+        # Persist stream_id to resume(stream_id) after a restart.
+        logger.info("Persistent stream %s: ingested %d records", persistent.stream_id, NUM_RECORDS)
+    finally:
+        persistent.close()
 
 
 if __name__ == "__main__":
