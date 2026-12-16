@@ -123,6 +123,11 @@ fn apply_persistent_options<'a>(
             None
         });
 
+    let builder = match optional_create_retries(c.has_create_retries, c.create_retries) {
+        Some(retries) => builder.create_retries(retries),
+        None => builder,
+    };
+
     if c.ack_on_ack.is_some() || c.ack_on_error.is_some() {
         let callback = CallbackAckCallback::new(c.ack_on_ack, c.ack_on_error, c.ack_user_data);
         let gate = Arc::clone(callback.gate());

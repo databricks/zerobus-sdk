@@ -1016,6 +1016,8 @@ internal static class NativeInterop
         config.RecoveryTimeoutMs = options.RecoveryTimeoutMs ?? config.RecoveryTimeoutMs;
         config.RecoveryBackoffMs = options.RecoveryBackoffMs ?? config.RecoveryBackoffMs;
         config.RecoveryRetries = options.RecoveryRetries ?? config.RecoveryRetries;
+        config.HasCreateRetries = options.CreateRetries.HasValue;
+        config.CreateRetries = options.CreateRetries.GetValueOrDefault();
         config.ServerLackOfAckTimeoutMs = options.ServerLackOfAckTimeoutMs ?? config.ServerLackOfAckTimeoutMs;
         config.FlushTimeoutMs = options.FlushTimeoutMs ?? config.FlushTimeoutMs;
         if (options.RecordType != RecordType.Unspecified)

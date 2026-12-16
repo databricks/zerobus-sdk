@@ -2,6 +2,30 @@ package zerobus
 
 import "testing"
 
+func TestArrowCreateRetriesConfigConversion(t *testing.T) {
+	zero, three := uint32(0), uint32(3)
+	cases := []struct {
+		name  string
+		opts  *ArrowStreamConfigurationOptions
+		has   bool
+		value uint32
+	}{
+		{"nil", nil, false, 0},
+		{"zero options", &ArrowStreamConfigurationOptions{}, false, 0},
+		{"defaults", DefaultArrowStreamConfigurationOptions(), false, 0},
+		{"zero retries", &ArrowStreamConfigurationOptions{CreateRetries: &zero}, true, 0},
+		{"three retries", &ArrowStreamConfigurationOptions{CreateRetries: &three}, true, 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := convertArrowConfigToC(tc.opts)
+			if bool(c.has_create_retries) != tc.has || uint32(c.create_retries) != tc.value {
+				t.Fatalf("got has=%t value=%d, want has=%t value=%d", bool(c.has_create_retries), uint32(c.create_retries), tc.has, tc.value)
+			}
+		})
+	}
+}
+
 func TestArrowConfigIPCCompressionDefaultsToZstd(t *testing.T) {
 	cases := []struct {
 		name string

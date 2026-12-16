@@ -59,6 +59,19 @@ int main() {
            from_cpp.stream_paused_max_wait_time_ms,
            from_ffi.stream_paused_max_wait_time_ms);
 
+  check_eq("default has_create_retries", from_cpp.has_create_retries, false);
+  check_eq("FFI default has_create_retries", from_ffi.has_create_retries,
+           false);
+  check_eq("default create_retries", from_cpp.create_retries,
+           from_ffi.create_retries);
+  for (std::uint32_t value : {0u, 3u}) {
+    zerobus::ArrowStreamOptions explicit_opts{};
+    explicit_opts.create_retries = value;
+    const auto converted = zerobus::detail::to_c(explicit_opts);
+    check_eq("explicit has_create_retries", converted.has_create_retries, true);
+    check_eq("explicit create_retries", converted.create_retries, value);
+  }
+
   if (g_failures != 0) {
     std::fprintf(stderr, "%d field(s) diverged from the FFI defaults.\n",
                  g_failures);

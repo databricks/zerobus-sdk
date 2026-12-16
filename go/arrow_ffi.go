@@ -54,6 +54,8 @@ typedef struct CArrowStreamConfigurationOptions {
     uint64_t  connection_timeout_ms;
     int32_t   ipc_compression;
     int64_t   stream_paused_max_wait_time_ms;
+    bool      has_create_retries;
+    uint32_t  create_retries;
 } CArrowStreamConfigurationOptions;
 
 // Array of Arrow IPC-encoded batches returned by get_unacked_batches.
@@ -274,7 +276,7 @@ func convertArrowConfigToC(opts *ArrowStreamConfigurationOptions) C.CArrowStream
 		streamPausedMaxWait = int64(*opts.StreamPausedMaxWaitTimeMs)
 	}
 
-	return C.CArrowStreamConfigurationOptions{
+	config := C.CArrowStreamConfigurationOptions{
 		max_inflight_batches:           C.uintptr_t(maxInflight),
 		recovery:                       C.bool(recovery),
 		recovery_timeout_ms:            C.uint64_t(recoveryTimeout),
@@ -286,6 +288,11 @@ func convertArrowConfigToC(opts *ArrowStreamConfigurationOptions) C.CArrowStream
 		ipc_compression:                C.int32_t(ipcCompression),
 		stream_paused_max_wait_time_ms: C.int64_t(streamPausedMaxWait),
 	}
+	if opts.CreateRetries != nil {
+		config.has_create_retries = C.bool(true)
+		config.create_retries = C.uint32_t(*opts.CreateRetries)
+	}
+	return config
 }
 
 // sdkCreateArrowStream creates an Arrow Flight stream with OAuth authentication.

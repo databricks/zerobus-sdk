@@ -16,8 +16,10 @@ namespace Databricks.Zerobus;
 /// Errors: an exception from <see cref="GetHeaders"/> is permanent by default and
 /// fails the stream. To report a temporary failure, throw a
 /// <see cref="ZerobusException"/> with <c>isRetryable</c> set to <c>true</c>. The
-/// SDK retries it when <see cref="StreamConfigurationOptions.Recovery"/> is enabled
-/// and retry attempts remain (<see cref="StreamConfigurationOptions.RecoveryRetries"/>).
+/// first-open retries use <see cref="StreamConfigurationOptions.CreateRetries"/>, or
+/// <see cref="StreamConfigurationOptions.RecoveryRetries"/> when unset and recovery is enabled.
+/// Reconnect retries follow <see cref="StreamConfigurationOptions.Recovery"/> and
+/// <see cref="StreamConfigurationOptions.RecoveryRetries"/>.
 /// </para>
 /// </remarks>
 /// <example>

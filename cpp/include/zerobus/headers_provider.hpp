@@ -38,9 +38,9 @@ class HeadersProvider {
   /// Return the headers to attach to stream requests.
   ///
   /// To report a temporary failure, throw `ZerobusException` with
-  /// `is_retryable` set to true. The SDK retries it when `recovery` is enabled
-  /// and retry attempts remain (`recovery_retries`). Other exceptions are
-  /// permanent failures.
+  /// `is_retryable` set to true. First-open retries use `create_retries` (or
+  /// `recovery_retries` when unset and recovery is enabled); reconnect retries
+  /// follow recovery and `recovery_retries`. Other exceptions are permanent.
   virtual std::map<std::string, std::string> get_headers() = 0;
 };
 

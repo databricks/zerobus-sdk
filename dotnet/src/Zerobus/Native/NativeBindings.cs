@@ -92,6 +92,11 @@ internal struct CStreamConfigurationOptions
     public IntPtr AckOnAck;
     public IntPtr AckOnError;
     public IntPtr AckUserData;
+
+    [MarshalAs(UnmanagedType.U1)]
+    public bool HasCreateRetries;
+
+    public uint CreateRetries;
 }
 
 /// <summary>

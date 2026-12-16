@@ -3,7 +3,68 @@ package zerobus
 import (
 	"runtime/cgo"
 	"testing"
+	"unsafe"
 )
+
+func TestCreateRetriesFFILayout(t *testing.T) {
+	grpc := convertConfigToC(&StreamConfigurationOptions{})
+	arrow := convertArrowConfigToC(&ArrowStreamConfigurationOptions{})
+	cases := []struct {
+		name         string
+		size, has, n uintptr
+		wantSize     uintptr
+		wantHas      uintptr
+		wantN        uintptr
+	}{
+		{"grpc", unsafe.Sizeof(grpc), unsafe.Offsetof(grpc.has_create_retries), unsafe.Offsetof(grpc.create_retries), 128, 120, 124},
+		{"arrow", unsafe.Sizeof(arrow), unsafe.Offsetof(arrow.has_create_retries), unsafe.Offsetof(arrow.create_retries), 88, 80, 84},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.size != tc.wantSize || tc.has != tc.wantHas || tc.n != tc.wantN {
+				t.Fatalf("size/has/value = %d/%d/%d, want %d/%d/%d", tc.size, tc.has, tc.n, tc.wantSize, tc.wantHas, tc.wantN)
+			}
+		})
+	}
+}
+
+func TestCreateRetriesConfigConversion(t *testing.T) {
+	zero, three := uint32(0), uint32(3)
+	cases := []struct {
+		name  string
+		opts  *StreamConfigurationOptions
+		has   bool
+		value uint32
+	}{
+		{"nil", nil, false, 0},
+		{"zero options", &StreamConfigurationOptions{}, false, 0},
+		{"defaults", DefaultStreamConfigurationOptions(), false, 0},
+		{"zero retries", &StreamConfigurationOptions{CreateRetries: &zero}, true, 0},
+		{"three retries", &StreamConfigurationOptions{CreateRetries: &three}, true, 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := convertConfigToC(tc.opts)
+			if bool(c.has_create_retries) != tc.has || uint32(c.create_retries) != tc.value {
+				t.Fatalf("got has=%t value=%d, want has=%t value=%d", bool(c.has_create_retries), uint32(c.create_retries), tc.has, tc.value)
+			}
+		})
+	}
+}
+
+func TestCreateRetriesRecoveryConfigConversion(t *testing.T) {
+	retries := uint32(3)
+	zeroValueOpts := &StreamConfigurationOptions{Recovery: false, CreateRetries: &retries}
+	if !bool(convertConfigToC(zeroValueOpts).recovery) {
+		t.Fatal("zero-value recovery timing fields must use default recovery")
+	}
+	defaultOpts := DefaultStreamConfigurationOptions()
+	defaultOpts.Recovery = false
+	defaultOpts.CreateRetries = &retries
+	if bool(convertConfigToC(defaultOpts).recovery) {
+		t.Fatal("defaults with Recovery = false must disable reconnects")
+	}
+}
 
 // TestGoFreeHeadersProviderReleasesHandle verifies the FFI-owned destroy path:
 // goFreeHeadersProvider must delete the cgo.Handle it is handed, releasing the

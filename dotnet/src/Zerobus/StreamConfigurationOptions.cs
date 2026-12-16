@@ -23,13 +23,17 @@ public sealed record StreamConfigurationOptions
     public ulong? MaxInflightRequests { get; init; }
 
     /// <summary>
-    /// Enable automatic stream recovery on retryable failures.
+    /// Enable automatic reconnects on retryable failures. When
+    /// <see cref="CreateRetries"/> is null, disabling recovery also disables retries
+    /// on the first open. An explicit <see cref="CreateRetries"/> still applies to
+    /// the first open when recovery is disabled.
     /// Default: true.
     /// </summary>
     public bool Recovery { get; init; } = true;
 
     /// <summary>
-    /// Timeout for each recovery attempt in milliseconds.
+    /// Timeout for each recovery attempt in milliseconds. It also bounds each first-open
+    /// attempt, so it applies even with recovery disabled.
     /// <c>null</c> uses the SDK default.
     /// Default: 15,000 (15 seconds).
     /// </summary>
@@ -47,11 +51,23 @@ public sealed record StreamConfigurationOptions
     public ulong? RecoveryBackoffMs { get; init; }
 
     /// <summary>
-    /// Maximum number of recovery retry attempts.
-    /// <c>null</c> uses the SDK default.
-    /// Default: 4.
+    /// Maximum reconnect retry attempts; also used for first open when
+    /// <see cref="CreateRetries"/> is null and recovery is enabled.
+    /// <c>null</c> uses the SDK default. Default: 4.
     /// </summary>
     public uint? RecoveryRetries { get; init; }
+
+    /// <summary>
+    /// Allows up to this many retries of the first open, independently of recovery.
+    /// Default <c>null</c> uses <see cref="RecoveryRetries"/> when recovery is
+    /// enabled, otherwise no retries. Zero fails fast, including on auth rejection
+    /// without a credential refresh. Recreating a stream with
+    /// <c>ZerobusSdk.RecreateStream</c> is also a first open and uses this setting.
+    /// Reconnects still use <see cref="RecoveryRetries"/> when recovery is enabled.
+    /// Each first-open attempt is bounded by <see cref="RecoveryTimeoutMs"/>, and each retry
+    /// waits as <see cref="RecoveryBackoffMs"/> sets; both apply even with recovery disabled.
+    /// </summary>
+    public uint? CreateRetries { get; init; }
 
     /// <summary>
     /// Server acknowledgment timeout in milliseconds.

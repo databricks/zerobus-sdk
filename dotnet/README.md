@@ -372,9 +372,10 @@ public class CustomHeadersProvider : IHeadersProvider
 
 An exception from `GetHeaders()` is permanent by default and fails the stream.
 To report a temporary failure, throw `ZerobusException` with
-`isRetryable: true`. The SDK retries it when `Recovery` is enabled and retry
-attempts remain (`RecoveryRetries`). When recovery is off or retries are spent,
-`RawMessage` is `Token fetch failed: Headers provider error: <msg>`
+`isRetryable: true`. First-open retries use `CreateRetries` (or `RecoveryRetries`
+when unset and recovery is enabled); reconnect retries follow `Recovery` and
+`RecoveryRetries`. When retries are spent, `RawMessage` is
+`Token fetch failed: Headers provider error: <msg>`
 (retryable), not `Invalid argument: Headers provider error: <msg>.`.
 
 ### `StreamConfigurationOptions`
@@ -392,10 +393,11 @@ var options = StreamConfigurationOptions.Default with
 | Property                    | Default   | Description                  |
 | --------------------------- | --------- | ---------------------------- |
 | `MaxInflightRequests`       | 1,000,000 | Backpressure control         |
-| `Recovery`                  | `true`    | Auto-recovery on failures    |
+| `Recovery`                  | `true`    | Enable reconnects; when `CreateRetries` is null, disabling recovery also disables retries on the first open. Explicit `CreateRetries` still applies when recovery is disabled |
 | `RecoveryTimeoutMs`         | 15,000    | Timeout per recovery attempt |
 | `RecoveryBackoffMs`         | 2,000     | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
-| `RecoveryRetries`           | 4         | Max recovery attempts        |
+| `RecoveryRetries`           | 4         | Reconnect retries; also first-open retries when `CreateRetries` is null and recovery is enabled |
+| `CreateRetries`             | `null`    | Allows up to this many first-open retries independently of recovery; null uses `RecoveryRetries` when recovery is enabled, otherwise none. `RecreateStream` also uses this setting. Zero fails fast (including auth rejection without refresh); reconnects still use `RecoveryRetries` when enabled |
 | `ServerLackOfAckTimeoutMs`  | 60,000    | Server ack timeout           |
 | `FlushTimeoutMs`            | 300,000   | Flush timeout (5 min)        |
 | `RecordType`                | `Proto`   | Proto / Json / Unspecified   |

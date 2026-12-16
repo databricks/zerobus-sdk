@@ -76,6 +76,8 @@ type MockZerobusServer struct {
 	// means nothing has been committed yet.
 	persistentStreams      map[string]*persistentStreamState
 	persistentOmitNextID   bool
+	persistentOpens        int32
+	persistentRefuseOpens  int
 	persistentStreamsMutex sync.Mutex
 }
 
@@ -121,6 +123,13 @@ func (m *MockZerobusServer) GetMaxOffsetSent() int64 {
 	return m.maxOffsetSent
 }
 
+// GetCreateCount returns the number of CreateStream requests received.
+func (m *MockZerobusServer) GetCreateCount() int32 {
+	m.counterMutex.Lock()
+	defer m.counterMutex.Unlock()
+	return m.streamCounter
+}
+
 // GetWriteCount returns the number of writes received
 func (m *MockZerobusServer) GetWriteCount() uint64 {
 	m.writeCountMutex.Lock()
@@ -154,6 +163,22 @@ func (m *MockZerobusServer) OmitNextPersistentStreamID() {
 	m.persistentStreamsMutex.Lock()
 	defer m.persistentStreamsMutex.Unlock()
 	m.persistentOmitNextID = true
+}
+
+// RefusePersistentOpens makes the next n persistent opens, creates and resumes
+// alike, fail with a retryable Unavailable status before any stream is made.
+func (m *MockZerobusServer) RefusePersistentOpens(n int) {
+	m.persistentStreamsMutex.Lock()
+	defer m.persistentStreamsMutex.Unlock()
+	m.persistentRefuseOpens = n
+}
+
+// GetPersistentOpenCount returns the number of persistent open requests received,
+// including refused ones.
+func (m *MockZerobusServer) GetPersistentOpenCount() int32 {
+	m.persistentStreamsMutex.Lock()
+	defer m.persistentStreamsMutex.Unlock()
+	return m.persistentOpens
 }
 
 // GetLastUserAgent returns the most recent user-agent observed on a stream.
@@ -196,6 +221,8 @@ func (m *MockZerobusServer) Reset() {
 	m.persistentStreamsMutex.Lock()
 	m.persistentStreams = make(map[string]*persistentStreamState)
 	m.persistentOmitNextID = false
+	m.persistentOpens = 0
+	m.persistentRefuseOpens = 0
 	m.persistentStreamsMutex.Unlock()
 }
 
@@ -204,6 +231,17 @@ func (m *MockZerobusServer) Reset() {
 // stream ID. A resume response carries the committed offset. Each ingest request
 // is acknowledged with its offset, and the committed offset advances to it.
 func (m *MockZerobusServer) PersistentStream(stream pb.Zerobus_PersistentStreamServer) error {
+	m.persistentStreamsMutex.Lock()
+	m.persistentOpens++
+	refuse := m.persistentRefuseOpens > 0
+	if refuse {
+		m.persistentRefuseOpens--
+	}
+	m.persistentStreamsMutex.Unlock()
+	if refuse {
+		return grpcstatus.Error(codes.Unavailable, "refused persistent open")
+	}
+
 	if err := stream.SendHeader(make(map[string][]string)); err != nil {
 		return err
 	}
@@ -637,8 +675,6 @@ func StartMockServer() (*MockZerobusServer, string, *grpc.Server, error) {
 		}
 	}()
 
-	// Give the server a moment to start
-	time.Sleep(100 * time.Millisecond)
-
+	// The listener is already bound; connections can queue until Serve accepts them.
 	return mockServer, serverURL, grpcServer, nil
 }

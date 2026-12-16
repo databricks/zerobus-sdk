@@ -54,7 +54,10 @@ func newPersistentStream(ptr unsafe.Pointer) *ZerobusPersistentStream {
 //   - clientSecret: OAuth client secret
 //   - options: Stream configuration options (nil for defaults). Set RecordType to
 //     RecordTypeJson for JSON records. StreamPausedMaxWaitTimeMs has no effect on a
-//     persistent stream: the SDK ignores it and logs a warning.
+//     persistent stream: the SDK ignores it and logs a warning. CreateRetries applies
+//     to the create. A retried create is not idempotent: the request carries no
+//     client-supplied ID, so a lost response can leave an orphaned stream. Set
+//     CreateRetries to 0 to keep the create to one attempt.
 //
 // Example:
 //
