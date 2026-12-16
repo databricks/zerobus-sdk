@@ -1842,6 +1842,29 @@ describe('Unary client', () => {
             });
         }
 
+        // TS lets a variable with extra fields pass the auth union; an extra key
+        // must not skip the wrapper checks, or the native layer aborts the process.
+        it('rejects a non-function headers callback next to an extra auth property', async () => {
+            const auth = { headersProvider: { getHeadersCallback: 5 }, label: 'prod' };
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, auth as unknown as UnaryClientAuth, undefined)
+            );
+            assert.match(err.message, /^auth\.headersProvider\.getHeadersCallback must be a function$/);
+        });
+
+        it('rejects a throwing headers callback next to an extra auth property', async () => {
+            const auth = {
+                headersProvider: {
+                    getHeadersCallback: async (): Promise<Array<[string, string]>> => {
+                        throw new Error('no token');
+                    },
+                },
+                label: 'prod',
+            };
+            const err = await rejectionOf(() => newSdk().createUnaryClient(TABLE, auth, undefined));
+            assert.match(err.message, /^Headers callback failed: no token$/);
+        });
+
         for (const [kind, result] of [
             ['a non-array', { authorization: 'Bearer t' }],
             ['a pair with a non-string name', [[42, 'Bearer t']]],

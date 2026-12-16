@@ -151,7 +151,8 @@ class ZerobusSdk {
   // Unary clients take only JSON records, so no Avro encoding is needed. Only the
   // non-null auth variants are copied: the native layer counts a present null
   // property as set. Only a lone headersProvider is resolved here; the native
-  // layer rejects any other mix of variants before it builds anything.
+  // layer rejects any other mix of variants before it builds anything. Extra
+  // non-variant keys (a TS variable may carry them) do not count as variants.
   async createUnaryClient(tableName, auth, options) {
     let nativeAuth = auth;
     if (auth != null && typeof auth === 'object') {
@@ -162,7 +163,8 @@ class ZerobusSdk {
         }
       }
       const provider = nativeAuth.headersProvider;
-      if (Object.keys(nativeAuth).length === 1 && provider != null && typeof provider === 'object') {
+      if (provider != null && typeof provider === 'object'
+          && nativeAuth.oauth == null && nativeAuth.personalAccessToken == null) {
         // The native layer aborts the process on a callback that is not a function.
         if (typeof provider.getHeadersCallback !== 'function') {
           throw new Error('auth.headersProvider.getHeadersCallback must be a function');
