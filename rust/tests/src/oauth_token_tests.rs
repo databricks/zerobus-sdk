@@ -11,8 +11,7 @@
 //! mint counter (how many times the SDK hit the endpoint rather than serving
 //! from cache).
 
-#[allow(dead_code)]
-mod mock_arrow_flight;
+use zerobus_test_support::flight::scripted;
 mod mock_oauth;
 mod utils;
 
@@ -1556,8 +1555,8 @@ mod arrow_recovery_token_tests {
 
     use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusSdk};
 
-    use crate::mock_arrow_flight::{start_mock_flight_server, MockFlightResponse};
     use crate::mock_oauth::{start_mock_oauth_server, MockTokenResponse};
+    use crate::scripted::{start_mock_flight_server, MockFlightResponse};
     use crate::utils::{create_test_arrow_schema, create_test_record_batch, setup_tracing};
     use crate::{CLIENT_ID, CLIENT_SECRET, TABLE_NAME};
 

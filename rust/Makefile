@@ -44,6 +44,8 @@ fmt:
 # configuration that the CI test runner has no disk space for.
 lint:
 	cargo clippy --workspace --exclude databricks-zerobus-ingest-sdk --exclude zerobus-jni --all-targets -- -D warnings
+	# test-support with default features (Arrow-free): the workspace run above unifies arrow-flight on.
+	cargo clippy -p zerobus-test-support --all-targets -- -D warnings
 	cargo clippy -p zerobus-ffi --all-targets -- -D warnings
 	cargo clippy -p databricks-zerobus-ingest-sdk --all-features --all-targets -- -D warnings
 	cargo clippy -p databricks-zerobus-ingest-sdk --no-default-features --all-targets -- -D warnings
