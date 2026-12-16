@@ -48,6 +48,24 @@ Small patches and bug fixes don't need prior communication.
    - Reference any related issues
    - Ensure all CI checks pass
 
+### CI for pull requests from forks
+
+CI needs credentials that GitHub does not provide to workflows triggered from forks.
+A maintainer will review your pull request and add the `approved-for-ci-run` label.
+This runs CI on a copy of your commit in a draft pull request linked to yours.
+Check that pull request for results. Each new push needs a fresh approval.
+
+Maintainers should review the full diff before labeling, because CI executes the pull request code.
+The label only works when added by someone with write access.
+
+If the pull request changes `.github/workflows/`, automation cannot copy it.
+After review, a maintainer can push its head using their own credentials and open a draft pull request
+from `ci-run/pr-<N>`. Replace `<N>` below with the pull request number:
+
+```bash
+git fetch origin pull/<N>/head && git push --force origin FETCH_HEAD:refs/heads/ci-run/pr-<N>
+```
+
 ## Signed Commits
 
 This repo requires all contributors to sign their commits. To configure this, you can follow [Github's documentation](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits) to create a GPG key, upload it to your Github account, and configure your git client to sign commits.

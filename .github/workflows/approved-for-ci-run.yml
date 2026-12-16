@@ -1,20 +1,20 @@
+# Runs CI for approved fork pull requests on a same-repository mirror.
+# The zerobus-sdk-fork-ci GitHub App is installed only on this repository with
+# contents and pull-requests write, but no workflows permission, so changes to
+# .github/workflows/ cannot be mirrored by the app.
+# Rotate the CI_APP_PRIVATE_KEY secret at least every 12 months. To decommission,
+# remove this workflow, the secret and the CI_APP_CLIENT_ID variable, then uninstall the app.
 name: Handle `approved-for-ci-run` label
-# This workflow helps to run the CI pipeline for PRs made by external
-# contributors (from forks).
 
 on:
   pull_request_target:
     branches:
       - main
     types:
-      # Default types that trigger a workflow:
-      # https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#pull_request
       - opened
       - synchronize
       - reopened
-      # Handled in addition to keep labels tidy:
       - closed
-      # Actual magic happens here:
       - labeled
 
 concurrency:
@@ -26,7 +26,6 @@ env:
   PR_NUMBER: ${{ github.event.pull_request.number }}
   BRANCH: "ci-run/pr-${{ github.event.pull_request.number }}"
 
-# No permissions for GITHUB_TOKEN by default; the **minimal required** set is granted per job.
 permissions: {}
 
 defaults:
@@ -35,120 +34,115 @@ defaults:
 
 jobs:
   remove-label:
-    # Remove `approved-for-ci-run` whenever the PR code changes (or it is closed).
-    # Re-approval requires a human to review and re-apply the label.
-
     permissions:
-      pull-requests: write # for `gh pr edit`
-
+      pull-requests: write
     if: |
       contains(fromJSON('["opened", "synchronize", "reopened", "closed"]'), github.event.action) &&
       contains(github.event.pull_request.labels.*.name, 'approved-for-ci-run')
-
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest
-
     steps:
-      - run: gh pr --repo "${GITHUB_REPOSITORY}" edit "${PR_NUMBER}" --remove-label "approved-for-ci-run"
+      - run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label approved-for-ci-run
 
   create-or-update-pr-for-ci-run:
-    # Create local PR for an `approved-for-ci-run` labelled PR to run CI pipeline in it.
-
     permissions:
-      pull-requests: write # for `gh pr edit` 
-      # For `git push` and `gh pr create` we use CI_ACCESS_TOKEN
-
-
+      pull-requests: write
     if: |
       github.event.action == 'labeled' &&
-      contains(github.event.pull_request.labels.*.name, 'approved-for-ci-run')
-
+      github.event.label.name == 'approved-for-ci-run' &&
+      github.event.pull_request.head.repo.full_name != github.repository
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest
-
     steps:
+      - name: Authorize the labeler
+        env:
+          ACTOR: ${{ github.event.sender.login }}
+        run: |
+          if ! permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq '.permission')"; then
+            echo "::error::Could not verify $ACTOR's repository permission; approval denied."
+            exit 1
+          fi
+          if [[ "$permission" != admin && "$permission" != write ]]; then
+            echo "::error::Only users with write access may approve fork CI; $ACTOR has permission '$permission'."
+            exit 1
+          fi
+
       - name: Generate a GitHub App installation token
         id: app-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
-          app-id: ${{ secrets.CI_APP_ID }}
+          client-id: ${{ vars.CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
 
-      - name: Authorize — only users with write access may trigger fork CI
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          ACTOR: ${{ github.event.sender.login }}
+      - name: Check out the approved commit
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          # The full history is needed to push forks that are several commits ahead.
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Push the approved commit
         run: |
-          # The `.permission` field collapses roles to admin/write/read/none
-          # (maintain reports as "write"), which matches "can approve CI runs".
-          PERM="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${ACTOR}/permission" --jq '.permission')"
-          echo "Actor '${ACTOR}' has permission: ${PERM}"
-          if [ "${PERM}" != "admin" ] && [ "${PERM}" != "write" ]; then
-            echo "::error::Only users with write access may approve CI runs for fork PRs (actor '${ACTOR}' has '${PERM}')."
-            gh pr --repo "${GITHUB_REPOSITORY}" edit "${PR_NUMBER}" --remove-label "approved-for-ci-run" || true
+          if ! push_error="$(git push --force origin "HEAD:refs/heads/${BRANCH}" 2>&1)"; then
+            printf '%s\n' "$push_error" >&2
+            if [[ "$push_error" == *workflows* ]]; then
+              echo "::error::Pull requests that change .github/workflows/ cannot be mirrored automatically. Use the manual maintainer path in CONTRIBUTING.md."
+            fi
             exit 1
           fi
 
-      - run: gh pr --repo "${GITHUB_REPOSITORY}" edit "${PR_NUMBER}" --remove-label "approved-for-ci-run"
-
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          token: ${{ steps.app-token.outputs.token }}
-
-      - name: Look for existing mirror PR
-        id: get-pr
+      - name: Create a mirror pull request if needed
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          ALREADY_CREATED="$(gh pr --repo "${GITHUB_REPOSITORY}" list --head "${BRANCH}" --base main --json number --jq '.[].number')"
-          echo "ALREADY_CREATED=${ALREADY_CREATED}" >> "${GITHUB_OUTPUT}"
+          existing="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base main --state open --json number --jq '.[].number')"
+          body="This pull request was opened automatically to run CI for #${PR_NUMBER}.
 
-      - run: git checkout -b "${BRANCH}"
+          Do not edit or merge it. Please discuss changes on #${PR_NUMBER}.
 
-      - run: git push --force origin "${BRANCH}"
+          Approved commit: ${HEAD_SHA}"
+          if [[ -z "$existing" ]]; then
+            # Pull requests created with GITHUB_TOKEN do not trigger CI workflows.
+            gh pr create --repo "$GITHUB_REPOSITORY" \
+              --head "$BRANCH" --base main --draft \
+              --title "CI run for PR #${PR_NUMBER}" --body "$body"
+          else
+            gh pr edit "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+          fi
 
-      - name: Create a Pull Request for the CI run (if required)
-        if: steps.get-pr.outputs.ALREADY_CREATED == ''
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+      - name: Remove the approval label
+        if: always()
         run: |
-          cat << EOF > body.md
-          This Pull Request was created automatically to run the CI pipeline for #${PR_NUMBER}.
-
-          Please do not alter or merge/close it.
-
-          Feel free to review/comment/discuss the original PR #${PR_NUMBER}.
-          EOF
-
-          gh pr --repo "${GITHUB_REPOSITORY}" create \
-            --title "CI run for PR #${PR_NUMBER}" \
-            --body-file "body.md" \
-            --head "${BRANCH}" \
-            --base "main" \
-            --draft
+          if ! gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label approved-for-ci-run; then
+            if ! labels="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')"; then
+              echo "::error::Could not verify removal of the approval label."
+              exit 1
+            fi
+            if grep -Fxq approved-for-ci-run <<< "$labels"; then
+              echo "::error::Could not remove the approval label."
+              exit 1
+            fi
+          fi
 
   cleanup:
-    # Close the CI-run PR and delete its branch when the original fork PR is closed.
-
     permissions:
-      contents: write # for `--delete-branch` in `gh pr close`
-      pull-requests: write # for `gh pr close`
-
+      contents: write
+      pull-requests: write
     if: |
       github.event.action == 'closed' &&
       github.event.pull_request.head.repo.full_name != github.repository
-
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest
-
     steps:
-      - name: Close CI-run PR and delete the `ci-run/pr-${{ env.PR_NUMBER }}` branch
+      - name: Close mirror pull requests and delete the branch
         run: |
-          CLOSED="$(gh pr --repo "${GITHUB_REPOSITORY}" list --head "${BRANCH}" --json 'closed' --jq '.[].closed')"
-          if [ "${CLOSED}" == "false" ]; then
-            gh pr --repo "${GITHUB_REPOSITORY}" close "${BRANCH}" --delete-branch
-          fi
+          gh pr list --repo "$GITHUB_REPOSITORY" --state open --head "$BRANCH" --json number --jq '.[].number' |
+            while read -r number; do gh pr close --repo "$GITHUB_REPOSITORY" "$number"; done
+          gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" || true
