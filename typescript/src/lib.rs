@@ -946,9 +946,10 @@ macro_rules! define_zerobus_sdk_options {
             /// the SDK prefix and before the application name. A blank value
             /// means no producer id. After trimming, it must be at most 128
             /// bytes of ASCII letters, digits and ``!#$%&'*+-.^_`|~/``;
-            /// otherwise the constructor throws. A `user-agent` value returned
-            /// by a headers provider is sent before the SDK value in the same
-            /// header.
+            /// otherwise the constructor throws. It also throws if a producer
+            /// id is set and the application name is not ASCII. A `user-agent`
+            /// value returned by a headers provider is sent before the SDK
+            /// value in the same header.
             pub producer_id: Option<String>,
             /// Whether every JSON/protobuf stream gets a dedicated gRPC connection.
             /// Defaults to true.
@@ -1016,6 +1017,7 @@ impl ZerobusSdk {
     /// - Invalid endpoint URLs
     /// - Failed to extract workspace ID from the endpoint
     /// - Invalid `producerId`
+    /// - A `producerId` with a non-ASCII `applicationName`
     #[napi(constructor)]
     pub fn new(
         zerobus_endpoint: String,

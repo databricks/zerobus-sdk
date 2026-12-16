@@ -29,7 +29,8 @@
   `producer/<id>` token in the `user-agent` header, after the SDK prefix and
   before the application name. A blank value means no producer id. A value
   longer than 128 bytes or with a character outside ASCII letters, digits and
-  ``!#$%&'*+-.^_`|~/`` makes the `ZerobusSdk` constructor throw. The default
+  ``!#$%&'*+-.^_`|~/`` makes the `ZerobusSdk` constructor throw. It also throws
+  if a producer id is set and the application name is not ASCII. The default
   `user-agent` is unchanged.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
