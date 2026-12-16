@@ -80,8 +80,8 @@ true. It is the largest total encoded record size, in bytes, per ingest call
 for JSON and proto records. Zero is rejected with a non-retryable error. A
 larger ingest call fails with a non-retryable error before any send; the
 `_nowait` calls drop such a record without reporting it. When the flag is
-false, the core default of 10,420,224 bytes applies. The server limit is 10 MiB,
-so a value above the default does not allow larger calls.
+false, the core default of 10,420,224 bytes applies. A value above the default
+passes this check, but the server rejects a request above 10 MiB.
 
 Zero-initialize `CArrowStreamConfigurationOptions`, set `struct_size`, then use
 `zerobus_arrow_get_default_config` to fill its defaults. The struct follows the
