@@ -229,6 +229,8 @@ impl ZerobusSdkBuilder {
     /// [`application_name`](Self::application_name) is also set, it is still
     /// appended after this override — the SDK value becomes
     /// `<sdk_identifier>[ producer/<id>][ <application_name>]`.
+    /// [`build`](Self::build) fails if a producer id is set and this value is
+    /// not ASCII, because the server drops a non-ASCII `user-agent`.
     ///
     /// # Arguments
     ///
@@ -289,6 +291,8 @@ impl ZerobusSdkBuilder {
     /// - The `application_name` is not a valid `user-agent` header value
     /// - The `producer_id` is longer than 128 bytes after trimming or holds a
     ///   character that is not allowed
+    /// - A `producer_id` is set and the `application_name` or `sdk_identifier`
+    ///   is not ASCII
     #[allow(clippy::result_large_err)]
     pub fn build(self) -> ZerobusResult<ZerobusSdk> {
         let zerobus_endpoint = self
