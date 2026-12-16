@@ -706,7 +706,7 @@ mod lifecycle_tests {
             oauth
                 .set_responses(vec![MockTokenResponse::error(
                     status,
-                    "federation policy mismatch",
+                    r#"{"error":"invalid_request","error_description":"federation policy mismatch"}"#,
                 )])
                 .await;
             let sdk = build_sdk(grpc_url, uc_url);
