@@ -22,7 +22,9 @@
   and before the application name. `null` or a blank value means no producer
   id, and the last call wins. A value longer than 128 bytes after trimming or
   with a character outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/`` makes
-  `build()` throw `NonRetriableException`. The default `user-agent` is unchanged.
+  `build()` throw `NonRetriableException`. `build()` also throws it if a
+  producer id is set and the application name is not ASCII. The default
+  `user-agent` is unchanged.
 
 ### Bug Fixes
 

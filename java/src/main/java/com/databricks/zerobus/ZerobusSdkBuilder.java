@@ -99,8 +99,9 @@ public final class ZerobusSdkBuilder {
    * <applicationName>]}. Pass {@code null}, or a value that is blank after trimming, to omit it.
    * The last call wins. Leading and trailing whitespace is removed. After trimming, the value must
    * be at most 128 bytes of ASCII letters, digits and {@code !#$%&'*+-.^_`|~/}; otherwise {@link
-   * #build()} throws {@link NonRetriableException}. A {@code user-agent} value returned by a {@link
-   * HeadersProvider} is sent before the SDK value in the same header.
+   * #build()} throws {@link NonRetriableException}. {@link #build()} also throws it if a producer
+   * id is set and the application name is not ASCII. A {@code user-agent} value returned by a
+   * {@link HeadersProvider} is sent before the SDK value in the same header.
    *
    * @param producerId the producer id, for example {@code "ingest-service-1"}, or {@code null}
    * @return this builder for method chaining
