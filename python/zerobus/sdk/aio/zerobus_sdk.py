@@ -398,6 +398,8 @@ class ZerobusSdk:
                 trimmed and a blank value means no producer id. After trimming it must be at most
                 128 bytes of ASCII letters, digits and !#$%&'*+-.^_`|~/; otherwise
                 NonRetriableException is raised.
+                NonRetriableException is also raised if a producer id is set and the
+                application name is not ASCII.
                 A user-agent returned by a headers provider is sent before the
                 SDK value in the same header.
         """

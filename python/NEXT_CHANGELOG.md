@@ -30,7 +30,8 @@
   SDK sends it as a `producer/<id>` token in the `user-agent` header, after the SDK
   prefix and before the application name. A blank value means no producer id. The
   constructor raises `NonRetriableException` if the id is longer than 128 bytes or
-  holds a byte outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. The
+  holds a byte outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. It also
+  raises it if a producer id is set and the application name is not ASCII. The
   default `user-agent` is unchanged.
 
 ### Bug Fixes
