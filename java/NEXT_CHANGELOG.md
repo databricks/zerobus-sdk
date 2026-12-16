@@ -58,7 +58,7 @@
   Java release. The bundled library already matches. If you provide `libzerobus_jni` through
   `java.library.path`, replace it with the matching JNI build, or remove it so the SDK loads the
   bundled one.
-- Bumped the native JNI ABI version to 6 for the producer id option. Release a
+- Bumped the native JNI ABI version to 7 for the producer id option. Release a
   `jni/v*` build from this source before the Java release, and rebuild any
   local macOS dylibs used by the release build.
 

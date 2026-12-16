@@ -172,8 +172,8 @@ Classloader fallback follows the classloader's normal resource ordering. Make su
 SDK's native resource rather than an incompatible parent copy; separate classloaders do not change
 parent-first resource ordering.
 
-Java SDK 1.11.0 requires JNI ABI 6 exactly. If you supply a native library through
-`java.library.path`, replace it with a matching ABI 6 build before upgrading, or remove it from the
+Java SDK 1.11.0 requires JNI ABI 7 exactly. If you supply a native library through
+`java.library.path`, replace it with a matching ABI 7 build before upgrading, or remove it from the
 path so the JAR's bundled library is used.
 
 ## Quick Start User Guide
