@@ -5871,7 +5871,7 @@ mod stream_auth {
         counter.fetch_add(1, Ordering::SeqCst);
     }
 
-    extern "C" fn no_token_supplier(_user_data: *mut c_void) -> crate::CIdpToken {
+    extern "C" fn no_token_supplier(_user_data: *mut c_void, _out: *mut crate::CIdpToken) {
         unreachable!("this row must fail before the supplier runs")
     }
 

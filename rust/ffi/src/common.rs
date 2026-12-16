@@ -775,8 +775,9 @@ pub struct CStreamAuth {
     /// Required for PAT.
     pub token: *const c_char,
     /// Required for FEDERATED; follows `IdpTokenSupplierCallback`.
-    pub idp_token_callback:
-        Option<extern "C" fn(user_data: *mut std::ffi::c_void) -> crate::federated::CIdpToken>,
+    pub idp_token_callback: Option<
+        extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut crate::federated::CIdpToken),
+    >,
     /// Stable, non-empty federation cache identity.
     pub cache_identity: *const c_char,
 }

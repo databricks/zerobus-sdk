@@ -1795,11 +1795,11 @@ mod ffi_stream_auth_tests {
         }
     }
 
-    extern "C" fn idp_token_callback(_user_data: *mut c_void) -> CIdpToken {
-        CIdpToken {
-            token: alloc(IDP_TOKEN),
-            error_message: ptr::null_mut(),
-            is_retryable: false,
+    extern "C" fn idp_token_callback(_user_data: *mut c_void, out: *mut CIdpToken) {
+        unsafe {
+            (*out).token = alloc(IDP_TOKEN);
+            (*out).error_message = ptr::null_mut();
+            (*out).is_retryable = false;
         }
     }
 

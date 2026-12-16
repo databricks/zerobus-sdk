@@ -652,7 +652,7 @@ typedef struct CStreamAuth {
   /**
    * Required for FEDERATED; follows `IdpTokenSupplierCallback`.
    */
-  struct CIdpToken (*idp_token_callback)(void *user_data);
+  void (*idp_token_callback)(void *user_data, struct CIdpToken *out);
   /**
    * Stable, non-empty federation cache identity.
    */
@@ -1106,7 +1106,8 @@ bool zerobus_sdk_create_stream_async(struct CZerobusSdk *sdk,
 /**
  * Creates a JSON or protobuf stream using `auth`. For JSON, select JSON in
  * `options` and pass a null descriptor. See `CStreamAuth` for ownership.
- * The SDK must remain alive for the call; non-null input pointers must be valid.
+ * The SDK handle must be valid during this call; free must not race it.
+ * Non-null input pointers must be valid.
  */
 struct CZerobusStream *zerobus_sdk_create_stream_with_auth(struct CZerobusSdk *sdk,
                                                            const char *table_name,
@@ -1119,9 +1120,11 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_auth(struct CZerobusSdk *s
 /**
  * Schedules stream creation using `auth`. Returns `true` once the request has
  * been validated and scheduled; then calls `callback` exactly once on an
- * internal thread. The SDK must remain alive until the callback. Non-null
- * input pointers must be valid until this call returns. The callback and its
- * user data must remain valid until invoked. See `CStreamAuth` for ownership.
+ * internal thread. The SDK handle must be valid during this call; free must
+ * not race its start. Free does not cancel pending creates, which may still
+ * return a stream. Non-null input pointers must be valid until this call
+ * returns. The callback and its user data must remain valid until invoked.
+ * See `CStreamAuth` for ownership.
  */
 bool zerobus_sdk_create_stream_with_auth_async(struct CZerobusSdk *sdk,
                                                const char *table_name,
