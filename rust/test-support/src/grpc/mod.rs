@@ -230,6 +230,8 @@ pub struct MockZerobusServer {
     persistent_open_fault: Arc<Mutex<Option<PersistentOpenFault>>>,
     /// One-shot disconnect after committing a persistent write but before ACKing it.
     fail_persistent_ack_once: Arc<AtomicBool>,
+    /// One-shot rejection before committing a persistent write.
+    persistent_write_error: Arc<Mutex<Option<Status>>>,
     /// `InsertRecords` script and received calls.
     inserts: Arc<Mutex<InsertState>>,
 }
@@ -259,6 +261,7 @@ impl MockZerobusServer {
             persistent_configs: Arc::new(Mutex::new(HashMap::new())),
             persistent_open_fault: Arc::new(Mutex::new(None)),
             fail_persistent_ack_once: Arc::new(AtomicBool::new(false)),
+            persistent_write_error: Arc::new(Mutex::new(None)),
             inserts: Arc::new(Mutex::new(InsertState::default())),
         }
     }
@@ -281,6 +284,7 @@ impl MockZerobusServer {
             persistent_configs: Arc::clone(&self.persistent_configs),
             persistent_open_fault: Arc::clone(&self.persistent_open_fault),
             fail_persistent_ack_once: Arc::clone(&self.fail_persistent_ack_once),
+            persistent_write_error: Arc::clone(&self.persistent_write_error),
             inserts: Arc::clone(&self.inserts),
         }
     }
@@ -382,6 +386,11 @@ impl MockZerobusServer {
         self.fail_persistent_ack_once.store(true, Ordering::SeqCst);
     }
 
+    /// Rejects the next persistent write before committing it.
+    pub async fn reject_next_persistent_write(&self, status: Status) {
+        *self.persistent_write_error.lock().await = Some(status);
+    }
+
     /// Appends replies for the next `InsertRecords` calls, across all tables.
     #[allow(dead_code)]
     pub async fn inject_insert_responses(&self, responses: Vec<MockInsertResponse>) {
@@ -441,6 +450,7 @@ impl MockZerobusServer {
         self.persistent_configs.lock().await.clear();
         *self.persistent_open_fault.lock().await = None;
         self.fail_persistent_ack_once.store(false, Ordering::SeqCst);
+        *self.persistent_write_error.lock().await = None;
         *self.inserts.lock().await = InsertState::default();
     }
 }
@@ -519,22 +529,31 @@ impl Zerobus for MockZerobusServer {
         let body = request.into_inner();
         let response = {
             let mut inserts = self.inserts.lock().await;
-            let table_script = body
-                .table_name
-                .as_ref()
-                .and_then(|table| inserts.table_responses.get_mut(table));
-            let response = match table_script {
-                Some(script) if !script.is_empty() => script.pop_front(),
-                _ => inserts.responses.pop_front(),
-            };
             inserts.received.push(ReceivedInsert {
-                table_name: body.table_name,
-                records_json: body.records_json,
+                table_name: body.table_name.clone(),
+                records_json: body.records_json.clone(),
                 metadata,
                 remote_addr,
                 received_at: std::time::Instant::now(),
             });
-            response
+            if body.table_name.as_deref().is_none_or(str::is_empty) {
+                return Err(Status::invalid_argument(
+                    "insert_records is missing table_name",
+                ));
+            }
+            if body.records_json.as_deref().is_none_or(<[u8]>::is_empty) {
+                return Err(Status::invalid_argument(
+                    "insert_records is missing records_json",
+                ));
+            }
+            let table_script = body
+                .table_name
+                .as_ref()
+                .and_then(|table| inserts.table_responses.get_mut(table));
+            match table_script {
+                Some(script) if !script.is_empty() => script.pop_front(),
+                _ => inserts.responses.pop_front(),
+            }
         };
         match response.unwrap_or(MockInsertResponse::Ok { delay_ms: 0 }) {
             MockInsertResponse::Ok { delay_ms } => {
@@ -761,5 +780,126 @@ async fn handle_mock_response(
             (false, current_index + 1)
         }
         MockResponse::CreateStream { .. } => (true, current_index + 1),
+    }
+}
+
+#[cfg(test)]
+mod unary_tests {
+    use super::*;
+
+    fn insert(
+        table_name: Option<&str>,
+        records_json: Option<&[u8]>,
+    ) -> Request<InsertRecordsRequest> {
+        Request::new(InsertRecordsRequest {
+            table_name: table_name.map(str::to_owned),
+            records_json: records_json.map(<[u8]>::to_vec),
+        })
+    }
+
+    #[tokio::test]
+    async fn invalid_fields_do_not_consume_unary_script() {
+        let server = MockZerobusServer::new();
+        server
+            .inject_insert_responses(vec![MockInsertResponse::Error {
+                status: Status::failed_precondition("script preserved"),
+                delay_ms: 0,
+            }])
+            .await;
+        server
+            .inject_insert_responses_for_table(
+                "table",
+                vec![MockInsertResponse::Error {
+                    status: Status::unavailable("table script preserved"),
+                    delay_ms: 0,
+                }],
+            )
+            .await;
+        for (table, records, message) in [
+            (
+                None,
+                Some(b"[]".as_slice()),
+                "insert_records is missing table_name",
+            ),
+            (
+                Some(""),
+                Some(b"[]".as_slice()),
+                "insert_records is missing table_name",
+            ),
+            (
+                Some("table"),
+                None,
+                "insert_records is missing records_json",
+            ),
+            (
+                Some("table"),
+                Some(b"".as_slice()),
+                "insert_records is missing records_json",
+            ),
+        ] {
+            let error = server
+                .insert_records(insert(table, records))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), tonic::Code::InvalidArgument);
+            assert_eq!(error.message(), message);
+        }
+        let error = server
+            .insert_records(insert(Some("table"), Some(b"[]")))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::Unavailable);
+        assert_eq!(error.message(), "table script preserved");
+        let error = server
+            .insert_records(insert(Some("table"), Some(b"[]")))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert_eq!(error.message(), "script preserved");
+        assert_eq!(server.get_insert_requests().await.len(), 6);
+    }
+
+    #[tokio::test]
+    async fn unary_script_is_popped_before_waiting() {
+        let server = MockZerobusServer::new();
+        let gate = Arc::new(MockResponseGate::new());
+        server
+            .inject_insert_responses(vec![
+                MockInsertResponse::GatedError {
+                    status: Status::unavailable("first"),
+                    gate: Arc::clone(&gate),
+                },
+                MockInsertResponse::Error {
+                    status: Status::failed_precondition("second"),
+                    delay_ms: 0,
+                },
+            ])
+            .await;
+        let first_server = server.clone_handles();
+        let first = tokio::spawn(async move {
+            first_server
+                .insert_records(insert(Some("table"), Some(b"[]")))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while server.get_insert_requests().await.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("first call was not received");
+        let second = tokio::time::timeout(
+            Duration::from_secs(5),
+            server.insert_records(insert(Some("table"), Some(b"[]"))),
+        )
+        .await
+        .expect("second call must not wait for the first")
+        .unwrap_err();
+        assert_eq!(second.code(), tonic::Code::FailedPrecondition);
+        assert_eq!(second.message(), "second");
+        gate.release();
+        let first = first.await.unwrap().unwrap_err();
+        assert_eq!(first.code(), tonic::Code::Unavailable);
+        assert_eq!(first.message(), "first");
     }
 }
