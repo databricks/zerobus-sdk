@@ -148,15 +148,26 @@ class ZerobusSdk {
       throw normalizeSdkError(err);
     }
   }
-  // Unary clients take only JSON records, so no Avro encoding is needed. Only a
-  // lone headersProvider is resolved here; the native layer rejects any other
-  // mix of variants before it builds anything.
+  // Unary clients take only JSON records, so no Avro encoding is needed. Only the
+  // non-null auth variants are copied: the native layer counts a present null
+  // property as set. Only a lone headersProvider is resolved here; the native
+  // layer rejects any other mix of variants before it builds anything.
   async createUnaryClient(tableName, auth, options) {
     let nativeAuth = auth;
-    if (auth != null && auth.oauth == null && auth.personalAccessToken == null
-        && auth.headersProvider != null && typeof auth.headersProvider.getHeadersCallback === 'function') {
-      const headers = await resolveUnaryHeaders(auth.headersProvider);
-      nativeAuth = { headersProvider: { getHeadersCallback: () => headers } };
+    if (auth != null && typeof auth === 'object') {
+      nativeAuth = {};
+      for (const name of ['oauth', 'headersProvider', 'personalAccessToken']) {
+        const value = auth[name];
+        if (value != null) {
+          nativeAuth[name] = value;
+        }
+      }
+      const provider = nativeAuth.headersProvider;
+      if (Object.keys(nativeAuth).length === 1 && provider != null
+          && typeof provider.getHeadersCallback === 'function') {
+        const headers = await resolveUnaryHeaders(provider);
+        nativeAuth = { headersProvider: { getHeadersCallback: () => headers } };
+      }
     }
     const nativeClient = await withRetryable(this._native.createUnaryClient(tableName, nativeAuth, options));
     return new UnaryClient(nativeClient);

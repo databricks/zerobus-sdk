@@ -1679,6 +1679,35 @@ describe('Unary client', () => {
             assert.strictEqual(calls, 0);
         });
 
+        // Auth built from config (`pat ?? null`) can hold a null sibling; the
+        // native layer would count a present null as set.
+        for (const [name, auth] of [
+            ['a null personalAccessToken next to oauth', { ...oauth, personalAccessToken: null }],
+            ['a null headersProvider next to oauth', { ...oauth, headersProvider: null }],
+        ] as const) {
+            it(`accepts ${name}`, async () => {
+                const client = await newSdk().createUnaryClient(
+                    TABLE, auth as unknown as UnaryClientAuth, undefined
+                );
+                assert.ok(client instanceof UnaryClient);
+            });
+        }
+
+        it('accepts a null oauth next to a headersProvider', async () => {
+            let calls = 0;
+            const client = await newSdk().createUnaryClient(TABLE, {
+                oauth: null,
+                headersProvider: {
+                    getHeadersCallback: () => {
+                        calls += 1;
+                        return validHeaders();
+                    },
+                },
+            } as unknown as UnaryClientAuth, undefined);
+            assert.ok(client instanceof UnaryClient);
+            assert.strictEqual(calls, 1);
+        });
+
         it('rejects an empty oauth clientId', async () => {
             const err = await rejectionOf(() =>
                 newSdk().createUnaryClient(TABLE, { oauth: { clientId: '', clientSecret: 's' } }, undefined)

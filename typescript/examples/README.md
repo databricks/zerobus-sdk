@@ -196,6 +196,8 @@ const offset = await stream.ingestRecord(data);
 | **Acknowledgment** | Per record | Per batch |
 | **Throughput** | Lower | Higher |
 
+For sparse traffic without a stream, see the [unary example](json/README.md#unary-example): one request per batch, durable when it resolves, no `flush()` or `close()`.
+
 **Single-record:**
 ```typescript
 for (const record of records) {
