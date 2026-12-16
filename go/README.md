@@ -683,7 +683,8 @@ The SDK value becomes
 `zerobus-sdk-go/<version> producer/orders-writer my-app/1.0`. The id is
 trimmed; a blank id means no producer id, and the last `WithProducerID` wins.
 An id longer than 128 bytes after trimming, or with a byte other than an ASCII letter, digit
-or one of ``!#$%&'*+-.^_`|~/``, returns a non-retryable construction error. A
+or one of ``!#$%&'*+-.^_`|~/``, returns a non-retryable construction error. So
+does a producer id with an application name that is not ASCII. A
 `user-agent` value returned by a `HeadersProvider` is sent before the SDK
 value in the same header.
 

@@ -189,7 +189,9 @@ func WithApplicationName(name string) SdkOption {
 //
 // NewZerobusSdkWithOptions returns a non-retryable construction error if the
 // id is longer than 128 bytes after trimming, holds a byte other than an ASCII letter, digit
-// or one of !#$%&'*+-.^_`|~/, contains a NUL byte, or is not valid UTF-8.
+// or one of !#$%&'*+-.^_`|~/, contains a NUL byte, or is not valid UTF-8. It
+// also returns one if a producer id is set and the application name is not
+// ASCII.
 func WithProducerID(id string) SdkOption {
 	id = strings.TrimSpace(id)
 	return func(options *sdkOptions) {
