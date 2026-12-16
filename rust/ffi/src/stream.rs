@@ -2662,8 +2662,8 @@ pub extern "C" fn zerobus_get_default_config(out: *mut CStreamConfigurationOptio
 /// Creates an Arrow Flight stream using `auth`. `schema_ipc_bytes` must encode
 /// an IPC stream with only a schema. A PAT auth fails with non-retryable
 /// `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` is still freed. See
-/// `CStreamAuth` for ownership. The SDK must remain alive for the call;
-/// non-null input pointers must be valid.
+/// `CStreamAuth` for ownership. The SDK handle must be valid during this
+/// call; free must not race it. Non-null input pointers must be valid.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
     sdk: *mut CZerobusSdk,
@@ -2692,7 +2692,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
             }
         };
         let sdk_ref = match validate_sdk_ptr(sdk) {
-            Ok(sdk) => sdk,
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
                 write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return ptr::null_mut();

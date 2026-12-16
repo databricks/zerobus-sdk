@@ -282,8 +282,8 @@ fn finish_open(
 /// Blocks until the stream opens. A FEDERATED auth fails with non-retryable
 /// `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` is still freed. See
 /// `CStreamAuth` for ownership and `zerobus_sdk_create_persistent_stream` for
-/// the other arguments. The SDK must remain alive for the call; non-null input
-/// pointers must be valid.
+/// the other arguments. The SDK handle must be valid during this call; free
+/// must not race it. Non-null input pointers must be valid.
 ///
 /// Returns NULL on error; see `result`. Free the handle with
 /// `zerobus_persistent_stream_free`.
@@ -340,7 +340,7 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
             }
         };
         let sdk_ref = match validate_sdk_ptr(sdk) {
-            Ok(sdk) => sdk,
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
                 write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return ptr::null_mut();
@@ -357,7 +357,7 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
                 )
             }?;
             drop(auth_owner);
-            open_persistent_stream(sdk_ref, request, auth).await
+            open_persistent_stream(&sdk_ref, request, auth).await
         });
         finish_open(result, res, &[table_name])
     })
