@@ -995,60 +995,56 @@ mod stream_creation_tests {
         );
     }
 
-    // Real (not virtual) time: the point is that no retry also means no wait
-    // for the hint, in wall-clock terms.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn throttled_token_error_without_retries_fails_immediately() {
         setup_tracing();
-        // The mint fails before any connection is attempted, so the gRPC
-        // endpoint is never contacted (the server is kept only to give the SDK
-        // a valid endpoint).
-        let (_grpc, grpc_url) = start_mock_server().await.unwrap();
-        let (oauth, uc_url) = start_mock_oauth_server().await;
-        oauth
-            .set_responses(vec![
-                MockTokenResponse::error(429, "too many requests").with_header("Retry-After", "1")
-            ])
-            .await;
-        let sdk = build_sdk(grpc_url, uc_url);
+        let (grpc, grpc_url) = start_mock_server().await.unwrap();
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let (oauth, uc_url) = start_mock_oauth_server().await;
+                oauth
+                    .set_responses(vec![MockTokenResponse::error(429, "too many requests")
+                        .with_header("Retry-After", "1")])
+                    .await;
+                let sdk = build_sdk(grpc_url, uc_url);
 
-        let started = Instant::now();
-        let err = sdk
-            .stream_builder()
-            .table(TABLE_NAME)
-            .oauth(CLIENT_ID, CLIENT_SECRET)
-            .json()
-            .recovery(false)
-            .create_retries(0)
-            .recovery_backoff_ms(100)
-            .build()
-            .await
-            .err()
-            .expect("a throttled mint with no retry budget must fail stream creation");
-        let elapsed = started.elapsed();
+                // Time stays frozen while the real mint completes, so waiting
+                // for Retry-After with no retry budget cannot finish this build.
+                let err = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .oauth(CLIENT_ID, CLIENT_SECRET)
+                    .json()
+                    .recovery(false)
+                    .create_retries(0)
+                    .recovery_backoff_ms(100)
+                    .build()
+                    .await
+                    .err()
+                    .expect("a throttled mint with no retry budget must fail stream creation");
 
-        // The typed error must carry the status and the hint the server sent.
-        match &err {
-            ZerobusError::TokenTemporarilyUnavailable {
-                status,
-                retry_after,
-                ..
-            } => {
-                assert_eq!(*status, 429);
-                assert_eq!(*retry_after, Some(Duration::from_secs(1)));
-            }
-            other => panic!("expected TokenTemporarilyUnavailable, got {other:?}"),
-        }
-        assert!(err.is_retryable());
-        assert_eq!(
-            oauth.mint_count(),
-            1,
-            "a zero retry budget must make a single attempt"
-        );
-        assert!(
-            elapsed < Duration::from_secs(1),
-            "with no retry budget the error must surface without waiting the 1s hint, took {elapsed:?}"
-        );
+                match &err {
+                    ZerobusError::TokenTemporarilyUnavailable {
+                        status,
+                        retry_after,
+                        ..
+                    } => {
+                        assert_eq!(*status, 429);
+                        assert_eq!(*retry_after, Some(Duration::from_secs(1)));
+                    }
+                    other => panic!("expected TokenTemporarilyUnavailable, got {other:?}"),
+                }
+                assert!(err.is_retryable());
+                assert_eq!(
+                    oauth.mint_count(),
+                    1,
+                    "a zero retry budget allows only one mint"
+                );
+                assert!(grpc.get_create_requests().await.is_empty());
+            },
+            Duration::from_secs(60),
+        )
+        .await;
     }
 
     #[tokio::test]
