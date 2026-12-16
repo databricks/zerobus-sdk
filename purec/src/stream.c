@@ -227,6 +227,19 @@ zerobus_stream_builder_set_recovery_retries(zerobus_stream_builder_t *builder,
     return status;
 }
 
+zerobus_status_t
+zerobus_stream_builder_set_create_retries(zerobus_stream_builder_t *builder,
+                                          uint32_t retries,
+                                          zerobus_error_t **out_error)
+{
+    zerobus_status_t status = check_setter_args(builder, out_error);
+    if (status == ZEROBUS_STATUS_OK) {
+        builder->config.has_create_retries = true;
+        builder->config.create_retries = retries;
+    }
+    return status;
+}
+
 zerobus_status_t zerobus_stream_builder_set_server_lack_of_ack_timeout_ms(
     zerobus_stream_builder_t *builder, uint64_t timeout_ms,
     zerobus_error_t **out_error)
@@ -413,8 +426,8 @@ zerobus_stream_builder_build(const zerobus_stream_builder_t *builder,
     }
     s->supervisor_running = true;
 
-    /* The supervisor publishes the first open's result, after retrying as
-     * recovery allows. */
+    /* The supervisor publishes the first open's result, after retrying
+     * according to create retries and recovery settings. */
     (void)zb_mutex_lock(&s->mutex);
     while (!s->opened) {
         (void)zb_cond_wait(&s->changed, &s->mutex);

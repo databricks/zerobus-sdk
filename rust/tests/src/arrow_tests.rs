@@ -1,4 +1,4 @@
-mod mock_arrow_flight;
+use zerobus_test_support::flight::scripted;
 mod utils;
 
 mod arrow_flight_tests {
@@ -17,7 +17,7 @@ mod arrow_flight_tests {
     use tokio::net::TcpListener;
     use tracing::info;
 
-    use crate::mock_arrow_flight::{start_mock_flight_server, MockFlightResponse};
+    use crate::scripted::{start_mock_flight_server, MockFlightResponse};
     use crate::utils::{
         advance_tokio_time_near_instant_limit, create_test_arrow_schema,
         create_test_dict_record_batch, create_test_dict_schema, create_test_record_batch,
@@ -6100,7 +6100,7 @@ mod arrow_flight_tests {
             info!("Starting test_grpc_compression_rejected_by_server_without_zstd");
 
             let (mock_server, server_url) =
-                crate::mock_arrow_flight::start_mock_flight_server_without_zstd().await?;
+                crate::scripted::start_mock_flight_server_without_zstd().await?;
             let sdk = ZerobusSdk::builder()
                 .endpoint(server_url.clone())
                 .unity_catalog_url("https://mock-uc.com")

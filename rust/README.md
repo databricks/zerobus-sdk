@@ -229,7 +229,6 @@ zerobus_rust_sdk/
 │
 ├── tests/                              # Integration tests crate
 │   ├── src/
-│   │   ├── mock_arrow_flight.rs        # Mock Arrow Flight server
 │   │   ├── rust_tests.rs               # Core SDK test suite
 │   │   ├── proxy_tests.rs              # HTTP proxy tests
 │   │   ├── arrow_tests.rs              # Arrow Flight test suite
@@ -242,7 +241,9 @@ zerobus_rust_sdk/
 ├── test-support/                       # Test-only crate shared by tests/, jni/ and examples/avro
 │   ├── src/
 │   │   ├── lib.rs                      # Server bindings generated from sdk/zerobus_service.proto
-│   │   └── mock_grpc.rs                # Mock Zerobus gRPC server
+│   │   ├── stream/                     # Shared stream engine (ResponsePolicy seam)
+│   │   ├── grpc/                       # Mock Zerobus gRPC server + policies (ephemeral + persistent)
+│   │   └── flight/                     # Mock Arrow Flight server + policy (feature: arrow-flight)
 │   ├── build.rs
 │   └── Cargo.toml
 │
@@ -513,7 +514,7 @@ async fn example(sdk: ZerobusSdk) -> ZerobusResult<()> {
 
 ### OAuth Tokens for Other Clients
 
-`DefaultTokenFactory::get_token_with_expiry` mints the same table-scoped OAuth token the SDK uses for its streams and returns it with its expiry. Use it to authenticate clients of Zerobus' other [API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols), such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new token, so call it from the client's refresh hook. The workspace URL must use `https`, and `schema::SchemaFetchOptions` sets the request timeout (30 seconds by default).
+`DefaultTokenFactory::get_token_with_expiry` mints the same table-scoped OAuth token the SDK uses for its streams and returns it with its expiry. Use it to authenticate clients of Zerobus' other [API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols), such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new token, so call it from the client's refresh hook. The workspace URL must use `https`, and `schema::SchemaFetchOptions` sets the request timeout (30 seconds by default). Neither `get_token`, `get_token_with_expiry` nor `schema::fetch_uc_read_token` retries: a token endpoint 408 or 429 returns a retryable `TokenTemporarilyUnavailable` (with the server's `Retry-After` hint, capped at 60 s), which you can retry after that wait.
 
 For example, an [rdkafka](https://crates.io/crates/rdkafka) producer writing to Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka) can authenticate with SASL/OAUTHBEARER:
 
@@ -739,14 +740,15 @@ cargo add databricks-zerobus-ingest-sdk --features pat-auth
 To authenticate with a Databricks personal access token (PAT), use the
 `personal_access_token` builder method. Create the PAT with the `zerobus` API scope in
 the workspace that the Zerobus endpoint belongs to. The SDK sends it as a bearer token
-when it creates or recovers a stream. It does not exchange, cache, or refresh the token,
-so this mode does not need `unity_catalog_url`. Once the token expires or is revoked,
-creating or recovering a stream fails with a non-retryable authentication error. That
-failure is immediate: the one-shot credential-refresh retry that OAuth streams get at
-creation is skipped, because a PAT cannot be refreshed. Arrow Flight streams do not
-support PAT authentication yet: `build_arrow()` rejects a PAT with
-`ZerobusError::InvalidArgument` before connecting, so use OAuth, federated
-authentication, or a custom headers provider for them.
+when it creates or recovers a stream, or makes a unary call. It does not exchange,
+cache, or refresh the token, so this mode does not need `unity_catalog_url`. Once the
+token expires or is revoked, creating or recovering a stream, or a unary call, fails
+with a non-retryable authentication error. That failure is immediate: the one-shot
+credential-refresh retry that OAuth gets at stream creation or on a unary call is
+skipped, because a PAT cannot be refreshed. Arrow Flight streams do not support PAT
+authentication yet: `build_arrow()` rejects a PAT with `ZerobusError::InvalidArgument`
+before connecting, so use OAuth, federated authentication, or a custom headers
+provider for them.
 
 ```rust,ignore
 let token = std::env::var("DATABRICKS_TOKEN").expect("DATABRICKS_TOKEN must be set");
@@ -770,6 +772,9 @@ last call wins. The token never appears in `Debug` output. `PersistentStreamBuil
 the same method (with the `eos` feature too), and `PatHeadersProvider` is available for use
 with `.headers_provider(...)`. Arrow Flight streams do not accept a PAT passed that way
 either; the `build_arrow()` check covers only `.personal_access_token(...)`.
+
+`UnaryClientBuilder` has the same method too. A unary call whose token is rejected fails at
+once, without the one-shot credential-refresh retry.
 
 ### 4. Create a Stream
 
@@ -1062,7 +1067,7 @@ How offsets and resume work:
 - A resumed stream numbers new records from `resume_watermark() + 1`.
 - The stream does not keep records across a restart. After a restart, replay records from your own source, starting above the watermark. If you ingest a record that the server already committed, the server writes it as a new row.
 - Inside one process, the SDK recovers from transient failures on its own. It reconnects with the same `stream_id` and resends only the records that the server has not committed.
-- `close()` flushes pending records and ends the connection. The stream stays available, and you can resume it later.
+- `close()` flushes pending records and ends the connection. The stream stays available, and you can resume it later. If the stream already failed while records were unacknowledged, `close()` returns that failure, so you know to resume and replay.
 - `PersistentStream` does not provide `get_unacked_records()`. Use the watermark and your own source to replay.
 
 Arrow Flight, Avro, dynamic Protocol Buffers, multiplexing, and federated authentication are not available on persistent streams.
@@ -1305,7 +1310,7 @@ How a call behaves:
 - **All-or-nothing:** one invalid record rejects the whole batch.
 - **Validation:** every record must be exactly one JSON object. Otherwise the call fails with `InvalidArgument`, names the 0-based index of a bad record, and sends nothing. Field names and types are checked by the server.
 - **Size limit:** `max_ingest_payload_bytes` applies to the whole request body, including the brackets and commas. A larger batch fails with `InvalidArgument` before any network I/O.
-- **Retries:** a retryable error is retried `recovery_retries` times. Each retry waits `recovery_backoff_ms` plus random jitter of up to the same amount, or at least the server's `RetryInfo` delay after a `ResourceExhausted` rejection. A retried batch can be written twice if an earlier attempt reached the server (at-least-once). With `recovery(false)`, nothing is retried, so the SDK never writes a batch twice.
+- **Retries:** a retryable error is retried `recovery_retries` times. Each retry waits `recovery_backoff_ms` plus random jitter of up to the same amount, or at least the server's `RetryInfo` delay after a `ResourceExhausted` rejection, or at least a token endpoint's `Retry-After` after a 408 or 429 (honored up to 60 s; at the cap, with the default 2 s backoff, a retry waits 60 to 120 s). A retried batch can be written twice if an earlier attempt reached the server (at-least-once). With `recovery(false)`, nothing is retried, so the SDK never writes a batch twice.
 - **Timeout:** `server_lack_of_ack_timeout_ms` bounds each attempt, from getting the headers until the server confirms the batch.
 - **Errors:** a failed call returns `ZerobusError::UnaryIngestError` with the gRPC status. An attempt that timed out has `GrpcCode::DeadlineExceeded`. If getting the headers fails, the call returns the headers provider's error instead, such as `TokenFetchError`, after retrying it if it is retryable. A server that can't be reached, for example after a DNS, connection or TLS handshake failure, returns `UnaryIngestError` with `GrpcCode::Unavailable`, which is retried. TLS file content that the SDK can't use, such as a certificate that doesn't match the key during a rotation, or a proxy connector that can't be set up returns `ChannelCreationError`, which is retried. Settings the SDK can't use return `InvalidArgument`, are not retried and send nothing: a missing or unreadable TLS file, unusable TLS material passed as PEM data, or an unparsable proxy URL (on the first call), or a custom header with an invalid name or value. A table name or `authorization` value from the headers provider that isn't a valid HTTP header value returns `InvalidTableName` or `InvalidUCTokenError`, which is not retried.
 - **Records:** the same JSON record types as streams: `JsonValue`, `JsonString`, or `String`.
@@ -1337,7 +1342,7 @@ Also accepts `0` or `no`.
 | `endpoint(...)` | Required | Set the Zerobus API endpoint. |
 | `unity_catalog_url(...)` | Unset | Set the Databricks workspace URL. Required for built-in OAuth or federated authentication (both exchange tokens at this URL). |
 | `tls_config(...)` | System CA certificates | Provide custom TLS configuration. |
-| `application_name(...)` | Unset | Append an application identifier to the SDK's HTTP `user-agent` header. The header becomes `zerobus-sdk-rs/<version>[ producer/<id>][ <application_name>]`. |
+| `application_name(...)` | Unset | Append an application identifier to the SDK's HTTP `user-agent` header. The SDK value in the header becomes `zerobus-sdk-rs/<version>[ producer/<id>][ <application_name>]`. |
 | `producer_id(...)` | Unset | Set a producer id that names the application or component that writes the data. Unlike `application_name`, which names the client software and its version (for example `my-app/1.0`), the producer id is a stable name for the writer, with no version. Sent as a `producer/<id>` token in the `user-agent` header on every request, unary calls included. The value is trimmed; a blank value means no producer id. After trimming it must be at most 128 bytes of ASCII letters, digits and ``!#$%&'*+-.^_`\|~/``, or `build()` returns `ZerobusError::InvalidArgument`. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. |
 | `connection_per_stream(bool)` | `true` | Give each JSON/protobuf stream a dedicated gRPC connection. Pass `false` to multiplex streams over one shared HTTP/2 connection. Arrow Flight streams are unaffected because they already use dedicated connections. |
 | `token_cache_enabled(bool)` | `true` | Enable or disable token caching for the built-in OAuth and federated paths. |
@@ -1357,7 +1362,7 @@ shared multiplexing is recommended there to reduce connection overhead.
 | `max_inflight_requests` | `usize` | 1,000,000 | Maximum unacknowledged requests in flight. For a mux, this is divided evenly across sub-streams using integer division. |
 | `recovery` | `bool` | true | Enable automatic stream recovery on failure. With `false`, a lost stream is not reconnected and `recovery_retries` is ignored, so the first open is not retried either unless `create_retries` is set |
 | `recovery_timeout_ms` | `u64` | 15,000 | Timeout for recovery operations (ms) |
-| `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
+| `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `recovery_retries` | `u32` | 4 | Maximum number of recovery attempts. Reconnects after a lost stream always use it. The first open uses it too while `create_retries` is unset and `recovery` is on |
 | `create_retries` | `Option<u32>` | `None` | Maximum number of retries of the first open (`build()`, `recreate_stream()`, or `resume()` on a persistent stream). `Some(n)` applies even with `recovery(false)`. `None` uses `recovery_retries` when `recovery` is on and no retries when it is off. Reconnects are not affected. See [fail fast on open](#fail-fast-on-open-keep-reconnects) |
 | `server_lack_of_ack_timeout_ms` | `u64` | 60,000 | Timeout waiting for server acks (ms) |
@@ -1374,7 +1379,7 @@ shared multiplexing is recommended there to reduce connection overhead.
 | `max_inflight_batches` | `usize` | 1,000 | Maximum accepted batches awaiting acknowledgment; bounds memory and applies backpressure |
 | `recovery` | `bool` | true | Reconnect and replay unacknowledged batch suffixes after retryable failures. With `false`, a lost stream is not reconnected and `recovery_retries` is ignored, so the first open is not retried either unless `create_retries` is set |
 | `recovery_timeout_ms` | `u64` | 15,000 | Timeout for one recovery attempt (ms) |
-| `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); the first reconnect after a clean server rotation waits only a random 0 to 250 ms (at most this value) |
+| `recovery_backoff_ms` | `u64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; the first reconnect after a clean server rotation waits only a random 0 to 250 ms (at most this value) |
 | `recovery_retries` | `u32` | 4 | Maximum recovery attempts. Reconnects after a lost stream always use it. The first open (`build_arrow()`) uses it too while `create_retries` is unset and `recovery` is on |
 | `create_retries` | `Option<u32>` | `None` | Maximum number of retries of the first open (`build_arrow()` or `recreate_arrow_stream()`). `Some(n)` applies even with `recovery(false)`. `None` uses `recovery_retries` when `recovery` is on and no retries when it is off. Reconnects are not affected. See [fail fast on open](#fail-fast-on-open-keep-reconnects) |
 | `server_lack_of_ack_timeout_ms` | `u64` | 60,000 | Maximum pending lifetime for the oldest submitted batch on an active connection |
@@ -1480,10 +1485,11 @@ Auto-recovered if `recovery` is enabled:
 - Temporary server errors
 - Stream closed by server
 - `ChannelCreationError` - The SDK couldn't open a channel, for example while TLS certificate files are being replaced
+- `TokenTemporarilyUnavailable` - The OAuth token endpoint returned a 408 or 429. The SDK honors the response's `Retry-After` header, capped at 60 s. A retry waits between the larger of the hint and `recovery_backoff_ms` and twice that value (60 to 120 s at the cap with the default 2 s backoff). Without a usable hint, the normal backoff applies. With the defaults, four retries of a first stream open or unary call can add up to 8 minutes of backoff, excluding attempt time. A lost gRPC stream can also wait once before its first reconnect. Lower `create_retries` for a first open or `recovery_retries` for recovery and unary calls to fail sooner.
 
 ### Non-Retryable Errors
 Require manual intervention:
-- `InvalidUCTokenError` - Invalid OAuth credentials
+- `InvalidUCTokenError` - Invalid OAuth credentials; a token endpoint 408 or 429 is not this error — it returns the retryable `TokenTemporarilyUnavailable` instead
 - `InvalidTableName` - Table doesn't exist or invalid format
 - `InvalidZerobusEndpointError` - The Zerobus endpoint isn't a valid URI
 - `InvalidArgument` - Invalid parameters, schema mismatch, or payload too large (see [Payload Size Limit](#payload-size-limit))
@@ -1570,7 +1576,7 @@ let result = stream.ingest_record_offset(oversized).await;
 // Err: Ingest payload too large: 11534336 bytes exceeds the configured limit of 10420224 bytes
 ```
 
-The limit applies to the total encoded size of the call — the sum of all record bytes passed to `ingest_record_offset` or `ingest_records_offset`. Split large payloads across multiple calls to stay within the limit. For a [unary client](#unary-ingestion-sparse-traffic), the limit applies to the whole request body, including the JSON array brackets and commas.
+The limit applies to the total encoded size of the call — the sum of all record bytes passed to `ingest_record_offset` or `ingest_records_offset`. For a batch on a stream, a multiplexed stream, or a [unary client](#unary-ingestion-sparse-traffic), the SDK stops at the first record that takes the total over the limit, so an oversized batch is never built in full. The call then fails as a whole and queues or sends no records; the error names the 0-based index of that record and the total size up to it, so resend the whole batch in smaller parts, not only the records from that index on. Split large payloads across multiple calls to stay within the limit. For a unary client, the total counts the whole request body, including the JSON array brackets and commas.
 
 The default limit is set **slightly below 10 MiB** to leave headroom for the request envelope, so that a payload accepted client-side isn't later rejected by the server's transport layer. It is configurable per stream via the builder (JSON and Protocol Buffer streams only — Arrow Flight streams do not enforce this limit, and setting it before `build_arrow()` logs a warning):
 
@@ -1672,9 +1678,10 @@ The opposite also works: `recovery(false).create_retries(n)` retries the first o
 
 ## Tests
 
-Integration tests live in the `tests/` crate and run against a lightweight mock Zerobus gRPC server.
+Integration tests live in the `tests/` crate and run against lightweight mock Zerobus servers: a gRPC server, and an Arrow Flight server behind the `arrow-flight` feature. Both run on the shared stream engine in `test-support/src/stream/`.
 
-- Mock server: `test-support/src/mock_grpc.rs`
+- gRPC mock: `test-support/src/grpc/mod.rs`
+- Arrow Flight mock (feature `arrow-flight`): `test-support/src/flight/`
 - Test suite: `tests/src/rust_tests.rs`
 
 Run tests with logs:
@@ -1875,7 +1882,7 @@ Flush and end the connection, or check whether the stream is closed. A closed st
 
 ### `UnaryClientBuilder`
 
-Returned by `ZerobusSdk::unary_client_builder()`. Its setters have the same names and defaults as the matching `StreamBuilder` setters: `table()`, `oauth()`, `federated_auth()`, `headers_provider()`, `recovery()`, `recovery_retries()`, `recovery_backoff_ms()`, `server_lack_of_ack_timeout_ms()`, and `max_ingest_payload_bytes()`. The format setter is `json()`.
+Returned by `ZerobusSdk::unary_client_builder()`. Its setters have the same names and defaults as the matching `StreamBuilder` setters: `table()`, `oauth()`, `federated_auth()`, `headers_provider()`, `recovery()`, `recovery_retries()`, `recovery_backoff_ms()`, `server_lack_of_ack_timeout_ms()`, and `max_ingest_payload_bytes()`, plus `personal_access_token()` with the `pat-auth` feature (Private Preview). The format setter is `json()`.
 
 ```rust
 pub fn validate(&self) -> ZerobusResult<()>
@@ -1948,13 +1955,13 @@ pub trait HeadersProvider: Send + Sync {
     async fn get_headers(&self) -> ZerobusResult<HashMap<&'static str, String>>;
     // Defaulted: drop cached state the server just rejected.
     async fn invalidate(&self) {}
-    // Defaulted: `false` skips the one-shot auth retry at stream creation.
+    // Defaulted: `false` skips the one-shot auth retry at stream creation or on a unary call.
     fn can_refresh(&self) -> bool { true }
 }
 ```
 
 Implement this trait to provide custom authentication headers. The default implementation (`OAuthHeadersProvider`) handles OAuth 2.0 token management; `PatHeadersProvider` (feature `pat-auth`, Private Preview) sends a personal access token and returns
-`false` from `can_refresh()`, so a rejected token fails stream creation without a retry. Use this for:
+`false` from `can_refresh()`, so a rejected token fails stream creation or the unary call without a retry. Use this for:
 - Custom token caching strategies
 - Alternative authentication mechanisms
 - Integration with centralized credential services

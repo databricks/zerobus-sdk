@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use databricks_zerobus_ingest_sdk::{
     GrpcCode, GrpcStatus, HeadersProvider, JsonString, JsonValue, ProtoBytes, TlsSettings,
     UnaryClient, UnaryClientBuilder, ZerobusError, ZerobusResult, ZerobusSdk,
+    DEFAULT_SDK_IDENTIFIER,
 };
 use mock_oauth::{start_mock_oauth_server, MockTokenResponse};
 use serde::Serialize;
@@ -23,7 +24,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tonic::Status;
 use utils::{setup_tracing, BinaryHeadersProvider};
-use zerobus_test_support::mock_grpc::{
+use zerobus_test_support::grpc::{
     start_mock_server, MockInsertResponse, MockResponse, MockResponseGate, MockZerobusServer,
     ReceivedInsert,
 };
@@ -381,10 +382,15 @@ async fn sends_the_provider_headers_and_the_user_agent() {
     setup_tracing();
     let (server, url) = start_mock_server().await.unwrap();
     let sdk = sdk_builder(&url)
+        .producer_id("team/app-1")
         .application_name("unary-test-app")
         .build()
         .unwrap();
-    let client = client(&sdk, &TestProvider::new(TABLE_NAME), |b| b).await;
+    let provider = Arc::new(TestProvider {
+        extra_headers: vec![("user-agent", "provider/1.0".to_string())],
+        ..TestProvider::with(TABLE_NAME, Duration::ZERO, false)
+    });
+    let client = client(&sdk, &provider, |b| b).await;
 
     client.ingest_records(records(0..1)).await.unwrap();
 
@@ -397,7 +403,9 @@ async fn sends_the_provider_headers_and_the_user_agent() {
     );
     let user_agent = header(request, "user-agent").expect("user-agent");
     assert!(
-        user_agent.starts_with("zerobus-sdk-rs/") && user_agent.contains("unary-test-app"),
+        user_agent.starts_with(&format!(
+            "provider/1.0 {DEFAULT_SDK_IDENTIFIER} producer/team/app-1 unary-test-app"
+        )),
         "{user_agent}"
     );
 }
@@ -1058,6 +1066,62 @@ async fn hung_oauth_refresh_gets_half_the_attempt_timeout_and_falls_back_to_the_
 }
 
 #[tokio::test]
+async fn personal_access_token_sends_the_bearer_and_table_headers() {
+    setup_tracing();
+    let (server, url) = start_mock_server().await.unwrap();
+    let sdk = sdk(&url);
+    let client = sdk
+        .unary_client_builder()
+        .table(TABLE_NAME)
+        .personal_access_token("dapi-test-token")
+        .json()
+        .recovery(false)
+        .build()
+        .await
+        .unwrap();
+
+    client.ingest_records(records(0..1)).await.unwrap();
+
+    let requests = requests(&server).await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        header(&requests[0], "authorization"),
+        Some("Bearer dapi-test-token")
+    );
+    assert_eq!(
+        header(&requests[0], "x-databricks-zerobus-table-name"),
+        Some(TABLE_NAME)
+    );
+}
+
+#[tokio::test]
+async fn rejected_personal_access_token_is_not_retried() {
+    setup_tracing();
+    let (server, url) = start_mock_server().await.unwrap();
+    server
+        .inject_insert_responses(vec![error(Status::unauthenticated("revoked token")); 2])
+        .await;
+    let sdk = sdk(&url);
+    let client = sdk
+        .unary_client_builder()
+        .table(TABLE_NAME)
+        .personal_access_token("dapi-test-token")
+        .json()
+        .recovery(true)
+        .recovery_retries(3)
+        .recovery_backoff_ms(0)
+        .build()
+        .await
+        .unwrap();
+
+    let error = client.ingest_records(records(0..1)).await.unwrap_err();
+
+    assert!(!error.is_retryable());
+    assert_eq!(status_of(error).code(), GrpcCode::Unauthenticated);
+    assert_eq!(requests(&server).await.len(), 1);
+}
+
+#[tokio::test]
 async fn no_auth_sends_no_credentials() {
     setup_tracing();
     let (server, url) = start_mock_server().await.unwrap();
@@ -1493,24 +1557,28 @@ async fn every_retry_waits_the_backoff() {
         ])
         .await;
     let sdk = sdk(&url);
-    let backoff = Duration::from_millis(500);
+    let backoff = Duration::from_millis(250);
     let client = client(&sdk, &TestProvider::new(TABLE_NAME), |b| {
-        b.recovery_retries(4).recovery_backoff_ms(500)
+        b.recovery_retries(4).recovery_backoff_ms(250)
     })
     .await;
 
     client.ingest_records(records(0..1)).await.unwrap();
 
     // Each wait is the backoff plus jitter of up to one backoff, so a gap is
-    // within [1x, 2x) backoff. The extra backoff on the upper bound is loose
-    // enough for a loaded CI runner.
+    // within [1x, 2x) backoff. The lower bound proves each retry waits. The
+    // upper bound only catches a wait far beyond the backoff, such as a hang
+    // or a wrong unit; it is loose because Windows runners add about 1 s per
+    // gap. The 2 s ceiling is exclusive and equals the shortest wait at the
+    // SDK default backoff of 2 s, so a client that ignores
+    // `recovery_backoff_ms` fails the test.
     let requests = requests(&server).await;
     assert_eq!(requests.len(), 4);
     for (i, gap) in arrival_gaps(&requests).into_iter().enumerate() {
         assert!(
-            gap >= backoff && gap < 3 * backoff,
+            gap >= backoff && gap < 8 * backoff,
             "gap {i}: {gap:?} is not within [{backoff:?}, {:?})",
-            3 * backoff
+            8 * backoff
         );
     }
 }

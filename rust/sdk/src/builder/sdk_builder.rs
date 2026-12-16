@@ -151,7 +151,7 @@ impl ZerobusSdkBuilder {
     /// header sent on every request.
     ///
     /// The default user-agent value is `zerobus-sdk-rs/<version>`. When this is
-    /// set, the value sent is
+    /// set, the SDK value is
     /// `zerobus-sdk-rs/<version>[ producer/<id>][ <application_name>]`.
     /// The SDK version prefix is preserved, and the application name adds
     /// caller-supplied identification (e.g. `"my-app/1.0"`).
@@ -163,7 +163,7 @@ impl ZerobusSdkBuilder {
     /// If [`producer_id`](Self::producer_id) is set, its token comes before
     /// this value. If [`sdk_identifier`](Self::sdk_identifier) is also set,
     /// the override replaces the SDK prefix but this value is still appended —
-    /// the wire value becomes
+    /// the SDK value becomes
     /// `<sdk_identifier>[ producer/<id>][ <application_name>]`.
     ///
     /// The value is trimmed of surrounding whitespace; a blank value is ignored
@@ -188,7 +188,7 @@ impl ZerobusSdkBuilder {
     ///
     /// The SDK sends it as a `producer/<id>` token in the HTTP `user-agent`
     /// header of every request, unary calls included, right after the SDK
-    /// prefix. The value sent is
+    /// prefix. The SDK value is
     /// `zerobus-sdk-rs/<version>[ producer/<id>][ <application_name>]`. If
     /// [`sdk_identifier`](Self::sdk_identifier) is set, it replaces the
     /// `zerobus-sdk-rs/<version>` prefix.
@@ -219,7 +219,7 @@ impl ZerobusSdkBuilder {
     ///
     /// Empty values are ignored and the default identifier is used. If
     /// [`application_name`](Self::application_name) is also set, it is still
-    /// appended after this override — the wire value becomes
+    /// appended after this override — the SDK value becomes
     /// `<sdk_identifier>[ producer/<id>][ <application_name>]`.
     ///
     /// # Arguments

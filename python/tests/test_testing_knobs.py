@@ -120,3 +120,23 @@ class TestNoTls:
                 _no_auth=True,
             )
         assert not isinstance(info.value, NonRetriableException)
+
+    @pytest.mark.skipif(not _is_testing_build(), reason="needs a wheel built with --features testing")
+    @pytest.mark.parametrize(
+        ("recovery", "create_retries", "expected"),
+        [(True, None, 3), (False, None, 1), (True, 0, 1), (False, 2, 3)],
+    )
+    def test_no_auth_forwards_first_open_retry_budget(self, recovery, create_retries, expected):
+        from tests.retry_helpers import RefusingEndpoint
+
+        with RefusingEndpoint() as endpoint:
+            sdk = ZerobusSdk(f"http://127.0.0.1:{endpoint.port}", "", _no_tls=True)
+            options = StreamConfigurationOptions(
+                recovery=recovery,
+                recovery_retries=2,
+                create_retries=create_retries,
+                recovery_backoff_ms=1,
+            )
+            with pytest.raises(ZerobusException):
+                sdk.create_stream(table_properties=_props(), options=options, _no_auth=True)
+            assert endpoint.attempts == expected
