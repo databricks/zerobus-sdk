@@ -1,0 +1,9 @@
+{
+  "type": "record",
+  "name": "Outer",
+  "namespace": "zerobus.conformance.fixtures",
+  "fields": [
+    {"name": "first", "type": {"type": "record", "name": "Inner", "fields": [{"name": "value", "type": "string"}]}},
+    {"name": "second", "type": "Inner"}
+  ]
+}

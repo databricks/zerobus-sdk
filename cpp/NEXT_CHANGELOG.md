@@ -12,6 +12,19 @@
   streams, with its expiry, to authenticate Zerobus' other [API
   protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
   (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
+- Added personal access token (PAT) authentication for JSON and protobuf streams
+  (Private Preview). PAT authentication for Zerobus requires server-side
+  enablement, and it is opt-in at build time: configure the SDK with
+  `-DZEROBUS_PAT_AUTH=ON` (off by default; builds without it are unchanged).
+  With the option on, a prebuilt FFI library passed with `-DZEROBUS_FFI_LIBRARY`
+  must be built with the FFI's `pat-auth` feature, as the C++ release bundle's
+  archive is; CMake checks it with `nm` at configure time. Pass a
+  `zerobus::PersonalAccessToken` to `Sdk::create_stream()` to authenticate with a
+  Databricks PAT created with the `zerobus` API scope; the builder's
+  `unity_catalog_url()` is then optional. The SDK cannot refresh a PAT, so an
+  expired or revoked token fails stream creation or recovery with a
+  non-retryable `ZerobusException`. Not yet available for Arrow Flight streams.
+  See `examples/json/pat.cpp`.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
@@ -28,6 +41,30 @@
   window close to the previous one, lower `recovery_retries`.
 
 ### Bug Fixes
+
+- Behavior change (no API change): `Stream::close()` now throws `ZerobusException` with
+  the stream's terminal error when a stream failure, such as a dropped connection with
+  `recovery = false`, closed the stream while records were still unacknowledged. It
+  returned normally and freed the handle, so a caller that relied on `close()` to flush
+  got no sign that the records were lost. As after any failed `close()`, the handle stays
+  alive for `get_unacked_records()`, and a retried `close()` succeeds and frees it.
+  `ArrowStream::close()` already threw. If your code calls `close()` after handling the
+  stream's failure, expect `close()` to throw that failure once, and make sure other
+  cleanup still runs when it throws
+  ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
+- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
+  attempt.
+  Migration: `ZerobusException::is_retryable()` is now `true` for this error;
+  update code that treated a token 408 or 429 as non-retryable.
+- Destroying a `Stream` no longer frees its `AckCallback` while a callback runs
+  on it. A successful `close()`, the destructor and move-assignment now wait
+  for a running ack callback to return, with any `callback_wait_policy`, so no
+  callback runs after they return. A callback that never returns now blocks
+  them. A callback can still run after a `close()` that throws
+  ([#1323](https://github.com/databricks/zerobus-sdk/issues/1323)).
+  Migration: ack callbacks must return, and must not wait on the thread that
+  frees or closes the stream.
 
 ### Documentation
 
@@ -63,3 +100,8 @@
 
 - Add `zerobus::get_token` and the `zerobus::OAuthToken` struct (`access_token`,
   `expires_at`) in `zerobus/token.hpp`, included by `zerobus/zerobus.hpp`.
+- Added `zerobus::PersonalAccessToken` and the
+  `Sdk::create_stream(const TableProperties&, const PersonalAccessToken&, const StreamOptions& = {})`
+  overload (Private Preview). Both are declared in every build; without
+  `-DZEROBUS_PAT_AUTH=ON` the overload throws a non-retryable
+  `ZerobusException` that names the option.

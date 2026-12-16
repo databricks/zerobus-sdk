@@ -1,0 +1,9 @@
+syntax = "proto3";
+package zerobus.conformance.fixtures;
+
+message NestedRecord {
+  message Inner {
+    string value = 1;
+  }
+  Inner inner = 1;
+}

@@ -218,6 +218,50 @@ class TestArrowStreamConfigurationOptions(unittest.TestCase):
         with self.assertRaises(ValueError):
             ArrowStreamConfigurationOptions(nonexistent_option=42)
 
+    def test_create_retries_defaults_to_none(self):
+        self.assertIsNone(ArrowStreamConfigurationOptions().create_retries)
+
+    def test_create_retries_round_trips_and_keeps_zero(self):
+        self.assertEqual(ArrowStreamConfigurationOptions(create_retries=3).create_retries, 3)
+        self.assertEqual(ArrowStreamConfigurationOptions(create_retries=2**32 - 1).create_retries, 2**32 - 1)
+        self.assertIsNone(ArrowStreamConfigurationOptions(create_retries=None).create_retries)
+        zero = ArrowStreamConfigurationOptions(create_retries=0)
+        self.assertIsNotNone(zero.create_retries)
+        self.assertEqual(zero.create_retries, 0)
+        options = ArrowStreamConfigurationOptions()
+        options.create_retries = 0
+        self.assertEqual(options.create_retries, 0)
+        options.create_retries = None
+        self.assertIsNone(options.create_retries)
+
+    def test_create_retries_out_of_range_raises_value_error(self):
+        message = "create_retries must be an integer between 0 and 4294967295"
+        for bad in (-1, 2**32, -(2**200), 2**200):
+            with self.subTest(value=bad):
+                with self.assertRaises(ValueError) as error:
+                    ArrowStreamConfigurationOptions(create_retries=bad)
+                self.assertEqual(str(error.exception), message)
+                options = ArrowStreamConfigurationOptions(create_retries=3)
+                with self.assertRaises(ValueError) as error:
+                    options.create_retries = bad
+                self.assertEqual(str(error.exception), message)
+                self.assertEqual(options.create_retries, 3)
+
+    def test_create_retries_wrong_type_raises_type_error(self):
+        for bad in ("3", 1.5, True, False):
+            with self.assertRaises(TypeError):
+                ArrowStreamConfigurationOptions(create_retries=bad)
+            options = ArrowStreamConfigurationOptions()
+            with self.assertRaises(TypeError):
+                options.create_retries = bad
+        with self.assertRaises(TypeError) as error:
+            ArrowStreamConfigurationOptions(create_retries=True)
+        self.assertEqual(str(error.exception), "create_retries must be an int or None")
+
+    def test_create_retries_in_repr(self):
+        self.assertIn("create_retries=None", repr(ArrowStreamConfigurationOptions()))
+        self.assertIn("create_retries=0", repr(ArrowStreamConfigurationOptions(create_retries=0)))
+
     def test_setters(self):
         options = ArrowStreamConfigurationOptions()
         options.max_inflight_batches = 99

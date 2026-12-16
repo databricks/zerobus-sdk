@@ -133,9 +133,7 @@ mod tests {
     use rcgen::{generate_simple_self_signed, CertifiedKey};
     use std::collections::HashMap;
     use std::sync::Arc;
-    use zerobus_test_support::mock_grpc::{
-        start_mock_mtls_server, MockResponse, MockZerobusServer,
-    };
+    use zerobus_test_support::grpc::{start_mock_mtls_server, MockResponse, MockZerobusServer};
 
     const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
     /// Base64 of `b"zerobus\0bin"`, the value the mock server decodes from `x-test-bin`.

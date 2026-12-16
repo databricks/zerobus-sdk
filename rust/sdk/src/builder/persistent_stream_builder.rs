@@ -82,7 +82,7 @@ impl<'a> PersistentStreamBuilder<'a> {
     /// enablement. Available behind the `eos` and `pat-auth` features.
     ///
     /// Same as [`StreamBuilder::personal_access_token`]: the PAT needs the
-    /// `zerobus` API scope, an empty token is rejected, and of this,
+    /// `zerobus` API scope, an empty or whitespace-only token is rejected, and of this,
     /// [`oauth`](Self::oauth), and [`headers_provider`](Self::headers_provider),
     /// the last call wins.
     #[cfg(feature = "pat-auth")]
@@ -313,13 +313,20 @@ mod tests {
     #[tokio::test]
     async fn empty_personal_access_token_rejected_before_connecting() {
         let sdk = test_sdk();
-        let result = sdk
-            .persistent_stream_builder()
-            .table("t")
-            .personal_access_token("")
-            .json()
-            .build()
-            .await;
-        assert!(matches!(result, Err(ZerobusError::InvalidArgument(_))));
+        for token in ["", " ", "\t\r\n"] {
+            let result = sdk
+                .persistent_stream_builder()
+                .table("t")
+                .personal_access_token(token)
+                .json()
+                .build()
+                .await;
+            assert!(
+                matches!(&result, Err(ZerobusError::InvalidArgument(message))
+                    if message == "personal access token must not be empty"),
+                "{token:?}: {:?}",
+                result.err()
+            );
+        }
     }
 }

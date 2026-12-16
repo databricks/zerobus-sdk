@@ -47,58 +47,74 @@ pub enum RecordType {
     Avro = 2,
 }
 
-/// Configuration options for the Zerobus stream.
-///
-/// These options control stream behavior including recovery, timeouts, and inflight limits.
-#[napi(object)]
-#[derive(Default)]
-pub struct StreamConfigurationOptions {
-    /// Maximum number of unacknowledged requests that can be in flight.
-    /// Default: 1,000,000
-    pub max_inflight_requests: Option<u32>,
+macro_rules! define_stream_configuration_options {
+    ($($testing:tt)*) => {
+        /// Configuration options for the Zerobus stream.
+        ///
+        /// These options control stream behavior including recovery, timeouts, and inflight limits.
+        #[napi(object)]
+        #[derive(Default)]
+        pub struct StreamConfigurationOptions {
+            /// Maximum number of unacknowledged requests that can be in flight.
+            /// Default: 1,000,000
+            pub max_inflight_requests: Option<u32>,
 
-    /// Enable automatic stream recovery on transient failures.
-    /// Default: true
-    pub recovery: Option<bool>,
+            /// Enable automatic stream recovery on transient failures.
+            /// Default: true
+            pub recovery: Option<bool>,
 
-    /// Timeout for recovery operations in milliseconds.
-    /// Default: 15,000 (15 seconds)
-    pub recovery_timeout_ms: Option<u32>,
+            /// Timeout for recovery operations in milliseconds.
+            /// Default: 15,000 (15 seconds)
+            pub recovery_timeout_ms: Option<u32>,
 
-    /// Base delay between stream creation and recovery retries in milliseconds. Each wait is this
-    /// value plus random jitter of up to the same amount, so it lies between this value and twice
-    /// this value. A longer server RetryInfo delay takes the place of this value in both, so a 60 s
-    /// delay waits 60 to 120 s. A value of 0 retries immediately unless the server sends a
-    /// RetryInfo delay.
-    /// Default: 2,000 (2 seconds)
-    pub recovery_backoff_ms: Option<u32>,
+            /// Base delay between stream creation and recovery retries in milliseconds. Each wait is this
+            /// value plus random jitter of up to the same amount, so it lies between this value and twice
+            /// this value. A longer server RetryInfo delay, or a token endpoint's `Retry-After` after a 408
+            /// or 429 (honored up to 60 s), takes the place of this value in both, so a 60 s delay waits 60
+            /// to 120 s. A value of 0 retries immediately unless the server sends such a delay.
+            /// Default: 2,000 (2 seconds)
+            pub recovery_backoff_ms: Option<u32>,
 
-    /// Maximum number of recovery attempts before giving up.
-    /// Default: 4
-    pub recovery_retries: Option<u32>,
+            /// Maximum number of recovery attempts before giving up.
+            /// Default: 4
+            pub recovery_retries: Option<u32>,
 
-    /// Timeout for flush operations in milliseconds.
-    /// Default: 300,000 (5 minutes)
-    pub flush_timeout_ms: Option<u32>,
+            /// Timeout for flush operations in milliseconds.
+            /// Default: 300,000 (5 minutes)
+            pub flush_timeout_ms: Option<u32>,
 
-    /// Timeout waiting for server acknowledgments in milliseconds.
-    /// Default: 60,000 (1 minute)
-    pub server_lack_of_ack_timeout_ms: Option<u32>,
+            /// Timeout waiting for server acknowledgments in milliseconds.
+            /// Default: 60,000 (1 minute)
+            pub server_lack_of_ack_timeout_ms: Option<u32>,
 
-    /// Record serialization format: RecordType.Json, RecordType.Proto, or RecordType.Avro.
-    /// Optional — the schema on TableProperties selects the format (avroSchema → Avro,
-    /// descriptor → Proto); when set this must agree with it. Default: RecordType.Proto.
-    pub record_type: Option<i32>,
+            /// Record serialization format: RecordType.Json, RecordType.Proto, or RecordType.Avro.
+            /// Optional — the schema on TableProperties selects the format (avroSchema → Avro,
+            /// descriptor → Proto); when set this must agree with it. Default: RecordType.Proto.
+            pub record_type: Option<i32>,
 
-    /// Maximum wait time during graceful stream close in milliseconds.
-    /// When the server signals stream closure, this controls how long to wait
-    /// for in-flight records to be acknowledged.
-    /// - None (undefined): Wait for full server-specified duration
-    /// - Some(0): Immediately trigger recovery without waiting
-    /// - Some(x): Wait up to min(x, server_duration) milliseconds
-    /// Default: None (wait for full server duration)
-    pub stream_paused_max_wait_time_ms: Option<u32>,
+            /// Maximum wait time during graceful stream close in milliseconds.
+            /// When the server signals stream closure, this controls how long to wait
+            /// for in-flight records to be acknowledged.
+            /// - None (undefined): Wait for full server-specified duration
+            /// - Some(0): Immediately trigger recovery without waiting
+            /// - Some(x): Wait up to min(x, server_duration) milliseconds
+            /// Default: None (wait for full server duration)
+            pub stream_paused_max_wait_time_ms: Option<u32>,
+            $($testing)*
+        }
+    };
 }
+
+#[cfg(feature = "testing")]
+define_stream_configuration_options! {
+    /// TESTING ONLY (conformance harness): send no authorization headers.
+    /// Requires the Rust SDK `testing` feature. Do not use against production.
+    /// Default: false
+    pub no_auth: Option<bool>,
+}
+
+#[cfg(not(feature = "testing"))]
+define_stream_configuration_options! {}
 
 /// Properties of the target Delta table for ingestion.
 ///
@@ -124,6 +140,10 @@ pub struct TableProperties {
 ///
 /// This error type includes information about whether the error is retryable,
 /// which helps determine if automatic recovery can resolve the issue.
+///
+/// Errors thrown by the SDK are plain `Error` objects, not instances of this class, but a
+/// rejection from an SDK call carries the same shape: a `message` and a boolean `isRetryable`
+/// (see `sdk_error` and `wrapper.js`).
 #[napi]
 pub struct ZerobusError {
     message: String,
@@ -142,6 +162,32 @@ impl ZerobusError {
     #[napi(getter)]
     pub fn message(&self) -> String {
         self.message.clone()
+    }
+}
+
+/// Marker for cold-path SDK errors, decoded by `wrapper.js` into `err.isRetryable`.
+const RETRYABLE_MARKER_PREFIX: &str = "ZBRETRYABLE:";
+
+/// Tags SDK errors passed directly through a future.
+fn sdk_error(context: &str, err: &RustZerobusError) -> napi::Error {
+    let flag = if err.is_retryable() { '1' } else { '0' };
+    napi::Error::from_reason(format!("{RETRYABLE_MARKER_PREFIX}{flag} {context}: {err}"))
+}
+
+fn sdk_error_data(context: &str, err: &RustZerobusError) -> (bool, String) {
+    (err.is_retryable(), format!("{context}: {err}"))
+}
+
+// Ingest callbacks attach retryability without an extra per-call promise.
+fn ingest_result<T>(env: &Env, result: std::result::Result<T, (bool, String)>) -> Result<T> {
+    match result {
+        Ok(value) => Ok(value),
+        Err((retryable, message)) => {
+            let mut error = env.create_error(Error::from_reason(message))?;
+            error.set_named_property("code", "GenericFailure")?;
+            error.set_named_property("isRetryable", retryable)?;
+            Err(Error::from(error.into_unknown()))
+        }
     }
 }
 
@@ -329,25 +375,23 @@ impl ZerobusStream {
                     let stream_ref = guard
                         .as_mut()
                         .ok_or_else(|| napi::Error::from_reason("Stream has been closed"))?;
-                    stream_ref
-                        .ingest_record_offset(record_payload)
-                        .await
-                        .map_err(|e| {
-                            napi::Error::from_reason(format!("Failed to ingest record: {}", e))
-                        })?
+                    match stream_ref.ingest_record_offset(record_payload).await {
+                        Ok(offset) => offset,
+                        Err(e) => return Ok(Err(sdk_error_data("Failed to ingest record", &e))),
+                    }
                 };
-                {
-                    let guard = stream.lock().await;
-                    let stream_ref = guard
-                        .as_ref()
-                        .ok_or_else(|| napi::Error::from_reason("Stream has been closed"))?;
-                    stream_ref.wait_for_offset(offset).await.map_err(|e| {
-                        napi::Error::from_reason(format!("Acknowledgment failed: {}", e))
-                    })?;
-                }
-                Ok(offset)
+                let guard = stream.lock().await;
+                let stream_ref = guard
+                    .as_ref()
+                    .ok_or_else(|| napi::Error::from_reason("Stream has been closed"))?;
+                Ok(stream_ref
+                    .wait_for_offset(offset)
+                    .await
+                    .map(|_| offset)
+                    .map_err(|e| sdk_error_data("Acknowledgment failed", &e)))
             },
-            |env, offset_id| {
+            |env, result| {
+                let offset_id = ingest_result(env, result)?;
                 let global: JsGlobal = env.get_global()?;
                 let bigint_ctor: JsFunction = global.get_named_property("BigInt")?;
                 let js_str = env.create_string(&offset_id.to_string())?;
@@ -409,25 +453,23 @@ impl ZerobusStream {
                     let stream_ref = guard
                         .as_mut()
                         .ok_or_else(|| napi::Error::from_reason("Stream has been closed"))?;
-                    stream_ref
-                        .ingest_records_offset(record_payloads)
-                        .await
-                        .map_err(|e| {
-                            napi::Error::from_reason(format!("Failed to ingest batch: {}", e))
-                        })?
+                    match stream_ref.ingest_records_offset(record_payloads).await {
+                        Ok(offset) => offset,
+                        Err(e) => return Ok(Err(sdk_error_data("Failed to ingest batch", &e))),
+                    }
                 };
                 if let Some(offset) = offset_opt {
                     let guard = stream.lock().await;
                     let stream_ref = guard
                         .as_ref()
                         .ok_or_else(|| napi::Error::from_reason("Stream has been closed"))?;
-                    stream_ref.wait_for_offset(offset).await.map_err(|e| {
-                        napi::Error::from_reason(format!("Batch acknowledgment failed: {}", e))
-                    })?;
+                    if let Err(e) = stream_ref.wait_for_offset(offset).await {
+                        return Ok(Err(sdk_error_data("Batch acknowledgment failed", &e)));
+                    }
                 }
-                Ok(offset_opt)
+                Ok(Ok(offset_opt))
             },
-            |env, result| match result {
+            |env, result| match ingest_result(env, result)? {
                 Some(offset_id) => {
                     let global: JsGlobal = env.get_global()?;
                     let bigint_ctor: JsFunction = global.get_named_property("BigInt")?;
@@ -490,14 +532,13 @@ impl ZerobusStream {
                     .as_mut()
                     .ok_or_else(|| napi::Error::from_reason("Stream has been closed"))?;
 
-                stream_ref
+                Ok(stream_ref
                     .ingest_record_offset(record_payload)
                     .await
-                    .map_err(|e| {
-                        napi::Error::from_reason(format!("Failed to ingest record: {}", e))
-                    })
+                    .map_err(|e| sdk_error_data("Failed to ingest record", &e)))
             },
-            |env, offset_id| {
+            |env, result| {
+                let offset_id = ingest_result(env, result)?;
                 let offset_str = offset_id.to_string();
                 let global: JsGlobal = env.get_global()?;
                 let bigint_ctor: JsFunction = global.get_named_property("BigInt")?;
@@ -559,12 +600,12 @@ impl ZerobusStream {
                     .as_mut()
                     .ok_or_else(|| napi::Error::from_reason("Stream has been closed"))?;
 
-                stream_ref
+                Ok(stream_ref
                     .ingest_records_offset(record_payloads)
                     .await
-                    .map_err(|e| napi::Error::from_reason(format!("Failed to ingest batch: {}", e)))
+                    .map_err(|e| sdk_error_data("Failed to ingest batch", &e)))
             },
-            |env, result| match result {
+            |env, result| match ingest_result(env, result)? {
                 Some(offset_id) => {
                     let offset_str = offset_id.to_string();
                     let global: JsGlobal = env.get_global()?;
@@ -619,9 +660,10 @@ impl ZerobusStream {
                     .as_ref()
                     .ok_or_else(|| napi::Error::from_reason("Stream has been closed"))?;
 
-                stream_ref.wait_for_offset(offset).await.map_err(|e| {
-                    napi::Error::from_reason(format!("Failed to wait for offset: {}", e))
-                })
+                stream_ref
+                    .wait_for_offset(offset)
+                    .await
+                    .map_err(|e| sdk_error("Failed to wait for offset", &e))
             },
             |_env, _| Ok(()),
         )
@@ -651,7 +693,7 @@ impl ZerobusStream {
         stream
             .flush()
             .await
-            .map_err(|e| Error::from_reason(format!("Failed to flush stream: {}", e)))
+            .map_err(|e| sdk_error("Failed to flush stream", &e))
     }
 
     /// Closes the stream gracefully.
@@ -671,7 +713,7 @@ impl ZerobusStream {
             stream
                 .close()
                 .await
-                .map_err(|e| Error::from_reason(format!("Failed to close stream: {}", e)))?;
+                .map_err(|e| sdk_error("Failed to close stream", &e))?;
         }
         Ok(())
     }
@@ -695,7 +737,7 @@ impl ZerobusStream {
         let unacked = stream
             .get_unacked_records()
             .await
-            .map_err(|e| Error::from_reason(format!("Failed to get unacked records: {}", e)))?;
+            .map_err(|e| sdk_error("Failed to get unacked records", &e))?;
 
         unacked.into_iter().map(record_payload_to_buffer).collect()
     }
@@ -737,7 +779,7 @@ impl ZerobusStream {
         let unacked_batches = stream
             .get_unacked_batches()
             .await
-            .map_err(|e| Error::from_reason(format!("Failed to get unacked batches: {}", e)))?;
+            .map_err(|e| sdk_error("Failed to get unacked batches", &e))?;
 
         unacked_batches
             .into_iter()
@@ -902,7 +944,7 @@ pub async fn get_token(
         &SchemaFetchOptions::default(),
     )
     .await
-    .map_err(|e| Error::from_reason(format!("Failed to get token: {}", e)))?;
+    .map_err(|e| sdk_error("Failed to get token", &e))?;
     let expires_at_ms = token
         .expires_at
         .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
@@ -913,15 +955,31 @@ pub async fn get_token(
     })
 }
 
-#[napi(object)]
-#[derive(Default)]
-pub struct ZerobusSdkOptions {
-    /// Identifier appended to the `user-agent` header
-    pub application_name: Option<String>,
-    /// Whether every JSON/protobuf stream gets a dedicated gRPC connection.
-    /// Defaults to true.
-    pub connection_per_stream: Option<bool>,
+macro_rules! define_zerobus_sdk_options {
+    ($($testing:tt)*) => {
+        #[napi(object)]
+        #[derive(Default)]
+        pub struct ZerobusSdkOptions {
+            /// Identifier appended to the `user-agent` header
+            pub application_name: Option<String>,
+            /// Whether every JSON/protobuf stream gets a dedicated gRPC connection.
+            /// Defaults to true.
+            pub connection_per_stream: Option<bool>,
+            $($testing)*
+        }
+    };
 }
+
+#[cfg(feature = "testing")]
+define_zerobus_sdk_options! {
+    /// TESTING ONLY (conformance harness): plaintext `http://` transport, no TLS.
+    /// Requires the Rust SDK `testing` feature. Do not use against production.
+    /// Default: false
+    pub no_tls: Option<bool>,
+}
+
+#[cfg(not(feature = "testing"))]
+define_zerobus_sdk_options! {}
 
 /// The main SDK for interacting with the Databricks Zerobus service.
 ///
@@ -998,6 +1056,13 @@ impl ZerobusSdk {
         let builder = match options.application_name {
             Some(name) => builder.application_name(name),
             None => builder,
+        };
+        // TESTING ONLY: see ZerobusSdkOptions::no_tls.
+        #[cfg(feature = "testing")]
+        let builder = if options.no_tls.unwrap_or(false) {
+            builder.no_tls()
+        } else {
+            builder
         };
         let inner = builder
             .build()
@@ -1171,7 +1236,7 @@ impl ZerobusSdk {
             .inner
             .recreate_stream(rust_stream)
             .await
-            .map_err(|e| Error::from_reason(format!("Failed to recreate stream: {}", e)))?;
+            .map_err(|e| sdk_error("Failed to recreate stream", &e))?;
 
         Ok(ZerobusStream {
             inner: Arc::new(Mutex::new(Some(new_rust_stream))),
@@ -1206,7 +1271,8 @@ impl ZerobusSdk {
     /// original token. Instead, replay a terminally failed JSON stream using a new PAT. Here
     /// `failed` is the failed stream, `tableProperties` and `options` are the values used to
     /// create it (including `recordType: RecordType.Json`), and `newToken` is the replacement
-    /// PAT. Read batches before `failed.close()` releases the native handle.
+    /// PAT. Read batches before `failed.close()`, which releases the native handle either way
+    /// and can reject with the failure that was just handled.
     ///
     /// ```typescript
     /// const batches = await failed.getUnackedBatches();
@@ -1215,7 +1281,11 @@ impl ZerobusSdk {
     ///   await next.ingestRecordsOffset(batch.map((record) => record.toString('utf8')));
     /// }
     /// await next.flush();
-    /// await failed.close();
+    /// try {
+    ///   await failed.close();
+    /// } catch (closeError) {
+    ///   console.error('Failed stream released:', closeError);
+    /// }
     /// ```
     ///
     /// JSON records are returned as UTF-8 Buffers and must be converted back to strings for replay.
@@ -1226,7 +1296,8 @@ impl ZerobusSdk {
     /// # Arguments
     ///
     /// * `table_properties` - Properties of the target table including name and optional schema
-    /// * `token` - The personal access token. Must not be empty.
+    /// * `token` - The personal access token. Must not be empty or whitespace-only. The
+    ///   SDK does not trim it.
     /// * `options` - Optional stream configuration (timeouts, recovery settings, etc.)
     ///
     /// # Returns
@@ -1235,7 +1306,7 @@ impl ZerobusSdk {
     ///
     /// # Errors
     ///
-    /// - An empty token, rejected before connecting
+    /// - An empty or whitespace-only token, rejected before connecting
     /// - A token that is not a valid HTTP header value (for example, one containing CR
     ///   or LF), rejected before connecting with a fixed message that omits the token
     /// - The token is expired, revoked, lacks the `zerobus` scope, or PAT
@@ -1264,7 +1335,8 @@ impl ZerobusSdk {
         let request = StreamRequest::new(table_properties, options)?;
         let sdk = self.inner.clone();
 
-        // The core rejects an empty token when the stream is built, before connecting.
+        // The core rejects an empty or whitespace-only token when the stream is built,
+        // before connecting.
         env.execute_tokio_future(
             async move {
                 request
@@ -1373,6 +1445,11 @@ impl StreamRequest {
     async fn open(self, builder: RustStreamBuilder<'_>) -> Result<ZerobusStream> {
         let opts = self.options;
         let mut builder = builder.table(self.table_name);
+        // TESTING ONLY: `no_auth()` overrides the auth set by the caller (last wins).
+        #[cfg(feature = "testing")]
+        if opts.no_auth.unwrap_or(false) {
+            builder = builder.no_auth();
+        }
 
         if let Some(v) = opts.max_inflight_requests {
             builder = builder.max_inflight_requests(v as usize);
@@ -1429,7 +1506,7 @@ impl StreamRequest {
         let stream = builder
             .build()
             .await
-            .map_err(|e| napi::Error::from_reason(format!("Failed to create stream: {}", e)))?;
+            .map_err(|e| sdk_error("Failed to create stream", &e))?;
 
         Ok(ZerobusStream {
             inner: Arc::new(Mutex::new(Some(stream))),
@@ -1488,53 +1565,73 @@ pub enum IpcCompressionType {
     Zstd = 1,
 }
 
-/// Configuration options for Arrow Flight streams.
-///
 #[cfg(feature = "arrow-flight")]
-#[napi(object)]
-#[derive(Debug, Clone)]
-pub struct ArrowStreamConfigurationOptions {
-    /// Maximum number of batches that can be in-flight (sent but not acknowledged).
-    /// Default: 1,000
-    pub max_inflight_batches: Option<u32>,
+macro_rules! define_arrow_stream_configuration_options {
+    ($($testing:tt)*) => {
+        /// Configuration options for Arrow Flight streams.
+        ///
+        #[napi(object)]
+        #[derive(Debug, Clone)]
+        pub struct ArrowStreamConfigurationOptions {
+            /// Maximum number of batches that can be in-flight (sent but not acknowledged).
+            /// Default: 1,000
+            pub max_inflight_batches: Option<u32>,
 
-    /// Whether to enable automatic stream recovery on failure.
-    /// Default: true
-    pub recovery: Option<bool>,
+            /// Whether to enable automatic stream recovery on failure.
+            /// Default: true
+            pub recovery: Option<bool>,
 
-    /// Timeout for recovery operations in milliseconds.
-    /// Default: 15,000 (15 seconds)
-    pub recovery_timeout_ms: Option<u32>,
+            /// Timeout for recovery operations in milliseconds.
+            /// Default: 15,000 (15 seconds)
+            pub recovery_timeout_ms: Option<u32>,
 
-    /// Base delay between stream creation and recovery retries in milliseconds. Each wait is this
-    /// value plus random jitter of up to the same amount, so it lies between this value and twice
-    /// this value. A longer server RetryInfo delay takes the place of this value in both, so a 60 s
-    /// delay waits 60 to 120 s. A value of 0 retries immediately unless the server sends a
-    /// RetryInfo delay. A server-initiated stream rotation is not a failure: its reconnect waits
-    /// only a random 0 to 250 ms, at most this value.
-    /// Default: 2,000 (2 seconds)
-    pub recovery_backoff_ms: Option<u32>,
+            /// Base delay between stream creation and recovery retries in milliseconds. Each wait is this
+            /// value plus random jitter of up to the same amount, so it lies between this value and twice
+            /// this value. A longer server RetryInfo delay, or a token endpoint's `Retry-After` after a 408
+            /// or 429 (honored up to 60 s), takes the place of this value in both, so a 60 s delay waits 60
+            /// to 120 s. A value of 0 retries immediately unless the server sends such a delay. A
+            /// server-initiated stream rotation is not a failure: its reconnect waits only a random 0 to
+            /// 250 ms, at most this value.
+            /// Default: 2,000 (2 seconds)
+            pub recovery_backoff_ms: Option<u32>,
 
-    /// Maximum number of recovery attempts before giving up.
-    /// Default: 4
-    pub recovery_retries: Option<u32>,
+            /// Maximum number of recovery attempts before giving up.
+            /// Default: 4
+            pub recovery_retries: Option<u32>,
 
-    /// Timeout waiting for server acknowledgments in milliseconds.
-    /// Default: 60,000 (1 minute)
-    pub server_lack_of_ack_timeout_ms: Option<u32>,
+            /// Timeout waiting for server acknowledgments in milliseconds.
+            /// Default: 60,000 (1 minute)
+            pub server_lack_of_ack_timeout_ms: Option<u32>,
 
-    /// Timeout for flush operations in milliseconds.
-    /// Default: 300,000 (5 minutes)
-    pub flush_timeout_ms: Option<u32>,
+            /// Timeout for flush operations in milliseconds.
+            /// Default: 300,000 (5 minutes)
+            pub flush_timeout_ms: Option<u32>,
 
-    /// Timeout for connection establishment in milliseconds.
-    /// Default: 30,000 (30 seconds)
-    pub connection_timeout_ms: Option<u32>,
+            /// Timeout for connection establishment in milliseconds.
+            /// Default: 30,000 (30 seconds)
+            pub connection_timeout_ms: Option<u32>,
 
-    /// IPC compression type (-1 = None, 0 = Lz4Frame, 1 = Zstd).
-    /// Default: Zstd
-    pub ipc_compression: Option<i32>,
+            /// IPC compression type (-1 = None, 0 = Lz4Frame, 1 = Zstd).
+            /// Default: Zstd
+            pub ipc_compression: Option<i32>,
+            $($testing)*
+        }
+    };
 }
+
+#[cfg(feature = "arrow-flight")]
+#[cfg(feature = "testing")]
+define_arrow_stream_configuration_options! {
+    /// TESTING ONLY (conformance harness): send no authorization headers.
+    /// When true, `clientId`/`clientSecret` are ignored. Requires the Rust SDK `testing`
+    /// feature. Do not use against production.
+    /// Default: false
+    pub no_auth: Option<bool>,
+}
+
+#[cfg(feature = "arrow-flight")]
+#[cfg(not(feature = "testing"))]
+define_arrow_stream_configuration_options! {}
 
 // Rust SDK 2.0 `ArrowStreamConfigurationOptions` is `#[non_exhaustive]` and
 // cannot be constructed via struct literal from this crate. Arrow options are
@@ -1765,12 +1862,13 @@ impl ZerobusArrowStream {
                     .as_mut()
                     .ok_or_else(|| napi::Error::from_reason("Arrow stream has been closed"))?;
 
-                stream_ref
+                Ok(stream_ref
                     .ingest_ipc_batch(Bytes::from(buffer_vec))
                     .await
-                    .map_err(|e| napi::Error::from_reason(format!("Failed to ingest batch: {}", e)))
+                    .map_err(|e| sdk_error_data("Failed to ingest batch", &e)))
             },
-            |env, offset_id| {
+            |env, result| {
+                let offset_id = ingest_result(env, result)?;
                 let global: JsGlobal = env.get_global()?;
                 let bigint_ctor: JsFunction = global.get_named_property("BigInt")?;
                 let js_str = env.create_string(&offset_id.to_string())?;
@@ -1799,9 +1897,10 @@ impl ZerobusArrowStream {
                     .as_ref()
                     .ok_or_else(|| napi::Error::from_reason("Arrow stream has been closed"))?;
 
-                stream_ref.wait_for_offset(offset).await.map_err(|e| {
-                    napi::Error::from_reason(format!("Failed to wait for offset: {}", e))
-                })
+                stream_ref
+                    .wait_for_offset(offset)
+                    .await
+                    .map_err(|e| sdk_error("Failed to wait for offset", &e))
             },
             |_env, _| Ok(()),
         )
@@ -1818,7 +1917,7 @@ impl ZerobusArrowStream {
         stream
             .flush()
             .await
-            .map_err(|e| Error::from_reason(format!("Failed to flush arrow stream: {}", e)))
+            .map_err(|e| sdk_error("Failed to flush arrow stream", &e))
     }
 
     /// Closes the stream gracefully.
@@ -1829,7 +1928,7 @@ impl ZerobusArrowStream {
             stream
                 .close()
                 .await
-                .map_err(|e| Error::from_reason(format!("Failed to close arrow stream: {}", e)))?;
+                .map_err(|e| sdk_error("Failed to close arrow stream", &e))?;
         }
         Ok(())
     }
@@ -1875,7 +1974,7 @@ impl ZerobusArrowStream {
         let batches = stream
             .get_unacked_batches()
             .await
-            .map_err(|e| Error::from_reason(format!("Failed to get unacked batches: {}", e)))?;
+            .map_err(|e| sdk_error("Failed to get unacked batches", &e))?;
 
         // Convert each RecordBatch back to IPC format
         batches
@@ -1953,6 +2052,8 @@ impl ZerobusSdk {
             flush_timeout_ms: None,
             connection_timeout_ms: None,
             ipc_compression: None,
+            #[cfg(feature = "testing")]
+            no_auth: None,
         });
         let ipc_compression = map_ipc_compression(opts.ipc_compression);
         let schema_for_stream = schema.clone();
@@ -1961,11 +2062,17 @@ impl ZerobusSdk {
 
         env.execute_tokio_future(
             async move {
-                let mut builder = sdk
-                    .stream_builder()
-                    .table(table_name)
-                    .oauth(client_id, client_secret)
-                    .arrow(schema.clone());
+                let builder = sdk.stream_builder().table(table_name);
+                // TESTING ONLY: `no_auth()` replaces `oauth()`.
+                #[cfg(feature = "testing")]
+                let builder = if opts.no_auth.unwrap_or(false) {
+                    builder.no_auth()
+                } else {
+                    builder.oauth(client_id, client_secret)
+                };
+                #[cfg(not(feature = "testing"))]
+                let builder = builder.oauth(client_id, client_secret);
+                let mut builder = builder.arrow(schema.clone());
 
                 if let Some(v) = opts.max_inflight_batches {
                     builder = builder.max_inflight_batches(v as usize);
@@ -1993,9 +2100,10 @@ impl ZerobusSdk {
                 }
                 builder = builder.compression(ipc_compression);
 
-                let stream = builder.build_arrow().await.map_err(|e| {
-                    napi::Error::from_reason(format!("Failed to create arrow stream: {}", e))
-                })?;
+                let stream = builder
+                    .build_arrow()
+                    .await
+                    .map_err(|e| sdk_error("Failed to create arrow stream", &e))?;
 
                 Ok(ZerobusArrowStream {
                     inner: Arc::new(Mutex::new(Some(stream))),
@@ -2030,11 +2138,19 @@ impl ZerobusSdk {
             .inner
             .recreate_arrow_stream(rust_stream)
             .await
-            .map_err(|e| Error::from_reason(format!("Failed to recreate arrow stream: {}", e)))?;
+            .map_err(|e| sdk_error("Failed to recreate arrow stream", &e))?;
 
         Ok(ZerobusArrowStream {
             inner: Arc::new(Mutex::new(Some(new_rust_stream))),
             schema: stream.schema.clone(),
         })
     }
+}
+
+/// Marker exported only by the `testing` build. The conformance harness checks for it at startup
+/// so a plain build fails fast instead of failing later inside a test run.
+#[cfg(feature = "testing")]
+#[napi]
+pub fn testing_build() -> bool {
+    true
 }

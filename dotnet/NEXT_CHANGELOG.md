@@ -11,6 +11,14 @@
   streams, with its expiry, to authenticate Zerobus' other [API
   protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
   (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
+- Added personal access token (PAT) authentication (Private Preview). PAT
+  authentication for Zerobus requires server-side enablement. Pass a Databricks
+  PAT created with the `zerobus` API scope to the new `*WithPersonalAccessToken`
+  stream factories. The token is sent as a bearer token and cannot be refreshed,
+  so an expired or revoked token fails stream creation or recovery with a non-retryable
+  `ZerobusException`. Uses the FFI's new `zerobus_sdk_create_stream_with_pat` and
+  `zerobus_sdk_create_stream_with_pat_async` entry points. See the new
+  `examples/JsonPat` example.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `RecoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
@@ -29,6 +37,17 @@
 ### Deprecations
 
 ### Bug Fixes
+
+- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
+  attempt.
+  Migration: `ZerobusException.IsRetryable` is now `true` for this error; update
+  code that treated a token 408 or 429 as non-retryable.
+- The finalizer no longer frees a `ZerobusSdk` while a stream create on it is
+  running ([#1127](https://github.com/databricks/zerobus-sdk/issues/1127)).
+  `Dispose()` while a task from an async create or recreate is still pending
+  no longer frees memory the create uses.
+  `Dispose()` must still not run concurrently with other `ZerobusSdk` methods.
 
 - Fixed `IsClosed()` reporting an open stream as closed. `Close()`,
   `CloseAsync()`, `Dispose()` and `DisposeAsync()` then skipped the flush and
@@ -64,6 +83,14 @@
   dictionary that another thread changes while the SDK converts it. The SDK
   now copies the headers once and sizes the native array from that copy. A
   native key is no longer leaked when its value fails to convert.
+- `IngestRecord(byte[])`, `IngestRecord(ReadOnlySpan<byte>)` and
+  `IngestRecordAsync(byte[])` now accept an empty proto record instead of
+  throwing `ZerobusException("empty data")`
+  ([#1382](https://github.com/databricks/zerobus-sdk/issues/1382)). An
+  all-default protobuf message encodes to zero bytes, so an empty record is
+  valid; Go, C++ and the .NET batch ingest already accept it. Migration: code
+  that relied on the single-record ingest rejecting an empty payload must
+  validate it itself.
 
 ### Documentation
 
@@ -86,9 +113,16 @@
 
 - Made the .NET release workflow build-only, consistent with the other SDKs. It now packs the NuGet package and uploads it as an artifact; publishing and the GitHub Release happen downstream.
 - Pin the full NuGet restore graph with `packages.lock.json` and fail CI restore when the lock files are stale (`RestoreLockedMode`).
+- The bundled native libraries are built with the FFI's `pat-auth` feature, which exports the personal access token entry points.
+- `build_native.sh` runs cargo on every build, so the `--force` flag is now a no-op. It is still accepted so existing scripts keep working.
 
 ### API Changes
 
 - Added static `ZerobusSdk.GetToken(string workspaceUrl, string tableName, string clientId, string clientSecret, string workspaceId)`
   and the `OAuthToken` class (`AccessToken`, `ExpiresAt`). Tracks the new FFI
   functions `zerobus_get_token` and `zerobus_free_token`.
+- Added `ZerobusSdk.CreateStreamWithPersonalAccessToken`,
+  `CreateJsonStreamWithPersonalAccessToken`, and
+  `CreateProtoStreamWithPersonalAccessToken`, each with an `Async` variant
+  (Private Preview). They throw `ArgumentNullException` for a `null` token and a
+  non-retryable `ZerobusException` for an empty one.

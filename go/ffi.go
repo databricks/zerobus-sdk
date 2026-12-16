@@ -254,6 +254,86 @@ static CZerobusStream* createStreamWithFederatedToken(
         cIdpTokenCallback, (void*)handle, cFreeIdpTokenSupplier,
         client_id, cache_identity, options, result);
 }
+// Persistent (Eos) streams. A persistent stream is a separate handle from a
+// ZerobusStream. A NULL resume_stream_id creates a stream; a non-NULL one resumes it.
+typedef struct CZerobusPersistentStream CZerobusPersistentStream;
+
+extern CZerobusPersistentStream* zerobus_sdk_create_persistent_stream(CZerobusSdk* sdk,
+                                                                        const char* table_name,
+                                                                        const uint8_t* descriptor_proto_bytes,
+                                                                        uintptr_t descriptor_proto_len,
+                                                                        const char* client_id,
+                                                                        const char* client_secret,
+                                                                        const char* resume_stream_id,
+                                                                        const CStreamConfigurationOptions* options,
+                                                                        CResult* result);
+
+extern CZerobusPersistentStream* zerobus_sdk_create_persistent_stream_with_headers_provider(
+    CZerobusSdk* sdk,
+    const char* table_name,
+    const uint8_t* descriptor_proto_bytes,
+    uintptr_t descriptor_proto_len,
+    HeadersProviderCallback headers_callback,
+    void* user_data,
+    HeadersProviderFreeCallback free_user_data,
+    const char* resume_stream_id,
+    const CStreamConfigurationOptions* options,
+    CResult* result);
+
+// Takes the provider's cgo.Handle as an integer and passes it as user_data.
+static CZerobusPersistentStream* createPersistentStreamWithHeadersProvider(
+    CZerobusSdk* sdk,
+    const char* table_name,
+    const uint8_t* descriptor_proto_bytes,
+    uintptr_t descriptor_proto_len,
+    uintptr_t handle,
+    const char* resume_stream_id,
+    const CStreamConfigurationOptions* options,
+    CResult* result) {
+    return zerobus_sdk_create_persistent_stream_with_headers_provider(
+        sdk, table_name, descriptor_proto_bytes, descriptor_proto_len,
+        cHeadersCallback, (void*)handle, cFreeHeadersProvider, resume_stream_id, options, result);
+}
+
+extern int64_t zerobus_persistent_stream_ingest_proto_record(CZerobusPersistentStream* stream,
+                                                             const uint8_t* data,
+                                                             uintptr_t data_len,
+                                                             CResult* result);
+extern int64_t zerobus_persistent_stream_ingest_json_record(CZerobusPersistentStream* stream,
+                                                            const char* json_data,
+                                                            CResult* result);
+extern int64_t zerobus_persistent_stream_ingest_proto_records(CZerobusPersistentStream* stream,
+                                                               const uint8_t** records,
+                                                               const uintptr_t* record_lens,
+                                                               uintptr_t num_records,
+                                                               CResult* result);
+extern int64_t zerobus_persistent_stream_ingest_json_records(CZerobusPersistentStream* stream,
+                                                              const char** json_records,
+                                                              uintptr_t num_records,
+                                                              CResult* result);
+extern bool zerobus_persistent_stream_wait_for_offset(CZerobusPersistentStream* stream,
+                                                       int64_t offset,
+                                                       CResult* result);
+extern bool zerobus_persistent_stream_flush(CZerobusPersistentStream* stream, CResult* result);
+extern bool zerobus_persistent_stream_close(CZerobusPersistentStream* stream, CResult* result);
+extern bool zerobus_persistent_stream_is_closed(CZerobusPersistentStream* stream);
+extern const char* zerobus_persistent_stream_id(CZerobusPersistentStream* stream);
+extern bool zerobus_persistent_stream_resume_watermark(CZerobusPersistentStream* stream, int64_t* out);
+extern void zerobus_persistent_stream_free(CZerobusPersistentStream* stream);
+
+// Protobuf schema built from Unity Catalog table metadata.
+typedef struct CZerobusProtoSchema CZerobusProtoSchema;
+
+extern CZerobusProtoSchema* zerobus_proto_schema_from_uc_json(const char* uc_table_json, CResult* result);
+extern const uint8_t* zerobus_proto_schema_descriptor_bytes(const CZerobusProtoSchema* schema, uintptr_t* out_len);
+extern bool zerobus_proto_schema_encode_json(const CZerobusProtoSchema* schema,
+                                             const char* record_json,
+                                             uint8_t** out_data,
+                                             uintptr_t* out_len,
+                                             CResult* result);
+extern void zerobus_free_proto_bytes(uint8_t* data, uintptr_t len);
+extern void zerobus_proto_schema_free(CZerobusProtoSchema* schema);
+
 */
 import "C"
 import (
@@ -263,6 +343,10 @@ import (
 	"strings"
 	"unsafe"
 )
+
+// cResult lets a cgo file whose preamble does not declare CResult (pat.go)
+// hold one and pass it to the FFI as an opaque pointer.
+type cResult = C.CResult
 
 // ffiResult converts a C.CResult to a Go error
 func ffiResult(cres C.CResult) error {
@@ -752,25 +836,35 @@ func streamFree(ptr unsafe.Pointer) {
 	}
 }
 
+// emptyProtoRecord gives a zero-length protobuf record an address. A message
+// with every field unset encodes to zero bytes, and the single-record FFI calls
+// take a nil data pointer as an error.
+var emptyProtoRecord byte
+
+// pinnedProtoRecord returns the pointer and length of one protobuf record for a
+// single-record FFI call, and pins the record in pinner.
+func pinnedProtoRecord(data []byte, pinner *runtime.Pinner) (*C.uint8_t, C.size_t) {
+	if len(data) == 0 {
+		return (*C.uint8_t)(unsafe.Pointer(&emptyProtoRecord)), 0
+	}
+	cData := (*C.uint8_t)(unsafe.SliceData(data))
+	pinner.Pin(cData)
+	return cData, C.size_t(len(data))
+}
+
 // streamIngestProtoRecord ingests a protobuf record
 // Returns the offset directly
 func streamIngestProtoRecord(streamPtr unsafe.Pointer, data []byte) (int64, error) {
-	if len(data) == 0 {
-		return -1, &ZerobusError{Message: "empty data", IsRetryable: false}
-	}
-
 	// Pin the data to prevent GC from moving it while Rust reads it
 	var pinner runtime.Pinner
 	defer pinner.Unpin()
-
-	cData := (*C.uint8_t)(unsafe.SliceData(data))
-	pinner.Pin(cData)
+	cData, cLen := pinnedProtoRecord(data, &pinner)
 
 	var cres C.CResult
 	offset := C.zerobus_stream_ingest_proto_record(
 		(*C.CZerobusStream)(streamPtr),
 		cData,
-		C.size_t(len(data)),
+		cLen,
 		&cres,
 	)
 
@@ -804,21 +898,15 @@ func streamIngestJSONRecord(streamPtr unsafe.Pointer, jsonData string) (int64, e
 // streamIngestProtoRecordNowait ingests a protobuf record without waiting (fire-and-forget).
 // Returns immediately; ingestion errors are silently ignored by the background task.
 func streamIngestProtoRecordNowait(streamPtr unsafe.Pointer, data []byte) error {
-	if len(data) == 0 {
-		return &ZerobusError{Message: "empty data", IsRetryable: false}
-	}
-
 	var pinner runtime.Pinner
 	defer pinner.Unpin()
-
-	cData := (*C.uint8_t)(unsafe.SliceData(data))
-	pinner.Pin(cData)
+	cData, cLen := pinnedProtoRecord(data, &pinner)
 
 	var cres C.CResult
 	C.zerobus_stream_ingest_proto_record_nowait(
 		(*C.CZerobusStream)(streamPtr),
 		cData,
-		C.size_t(len(data)),
+		cLen,
 		&cres,
 	)
 
@@ -1125,4 +1213,402 @@ func streamClose(streamPtr unsafe.Pointer) error {
 	}
 
 	return nil
+}
+
+// persistentIngestProtoRecord ingests a protobuf record
+// Returns the offset directly
+func persistentIngestProtoRecord(streamPtr unsafe.Pointer, data []byte) (int64, error) {
+	// Pin the data to prevent GC from moving it while Rust reads it
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
+	cData, cLen := pinnedProtoRecord(data, &pinner)
+
+	var cres C.CResult
+	offset := C.zerobus_persistent_stream_ingest_proto_record(
+		(*C.CZerobusPersistentStream)(streamPtr),
+		cData,
+		cLen,
+		&cres,
+	)
+
+	if offset < 0 {
+		return -1, ffiResult(cres)
+	}
+
+	return int64(offset), nil
+}
+
+// persistentIngestJSONRecord ingests a JSON record
+// Returns the offset directly
+func persistentIngestJSONRecord(streamPtr unsafe.Pointer, jsonData string) (int64, error) {
+	cJSON := C.CString(jsonData)
+	defer C.free(unsafe.Pointer(cJSON))
+
+	var cres C.CResult
+	offset := C.zerobus_persistent_stream_ingest_json_record(
+		(*C.CZerobusPersistentStream)(streamPtr),
+		cJSON,
+		&cres,
+	)
+
+	if offset < 0 {
+		return -1, ffiResult(cres)
+	}
+
+	return int64(offset), nil
+}
+
+// persistentIngestProtoRecords ingests a batch of protobuf records
+func persistentIngestProtoRecords(streamPtr unsafe.Pointer, records [][]byte) (int64, error) {
+	if len(records) == 0 {
+		return -1, nil // Return special value for empty batch
+	}
+
+	// Allocate pointer and length arrays in C memory so they are invisible to
+	// the Go GC: no pinning needed for the arrays themselves, and no Go heap
+	// allocation pressure per call (issue #271).
+	ptrSize := C.size_t(unsafe.Sizeof((*C.uint8_t)(nil)))
+	lenSize := C.size_t(unsafe.Sizeof(C.size_t(0)))
+	n := C.size_t(len(records))
+
+	cPtrArray := C.calloc(n, ptrSize)
+	if cPtrArray == nil {
+		return -1, &ZerobusError{Message: "out of memory allocating record pointer array", IsRetryable: false}
+	}
+	defer C.free(cPtrArray)
+
+	cLenArray := C.calloc(n, lenSize)
+	if cLenArray == nil {
+		return -1, &ZerobusError{Message: "out of memory allocating record length array", IsRetryable: false}
+	}
+	defer C.free(cLenArray)
+
+	recordPtrs := (*[1 << 30]*C.uint8_t)(cPtrArray)[:len(records):len(records)]
+	recordLens := (*[1 << 30]C.size_t)(cLenArray)[:len(records):len(records)]
+
+	// The record data itself lives in caller-owned Go []byte slices and must
+	// be pinned so the GC does not move it while Rust reads it.
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
+
+	for i, record := range records {
+		if len(record) > 0 {
+			ptr := (*C.uint8_t)(unsafe.SliceData(records[i]))
+			pinner.Pin(ptr)
+			recordPtrs[i] = ptr
+			recordLens[i] = C.size_t(len(record))
+		}
+	}
+
+	var cres C.CResult
+	offset := C.zerobus_persistent_stream_ingest_proto_records(
+		(*C.CZerobusPersistentStream)(streamPtr),
+		(**C.uint8_t)(cPtrArray),
+		(*C.size_t)(cLenArray),
+		n,
+		&cres,
+	)
+
+	if offset == -2 {
+		return -1, nil // Empty batch
+	}
+	if offset < 0 {
+		return -1, ffiResult(cres)
+	}
+
+	return int64(offset), nil
+}
+
+// persistentIngestJSONRecords ingests a batch of JSON records
+func persistentIngestJSONRecords(streamPtr unsafe.Pointer, records []string) (int64, error) {
+	if len(records) == 0 {
+		return -1, nil // Return special value for empty batch
+	}
+
+	// Allocate the pointer array in C memory so it is invisible to the Go GC:
+	// no pinning needed, and no Go heap allocation pressure per call.
+	ptrSize := C.size_t(unsafe.Sizeof((*C.char)(nil)))
+	cPtrArray := C.malloc(C.size_t(len(records)) * ptrSize)
+	if cPtrArray == nil {
+		return -1, &ZerobusError{Message: "out of memory allocating C string array", IsRetryable: false}
+	}
+	defer C.free(cPtrArray)
+
+	// View the C allocation as a slice for convenient indexing.
+	cStrings := (*[1 << 30]*C.char)(cPtrArray)[:len(records):len(records)]
+
+	// Convert each Go string to a C string. Free them all in a single deferred
+	// closure — one defer record regardless of batch size, avoiding the
+	// per-element defer accumulation that caused GC pressure (issue #271).
+	for i, record := range records {
+		cStrings[i] = C.CString(record)
+	}
+	defer func() {
+		for _, cStr := range cStrings {
+			if cStr != nil {
+				C.free(unsafe.Pointer(cStr))
+			}
+		}
+	}()
+
+	var cres C.CResult
+	offset := C.zerobus_persistent_stream_ingest_json_records(
+		(*C.CZerobusPersistentStream)(streamPtr),
+		(**C.char)(cPtrArray),
+		C.size_t(len(records)),
+		&cres,
+	)
+
+	if offset == -2 {
+		return -1, nil // Empty batch
+	}
+	if offset < 0 {
+		return -1, ffiResult(cres)
+	}
+
+	return int64(offset), nil
+}
+
+// sdkCreatePersistentStream opens a persistent stream with OAuth credentials.
+// A nil resumeStreamID creates a new stream. A non-nil one resumes that stream,
+// and the FFI rejects an empty value.
+func sdkCreatePersistentStream(
+	sdkPtr unsafe.Pointer,
+	tableName string,
+	descriptorProto []byte,
+	clientID string,
+	clientSecret string,
+	resumeStreamID *string,
+	options *StreamConfigurationOptions,
+) (unsafe.Pointer, error) {
+	cTableName := C.CString(tableName)
+	cClientID := C.CString(clientID)
+	cClientSecret := C.CString(clientSecret)
+	cResume := optionalCString(resumeStreamID)
+	defer freeCStrings(cTableName, cClientID, cClientSecret, cResume)
+
+	var cDescriptor *C.uint8_t
+	var descriptorLen C.size_t
+	var pinner runtime.Pinner
+
+	if len(descriptorProto) > 0 {
+		defer pinner.Unpin()
+		cDescriptor = (*C.uint8_t)(unsafe.SliceData(descriptorProto))
+		pinner.Pin(cDescriptor)
+		descriptorLen = C.size_t(len(descriptorProto))
+	}
+
+	cOpts := convertConfigToC(options)
+
+	var cres C.CResult
+	ptr := C.zerobus_sdk_create_persistent_stream(
+		(*C.CZerobusSdk)(sdkPtr),
+		cTableName,
+		cDescriptor,
+		descriptorLen,
+		cClientID,
+		cClientSecret,
+		cResume,
+		&cOpts,
+		&cres,
+	)
+
+	if ptr == nil {
+		return nil, ffiResult(cres)
+	}
+	return unsafe.Pointer(ptr), nil
+}
+
+// sdkCreatePersistentStreamWithHeadersProvider opens a persistent stream with a
+// custom headers provider. A nil resumeStreamID creates a new stream.
+func sdkCreatePersistentStreamWithHeadersProvider(
+	sdkPtr unsafe.Pointer,
+	tableName string,
+	descriptorProto []byte,
+	headersProvider HeadersProvider,
+	resumeStreamID *string,
+	options *StreamConfigurationOptions,
+) (unsafe.Pointer, error) {
+	cTableName := C.CString(tableName)
+	cResume := optionalCString(resumeStreamID)
+	defer freeCStrings(cTableName, cResume)
+
+	var cDescriptor *C.uint8_t
+	var descriptorLen C.size_t
+	var pinner runtime.Pinner
+
+	if len(descriptorProto) > 0 {
+		defer pinner.Unpin()
+		cDescriptor = (*C.uint8_t)(unsafe.SliceData(descriptorProto))
+		pinner.Pin(cDescriptor)
+		descriptorLen = C.size_t(len(descriptorProto))
+	}
+
+	// The FFI owns the handle from this call on and releases it on every path,
+	// including failure. Do not delete it here.
+	handle := newHeadersProviderHandle(headersProvider)
+
+	cOpts := convertConfigToC(options)
+
+	var cres C.CResult
+	ptr := C.createPersistentStreamWithHeadersProvider(
+		(*C.CZerobusSdk)(sdkPtr),
+		cTableName,
+		cDescriptor,
+		descriptorLen,
+		handle,
+		cResume,
+		&cOpts,
+		&cres,
+	)
+
+	if ptr == nil {
+		return nil, ffiResult(cres)
+	}
+	return unsafe.Pointer(ptr), nil
+}
+
+// optionalCString copies s into a new C string that the caller frees with
+// freeCStrings. It returns nil for a nil s, which the FFI reads as "no resume".
+func optionalCString(s *string) *C.char {
+	if s == nil {
+		return nil
+	}
+	return C.CString(*s)
+}
+
+// persistentStreamID returns the durable stream ID. The FFI owns the string,
+// so the Go side copies it.
+func persistentStreamID(streamPtr unsafe.Pointer) string {
+	id := C.zerobus_persistent_stream_id((*C.CZerobusPersistentStream)(streamPtr))
+	if id == nil {
+		return ""
+	}
+	return C.GoString(id)
+}
+
+// persistentResumeWatermark returns the committed offset captured at open, and
+// whether one exists.
+func persistentResumeWatermark(streamPtr unsafe.Pointer) (int64, bool) {
+	var out C.int64_t
+	if !C.zerobus_persistent_stream_resume_watermark((*C.CZerobusPersistentStream)(streamPtr), &out) {
+		return 0, false
+	}
+	return int64(out), true
+}
+
+// persistentWaitForOffset waits for the server to acknowledge offset.
+func persistentWaitForOffset(streamPtr unsafe.Pointer, offset int64) error {
+	var cres C.CResult
+	success := C.zerobus_persistent_stream_wait_for_offset(
+		(*C.CZerobusPersistentStream)(streamPtr),
+		C.int64_t(offset),
+		&cres,
+	)
+	if !success {
+		return ffiResult(cres)
+	}
+	return nil
+}
+
+// persistentFlush waits until every pending record is acknowledged.
+func persistentFlush(streamPtr unsafe.Pointer) error {
+	var cres C.CResult
+	if !C.zerobus_persistent_stream_flush((*C.CZerobusPersistentStream)(streamPtr), &cres) {
+		return ffiResult(cres)
+	}
+	return nil
+}
+
+// persistentIsClosed reports whether close has started or finished.
+func persistentIsClosed(streamPtr unsafe.Pointer) bool {
+	return bool(C.zerobus_persistent_stream_is_closed((*C.CZerobusPersistentStream)(streamPtr)))
+}
+
+// persistentClose flushes and closes the stream. The handle stays valid until
+// persistentFree.
+func persistentClose(streamPtr unsafe.Pointer) error {
+	var cres C.CResult
+	if !C.zerobus_persistent_stream_close((*C.CZerobusPersistentStream)(streamPtr), &cres) {
+		return ffiResult(cres)
+	}
+	return nil
+}
+
+// persistentFree releases the native handle.
+func persistentFree(streamPtr unsafe.Pointer) {
+	if streamPtr != nil {
+		C.zerobus_persistent_stream_free((*C.CZerobusPersistentStream)(streamPtr))
+	}
+}
+
+// protoSchemaFromUCJSON builds a native protobuf schema from Unity Catalog
+// table metadata JSON. Free the handle with protoSchemaFree.
+func protoSchemaFromUCJSON(ucTableJSON string) (unsafe.Pointer, error) {
+	cJSON, err := cStringNoNUL(ucTableJSON, "Unity Catalog table JSON")
+	if err != nil {
+		return nil, err
+	}
+	defer C.free(unsafe.Pointer(cJSON))
+
+	var cres C.CResult
+	ptr := C.zerobus_proto_schema_from_uc_json(cJSON, &cres)
+	if ptr == nil {
+		if err := ffiResult(cres); err != nil {
+			return nil, err
+		}
+		return nil, &ZerobusError{Message: "failed to build proto schema from Unity Catalog JSON", IsRetryable: false}
+	}
+	return unsafe.Pointer(ptr), nil
+}
+
+// protoSchemaDescriptorBytes copies the serialized DescriptorProto out of the
+// native schema, which owns the original.
+func protoSchemaDescriptorBytes(schemaPtr unsafe.Pointer) []byte {
+	var n C.uintptr_t
+	data := C.zerobus_proto_schema_descriptor_bytes((*C.CZerobusProtoSchema)(schemaPtr), &n)
+	if data == nil || n == 0 {
+		return nil
+	}
+	return C.GoBytes(unsafe.Pointer(data), C.int(n))
+}
+
+// protoSchemaEncodeJSON encodes one JSON record to protobuf bytes, copied into
+// Go memory. The FFI buffer is freed before returning.
+func protoSchemaEncodeJSON(schemaPtr unsafe.Pointer, recordJSON string) ([]byte, error) {
+	cJSON, err := cStringNoNUL(recordJSON, "JSON record")
+	if err != nil {
+		return nil, err
+	}
+	defer C.free(unsafe.Pointer(cJSON))
+
+	var data *C.uint8_t
+	var n C.uintptr_t
+	var cres C.CResult
+	ok := C.zerobus_proto_schema_encode_json((*C.CZerobusProtoSchema)(schemaPtr), cJSON, &data, &n, &cres)
+	if !ok {
+		if err := ffiResult(cres); err != nil {
+			return nil, err
+		}
+		return nil, &ZerobusError{Message: "failed to encode JSON record", IsRetryable: false}
+	}
+	// An all-default record encodes to zero bytes, and its buffer must still be freed.
+	defer C.zerobus_free_proto_bytes(data, n)
+	return C.GoBytes(unsafe.Pointer(data), C.int(n)), nil
+}
+
+// protoSchemaFree releases a native protobuf schema.
+func protoSchemaFree(schemaPtr unsafe.Pointer) {
+	if schemaPtr != nil {
+		C.zerobus_proto_schema_free((*C.CZerobusProtoSchema)(schemaPtr))
+	}
+}
+
+// cStringNoNUL is C.CString for input that must reach the FFI whole. C.CString
+// would end the string at a NUL byte and pass on only its prefix.
+func cStringNoNUL(s, what string) (*C.char, error) {
+	if strings.IndexByte(s, 0) >= 0 {
+		return nil, &ZerobusError{Message: what + " contains a NUL byte", IsRetryable: false}
+	}
+	return C.CString(s), nil
 }

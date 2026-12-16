@@ -174,8 +174,11 @@ pub async fn fetch_uc_table_schema(
 /// Invalid input fails before anything is sent, with
 /// [`ZerobusError::InvalidTableName`], [`ZerobusError::InvalidUCEndpointError`],
 /// or [`ZerobusError::InvalidArgument`] as for [`fetch_uc_table_schema`]. A
-/// failed token request returns [`ZerobusError::TokenFetchError`] (retryable)
-/// or [`ZerobusError::InvalidUCTokenError`], as the SDK's other OAuth paths do.
+/// failed token request returns [`ZerobusError::TokenFetchError`] (retryable),
+/// [`ZerobusError::TokenTemporarilyUnavailable`] (retryable, carries a
+/// `Retry-After` hint for a 408 or 429), or
+/// [`ZerobusError::InvalidUCTokenError`], as the SDK's other OAuth paths do.
+/// This function performs one attempt; it never retries.
 pub async fn fetch_uc_read_token(
     workspace_url: &str,
     table_name: &str,

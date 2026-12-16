@@ -82,6 +82,18 @@
 //	    options,
 //	)
 //
+// To authenticate with a Databricks personal access token instead (Private
+// Preview; requires server-side enablement and a PAT with the `zerobus` API
+// scope; not available for Arrow Flight streams), build with
+// `-tags zerobus_pat`. CreateStreamWithPersonalAccessToken exists only in
+// builds with that tag:
+//
+//	stream, err := sdk.CreateStreamWithPersonalAccessToken(
+//	    tableProps,
+//	    os.Getenv("DATABRICKS_TOKEN"),
+//	    options,
+//	)
+//
 // For custom authentication, implement the HeadersProvider interface:
 //
 //	type CustomAuth struct{}
@@ -271,6 +283,7 @@ func newZerobusSdk(
 // Free explicitly releases resources associated with the SDK.
 // The SDK cannot be used after calling Free().
 // Note: This is automatically called by the garbage collector, but can be called explicitly for deterministic cleanup.
+// Free must not run concurrently with other ZerobusSdk methods.
 func (s *ZerobusSdk) Free() {
 	if s.ptr != nil {
 		sdkFree(s.ptr)
@@ -917,7 +930,11 @@ func (st *ZerobusStream) Flush() error {
 //
 // Returns an error if:
 //   - Flush fails
+//   - A stream failure already closed the stream while records were unacknowledged
 //   - Unable to close the gRPC connection
+//
+// A deferred Close drops its error, so call Flush and check its error to confirm that
+// every record was acknowledged.
 //
 // Example:
 //

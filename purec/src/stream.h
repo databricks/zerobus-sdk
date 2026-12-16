@@ -18,6 +18,10 @@ typedef struct zb_stream_config {
     uint64_t recovery_timeout_ms;
     uint64_t recovery_backoff_ms;
     uint32_t recovery_retries;
+    /* The retries of the first open, when set; unset means recovery_retries
+     * with recovery on and none with it off. See zb_first_open_retries. */
+    bool has_create_retries;
+    uint32_t create_retries;
     uint64_t server_lack_of_ack_timeout_ms;
     uint64_t flush_timeout_ms;
     uint64_t stream_paused_max_wait_time_ms;
@@ -32,11 +36,24 @@ static const zb_stream_config_t zb_stream_config_default = {
     .recovery_timeout_ms = 15000,
     .recovery_backoff_ms = 2000,
     .recovery_retries = 4,
+    .has_create_retries = false,
+    .create_retries = 0,
     .server_lack_of_ack_timeout_ms = 60000,
     .flush_timeout_ms = 300000,
     .stream_paused_max_wait_time_ms = UINT64_MAX,
     .max_ingest_payload_bytes = 10u * 1024u * 1024u - 64u * 1024u,
 };
+
+/* Retries for the first open, before the stream is established: create
+ * retries when set, else recovery_retries with recovery on, else none. The
+ * reconnects after a lost stream don't use it. */
+static inline uint32_t zb_first_open_retries(const zb_stream_config_t *config)
+{
+    if (config->has_create_retries) {
+        return config->create_retries;
+    }
+    return config->recovery ? config->recovery_retries : 0;
+}
 
 struct zerobus_stream {
     zerobus_sdk_t *sdk; /* owned reference */
