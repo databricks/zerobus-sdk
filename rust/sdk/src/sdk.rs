@@ -283,8 +283,21 @@ impl ZerobusSdk {
                 }
 
                 for batch in batches {
-                    let ack = new_stream.ingest_internal(batch).await?;
-                    tokio::spawn(ack);
+                    match new_stream.ingest_internal(batch).await {
+                        Ok(ack) => {
+                            tokio::spawn(ack);
+                        }
+                        Err(enqueue_error) => {
+                            // A replay enqueue can race the replacement's own failure: once its
+                            // supervisor marks it closed, `check_open` returns a generic retryable
+                            // `StreamClosedError` that masks the real (possibly terminal) cause.
+                            // Prefer the published cause so the caller sees the true verdict.
+                            return Err(new_stream
+                                .published_error()
+                                .await
+                                .unwrap_or(enqueue_error));
+                        }
+                    }
                 }
 
                 Ok(new_stream)
@@ -373,7 +386,12 @@ impl ZerobusSdk {
                 );
 
                 for batch in batches {
-                    let _offset = new_stream.ingest_batch(batch).await?;
+                    if let Err(enqueue_error) = new_stream.ingest_batch(batch).await {
+                        // Same masking as the gRPC path: a replay that fails after the
+                        // replacement closed gets a generic retryable error. terminal_error()
+                        // surfaces the real (possibly terminal) cause.
+                        return Err(new_stream.terminal_error().await.unwrap_or(enqueue_error));
+                    }
                 }
 
                 Ok(new_stream)

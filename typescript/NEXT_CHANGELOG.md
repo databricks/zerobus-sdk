@@ -72,6 +72,14 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `flush()` and `waitForOffset()` on a failing stream now
+  reject with the stream's real error instead of a generic retryable "Stream closed" error, so
+  a terminal cause has `isRetryable: false`.
+- Behavior change (no API change): when a replayed record fails during recovery,
+  `recreateStream()` now rejects with the replacement stream's real error instead of a
+  generic retryable "Stream closed" error, so a terminal cause has `isRetryable: false`. The
+  Arrow Flight recovery path is fixed the same way.
+
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.
@@ -98,6 +106,12 @@
 
 ### Documentation
 
+- Added a stream-recovery example (`examples/json/recovery.ts`) with an `ingestWithRecovery()`
+  helper that recovers a failed stream with `recreateStream()`, verified end-to-end against a
+  mock gRPC server in `test/recovery.test.ts`. A thrown error with `isRetryable` false is
+  terminal (fix the cause); a thrown retryable error means the batch is unconfirmed — some or
+  all of it may already be durable, so re-run only if your writes are idempotent. The main
+  README's Error Handling section links to it.
 - Documented the GCP workspace URL and Zerobus endpoint formats. The formats for
   AWS, Azure, and GCP now live in one [connection URL
   table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id),

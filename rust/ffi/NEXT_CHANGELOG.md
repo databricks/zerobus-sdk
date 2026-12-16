@@ -70,6 +70,13 @@
   only after every other call on the handle has returned. A `*_nowait` ingest
   counts as running until its background task ends, and nothing signals that,
   so do not close while one may still run.
+- Behavior change (no API change): `zerobus_stream_flush` and `zerobus_stream_wait_for_offset`
+  on a failing stream now return the stream's real error instead of a generic retryable
+  `StreamClosedError`, so a terminal cause has `CResult.is_retryable == false`.
+- Behavior change (no API change): when a replayed record fails during recovery,
+  `zerobus_sdk_recreate_stream[_async]` now returns the replacement stream's real error
+  instead of a generic retryable "Stream closed" error, so a terminal cause has
+  `CResult.is_retryable == false`.
 
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one

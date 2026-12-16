@@ -925,6 +925,10 @@ try {
 }
 ```
 
+For a complete, unit-tested recover-and-replay helper that reads `isRetryable`, recovers a
+failed stream on a fresh one, and re-sends the records the loop never reached, see
+[`examples/json/recovery.ts`](examples/json/recovery.ts).
+
 **Best Practices:**
 - **Rely on automatic recovery** (default): The SDK will automatically retry transient failures
 - **Use `recreateStream()` for permanent failures**: Automatically recovers all unacknowledged batches

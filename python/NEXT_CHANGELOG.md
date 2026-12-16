@@ -43,6 +43,14 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `flush()` and `wait_for_offset()` on a failing stream now
+  raise the stream's real error instead of a generic retryable "Stream closed" error, so a
+  terminal cause raises `NonRetriableException`.
+- Behavior change (no API change): when a replayed record fails during recovery,
+  `recreate_stream()` now raises the replacement stream's real error instead of a generic
+  retryable "Stream closed" error, so a terminal cause raises `NonRetriableException`. The
+  Arrow Flight recovery path is fixed the same way.
+
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.
