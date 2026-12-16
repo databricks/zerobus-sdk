@@ -3,7 +3,7 @@ use std::sync::Arc;
 use arrow_array::{Int64Array, RecordBatch};
 use databricks_zerobus_ingest_sdk::{MessageId, NoTlsConfig, ZerobusError, ZerobusSdk};
 
-use crate::mock_arrow_flight::{start_mock_flight_server, MockFlightResponse};
+use crate::scripted::{start_mock_flight_server, MockFlightResponse};
 use crate::utils::{
     create_test_arrow_schema, create_test_record_batch, record_batch_to_ipc_bytes,
     BinaryHeadersProvider, TestHeadersProvider,
@@ -152,7 +152,7 @@ async fn standalone_capacity_wait_rejects_when_close_starts() {
     server
         .inject_responses(
             TABLE,
-            vec![crate::mock_arrow_flight::MockFlightResponse::HoldResponseAfterRequestEof],
+            vec![crate::scripted::MockFlightResponse::HoldResponseAfterRequestEof],
         )
         .await;
     let sdk = sdk(endpoint);
