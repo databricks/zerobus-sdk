@@ -1,5 +1,3 @@
-#[allow(dead_code)]
-mod mock_arrow_flight;
 mod utils;
 
 use std::sync::Arc;
@@ -10,9 +8,9 @@ use databricks_zerobus_ingest_sdk::{
     ZerobusStream,
 };
 use tracing::info;
-use zerobus_test_support::mock_grpc::{start_mock_server, MockResponse, MockResponseGate};
+use zerobus_test_support::flight::scripted::{start_mock_flight_server, MockFlightResponse};
+use zerobus_test_support::grpc::{start_mock_server, MockResponse, MockResponseGate};
 
-use crate::mock_arrow_flight::{start_mock_flight_server, MockFlightResponse};
 use crate::utils::{
     create_test_arrow_schema, create_test_descriptor_proto, create_test_record_batch,
     setup_tracing, TestHeadersProvider,
