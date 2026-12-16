@@ -90,10 +90,14 @@ class TestPersonalAccessToken:
         assert PersonalAccessToken(TOKEN).token == TOKEN
         assert PersonalAccessToken(token=TOKEN).token == TOKEN
 
-    @pytest.mark.parametrize("bad", ["", None, b"dapi-bytes", 123])
+    @pytest.mark.parametrize("bad", ["", " ", "\t\r\n", None, b"dapi-bytes", 123])
     def test_rejects_empty_or_non_string_token(self, bad):
         with pytest.raises(ValueError):
             PersonalAccessToken(bad)
+
+    def test_keeps_surrounding_whitespace(self):
+        # Only the check strips the token, as in the Rust core.
+        assert PersonalAccessToken(f" {TOKEN}\t").token == f" {TOKEN}\t"
 
     def test_rejection_does_not_echo_the_value(self):
         with pytest.raises(ValueError) as info:
@@ -179,8 +183,9 @@ class TestNativeCreateStreamPat:
             )
         assert TOKEN not in str(info.value)
 
-    def test_core_rejects_empty_token_as_non_retriable(self):
+    @pytest.mark.parametrize("token", ["", " ", "\t\r\n"])
+    def test_core_rejects_empty_token_as_non_retriable(self, token):
         # Bypasses the Python check to confirm the Rust core guards an empty token too.
         sdk = core.sync.ZerobusSdk(LOCAL_REFUSED, LOCAL_REFUSED)
-        with pytest.raises(NonRetriableException):
-            sdk.create_stream_pat(_props(), "", NO_RECOVERY)
+        with pytest.raises(NonRetriableException, match="personal access token must not be empty"):
+            sdk.create_stream_pat(_props(), token, NO_RECOVERY)

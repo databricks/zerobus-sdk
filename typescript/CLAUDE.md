@@ -68,7 +68,7 @@ NAPI-RS bridges Rust types to JavaScript with automatic type conversions. Key co
     protobuf message (calls encode, passes bytes), plain objects → JSON.stringify'd.
   - Avro streams: `Buffer` → Avro datum. Record objects are encoded to bytes JS-side (by the
     wrapper, via `avsc`) before they reach the native binding — the native layer only sees bytes.
-- **Error mapping**: `ZerobusError` struct with `message` and `isRetryable` fields, thrown as JS exceptions.
+- **Error mapping**: native ingest callbacks set `code` and `isRetryable` on the thrown error; cold async-fn methods prefix the message with a `ZBRETRYABLE:` marker that `wrapper.js` decodes into `isRetryable`.
 
 ## Breaking change rules
 

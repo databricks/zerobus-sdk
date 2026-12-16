@@ -74,6 +74,7 @@
     "build:proto": "mkdir -p examples/generated && pbjs -t static-module -w commonjs -o examples/generated/air_quality.js schemas/air_quality.proto && pbts -o examples/generated/air_quality.d.ts examples/generated/air_quality.js && protoc --descriptor_set_out=schemas/air_quality_descriptor.pb --include_imports schemas/air_quality.proto",
     "test": "tsx --test test/unit.test.ts test/integration.test.ts",
     "test:unit": "tsx --test test/unit.test.ts",
+    "test:native-ingest": "tsx --test test/native-ingest.test.ts",
     "test:integration": "tsx --test test/integration.test.ts",
     "universal": "napi universal",
     "version": "napi version",

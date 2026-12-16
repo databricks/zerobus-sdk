@@ -7,8 +7,10 @@
 # Every example reads its connection settings from the environment
 # (ZEROBUS_SERVER_ENDPOINT, DATABRICKS_WORKSPACE_URL, ZEROBUS_TABLE_NAME,
 # DATABRICKS_CLIENT_ID, DATABRICKS_CLIENT_SECRET); the proto examples additionally
-# read the Unity Catalog table metadata JSON (ZEROBUS_UC_TABLE_JSON). See each
-# file's header for the variables it expects and a sample invocation.
+# read the Unity Catalog table metadata JSON (ZEROBUS_UC_TABLE_JSON). json_pat
+# reads only ZEROBUS_SERVER_ENDPOINT, ZEROBUS_TABLE_NAME and DATABRICKS_TOKEN; it
+# builds with ZEROBUS_PAT_AUTH off too, but then fails at stream creation. See
+# each file's header for the variables it expects and a sample invocation.
 #
 # The JSON and proto examples need no protobuf toolchain: the proto examples use
 # dynamic ProtoSchema::from_uc_json(), which builds the descriptor at runtime.
@@ -24,6 +26,9 @@ target_link_libraries(json_single PRIVATE zerobus::zerobus)
 add_executable(json_batch json/batch.cpp)
 target_link_libraries(json_batch PRIVATE zerobus::zerobus)
 
+add_executable(json_pat json/pat.cpp)
+target_link_libraries(json_pat PRIVATE zerobus::zerobus)
+
 # ---------------------------------------------------------------------------
 # Protocol Buffers examples (dynamic schema — no protoc required)
 # ---------------------------------------------------------------------------
@@ -36,6 +41,7 @@ target_link_libraries(proto_batch PRIVATE zerobus::zerobus)
 if(DEFINED ZEROBUS_FFI_BUILD_TARGET)
   add_dependencies(json_single ${ZEROBUS_FFI_BUILD_TARGET})
   add_dependencies(json_batch ${ZEROBUS_FFI_BUILD_TARGET})
+  add_dependencies(json_pat ${ZEROBUS_FFI_BUILD_TARGET})
   add_dependencies(proto_single ${ZEROBUS_FFI_BUILD_TARGET})
   add_dependencies(proto_batch ${ZEROBUS_FFI_BUILD_TARGET})
 endif()

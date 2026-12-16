@@ -15,8 +15,10 @@ import json
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
+from zerobus_test_runner.capability import needs_preencoded
 from zerobus_test_runner.clients import DEFAULT_RPC_TIMEOUT_S, SdkFault
 from zerobus_test_runner.data.schemas import load_schema
+from zerobus_test_runner.proto_encode import ProtoEncoder
 from zerobus_test_runner.scenario import (
     AwaitWrite,
     Close,
@@ -46,13 +48,17 @@ class Check:
 class Executor:
     """Walks a recorded step list for one concrete (sdk, transport, format)."""
 
-    def __init__(self, *, harness, mock, transport: str, fmt: str, server_endpoint: str):
+    def __init__(self, *, harness, mock, sdk: str, transport: str, fmt: str, server_endpoint: str):
         self._h = harness
         self._m = mock
+        self._sdk = sdk
         self._transport = transport
         self._fmt = fmt
         self._endpoint = server_endpoint
         self._streams: dict[int, str] = {}  # StreamRef.index -> harness stream id
+        # StreamRef.index -> encoder, present only for a stream whose SDK needs pre-encoded records
+        # (see needs_preencoded). The orchestrator encodes and the harness forwards the bytes.
+        self._encoders: dict[int, ProtoEncoder] = {}
         self._offsets: dict[int, int] = {}  # id(RecordRef) -> offset
         self._closed: set[int] = set()  # StreamRef.index values the scenario closed
         self._terminal_expected: set[int] = set()
@@ -97,18 +103,32 @@ class Executor:
                     self._checks.append(Check(f"stream@{step.out.index} created", passed=False, actual=fault.message))
                     return
                 self._streams[step.out.index] = sid
+                if needs_preencoded(self._sdk, self._transport, self._fmt):
+                    self._encoders[step.out.index] = ProtoEncoder(art.file_descriptor_proto_bytes)
             case Ingest():
                 if self._dead(step.stream.index):
                     return
-                off, fault = await self._h.ingest_record(self._stream(step.stream), self._json(step.record))
+                enc = self._encoders.get(step.stream.index)
+                if enc is not None:
+                    off, fault = await self._h.ingest_record(
+                        self._stream(step.stream), record_bytes=enc.encode(step.record)
+                    )
+                else:
+                    off, fault = await self._h.ingest_record(self._stream(step.stream), self._json(step.record))
                 if self._record_fault(step.stream.index, fault):
                     return
                 self._offsets[id(step.out)] = off
             case IngestMany():
                 if self._dead(step.stream.index):
                     return
-                payloads = [self._json(r) for r in step.records]
-                offset, fault = await self._h.ingest_records(self._stream(step.stream), payloads)
+                enc = self._encoders.get(step.stream.index)
+                if enc is not None:
+                    offset, fault = await self._h.ingest_records(
+                        self._stream(step.stream), records_bytes=[enc.encode(r) for r in step.records]
+                    )
+                else:
+                    payloads = [self._json(r) for r in step.records]
+                    offset, fault = await self._h.ingest_records(self._stream(step.stream), payloads)
                 if self._record_fault(step.stream.index, fault):
                     return
                 self._offsets[id(step.out)] = offset

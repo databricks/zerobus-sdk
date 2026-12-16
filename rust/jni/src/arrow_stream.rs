@@ -3,6 +3,8 @@
 //! This module provides JNI functions for Arrow Flight stream operations including
 //! batch ingestion, acknowledgment waiting, flushing, and closing.
 
+#![allow(non_snake_case)]
+
 use crate::class_cache::{as_jclass, get_class_cache};
 use crate::errors::{guard, guard_or, throw_from_zerobus_error, throw_zerobus_exception};
 use crate::runtime::block_on;
@@ -64,7 +66,6 @@ async fn close_native_stream(
 /// ```java
 /// private static native void nativeDestroy(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusArrowStream_nativeDestroy<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -90,7 +91,6 @@ fn native_destroy<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: 
 /// ```java
 /// private native long nativeIngestBatch(long handle, byte[] batchData);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusArrowStream_nativeIngestBatch<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -176,7 +176,6 @@ fn native_ingest_batch<'local>(
 /// ```java
 /// private native void nativeWaitForOffset(long handle, long offset);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusArrowStream_nativeWaitForOffset<
     'local,
 >(
@@ -220,7 +219,6 @@ fn native_wait_for_offset<'local>(
 /// ```java
 /// private native void nativeFlush(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusArrowStream_nativeFlush<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -256,7 +254,6 @@ fn native_flush<'local>(mut env: JNIEnv<'local>, _obj: JObject<'local>, handle: 
 /// ```java
 /// private native void nativeClose(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusArrowStream_nativeClose<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -283,7 +280,6 @@ fn native_close<'local>(mut env: JNIEnv<'local>, _obj: JObject<'local>, handle: 
 /// ```java
 /// private native boolean nativeIsClosed(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusArrowStream_nativeIsClosed<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -322,7 +318,6 @@ fn native_is_closed<'local>(
 /// ```java
 /// private native String nativeGetTableName(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusArrowStream_nativeGetTableName<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -372,7 +367,6 @@ fn native_get_table_name<'local>(
 /// ```java
 /// private native List<byte[]> nativeGetUnackedBatches(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusArrowStream_nativeGetUnackedBatches<
     'local,
 >(

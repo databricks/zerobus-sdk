@@ -82,6 +82,18 @@
 //	    options,
 //	)
 //
+// To authenticate with a Databricks personal access token instead (Private
+// Preview; requires server-side enablement and a PAT with the `zerobus` API
+// scope; not available for Arrow Flight streams), build with
+// `-tags zerobus_pat`. CreateStreamWithPersonalAccessToken exists only in
+// builds with that tag:
+//
+//	stream, err := sdk.CreateStreamWithPersonalAccessToken(
+//	    tableProps,
+//	    os.Getenv("DATABRICKS_TOKEN"),
+//	    options,
+//	)
+//
 // For custom authentication, implement the HeadersProvider interface:
 //
 //	type CustomAuth struct{}

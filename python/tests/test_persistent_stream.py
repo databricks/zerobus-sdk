@@ -68,7 +68,7 @@ class TestBuilderValidation:
         assert builder._personal_access_token == PAT
         builder._native_args()
 
-    @pytest.mark.parametrize("bad", ["", None, 42])
+    @pytest.mark.parametrize("bad", ["", " ", None, 42])
     def test_personal_access_token_rejects_empty_or_non_string(self, sdk, bad):
         builder = sdk.persistent_stream_builder().table("c.s.t").json().oauth("id", "secret")
         with pytest.raises(ValueError, match="non-empty string"):

@@ -9,7 +9,7 @@
  * - Type widening: object vs string
  */
 
-import { ZerobusSdk, StreamConfigurationOptions, TableProperties, RecordType } from '../../index';
+import { ZerobusSdk, StreamConfigurationOptions, TableProperties, RecordType } from '../../wrapper';
 import { requiredEnv } from '../config';
 
 const SERVER_ENDPOINT = requiredEnv('ZEROBUS_SERVER_ENDPOINT');

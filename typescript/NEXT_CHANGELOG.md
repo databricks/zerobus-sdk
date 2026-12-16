@@ -6,6 +6,33 @@
 
 ### New Features and Improvements
 
+- Errors thrown by SDK calls (createStream, createStreamWithPersonalAccessToken, ingest, flush,
+  close, waitForOffset, getUnackedRecords, getUnackedBatches, recreateStream, getToken, and the
+  Arrow Flight equivalents) now carry a boolean
+  `isRetryable` alongside `message`, reflecting the Rust core's retryability verdict. A new
+  `ZerobusSdkError` type (an `Error` with an optional `isRetryable`) declares it:
+  ```typescript
+  import type { ZerobusSdkError } from '@databricks/zerobus-ingest-sdk';
+  try {
+    await stream.flush();
+  } catch (err) {
+    // A rejected flush() does not confirm durability: treat these records as unconfirmed.
+    if ((err as ZerobusSdkError).isRetryable) {
+      // On a failed stream, replay them with sdk.recreateStream(stream). A timeout can leave
+      // the stream active (see the README's Error Handling section).
+    }
+    throw err;
+  }
+  ```
+  `isRetryable` is `true` for a transient failure and `false` for a terminal one, such as an
+  authentication or invalid-argument error. It is `undefined` only for errors the binding raises
+  before the call reaches the core (argument and payload-shape checks, or a stream that `close()`
+  already released). Once a stream has failed, a later ingest on it also rejects with
+  `isRetryable: true`, so recover with `recreateStream()` rather than repeating the call on that
+  stream. A flush timeout can also leave the stream active; do not treat records as confirmed,
+  and see the README for recovery. Behavior change: cold-method errors from direct native
+  `index.js` imports now carry a `ZBRETRYABLE:<0|1> ` prefix. Import from the package entry point
+  for clean messages and `isRetryable`, or accept the marker in direct imports.
 - Arrow Flight streams now compress IPC payloads with ZSTD by default. Leaving
   `ArrowStreamConfigurationOptions.ipcCompression` unset now means `IpcCompressionType.Zstd`
   instead of no compression. To keep sending uncompressed payloads, set it to the new
@@ -81,10 +108,11 @@
 
 ### API Changes
 
+- Add the `ZerobusSdkError` type, an `Error` with an optional `isRetryable: boolean`, for rejections from SDK calls.
 - `IpcCompressionType` gains `None` (`-1`), which disables IPC compression.
 - Add `getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId)` and
   the `OAuthToken` class (`accessToken`, `expiresAt`), which `util.inspect` prints
   with the access token redacted.
 - Added `ZerobusSdk.createStreamWithPersonalAccessToken(tableProperties, token, options?)`,
-  returning a `ZerobusStream`. It rejects an empty token before connecting (Private
-  Preview, requires the `pat-auth` Cargo feature).
+  returning a `ZerobusStream`. It rejects an empty or whitespace-only token before
+  connecting (Private Preview, requires the `pat-auth` Cargo feature).

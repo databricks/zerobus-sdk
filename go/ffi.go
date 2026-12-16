@@ -344,6 +344,10 @@ import (
 	"unsafe"
 )
 
+// cResult lets a cgo file whose preamble does not declare CResult (pat.go)
+// hold one and pass it to the FFI as an opaque pointer.
+type cResult = C.CResult
+
 // ffiResult converts a C.CResult to a Go error
 func ffiResult(cres C.CResult) error {
 	if cres.success {

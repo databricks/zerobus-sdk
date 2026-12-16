@@ -90,6 +90,13 @@
   non-retryable `ZerobusError::InvalidArgument` when the IdP token supplier
   returns an empty or whitespace-only token. Before, the SDK sent an empty
   `subject_token` to the token endpoint.
+- `personal_access_token(...)` (`pat-auth`, Private Preview) on `StreamBuilder`,
+  `PersistentStreamBuilder` and `UnaryClientBuilder` now rejects a whitespace-only
+  token the way it rejects an empty one: `validate()` and the build methods fail
+  with a non-retryable `ZerobusError::InvalidArgument` ("personal access token must
+  not be empty") before connecting. Before, only an empty token was rejected there.
+  The SDK still does not trim the token it sends. A `PatHeadersProvider` passed to
+  `.headers_provider()` is not checked.
 - `build_arrow()` now rejects a token set with `.personal_access_token(...)`
   (`pat-auth`, Private Preview) with `ZerobusError::InvalidArgument` before
   connecting. PAT authentication is not available for Arrow Flight streams yet;
