@@ -18,15 +18,7 @@ public final class LegacyAbiProbeRunner {
     }
     try (URLClassLoader loader =
         new URLClassLoader(
-            urls.toArray(new URL[0]), ClassLoader.getSystemClassLoader().getParent()) {
-          @Override
-          protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-            if (name.equals("com.databricks.zerobus.NativeLogBridge")) {
-              throw new ClassNotFoundException(name);
-            }
-            return super.loadClass(name, resolve);
-          }
-        }) {
+            urls.toArray(new URL[0]), ClassLoader.getSystemClassLoader().getParent())) {
       Class<?> legacyLoader = loader.loadClass("com.databricks.zerobus.NativeLoader");
       try {
         legacyLoader.getMethod("load", String.class).invoke(null, args[1]);
@@ -34,7 +26,7 @@ public final class LegacyAbiProbeRunner {
       } catch (InvocationTargetException failure) {
         Throwable cause = failure.getCause();
         if (!(cause instanceof UnsatisfiedLinkError)
-            || !cause.getMessage().contains("ABI 5, expected 4")) {
+            || !cause.getMessage().contains("ABI 7, expected 6")) {
           throw new AssertionError("old ABI check did not receive a mismatch", cause);
         }
       }

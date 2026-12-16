@@ -8,18 +8,18 @@ import org.slf4j.LoggerFactory;
 /**
  * Forwards log events from the native Rust core to SLF4J.
  *
- * <p>Events are logged under {@value #ROOT_LOGGER}, followed by the Rust module path with {@code
- * ::} replaced by {@code .}. The crate prefix is dropped, so an event from {@code
+ * <p>Events are logged under the SDK package followed by {@code .core} and the Rust module path
+ * with {@code ::} replaced by {@code .}. The crate prefix is dropped, so an event from {@code
  * databricks_zerobus_ingest_sdk::stream::arrow} is logged as {@code
- * com.databricks.zerobus.core.stream.arrow}. The level of {@value #ROOT_LOGGER} decides which
- * events the native side forwards. DEBUG includes per-record events and is intended for
- * troubleshooting. The JNI layer's own module names share this namespace.
+ * com.databricks.zerobus.core.stream.arrow}. The level of the core logger decides which events the
+ * native side forwards. TRACE includes per-record events and is intended for troubleshooting. The
+ * JNI layer's own module names share this namespace.
  *
  * <p>The native side reads the level when the library loads and each time a {@link ZerobusSdk} is
  * created.
  */
 final class NativeLogBridge {
-  static final String ROOT_LOGGER = "com.databricks.zerobus.core";
+  static final String ROOT_LOGGER = NativeLogBridge.class.getPackage().getName() + ".core";
 
   private static final String FORWARDER_THREAD_NAME = "zerobus-native-log-forwarder";
 
@@ -38,7 +38,7 @@ final class NativeLogBridge {
     // Utility class.
   }
 
-  /** Reads the effective level of {@value #ROOT_LOGGER} and pushes it to the native side. */
+  /** Reads the effective core logger level and pushes it to the native side. */
   static void refreshLevel() {
     try {
       nativeSetLogLevel(levelOf(LoggerFactory.getLogger(ROOT_LOGGER)));

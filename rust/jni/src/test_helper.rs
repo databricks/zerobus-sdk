@@ -640,7 +640,6 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestRe
     })
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestIsDebugLogEnabled<
     'local,
 >(
@@ -657,7 +656,6 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestIs
     })
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestLogForwarderStarted<
     'local,
 >(
@@ -675,7 +673,6 @@ pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestLo
 
 /// Emits one core-style `tracing` event at `level` (1 error through 5 trace) on the calling
 /// thread, so tests can check the native-to-SLF4J path end to end.
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestEmitLog<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,

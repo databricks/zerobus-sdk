@@ -6,6 +6,8 @@
 //! drops the event before formatting, and the forwarder reports the drops. The forwarder
 //! ignores its own events, so they cannot re-enter the queue.
 
+#![allow(non_snake_case)]
+
 use std::cell::Cell;
 use std::fmt::{self, Debug, Write as _};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -26,7 +28,7 @@ use tracing::{Event, Level, Metadata, Subscriber};
 use tracing_subscriber::layer::{Context, Filter, Layer, SubscriberExt};
 use tracing_subscriber::Registry;
 
-use crate::class_cache::as_jclass;
+use crate::class_cache::{as_jclass, get_class_cache};
 use crate::errors::guard;
 use crate::runtime::get_jvm;
 
@@ -162,17 +164,10 @@ fn disable_failed_forwarder() {
 
 /// Installs forwarding under `LEVEL_UPDATE_LOCK` after Java verifies the ABI. A startup
 /// failure leaves forwarding disabled; a panic is caught by the JNI guard.
-fn install(env: &mut JNIEnv<'_>, bridge: &JClass<'_>) {
+fn install() {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
-        let bridge = match env.new_global_ref(bridge) {
-            Ok(bridge) => bridge,
-            Err(_) => {
-                let _ = env.exception_clear();
-                FORWARDER_FAILED.store(true, Ordering::Release);
-                return;
-            }
-        };
+        let bridge = get_class_cache().native_log_bridge_class.clone();
         let (sender, receiver) = mpsc::channel(QUEUE_CAPACITY);
         let dropped = Arc::new(AtomicU64::new(0));
         let forward_dropped = dropped.clone();
@@ -211,19 +206,18 @@ fn build_subscriber(
     )
 }
 
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeLogBridge_nativeSetLogLevel<'local>(
     env: JNIEnv<'local>,
-    class: JClass<'local>,
+    _class: JClass<'local>,
     level: jint,
 ) {
-    guard(env, |mut env| {
+    guard(env, |_env| {
         update_forwarding_level(
             &MAX_LEVEL,
             &LEVEL_UPDATE_LOCK,
             &FORWARDER_FAILED,
             level,
-            || install(&mut env, &class),
+            install,
             tracing::callsite::rebuild_interest_cache,
         );
     });

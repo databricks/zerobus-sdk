@@ -36,6 +36,8 @@ pub struct CachedClasses {
     pub encoded_batch_class: GlobalRef,
     /// The SDK's `CallbackExceptionLogger` class.
     pub callback_exception_logger_class: GlobalRef,
+    /// The SDK's `NativeLogBridge` class.
+    pub native_log_bridge_class: GlobalRef,
 }
 
 static CLASS_CACHE: OnceLock<CachedClasses> = OnceLock::new();
@@ -107,6 +109,7 @@ pub(crate) fn create_class_cache(
         array_list_class: load("java/util/ArrayList")?,
         encoded_batch_class: load(&sdk_class("EncodedBatch"))?,
         callback_exception_logger_class: load(&sdk_class("CallbackExceptionLogger"))?,
+        native_log_bridge_class: load(&sdk_class("NativeLogBridge"))?,
     })
 }
 

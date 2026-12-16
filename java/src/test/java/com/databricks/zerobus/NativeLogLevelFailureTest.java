@@ -33,7 +33,7 @@ class NativeLogLevelFailureTest {
   }
 
   @Test
-  void legacyAbiCheckDoesNotRequireLogBridge(@TempDir Path temp) throws Exception {
+  void legacyAbiCheckDoesNotInitializeLogBridge(@TempDir Path temp) throws Exception {
     assumeTrue(NativeLoader.isLoaded(), "Native library not available");
     URL library =
         NativeLoader.class.getResource(
@@ -49,12 +49,18 @@ class NativeLogLevelFailureTest {
         "package com.databricks.zerobus; public final class NativeLoader {"
             + "private static native int nativeAbiVersion();"
             + "public static void load(String path) { System.load(path); int actual = nativeAbiVersion();"
-            + "if (actual != 4) throw new UnsatisfiedLinkError(\"ABI \" + actual + \", expected 4\"); }}";
+            + "if (actual != 6) throw new UnsatisfiedLinkError(\"ABI \" + actual + \", expected 6\"); }}";
     Files.write(source, legacy.getBytes(StandardCharsets.UTF_8));
+    Path bridge = source.resolveSibling("NativeLogBridge.java");
+    String uninitializedBridge =
+        "package com.databricks.zerobus; final class NativeLogBridge {"
+            + "static { if (true) throw new AssertionError(\"bridge initialized during load\"); }"
+            + "private static native void nativeSetLogLevel(int level); }";
+    Files.write(bridge, uninitializedBridge.getBytes(StandardCharsets.UTF_8));
     assertEquals(
         0,
         ToolProvider.getSystemJavaCompiler()
-            .run(null, null, null, "-d", temp.toString(), source.toString()));
+            .run(null, null, null, "-d", temp.toString(), source.toString(), bridge.toString()));
     runChild(LegacyAbiProbeRunner.class, temp.toString(), Paths.get(library.toURI()).toString());
   }
 
