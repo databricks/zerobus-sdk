@@ -803,7 +803,9 @@ fn test_read_arrow_options_nonzero_reserved0_rejected() {
 }
 
 #[test]
-fn test_read_arrow_options_partial_padding_keeps_defaults() {
+fn test_read_arrow_options_partial_size_keeps_defaults() {
+    let dictionary = std::mem::offset_of!(CArrowStreamConfigurationOptions, dictionary_handling);
+    let reserved0 = std::mem::offset_of!(CArrowStreamConfigurationOptions, reserved0);
     for size in [
         ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
         ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE + 3,
@@ -813,11 +815,19 @@ fn test_read_arrow_options_partial_padding_keeps_defaults() {
             std::mem::offset_of!(CArrowStreamConfigurationOptions, max_inflight_batches),
             7_u64,
         );
+        // Markers in the fields past struct_size; the reader must not see them.
+        if dictionary >= size {
+            buf.set(dictionary, ZEROBUS_ARROW_DICTIONARY_DELTA);
+        }
+        if reserved0 >= size {
+            buf.set(reserved0, u32::MAX);
+        }
         let read = unsafe { read_arrow_stream_configuration_options(buf.as_options()) }
             .unwrap()
             .unwrap();
         assert_eq!(read.max_inflight_batches, 7);
         assert_eq!(read.dictionary_handling, ZEROBUS_ARROW_DICTIONARY_HYDRATE);
+        assert_eq!(read.reserved0, 0);
     }
 }
 
