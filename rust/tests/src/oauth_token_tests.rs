@@ -263,32 +263,43 @@ mod token_minting_and_caching_tests {
 
     #[tokio::test(start_paused = true)]
     async fn dead_on_arrival_refresh_falls_back_to_cached() {
-        run_with_paused_time_watchdog_timeout(async {
-            setup_tracing();
-            let (oauth, uc_url) = start_mock_oauth_server().await;
-            let refresh_armed = Arc::new(tokio::sync::Notify::new());
-            oauth.set_responses(vec![
-                MockTokenResponse::ok("token-1").with_expires_in(Some("6")),
-                MockTokenResponse::ok("token-2").with_expires_in(Some("1"))
-                    .with_delay(Duration::from_millis(1200)).signalling(&refresh_armed),
-            ]).await;
-            let provider = oauth_provider(uc_url);
-            let first = bearer_token(&provider.get_headers().await.unwrap());
-            tokio::time::advance(Duration::from_secs(4)).await;
-            let refresh = provider.get_headers();
-            tokio::pin!(refresh);
-            tokio::select! {
-                result = &mut refresh => panic!("refresh completed before the delayed reply: {result:?}"),
-                () = refresh_armed.notified() => {}
-            }
-            // The new token expires after 1 s from mint start; the seed still
-            // has 799 ms left when this delayed response arrives.
-            tokio::time::advance(Duration::from_millis(1201)).await;
-            let second = bearer_token(&refresh.await.unwrap());
-            assert_eq!(first, "token-1");
-            assert_eq!(second, "token-1", "the dead-on-arrival refresh must not be served");
-            assert_eq!(oauth.mint_count(), 2);
-        }, Duration::from_secs(60)).await;
+        run_with_paused_time_watchdog_timeout(
+            async {
+                setup_tracing();
+                let (oauth, uc_url) = start_mock_oauth_server().await;
+                let refresh_armed = Arc::new(tokio::sync::Notify::new());
+                oauth
+                    .set_responses(vec![
+                        MockTokenResponse::ok("token-1").with_expires_in(Some("6")),
+                        MockTokenResponse::ok("token-2")
+                            .with_expires_in(Some("1"))
+                            .with_delay(Duration::from_millis(1200))
+                            .signalling(&refresh_armed),
+                    ])
+                    .await;
+                let provider = oauth_provider(uc_url);
+                let first = bearer_token(&provider.get_headers().await.unwrap());
+                tokio::time::advance(Duration::from_secs(4)).await;
+                let refresh = provider.get_headers();
+                tokio::pin!(refresh);
+                tokio::select! {
+                    result = &mut refresh => panic!("refresh ended before reply: {result:?}"),
+                    () = refresh_armed.notified() => {}
+                }
+                // The new token expires after 1 s from mint start; the seed still
+                // has 799 ms left when this delayed response arrives.
+                tokio::time::advance(Duration::from_millis(1201)).await;
+                let second = bearer_token(&refresh.await.unwrap());
+                assert_eq!(first, "token-1");
+                assert_eq!(
+                    second, "token-1",
+                    "the dead-on-arrival refresh must not be served"
+                );
+                assert_eq!(oauth.mint_count(), 2);
+            },
+            Duration::from_secs(60),
+        )
+        .await;
     }
 
     #[tokio::test]

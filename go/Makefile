@@ -121,9 +121,10 @@ check: fmt lint
 
 test: test-rust test-go test-go-pat
 
+# CI prebuilds with TEST_ARGS=--no-run so linker retries never rerun tests.
 test-rust:
 	@echo "Running Rust tests..."
-	cd ../rust/ffi && cargo test --features $(FFI_FEATURES) -- --test-threads=1
+	cd ../rust/ffi && cargo test $(TEST_ARGS) --features $(FFI_FEATURES) -- --test-threads=1
 
 test-go:
 	@echo "Running Go unit tests..."

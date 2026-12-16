@@ -5,6 +5,7 @@ use tracing::{debug, warn};
 pub(super) struct ScriptedObservations {
     server: MockZerobusServer,
     first: bool,
+    records: StreamRecordRequests,
 }
 
 impl ScriptedObservations {
@@ -12,6 +13,7 @@ impl ScriptedObservations {
         Self {
             server,
             first: true,
+            records: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -32,6 +34,11 @@ impl ObservationSink for ScriptedObservations {
                     .lock()
                     .await
                     .push(create.clone());
+                self.server
+                    .ingest_record_requests_by_stream
+                    .lock()
+                    .await
+                    .push(Arc::clone(&self.records));
             }
             return;
         }
@@ -42,6 +49,7 @@ impl ObservationSink for ScriptedObservations {
                     .lock()
                     .await
                     .push(record.clone());
+                self.records.lock().await.push(record.clone());
                 (record.offset_id, 1)
             }
             Some(RequestPayload::IngestRecordBatch(batch)) => {

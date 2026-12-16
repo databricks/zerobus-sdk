@@ -476,6 +476,10 @@ pub struct FederatedTokenProvider {
     last_served_generation: AtomicU64,
 }
 
+pub(crate) fn account_level_cache_identity(supplier_identity: &str) -> String {
+    format!("fed-al:{supplier_identity}")
+}
+
 impl FederatedTokenProvider {
     /// Creates a new `FederatedTokenProvider`.
     ///
@@ -526,7 +530,7 @@ impl FederatedTokenProvider {
         // `AuthScheme::Federated` keeps them from ever colliding with `.oauth()`.
         let cache_identity = match &client_id {
             Some(client_id) => format!("fed-wif:{client_id}"),
-            None => format!("fed-al:{}", idp_token_supplier.identity()),
+            None => account_level_cache_identity(idp_token_supplier.identity()),
         };
         Self {
             client_id,

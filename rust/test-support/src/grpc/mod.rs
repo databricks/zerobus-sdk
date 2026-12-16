@@ -204,6 +204,8 @@ struct PersistentStreamConfig {
     descriptor_proto: Option<Vec<u8>>,
 }
 
+type StreamRecordRequests = Arc<Mutex<Vec<IngestRecordRequest>>>;
+
 /// Mock gRPC server for testing the Rust SDK
 pub struct MockZerobusServer {
     /// Responses to inject for each stream
@@ -228,6 +230,8 @@ pub struct MockZerobusServer {
     auth_headers: Arc<Mutex<Vec<CapturedAuthHeaders>>>,
     /// Single-record ingest requests received across logical streams.
     ingest_record_requests: Arc<Mutex<Vec<IngestRecordRequest>>>,
+    /// Single-record ingest requests grouped by logical stream in open order.
+    ingest_record_requests_by_stream: Arc<Mutex<Vec<StreamRecordRequests>>>,
     /// Delay before the server acknowledges what it received once the client half-closes.
     half_close_ack_delay_ms: Arc<Mutex<Option<u64>>>,
     /// Durable offset retained across persistent-stream connections.
@@ -262,6 +266,7 @@ impl MockZerobusServer {
             test_bin_headers: Arc::new(Mutex::new(Vec::new())),
             auth_headers: Arc::new(Mutex::new(Vec::new())),
             ingest_record_requests: Arc::new(Mutex::new(Vec::new())),
+            ingest_record_requests_by_stream: Arc::new(Mutex::new(Vec::new())),
             half_close_ack_delay_ms: Arc::new(Mutex::new(None)),
             persistent_offsets: Arc::new(Mutex::new(HashMap::new())),
             persistent_configs: Arc::new(Mutex::new(HashMap::new())),
@@ -284,6 +289,7 @@ impl MockZerobusServer {
             test_bin_headers: Arc::clone(&self.test_bin_headers),
             auth_headers: Arc::clone(&self.auth_headers),
             ingest_record_requests: Arc::clone(&self.ingest_record_requests),
+            ingest_record_requests_by_stream: Arc::clone(&self.ingest_record_requests_by_stream),
             half_close_ack_delay_ms: Arc::clone(&self.half_close_ack_delay_ms),
             persistent_offsets: Arc::clone(&self.persistent_offsets),
             persistent_configs: Arc::clone(&self.persistent_configs),
@@ -365,6 +371,16 @@ impl MockZerobusServer {
         self.ingest_record_requests.lock().await.clone()
     }
 
+    /// Returns single-record ingest requests grouped by logical stream in open order.
+    pub async fn get_ingest_record_requests_by_stream(&self) -> Vec<Vec<IngestRecordRequest>> {
+        let streams = self.ingest_record_requests_by_stream.lock().await.clone();
+        let mut records = Vec::with_capacity(streams.len());
+        for stream in streams {
+            records.push(stream.lock().await.clone());
+        }
+        records
+    }
+
     #[allow(dead_code)]
     pub async fn persistent_committed_offset(&self, stream_id: &str) -> Option<i64> {
         self.persistent_offsets
@@ -444,6 +460,7 @@ impl MockZerobusServer {
         self.create_requests.lock().await.clear();
         self.auth_headers.lock().await.clear();
         self.ingest_record_requests.lock().await.clear();
+        self.ingest_record_requests_by_stream.lock().await.clear();
         *self.half_close_ack_delay_ms.lock().await = None;
         self.persistent_offsets.lock().await.clear();
         self.persistent_configs.lock().await.clear();

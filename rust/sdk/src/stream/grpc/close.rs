@@ -237,6 +237,8 @@ mod tests {
             callback_handler_task: callback,
             callback_cancellation_token: CancellationToken::new(),
             dynamic_message_descriptor: None,
+            #[cfg(feature = "test-hooks")]
+            receiver_teardown: Arc::new(tokio::sync::Notify::new()),
         };
         (stream, error_tx)
     }

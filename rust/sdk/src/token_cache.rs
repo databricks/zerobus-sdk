@@ -184,18 +184,22 @@ impl TokenCache {
         cache_identity: &str,
         table_name: &str,
         max_remaining: Duration,
-    ) -> bool {
+    ) -> Result<(), &'static str> {
         let key = TokenKey::with_scheme(AuthScheme::Federated, cache_identity, "", table_name);
         let slot = self.entries.lock().await.get(&key).cloned();
-        let Some(slot) = slot else {
-            return false;
-        };
+        let slot = slot.ok_or("cached token not found")?;
         let mut guard = slot.token.lock().await;
-        let Some(cached) = guard.as_mut() else {
-            return false;
-        };
+        let cached = guard.as_mut().ok_or("cached token not found")?;
         cached.expires_at = cached.expires_at.min(Instant::now() + max_remaining);
-        true
+        if cached.is_expired()
+            || cached.generation <= slot.rejected_generation.load(Ordering::SeqCst)
+        {
+            return Err("cached token is not valid for proactive refresh");
+        }
+        if !self.needs_refresh(cached) {
+            return Err("cached token is not due for proactive refresh");
+        }
+        Ok(())
     }
 
     /// Returns a valid token, leaving a proactive refresh unbounded. Used where
@@ -621,17 +625,19 @@ impl TokenCache {
 
 #[cfg(feature = "test-hooks")]
 impl crate::ZerobusSdk {
-    /// Test-only hook: shortens one cached federated token's remaining lifetime.
-    /// Preserves its original TTL, generation, and rejection/backoff state.
+    /// Test-only hook: shortens an account-level token's lifetime, preserving its
+    /// original TTL and generation. Requires the token to remain valid and refresh-due.
     #[doc(hidden)]
     pub async fn test_shorten_federated_token_lifetime(
         &self,
-        cache_identity: &str,
+        supplier_identity: &str,
         table_name: &str,
         max_remaining: Duration,
-    ) -> bool {
+    ) -> Result<(), &'static str> {
+        let cache_identity =
+            crate::headers_provider::account_level_cache_identity(supplier_identity);
         self.token_cache
-            .shorten_federated_token_lifetime(cache_identity, table_name, max_remaining)
+            .shorten_federated_token_lifetime(&cache_identity, table_name, max_remaining)
             .await
     }
 }
@@ -696,32 +702,29 @@ mod tests {
         let slot = cache.entries.lock().await.get(&key).cloned().unwrap();
         let expiry = slot.token.lock().await.as_ref().unwrap().expires_at;
 
-        assert!(
-            !cache
+        assert_eq!(
+            cache
                 .shorten_federated_token_lifetime("other", "c.s.t", Duration::from_secs(120))
-                .await
+                .await,
+            Err("cached token not found")
         );
-        assert!(
-            !cache
+        assert_eq!(
+            cache
                 .shorten_federated_token_lifetime(
                     "fed-al:identity",
                     "other",
                     Duration::from_secs(120)
                 )
-                .await
+                .await,
+            Err("cached token not found")
         );
         assert_eq!(slot.token.lock().await.as_ref().unwrap().expires_at, expiry);
         assert!(!cache.needs_refresh(slot.token.lock().await.as_ref().unwrap()));
 
-        assert!(
-            cache
-                .shorten_federated_token_lifetime(
-                    "fed-al:identity",
-                    "c.s.t",
-                    Duration::from_secs(120)
-                )
-                .await
-        );
+        cache
+            .shorten_federated_token_lifetime("fed-al:identity", "c.s.t", Duration::from_secs(120))
+            .await
+            .unwrap();
         {
             let guard = slot.token.lock().await;
             let cached = guard.as_ref().unwrap();
@@ -734,15 +737,10 @@ mod tests {
             assert!(!cached.is_expired());
             assert!(cache.needs_refresh(cached));
         }
-        assert!(
-            cache
-                .shorten_federated_token_lifetime(
-                    "fed-al:identity",
-                    "c.s.t",
-                    Duration::from_secs(240)
-                )
-                .await
-        );
+        cache
+            .shorten_federated_token_lifetime("fed-al:identity", "c.s.t", Duration::from_secs(240))
+            .await
+            .unwrap();
         assert_eq!(
             slot.token.lock().await.as_ref().unwrap().expires_at,
             Instant::now() + Duration::from_secs(120)
@@ -755,6 +753,33 @@ mod tests {
             .await
             .unwrap();
         assert!(refreshed_generation > generation);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_hook_rejects_tokens_outside_proactive_refresh_window() {
+        let cache = TokenCache::new(true, DEFAULT_REFRESH_BUFFER);
+        cache
+            .get_or_fetch_federated("fed-al:identity", "c.s.t", |_| async {
+                Ok(fetched("cached", Some(3600)))
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            cache
+                .shorten_federated_token_lifetime(
+                    "fed-al:identity",
+                    "c.s.t",
+                    Duration::from_secs(3600)
+                )
+                .await,
+            Err("cached token is not due for proactive refresh")
+        );
+        assert_eq!(
+            cache
+                .shorten_federated_token_lifetime("fed-al:identity", "c.s.t", Duration::ZERO)
+                .await,
+            Err("cached token is not valid for proactive refresh")
+        );
     }
 
     #[tokio::test]

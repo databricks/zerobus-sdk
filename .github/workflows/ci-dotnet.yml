@@ -87,6 +87,9 @@ jobs:
         if: matrix.os == 'linux-ubuntu-latest'
         run: dotnet build ../conformance/harness/dotnet/zerobus-testing-harness-dotnet.csproj
 
+      - name: Build Rust FFI tests
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-lnk1105.sh" make test-rust TEST_ARGS=--no-run
+
       - name: Run tests
         run: make test
 

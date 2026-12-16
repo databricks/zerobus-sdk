@@ -863,39 +863,50 @@ async fn stalled_invalidation_keeps_the_auth_rejection() {
     let (server, url) = start_mock_server().await.unwrap();
     run_with_paused_time_watchdog_timeout(
         async {
-        let gate = Arc::new(MockResponseGate::new());
-        server.inject_insert_responses(vec![MockInsertResponse::GatedError {
-            status: Status::unauthenticated("expired"),
-            gate: Arc::clone(&gate),
-        }]).await;
-        let sdk = sdk(&url);
-        let provider = Arc::new(TestProvider::with(TABLE_NAME, Duration::ZERO, true));
-        let client = client(&sdk, &provider, |b| {
-            b.recovery_retries(0).server_lack_of_ack_timeout_ms(2_000)
-        }).await;
-        let call = client.ingest_records(records(0..1));
-        tokio::pin!(call);
-        let drive = async {
-            while requests(&server).await.is_empty() {
-                tokio::task::yield_now().await;
+            let gate = Arc::new(MockResponseGate::new());
+            server
+                .inject_insert_responses(vec![MockInsertResponse::GatedError {
+                    status: Status::unauthenticated("expired"),
+                    gate: Arc::clone(&gate),
+                }])
+                .await;
+            let sdk = sdk(&url);
+            let provider = Arc::new(TestProvider::with(TABLE_NAME, Duration::ZERO, true));
+            let client = client(&sdk, &provider, |b| {
+                b.recovery_retries(0).server_lack_of_ack_timeout_ms(2_000)
+            })
+            .await;
+            let call = client.ingest_records(records(0..1));
+            tokio::pin!(call);
+            let drive = async {
+                while requests(&server).await.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+                tokio::time::advance(Duration::from_secs(1)).await;
+                gate.release();
+                provider.invalidation_armed.notified().await;
+                tokio::time::advance(Duration::from_millis(999)).await;
+            };
+            tokio::select! {
+                result = &mut call => panic!("invalidation ended early: {result:?}"),
+                () = drive => {}
             }
-            tokio::time::advance(Duration::from_secs(1)).await;
-            gate.release();
-            provider.invalidation_armed.notified().await;
-            tokio::time::advance(Duration::from_millis(999)).await;
-        };
-        tokio::select! {
-            result = &mut call => panic!("invalidation ended before its remaining budget: {result:?}"),
-            () = drive => {}
-        }
-        assert!(futures::poll!(&mut call).is_pending());
-        tokio::time::advance(Duration::from_millis(2)).await;
-        let error = call.await.unwrap_err();
-        assert_eq!(status_of(error).code(), GrpcCode::Unauthenticated);
-        assert_eq!(provider.invalidations(), 1);
-        assert_eq!(provider.get_headers_calls(), 1);
-        assert_eq!(requests(&server).await.len(), 1);
-    }, Duration::from_secs(60)).await;
+            assert!(futures::poll!(&mut call).is_pending());
+            tokio::time::advance(Duration::from_millis(2)).await;
+            let std::task::Poll::Ready(result) = futures::poll!(&mut call) else {
+                panic!("invalidation outlived the attempt deadline");
+            };
+            assert_eq!(
+                status_of(result.unwrap_err()).code(),
+                GrpcCode::Unauthenticated
+            );
+            assert_eq!(provider.invalidations(), 1);
+            assert_eq!(provider.get_headers_calls(), 1);
+            assert_eq!(requests(&server).await.len(), 1);
+        },
+        Duration::from_secs(60),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1034,36 +1045,57 @@ async fn hung_oauth_refresh_gets_half_the_attempt_timeout_and_falls_back_to_the_
     let (server, url) = start_mock_server().await.unwrap();
     run_with_paused_time_watchdog_timeout(
         async {
-        let (oauth, uc_url) = start_mock_oauth_server().await;
-        let refresh_armed = Arc::new(tokio::sync::Notify::new());
-        oauth.set_responses(vec![
-            MockTokenResponse::ok("token-1").with_expires_in(Some("12")),
-            MockTokenResponse::Hang.signalling(&refresh_armed),
-        ]).await;
-        let sdk = ZerobusSdk::builder().endpoint(&url).unity_catalog_url(uc_url).no_tls().build().unwrap();
-        let client = sdk.unary_client_builder().table(TABLE_NAME).oauth("client-id", "client-secret")
-            .json().recovery(false).server_lack_of_ack_timeout_ms(2_000).build().await.unwrap();
-        client.ingest_records(records(0..1)).await.unwrap();
-        assert_eq!(oauth.mint_count(), 1);
-        tokio::time::advance(Duration::from_secs(7)).await;
-        let call = client.ingest_records(records(1..2));
-        tokio::pin!(call);
-        let drive = async {
-            refresh_armed.notified().await;
-            tokio::time::advance(Duration::from_millis(999)).await;
-        };
-        tokio::select! {
-            result = &mut call => panic!("hung refresh ended before its half-budget: {result:?}"),
-            () = drive => {}
-        }
-        assert!(futures::poll!(&mut call).is_pending());
-        tokio::time::advance(Duration::from_millis(2)).await;
-        call.await.expect("the half-budget must leave time for cached-token ingestion");
-        assert_eq!(oauth.mint_count(), 2);
-        let requests = requests(&server).await;
-        assert_eq!(requests.len(), 2);
-        assert!(requests.iter().all(|r| header(r, "authorization") == Some("Bearer token-1")));
-    }, Duration::from_secs(60)).await;
+            let (oauth, uc_url) = start_mock_oauth_server().await;
+            let refresh_armed = Arc::new(tokio::sync::Notify::new());
+            oauth
+                .set_responses(vec![
+                    MockTokenResponse::ok("token-1").with_expires_in(Some("12")),
+                    MockTokenResponse::Hang.signalling(&refresh_armed),
+                ])
+                .await;
+            let sdk = ZerobusSdk::builder()
+                .endpoint(&url)
+                .unity_catalog_url(uc_url)
+                .no_tls()
+                .build()
+                .unwrap();
+            let client = sdk
+                .unary_client_builder()
+                .table(TABLE_NAME)
+                .oauth("client-id", "client-secret")
+                .json()
+                .recovery(false)
+                .server_lack_of_ack_timeout_ms(2_000)
+                .build()
+                .await
+                .unwrap();
+            client.ingest_records(records(0..1)).await.unwrap();
+            assert_eq!(oauth.mint_count(), 1);
+            tokio::time::advance(Duration::from_secs(7)).await;
+            let call = client.ingest_records(records(1..2));
+            tokio::pin!(call);
+            let drive = async {
+                refresh_armed.notified().await;
+                tokio::time::advance(Duration::from_millis(999)).await;
+            };
+            tokio::select! {
+                result = &mut call => panic!("hung refresh ended early: {result:?}"),
+                () = drive => {}
+            }
+            assert!(futures::poll!(&mut call).is_pending());
+            tokio::time::advance(Duration::from_millis(2)).await;
+            call.await
+                .expect("the half-budget must leave time for cached-token ingestion");
+            assert_eq!(oauth.mint_count(), 2);
+            let requests = requests(&server).await;
+            assert_eq!(requests.len(), 2);
+            assert!(requests
+                .iter()
+                .all(|r| header(r, "authorization") == Some("Bearer token-1")));
+        },
+        Duration::from_secs(60),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1260,8 +1292,11 @@ async fn slow_headers_provider_counts_toward_the_attempt_timeout() {
             }
             assert!(futures::poll!(&mut call).is_pending());
             tokio::time::advance(Duration::from_millis(2)).await;
+            let std::task::Poll::Ready(result) = futures::poll!(&mut call) else {
+                panic!("headers retrieval outlived the attempt deadline");
+            };
             assert_eq!(
-                status_of(call.await.unwrap_err()).code(),
+                status_of(result.unwrap_err()).code(),
                 GrpcCode::DeadlineExceeded
             );
             assert_eq!(provider.get_headers_calls(), 1);
@@ -1552,84 +1587,79 @@ async fn without_a_keepalive_ping_a_dropped_connection_only_times_out() {
 
 #[tokio::test(start_paused = true)]
 async fn every_retry_waits_the_backoff() {
-    struct GatedAttempts {
-        calls: AtomicUsize,
-        entered: tokio::sync::mpsc::UnboundedSender<usize>,
-        release: tokio::sync::Semaphore,
-    }
-
-    #[async_trait]
-    impl HeadersProvider for GatedAttempts {
-        async fn get_headers(&self) -> ZerobusResult<HashMap<&'static str, String>> {
-            let attempt = self.calls.fetch_add(1, Ordering::SeqCst);
-            self.entered.send(attempt).unwrap();
-            self.release.acquire().await.unwrap().forget();
-            if attempt < 3 {
-                let code = if attempt == 1 {
-                    GrpcCode::Internal
-                } else {
-                    GrpcCode::Unavailable
-                };
-                return Err(ZerobusError::UnaryIngestError(GrpcStatus::new(
-                    code,
-                    "retryable",
-                )));
-            }
-            TestProvider::new(TABLE_NAME).get_headers().await
-        }
-    }
-
     setup_tracing();
     let (server, url) = start_mock_server().await.unwrap();
     run_with_paused_time_watchdog_timeout(
         async {
-            let (entered, mut attempts) = tokio::sync::mpsc::unbounded_channel();
-            let provider = Arc::new(GatedAttempts {
-                calls: AtomicUsize::new(0),
-                entered,
-                release: tokio::sync::Semaphore::new(0),
-            });
+            let gates: Vec<_> = (0..3).map(|_| Arc::new(MockResponseGate::new())).collect();
+            let statuses = [
+                Status::unavailable("first failure"),
+                Status::internal("second failure"),
+                Status::unavailable("third failure"),
+            ];
+            server
+                .inject_insert_responses(
+                    statuses
+                        .into_iter()
+                        .zip(&gates)
+                        .map(|(status, gate)| MockInsertResponse::GatedError {
+                            status,
+                            gate: Arc::clone(gate),
+                        })
+                        .collect(),
+                )
+                .await;
             let sdk = sdk(&url);
-            let client = sdk
-                .unary_client_builder()
-                .table(TABLE_NAME)
-                .headers_provider(provider.clone())
-                .json()
-                .recovery_retries(4)
-                .recovery_backoff_ms(250)
-                .build()
-                .await
-                .unwrap();
+            let provider = TestProvider::new(TABLE_NAME);
+            let client = client(&sdk, &provider, |b| {
+                b.recovery_retries(4).recovery_backoff_ms(250)
+            })
+            .await;
             let call = client.ingest_records(records(0..1));
             tokio::pin!(call);
-            assert!(futures::poll!(&mut call).is_pending());
-            assert_eq!(attempts.try_recv().unwrap(), 0);
-            for attempt in 1..=3 {
-                // Provider failures use the same retry loop as server statuses, but
-                // polling through this gate arms the backoff without socket I/O.
-                provider.release.add_permits(1);
-                assert!(futures::poll!(&mut call).is_pending());
+            for (index, gate) in gates.iter().enumerate() {
+                let request_count = index + 1;
+                let (started, ended) = client.arm_retry_backoff_notifications();
+                let backoff_ended = ended.notified();
+                tokio::pin!(backoff_ended);
+                let drive = async {
+                    while requests(&server).await.len() < request_count {
+                        tokio::task::yield_now().await;
+                    }
+                    gate.release();
+                    started.notified().await;
+                };
+                tokio::select! {
+                    result = &mut call => panic!("call ended during retry {index}: {result:?}"),
+                    () = drive => {}
+                }
                 assert!(
-                    attempts.try_recv().is_err(),
-                    "retry {attempt} skipped its backoff"
+                    futures::poll!(&mut backoff_ended).is_pending(),
+                    "retry {index} skipped its server-error backoff"
                 );
+                assert_eq!(requests(&server).await.len(), request_count);
                 tokio::time::advance(Duration::from_millis(249)).await;
                 assert!(futures::poll!(&mut call).is_pending());
                 assert!(
-                    attempts.try_recv().is_err(),
-                    "retry {attempt} preceded the configured minimum"
+                    futures::poll!(&mut backoff_ended).is_pending(),
+                    "retry {index} preceded the configured minimum"
                 );
+                assert_eq!(requests(&server).await.len(), request_count);
                 tokio::time::advance(Duration::from_millis(252)).await;
-                tokio::select! {
-                    _ = &mut call => panic!("call completed before releasing retry {attempt}"),
-                    next = attempts.recv() => assert_eq!(next, Some(attempt))
-                }
+                assert!(futures::poll!(&mut call).is_pending());
+                assert!(
+                    futures::poll!(&mut backoff_ended).is_ready(),
+                    "retry {index} missed the configured maximum"
+                );
             }
-            provider.release.add_permits(1);
             call.await.unwrap();
-            assert_eq!(provider.calls.load(Ordering::SeqCst), 4);
-            assert!(attempts.try_recv().is_err());
-            assert_eq!(requests(&server).await.len(), 1);
+            let received = requests(&server).await;
+            assert_eq!(received.len(), 4);
+            assert!(received
+                .iter()
+                .all(|request| body(request) == body(&received[0])));
+            assert_eq!(provider.get_headers_calls(), 4);
+            assert_eq!(provider.invalidations(), 0);
         },
         Duration::from_secs(60),
     )

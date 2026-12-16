@@ -67,6 +67,7 @@ impl ZerobusStream {
         server_error_tx: tokio::sync::watch::Sender<Option<ZerobusError>>,
         cancellation_token: CancellationToken,
         callback_tx: Option<tokio::sync::mpsc::UnboundedSender<CallbackMessage>>,
+        #[cfg(feature = "test-hooks")] receiver_teardown: Arc<tokio::sync::Notify>,
     ) -> ZerobusResult<()> {
         let mut initial_stream_creation = true;
         // Whether the previous connection ended in a (retryable) failure rather
@@ -333,6 +334,8 @@ impl ZerobusStream {
                 per_stream_token.clone(),
                 callback_tx.clone(),
                 initial_last_acked_offset,
+                #[cfg(feature = "test-hooks")]
+                Arc::clone(&receiver_teardown),
             ));
             let mut send_task = AbortOnDropHandle::new(Self::spawn_sender_task(
                 connection.sink,
