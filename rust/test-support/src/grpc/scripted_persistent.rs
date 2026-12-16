@@ -15,6 +15,7 @@ pub(super) struct PersistentScriptedPolicy {
     configs: Arc<Mutex<HashMap<String, PersistentStreamConfig>>>,
     open_fault: Arc<Mutex<Option<PersistentOpenFault>>>,
     fail_ack_once: Arc<AtomicBool>,
+    write_error: Arc<Mutex<Option<Status>>>,
     write_count: Arc<Mutex<u64>>,
 }
 
@@ -27,6 +28,7 @@ impl PersistentScriptedPolicy {
             configs: Arc::clone(&server.persistent_configs),
             open_fault: Arc::clone(&server.persistent_open_fault),
             fail_ack_once: Arc::clone(&server.fail_persistent_ack_once),
+            write_error: Arc::clone(&server.persistent_write_error),
             write_count: Arc::clone(&server.write_count),
         }
     }
@@ -172,6 +174,11 @@ impl ResponsePolicy for PersistentScriptedPolicy {
         let Some(offset) = offset else {
             return true;
         };
+        let write_error = self.write_error.lock().await.take();
+        if let Some(status) = write_error {
+            let _ = tx.send(Err(status)).await;
+            return false;
+        }
         self.offsets
             .lock()
             .await

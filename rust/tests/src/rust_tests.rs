@@ -14,7 +14,7 @@ use utils::{
     TableNameOnlyHeadersProvider, TestCallback, TestHeadersProvider,
 };
 use zerobus_test_support::databricks::zerobus::RecordType as WireRecordType;
-use zerobus_test_support::grpc::{self, start_mock_server, MockResponse};
+use zerobus_test_support::grpc::{self, start_mock_server, MockInsertResponse, MockResponse};
 
 const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
 
@@ -5625,7 +5625,7 @@ mod failure_scenarios_tests {
 
             let (mock_server, server_url) = start_mock_server().await?;
             mock_server
-                .inject_unary_responses(vec![MockResponse::Error {
+                .inject_insert_responses(vec![MockInsertResponse::Error {
                     status: tonic::Status::failed_precondition("workspace ingestion blocked"),
                     delay_ms: 0,
                 }])
@@ -5662,7 +5662,7 @@ mod failure_scenarios_tests {
                 "expected the server's FailedPrecondition rejection, got {error:?}"
             );
             assert!(!error.is_retryable(), "{error:?}");
-            let requests = mock_server.get_insert_records_requests().await;
+            let requests = mock_server.get_insert_requests().await;
             assert_eq!(
                 requests.len(),
                 1,
