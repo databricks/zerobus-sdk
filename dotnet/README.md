@@ -618,8 +618,8 @@ The native library is placed in the standard .NET runtime identifier layout:
 | macOS x64              | `osx-x64`           | `runtimes/osx-x64/native/libzerobus_ffi.dylib`      | Included                    |
 | macOS arm64            | `osx-arm64`         | `runtimes/osx-arm64/native/libzerobus_ffi.dylib`    | Included                    |
 
-Source builds via `build_native.sh` still produce and place the macOS `.dylib`
-in the runtime layout above.
+Source builds via `build_native.sh` produce and place the macOS `.dylib` in
+the runtime layout above.
 
 ## Testing
 

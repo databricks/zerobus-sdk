@@ -11,14 +11,16 @@ on:
         description: >-
           Required GitHub Release tag holding laptop-built libzerobus_ffi-osx-x64.dylib
           and libzerobus_ffi-osx-arm64.dylib. Build them on a Mac from rust/ with
-          `cargo build --release -p zerobus-ffi --features pat-auth --target x86_64-apple-darwin`
-          and the same command with `--target aarch64-apple-darwin`. Smoke-test each
-          library on a Mac with the matching CPU: copy it to
+          `MACOSX_DEPLOYMENT_TARGET=10.12 cargo build --release -p zerobus-ffi --features pat-auth --target x86_64-apple-darwin`
+          and `MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release -p zerobus-ffi --features pat-auth --target aarch64-apple-darwin`.
+          Then run `install_name_tool -id @rpath/libzerobus_ffi.dylib` on each
+          target/<triple>/release/libzerobus_ffi.dylib, so the package holds no
+          build path. Smoke-test each library on a Mac with the matching CPU: copy it to
           dotnet/src/Zerobus/runtimes/<osx-x64|osx-arm64>/native/libzerobus_ffi.dylib and
-          run `dotnet test -p:SkipNativeBuild=true` in dotnet/ (the tests load the library
-          and create an SDK). Then rename target/<triple>/release/libzerobus_ffi.dylib to
-          libzerobus_ffi-osx-x64.dylib / libzerobus_ffi-osx-arm64.dylib and upload both to
-          the release.
+          run `dotnet test tests/Zerobus.Tests -p:SkipNativeBuild=true` in dotnet/ (the
+          unit tests load the library and create an SDK; no server or env vars needed).
+          Rename the files to libzerobus_ffi-osx-x64.dylib / libzerobus_ffi-osx-arm64.dylib
+          and upload both to the release.
         required: true
         type: string
 
@@ -228,6 +230,10 @@ jobs:
           echo "Consolidated runtimes:"
           find src/Zerobus/runtimes -type f | sort
 
+      # llvm-nm and llvm-objdump read the macOS dylibs; binutils cannot read Mach-O.
+      - name: Install llvm
+        run: sudo apt-get update && sudo apt-get install -y llvm
+
       - name: Assert expected native RID payloads are present
         run: |
           expected=(
@@ -254,18 +260,26 @@ jobs:
             || { echo "osx-x64 dylib is not an x86_64 Mach-O binary"; exit 1; }
           file src/Zerobus/runtimes/osx-arm64/native/libzerobus_ffi.dylib | grep -q "Mach-O 64-bit.*arm64" \
             || { echo "osx-arm64 dylib is not an arm64 Mach-O binary"; exit 1; }
+          # A laptop build records its absolute build path as the install name.
+          for lib in src/Zerobus/runtimes/osx-*/native/libzerobus_ffi.dylib; do
+            id=$(llvm-objdump --macho --dylib-id "$lib" | tail -n 1)
+            case "$id" in
+              /*)
+                echo "$lib has the absolute install name $id; run install_name_tool -id @rpath/libzerobus_ffi.dylib on it before upload"
+                exit 1
+                ;;
+            esac
+          done
 
       - name: Verify PAT exports in every native runtime
         run: |
-          # binutils on the runner cannot read Mach-O; use LLVM's nm for the
-          # macOS dylibs (unversioned, or the newest versioned install).
-          llvm_nm=$(command -v llvm-nm || ls -1 /usr/bin/llvm-nm-* /usr/lib/llvm-*/bin/llvm-nm 2>/dev/null | sort -V | tail -n 1 || true)
+          llvm_nm=$(command -v llvm-nm || true)
           for lib in src/Zerobus/runtimes/*/native/*; do
             case "$lib" in
               *.so) exports=$(readelf -W --dyn-syms "$lib") ;;
               *.dylib)
                 if [ -z "$llvm_nm" ]; then
-                  echo "llvm-nm not found on the runner; cannot verify Mach-O exports in $lib"
+                  echo "llvm-nm not found; cannot verify Mach-O exports in $lib"
                   exit 1
                 fi
                 # Mach-O prefixes C symbols with '_'; strip it so the names match.
