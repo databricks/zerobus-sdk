@@ -254,8 +254,8 @@
   rejected with a non-retryable error. A larger ingest call fails with a
   non-retryable error before any send; the `_nowait` calls drop such a record
   without reporting it. When the flag is false, the core default of 10,420,224
-  bytes applies. The server limit is 10 MiB, so a value above the default does
-  not allow larger calls.
+  bytes applies. A value above the default passes this check, but the server
+  rejects a request above 10 MiB.
 - Added `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD` (2), which compresses each whole gRPC
   request message with zstd. It is accepted by `ipc_compression`.
 - Added `dictionary_handling` to `CArrowStreamConfigurationOptions` with
