@@ -18,8 +18,9 @@
   `producer/<id>` token in the `user-agent` header, after the SDK prefix and
   before the application name. `build()` throws `ZerobusException` if the id
   is longer than 128 bytes or holds a byte outside ASCII letters, digits
-  and ``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last
-  call wins.
+  and ``!#$%&'*+-.^_`|~/``. `build()` also throws if a producer id is set and
+  the application name is not ASCII. A blank value means no producer id, and
+  the last call wins.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed

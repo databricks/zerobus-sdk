@@ -64,7 +64,8 @@
   `producer/<id>` token in the `user-agent` header, after the SDK prefix and
   before the application name. `zerobus_sdk_builder_build` fails if the id is
   longer than 128 bytes, holds a byte outside ASCII letters, digits and
-  ``!#$%&'*+-.^_`|~/``, or is not valid UTF-8. A blank value means no producer
+  ``!#$%&'*+-.^_`|~/``, or is not valid UTF-8. It also fails if a producer id is
+  set and the application name is not ASCII. A blank value means no producer
   id, and the last call wins. A null value is a no-op and keeps the earlier id.
 
 ### Bug Fixes

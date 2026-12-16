@@ -139,7 +139,9 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// <param name="producerId">
     /// The producer id. After trimming, at most 128 bytes of ASCII letters,
     /// digits and <c>!#$%&amp;'*+-.^_`|~/</c>; otherwise <see cref="Build"/>
-    /// throws a non-retryable <see cref="ZerobusException"/>.
+    /// throws a non-retryable <see cref="ZerobusException"/>. <see cref="Build"/>
+    /// also throws it if a producer id is set and the application name is not
+    /// ASCII.
     /// </param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="producerId"/> is null.</exception>

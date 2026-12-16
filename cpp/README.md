@@ -403,8 +403,9 @@ before the application name. With the default SDK prefix, the SDK value is
 Surrounding whitespace is trimmed. `build()` throws `ZerobusException` if the id
 is longer than 128 bytes after trimming or holds a byte other than an ASCII
 letter, digit or one of
-``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last call
-wins. `producer_id()` throws `ZerobusException` on an embedded NUL. A
+``!#$%&'*+-.^_`|~/``. `build()` also throws if a producer id is set and the
+application name is not ASCII. A blank value means no producer id, and the last
+call wins. `producer_id()` throws `ZerobusException` on an embedded NUL. A
 `user-agent` value returned by a `HeadersProvider` is sent before the SDK value
 in the same header.
 
