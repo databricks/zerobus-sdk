@@ -29,16 +29,10 @@ impl ObservationSink for ScriptedObservations {
         if self.first {
             self.first = false;
             if let Some(RequestPayload::CreateStream(create)) = &request.payload {
-                self.server
-                    .create_requests
-                    .lock()
-                    .await
-                    .push(create.clone());
-                self.server
-                    .ingest_record_requests_by_stream
-                    .lock()
-                    .await
-                    .push(Arc::clone(&self.records));
+                self.server.streams.lock().await.push(CapturedStream {
+                    create_request: create.clone(),
+                    records: Arc::clone(&self.records),
+                });
             }
             return;
         }
@@ -260,6 +254,57 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn concurrent_record_captures_follow_create_order() {
+        use std::future::Future;
+        use std::task::Poll;
+
+        let server = MockZerobusServer::new();
+        let mut first = ScriptedObservations::new(server.clone_handles());
+        let mut second = ScriptedObservations::new(server.clone_handles());
+        let first_create = create_for_table("first");
+        let second_create = create_for_table("second");
+        {
+            let opens = server.streams.lock().await;
+            let first_open = first.observe(&first_create);
+            let second_open = second.observe(&second_create);
+            tokio::pin!(first_open, second_open);
+            // Queue both opens before releasing the shared observation lock.
+            std::future::poll_fn(|cx| {
+                assert!(first_open.as_mut().poll(cx).is_pending());
+                assert!(second_open.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            drop(opens);
+            tokio::join!(first_open, second_open);
+        }
+        second.observe(&ingest(22)).await;
+        first.observe(&ingest(11)).await;
+
+        let creates = server.get_create_requests().await;
+        assert_eq!(
+            creates
+                .into_iter()
+                .map(|request| request.table_name)
+                .collect::<Vec<_>>(),
+            vec![Some("first".into()), Some("second".into())]
+        );
+        let captures = server.get_ingest_record_requests_by_stream().await;
+        assert_eq!(
+            captures
+                .into_iter()
+                .map(|records| {
+                    records
+                        .into_iter()
+                        .map(|record| record.offset_id)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>(),
+            vec![vec![Some(11)], vec![Some(22)]]
+        );
+    }
+
+    #[tokio::test]
     async fn dropped_receiver_releases_a_scripted_gate() {
         let server = MockZerobusServer::new();
         server
@@ -325,9 +370,13 @@ mod tests {
     }
 
     fn create() -> StreamEvent {
+        create_for_table("table")
+    }
+
+    fn create_for_table(table: &str) -> StreamEvent {
         StreamEvent::Message(EphemeralStreamRequest {
             payload: Some(RequestPayload::CreateStream(CreateIngestStreamRequest {
-                table_name: Some("table".into()),
+                table_name: Some(table.into()),
                 ..Default::default()
             })),
         })

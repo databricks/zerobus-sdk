@@ -206,6 +206,11 @@ struct PersistentStreamConfig {
 
 type StreamRecordRequests = Arc<Mutex<Vec<IngestRecordRequest>>>;
 
+struct CapturedStream {
+    create_request: CreateIngestStreamRequest,
+    records: StreamRecordRequests,
+}
+
 /// Mock gRPC server for testing the Rust SDK
 pub struct MockZerobusServer {
     /// Responses to inject for each stream
@@ -222,16 +227,14 @@ pub struct MockZerobusServer {
     delayed_setup_armed: Arc<Notify>,
     /// Distinct TCP peers used to open logical streams.
     connection_addresses: Arc<Mutex<HashSet<SocketAddr>>>,
-    /// Create requests received across logical streams.
-    create_requests: Arc<Mutex<Vec<CreateIngestStreamRequest>>>,
+    /// Create requests and their record captures in logical-stream open order.
+    streams: Arc<Mutex<Vec<CapturedStream>>>,
     /// Decoded `x-test-bin` request header bytes of each stream, in arrival order.
     test_bin_headers: Arc<Mutex<Vec<Option<Vec<u8>>>>>,
     /// Credential headers of each stream received, in arrival order.
     auth_headers: Arc<Mutex<Vec<CapturedAuthHeaders>>>,
     /// Single-record ingest requests received across logical streams.
     ingest_record_requests: Arc<Mutex<Vec<IngestRecordRequest>>>,
-    /// Single-record ingest requests grouped by logical stream in open order.
-    ingest_record_requests_by_stream: Arc<Mutex<Vec<StreamRecordRequests>>>,
     /// Delay before the server acknowledges what it received once the client half-closes.
     half_close_ack_delay_ms: Arc<Mutex<Option<u64>>>,
     /// Durable offset retained across persistent-stream connections.
@@ -262,11 +265,10 @@ impl MockZerobusServer {
             response_indices: Arc::new(Mutex::new(HashMap::new())),
             delayed_setup_armed: Arc::new(Notify::new()),
             connection_addresses: Arc::new(Mutex::new(HashSet::new())),
-            create_requests: Arc::new(Mutex::new(Vec::new())),
+            streams: Arc::new(Mutex::new(Vec::new())),
             test_bin_headers: Arc::new(Mutex::new(Vec::new())),
             auth_headers: Arc::new(Mutex::new(Vec::new())),
             ingest_record_requests: Arc::new(Mutex::new(Vec::new())),
-            ingest_record_requests_by_stream: Arc::new(Mutex::new(Vec::new())),
             half_close_ack_delay_ms: Arc::new(Mutex::new(None)),
             persistent_offsets: Arc::new(Mutex::new(HashMap::new())),
             persistent_configs: Arc::new(Mutex::new(HashMap::new())),
@@ -285,11 +287,10 @@ impl MockZerobusServer {
             response_indices: Arc::clone(&self.response_indices),
             delayed_setup_armed: Arc::clone(&self.delayed_setup_armed),
             connection_addresses: Arc::clone(&self.connection_addresses),
-            create_requests: Arc::clone(&self.create_requests),
+            streams: Arc::clone(&self.streams),
             test_bin_headers: Arc::clone(&self.test_bin_headers),
             auth_headers: Arc::clone(&self.auth_headers),
             ingest_record_requests: Arc::clone(&self.ingest_record_requests),
-            ingest_record_requests_by_stream: Arc::clone(&self.ingest_record_requests_by_stream),
             half_close_ack_delay_ms: Arc::clone(&self.half_close_ack_delay_ms),
             persistent_offsets: Arc::clone(&self.persistent_offsets),
             persistent_configs: Arc::clone(&self.persistent_configs),
@@ -362,7 +363,12 @@ impl MockZerobusServer {
     /// Get the create requests received by the server.
     #[allow(dead_code)]
     pub async fn get_create_requests(&self) -> Vec<CreateIngestStreamRequest> {
-        self.create_requests.lock().await.clone()
+        self.streams
+            .lock()
+            .await
+            .iter()
+            .map(|stream| stream.create_request.clone())
+            .collect()
     }
 
     /// Get the single-record ingest requests received by the server.
@@ -373,10 +379,16 @@ impl MockZerobusServer {
 
     /// Returns single-record ingest requests grouped by logical stream in open order.
     pub async fn get_ingest_record_requests_by_stream(&self) -> Vec<Vec<IngestRecordRequest>> {
-        let streams = self.ingest_record_requests_by_stream.lock().await.clone();
-        let mut records = Vec::with_capacity(streams.len());
-        for stream in streams {
-            records.push(stream.lock().await.clone());
+        let captures: Vec<_> = self
+            .streams
+            .lock()
+            .await
+            .iter()
+            .map(|stream| Arc::clone(&stream.records))
+            .collect();
+        let mut records = Vec::with_capacity(captures.len());
+        for capture in captures {
+            records.push(capture.lock().await.clone());
         }
         records
     }
@@ -457,10 +469,9 @@ impl MockZerobusServer {
         *self.write_count.lock().await = 0;
         *self.stream_counter.lock().await = 0;
         self.connection_addresses.lock().await.clear();
-        self.create_requests.lock().await.clear();
+        self.streams.lock().await.clear();
         self.auth_headers.lock().await.clear();
         self.ingest_record_requests.lock().await.clear();
-        self.ingest_record_requests_by_stream.lock().await.clear();
         *self.half_close_ack_delay_ms.lock().await = None;
         self.persistent_offsets.lock().await.clear();
         self.persistent_configs.lock().await.clear();
