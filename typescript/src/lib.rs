@@ -943,30 +943,8 @@ impl ZerobusStream {
 #[derive(Default)]
 pub struct UnaryIngestResult {}
 
-/// A client that ingests JSON records into one table with one unary
-/// `InsertRecords` call per batch, without opening a stream.
-///
-/// Each call waits until the server confirms the batch is durable, so one call
-/// per record is slow. Collect records and send them with `ingestRecords()`;
-/// only use `ingestRecord()` for very sparse single records. For continuous
-/// ingestion, use `createStream()` with `ingestRecordsOffset()` and a single
-/// `flush()` instead, which keeps many records in flight.
-///
-/// Nothing is buffered client-side: there are no offsets, no `flush()`, and no
-/// `close()`. The client is safe to share across tasks, and concurrent calls
-/// run in parallel. With retries on (the default), a retried batch can be
-/// written more than once (at-least-once); with `recovery: false`, never.
-///
-/// # Example
-///
-/// ```typescript
-/// const client = await sdk.createUnaryClient(
-///   "catalog.schema.table",
-///   { oauth: { clientId, clientSecret } }
-/// );
-/// // One call for the whole batch; it resolves once all records are durable.
-/// await client.ingestRecords([{ id: 1, status: "pending" }, { id: 2, status: "shipped" }]);
-/// ```
+/// Native unary client. The public class and its docs are in wrapper.d.ts:
+/// wrapper.js wraps it so that every error is a rejection.
 #[napi]
 pub struct UnaryClient {
     inner: Arc<RustUnaryClient>,
@@ -1008,9 +986,13 @@ impl UnaryClient {
     /// the batch. Buffers and protobuf messages are rejected.
     ///
     /// A rejection for a bad record or a batch over the payload limit comes
-    /// before anything is sent, so nothing was written; the message names the
-    /// 0-based record index. After the request was sent (for example a timeout
-    /// or an unavailable server), it is unknown whether the batch was written.
+    /// before anything is sent, so nothing was written. For a bad record, the
+    /// message names its 0-based index. For a batch over
+    /// `maxIngestPayloadBytes`, the message names the 0-based index where the
+    /// running size of the whole request went over the limit, and the size up
+    /// to it: split the batch and resend all of it, not only the records from
+    /// that index on. After the request was sent (for example a timeout or an
+    /// unavailable server), it is unknown whether the batch was written.
     #[napi(ts_return_type = "Promise<UnaryIngestResult>")]
     pub fn ingest_records(&self, env: Env, records: Vec<Unknown>) -> Result<JsObject> {
         // Records are converted before the future: a Js value is not Send and

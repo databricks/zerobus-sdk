@@ -1729,6 +1729,7 @@ describe('Unary client', () => {
             );
             assert.match(err.message, /^Headers callback failed: no token$/);
             assert.strictEqual((err as Error & { cause?: unknown }).cause, thrown);
+            assert.strictEqual(err.isRetryable, undefined);
         });
 
         it('keeps the prefix and the cause for a thrown value String() cannot convert', async () => {
@@ -1757,6 +1758,7 @@ describe('Unary client', () => {
 
         for (const [kind, result] of [
             ['a non-array', { authorization: 'Bearer t' }],
+            ['a pair with a non-string name', [[42, 'Bearer t']]],
             ['a pair with a non-string value', [['authorization', 42]]],
             ['an entry that is not a pair', [['authorization', 'Bearer t', 'extra']]],
             // every() skips holes, so only an index loop catches this one.

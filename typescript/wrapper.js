@@ -2,7 +2,9 @@
 /* eslint-disable */
 'use strict';
 
-// Public entry point: a thin JS wrapper over the native NAPI binding.
+// Public entry point: a thin JS wrapper over the native NAPI binding. For a unary client,
+// it resolves a headersProvider callback once at create and turns every throw into a
+// rejection.
 
 const native = require('./index.js');
 const { makeEncoder } = require('./avro.js');

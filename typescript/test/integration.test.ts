@@ -447,12 +447,12 @@ describe('Integration Tests', { skip: SKIP_INTEGRATION }, () => {
             const client = await unarySdk.createUnaryClient(tableName, unaryAuth);
             // One call for the whole batch; it resolves once the batch is durable,
             // so there is no per-record wait and no flush/close.
-            await client.ingestRecords(unaryRecords(10));
+            assert.deepStrictEqual(await client.ingestRecords(unaryRecords(10)), {});
         });
 
         it('should ingest a single record', async () => {
             const client = await unarySdk.createUnaryClient(tableName, unaryAuth);
-            await client.ingestRecord({ device_name: 'unary-single', temp: 25, humidity: 60 });
+            assert.deepStrictEqual(await client.ingestRecord({ device_name: 'unary-single', temp: 25, humidity: 60 }), {});
         });
 
         // A retry would wait at least this backoff, past the test timeout.

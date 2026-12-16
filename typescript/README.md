@@ -1032,7 +1032,7 @@ failed stream on a fresh one, and re-sends the records the loop never reached, s
   - In PAT mode, an authentication failure is not recoverable with `recreateStream()`; see [Rotating a personal access token](#rotating-a-personal-access-token)
 - **Use `getUnackedRecords()` for inspection only**: Primarily for debugging or understanding failed records
 - Always close streams in a `finally` block to ensure proper cleanup
-- **Unary clients**: a failed call rejects with a `ZerobusSdkError`, with `isRetryable` as described above. With `recovery` on, the client has already retried the call by then. A later retry of a batch that failed after it was sent (`isRetryable: true`, for example a timeout) can write it twice; a terminal failure (`isRetryable: false`) needs a fix, not a retry
+- **Unary clients**: a failed call rejects with a `ZerobusSdkError`, with `isRetryable` as described above. With `recovery` on, a retryable failure has already been retried by then. A later retry of a batch that failed after it was sent (`isRetryable: true`, for example a timeout) can write it twice; a terminal failure (`isRetryable: false`) needs a fix, not a retry
 
 ## API Reference
 
@@ -1391,9 +1391,11 @@ once without sending anything. Each record must be one JSON object: a plain obje
 batch, and Buffers and protobuf messages are rejected.
 
 A rejection for a bad record or a batch over the payload limit comes before anything is
-sent, so nothing was written; the message names the 0-based record index. After the
-request was sent (for example a timeout or an unavailable server), it is unknown whether
-the batch was written.
+sent, so nothing was written. For a bad record, the message names its 0-based index. For a
+batch over `maxIngestPayloadBytes`, the message names the 0-based index where the running
+size of the whole request went over the limit, and the size up to it: split the batch and
+resend all of it, not only the records from that index on. After the request was sent (for
+example a timeout or an unavailable server), it is unknown whether the batch was written.
 
 ---
 
@@ -1447,8 +1449,9 @@ interface UnaryHeadersProvider {
 ```
 
 The `headersProvider` callback may be async. It runs once when the client is created, and
-its headers are then used for every call. They must include `authorization` and
-`x-databricks-zerobus-table-name`. They are never refreshed: once a token from the
+its headers are then used for every call. They must include `authorization` (for example
+`Bearer <token>`) and `x-databricks-zerobus-table-name` (the same full table name as
+`tableName`), with lowercase names: `Authorization` is not found. They are never refreshed: once a token from the
 callback expires, every call fails, and you must create a new client. Prefer `oauth`,
 which refreshes its token.
 
