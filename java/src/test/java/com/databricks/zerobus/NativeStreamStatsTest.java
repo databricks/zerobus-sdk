@@ -87,7 +87,7 @@ class NativeStreamStatsTest {
                 stream.flush();
                 return stream.getStats();
               } finally {
-                closeQuietly(stream);
+                open.close();
               }
             });
     try {
@@ -107,9 +107,7 @@ class NativeStreamStatsTest {
       startSecond.countDown();
       NativeTestHelper.nativeTestReleaseStatsHooks();
       NativeTestHelper.nativeTestReleaseStatsGate();
-      if (awaitCompletion(ingest)) {
-        open.sdk.close();
-      }
+      awaitCompletion(ingest);
       owner.shutdownNow();
       monitor.shutdownNow();
     }
@@ -138,7 +136,7 @@ class NativeStreamStatsTest {
                 }
                 stream.close();
               } finally {
-                closeQuietly(stream);
+                open.close();
               }
               return null;
             });
@@ -170,9 +168,7 @@ class NativeStreamStatsTest {
       startClose.countDown();
       NativeTestHelper.nativeTestReleaseStatsHooks();
       NativeTestHelper.nativeTestReleaseStatsGate();
-      if (awaitCompletion(close)) {
-        open.sdk.close();
-      }
+      awaitCompletion(close);
       owner.shutdownNow();
       monitor.shutdownNow();
     }
@@ -187,17 +183,13 @@ class NativeStreamStatsTest {
         });
   }
 
-  private static boolean awaitCompletion(Future<?> future) {
+  private static void awaitCompletion(Future<?> future) {
     try {
       future.get(10, TimeUnit.SECONDS);
-      return true;
-    } catch (ExecutionException ignored) {
-      return true;
-    } catch (TimeoutException ignored) {
-      return false;
+    } catch (ExecutionException | TimeoutException ignored) {
+      // The owner closes both resources when it unwinds, even after this bounded wait.
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
-      return false;
     }
   }
 
@@ -282,8 +274,11 @@ class NativeStreamStatsTest {
     }
 
     void close() {
-      closeQuietly(stream);
-      sdk.close();
+      try {
+        closeQuietly(stream);
+      } finally {
+        sdk.close();
+      }
     }
   }
 
