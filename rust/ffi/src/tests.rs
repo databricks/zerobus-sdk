@@ -1394,7 +1394,7 @@ fn test_async_creates_call_back_after_sdk_free() {
         }
     }
 
-    for with_headers in [false, true] {
+    for entry in ["oauth", "headers", "stream_auth"] {
         let sdk = build_unreachable_sdk();
         let table = CString::new("main.default.events").unwrap();
         let client_id = CString::new("client-id").unwrap();
@@ -1402,7 +1402,27 @@ fn test_async_creates_call_back_after_sdk_free() {
         let opts = json_stream_config();
         let mut create_result = unwritten_result();
         let (user_data, receiver) = create_stream_outcome_channel();
-        let (started, entry_point) = if with_headers {
+        let (started, entry_point) = if entry == "stream_auth" {
+            let mut auth: crate::CStreamAuth = unsafe { std::mem::zeroed() };
+            auth.struct_size = std::mem::size_of::<crate::CStreamAuth>();
+            auth.kind = crate::CStreamAuthKind::OAUTH;
+            auth.client_id = client_id.as_ptr();
+            auth.client_secret = client_secret.as_ptr();
+            (
+                crate::zerobus_sdk_create_stream_with_auth_async(
+                    sdk,
+                    table.as_ptr(),
+                    ptr::null(),
+                    0,
+                    &auth as *const _,
+                    &opts as *const _,
+                    send_create_stream_outcome,
+                    user_data,
+                    &mut create_result as *mut CResult,
+                ),
+                "create_stream_with_auth_async",
+            )
+        } else if entry == "headers" {
             (
                 zerobus_sdk_create_stream_with_headers_provider_async(
                     sdk,
