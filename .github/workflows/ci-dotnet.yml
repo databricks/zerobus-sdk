@@ -77,7 +77,7 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/scripts/configure-cargo.sh"
 
       - name: Build Rust FFI
-        run: make build-rust
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-lnk1105.sh" make build-rust
 
       - name: Build .NET SDK
         run: make build-dotnet

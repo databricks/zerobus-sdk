@@ -109,6 +109,8 @@ type TestNotifyGate = Mutex<Option<Arc<Notify>>>;
 #[cfg(feature = "test-hooks")]
 #[derive(Default)]
 struct TestHooks {
+    recovery_backoff_started: TestNotifyGate,
+    recovery_backoff_elapsed: TestNotifyGate,
     reconnect_rebuild: TestBarrierGate,
     replay_send: TestBarrierGate,
     ack_applied: TestNotifyGate,
@@ -1199,6 +1201,15 @@ impl ZerobusArrowStream {
         let notify = Arc::new(Notify::new());
         *gate.lock().await = Some(Arc::clone(&notify));
         notify
+    }
+
+    /// Test-only: observes the next recovery backoff entering and leaving its wait.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub async fn arm_recovery_backoff_notifications(&self) -> (Arc<Notify>, Arc<Notify>) {
+        let started = Self::arm_test_notify(&self.test_hooks.recovery_backoff_started).await;
+        let elapsed = Self::arm_test_notify(&self.test_hooks.recovery_backoff_elapsed).await;
+        (started, elapsed)
     }
 
     /// Test-only: arms the reconnect rebuild barrier. The next `reconnect` pauses after

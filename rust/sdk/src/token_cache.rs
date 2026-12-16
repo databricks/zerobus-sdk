@@ -178,6 +178,26 @@ impl TokenCache {
         }
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
+    async fn shorten_federated_token_lifetime(
+        &self,
+        cache_identity: &str,
+        table_name: &str,
+        max_remaining: Duration,
+    ) -> bool {
+        let key = TokenKey::with_scheme(AuthScheme::Federated, cache_identity, "", table_name);
+        let slot = self.entries.lock().await.get(&key).cloned();
+        let Some(slot) = slot else {
+            return false;
+        };
+        let mut guard = slot.token.lock().await;
+        let Some(cached) = guard.as_mut() else {
+            return false;
+        };
+        cached.expires_at = cached.expires_at.min(Instant::now() + max_remaining);
+        true
+    }
+
     /// Returns a valid token, leaving a proactive refresh unbounded. Used where
     /// there is no stream-setup budget to bound by, such as the standalone
     /// `OAuthHeadersProvider::new`. Callers with a setup deadline use
@@ -599,6 +619,23 @@ impl TokenCache {
     }
 }
 
+#[cfg(feature = "test-hooks")]
+impl crate::ZerobusSdk {
+    /// Test-only hook: shortens one cached federated token's remaining lifetime.
+    /// Preserves its original TTL, generation, and rejection/backoff state.
+    #[doc(hidden)]
+    pub async fn test_shorten_federated_token_lifetime(
+        &self,
+        cache_identity: &str,
+        table_name: &str,
+        max_remaining: Duration,
+    ) -> bool {
+        self.token_cache
+            .shorten_federated_token_lifetime(cache_identity, table_name, max_remaining)
+            .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -644,6 +681,80 @@ mod tests {
         cached.expires_at = Instant::now() + remaining;
         cached.original_ttl = Duration::from_secs(3600);
         cached.refresh_retry_at = None;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_hook_shortens_only_the_matching_federated_token_expiry() {
+        let cache = TokenCache::new(true, DEFAULT_REFRESH_BUFFER);
+        let (_, generation) = cache
+            .get_or_fetch_federated("fed-al:identity", "c.s.t", |_| async {
+                Ok(fetched("cached", Some(3600)))
+            })
+            .await
+            .unwrap();
+        let key = TokenKey::with_scheme(AuthScheme::Federated, "fed-al:identity", "", "c.s.t");
+        let slot = cache.entries.lock().await.get(&key).cloned().unwrap();
+        let expiry = slot.token.lock().await.as_ref().unwrap().expires_at;
+
+        assert!(
+            !cache
+                .shorten_federated_token_lifetime("other", "c.s.t", Duration::from_secs(120))
+                .await
+        );
+        assert!(
+            !cache
+                .shorten_federated_token_lifetime(
+                    "fed-al:identity",
+                    "other",
+                    Duration::from_secs(120)
+                )
+                .await
+        );
+        assert_eq!(slot.token.lock().await.as_ref().unwrap().expires_at, expiry);
+        assert!(!cache.needs_refresh(slot.token.lock().await.as_ref().unwrap()));
+
+        assert!(
+            cache
+                .shorten_federated_token_lifetime(
+                    "fed-al:identity",
+                    "c.s.t",
+                    Duration::from_secs(120)
+                )
+                .await
+        );
+        {
+            let guard = slot.token.lock().await;
+            let cached = guard.as_ref().unwrap();
+            assert_eq!(cached.expires_at, Instant::now() + Duration::from_secs(120));
+            assert_eq!(cached.original_ttl, Duration::from_secs(3600));
+            assert_eq!(cached.generation, generation);
+            assert_eq!(cached.value, "cached");
+            assert_eq!(cached.refresh_retry_at, None);
+            assert_eq!(slot.rejected_generation.load(Ordering::SeqCst), 0);
+            assert!(!cached.is_expired());
+            assert!(cache.needs_refresh(cached));
+        }
+        assert!(
+            cache
+                .shorten_federated_token_lifetime(
+                    "fed-al:identity",
+                    "c.s.t",
+                    Duration::from_secs(240)
+                )
+                .await
+        );
+        assert_eq!(
+            slot.token.lock().await.as_ref().unwrap().expires_at,
+            Instant::now() + Duration::from_secs(120)
+        );
+        let (_, refreshed_generation) = cache
+            .get_or_fetch_federated("fed-al:identity", "c.s.t", |reason| async move {
+                assert!(matches!(reason, MintReason::Refresh));
+                Ok(fetched("refreshed", Some(3600)))
+            })
+            .await
+            .unwrap();
+        assert!(refreshed_generation > generation);
     }
 
     #[tokio::test]

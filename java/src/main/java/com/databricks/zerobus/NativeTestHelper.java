@@ -106,6 +106,10 @@ public class NativeTestHelper {
    */
   public static native String nativeTestFederatedProviderSupplierError(IdpTokenSupplier supplier);
 
+  /** Shortens one cached account-level token to enter proactive refresh without invalidating it. */
+  static native String nativeTestAgeFederatedToken(
+      ZerobusSdk sdk, String cacheIdentity, String tableName);
+
   /** Returns the native methods this library instance successfully registered. */
   public static native String[] nativeTestRegisteredMethods();
 }

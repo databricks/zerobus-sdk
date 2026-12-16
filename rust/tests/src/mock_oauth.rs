@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use tracing::{debug, error};
 
 /// A scripted reply the mock returns for one token request.
@@ -38,7 +38,7 @@ pub enum MockTokenResponse {
         /// `None` omits the field entirely (the SDK then treats the token as
         /// uncacheable).
         expires_in: Option<String>,
-        /// Wall-clock delay before replying, to model a slow issuer. Used to make
+        /// Tokio-clock delay before replying, to model a slow issuer. Used to make
         /// a token dead-on-arrival: a delay longer than `expires_in` means the
         /// (start-anchored) token has already expired by the time it arrives.
         delay: Duration,
@@ -65,6 +65,11 @@ pub enum MockTokenResponse {
     /// Send `200 OK` headers, then close the connection partway through the
     /// declared body.
     TruncatedBody,
+    /// Signals once the response delay, hang, or stalled body is armed.
+    Signalled {
+        response: Box<MockTokenResponse>,
+        armed: Arc<Notify>,
+    },
 }
 
 impl MockTokenResponse {
@@ -113,6 +118,13 @@ impl MockTokenResponse {
             _ => panic!("with_header applies only to error replies"),
         }
         self
+    }
+
+    pub fn signalling(self, armed: &Arc<Notify>) -> Self {
+        Self::Signalled {
+            response: Box::new(self),
+            armed: Arc::clone(armed),
+        }
     }
 
     /// Sends an error reply's status and headers, then holds the connection
@@ -258,10 +270,22 @@ async fn handle_connection(
         None => (*default_response).clone(),
     };
 
+    let (response, armed) = match response {
+        MockTokenResponse::Signalled { response, armed } => (*response, Some(armed)),
+        response => (response, None),
+    };
+    let signal_armed = || {
+        if let Some(armed) = &armed {
+            armed.notify_one();
+        }
+    };
     match response {
         // Hold the connection open without replying so the caller's own timeout
         // is what fires (used to model a hung token endpoint).
-        MockTokenResponse::Hang => std::future::pending::<()>().await,
+        MockTokenResponse::Hang => {
+            signal_armed();
+            std::future::pending::<()>().await;
+        }
         // Close without any reply bytes, so the client sees a dropped
         // connection rather than a timeout.
         MockTokenResponse::CloseWithoutResponse => {
@@ -278,8 +302,10 @@ async fn handle_connection(
             expires_in,
             delay,
         } => {
+            let sleep = tokio::time::sleep(delay);
+            signal_armed();
             if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
+                sleep.await;
             }
             let body = token_body(&access_token, expires_in.as_deref());
             let _ = write_response(&mut socket, 200, "OK", &[], &body).await;
@@ -296,12 +322,14 @@ async fn handle_connection(
                 let head = response_head(status, reason_phrase(status), 100, &headers);
                 let _ = socket.write_all(head.as_bytes()).await;
                 let _ = socket.flush().await;
+                signal_armed();
                 std::future::pending::<()>().await;
             } else {
                 let _ = write_response(&mut socket, status, reason_phrase(status), &headers, &body)
                     .await;
             }
         }
+        MockTokenResponse::Signalled { .. } => panic!("nested response signals are unsupported"),
     }
 }
 

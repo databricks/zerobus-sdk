@@ -22,7 +22,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tonic::Status;
-use utils::{setup_tracing, BinaryHeadersProvider};
+use utils::{run_with_paused_time_watchdog_timeout, setup_tracing, BinaryHeadersProvider};
 use zerobus_test_support::grpc::{
     start_mock_server, MockInsertResponse, MockResponse, MockResponseGate, MockZerobusServer,
     ReceivedInsert,
@@ -42,6 +42,8 @@ struct TestProvider {
     invalidations: AtomicUsize,
     get_headers_delay: Duration,
     hang_on_invalidate: bool,
+    headers_armed: tokio::sync::Notify,
+    invalidation_armed: tokio::sync::Notify,
     can_refresh: bool,
     extra_headers: Vec<(&'static str, String)>,
 }
@@ -59,6 +61,8 @@ impl TestProvider {
             invalidations: AtomicUsize::new(0),
             get_headers_delay,
             hang_on_invalidate,
+            headers_armed: tokio::sync::Notify::new(),
+            invalidation_armed: tokio::sync::Notify::new(),
             can_refresh: true,
             extra_headers: Vec::new(),
         }
@@ -97,7 +101,11 @@ impl HeadersProvider for TestProvider {
                 "token endpoint unreachable".to_string(),
             ));
         }
-        tokio::time::sleep(self.get_headers_delay).await;
+        let delay = tokio::time::sleep(self.get_headers_delay);
+        self.headers_armed.notify_one();
+        if !self.get_headers_delay.is_zero() {
+            delay.await;
+        }
         let generation = self.invalidations();
         let mut headers = HashMap::new();
         headers.insert("authorization", format!("Bearer token-{generation}"));
@@ -108,6 +116,7 @@ impl HeadersProvider for TestProvider {
 
     async fn invalidate(&self) {
         self.invalidations.fetch_add(1, Ordering::SeqCst);
+        self.invalidation_armed.notify_one();
         if self.hang_on_invalidate {
             std::future::pending::<()>().await;
         }
@@ -848,37 +857,45 @@ async fn failed_header_fetch_is_retried_and_returned_as_is() {
     assert_eq!(requests(&server).await.len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stalled_invalidation_keeps_the_auth_rejection() {
     setup_tracing();
     let (server, url) = start_mock_server().await.unwrap();
-    server
-        .inject_insert_responses(vec![MockInsertResponse::Error {
+    run_with_paused_time_watchdog_timeout(
+        async {
+        let gate = Arc::new(MockResponseGate::new());
+        server.inject_insert_responses(vec![MockInsertResponse::GatedError {
             status: Status::unauthenticated("expired"),
-            delay_ms: 1_000,
-        }])
-        .await;
-    let sdk = sdk(&url);
-    let provider = Arc::new(TestProvider::with(TABLE_NAME, Duration::ZERO, true));
-    let client = client(&sdk, &provider, |b| {
-        b.recovery_retries(0).server_lack_of_ack_timeout_ms(2_000)
-    })
-    .await;
-
-    let started = Instant::now();
-    let error = bounded(client.ingest_records(records(0..1)))
-        .await
-        .unwrap_err();
-
-    assert_eq!(status_of(error).code(), GrpcCode::Unauthenticated);
-    // The invalidation gets only the 1 s left of the attempt's 2 s, not a fresh
-    // 2 s (about 3 s in total).
-    assert!(
-        started.elapsed() < Duration::from_millis(2_600),
-        "{:?}",
-        started.elapsed()
-    );
-    assert_eq!(provider.invalidations(), 1);
+            gate: Arc::clone(&gate),
+        }]).await;
+        let sdk = sdk(&url);
+        let provider = Arc::new(TestProvider::with(TABLE_NAME, Duration::ZERO, true));
+        let client = client(&sdk, &provider, |b| {
+            b.recovery_retries(0).server_lack_of_ack_timeout_ms(2_000)
+        }).await;
+        let call = client.ingest_records(records(0..1));
+        tokio::pin!(call);
+        let drive = async {
+            while requests(&server).await.is_empty() {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(Duration::from_secs(1)).await;
+            gate.release();
+            provider.invalidation_armed.notified().await;
+            tokio::time::advance(Duration::from_millis(999)).await;
+        };
+        tokio::select! {
+            result = &mut call => panic!("invalidation ended before its remaining budget: {result:?}"),
+            () = drive => {}
+        }
+        assert!(futures::poll!(&mut call).is_pending());
+        tokio::time::advance(Duration::from_millis(2)).await;
+        let error = call.await.unwrap_err();
+        assert_eq!(status_of(error).code(), GrpcCode::Unauthenticated);
+        assert_eq!(provider.invalidations(), 1);
+        assert_eq!(provider.get_headers_calls(), 1);
+        assert_eq!(requests(&server).await.len(), 1);
+    }, Duration::from_secs(60)).await;
 }
 
 #[tokio::test]
@@ -1011,50 +1028,42 @@ async fn concurrent_calls_rejected_with_one_token_mint_one_new_token() {
     assert_eq!(oauth.mint_count(), 2);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn hung_oauth_refresh_gets_half_the_attempt_timeout_and_falls_back_to_the_cached_token() {
     setup_tracing();
     let (server, url) = start_mock_server().await.unwrap();
-    let (oauth, uc_url) = start_mock_oauth_server().await;
-    // A 12 s token enters its 6 s refresh window after the 7 s wait below, with
-    // about 5 s of life left; the refresh then hangs.
-    oauth
-        .set_responses(vec![
+    run_with_paused_time_watchdog_timeout(
+        async {
+        let (oauth, uc_url) = start_mock_oauth_server().await;
+        let refresh_armed = Arc::new(tokio::sync::Notify::new());
+        oauth.set_responses(vec![
             MockTokenResponse::ok("token-1").with_expires_in(Some("12")),
-            MockTokenResponse::Hang,
-        ])
-        .await;
-    let sdk = ZerobusSdk::builder()
-        .endpoint(&url)
-        .unity_catalog_url(uc_url)
-        .no_tls()
-        .build()
-        .unwrap();
-    let client = sdk
-        .unary_client_builder()
-        .table(TABLE_NAME)
-        .oauth("client-id", "client-secret")
-        .json()
-        .recovery(false)
-        .server_lack_of_ack_timeout_ms(2_000)
-        .build()
-        .await
-        .unwrap();
-
-    client.ingest_records(records(0..1)).await.unwrap();
-    assert_eq!(oauth.mint_count(), 1);
-
-    tokio::time::sleep(Duration::from_secs(7)).await;
-    // The refresh is cut off after 1 s, which leaves time to send with the
-    // cached token. A refresh capped at the full 2 s would time out the attempt.
-    bounded(client.ingest_records(records(1..2))).await.unwrap();
-
-    assert_eq!(oauth.mint_count(), 2);
-    let requests = requests(&server).await;
-    assert_eq!(requests.len(), 2);
-    assert!(requests
-        .iter()
-        .all(|r| header(r, "authorization") == Some("Bearer token-1")));
+            MockTokenResponse::Hang.signalling(&refresh_armed),
+        ]).await;
+        let sdk = ZerobusSdk::builder().endpoint(&url).unity_catalog_url(uc_url).no_tls().build().unwrap();
+        let client = sdk.unary_client_builder().table(TABLE_NAME).oauth("client-id", "client-secret")
+            .json().recovery(false).server_lack_of_ack_timeout_ms(2_000).build().await.unwrap();
+        client.ingest_records(records(0..1)).await.unwrap();
+        assert_eq!(oauth.mint_count(), 1);
+        tokio::time::advance(Duration::from_secs(7)).await;
+        let call = client.ingest_records(records(1..2));
+        tokio::pin!(call);
+        let drive = async {
+            refresh_armed.notified().await;
+            tokio::time::advance(Duration::from_millis(999)).await;
+        };
+        tokio::select! {
+            result = &mut call => panic!("hung refresh ended before its half-budget: {result:?}"),
+            () = drive => {}
+        }
+        assert!(futures::poll!(&mut call).is_pending());
+        tokio::time::advance(Duration::from_millis(2)).await;
+        call.await.expect("the half-budget must leave time for cached-token ingestion");
+        assert_eq!(oauth.mint_count(), 2);
+        let requests = requests(&server).await;
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|r| header(r, "authorization") == Some("Bearer token-1")));
+    }, Duration::from_secs(60)).await;
 }
 
 #[tokio::test]
@@ -1223,33 +1232,45 @@ async fn response_within_the_timeout_succeeds() {
     client.ingest_records(records(0..1)).await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn slow_headers_provider_counts_toward_the_attempt_timeout() {
     setup_tracing();
     let (server, url) = start_mock_server().await.unwrap();
-    let sdk = sdk(&url);
-    let provider = Arc::new(TestProvider::with(
-        TABLE_NAME,
-        Duration::from_secs(5),
-        false,
-    ));
-    let client = client(&sdk, &provider, |b| {
-        b.recovery(false).server_lack_of_ack_timeout_ms(300)
-    })
+    run_with_paused_time_watchdog_timeout(
+        async {
+            let sdk = sdk(&url);
+            let provider = Arc::new(TestProvider::with(
+                TABLE_NAME,
+                Duration::from_secs(5),
+                false,
+            ));
+            let client = client(&sdk, &provider, |b| {
+                b.recovery(false).server_lack_of_ack_timeout_ms(300)
+            })
+            .await;
+            let call = client.ingest_records(records(0..1));
+            tokio::pin!(call);
+            let drive = async {
+                provider.headers_armed.notified().await;
+                tokio::time::advance(Duration::from_millis(299)).await;
+            };
+            tokio::select! {
+                result = &mut call => panic!("attempt ended before its deadline: {result:?}"),
+                () = drive => {}
+            }
+            assert!(futures::poll!(&mut call).is_pending());
+            tokio::time::advance(Duration::from_millis(2)).await;
+            assert_eq!(
+                status_of(call.await.unwrap_err()).code(),
+                GrpcCode::DeadlineExceeded
+            );
+            assert_eq!(provider.get_headers_calls(), 1);
+            assert_eq!(provider.invalidations(), 0);
+            assert!(requests(&server).await.is_empty());
+        },
+        Duration::from_secs(60),
+    )
     .await;
-
-    let started = Instant::now();
-    let error = bounded(client.ingest_records(records(0..1)))
-        .await
-        .unwrap_err();
-
-    assert_eq!(status_of(error).code(), GrpcCode::DeadlineExceeded);
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
-    assert!(requests(&server).await.is_empty());
 }
 
 // ─── Connections ──────────────────────────────────────────────────────────────
@@ -1529,50 +1550,90 @@ async fn without_a_keepalive_ping_a_dropped_connection_only_times_out() {
 
 // ─── Retry timing ─────────────────────────────────────────────────────────────
 
-/// The time between consecutive calls the mock received.
-fn arrival_gaps(requests: &[ReceivedInsert]) -> Vec<Duration> {
-    requests
-        .windows(2)
-        .map(|pair| pair[1].received_at - pair[0].received_at)
-        .collect()
-}
-
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn every_retry_waits_the_backoff() {
+    struct GatedAttempts {
+        calls: AtomicUsize,
+        entered: tokio::sync::mpsc::UnboundedSender<usize>,
+        release: tokio::sync::Semaphore,
+    }
+
+    #[async_trait]
+    impl HeadersProvider for GatedAttempts {
+        async fn get_headers(&self) -> ZerobusResult<HashMap<&'static str, String>> {
+            let attempt = self.calls.fetch_add(1, Ordering::SeqCst);
+            self.entered.send(attempt).unwrap();
+            self.release.acquire().await.unwrap().forget();
+            if attempt < 3 {
+                let code = if attempt == 1 {
+                    GrpcCode::Internal
+                } else {
+                    GrpcCode::Unavailable
+                };
+                return Err(ZerobusError::UnaryIngestError(GrpcStatus::new(
+                    code,
+                    "retryable",
+                )));
+            }
+            TestProvider::new(TABLE_NAME).get_headers().await
+        }
+    }
+
     setup_tracing();
     let (server, url) = start_mock_server().await.unwrap();
-    server
-        .inject_insert_responses(vec![
-            unavailable(),
-            error(Status::internal("boom")),
-            unavailable(),
-        ])
-        .await;
-    let sdk = sdk(&url);
-    let backoff = Duration::from_millis(250);
-    let client = client(&sdk, &TestProvider::new(TABLE_NAME), |b| {
-        b.recovery_retries(4).recovery_backoff_ms(250)
-    })
+    run_with_paused_time_watchdog_timeout(
+        async {
+            let (entered, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+            let provider = Arc::new(GatedAttempts {
+                calls: AtomicUsize::new(0),
+                entered,
+                release: tokio::sync::Semaphore::new(0),
+            });
+            let sdk = sdk(&url);
+            let client = sdk
+                .unary_client_builder()
+                .table(TABLE_NAME)
+                .headers_provider(provider.clone())
+                .json()
+                .recovery_retries(4)
+                .recovery_backoff_ms(250)
+                .build()
+                .await
+                .unwrap();
+            let call = client.ingest_records(records(0..1));
+            tokio::pin!(call);
+            assert!(futures::poll!(&mut call).is_pending());
+            assert_eq!(attempts.try_recv().unwrap(), 0);
+            for attempt in 1..=3 {
+                // Provider failures use the same retry loop as server statuses, but
+                // polling through this gate arms the backoff without socket I/O.
+                provider.release.add_permits(1);
+                assert!(futures::poll!(&mut call).is_pending());
+                assert!(
+                    attempts.try_recv().is_err(),
+                    "retry {attempt} skipped its backoff"
+                );
+                tokio::time::advance(Duration::from_millis(249)).await;
+                assert!(futures::poll!(&mut call).is_pending());
+                assert!(
+                    attempts.try_recv().is_err(),
+                    "retry {attempt} preceded the configured minimum"
+                );
+                tokio::time::advance(Duration::from_millis(252)).await;
+                tokio::select! {
+                    _ = &mut call => panic!("call completed before releasing retry {attempt}"),
+                    next = attempts.recv() => assert_eq!(next, Some(attempt))
+                }
+            }
+            provider.release.add_permits(1);
+            call.await.unwrap();
+            assert_eq!(provider.calls.load(Ordering::SeqCst), 4);
+            assert!(attempts.try_recv().is_err());
+            assert_eq!(requests(&server).await.len(), 1);
+        },
+        Duration::from_secs(60),
+    )
     .await;
-
-    client.ingest_records(records(0..1)).await.unwrap();
-
-    // Each wait is the backoff plus jitter of up to one backoff, so a gap is
-    // within [1x, 2x) backoff. The lower bound proves each retry waits. The
-    // upper bound only catches a wait far beyond the backoff, such as a hang
-    // or a wrong unit; it is loose because Windows runners add about 1 s per
-    // gap. The 2 s ceiling is exclusive and equals the shortest wait at the
-    // SDK default backoff of 2 s, so a client that ignores
-    // `recovery_backoff_ms` fails the test.
-    let requests = requests(&server).await;
-    assert_eq!(requests.len(), 4);
-    for (i, gap) in arrival_gaps(&requests).into_iter().enumerate() {
-        assert!(
-            gap >= backoff && gap < 8 * backoff,
-            "gap {i}: {gap:?} is not within [{backoff:?}, {:?})",
-            8 * backoff
-        );
-    }
 }
 
 type Configure = fn(UnaryClientBuilder<'_>) -> UnaryClientBuilder<'_>;

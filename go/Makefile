@@ -51,7 +51,7 @@ build-rust:
 	mkdir -p $$LIB_DIR; \
 	if [ "$$OS" = "Windows_NT" ] || [[ "$$OS" == *"mingw"* ]] || [[ "$$OS" == *"msys"* ]]; then \
 		echo "Detected Windows - building for x86_64-pc-windows-gnu target"; \
-		cd ../rust/ffi && cargo build --release --features $(FFI_FEATURES) --target x86_64-pc-windows-gnu; \
+		cd ../rust/ffi && cargo build --release --features $(FFI_FEATURES) --target x86_64-pc-windows-gnu || exit $$?; \
 		cd -; \
 		if [ -f ../rust/target/x86_64-pc-windows-gnu/release/libzerobus_ffi.a ]; then \
 			cp ../rust/target/x86_64-pc-windows-gnu/release/libzerobus_ffi.a $$LIB_DIR/; \
@@ -59,7 +59,7 @@ build-rust:
 			cp ../rust/target/release/zerobus_ffi.lib $$LIB_DIR/libzerobus_ffi.a; \
 		fi; \
 	else \
-		cd ../rust/ffi && cargo build --release --features $(FFI_FEATURES); \
+		cd ../rust/ffi && cargo build --release --features $(FFI_FEATURES) || exit $$?; \
 		cd -; \
 		cp ../rust/target/release/libzerobus_ffi.a $$LIB_DIR/; \
 	fi

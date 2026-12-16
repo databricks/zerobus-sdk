@@ -25,7 +25,7 @@ use databricks_zerobus_ingest_sdk::{
 
 use futures::future::join_all;
 use mock_oauth::{start_mock_oauth_server, MockTokenResponse};
-use utils::setup_tracing;
+use utils::{run_with_paused_time_watchdog_timeout, setup_tracing};
 use zerobus_test_support::grpc::{start_mock_server, MockResponse};
 
 const TABLE_NAME: &str = "catalog.schema.orders";
@@ -261,40 +261,34 @@ mod token_minting_and_caching_tests {
         assert_eq!(oauth.mint_count(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn dead_on_arrival_refresh_falls_back_to_cached() {
-        setup_tracing();
-        let (oauth, uc_url) = start_mock_oauth_server().await;
-        // Seed a still-valid token, then let it age into its refresh window; the
-        // refresh then returns a dead-on-arrival token (1s TTL, ~1.2s late), so the
-        // cache must fall back to the still-valid seed rather than install and serve
-        // the DOA token. The seed's 6s TTL (refresh window = min(300s, 3s) = 3s,
-        // entered after a 4s wait) leaves ~2s of life — enough to outlast the
-        // refresh's 1.2s delay and still be served as the fallback.
-        oauth
-            .set_responses(vec![
+        run_with_paused_time_watchdog_timeout(async {
+            setup_tracing();
+            let (oauth, uc_url) = start_mock_oauth_server().await;
+            let refresh_armed = Arc::new(tokio::sync::Notify::new());
+            oauth.set_responses(vec![
                 MockTokenResponse::ok("token-1").with_expires_in(Some("6")),
-                MockTokenResponse::ok("token-2")
-                    .with_expires_in(Some("1"))
-                    .with_delay(Duration::from_millis(1200)),
-            ])
-            .await;
-        let provider = oauth_provider(uc_url);
-
-        let first = bearer_token(&provider.get_headers().await.unwrap());
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        let second = bearer_token(&provider.get_headers().await.unwrap());
-
-        assert_eq!(first, "token-1");
-        assert_eq!(
-            second, "token-1",
-            "a dead-on-arrival refresh must fall back to the cached token, not serve the DOA one"
-        );
-        assert_eq!(
-            oauth.mint_count(),
-            2,
-            "the refresh was attempted, then discarded as dead on arrival"
-        );
+                MockTokenResponse::ok("token-2").with_expires_in(Some("1"))
+                    .with_delay(Duration::from_millis(1200)).signalling(&refresh_armed),
+            ]).await;
+            let provider = oauth_provider(uc_url);
+            let first = bearer_token(&provider.get_headers().await.unwrap());
+            tokio::time::advance(Duration::from_secs(4)).await;
+            let refresh = provider.get_headers();
+            tokio::pin!(refresh);
+            tokio::select! {
+                result = &mut refresh => panic!("refresh completed before the delayed reply: {result:?}"),
+                () = refresh_armed.notified() => {}
+            }
+            // The new token expires after 1 s from mint start; the seed still
+            // has 799 ms left when this delayed response arrives.
+            tokio::time::advance(Duration::from_millis(1201)).await;
+            let second = bearer_token(&refresh.await.unwrap());
+            assert_eq!(first, "token-1");
+            assert_eq!(second, "token-1", "the dead-on-arrival refresh must not be served");
+            assert_eq!(oauth.mint_count(), 2);
+        }, Duration::from_secs(60)).await;
     }
 
     #[tokio::test]
@@ -580,46 +574,43 @@ mod direct_token_tests {
         assert!(err.is_retryable());
     }
 
-    // Real (not virtual) time: the point is that the attempt does not wait for
-    // the stalled body in wall-clock terms, up to the 10s attempt timeout.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn throttled_response_with_stalled_body_returns_without_reading_it() {
-        setup_tracing();
-        let (oauth, uc_url) = start_mock_oauth_server().await;
-        // The mock sends the 429 status, the `Retry-After` header, and a
-        // `Content-Length` of 100, then holds the socket open and never sends
-        // the body. Reading the body would burn the whole attempt timeout.
-        oauth
-            .set_responses(vec![MockTokenResponse::error(429, "unused")
-                .with_header("Retry-After", "1")
-                .with_stalled_body()])
-            .await;
-
-        let options = SchemaFetchOptions::default().with_timeout(Duration::from_secs(10));
-        let started = Instant::now();
-        let err = get_token_with(&uc_url, TABLE_NAME, &options)
-            .await
-            .unwrap_err();
-        let elapsed = started.elapsed();
-
-        // The status and hint arrive with the headers, so the error must come
-        // back long before the 10s timeout, which a body read would hit.
-        assert!(
-            elapsed < Duration::from_secs(2),
-            "a 429 must not wait for its error body, took {elapsed:?}"
-        );
-        match &err {
-            ZerobusError::TokenTemporarilyUnavailable {
-                status,
-                retry_after,
-                ..
-            } => {
-                assert_eq!(*status, 429);
-                assert_eq!(*retry_after, Some(Duration::from_secs(1)));
-            }
-            other => panic!("expected TokenTemporarilyUnavailable, got {other:?}"),
-        }
-        assert!(err.is_retryable());
+        run_with_paused_time_watchdog_timeout(
+            async {
+                setup_tracing();
+                let (oauth, uc_url) = start_mock_oauth_server().await;
+                let body_stalled = Arc::new(tokio::sync::Notify::new());
+                oauth
+                    .set_responses(vec![MockTokenResponse::error(429, "unused")
+                        .with_header("Retry-After", "1")
+                        .with_stalled_body()
+                        .signalling(&body_stalled)])
+                    .await;
+                let options = SchemaFetchOptions::default().with_timeout(Duration::from_secs(120));
+                let fetch = get_token_with(&uc_url, TABLE_NAME, &options);
+                let observe_stall = body_stalled.notified();
+                // No virtual time is advanced and the body is never released, so
+                // neither a body read nor the request timeout can satisfy this call.
+                let (result, ()) = tokio::join!(fetch, observe_stall);
+                let err = result.unwrap_err();
+                match &err {
+                    ZerobusError::TokenTemporarilyUnavailable {
+                        status,
+                        retry_after,
+                        ..
+                    } => {
+                        assert_eq!(*status, 429);
+                        assert_eq!(*retry_after, Some(Duration::from_secs(1)));
+                    }
+                    other => panic!("expected TokenTemporarilyUnavailable, got {other:?}"),
+                }
+                assert!(err.is_retryable());
+                assert_eq!(oauth.mint_count(), 1);
+            },
+            Duration::from_secs(60),
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -806,91 +797,85 @@ mod stream_creation_tests {
         );
     }
 
-    // Real (not virtual) time: the mint is real socket I/O, so a paused clock
-    // would auto-advance to the stream-creation timeout and fire it before the
-    // real mint could complete. This mirrors the repo's `test_timeouted_stream_creation`,
-    // which also bounds a real connection with a real millisecond budget.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn hung_refresh_falls_back_to_cached_token() {
         setup_tracing();
         let (grpc, grpc_url) = start_mock_server().await.unwrap();
-        let (oauth, uc_url) = start_mock_oauth_server().await;
-        // The first mint yields a short-lived token (6s TTL; refresh window =
-        // min(300s, 3s) = 3s, entered after a 4s wait, leaving ~2s of life > the
-        // 500ms refresh cap); the proactive refresh triggered by the second stream
-        // then hangs and never replies.
-        oauth
-            .set_responses(vec![
-                MockTokenResponse::ok("token-1").with_expires_in(Some("6")),
-                MockTokenResponse::Hang,
-            ])
-            .await;
-        grpc.inject_responses(
-            TABLE_NAME,
-            vec![
-                MockResponse::CreateStream {
-                    stream_id: "s1".to_string(),
-                    delay_ms: 0,
-                },
-                MockResponse::CreateStream {
-                    stream_id: "s2".to_string(),
-                    delay_ms: 0,
-                },
-            ],
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let (oauth, uc_url) = start_mock_oauth_server().await;
+                let refresh_armed = Arc::new(tokio::sync::Notify::new());
+                oauth
+                    .set_responses(vec![
+                        MockTokenResponse::ok("token-1").with_expires_in(Some("6")),
+                        MockTokenResponse::Hang.signalling(&refresh_armed),
+                    ])
+                    .await;
+                grpc.inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockResponse::CreateStream {
+                            stream_id: "s1".to_string(),
+                            delay_ms: 0,
+                        },
+                        MockResponse::CreateStream {
+                            stream_id: "s2".to_string(),
+                            delay_ms: 0,
+                        },
+                    ],
+                )
+                .await;
+                let sdk = ZerobusSdk::builder()
+                    .endpoint(grpc_url)
+                    .unity_catalog_url(uc_url)
+                    .tls_config(Arc::new(NoTlsConfig))
+                    .build()
+                    .unwrap();
+                let first = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .oauth(CLIENT_ID, CLIENT_SECRET)
+                    .json()
+                    .recovery(false)
+                    .build()
+                    .await
+                    .expect("first stream");
+                assert_eq!(oauth.mint_count(), 1);
+                tokio::time::advance(Duration::from_secs(4)).await;
+                let build = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .oauth(CLIENT_ID, CLIENT_SECRET)
+                    .json()
+                    .recovery(false)
+                    .recovery_timeout_ms(1000)
+                    .build();
+                tokio::pin!(build);
+                let drive = async {
+                    refresh_armed.notified().await;
+                    tokio::time::advance(Duration::from_millis(499)).await;
+                };
+                tokio::select! {
+                    _ = &mut build => panic!("hung refresh ended before its half-budget"),
+                    () = drive => {}
+                }
+                assert!(futures::poll!(&mut build).is_pending());
+                tokio::time::advance(Duration::from_millis(2)).await;
+                let second = build
+                    .await
+                    .expect("the half-budget must leave time for cached-token stream creation");
+                assert_eq!(oauth.mint_count(), 2);
+                let headers = grpc.get_auth_headers().await;
+                assert_eq!(headers.len(), 2);
+                assert!(headers
+                    .iter()
+                    .all(|h| h.authorization.as_deref() == Some("Bearer token-1")));
+                assert_eq!(grpc.get_create_requests().await.len(), 2);
+                drop((first, second));
+            },
+            Duration::from_secs(60),
         )
         .await;
-        // refresh_timeout = recovery_timeout_ms / 2 = 500ms. The 60s cached token
-        // outlives that cap, so the bounded refresh applies and can fall back to
-        // it; the 1s outer budget leaves room for the fallback plus the connect.
-        let sdk = ZerobusSdk::builder()
-            .endpoint(grpc_url)
-            .unity_catalog_url(uc_url)
-            .tls_config(Arc::new(NoTlsConfig))
-            .build()
-            .expect("SDK should build");
-
-        // First stream: a cold mint of the short-lived token. It keeps the default
-        // timeout, because a cold mint can take over a second on a loaded CI
-        // runner; only the second stream, which never mints, needs the tight
-        // budget.
-        let started = tokio::time::Instant::now();
-        let first = sdk
-            .stream_builder()
-            .table(TABLE_NAME)
-            .oauth(CLIENT_ID, CLIENT_SECRET)
-            .json()
-            .recovery(false)
-            .build()
-            .await;
-        assert!(first.is_ok(), "first stream: {:?}", first.err());
-        assert_eq!(oauth.mint_count(), 1);
-
-        // Let the cached token age into its refresh window (without expiring).
-        // Age it from its mint start, so a slow first build can't use up its life.
-        tokio::time::sleep_until(started + Duration::from_secs(4)).await;
-
-        // Second stream: the cached token is in its refresh window, so a
-        // proactive refresh fires and hangs. The 500ms cap must make the SDK
-        // fall back to the still-valid cached token rather than hang.
-        let second = sdk
-            .stream_builder()
-            .table(TABLE_NAME)
-            .oauth(CLIENT_ID, CLIENT_SECRET)
-            .json()
-            .recovery(false)
-            .recovery_timeout_ms(1000)
-            .build()
-            .await;
-        assert!(
-            second.is_ok(),
-            "a hung refresh must fall back to the cached token, not hang: {:?}",
-            second.err()
-        );
-        assert_eq!(
-            oauth.mint_count(),
-            2,
-            "the refresh must be attempted before the fallback"
-        );
     }
 
     #[tokio::test]

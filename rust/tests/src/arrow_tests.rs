@@ -21,8 +21,9 @@ mod arrow_flight_tests {
     use crate::utils::{
         advance_tokio_time_near_instant_limit, create_test_arrow_schema,
         create_test_dict_record_batch, create_test_dict_schema, create_test_record_batch,
-        record_batch_to_ipc_bytes, run_with_paused_time_watchdog, setup_tracing,
-        CountingHeadersProvider, HangingInvalidationHeadersProvider, TestHeadersProvider,
+        record_batch_to_ipc_bytes, run_with_paused_time_watchdog,
+        run_with_paused_time_watchdog_timeout, setup_tracing, CountingHeadersProvider,
+        HangingInvalidationHeadersProvider, TestHeadersProvider,
     };
 
     const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
@@ -7708,10 +7709,9 @@ mod arrow_flight_tests {
             Ok(())
         }
 
-        #[tokio::test]
+        #[tokio::test(start_paused = true)]
         async fn test_retryable_error_still_waits_for_backoff(
         ) -> Result<(), Box<dyn std::error::Error>> {
-            setup_tracing();
             const BACKOFF_MS: u64 = 1_000;
             let (mock_server, server_url) = start_mock_flight_server().await?;
             let schema = create_test_arrow_schema();
@@ -7725,21 +7725,69 @@ mod arrow_flight_tests {
                 )
                 .await;
 
-            let mut stream =
-                build_stream_with_backoff(server_url, schema.clone(), None, BACKOFF_MS).await?;
-            let offset = stream.ingest_batch(one_batch(schema)).await?;
-            stream.wait_for_offset(offset).await?;
+            run_with_paused_time_watchdog_timeout(
+                async {
+                    let mut stream =
+                        build_stream_with_backoff(server_url, schema.clone(), None, BACKOFF_MS)
+                            .await?;
+                    let (backoff_started, backoff_elapsed) =
+                        stream.arm_recovery_backoff_notifications().await;
+                    let (reconnect_ready, replay_allowed) =
+                        stream.arm_reconnect_rebuild_barrier().await;
+                    let ack_applied = stream.arm_ack_applied_notify().await;
+                    let started = tokio::time::Instant::now();
+                    let milestone =
+                        |name| eprintln!("recovery milestone at {:?}: {name}", started.elapsed());
+                    milestone("initial open ready");
+                    let offset = stream.ingest_batch(one_batch(schema)).await?;
+                    backoff_started.notified().await;
+                    milestone("transient failure observed; backoff armed");
+                    assert_eq!(mock_server.connection_count(), 1);
+                    {
+                        let wait = stream.wait_for_offset(offset);
+                        tokio::pin!(wait);
+                        assert!(
+                            futures::poll!(&mut wait).is_pending(),
+                            "failed batch must remain unacknowledged"
+                        );
 
-            let opens = mock_server.get_do_put_times().await;
-            assert_eq!(opens.len(), 2);
-            let reconnect_gap = opens[1].duration_since(opens[0]);
-            assert!(
-                reconnect_gap >= Duration::from_millis(BACKOFF_MS),
-                "a real failure reconnected after only {reconnect_gap:?}"
-            );
-            assert_eq!(mock_server.get_total_records_received().await, 6);
-            stream.close().await?;
-            Ok(())
+                        let elapsed = backoff_elapsed.notified();
+                        tokio::pin!(elapsed);
+                        tokio::time::advance(Duration::from_millis(BACKOFF_MS - 1)).await;
+                        tokio::task::yield_now().await;
+                        assert!(
+                            futures::poll!(&mut elapsed).is_pending(),
+                            "recovery skipped the configured backoff"
+                        );
+                        assert_eq!(
+                            mock_server.connection_count(),
+                            1,
+                            "retry must not open before backoff"
+                        );
+                        // The jitter is in [base, 2 * base); cross its largest possible deadline.
+                        tokio::time::advance(Duration::from_millis(BACKOFF_MS + 2)).await;
+                        elapsed.await;
+                        milestone("backoff elapsed");
+                        reconnect_ready.notified().await;
+                        milestone("replacement open ready; replay gated");
+                        assert_eq!(mock_server.connection_count(), 2);
+                        assert!(
+                            futures::poll!(&mut wait).is_pending(),
+                            "replacement readiness must not acknowledge the replay"
+                        );
+                        replay_allowed.notify_one();
+                        ack_applied.notified().await;
+                        milestone("replayed batch ACK applied");
+                        wait.await?;
+                        assert_eq!(mock_server.get_total_records_received().await, 6);
+                    }
+                    stream.close().await?;
+                    milestone("close complete");
+                    Ok(())
+                },
+                Duration::from_secs(60),
+            )
+            .await
         }
 
         #[tokio::test]

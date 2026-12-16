@@ -611,6 +611,48 @@ fn native_test_federated_provider_supplier_error<'local>(
     test_result(&mut env, result)
 }
 
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestAgeFederatedToken<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    sdk: JObject<'local>,
+    cache_identity: JString<'local>,
+    table_name: JString<'local>,
+) -> JObject<'local> {
+    guard(env, |mut env| {
+        let handle = env
+            .get_field(&sdk, "nativeHandle", "J")
+            .and_then(|value| value.j())
+            .expect("SDK must have a native handle");
+        assert_ne!(handle, 0, "SDK must be open");
+        let cache_identity: String = env
+            .get_string(&cache_identity)
+            .expect("cache identity must be a string")
+            .into();
+        let table_name: String = env
+            .get_string(&table_name)
+            .expect("table name must be a string")
+            .into();
+        // SAFETY: the test keeps the open Java SDK alive for this synchronous call.
+        let sdk = unsafe { crate::sdk::NativeSdkHandle::borrow_from_raw(handle) };
+        let found = get_runtime().block_on(sdk.sdk.test_shorten_federated_token_lifetime(
+            &format!("fed-al:{cache_identity}"),
+            &table_name,
+            Duration::from_secs(120),
+        ));
+        test_result(
+            &mut env,
+            if found {
+                "OK"
+            } else {
+                "cached token not found"
+            }
+            .to_string(),
+        )
+    })
+}
+
 /// Return the method names and descriptors registered by this library instance.
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestRegisteredMethods<
     'local,

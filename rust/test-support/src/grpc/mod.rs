@@ -35,6 +35,7 @@ use tracing::{error, info};
 #[derive(Debug)]
 pub struct MockResponseGate {
     semaphore: Semaphore,
+    entered: Notify,
 }
 
 impl Default for MockResponseGate {
@@ -48,6 +49,7 @@ impl MockResponseGate {
     pub fn new() -> Self {
         Self {
             semaphore: Semaphore::new(0),
+            entered: Notify::new(),
         }
     }
 
@@ -56,7 +58,13 @@ impl MockResponseGate {
         self.semaphore.add_permits(1);
     }
 
+    /// Waits until the mock reaches this gate, even if it arrived before the test.
+    pub async fn wait_until_entered(&self) {
+        self.entered.notified().await;
+    }
+
     async fn wait(&self) {
+        self.entered.notify_one();
         self.semaphore
             .acquire()
             .await
