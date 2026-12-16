@@ -109,9 +109,12 @@ grpc::Status HarnessService::CreateStream(grpc::ServerContext*,
   LogLine("CreateStream endpoint=" + request->server_endpoint() +
           " table=" + request->table_path());
 
-  // The SDK validates the descriptor and gives its own verdict. The harness
-  // parses the descriptor only after the SDK accepts it, to build its encoder.
   auto entry = std::make_shared<StreamEntry>();
+  std::string error;
+  entry->schema = RecordSchema::FromFileDescriptorProto(request->file_descriptor_proto_bytes(), &error);
+  if (!entry->schema) {
+    return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, error);
+  }
   try {
     // The mock is a local plaintext server that checks no credentials, so the
     // SDK runs with TLS disabled ("http://") and no-auth headers. disable_tls()
@@ -125,7 +128,7 @@ grpc::Status HarnessService::CreateStream(grpc::ServerContext*,
 
     zerobus::TableProperties table;
     table.table_name = request->table_path();
-    const std::string& descriptor = request->descriptor_proto_bytes();
+    const std::string descriptor = entry->schema->DescriptorProtoBytes();
     table.descriptor_proto.assign(descriptor.begin(), descriptor.end());
     entry->stream = std::make_unique<zerobus::Stream>(entry->sdk->create_stream(
         table, std::make_shared<NoAuthHeadersProvider>()));
@@ -135,15 +138,6 @@ grpc::Status HarnessService::CreateStream(grpc::ServerContext*,
     return grpc::Status::OK;
   } catch (const std::exception& e) {
     return grpc::Status(grpc::StatusCode::INTERNAL, e.what());
-  }
-
-  std::string error;
-  entry->schema =
-      RecordSchema::FromDescriptorProto(request->descriptor_proto_bytes(), &error);
-  if (!entry->schema) {
-    // The SDK accepted a descriptor the harness cannot encode against. That is
-    // a harness fault. The unregistered entry is freed on return.
-    return grpc::Status(grpc::StatusCode::INTERNAL, error);
   }
 
   std::string stream_id;

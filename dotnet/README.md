@@ -101,13 +101,14 @@ multiplexing is recommended there to reduce connection overhead.
 #### User agent
 
 Every Zerobus request carries `zerobus-sdk-dotnet/<version>` in its `user-agent`
-header. To append an application identifier for server-side attribution, call
-`ApplicationName`:
+header. To add a producer id and an application identifier for server-side
+attribution, call `ProducerId` and `ApplicationName`:
 
 ```csharp
 using var sdk = ZerobusSdk.CreateBuilder()
     .Endpoint(serverEndpoint)
     .UnityCatalogUrl(workspaceUrl)
+    .ProducerId("orders-writer")
     .ApplicationName("my-app/1.0")
     .Build();
 ```
@@ -406,7 +407,7 @@ var options = StreamConfigurationOptions.Default with
 | `MaxInflightRequests`       | 1,000,000 | Backpressure control         |
 | `Recovery`                  | `true`    | Auto-recovery on failures    |
 | `RecoveryTimeoutMs`         | 15,000    | Timeout per recovery attempt |
-| `RecoveryBackoffMs`         | 2,000     | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
+| `RecoveryBackoffMs`         | 2,000     | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `RecoveryRetries`           | 4         | Max recovery attempts        |
 | `ServerLackOfAckTimeoutMs`  | 60,000    | Server ack timeout           |
 | `FlushTimeoutMs`            | 300,000   | Flush timeout (5 min)        |

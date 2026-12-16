@@ -24,6 +24,14 @@ page:
 cargo build -p zerobus-ffi --release --features pat-auth
 ```
 
+The persistent stream entry points (in development, see
+[Persistent streams](#persistent-streams)) are compiled only with the `eos`
+feature. It is off by default. The Go SDK build turns it on:
+
+```bash
+cargo build -p zerobus-ffi --release --features eos
+```
+
 ## Cross-compilation
 
 ```bash
@@ -51,6 +59,27 @@ cargo build -p zerobus-ffi --release --target x86_64-pc-windows-gnu
 ```
 
 ## Usage
+
+### Persistent streams
+
+**In development:** the persistent stream API can change in a minor release.
+
+A persistent (Eos) stream keeps its identity and committed offset on the
+server, so you can resume it after a restart. The entry points are exported
+only when the library is built with `--features eos`. `zerobus.h` declares
+them only when `ZEROBUS_EOS` is defined before it is included. The prebuilt
+FFI release libraries do not include them.
+
+| Operation | Entry points |
+|-----------|--------------|
+| Create or resume | `zerobus_sdk_create_persistent_stream`, `zerobus_sdk_create_persistent_stream_with_headers_provider` |
+| Ingest | `zerobus_persistent_stream_ingest_{proto,json}_record`, `zerobus_persistent_stream_ingest_{proto,json}_records` |
+| Confirm and close | `zerobus_persistent_stream_flush`, `zerobus_persistent_stream_wait_for_offset`, `zerobus_persistent_stream_close`, `zerobus_persistent_stream_is_closed`, `zerobus_persistent_stream_free` |
+| Identity | `zerobus_persistent_stream_id`, `zerobus_persistent_stream_resume_watermark` |
+
+Pass NULL as `resume_stream_id` to create a stream, or a saved stream ID to
+resume it. A resumed stream numbers its offsets from the resume watermark plus
+one. Only JSON and compiled protobuf records are supported.
 
 ### Authentication
 
@@ -163,8 +192,11 @@ returns; `result` is already written by then.
 
 The callback receives a `const CResult*` that is valid only for the duration of
 the call, so copy `error_message` if you need to keep it. All string,
-descriptor, and config inputs are copied before the async create call returns,
-but the `CZerobusSdk*` itself must remain valid until the callback fires.
+descriptor, and config inputs are copied before the async create call returns.
+The SDK handle must be valid during each create call; do not free it while a
+call is starting. Free does not cancel pending creates, which may still return
+a stream. Keep callback user data valid until the callback runs (`callback_user_data`
+for headers-provider creates).
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 

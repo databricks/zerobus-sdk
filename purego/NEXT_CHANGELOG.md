@@ -4,6 +4,23 @@
 
 ### New Features and Improvements
 
+- Add `WithCreateRetries`, a separate retry count for the first open of a
+  stream. Previously, limiting first-open retries meant lowering
+  `WithRecoveryRetries` (which also limits reconnect retries) or disabling
+  recovery (which prevents reconnects). `WithCreateRetries(n)` retries a
+  retryable first-open failure up to n times whether or not recovery is enabled;
+  `WithCreateRetries(0)` does not retry a failed first open. With
+  `WithWaitForReady()`, `CreateStream` returns the terminal first-open error;
+  otherwise the open is asynchronous, and failures surface later on ingest,
+  flush, offset waiting, or the ack callback for queued records. When the
+  option is unset, first-open behavior follows the recovery setting exactly as
+  before. The reconnect retry count still comes from the recovery settings; the
+  one difference is that when the option is set, failed first-open attempts are
+  not counted against the reconnect budget of a stream that pauses right after
+  opening (as in the Rust core), whereas unset keeps the earlier accounting.
+  The one-shot credential refresh on an initial auth rejection requires a
+  remaining first-open retry; the built-in PAT provider cannot refresh and does
+  not retry auth rejections.
 - Give each PureGo stream a dedicated gRPC connection by default, matching the
   other SDKs. Pass `WithConnectionPerStream(false)` to keep the previous shared
   connection behavior for many low-throughput streams.
@@ -31,8 +48,8 @@
   token as a bearer token and never exchanges, caches, or refreshes it, so the
   workspace URL is not used. Once the token expires or is revoked, creating or
   recovering the stream fails with a non-retryable error, without the one-shot
-  credential-refresh retry that other streams get at creation; every other
-  headers provider keeps that retry. Unlike the Rust core, which rejects only an
+  credential-refresh retry available to other streams at creation when the
+  first-open budget permits it. Unlike the Rust core, which rejects only an
   empty token and sends the value verbatim, the Go SDK trims the token and
   rejects a whitespace-only token or one with control or non-ASCII characters
   before connecting, because the transport's header validation would otherwise
@@ -50,11 +67,20 @@
   Behavior change: once an established stream is lost, recovery makes up to
   `WithRecoveryRetries` + 1 reconnect attempts instead of `WithRecoveryRetries`, as the
   Rust core's gRPC streams do: losing the stream does not spend a retry. Failed opens
-  before a lost stream don't count against its budget, once per run. A failed first open
-  is still retried `WithRecoveryRetries` times. With the defaults, a stream whose
+  before a lost stream don't count against its budget, once per run. With
+  `WithCreateRetries` unset and recovery enabled, a retryable first-open failure
+  is retried up to `WithRecoveryRetries` times. With the defaults, a stream whose
   reconnects keep failing gives up after 5 attempts and about 10–20 s of waiting. To
   keep the total retry window close to the previous one, lower `WithRecoveryRetries`.
   With the default 2 s base, 4 retries wait 8–16 s in total.
+- Add a unary ingestion client for sparse traffic: `SDK.NewUnaryClient` creates
+  a `UnaryClient` whose `IngestRecords` sends one batch per `InsertRecords` call
+  and returns once it is durable. JSON only. Retries use jitter and honor a
+  server `RetryInfo` delay on `ResourceExhausted`. Retries are on by default,
+  so a batch can be written twice after a timeout;
+  `WithUnaryRecovery(RecoveryDisabled)` sends each batch at most once. All
+  unary clients of an SDK share one connection, separate from stream
+  connections.
 
 ### Bug Fixes
 
@@ -88,6 +114,8 @@
 - The examples module now requires the same grpc and `golang.org/x` versions as
   the SDK. Its `go.mod` still pinned grpc v1.81.1, below the SDK's v1.82.0, so
   `go run` stopped with "updates to go.mod needed" on a clean checkout.
+- Document the unary client in the README, with a usage section, and add a
+  runnable example (`examples/json/unary`).
 
 ### Internal Changes
 
@@ -121,6 +149,7 @@
 
 ### API Changes
 
+- Add `WithCreateRetries(n int) StreamOption` in package `zerobus`.
 - Add `GetToken(ctx, workspaceURL, tableName, clientID, clientSecret,
   workspaceID)` and the `OAuthToken` type (`AccessToken`, `ExpiresAt`), whose
   `String` and `GoString` redact the access token.
@@ -129,3 +158,13 @@
   off-by-default `zerobus_pat` build tag. Both reject an empty or
   whitespace-only token, or one with control or non-ASCII characters, without
   connecting and with a non-retryable error that never contains the token.
+- Add `WithInsecureTransportForTesting`, which selects a plaintext (non-TLS)
+  data-plane connection. It exists only in builds with the `testing` build tag
+  (`-tags testing`), for the Layer-1 conformance harness. It sends tokens and
+  data in plaintext, so never use it against a real endpoint.
+- Add `UnaryClient` with `IngestRecords` and `IngestRecord`, which return a
+  `UnaryIngestResult`.
+- Add `SDK.NewUnaryClient` and `SDK.NewUnaryClientWithProvider`.
+- Add `UnaryOption` and the options `WithUnaryJSON`, `WithUnaryRecovery`,
+  `WithUnaryRecoveryRetries`, `WithUnaryRecoveryBackoff`,
+  `WithUnaryLackOfAckTimeout`, and `WithUnaryMaxPayloadBytes`.

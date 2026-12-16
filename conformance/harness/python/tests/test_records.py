@@ -74,8 +74,9 @@ class TestAvroNamedRefs:
 
 class TestDescriptor:
     def test_file_is_proto3(self):
-        proto = descriptor_pb2.DescriptorProto(name="Row")
-        proto.field.add(
+        proto = descriptor_pb2.FileDescriptorProto(name="row.proto", syntax="proto3", package="example")
+        row = proto.message_type.add(name="Row")
+        row.field.add(
             name="id",
             number=1,
             type=descriptor_pb2.FieldDescriptorProto.TYPE_INT64,
@@ -83,7 +84,20 @@ class TestDescriptor:
         )
         resolved = records.descriptor_from_bytes(proto.SerializeToString())
         file_proto = descriptor_pb2.FileDescriptorProto.FromString(resolved.file_descriptor_bytes)
-        assert file_proto.syntax == "proto3"
-        assert not file_proto.package
+        assert file_proto == proto
         # An implicit default is not serialized under proto3.
         assert resolved.message_class(id=0).SerializeToString() == b""
+
+    def test_nested_fixture_converts_and_encodes(self, tmp_path):
+        from pathlib import Path
+        from grpc_tools import protoc
+
+        fixture = Path(__file__).resolve().parents[3] / "schemas" / "nested_record"
+        output = tmp_path / "schema.desc"
+        assert protoc.main(["protoc", f"-I{fixture}", f"--descriptor_set_out={output}", "schema.proto"]) == 0
+        files = descriptor_pb2.FileDescriptorSet.FromString(output.read_bytes())
+        resolved = records.descriptor_from_bytes(files.file[0].SerializeToString())
+        message = records.record_from_json(resolved.message_class, '{"inner":{"value":"hi"}}')
+        assert message.SerializeToString() == b"\x0a\x04\x0a\x02hi"
+        with pytest.raises(records.ConversionError):
+            records.record_from_json(resolved.message_class, '{"inner":{"bad":"hi"}}')
