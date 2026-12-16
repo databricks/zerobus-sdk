@@ -141,4 +141,14 @@ public class NativeTestHelper {
    */
   static native void nativeTestInjectStatsErrorScript(
       String table, int code, long retryDelayMillis);
+
+  static native void nativeTestArmStatsRead();
+
+  static native boolean nativeTestAwaitStatsRead(long timeoutMs);
+
+  static native void nativeTestArmIngestPending();
+
+  static native boolean nativeTestAwaitIngestPending(long timeoutMs);
+
+  static native void nativeTestReleaseStatsHooks();
 }

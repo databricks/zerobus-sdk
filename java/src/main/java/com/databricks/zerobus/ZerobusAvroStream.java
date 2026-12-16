@@ -46,7 +46,10 @@ import org.apache.avro.generic.GenericRecord;
  * <h3>Resource Management / Thread Safety</h3>
  *
  * <p>Holds native resources not freed by the garbage collector — call {@link #close()} (or use
- * try-with-resources). Not thread-safe; use one instance per thread.
+ * try-with-resources). This stream is not generally thread-safe. {@link #getStats()} is safe from
+ * any thread, including SDK callbacks. {@link #isClosed()} is safe from a separate monitoring
+ * thread, but not from SDK callbacks such as {@link AckCallback#onAck(long)}, where it can throw
+ * {@link IllegalStateException}. Use other stream methods from one thread.
  *
  * @see ZerobusSdk#streamBuilder()
  */

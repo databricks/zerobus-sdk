@@ -247,6 +247,20 @@ fn native_ingest_record_offset<'local>(
             )
         })?;
 
+        #[cfg(feature = "test-helpers")]
+        {
+            let future = stream.ingest_record_offset(record);
+            tokio::pin!(future);
+            std::future::poll_fn(|cx| {
+                let result = std::future::Future::poll(future.as_mut(), cx);
+                if result.is_pending() {
+                    crate::test_helper::signal_ingest_pending();
+                }
+                result
+            })
+            .await
+        }
+        #[cfg(not(feature = "test-helpers"))]
         stream.ingest_record_offset(record).await
     });
 
@@ -760,6 +774,8 @@ pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeGetSt
         // reads and destruction are serialized there.
         let stream_handle = unsafe { NativeStreamHandle::borrow_from_raw(handle) };
         let snapshot = stream_handle.stats.stats();
+        #[cfg(feature = "test-helpers")]
+        crate::test_helper::park_stats_read();
         crate::stream_stats::stats_to_java(&mut env, &snapshot)
     })
 }

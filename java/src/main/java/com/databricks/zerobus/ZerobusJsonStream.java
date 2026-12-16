@@ -36,6 +36,11 @@ import java.util.Optional;
  * }
  * }</pre>
  *
+ * <p>This stream is not generally thread-safe. {@link #getStats()} is safe from any thread,
+ * including SDK callbacks. {@link #isClosed()} is safe from a separate monitoring thread, but not
+ * from SDK callbacks such as {@link AckCallback#onAck(long)}, where it can throw {@link
+ * IllegalStateException}. Use other stream methods from one thread.
+ *
  * @see ZerobusSdk#streamBuilder()
  */
 public class ZerobusJsonStream extends BaseZerobusStream {
