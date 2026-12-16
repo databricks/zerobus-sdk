@@ -12,7 +12,7 @@
 
 import * as path from 'path';
 import * as fs from 'fs';
-import { ZerobusSdk, StreamConfigurationOptions, TableProperties, RecordType } from '../../index';
+import { ZerobusSdk, StreamConfigurationOptions, TableProperties, RecordType } from '../../wrapper';
 import { loadDescriptorProto } from '../../utils/descriptor';
 import * as airQuality from '../generated/air_quality';
 import { requiredEnv } from '../config';

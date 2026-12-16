@@ -10,6 +10,12 @@
 
 ### New Features and Improvements
 
+- Support relocating the entire `com.databricks.zerobus` Java package with Maven Shade. Other
+  shading tools that relocate class references and class-name strings should work. The relocated
+  classes register their native methods at load time and can coexist with unrelocated copies in one
+  JVM. Native loading prefers the library beside `NativeLoader`, then searches classloader resources
+  when it is absent, allowing classes and native resources to live in separate JARs. See the README's
+  Shading section.
 - Added `ZerobusSdkBuilder.producerId(String)`, which sets a producer id: the
   name of the application or component that writes the data. The SDK sends it
   as a `producer/<id>` token in the `user-agent` header, after the SDK prefix
@@ -43,12 +49,18 @@
 
 ### Internal Changes
 
+- Added a testing-only `nativeCreateNoTls` JNI export (plaintext, behind the JNI
+  `testing` feature), reached only by the conformance harness via the
+  package-private `ZerobusSdk.forTestingNoTls`. The native ABI version is now 5;
+  release a `jni/v*` build from this source before the next Java release.
+- JNI native methods are registered at library load time for the package containing the Java SDK.
+  The ABI version is now 6; release a matching `jni/v*` build from this source before the next
+  Java release. The bundled library already matches. If you provide `libzerobus_jni` through
+  `java.library.path`, replace it with the matching JNI build, or remove it so the SDK loads the
+  bundled one.
 - Bumped the native JNI ABI version to 6 for the producer id option. Release a
   `jni/v*` build from this source before the Java release, and rebuild any
   local macOS dylibs used by the release build.
-- Added a testing-only `nativeCreateNoTls` JNI export (plaintext, behind the JNI
-  `testing` feature), reached only by the conformance harness via the
-  package-private `ZerobusSdk.forTestingNoTls`.
 
 ### Breaking Changes
 

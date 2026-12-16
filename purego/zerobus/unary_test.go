@@ -82,6 +82,10 @@ func TestUnaryBodyRejectsInvalidRecordsWithTheirIndex(t *testing.T) {
 		if !strings.HasPrefix(msg, "record 1 is not a single JSON object: ") || !strings.Contains(msg, tc.problem) {
 			t.Errorf("%q: %s", tc.record, msg)
 		}
+		var ve *zerobus.ValidationError
+		if !errors.As(err, &ve) || ve.Kind != zerobus.ValidationNotJSONObject || ve.RecordIndex != 1 {
+			t.Errorf("%q: got %#v, want ValidationNotJSONObject at index 1", tc.record, ve)
+		}
 	}
 }
 
@@ -94,6 +98,10 @@ func TestUnaryBodySizeLimitCountsTheWholeBody(t *testing.T) {
 	const want = "ingest payload too large: 7 bytes (the records joined into a JSON array) exceeds the configured limit of 6 bytes"
 	if err == nil || err.Error() != want {
 		t.Fatalf("6-byte limit: got %v, want %q", err, want)
+	}
+	var ve *zerobus.ValidationError
+	if !errors.As(err, &ve) || ve.Kind != zerobus.ValidationPayloadTooLarge || ve.RecordIndex != 1 {
+		t.Errorf("6-byte limit: got %#v, want ValidationPayloadTooLarge at index 1", ve)
 	}
 	// The limit is checked before the records are parsed.
 	if _, err := zerobus.BuildUnaryBody(recs("{not json"), 5); err == nil || !strings.Contains(err.Error(), "payload too large") {
@@ -590,29 +598,142 @@ func TestUnaryClientEmptyBatchSendsNothing(t *testing.T) {
 	}
 }
 
-func TestUnaryClientInvalidRecordSendsNothing(t *testing.T) {
+// The typed cause of a rejected batch: errors.As finds the kind and the bad
+// record's index, the message is unchanged, and nothing reached the server.
+func TestUnaryClientValidationError(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		records [][]byte
-		opts    []zerobus.UnaryOption
-		want    string
+		name        string
+		records     [][]byte
+		single      bool // call IngestRecord with records[0]
+		opts        []zerobus.UnaryOption
+		kind        zerobus.ValidationKind
+		recordIndex int
+		want        string
 	}{
-		{"not an object", recs(`{"id":1}`, `[2]`), nil, "record 1 is not a single JSON object"},
-		{"two objects in one record", recs(`{"a":1},{"a":2}`), nil, "record 0 is not a single JSON object"},
-		{"invalid UTF-8", [][]byte{[]byte(`{}`), []byte("{\"a\":\"\xff\"}")}, nil, "record 1 is not valid UTF-8"},
-		{"payload too large", recs(`{}`, `{}`), []zerobus.UnaryOption{zerobus.WithUnaryMaxPayloadBytes(6)}, "payload too large"},
+		{
+			name:    "not an object",
+			records: recs(`{"id":1}`, `[2]`),
+			kind:    zerobus.ValidationNotJSONObject, recordIndex: 1,
+			want: `zerobus: IngestRecords: record 1 is not a single JSON object: it does not start with '{'`,
+		},
+		{
+			name:    "two objects in one record",
+			records: recs(`{"a":1},{"a":2}`),
+			kind:    zerobus.ValidationNotJSONObject, recordIndex: 0,
+			want: "zerobus: IngestRecords: record 0 is not a single JSON object: invalid character ',' after top-level value",
+		},
+		{
+			name:    "invalid UTF-8",
+			records: [][]byte{[]byte(`{}`), []byte("{\"a\":\"\xff\"}")},
+			kind:    zerobus.ValidationInvalidUTF8, recordIndex: 1,
+			want: "zerobus: IngestRecords: record 1 is not valid UTF-8",
+		},
+		{
+			name:    "payload too large",
+			records: recs(`{}`, `{}`),
+			opts:    []zerobus.UnaryOption{zerobus.WithUnaryMaxPayloadBytes(6)},
+			kind:    zerobus.ValidationPayloadTooLarge, recordIndex: 1,
+			want: "zerobus: IngestRecords: ingest payload too large: 7 bytes (the records joined into a JSON array) exceeds the configured limit of 6 bytes",
+		},
+		{
+			name:    "payload too large, crossing record 1 of 4",
+			records: recs(`{}`, `{}`, `{}`, `{}`),
+			opts:    []zerobus.UnaryOption{zerobus.WithUnaryMaxPayloadBytes(6)},
+			kind:    zerobus.ValidationPayloadTooLarge, recordIndex: 1,
+			want: "zerobus: IngestRecords: ingest payload too large: 13 bytes (the records joined into a JSON array) exceeds the configured limit of 6 bytes",
+		},
+		{
+			name: "exact limit, third record crosses",
+			// Two records fill the limit exactly; the third crosses it.
+			records: recs(`{}`, `{}`, `{}`),
+			opts:    []zerobus.UnaryOption{zerobus.WithUnaryMaxPayloadBytes(7)},
+			kind:    zerobus.ValidationPayloadTooLarge, recordIndex: 2,
+			want: "zerobus: IngestRecords: ingest payload too large: 10 bytes (the records joined into a JSON array) exceeds the configured limit of 7 bytes",
+		},
+		{
+			name:    "single record payload too large",
+			records: recs(`{}`), single: true,
+			opts: []zerobus.UnaryOption{zerobus.WithUnaryMaxPayloadBytes(3)},
+			kind: zerobus.ValidationPayloadTooLarge, recordIndex: 0,
+			want: "zerobus: IngestRecord: ingest payload too large: 4 bytes (the records joined into a JSON array) exceeds the configured limit of 3 bytes",
+		},
+		{
+			name:    "size checked before UTF-8",
+			records: [][]byte{[]byte("\xff"), []byte(`{}`)},
+			opts:    []zerobus.UnaryOption{zerobus.WithUnaryMaxPayloadBytes(4)},
+			kind:    zerobus.ValidationPayloadTooLarge, recordIndex: 1,
+			want: "zerobus: IngestRecords: ingest payload too large: 6 bytes (the records joined into a JSON array) exceeds the configured limit of 4 bytes",
+		},
+		{
+			name: "first bad record wins",
+			// The first bad record wins.
+			records: [][]byte{[]byte("{\"a\":\"\xff\"}"), []byte(`{}`), []byte(`[3]`)},
+			kind:    zerobus.ValidationInvalidUTF8, recordIndex: 0,
+			want: "zerobus: IngestRecords: record 0 is not valid UTF-8",
+		},
+		{
+			name:    "single record not an object",
+			records: recs(`[1]`), single: true,
+			kind: zerobus.ValidationNotJSONObject, recordIndex: 0,
+			want: `zerobus: IngestRecord: record 0 is not a single JSON object: it does not start with '{'`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := &unaryServer{}
 			client, _, provider := newUnary(t, srv, tc.opts...)
-			res, err := client.IngestRecords(ctxT(t), tc.records)
-			if err == nil || res != nil || zerobus.Retryable(err) || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("got (%v, %v), want a nil result and non-retryable error containing %q", res, err, tc.want)
+			var res *zerobus.UnaryIngestResult
+			var err error
+			if tc.single {
+				res, err = client.IngestRecord(ctxT(t), tc.records[0])
+			} else {
+				res, err = client.IngestRecords(ctxT(t), tc.records)
+			}
+			if err == nil || res != nil {
+				t.Fatalf("got (%v, %v), want a nil result and an error", res, err)
+			}
+			if got := err.Error(); got != tc.want {
+				t.Errorf("error = %q, want %q", got, tc.want)
+			}
+			var ve *zerobus.ValidationError
+			if !errors.As(err, &ve) {
+				t.Fatalf("errors.As(*ValidationError) failed for %v", err)
+			}
+			if ve.Kind != tc.kind {
+				t.Errorf("Kind = %v, want %v", ve.Kind, tc.kind)
+			}
+			if ve.RecordIndex != tc.recordIndex {
+				t.Errorf("RecordIndex = %d, want %d", ve.RecordIndex, tc.recordIndex)
+			}
+			if zerobus.Retryable(err) {
+				t.Errorf("Retryable(err) = true, want false")
+			}
+			if zerobus.Retryable(ve) {
+				t.Errorf("Retryable(ve) = true, want false")
+			}
+			if wrapped := fmt.Errorf("x: %w", ve); zerobus.Retryable(wrapped) {
+				t.Errorf("Retryable(wrapped ve) = true, want false")
 			}
 			if n, f := srv.callCount(), provider.gets.Load(); n != 0 || f != 0 {
 				t.Errorf("calls = %d, want 0; fetches = %d, want 0", n, f)
 			}
 		})
+	}
+}
+
+func TestValidationKindString(t *testing.T) {
+	for _, tc := range []struct {
+		kind zerobus.ValidationKind
+		want string
+	}{
+		{zerobus.ValidationPayloadTooLarge, "ValidationPayloadTooLarge"},
+		{zerobus.ValidationInvalidUTF8, "ValidationInvalidUTF8"},
+		{zerobus.ValidationNotJSONObject, "ValidationNotJSONObject"},
+		{zerobus.ValidationKind(0), "ValidationKind(0)"},
+		{zerobus.ValidationKind(99), "ValidationKind(99)"},
+	} {
+		if got := tc.kind.String(); got != tc.want {
+			t.Errorf("ValidationKind(%d).String() = %q, want %q", int(tc.kind), got, tc.want)
+		}
 	}
 }
 
