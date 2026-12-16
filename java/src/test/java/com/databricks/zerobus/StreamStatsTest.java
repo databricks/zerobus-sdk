@@ -99,7 +99,9 @@ class StreamStatsTest {
     assertNotEquals(base, withError);
     assertNotEquals(withError, new StreamStats(2, 5, 0, "x", false, 0, 14, -1, 0));
     assertNotEquals(withError, new StreamStats(2, 5, 0, "x", false, 0, -1, 1, 0));
-    assertNotEquals(withError, new StreamStats(2, 5, 0, "x", false, 0, -1, 0, 1));
+    assertNotEquals(
+        new StreamStats(2, 5, 0, "x", false, 0, -1, 2, 0),
+        new StreamStats(2, 5, 0, "x", false, 0, -1, 2, 1));
     assertNotEquals(withError, new StreamStats(2, 5, 0, "y", false, 0, -1, -1, 0));
     assertNotEquals(withError, new StreamStats(2, 5, 0, "x", true, 0, -1, -1, 0));
     assertNotEquals(withError, new StreamStats(2, 5, 0, "x", false, 1, -1, -1, 0));

@@ -173,8 +173,8 @@ Classloader fallback follows the classloader's normal resource ordering. Make su
 SDK's native resource rather than an incompatible parent copy; separate classloaders do not change
 parent-first resource ordering.
 
-Java SDK 1.12.0 requires JNI ABI 9 exactly. If you supply a native library through
-`java.library.path`, replace it with a matching ABI 9 build before upgrading, or remove it from the
+Java SDK 1.12.0 requires JNI ABI 11 exactly. If you supply a native library through
+`java.library.path`, replace it with a matching ABI 11 build before upgrading, or remove it from the
 path so the JAR's bundled library is used.
 
 ## Quick Start User Guide
@@ -2270,9 +2270,10 @@ callbacks; remaining callbacks may still be pending when it returns.
 
 **What a callback may do.** Keep callbacks to quick, non-blocking work such as logging,
 updating metrics, or incrementing counters, and hand anything else (I/O, retries,
-re-ingesting records) to another thread or executor. Streams are not thread-safe, so that
+re-ingesting records) to another thread or executor. Streams are not generally thread-safe, so that
 thread must not call the stream concurrently with others: queue the work for the thread
-that owns the stream, or guard every call with your own lock. A callback must not call
+that owns the stream, or guard those calls with your own lock. `getStats()` on ephemeral streams
+is safe from any thread, including callbacks. A callback must not call
 stream or SDK methods that block on native work: `ingestRecordOffset`,
 `ingestRecordsOffset`, the deprecated `ZerobusStream.ingestRecord`, `ingestBatch` (Arrow),
 `waitForOffset`, `flush`, `close`, `isClosed`, `getUnackedRecords`, `getUnackedBatches`,
@@ -2296,7 +2297,7 @@ later callbacks are still delivered.
     - `ingestRecordOffset()` + final `flush()` / `waitForOffset(lastOffset)` → High throughput (recommended)
     - `ingestRecordOffset()` + `waitForOffset()` per record → When a specific record must be confirmed before continuing
     - `ingestRecord().join()` → Deprecated; prefer the offset-based API
-11. **Thread safety**: `ZerobusSdk` and streams are not thread-safe. Synchronize externally if more than one thread uses the same instance.
+11. Thread safety: `ZerobusSdk` and streams are not generally thread-safe. On ephemeral streams, `getStats()` is safe from any thread, including SDK callbacks; `isClosed()` is safe from a separate monitoring thread, but not from callbacks such as `onAck`, where it can throw `IllegalStateException`. Synchronize other shared use externally.
 12. **Recovery**: Use `recreateStream()` on a closed stream to re-ingest unacknowledged records. Inspect `getUnackedBatches()` after close when you need the payloads yourself.
 
 ## Community and Contributing

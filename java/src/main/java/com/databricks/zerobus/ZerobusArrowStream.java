@@ -54,11 +54,12 @@ import org.slf4j.LoggerFactory;
  * <p>Ingest, acknowledgment, flush, close and recovery methods are <b>not thread-safe</b>. Use them
  * from a single thread, and do not call them on the same stream concurrently from multiple threads.
  *
- * <p>{@link #getStats()} and {@link #isClosed()} may be called from any thread. {@code getStats()}
- * does not wait for ingest or acknowledgment work. {@code isClosed()} can wait while an ingest call
- * is blocked waiting for capacity. Both may overlap a {@code close()} made by the owning thread and
- * may wait briefly while it releases the native handle. Closing the same stream from several
- * threads at once is not supported.
+ * <p>{@link #getStats()} is safe from any thread, including SDK callbacks, and does not wait for
+ * ingest or acknowledgment work. {@link #isClosed()} is safe from a separate monitoring thread, but
+ * not from SDK callbacks such as {@link AckCallback#onAck(long)}, where it can throw {@link
+ * IllegalStateException}. It can wait while an ingest call is blocked waiting for capacity. Both
+ * may overlap a {@code close()} made by the owning thread and may wait briefly while it releases
+ * the native handle. Closing the same stream from several threads at once is not supported.
  *
  * <h3>Dependencies</h3>
  *
@@ -237,7 +238,9 @@ public class ZerobusArrowStream implements AutoCloseable {
   }
 
   /**
-   * Returns whether the stream is closed.
+   * Returns whether the stream is closed. Safe from a separate monitoring thread, but not from an
+   * SDK callback such as {@link AckCallback#onAck(long)}, where it can throw {@link
+   * IllegalStateException}.
    *
    * @return true if the stream is closed
    */

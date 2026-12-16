@@ -9,18 +9,20 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import com.google.protobuf.DescriptorProtos.DescriptorProto;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.junit.jupiter.api.Test;
 
 /** Runs a proto stream against the in-process mock server through the native library. */
@@ -66,39 +68,50 @@ class NativeStreamStatsTest {
 
   @Test
   void statsReadCompletesOnAnotherThreadWhileIngestWaitsForCapacity() throws Exception {
-    // One record of capacity: the second ingest blocks until the first is acknowledged.
     Open open = openGated("test_catalog.test_schema.stats_capacity", 1, 0, 1);
     ZerobusProtoStream stream = open.stream;
-    ExecutorService owner = Executors.newSingleThreadExecutor();
-    ExecutorService monitor = Executors.newSingleThreadExecutor();
-    try {
-      Future<?> ingest =
-          owner.submit(
-              () -> {
+    ExecutorService owner = daemonExecutor();
+    ExecutorService monitor = daemonExecutor();
+    CountDownLatch firstQueued = new CountDownLatch(1);
+    CountDownLatch startSecond = new CountDownLatch(1);
+    Future<StreamStats> ingest =
+        owner.submit(
+            () -> {
+              try {
                 stream.ingestRecordOffset(new byte[] {0x08, 1});
+                firstQueued.countDown();
+                if (!startSecond.await(10, TimeUnit.SECONDS)) {
+                  throw new AssertionError("second ingest was not started");
+                }
                 stream.ingestRecordOffset(new byte[] {0x08, 2});
-                return null;
-              });
-      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-      while (stream.getStats().getRecordsInFlight() == 0 && System.nanoTime() < deadline) {
-        Thread.sleep(5);
-      }
-      Thread.sleep(200);
-      assertFalse(ingest.isDone(), "the second ingest must be waiting for capacity");
-
-      StreamStats whileBlocked = monitor.submit(stream::getStats).get(10, TimeUnit.SECONDS);
+                stream.flush();
+                return stream.getStats();
+              } finally {
+                closeQuietly(stream);
+              }
+            });
+    try {
+      assertTrue(firstQueued.await(5, TimeUnit.SECONDS), "first ingest did not queue");
+      NativeTestHelper.nativeTestArmIngestPending();
+      startSecond.countDown();
+      // The first ACK is gated and capacity is one, so this pending poll is the capacity wait.
+      assertTrue(NativeTestHelper.nativeTestAwaitIngestPending(5000), "ingest did not wait");
+      assertFalse(ingest.isDone());
+      StreamStats whileBlocked = monitor.submit(stream::getStats).get(3, TimeUnit.SECONDS);
       assertEquals(1, whileBlocked.getRecordsInFlight());
       assertFalse(whileBlocked.getLastAckedOffset().isPresent());
 
       NativeTestHelper.nativeTestReleaseStatsGate();
-      ingest.get(10, TimeUnit.SECONDS);
-      stream.flush();
-      assertEquals(OptionalLong.of(1), stream.getStats().getLastAckedOffset());
+      assertEquals(OptionalLong.of(1), ingest.get(10, TimeUnit.SECONDS).getLastAckedOffset());
     } finally {
+      startSecond.countDown();
+      NativeTestHelper.nativeTestReleaseStatsHooks();
       NativeTestHelper.nativeTestReleaseStatsGate();
+      if (awaitCompletion(ingest)) {
+        open.sdk.close();
+      }
       owner.shutdownNow();
       monitor.shutdownNow();
-      open.close();
     }
   }
 
@@ -106,44 +119,85 @@ class NativeStreamStatsTest {
   void statsReadsOverlappingOwnerThreadCloseNeverFail() throws Exception {
     Open open = openGated("test_catalog.test_schema.stats_close", 100, 0, -1);
     ZerobusProtoStream stream = open.stream;
-    ExecutorService monitor = Executors.newSingleThreadExecutor();
-    AtomicBoolean stop = new AtomicBoolean();
-    try {
-      stream.ingestRecordOffset(new byte[] {0x08, 1});
-      NativeTestHelper.nativeTestReleaseStatsGate();
-
-      List<Throwable> failures = Collections.synchronizedList(new ArrayList<>());
-      Future<Long> reads =
-          monitor.submit(
-              () -> {
-                long count = 0;
-                while (!stop.get()) {
-                  try {
-                    StreamStats stats = stream.getStats();
-                    stream.isClosed();
-                    assertTrue(stats.getRecordsInFlight() <= 1);
-                    count++;
-                  } catch (Throwable t) {
-                    failures.add(t);
-                    return count;
-                  }
+    ExecutorService owner = daemonExecutor();
+    ExecutorService monitor = daemonExecutor();
+    CountDownLatch ownerReady = new CountDownLatch(1);
+    CountDownLatch startClose = new CountDownLatch(1);
+    AtomicReference<Thread> ownerThread = new AtomicReference<>();
+    Future<?> close =
+        owner.submit(
+            () -> {
+              ownerThread.set(Thread.currentThread());
+              try {
+                stream.ingestRecordOffset(new byte[] {0x08, 1});
+                NativeTestHelper.nativeTestReleaseStatsGate();
+                stream.flush();
+                ownerReady.countDown();
+                if (!startClose.await(10, TimeUnit.SECONDS)) {
+                  throw new AssertionError("close was not started");
                 }
-                return count;
-              });
+                stream.close();
+              } finally {
+                closeQuietly(stream);
+              }
+              return null;
+            });
+    try {
+      assertTrue(ownerReady.await(10, TimeUnit.SECONDS), "owner did not flush");
+      NativeTestHelper.nativeTestArmStatsRead();
+      Future<StreamStats> read = monitor.submit(stream::getStats);
+      assertTrue(NativeTestHelper.nativeTestAwaitStatsRead(5000), "stats read did not park");
+      java.lang.reflect.Field field = BaseZerobusStream.class.getDeclaredField("handleLock");
+      field.setAccessible(true);
+      ReentrantReadWriteLock lock = (ReentrantReadWriteLock) field.get(stream);
+      startClose.countDown();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (!close.isDone()
+          && (ownerThread.get() == null || !lock.hasQueuedThread(ownerThread.get()))
+          && System.nanoTime() < deadline) {
+        Thread.sleep(5);
+      }
+      assertFalse(close.isDone(), "close destroyed the handle while stats was in flight");
+      assertTrue(lock.hasQueuedThread(ownerThread.get()), "close did not wait for the stats read");
 
-      stream.flush();
-      stream.close();
-      StreamStats closed = stream.getStats();
-      stop.set(true);
-      assertTrue(reads.get(10, TimeUnit.SECONDS) > 0);
-      assertTrue(failures.isEmpty(), "stats reads failed: " + failures);
-      assertEquals(0, closed.getRecordsInFlight());
-      assertEquals(OptionalLong.of(0), closed.getLastAckedOffset());
+      NativeTestHelper.nativeTestReleaseStatsHooks();
+      StreamStats snapshot = read.get(5, TimeUnit.SECONDS);
+      close.get(10, TimeUnit.SECONDS);
+      assertEquals(OptionalLong.of(0), snapshot.getLastAckedOffset());
+      assertEquals(snapshot, stream.getStats());
+      assertTrue(stream.isClosed());
     } finally {
-      stop.set(true);
+      startClose.countDown();
+      NativeTestHelper.nativeTestReleaseStatsHooks();
       NativeTestHelper.nativeTestReleaseStatsGate();
+      if (awaitCompletion(close)) {
+        open.sdk.close();
+      }
+      owner.shutdownNow();
       monitor.shutdownNow();
-      open.close();
+    }
+  }
+
+  private static ExecutorService daemonExecutor() {
+    return Executors.newSingleThreadExecutor(
+        task -> {
+          Thread thread = new Thread(task);
+          thread.setDaemon(true);
+          return thread;
+        });
+  }
+
+  private static boolean awaitCompletion(Future<?> future) {
+    try {
+      future.get(10, TimeUnit.SECONDS);
+      return true;
+    } catch (ExecutionException ignored) {
+      return true;
+    } catch (TimeoutException ignored) {
+      return false;
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return false;
     }
   }
 

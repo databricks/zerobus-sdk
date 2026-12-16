@@ -195,6 +195,9 @@ type AbiStaticObjectObject = for<'local> extern "system" fn(
 #[cfg(feature = "test-helpers")]
 type AbiStaticVoid = for<'local> extern "system" fn(JNIEnv<'local>, JClass<'local>);
 #[cfg(feature = "test-helpers")]
+type AbiStaticLongBoolean =
+    for<'local> extern "system" fn(JNIEnv<'local>, JClass<'local>, jlong) -> jboolean;
+#[cfg(feature = "test-helpers")]
 type AbiStaticRunnableObject = for<'local> extern "system" fn(
     JNIEnv<'local>,
     JClass<'local>,
@@ -336,6 +339,11 @@ fn native_registrations() -> Vec<NativeRegistration> {
         static_method!("NativeTestHelper", "nativeTestInjectStatsGatedScript", "(Ljava/lang/String;JJ)V", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestInjectStatsGatedScript, AbiStaticStringLongLong),
         static_method!("NativeTestHelper", "nativeTestReleaseStatsGate", "()V", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestReleaseStatsGate, AbiStaticVoid),
         static_method!("NativeTestHelper", "nativeTestInjectStatsErrorScript", "(Ljava/lang/String;IJ)V", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestInjectStatsErrorScript, AbiStaticStringIntLong),
+        static_method!("NativeTestHelper", "nativeTestArmStatsRead", "()V", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestArmStatsRead, AbiStaticVoid),
+        static_method!("NativeTestHelper", "nativeTestAwaitStatsRead", "(J)Z", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestAwaitStatsRead, AbiStaticLongBoolean),
+        static_method!("NativeTestHelper", "nativeTestArmIngestPending", "()V", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestArmIngestPending, AbiStaticVoid),
+        static_method!("NativeTestHelper", "nativeTestAwaitIngestPending", "(J)Z", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestAwaitIngestPending, AbiStaticLongBoolean),
+        static_method!("NativeTestHelper", "nativeTestReleaseStatsHooks", "()V", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestReleaseStatsHooks, AbiStaticVoid),
     ]);
 
     registrations
