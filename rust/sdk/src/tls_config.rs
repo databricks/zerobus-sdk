@@ -9,13 +9,21 @@
 
 use crate::errors::ZerobusError;
 use crate::ZerobusResult;
-use rustls_pki_types::{pem::PemObject, CertificateDer};
+use rustls_pki_types::{pem::PemObject, CertificateDer, ServerName, UnixTime};
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio_rustls::rustls::{
+    self,
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    client::WebPkiServerVerifier,
+    crypto::CryptoProvider,
+    DigitallySignedStruct, DistinguishedName, RootCertStore, SignatureScheme,
+};
 use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity};
 
 /// Trait for TLS configuration strategies.
@@ -350,7 +358,11 @@ impl TlsSettings {
 
     /// Sets the domain name the SDK checks the server certificate against.
     ///
-    /// By default the SDK uses the host name of the endpoint.
+    /// By default the SDK uses the host name of the endpoint. Use this when the
+    /// endpoint is reached through a proxy whose certificate names the proxy
+    /// rather than the endpoint. The SDK still sends the endpoint's host name in
+    /// TLS SNI, so a proxy that routes on SNI sees the destination. The
+    /// certificate chain is verified as usual.
     pub fn with_domain_name(mut self, domain_name: impl Into<String>) -> Self {
         self.domain_name = Some(domain_name.into());
         self
@@ -458,25 +470,32 @@ impl ResolvedTls<'_> {
         }
 
         let mut tls_config = ClientTlsConfig::new();
-        if self.native_roots {
-            tls_config = tls_config.with_native_roots();
-        }
-        for pem in &self.ca_certificates {
-            tls_config = tls_config.ca_certificate(Certificate::from_pem(pem));
-        }
         if let Some((cert_pem, key_pem)) = &self.client_identity {
             tls_config = tls_config.identity(Identity::from_pem(cert_pem, key_pem));
         }
-        if let Some(domain_name) = self.domain_name {
-            tls_config = tls_config.domain_name(domain_name);
-        }
 
-        endpoint.tls_config(tls_config).map_err(|err| {
+        let configured = match self.domain_name {
+            None => {
+                if self.native_roots {
+                    tls_config = tls_config.with_native_roots();
+                }
+                for pem in &self.ca_certificates {
+                    tls_config = tls_config.ca_certificate(Certificate::from_pem(pem));
+                }
+                endpoint.tls_config(tls_config).map_err(error_reason)
+            }
+            // `ClientTlsConfig::domain_name` would also replace the SNI, which a proxy
+            // that routes on SNI needs to name the destination. Leaving it unset keeps
+            // the endpoint host in SNI; the verifier checks the configured name instead.
+            Some(domain_name) => self.domain_name_verifier(domain_name).and_then(|verifier| {
+                endpoint
+                    .tls_config_with_verifier(tls_config, verifier)
+                    .map_err(error_reason)
+            }),
+        };
+
+        configured.map_err(|reason| {
             if self.custom_material {
-                // The `Display` of the tonic error only says "transport error".
-                // The reason is in `source()`.
-                let reason = std::error::Error::source(&err)
-                    .map_or_else(|| err.to_string(), |source| source.to_string());
                 // tonic doesn't say which input it rejected, so any file counts.
                 unusable(
                     self.ca_from_files || self.identity_from_files,
@@ -487,6 +506,99 @@ impl ResolvedTls<'_> {
             }
         })
     }
+
+    /// Builds the verifier for [`TlsSettings::with_domain_name`]. It trusts the
+    /// same roots tonic would; an error is the reason, classified like tonic's.
+    fn domain_name_verifier(
+        &self,
+        domain_name: &str,
+    ) -> Result<Arc<dyn ServerCertVerifier>, String> {
+        let domain_name = ServerName::try_from(domain_name)
+            .map_err(|err| format!("invalid domain name `{domain_name}`: {err}"))?
+            .to_owned();
+
+        let mut roots = RootCertStore::empty();
+        if self.native_roots {
+            let native = rustls_native_certs::load_native_certs();
+            if native.certs.is_empty() {
+                return Err("no native certs found".to_string());
+            }
+            roots.add_parsable_certificates(native.certs);
+        }
+        for pem in &self.ca_certificates {
+            let certs = CertificateDer::pem_slice_iter(pem)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|err| format!("error parsing TLS certificate: {err}"))?;
+            roots.add_parsable_certificates(certs);
+        }
+
+        // tonic's own connector picks the provider the same way.
+        let provider = CryptoProvider::get_default()
+            .cloned()
+            .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+        let inner = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+            .build()
+            .map_err(|err| err.to_string())?;
+        Ok(Arc::new(DomainNameVerifier { inner, domain_name }))
+    }
+}
+
+/// Checks the server certificate against a configured name instead of the name
+/// in SNI. Chain, validity and signature checks are the standard WebPKI ones.
+#[derive(Debug)]
+struct DomainNameVerifier {
+    inner: Arc<WebPkiServerVerifier>,
+    domain_name: ServerName<'static>,
+}
+
+impl ServerCertVerifier for DomainNameVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _sni: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            &self.domain_name,
+            ocsp_response,
+            now,
+        )
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+
+    fn root_hint_subjects(&self) -> Option<&[DistinguishedName]> {
+        self.inner.root_hint_subjects()
+    }
+}
+
+/// The `Display` of a tonic error only says "transport error". The reason is in `source()`.
+fn error_reason(err: tonic::transport::Error) -> String {
+    std::error::Error::source(&err).map_or_else(|| err.to_string(), |source| source.to_string())
 }
 
 /// Reports whether the PEM data holds at least one well-formed certificate section.
@@ -953,5 +1065,125 @@ OXAXnIE7l91w/88HcoR0
     #[test]
     fn no_tls_config_returns_plaintext_settings() {
         assert_eq!(NoTlsConfig.tls_settings().unwrap().mode, TlsMode::Plaintext);
+    }
+
+    /// What a TLS server saw when a client applied some settings and connected.
+    struct Handshake {
+        sni: Option<String>,
+        completed: bool,
+    }
+
+    /// Serves one TLS connection with a certificate for `cert_names`, and connects
+    /// to it as `https://localhost:<port>` with `settings` applied.
+    async fn handshake(cert_names: &[&str], settings: impl Fn(String) -> TlsSettings) -> Handshake {
+        let rcgen::CertifiedKey { cert, key_pair } = rcgen::generate_simple_self_signed(
+            cert_names.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut server_config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                rustls_pki_types::PrivateKeyDer::try_from(key_pair.serialize_der()).unwrap(),
+            )
+            .unwrap();
+        server_config.alpn_protocols = vec![b"h2".to_vec()];
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let start = tokio_rustls::LazyConfigAcceptor::new(Default::default(), tcp)
+                .await
+                .unwrap();
+            let sni = start.client_hello().server_name().map(str::to_owned);
+            let completed = start.into_stream(Arc::new(server_config)).await.is_ok();
+            Handshake { sni, completed }
+        });
+
+        let endpoint = settings(cert.pem())
+            .apply(Endpoint::from_shared(format!("https://localhost:{port}")).unwrap())
+            .unwrap();
+        // The server stops after the TLS handshake, so the HTTP/2 setup never
+        // finishes; only the server's view of the handshake matters.
+        let client = tokio::spawn(async move { endpoint.connect().await });
+
+        let seen = tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .expect("the TLS handshake timed out")
+            .unwrap();
+        client.abort();
+        seen
+    }
+
+    fn trusting(ca_pem: String) -> TlsSettings {
+        TlsSettings::new()
+            .without_native_roots()
+            .with_ca_certificate_pem(ca_pem)
+    }
+
+    /// A proxy that routes on SNI needs the destination host there, while its
+    /// certificate names the proxy.
+    #[tokio::test]
+    async fn domain_name_checks_the_certificate_and_keeps_the_endpoint_host_in_sni() {
+        let seen = handshake(&["proxy.test"], |ca| {
+            trusting(ca).with_domain_name("proxy.test")
+        })
+        .await;
+
+        assert_eq!(seen.sni.as_deref(), Some("localhost"));
+        assert!(seen.completed, "the certificate names the domain name");
+    }
+
+    #[tokio::test]
+    async fn domain_name_rejects_a_certificate_that_does_not_name_it() {
+        let seen = handshake(&["proxy.test"], |ca| {
+            trusting(ca).with_domain_name("other.test")
+        })
+        .await;
+
+        assert_eq!(seen.sni.as_deref(), Some("localhost"));
+        assert!(!seen.completed, "the certificate doesn't name other.test");
+    }
+
+    #[tokio::test]
+    async fn domain_name_still_verifies_the_certificate_chain() {
+        // The certificate names the domain name but doesn't chain to the trusted CA.
+        let untrusted = rcgen::generate_simple_self_signed(vec!["proxy.test".to_string()])
+            .unwrap()
+            .cert
+            .pem();
+        let seen = handshake(&["proxy.test"], |_| {
+            trusting(untrusted.clone()).with_domain_name("proxy.test")
+        })
+        .await;
+
+        assert!(!seen.completed, "the certificate isn't from a trusted CA");
+    }
+
+    #[tokio::test]
+    async fn without_a_domain_name_the_certificate_must_name_the_endpoint_host() {
+        let names_endpoint = handshake(&["localhost"], trusting).await;
+        let names_another_host = handshake(&["proxy.test"], trusting).await;
+
+        assert_eq!(names_endpoint.sni.as_deref(), Some("localhost"));
+        assert!(names_endpoint.completed);
+        assert!(!names_another_host.completed);
+    }
+
+    #[test]
+    fn apply_rejects_an_invalid_domain_name() {
+        let err = TlsSettings::new()
+            .without_native_roots()
+            .with_ca_certificate_pem(TEST_CA_PEM)
+            .with_domain_name("not a host name")
+            .apply(endpoint())
+            .unwrap_err();
+
+        assert!(matches!(err, ZerobusError::InvalidArgument(_)), "{err:?}");
+        assert!(err.to_string().contains("invalid domain name"), "{err}");
     }
 }
