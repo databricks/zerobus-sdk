@@ -743,7 +743,10 @@ impl DefaultTokenFactory {
         if let Some(status) = error.status() {
             // A reqwest send error carries a status but no response headers,
             // so a 408/429 here has no Retry-After hint.
-            return Self::classify_status_code(status.as_u16(), error.to_string());
+            return Self::classify_status_code(
+                status.as_u16(),
+                sanitize_error_field(&error.to_string()),
+            );
         }
         if error.is_builder() || error.is_redirect() {
             return ZerobusError::InvalidUCTokenError(format!("Request failed: {}", error));
