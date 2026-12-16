@@ -2070,7 +2070,7 @@ Example output with `RUST_LOG=debug`:
 2026-01-27T13:45:23.567Z DEBUG supervisor_task{table_name=catalog.schema.table}:create_stream_connection_inner{table_name=catalog.schema.table}: databricks_zerobus_ingest_sdk::stream::grpc::connection: Waiting for stream-open response.
 ```
 
-Per-record and per-batch diagnostics are at TRACE; use `RUST_LOG=databricks_zerobus_ingest_sdk::stream=trace` to see them.
+Per-record, per-batch and per-acknowledgment diagnostics, and token cache hits, are at TRACE. To see them while keeping the other SDK diagnostics, use `RUST_LOG=databricks_zerobus_ingest_sdk=debug,databricks_zerobus_ingest_sdk::stream=trace,databricks_zerobus_ingest_sdk::token_cache=trace`.
 
 **Log Levels:**
 - `error` - Only errors
