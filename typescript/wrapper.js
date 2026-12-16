@@ -156,15 +156,17 @@ class ZerobusSdk {
     let nativeAuth = auth;
     if (auth != null && typeof auth === 'object') {
       nativeAuth = {};
-      for (const name of ['oauth', 'headersProvider', 'personalAccessToken']) {
-        const value = auth[name];
+      for (const [name, value] of Object.entries(auth)) {
         if (value != null) {
           nativeAuth[name] = value;
         }
       }
       const provider = nativeAuth.headersProvider;
-      if (Object.keys(nativeAuth).length === 1 && provider != null
-          && typeof provider.getHeadersCallback === 'function') {
+      if (Object.keys(nativeAuth).length === 1 && provider != null && typeof provider === 'object') {
+        // The native layer aborts the process on a callback that is not a function.
+        if (typeof provider.getHeadersCallback !== 'function') {
+          throw new Error('auth.headersProvider.getHeadersCallback must be a function');
+        }
         const headers = await resolveUnaryHeaders(provider);
         nativeAuth = { headersProvider: { getHeadersCallback: () => headers } };
       }

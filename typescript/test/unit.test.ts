@@ -344,6 +344,19 @@ describe('Descriptor utilities', () => {
                     `// @ts-expect-error two variants\n` +
                     `const twoVariants: UnaryClientAuth = { oauth: { clientId: 'id', clientSecret: 'secret' }, personalAccessToken: 'token' };\n` +
                     `void auths; void noVariant; void twoVariants;\n` +
+                    // The createUnaryClient declaration takes the same union.
+                    `import { ZerobusSdk } from '@databricks/zerobus-ingest-sdk';\n` +
+                    `declare const sdk: ZerobusSdk;\n` +
+                    `const created: Promise<UnaryClient>[] = [\n` +
+                    `    sdk.createUnaryClient('c.s.t', { oauth: { clientId: 'id', clientSecret: 'secret' } }),\n` +
+                    `    sdk.createUnaryClient('c.s.t', { headersProvider: { getHeadersCallback: async () => [['authorization', 'Bearer t']] } }),\n` +
+                    `    sdk.createUnaryClient('c.s.t', { personalAccessToken: 'token' }, { recoveryRetries: 1 }),\n` +
+                    `];\n` +
+                    `// @ts-expect-error no variant\n` +
+                    `void sdk.createUnaryClient('c.s.t', {});\n` +
+                    `// @ts-expect-error two variants\n` +
+                    `void sdk.createUnaryClient('c.s.t', { oauth: { clientId: 'id', clientSecret: 'secret' }, personalAccessToken: 'token' });\n` +
+                    `void created;\n` +
                     // Unary records are JSON: a string or an object, never a scalar.
                     `declare const client: UnaryClient;\n` +
                     `void client.ingestRecords([{ id: 1 }, '{"id":2}']);\n` +
@@ -1742,6 +1755,7 @@ describe('Unary client', () => {
                     newSdk().createUnaryClient(TABLE, { personalAccessToken: value as unknown as string }, undefined)
                 );
                 assert.strictEqual(err.code, 'StringExpected');
+                assert.match(err.message, /^auth\.personalAccessToken must be a non-empty string$/);
                 assert.ok(!err.message.includes(secret), 'error message must not contain the value');
                 assert.ok(!String(err.stack).includes(secret), 'error stack must not contain the value');
             });
@@ -1811,6 +1825,22 @@ describe('Unary client', () => {
             );
             assert.match(err.message, /^Headers callback failed: no token$/);
         });
+
+        // The native layer aborts the process on these, so the wrapper must reject first.
+        for (const [kind, callback] of [
+            ['a number', 5],
+            ['a string', 'x'],
+            ['an object', {}],
+        ] as const) {
+            it(`rejects a headers callback that is ${kind}`, async () => {
+                const err = await rejectionOf(() =>
+                    newSdk().createUnaryClient(TABLE, {
+                        headersProvider: { getHeadersCallback: callback as unknown as () => Array<[string, string]> },
+                    }, undefined)
+                );
+                assert.match(err.message, /^auth\.headersProvider\.getHeadersCallback must be a function$/);
+            });
+        }
 
         for (const [kind, result] of [
             ['a non-array', { authorization: 'Bearer t' }],

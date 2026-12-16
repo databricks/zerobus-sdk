@@ -155,9 +155,9 @@ pub struct UnaryClientOptions {
 
     /// Base backoff time in milliseconds between retries of a failed call. Each
     /// wait is between a floor and twice the floor (random jitter). The floor is
-    /// the larger of this value and the server's hint: a RetryInfo delay (not
-    /// capped) or a token endpoint's `Retry-After` after a 408 or 429 (capped at
-    /// 60 s).
+    /// the larger of this value and the server's hint: a RetryInfo delay after a
+    /// ResourceExhausted rejection (not capped) or a token endpoint's
+    /// `Retry-After` after a 408 or 429 (capped at 60 s).
     /// Range: integer >= 0. Default: 2,000 (2 seconds)
     pub recovery_backoff_ms: Option<f64>,
 
@@ -1109,7 +1109,14 @@ fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
     if let Some(token) = auth.personal_access_token {
         // The core rejects an empty token when the client is built; checking it
         // here too keeps the rejection before any async work.
-        let token = personal_access_token_from_js(token)?;
+        // The stream helper's "token must be a string" text does not name the
+        // TS property, so a non-string token gets the same text as an empty one.
+        let token = personal_access_token_from_js(token).map_err(|e| {
+            Error::new(
+                e.status,
+                "auth.personalAccessToken must be a non-empty string".to_string(),
+            )
+        })?;
         if token.is_empty() {
             return Err(Error::from_reason(
                 "auth.personalAccessToken must be a non-empty string",

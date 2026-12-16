@@ -705,8 +705,8 @@ See `examples/json/batch.ts` and `examples/proto/batch.ts` for batch ingestion e
 For sparse traffic, use a unary client to send each batch in one request and resolve
 once the batch is durable, without opening a stream. Use a stream for continuous or
 high-volume ingestion: a unary call waits for the server, so a loop of unary calls sends
-one batch per round trip. Never send one record per unary call; collect the records you
-have and send them in one `ingestRecords()` call.
+one batch per round trip. Don't send one record per call when you have more; collect the
+records you have and send them in one `ingestRecords()` call.
 
 ```typescript
 import { UnaryClientAuth } from '@databricks/zerobus-ingest-sdk';
@@ -915,7 +915,7 @@ Options for a client created with [`createUnaryClient()`](#zerobussdk):
 |--------|---------|-------------|
 | `recovery` | true | Retry a failed call automatically; with retries off, a batch is never written twice |
 | `recoveryRetries` | 4 | Maximum number of retries per call (integer, 0–4,294,967,295) |
-| `recoveryBackoffMs` | 2,000 | Base backoff between retries (ms; integer ≥ 0); each wait is between the floor and 2x the floor (random jitter); the floor is the larger of this value and the server's hint; a server `RetryInfo` delay is not capped, and only a token endpoint's `Retry-After` after a 408 or 429 is capped at 60 s |
+| `recoveryBackoffMs` | 2,000 | Base backoff between retries (ms; integer ≥ 0); each wait is between the floor and 2x the floor (random jitter); the floor is the larger of this value and the server's hint; a server `RetryInfo` delay after a `ResourceExhausted` rejection is not capped, and only a token endpoint's `Retry-After` after a 408 or 429 is capped at 60 s |
 | `serverLackOfAckTimeoutMs` | 60,000 | Timeout for each attempt, from getting the headers until the server confirms the batch (ms; integer ≥ 1) |
 | `maxIngestPayloadBytes` | 10,420,224 | Maximum request body size per call in bytes (integer ≥ 1); covers the whole JSON array; a larger batch fails before anything is sent; the server accepts at most 10 MiB per request, so a higher value does not allow larger batches |
 
@@ -1460,7 +1460,8 @@ The personal access token variant (Private Preview) has the same prerequisites a
 [PAT streams](#personal-access-token-private-preview): server-side enablement, the
 `zerobus` API scope, and the `pat-auth` Cargo feature. Published npm binaries and
 `npm run build:all` include the feature; for a source build, use
-`npm run build -- --features pat-auth`. The token is never refreshed.
+`npm run build -- --features pat-auth`. The token is never refreshed. Once it expires or is
+revoked, every call fails; create a new client with the new token.
 
 ### OAuthCredentials
 
