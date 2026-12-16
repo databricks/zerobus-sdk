@@ -11,6 +11,8 @@ The Databricks Zerobus Ingest SDK for TypeScript provides a high-performance cli
   - [Choose Your Serialization Format](#choose-your-serialization-format)
   - [Option 1: Using JSON (Quick Start)](#option-1-using-json-quick-start)
   - [Option 2: Using Protocol Buffers (Default, Recommended)](#option-2-using-protocol-buffers-default-recommended)
+  - [Option 3: Using Avro (Beta)](#option-3-using-avro-beta)
+  - [Option 4: Using Arrow Flight](#option-4-using-arrow-flight)
 - [Usage Examples](#usage-examples)
 - [Authentication](#authentication)
 - [Configuration](#configuration)
@@ -525,6 +527,45 @@ UTC calendar day. A `Date` or `BigInt` reaches the full range for `timestamp-mic
 a `number` selects `int` and a `BigInt` selects `long`; a same-type union such as
 `["float","double"]` takes the wrapped form `{ double: 1.5 }`. See the
 [Avro examples](examples/avro/README.md) for the full set of conventions.
+
+### Option 4: Using Arrow Flight
+
+`createArrowStream` accepts a table name and exactly one of these schema inputs:
+
+- `schemaFields`: an array of fields using `ArrowDataType` values for scalar types.
+  An unknown `dataType` is rejected.
+- `arrowSchema`: an `apache-arrow` `Schema`, including nested types. Install the optional
+  peer with `npm install apache-arrow` to use this input.
+- `schemaIpc`: a `Buffer` containing a schema-only Arrow IPC stream. No Arrow peer
+  is needed to pass already-serialized IPC bytes.
+
+For TypeScript annotations, use `ArrowTableProperties` with `schemaFields`, or
+`ArrowSchemaTableProperties` with exactly one of `arrowSchema` and `schemaIpc`.
+
+Use the same schema to construct every batch, and pass its IPC stream bytes to
+`ingestBatch`. The SDK requires the batch and stream schemas to be equal, including
+names, nullability, and metadata. The wrapper does not change the schema. See the
+[runnable nested example](examples/arrow/nested.ts) for struct, list, and map batches.
+
+The [type mappings](../README.md#type-mappings) table lists the canonical Arrow type for
+each Delta type. For compatibility with the target table:
+
+- Field order and nullability must match at every level. Apache Arrow JS `Field`
+  defaults to non-nullable, so pass `true` explicitly where the table is nullable.
+- A missing nullable top-level column is filled with nulls; missing nested fields are
+  rejected. Each list's child field must be named `item`.
+- Maps must have `keysSorted: false` and a non-nullable entries struct with a
+  non-nullable key and the table's value nullability. Map entry and key/value field
+  names can differ from the `entries`, `keys` and `values` names in that table.
+- The server also accepts `Utf8` for `LargeUtf8` and `Binary` for `LargeBinary` fields,
+  including VARIANT children, and converts them. Extra field
+  metadata is rejected except `ARROW:extension:name` and `ARROW:extension:metadata`,
+  such as the `arrow.parquet.variant` extension marker.
+
+A Delta `VARIANT` has the Arrow shape `Struct<metadata: Binary, value: Binary>` in that
+order, with non-nullable children. The enclosing field can be nullable when the table
+allows it. Both byte arrays must already contain encoded variant metadata and value bytes;
+the SDK does not encode them, and the server can reject malformed variant bytes.
 
 ## Usage Examples
 

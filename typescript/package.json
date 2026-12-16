@@ -84,6 +84,7 @@
     "example:proto:single": "tsx examples/proto/single.ts",
     "example:proto:batch": "tsx examples/proto/batch.ts",
     "example:arrow": "tsx examples/arrow/batch.ts",
+    "example:arrow:nested": "tsx examples/arrow/nested.ts",
     "example:avro:single": "tsx examples/avro/single.ts",
     "example:avro:batch": "tsx examples/avro/batch.ts",
     "example:avro:types": "tsx examples/avro/all_types.ts"

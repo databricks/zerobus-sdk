@@ -33,6 +33,11 @@
   and see the README for recovery. Behavior change: cold-method errors from direct native
   `index.js` imports now carry a `ZBRETRYABLE:<0|1> ` prefix. Import from the package entry point
   for clean messages and `isRetryable`, or accept the marker in direct imports.
+- Arrow Flight supports nested Arrow types using `ArrowSchemaTableProperties` with `arrowSchema`,
+  an apache-arrow Schema, or `schemaIpc`, a schema-only IPC stream Buffer. Existing
+  `ArrowTableProperties.schemaFields` remains available for scalar types; provide exactly
+  one schema input. VARIANT uses `Struct<metadata: Binary, value: Binary>` containing
+  pre-encoded bytes.
 - Arrow Flight streams now compress IPC payloads with ZSTD by default. Leaving
   `ArrowStreamConfigurationOptions.ipcCompression` unset now means `IpcCompressionType.Zstd`
   instead of no compression. To keep sending uncompressed payloads, set it to the new
@@ -73,7 +78,10 @@
   Migration: stream creation now retries a token 408 or 429 instead of failing at
   once, and the error message now ends in "retry after N s" or "retry later";
   update code that matched the old message.
-
+- Unknown `schemaFields` `dataType` values now fail stream creation with an
+  invalid-argument error instead of silently becoming `Utf8`.
+  Migration: use an `ArrowDataType` value, for example `ArrowDataType.Utf8` for a
+  string column.
 - A stream that authenticates with OAuth now gives up on a token request after 30
   seconds with a retryable error, even when `recoveryTimeoutMs` is longer. A token
   endpoint that never answered previously held the attempt until `recoveryTimeoutMs`
@@ -109,6 +117,9 @@
 ### API Changes
 
 - Add the `ZerobusSdkError` type, an `Error` with an optional `isRetryable: boolean`, for rejections from SDK calls.
+- Added `ArrowSchemaTableProperties` and `ArrowSchemaLike`; `createArrowStream` accepts
+  `ArrowTableProperties | ArrowSchemaTableProperties`. The native `ArrowTableProperties`
+  gains `schemaIpc` and makes `schemaFields` optional at the binding level.
 - `IpcCompressionType` gains `None` (`-1`), which disables IPC compression.
 - Add `getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId)` and
   the `OAuthToken` class (`accessToken`, `expiresAt`), which `util.inspect` prints

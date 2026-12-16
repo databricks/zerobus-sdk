@@ -1,8 +1,7 @@
 /* tslint:disable */
 /* eslint-disable */
 
-// Public type surface. Re-exports the native binding's types; the two wrapped classes extend
-// the native ones, so Arrow typings are inherited (and absent in builds without Arrow).
+// Public type surface. Arrow methods are present only when the native binding includes them.
 
 export * from './index'
 
@@ -13,6 +12,63 @@ import {
   StreamConfigurationOptions,
   JsHeadersProvider,
 } from './index'
+
+type NativeArrowMethod<T> = T extends { createArrowStream: (...args: infer A) => infer R } ? [A, R] : never
+type ArrowArguments = NativeArrowMethod<NativeZerobusSdk> extends [infer A, unknown] ? A : never
+type NativeArrowProperties = ArrowArguments extends [infer P, ...unknown[]] ? P : never
+type ArrowFields<T> = T extends { schemaFields?: infer F } ? NonNullable<F> : never
+
+/**
+ * Arrow table name and required scalar schema fields. Batches must match the stream schema.
+ * See the README section "Option 4: Using Arrow Flight" for table compatibility rules.
+ */
+export interface ArrowTableProperties {
+  /** Full table name in Unity Catalog (e.g., "catalog.schema.table"). */
+  tableName: string
+  /** Arrow schema fields for scalar types. */
+  schemaFields: ArrowFields<NativeArrowProperties>
+}
+
+/** Structural schema accepted from an apache-arrow Schema, including a copy installed by the caller. */
+export interface ArrowSchemaLike {
+  readonly fields: readonly unknown[]
+}
+
+/**
+ * Arrow table name and exactly one of `arrowSchema`, an apache-arrow Schema, or `schemaIpc`,
+ * a schema-only IPC stream Buffer. Both accept nested types. Batches must match the stream
+ * schema. See the README section "Option 4: Using Arrow Flight" for table compatibility rules.
+ */
+export type ArrowSchemaTableProperties =
+  | {
+      /** Full table name in Unity Catalog (e.g., "catalog.schema.table"). */
+      tableName: string
+      /** An apache-arrow Schema, including nested fields. */
+      arrowSchema: ArrowSchemaLike
+      schemaIpc?: never
+    }
+  | {
+      /** Full table name in Unity Catalog (e.g., "catalog.schema.table"). */
+      tableName: string
+      /** A schema-only Arrow IPC stream Buffer, including nested fields. */
+      schemaIpc: Buffer
+      arrowSchema?: never
+    }
+
+type ArrowSupport<T> = T extends { createArrowStream: (...args: infer A) => infer R }
+  ? A extends [unknown, ...infer Rest]
+    ? {
+        /**
+         * Creates an Arrow Flight stream using `ArrowTableProperties` with `schemaFields`, or
+         * `ArrowSchemaTableProperties` with exactly one of `arrowSchema` and `schemaIpc`.
+         * `arrowSchema` requires apache-arrow. Batches must have the same schema as the stream.
+         */
+        createArrowStream(tableProperties: ArrowTableProperties | ArrowSchemaTableProperties, ...args: Rest): R
+      }
+    : unknown
+  : unknown
+type NativeSdkWithoutArrow = Omit<NativeZerobusSdk, 'createArrowStream'>
+declare const SdkBase: new (...args: ConstructorParameters<typeof NativeZerobusSdk>) => Omit<NativeSdkWithoutArrow, 'createStream' | 'createStreamWithPersonalAccessToken' | 'recreateStream'> & ArrowSupport<NativeZerobusSdk>
 
 /**
  * Rejection from an SDK call. `isRetryable` is set when the Rust core classified the failure:
@@ -36,10 +92,10 @@ export declare class ZerobusStream extends NativeZerobusStream {}
 /**
  * The main SDK for interacting with the Databricks Zerobus service. `createStream` and
  * `createStreamWithPersonalAccessToken` return a {@link ZerobusStream} that encodes Avro
- * record objects; Arrow Flight methods are inherited from the native binding when it is
+ * record objects. The wrapper exposes Arrow Flight methods when the native binding is
  * built with Arrow support.
  */
-export declare class ZerobusSdk extends NativeZerobusSdk {
+export declare class ZerobusSdk extends SdkBase {
   createStream(tableProperties: TableProperties, clientId: string, clientSecret: string, options?: StreamConfigurationOptions | undefined | null, headersProvider?: JsHeadersProvider | undefined | null): Promise<ZerobusStream>
   /**
    * Creates a stream authenticated with a Databricks personal access token (PAT).
