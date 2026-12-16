@@ -168,8 +168,7 @@ zerobus_sdk_builder_set_application_name(zerobus_sdk_builder_t *builder,
     return ZEROBUS_STATUS_OK;
 }
 
-/* Unicode White_Space, the set Rust's char::is_whitespace and Go's
- * unicode.IsSpace use. */
+/* Unicode White_Space code points. */
 static bool is_unicode_space(uint32_t cp)
 {
     switch (cp) {
@@ -219,8 +218,7 @@ static size_t leading_space_len(const unsigned char *p, size_t len)
     return is_unicode_space(cp) ? n : 0;
 }
 
-/* Like zb_trim_whitespace, but trims Unicode whitespace, as the Rust core
- * does for the producer id. */
+/* Like zb_trim_whitespace, but trims Unicode White_Space. */
 static zerobus_string_view_t trim_unicode_whitespace(zerobus_string_view_t view)
 {
     if (view.data == NULL) {
