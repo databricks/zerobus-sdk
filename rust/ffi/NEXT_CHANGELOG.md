@@ -268,8 +268,10 @@
   at the end. The value is the largest total encoded record size per ingest call, in
   bytes, for JSON and proto records. It applies only when the flag is true; zero is
   rejected with a non-retryable error. A larger ingest call fails with a
-  non-retryable error before any send. When the flag is false, the core
-  default of 10,420,224 bytes applies.
+  non-retryable error before any send; the `_nowait` calls drop such a record
+  without reporting it. When the flag is false, the core default of 10,420,224
+  bytes applies. The server limit is 10 MiB, so a value above the default does
+  not allow larger calls.
 - Added `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD` (2), which compresses each whole gRPC
   request message with zstd. It is accepted by `ipc_compression`.
 - Added `dictionary_handling` to `CArrowStreamConfigurationOptions` with
