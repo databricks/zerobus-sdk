@@ -51,20 +51,19 @@ Small patches and bug fixes don't need prior communication.
 ### CI for pull requests from forks
 
 CI needs credentials that GitHub does not provide to workflows triggered from forks.
-A maintainer will review your pull request and add the `approved-for-ci-run` label.
-This runs CI on a copy of your commit in a draft pull request linked to yours.
-Check that pull request for results. Each new push needs a fresh approval.
+A maintainer will review and approve your pull request, then add the `approved-for-ci-run` label.
+This runs CI on a copy of the approved commit in a draft pull request linked to yours.
+Check that pull request for results. Each new push needs a new approval and label.
 
-Maintainers should review the full diff before labeling, because CI executes the pull request code.
-The label only works when added by someone with write access.
+Maintainers should review the full diff, approve the reviewed commit, and then add the label.
+The label is ignored unless its author has write access and approved that exact commit.
+To retry flaky CI, re-run the failed jobs on the mirror pull request; relabeling the same commit
+will not start another run.
 
-If the pull request changes `.github/workflows/`, automation cannot copy it.
-After review, a maintainer can push its head using their own credentials and open a draft pull request
-from `ci-run/pr-<N>`. Replace `<N>` below with the pull request number:
-
-```bash
-git fetch origin pull/<N>/head && git push --force origin FETCH_HEAD:refs/heads/ci-run/pr-<N>
-```
+If the pull request changes `.github/workflows/`, automation cannot copy it. Do not run the
+contributor's workflow changes in this repository, because same-repository runs can read repository
+secrets. Ask the contributor to split out the workflow change, or recreate it on a maintainer branch
+after review.
 
 ## Signed Commits
 

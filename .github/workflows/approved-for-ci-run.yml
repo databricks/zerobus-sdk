@@ -2,8 +2,9 @@
 # The zerobus-sdk-fork-ci GitHub App is installed only on this repository with
 # contents and pull-requests write, but no workflows permission, so changes to
 # .github/workflows/ cannot be mirrored by the app.
-# Rotate the CI_APP_PRIVATE_KEY secret at least every 12 months. To decommission,
-# remove this workflow, the secret and the CI_APP_CLIENT_ID variable, then uninstall the app.
+# Rotate the CI_APP_PRIVATE_KEY secret in the main-only fork-ci environment at
+# least every 12 months. To decommission, remove this workflow, the environment
+# and secret, and the CI_APP_CLIENT_ID variable, then uninstall the app.
 name: Handle `approved-for-ci-run` label
 
 on:
@@ -16,10 +17,6 @@ on:
       - reopened
       - closed
       - labeled
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
 
 env:
   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -51,7 +48,12 @@ jobs:
     if: |
       github.event.action == 'labeled' &&
       github.event.label.name == 'approved-for-ci-run' &&
+      github.event.pull_request.state == 'open' &&
       github.event.pull_request.head.repo.full_name != github.repository
+    concurrency:
+      group: approved-for-ci-run-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    environment: fork-ci
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest
@@ -59,6 +61,7 @@ jobs:
       - name: Authorize the labeler
         env:
           ACTOR: ${{ github.event.sender.login }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           if ! permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq '.permission')"; then
             echo "::error::Could not verify $ACTOR's repository permission; approval denied."
@@ -66,6 +69,14 @@ jobs:
           fi
           if [[ "$permission" != admin && "$permission" != write ]]; then
             echo "::error::Only users with write access may approve fork CI; $ACTOR has permission '$permission'."
+            exit 1
+          fi
+          if ! reviews="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews?per_page=100" --jq '.[] | select(.user.login == env.ACTOR and .commit_id == env.HEAD_SHA and (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")) | .state')"; then
+            echo "::error::Could not verify reviews for commit $HEAD_SHA; approval denied."
+            exit 1
+          fi
+          if [[ "$(printf '%s\n' "$reviews" | tail -n 1)" != APPROVED ]]; then
+            echo "::error::Approve the pull request on commit $HEAD_SHA before adding approved-for-ci-run."
             exit 1
           fi
 
@@ -91,7 +102,7 @@ jobs:
           if ! push_error="$(git push --force origin "HEAD:refs/heads/${BRANCH}" 2>&1)"; then
             printf '%s\n' "$push_error" >&2
             if [[ "$push_error" == *workflows* ]]; then
-              echo "::error::Pull requests that change .github/workflows/ cannot be mirrored automatically. Use the manual maintainer path in CONTRIBUTING.md."
+              echo "::error::This commit may change .github/workflows/ or include workflow updates from main and cannot be mirrored without workflows permission. See the maintainer notes in CONTRIBUTING.md."
             fi
             exit 1
           fi
@@ -101,7 +112,11 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          existing="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base main --state open --json number --jq '.[].number')"
+          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}&base=main&state=open&per_page=100" --jq '.[].number')"
+          if [[ "$existing" == *$'\n'* ]]; then
+            echo "::error::Multiple open mirror pull requests found for $BRANCH."
+            exit 1
+          fi
           body="This pull request was opened automatically to run CI for #${PR_NUMBER}.
 
           Do not edit or merge it. Please discuss changes on #${PR_NUMBER}.
@@ -137,12 +152,25 @@ jobs:
     if: |
       github.event.action == 'closed' &&
       github.event.pull_request.head.repo.full_name != github.repository
+    concurrency:
+      group: approved-for-ci-run-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest
     steps:
-      - name: Close mirror pull requests and delete the branch
+      - name: Close mirror pull requests
         run: |
-          gh pr list --repo "$GITHUB_REPOSITORY" --state open --head "$BRANCH" --json number --jq '.[].number' |
-            while read -r number; do gh pr close --repo "$GITHUB_REPOSITORY" "$number"; done
-          gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" || true
+          mirrors="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}&base=main&state=open&per_page=100" --jq '.[].number')"
+          failed=0
+          while read -r number; do
+            if [[ -n "$number" ]] && ! gh pr close --repo "$GITHUB_REPOSITORY" "$number"; then
+              echo "::error::Could not close mirror pull request #$number."
+              failed=1
+            fi
+          done <<< "$mirrors"
+          exit "$failed"
+
+      - name: Delete the mirror branch
+        if: always()
+        run: gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" || true
