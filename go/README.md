@@ -660,7 +660,7 @@ sdk, err := zerobus.NewZerobusSdkWithOptions(
 )
 ```
 
-The wire value becomes `zerobus-sdk-go/<version> my-app/1.0`. By convention,
+The SDK value becomes `zerobus-sdk-go/<version> my-app/1.0`. By convention,
 application names use `<product>/<version>`. The existing
 `NewZerobusSdk(endpoint, unityCatalogURL)` constructor remains available when
 no options are needed.
@@ -1297,9 +1297,9 @@ Creates a new SDK instance.
 - `unityCatalogURL` - Your Databricks workspace URL, used for Unity Catalog and OAuth
 - `SdkOption` - An optional SDK-construction setting passed to
   `NewZerobusSdkWithOptions`
-- `WithApplicationName` - Appends a trimmed application identifier to the
-  wire user-agent, `zerobus-sdk-go/<version>[ producer/<id>][ <name>]`; blank
-  names are ignored
+- `WithApplicationName` - Appends a trimmed application identifier to the SDK
+  value in the user-agent, `zerobus-sdk-go/<version>[ producer/<id>][ <name>]`;
+  blank names are ignored
 - `WithProducerID` - Adds a `producer/<id>` token to the user-agent, right after
   the SDK prefix and before the application name; a blank id means no
   producer id. A `user-agent` value returned by a `HeadersProvider` is sent
@@ -1320,7 +1320,8 @@ sdk, err := zerobus.NewZerobusSdkWithOptions(
 )
 ```
 
-This example sends `zerobus-sdk-go/<version> my-app/1.0` as the wire user-agent.
+This example sends `zerobus-sdk-go/<version> my-app/1.0` as the SDK value in the
+user-agent.
 Invalid UTF-8, NUL bytes, and values that are invalid in an HTTP header return
 a non-retryable construction error.
 

@@ -163,8 +163,8 @@ type SdkOption func(*sdkOptions)
 
 // WithApplicationName appends a caller-supplied identifier, such as
 // "my-app/1.0", to the HTTP user-agent header. Leading and trailing whitespace
-// is trimmed, and empty or whitespace-only names are ignored. The final value
-// is "zerobus-sdk-go/<version>[ producer/<id>][ <name>]".
+// is trimmed, and empty or whitespace-only names are ignored. The SDK value in
+// the header is "zerobus-sdk-go/<version>[ producer/<id>][ <name>]".
 //
 // An invalid UTF-8 name, a name containing a NUL byte, or a name that is not a
 // valid HTTP header value causes NewZerobusSdkWithOptions to return a
