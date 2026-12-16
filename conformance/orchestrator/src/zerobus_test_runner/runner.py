@@ -158,6 +158,7 @@ async def _run_one(sc: Scenario, plan: Plan, harness, mock, server_endpoint: str
     ex = Executor(
         harness=harness,
         mock=mock,
+        sdk=plan.sdk,
         transport=plan.transport,
         fmt=plan.fmt,
         server_endpoint=server_endpoint,
