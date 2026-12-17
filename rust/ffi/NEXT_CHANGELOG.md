@@ -11,6 +11,10 @@
 
 - Added `zerobus_arrow_stream_ingest_batch_async` and
   `zerobus_arrow_stream_ingest_c_data_async` for callback-based Arrow ingestion.
+  `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call copies
+  and decodes IPC bytes or imports C Data before the capacity wait and retains the batch
+  until admission. Bound the scheduling window, for example by waiting for callbacks
+  and flushing every N batches.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
@@ -243,6 +247,9 @@
 ### Deprecations
 
 ### API Changes
+
+- Added `zerobus_arrow_stream_ingest_batch_async` and
+  `zerobus_arrow_stream_ingest_c_data_async`, using `OffsetAsyncCallback`.
 
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 

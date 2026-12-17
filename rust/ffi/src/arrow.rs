@@ -687,10 +687,10 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ZerobusArrowStream>) {
 /// to a blocking or OS thread, release any required runtime locks, and continue servicing the
 /// event loop until the call completes.
 ///
-/// Do not race this function with a blocking operation, another free, or the scheduling of an
-/// async operation on the same handle. An async completion callback may free its stream. After
-/// C Data import, do not call free from a C Data release, headers-provider, or token callback of
-/// this stream: shutdown waits for those callbacks, so the call would wait on itself.
+/// Do not call any function on this handle concurrently with free. Already-scheduled
+/// operations and their completion callbacks may run; a completion callback may free its
+/// stream. After C Data import, do not call free from a C Data release, headers-provider,
+/// or token callback of this stream: shutdown waits for those callbacks.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_free(stream: *mut CArrowStream) {
     ffi_guard(ptr::null_mut(), (), move || {
@@ -1208,9 +1208,14 @@ pub(crate) fn spawn_arrow_offset(
 
 /// Schedules ingestion of an Arrow IPC stream containing one record batch.
 ///
-/// Copies `ipc_bytes` before returning. On success, the callback runs once on an SDK
-/// runtime thread, possibly before this function returns. On validation failure, returns
-/// false without a callback. `user_data` must remain valid until the callback returns.
+/// Copies and decodes `ipc_bytes` before returning. Invalid result size, null stream or
+/// bytes, empty bytes, malformed IPC, schema mismatch, empty batch, or a scheduling panic
+/// returns false without a callback. An invalid result size is not written. Later ingest
+/// errors arrive in the callback. On success, the callback runs once on an SDK runtime
+/// thread, possibly before return. `user_data` must remain valid until the callback returns.
+/// `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
+/// the decoded batch while waiting for capacity. Bound the scheduling window, for example
+/// by waiting for callbacks and flushing every N batches.
 /// Calls run concurrently, so offsets can be assigned in a different order than the
 /// calls were made. The callback offset means the batch is queued, not durable;
 /// see `zerobus_arrow_stream_free` for how to keep the data.
@@ -1265,8 +1270,12 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
 /// The pair is imported before return and follows the ownership and release rules of
 /// `zerobus_arrow_stream_ingest_c_data`, including on validation failure. On success,
 /// the callback runs once on an SDK runtime thread, possibly before this function
-/// returns. On validation failure, returns false without a callback. `user_data` must
-/// remain valid until the callback returns.
+/// returns. Invalid result size, null pointers, released or invalid C Data, or a scheduling
+/// panic returns false without a callback. An invalid result size is not written. Later
+/// ingest errors arrive in the callback. `user_data` must remain valid until it returns.
+/// `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
+/// imported C Data while waiting for capacity. Bound the scheduling window, for example
+/// by waiting for callbacks and flushing every N batches.
 /// Calls run concurrently, so offsets can be assigned in a different order than the
 /// calls were made. The callback offset means the batch is queued, not durable;
 /// see `zerobus_arrow_stream_free` for how to keep the data.
