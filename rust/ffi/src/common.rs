@@ -817,10 +817,6 @@ const _: () = assert!(
         == offset_of!(CStreamAuth, token) + std::mem::size_of::<*const c_char>()
 );
 
-/// The largest `struct_size` the FFI accepts, so a garbage value cannot make
-/// the unknown-field check read far past the struct.
-const C_STREAM_AUTH_MAX_SIZE: usize = 4096;
-
 pub(crate) const NULL_STREAM_AUTH: &str = "CStreamAuth pointer is null";
 pub(crate) const STREAM_AUTH_TOO_SMALL: &str =
     "CStreamAuth struct_size is too small; set it to sizeof(CStreamAuth)";
@@ -846,7 +842,7 @@ pub(crate) unsafe fn read_stream_auth(
     if struct_size < C_STREAM_AUTH_MIN_SIZE {
         return Err(STREAM_AUTH_TOO_SMALL);
     }
-    if struct_size > C_STREAM_AUTH_MAX_SIZE {
+    if struct_size > MAX_STRUCT_SIZE {
         return Err(STREAM_AUTH_TOO_LARGE);
     }
     let known_size = std::mem::size_of::<CStreamAuth>();
