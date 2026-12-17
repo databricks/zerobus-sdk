@@ -163,9 +163,12 @@ and select one kind:
 | `CStreamAuthKind_PAT` (Private Preview, `pat-auth`) | `token` | `headers_callback`, `client_id`, `client_secret`, `idp_token_callback`, `cache_identity` |
 | `CStreamAuthKind_FEDERATED` | `idp_token_callback`, `cache_identity`, optional `client_id`, `user_data`, `free_user_data` | `headers_callback`, `client_secret`, `token` |
 
-A null federated `client_id` selects account federation. `cache_identity` must
-be a stable, non-empty identity; never derive it from a pointer. Any kind may
-supply `user_data` and `free_user_data`. If `free_user_data` is set and its
+A null federated `client_id` selects account federation. `cache_identity` is a
+stable, non-empty id for one logical federated identity. For account-level
+federation, streams with the same id share one exchanged token and two ids
+never share one. Workload identity federation caches by `client_id` instead.
+Never derive it from a pointer, which can be reused. Any kind may supply
+`user_data` and `free_user_data`. If `free_user_data` is set and its
 struct size is between `sizeof(CStreamAuth)` and 4096 inclusive, the FFI calls
 it exactly once, even when a tail or field check rejects the struct.
 A null struct, or one with a size below `sizeof(CStreamAuth)` or above 4096, leaves
