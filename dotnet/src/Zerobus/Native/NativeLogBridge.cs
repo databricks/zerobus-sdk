@@ -148,7 +148,7 @@ internal static unsafe class NativeLogBridge
     private static CResult RealNativeSet(IntPtr callback, int minLevel)
     {
         var result = CResult.Create();
-        _ = NativeMethods.SetLogCallback(callback, minLevel, IntPtr.Zero, ref result);
+        _ = NativeMethods.SetLogCallback(callback, minLevel, IntPtr.Zero, IntPtr.Zero, ref result);
         return result;
     }
 

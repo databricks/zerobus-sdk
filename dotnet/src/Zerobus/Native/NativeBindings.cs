@@ -667,11 +667,18 @@ internal static partial class NativeMethods
     /// <summary>
     /// Sets or clears the process-wide log callback. <paramref name="minLevel"/>
     /// must be a CLogLevel value (1-5), also when <paramref name="callback"/> is
-    /// NULL. Returns false and fills <paramref name="result"/> on failure.
+    /// NULL. <paramref name="freeUserData"/> is a <c>void (*)(void*)</c> hook
+    /// for <paramref name="userData"/>, or NULL when the caller keeps it.
+    /// Returns false and fills <paramref name="result"/> on failure.
     /// </summary>
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_set_log_callback")]
     [return: MarshalAs(UnmanagedType.U1)]
-    internal static extern bool SetLogCallback(IntPtr callback, int minLevel, IntPtr userData, ref CResult result);
+    internal static extern bool SetLogCallback(
+        IntPtr callback,
+        int minLevel,
+        IntPtr userData,
+        IntPtr freeUserData,
+        ref CResult result);
 
     // --- Library version and ABI ---
 
