@@ -7,8 +7,10 @@ use tokio::time::Instant;
 use crate::errors::ZerobusError;
 use crate::grpc_status::GrpcStatus;
 use crate::offset_generator::OffsetId;
+use crate::stream_stats::ServerErrorSender;
 use crate::ZerobusResult;
 
+use super::acks::AckProcessor;
 use super::batch::PendingBatch;
 use super::{BatchSender, RecordBatch, ZerobusArrowStream};
 
@@ -74,12 +76,19 @@ impl CloseCoordinator {
     }
 
     #[allow(clippy::result_large_err)]
-    fn publish_outcome(&self, mut outcome: ZerobusResult<()>) -> ZerobusResult<()> {
+    fn publish_outcome(
+        &self,
+        mut outcome: ZerobusResult<()>,
+        record_error: impl FnOnce(&ZerobusError),
+    ) -> ZerobusResult<()> {
         self.outcome_tx.send_if_modified(|stored| {
             if let Some(existing) = stored {
                 outcome = existing.clone();
                 false
             } else {
+                if let Err(error) = &outcome {
+                    record_error(error);
+                }
                 *stored = Some(outcome.clone());
                 true
             }
@@ -189,7 +198,7 @@ pub(super) struct CloseFinalizer {
     pending_batches: Arc<Mutex<Vec<PendingBatch>>>,
     failed_batches: Arc<Mutex<Vec<RecordBatch>>>,
     last_acked_records: Arc<AtomicU64>,
-    server_error_tx: watch::Sender<Option<ZerobusError>>,
+    server_error_tx: ServerErrorSender,
     #[cfg(feature = "test-hooks")]
     test_hooks: Arc<super::TestHooks>,
 }
@@ -213,11 +222,13 @@ impl CloseFinalizer {
     }
 
     pub(super) async fn finish(&self, outcome: ZerobusResult<()>) -> ZerobusResult<()> {
+        let close_requested;
         {
             let _guard = self.ingest_mutex.lock().await;
             if let CloseState::Finalized(existing) = self.close.state() {
                 return existing;
             }
+            close_requested = self.close.has_started();
             // `is_closed` remains false until the retained-batch snapshot is complete.
             // Release: empty flush loads this flag without ingest_mutex.
             self.admission_closed.store(true, Ordering::Release);
@@ -225,9 +236,15 @@ impl CloseFinalizer {
             *self.batch_tx.lock().await = None;
         }
 
-        let outcome = self.close.publish_outcome(outcome);
+        // Record only the winning outcome, before waking waiters. A rotation
+        // that ends the stream without a caller close counts as a failure.
+        let outcome = self.close.publish_outcome(outcome, |error| {
+            if !close_requested || !AckProcessor::is_rotation_error(error) {
+                self.server_error_tx.record(error);
+            }
+        });
         self.server_error_tx
-            .send_replace(outcome.as_ref().err().cloned());
+            .send_replace_unrecorded(outcome.as_ref().err().cloned());
 
         #[cfg(feature = "test-hooks")]
         {
@@ -248,7 +265,7 @@ impl CloseFinalizer {
         .await;
         self.close.publish_finalized(outcome.clone());
         self.server_error_tx
-            .send_replace(outcome.as_ref().err().cloned());
+            .send_replace_unrecorded(outcome.as_ref().err().cloned());
         outcome
     }
 
@@ -307,13 +324,17 @@ mod tests {
     fn first_terminal_outcome_is_sticky() {
         let close = CloseCoordinator::new();
         let mut rx = close.subscribe_outcome();
-        let first = close.publish_outcome(Err(ZerobusError::InvalidArgument("first".into())));
+        let first =
+            close.publish_outcome(Err(ZerobusError::InvalidArgument("first".into())), |_| {});
         assert!(matches!(first, Err(ZerobusError::InvalidArgument(message)) if message == "first"));
         assert!(rx.has_changed().unwrap());
         assert!(
             matches!(&*rx.borrow_and_update(), Some(Err(ZerobusError::InvalidArgument(message))) if message == "first")
         );
-        let second = close.publish_outcome(Err(ZerobusError::InvalidStateError("second".into())));
+        let second = close.publish_outcome(
+            Err(ZerobusError::InvalidStateError("second".into())),
+            |_| panic!("a losing outcome must not be recorded"),
+        );
         assert!(
             matches!(second, Err(ZerobusError::InvalidArgument(message)) if message == "first")
         );
