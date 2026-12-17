@@ -42,6 +42,10 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `flush()` and `wait_for_offset()` on a failing stream now
+  return the stream's real error instead of a generic retryable "Stream closed" error, so a
+  terminal cause has `is_retryable() == false`.
+
 - Behavior change (no API change): `Stream::close()` now throws `ZerobusException` with
   the stream's terminal error when a stream failure, such as a dropped connection with
   `recovery = false`, closed the stream while records were still unacknowledged. It

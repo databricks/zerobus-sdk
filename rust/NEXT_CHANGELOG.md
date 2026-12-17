@@ -51,6 +51,16 @@
 
 ### Bug Fixes
 
+- `flush()` and `wait_for_offset()` on a failing stream now return the stream's real error
+  instead of a generic retryable `StreamClosedError`, so a terminal cause seen while the
+  stream is closing is no longer reported as retryable.
+- `recreate_stream` and `recreate_arrow_stream` now return the replacement stream's real
+  published failure when a replayed record fails and the replacement closes before the next
+  replay enqueue. Previously that next enqueue returned the generic retryable
+  `StreamClosedError` (gRPC `check_open`, or the Arrow equivalent), masking a terminal cause
+  (such as `InvalidArgument`) as retryable — so a caller that retries on `is_retryable()` could
+  loop on a record the server keeps rejecting. Behavior change (no API change): the error
+  returned in this case changes from retryable to the real (possibly terminal) verdict.
 - OAuth token endpoint responses with HTTP 408 (Request Timeout) or 429 (Too Many
   Requests) are now retried as transient failures instead of failing immediately as a
   non-retryable `InvalidUCTokenError`. They now return the new, retryable

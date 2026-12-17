@@ -21,6 +21,10 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
+  return the stream's real error instead of a generic retryable "Stream closed" error, so a
+  terminal cause is no longer reported as retryable.
+
 ### Documentation
 
 - Clarified the custom `HeadersProvider` docs: the SDK uses the returned headers,

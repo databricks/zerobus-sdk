@@ -161,6 +161,12 @@ jobs:
         if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'
         run: npm run test:native-ingest
 
+      # recovery.test.ts drives the recovery example against a mock gRPC server using the
+      # same testing-only noTls mock, so it runs here too.
+      - name: Test recovery example (testing build)
+        if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'
+        run: npm run test:recovery
+
       - name: Test conformance harness records
         if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'
         working-directory: conformance/harness/typescript

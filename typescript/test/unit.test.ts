@@ -734,7 +734,9 @@ describe('Arrow schema inputs', () => {
             { tableName, arrowSchema, schemaFields: fields, schemaIpc: Buffer.alloc(0) },
             { tableName },
         ]) {
-            await expectRejectedInvalid(() => sdk.createArrowStream(props, 'id', 'secret'), 'Exactly one of arrowSchema, schemaFields and schemaIpc must be set');
+            // These combinations are invalid on purpose; the stricter ArrowTableProperties
+            // union now rejects them at compile time, so cast to exercise the runtime guard.
+            await expectRejectedInvalid(() => sdk.createArrowStream(props as any, 'id', 'secret'), 'Exactly one of arrowSchema, schemaFields and schemaIpc must be set');
         }
     });
 
