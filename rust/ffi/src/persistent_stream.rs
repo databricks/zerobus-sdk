@@ -357,9 +357,11 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
                 )
             }?;
             drop(auth_owner);
-            open_persistent_stream(&sdk_ref, request, auth).await
+            open_persistent_stream(&sdk_ref, request, auth)
+                .await
+                .map_err(CResult::error)
         });
-        finish_open(result, res, &[table_name])
+        finish_open(result, res)
     })
 }
 
