@@ -6357,6 +6357,7 @@ mod stream_auth {
         let kinds = [
             (Kind::HEADERS_PROVIDER, "headers_provider"),
             (Kind::OAUTH, "oauth"),
+            (Kind::FEDERATED, "federated"),
         ];
         let bad_args = [
             BadArg::NullSdk,
@@ -6367,6 +6368,9 @@ mod stream_auth {
         ];
         for (kind, kind_name) in kinds {
             for bad in bad_args {
+                if kind == Kind::FEDERATED && bad == BadArg::Valid {
+                    continue;
+                }
                 for asynchronous in [false, true] {
                     let what = format!("{kind_name}, {bad:?}, async: {asynchronous}");
                     let (user_data, frees) = counted_user_data();
