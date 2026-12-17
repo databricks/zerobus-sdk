@@ -235,6 +235,8 @@ creating or recovering a stream fails with a non-retryable `ZerobusException`
 to keep the records the failed stream had not acknowledged. A `null` token throws
 `ArgumentNullException`, and an empty token throws a non-retryable `ZerobusException`.
 
+Use `StreamAuth.PersonalAccessToken(token)` with the `StreamAuth` create overloads.
+
 PAT authentication does not use the workspace URL, so `UnityCatalogUrl` can be omitted.
 See [`examples/JsonPat`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonPat) for a runnable version.
 
@@ -345,29 +347,59 @@ foreach (var json in records)
 stream.Flush();
 ```
 
-Personal access token (Private Preview) and federated authentication use the same creates:
+Personal access token authentication (Private Preview):
 
 ```csharp
-var pat = StreamAuth.PersonalAccessToken(token);
+using System;
+using Databricks.Zerobus;
 
-// Account federation. The supplier returns an identity-provider token and
-// must be thread-safe: the SDK calls it on its own threads, when its token
-// cache has no valid token.
-var federated = StreamAuth.Federated(() => File.ReadAllText(idpTokenPath).Trim());
+var endpoint = Environment.GetEnvironmentVariable("ZEROBUS_SERVER_ENDPOINT")
+    ?? throw new InvalidOperationException("ZEROBUS_SERVER_ENDPOINT not set");
+var table = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")
+    ?? throw new InvalidOperationException("ZEROBUS_TABLE_NAME not set");
+var token = Environment.GetEnvironmentVariable("DATABRICKS_TOKEN")
+    ?? throw new InvalidOperationException("DATABRICKS_TOKEN not set");
+using var sdk = ZerobusSdk.CreateBuilder().Endpoint(endpoint).Build();
+using var stream = sdk.CreateJsonStream(table, StreamAuth.PersonalAccessToken(token));
 
-using var stream = sdk.CreateJsonStream(tableName, federated);
-
-foreach (var json in records)
-{
-    stream.IngestRecord(json);
-}
+// Change the JSON to match your table schema.
+for (int i = 0; i < 5; i++)
+    stream.IngestRecord("{\"device_name\":\"sensor-001\",\"temp\":20,\"humidity\":60}");
 stream.Flush();
 ```
 
-For workload identity, pass the client ID as well:
-`StreamAuth.Federated(supplier, clientId)`. See
-[`examples/JsonFederated`](examples/JsonFederated). Find the endpoint and workspace URL
-formats in the [Connection URLs table](../README.md#1-connection-urls-and-workspace-id).
+Federated authentication (unset `DATABRICKS_CLIENT_ID` for account federation):
+
+```csharp
+using System;
+using System.IO;
+using Databricks.Zerobus;
+
+var endpoint = Environment.GetEnvironmentVariable("ZEROBUS_SERVER_ENDPOINT")
+    ?? throw new InvalidOperationException("ZEROBUS_SERVER_ENDPOINT not set");
+var workspace = Environment.GetEnvironmentVariable("DATABRICKS_WORKSPACE_URL")
+    ?? throw new InvalidOperationException("DATABRICKS_WORKSPACE_URL not set");
+var table = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")
+    ?? throw new InvalidOperationException("ZEROBUS_TABLE_NAME not set");
+var tokenFile = Environment.GetEnvironmentVariable("IDP_TOKEN_FILE")
+    ?? throw new InvalidOperationException("IDP_TOKEN_FILE not set");
+var clientId = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_ID");
+string SupplyToken() => File.ReadAllText(tokenFile).Trim();
+var auth = string.IsNullOrEmpty(clientId)
+    ? StreamAuth.Federated(SupplyToken)
+    : StreamAuth.Federated(SupplyToken, clientId);
+using var sdk = ZerobusSdk.CreateBuilder().Endpoint(endpoint).UnityCatalogUrl(workspace).Build();
+using var stream = sdk.CreateJsonStream(table, auth);
+
+// Change the JSON to match your table schema.
+for (int i = 0; i < 5; i++)
+    stream.IngestRecord("{\"device_name\":\"sensor-001\",\"temp\":20,\"humidity\":60}");
+stream.Flush();
+```
+
+See [`examples/JsonFederated`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonFederated).
+Find the endpoint and workspace URL formats in the
+[Connection URLs table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
 
 #### `RecreateStream`
 
