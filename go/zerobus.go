@@ -204,7 +204,9 @@ func WithApplicationName(name string) SdkOption {
 // or one of !#$%&'*+-.^_`|~/, contains a NUL byte, or is not valid UTF-8. It
 // also returns one if a producer id is set and the application name is not
 // ASCII. A user-agent from a headers provider must also be ASCII. The SDK
-// cannot check it, and the server drops a non-ASCII user-agent.
+// cannot check it, and the server drops a non-ASCII user-agent. If it holds a
+// producer/ token, the server uses that token, not the one set with
+// WithProducerID.
 func WithProducerID(id string) SdkOption {
 	id = strings.TrimSpace(id)
 	return func(options *sdkOptions) {
@@ -396,6 +398,8 @@ func (s *ZerobusSdk) CreateStream(
 // A user-agent value returned by a HeadersProvider is sent before the SDK value
 // in the same header. A user-agent from a headers provider must also be ASCII.
 // The SDK cannot check it, and the server drops a non-ASCII user-agent.
+// If it holds a producer/ token, the server uses that token, not the one set
+// with WithProducerID.
 //
 // Example:
 //

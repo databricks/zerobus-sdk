@@ -521,7 +521,7 @@ it with `go run -tags zerobus_pat .` from that directory.
 
 ### Custom Authentication
 
-For advanced use cases, you can implement the `HeadersProvider` interface to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. A `user-agent` from a headers provider must also be ASCII. The SDK cannot check it, and the server drops a non-ASCII `user-agent`.
+For advanced use cases, you can implement the `HeadersProvider` interface to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. A `user-agent` from a headers provider must also be ASCII. The SDK cannot check it, and the server drops a non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that token, not the one set with `WithProducerID`.
 
 > **Note:** The headers you provide must still conform to the authentication protocol expected by the Zerobus service. The default OAuth implementation serves as the reference for the required headers (`authorization` and `x-databricks-zerobus-table-name`). This feature provides flexibility in *how* you source your credentials, not in changing the authentication protocol itself.
 
@@ -766,8 +766,10 @@ An id longer than 128 bytes after trimming, or with a byte other than an ASCII l
 or one of ``!#$%&'*+-.^_`|~/``, returns a non-retryable construction error. So
 does a producer id with an application name that is not ASCII. A
 `user-agent` from a headers provider must also be ASCII. The SDK cannot check
-it, and the server drops a non-ASCII `user-agent`. A `user-agent` value
-returned by a `HeadersProvider` is sent before the SDK value in the same header.
+it, and the server drops a non-ASCII `user-agent`. If it holds a `producer/`
+token, the server uses that token, not the one set with `WithProducerID`. A
+`user-agent` value returned by a `HeadersProvider` is sent before the SDK value
+in the same header.
 
 Every JSON/protobuf stream gets a dedicated gRPC connection by default. Pass
 `WithConnectionPerStream(false)` to multiplex streams over one shared HTTP/2
@@ -1398,7 +1400,8 @@ Creates a new SDK instance.
   producer id. A `user-agent` value returned by a `HeadersProvider` is sent
   before the SDK value in the same header. A `user-agent` from a headers
   provider must also be ASCII. The SDK cannot check it, and the server drops a
-  non-ASCII `user-agent`
+  non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that
+  token, not the one set with `WithProducerID`
 - `WithConnectionPerStream` - Controls whether each JSON/protobuf stream gets a
   dedicated gRPC connection. The default is `true`; pass `false` to share one
   HTTP/2 connection
