@@ -1223,72 +1223,73 @@ mod stream_creation_tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn refresh_backoff_suppresses_a_concurrent_mint_stampede() {
         setup_tracing();
         let (grpc, grpc_url) = start_mock_server().await.unwrap();
-        let (oauth, uc_url) = start_mock_oauth_server().await;
-        // Seed a short-lived token (6s TTL) and let it age into its refresh window,
-        // then fail the refresh. Only the slot-winner's refresh reaches the
-        // endpoint; the rest of the burst is suppressed by the post-fallback
-        // backoff. One 503 suffices: if the backoff failed to hold, the extra
-        // refreshers would fall through to the mock's default OK response and still
-        // push mint_count past 2.
-        oauth
-            .set_responses(vec![
-                MockTokenResponse::ok("token-1").with_expires_in(Some("6")),
-                MockTokenResponse::error(503, "token endpoint down"),
-            ])
-            .await;
-        // One CreateStream for the seed, plus one per concurrent build.
-        grpc.inject_responses(TABLE_NAME, create_stream_responses(1 + CONCURRENT_BUILDS))
-            .await;
-        let sdk = build_sdk(grpc_url, uc_url);
-
-        // Seed the cache with the short-lived token.
-        let seed = sdk
-            .stream_builder()
-            .table(TABLE_NAME)
-            .oauth(CLIENT_ID, CLIENT_SECRET)
-            .json()
-            .recovery(false)
-            .build()
-            .await;
-        assert!(seed.is_ok(), "seed stream: {:?}", seed.err());
-        assert_eq!(oauth.mint_count(), 1);
-
-        // Let the seed age into its refresh window (leaving ~2s of life) so the
-        // burst triggers a refresh rather than a plain cache hit.
-        tokio::time::sleep(Duration::from_secs(4)).await;
-
-        // Concurrent burst: whichever build wins the slot refreshes (503 → falls
-        // back to the cached token and arms a backoff of ~remaining/2); the others
-        // wake inside the backoff window and serve the cached token without
-        // refreshing. The whole burst completes in well under that backoff.
-        let builds: Vec<_> = (0..CONCURRENT_BUILDS)
-            .map(|_| {
-                sdk.stream_builder()
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let (oauth, uc_url) = start_mock_oauth_server().await;
+                oauth
+                    .set_responses(vec![
+                        MockTokenResponse::ok("token-1").with_expires_in(Some("6")),
+                        MockTokenResponse::error(503, "token endpoint down"),
+                    ])
+                    .await;
+                grpc.inject_responses(TABLE_NAME, create_stream_responses(1 + CONCURRENT_BUILDS))
+                    .await;
+                let sdk = build_sdk(grpc_url, uc_url);
+                let seed = sdk
+                    .stream_builder()
                     .table(TABLE_NAME)
                     .oauth(CLIENT_ID, CLIENT_SECRET)
                     .json()
                     .recovery(false)
                     .build()
-            })
-            .collect();
-        let results = join_all(builds).await;
+                    .await
+                    .expect("seed stream");
+                assert_eq!(oauth.mint_count(), 1);
+                tokio::time::advance(Duration::from_secs(4)).await;
 
-        for (i, result) in results.iter().enumerate() {
-            assert!(
-                result.is_ok(),
-                "burst stream {i}: {:?}",
-                result.as_ref().err()
-            );
-        }
-        assert_eq!(
-            oauth.mint_count(),
-            2,
-            "one cold mint plus exactly one failed refresh; backoff must suppress the rest of the burst"
-        );
+                // Keep the whole burst inside the fallback's refresh backoff
+                // and the seed token's remaining 2s of validity.
+                let builds: Vec<_> = (0..CONCURRENT_BUILDS)
+                    .map(|_| {
+                        sdk.stream_builder()
+                            .table(TABLE_NAME)
+                            .oauth(CLIENT_ID, CLIENT_SECRET)
+                            .json()
+                            .recovery(false)
+                            .build()
+                    })
+                    .collect();
+                let results = join_all(builds).await;
+                for (index, result) in results.iter().enumerate() {
+                    assert!(
+                        result.is_ok(),
+                        "burst stream {index}: {:?}",
+                        result.as_ref().err()
+                    );
+                }
+                assert_eq!(
+                    oauth.mint_count(),
+                    2,
+                    "refresh backoff must suppress the burst"
+                );
+                let headers = grpc.get_auth_headers().await;
+                assert_eq!(headers.len(), 1 + CONCURRENT_BUILDS);
+                assert!(headers
+                    .iter()
+                    .all(|h| h.authorization.as_deref() == Some("Bearer token-1")));
+                assert_eq!(
+                    grpc.get_create_requests().await.len(),
+                    1 + CONCURRENT_BUILDS
+                );
+                drop((seed, results));
+            },
+            Duration::from_secs(60),
+        )
+        .await;
     }
 
     #[tokio::test]
