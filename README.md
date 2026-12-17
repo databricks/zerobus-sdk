@@ -24,6 +24,9 @@ Zerobus is a high-throughput streaming service for direct data ingestion into Da
 | C++        | [`cpp/`](cpp/)               | Source / CMake (`zerobus::zerobus`)                                                                            |
 | C#         | [`dotnet/`](dotnet/)         | [`Databricks.Zerobus.Ingest.Sdk`](https://www.nuget.org/packages/Databricks.Zerobus.Ingest.Sdk)                |
 
+The first generally available [C# SDK](dotnet/) is version 1.0.0. See the
+[.NET guide](dotnet/README.md) for supported runtimes and preview features.
+
 ## Platform Support
 
 We try to provide prebuilt native binaries for the following platforms:
@@ -130,7 +133,7 @@ JSON, Protocol Buffers, and Avro use one row-based stream API; Arrow Flight is a
 | TypeScript | Available | Beta | Available since 1.3.0 |
 | Java | Available | Beta | Available since 1.6.0 |
 | C++ | Available | In development | Available since 0.3.0 |
-| .NET (C#) | Available | Beta | Not available |
+| [.NET (C#)](dotnet/) | Available | Beta | Available from 1.0.0 |
 
 ### JSON and Protocol Buffers ingestion
 

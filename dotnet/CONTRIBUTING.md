@@ -93,7 +93,23 @@ This runs:
   dotnet test tests/Zerobus.IntegrationTests
   ```
 
-Integration tests use a mock gRPC server and exercise the SDK through the native FFI layer.
+The test projects use NUnit and target both frameworks.
+
+| Location under `tests/` | Coverage |
+| --- | --- |
+| `Zerobus.Tests/` | Options, authentication, native ABI layout and callback lifetime |
+| `Zerobus.IntegrationTests/MockZerobusServer.cs` | Scripted gRPC responses using the shared `rust/sdk/zerobus_service.proto` |
+| `Zerobus.IntegrationTests/MockFlightServer.cs` | Arrow Flight submissions and acknowledgments |
+| `Zerobus.IntegrationTests/LifecycleRecoveryIntegrationTests.cs` | Close, errors and replay |
+| `Zerobus.IntegrationTests/ConcurrentLifetimeIntegrationTests.cs` | Ingestion, disposal and recreation races |
+| `Zerobus.IntegrationTests/TlsIntegrationTests.cs` | Mutual TLS and binary metadata |
+| `Zerobus.IntegrationTests/ProxyIntegrationTests.cs` | Proxy selection and bypass via `proxy.runsettings` |
+| `PackageSmoke/` | Consumer of the packed NuGet artifact |
+
+The integration tests start loopback servers and call the native library.
+They require no Databricks credentials. Run `make examples` to compile every
+sample. The conformance harness in `../conformance/harness/dotnet` currently
+exercises JSON and protobuf. Use the integration suite for Avro and Arrow.
 
 ## Working with the Native FFI Layer
 
@@ -102,7 +118,7 @@ The .NET SDK relies on the Rust FFI library in `../rust/ffi`.
 When making FFI-related changes:
 
 1. Update Rust code in `../rust/ffi/src/`
-2. Update exported C API in `../rust/ffi/zerobus.h` if needed
+2. Regenerate `../rust/ffi/zerobus.h` with `cargo build --manifest-path ../rust/Cargo.toml -p zerobus-ffi`. Review the generated diff.
 3. Update .NET interop bindings in `src/Zerobus/Native/`
 4. Rebuild native artifacts:
 	```bash
@@ -131,7 +147,7 @@ When making FFI-related changes:
 
 ## NuGet lock files
 
-Direct package versions live in `Directory.Packages.props`. The full restore graph (including transitives) is pinned in `packages.lock.json` next to each project that restores NuGet packages (the SDK, unit and integration tests, and the Avro and Protobuf examples). JSON examples have no package references and do not use lock files. CI restore runs in locked mode and fails if those files are stale.
+Direct package versions live in `Directory.Packages.props`. The full restore graph (including transitives) is pinned in `packages.lock.json` next to each project that restores NuGet packages (the SDK, unit and integration tests, and the Avro and Protobuf examples). Examples with only a project reference have no separate lock file. CI restore runs in locked mode and fails if those files are stale.
 
 After changing a version in `Directory.Packages.props`, regenerate the lock files:
 
