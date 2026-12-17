@@ -5256,6 +5256,9 @@ fn test_every_extern_c_entry_point_is_guarded() {
         ("proto_schema.rs", include_str!("proto_schema.rs")),
         ("arrow.rs", include_str!("arrow.rs")),
         ("common.rs", include_str!("common.rs")),
+        ("token.rs", include_str!("token.rs")),
+        #[cfg(feature = "eos")]
+        ("persistent_stream.rs", include_str!("persistent_stream.rs")),
         ("version.rs", include_str!("version.rs")),
     ];
     // Entry points whose body builds a `#[repr(C)]` struct from compile-time
