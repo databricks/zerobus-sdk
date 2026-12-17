@@ -135,8 +135,10 @@ export declare class UnaryClient extends NativeUnaryClient {}
  *   never refreshed: once its token expires, every call fails, and you must create a new
  *   client. Prefer `oauth`.
  * - `personalAccessToken` (Private Preview): a Databricks personal access token with the
- *   `zerobus` API scope, sent as a bearer token and never refreshed. It needs the `pat-auth`
- *   Cargo feature; without it, creating the client rejects with a message naming the feature.
+ *   `zerobus` API scope, sent as a bearer token and never refreshed. An empty or
+ *   whitespace-only token is rejected at create; the SDK does not trim the token. It needs
+ *   the `pat-auth` Cargo feature; without it, creating the client rejects with a message
+ *   naming the feature.
  */
 export type UnaryClientAuth =
   | { oauth: OAuthCredentials; headersProvider?: never; personalAccessToken?: never }

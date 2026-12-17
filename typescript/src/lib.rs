@@ -1103,8 +1103,10 @@ fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
 
     #[cfg(feature = "pat-auth")]
     if let Some(token) = auth.personal_access_token {
-        // The core rejects an empty token when the client is built; checking it
-        // here too keeps the rejection before any async work.
+        // The core rejects an empty or whitespace-only token when the client is
+        // built; checking it here too keeps the rejection before any async work and
+        // names the TS property. Like the core, only this check trims: the token is
+        // sent as given.
         // The stream helper's "token must be a string" text does not name the
         // TS property, so a non-string token gets the same text as an empty one.
         let token = personal_access_token_from_js(token).map_err(|e| {
@@ -1113,7 +1115,7 @@ fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
                 "auth.personalAccessToken must be a non-empty string".to_string(),
             )
         })?;
-        if token.is_empty() {
+        if token.trim().is_empty() {
             return Err(Error::from_reason(
                 "auth.personalAccessToken must be a non-empty string",
             ));

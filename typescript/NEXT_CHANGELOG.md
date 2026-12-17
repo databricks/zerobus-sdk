@@ -76,8 +76,8 @@
   resolves once the server confirms the batch is durable. Use it for sparse traffic,
   such as a few batches per minute; use streams for continuous ingestion. `auth` sets
   exactly one of `oauth`, `headersProvider`, or `personalAccessToken` (Private Preview,
-  requires the `pat-auth` Cargo feature). Rejections carry `isRetryable`, as stream
-  errors do. See `examples/json/unary.ts`
+  requires the `pat-auth` Cargo feature; an empty or whitespace-only token is rejected
+  at create). Rejections carry `isRetryable`, as stream errors do. See `examples/json/unary.ts`
   ([#1377](https://github.com/databricks/zerobus-sdk/issues/1377)).
 
 - Behavior change (no API change): stream creation and recovery retries now wait

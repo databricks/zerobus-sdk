@@ -808,7 +808,8 @@ JavaScript callback, and the SDK leaves it out of its error messages.
 See [`examples/json/pat.ts`](examples/json/pat.ts) for a complete example.
 
 A unary client takes a PAT too: pass `{ personalAccessToken }` as the `auth` of
-`createUnaryClient()`. See [UnaryClientAuth](#unaryclientauth).
+`createUnaryClient()`. An empty or whitespace-only token is rejected at create. See
+[UnaryClientAuth](#unaryclientauth).
 
 #### Rotating a personal access token
 
@@ -1464,8 +1465,9 @@ The personal access token variant (Private Preview) has the same prerequisites a
 [PAT streams](#personal-access-token-private-preview): server-side enablement, the
 `zerobus` API scope, and the `pat-auth` Cargo feature. Published npm binaries and
 `npm run build:all` include the feature; for a source build, use
-`npm run build -- --features pat-auth`. The token is never refreshed. Once it expires or is
-revoked, every call fails; create a new client with the new token.
+`npm run build -- --features pat-auth`. An empty or whitespace-only token is rejected at
+create, and the SDK does not trim the token. The token is never refreshed. Once it expires
+or is revoked, every call fails; create a new client with the new token.
 
 ### OAuthCredentials
 

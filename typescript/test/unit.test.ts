@@ -1756,12 +1756,18 @@ describe('Unary client', () => {
             });
         }
 
-        it('rejects an empty personal access token before connecting', async () => {
-            const err = await rejectionOf(() =>
-                newSdk().createUnaryClient(TABLE, { personalAccessToken: '' }, undefined)
-            );
-            assert.match(err.message, /^auth\.personalAccessToken must be a non-empty string$/);
-        });
+        for (const [kind, token] of [
+            ['an empty', ''],
+            ['a space-only', ' '],
+            ['a tab, CR and LF', '\t\r\n'],
+        ] as const) {
+            it(`rejects ${kind} personal access token before connecting`, async () => {
+                const err = await rejectionOf(() =>
+                    newSdk().createUnaryClient(TABLE, { personalAccessToken: token }, undefined)
+                );
+                assert.match(err.message, /^auth\.personalAccessToken must be a non-empty string$/);
+            });
+        }
 
         // Each entry pairs a non-string token with the text that must not leak into the error.
         // The value stays off the call line: Node 16 puts the caller's source line at the top
