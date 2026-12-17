@@ -85,7 +85,7 @@ public class IngestionIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        using var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+        using var stream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         var offsetId = stream.IngestRecord(Array.Empty<byte>());
 
@@ -114,7 +114,7 @@ public class IngestionIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        await using var stream = await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options);
+        await using var stream = await sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         var offsetId = await stream.IngestRecordAsync(Array.Empty<byte>());
 
