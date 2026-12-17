@@ -23,8 +23,9 @@
   `zerobus_sdk_create_stream_with_pat_async` (Private Preview) to create JSON and
   protobuf streams authenticated with a personal access token. PAT
   authentication requires server-side enablement and a PAT created with the
-  `zerobus` API scope. Not available for Arrow Flight streams yet. Both are
-  behind the new off-by-default `pat-auth` Cargo feature
+  `zerobus` API scope. An empty or whitespace-only token fails with a
+  non-retryable error before connecting. Not available for Arrow Flight streams
+  yet. Both are behind the new off-by-default `pat-auth` Cargo feature
   (`cargo build -p zerobus-ffi --features pat-auth`), and `zerobus.h` declares
   them only when `ZEROBUS_PAT_AUTH` is defined. Default builds and the released
   libraries do not include them.
@@ -64,10 +65,20 @@
   `producer/<id>` token in the `user-agent` header, after the SDK prefix and
   before the application name. `zerobus_sdk_builder_build` fails if the id is
   longer than 128 bytes, holds a byte outside ASCII letters, digits and
-  ``!#$%&'*+-.^_`|~/``, or is not valid UTF-8. A blank value means no producer
+  ``!#$%&'*+-.^_`|~/``, or is not valid UTF-8. It also fails if a producer id is
+  set and the application name is not ASCII. A blank value means no producer
   id, and the last call wins. A null value is a no-op and keeps the earlier id.
 
 ### Bug Fixes
+
+- Blocking gRPC stream operations keep the stream alive after taking their
+  reference, even if `zerobus_stream_free` releases the caller's handle during
+  the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
+  Freeing the handle while a call is starting, or during close, is still not
+  safe. Other calls on the handle during close are not safe either: start close
+  only after every other call on the handle has returned. A `*_nowait` ingest
+  counts as running until its background task ends, and nothing signals that,
+  so do not close while one may still run.
 
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one

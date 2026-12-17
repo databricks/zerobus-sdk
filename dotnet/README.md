@@ -76,6 +76,9 @@ To skip the automatic native build (e.g. when the library is pre-built):
 dotnet build -p:SkipNativeBuild=true
 ```
 
+To use PAT authentication with a pre-built library, build it with the FFI's
+`pat-auth` feature; see [Native Library Setup](#native-library-setup).
+
 ## API Reference
 
 ### `ZerobusSdk`
@@ -126,8 +129,9 @@ the writer, with no version. The SDK sends it as a `producer/<id>` token in the
 `User-Agent` header, right after the SDK prefix and before the application
 name. Surrounding whitespace is trimmed. `Build()` throws a non-retryable
 `ZerobusException` if the id is longer than 128 bytes after trimming or holds a byte other than an ASCII letter, digit or one of
-``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last call
-wins. A NUL character throws `ArgumentException`. A `User-Agent` value returned
+``!#$%&'*+-.^_`|~/``. `Build()` also throws it if a producer id is set and the
+application name is not ASCII. A blank value means no producer id, and the last
+call wins. A NUL character throws `ArgumentException`. A `User-Agent` value returned
 by an `IHeadersProvider` is sent before the SDK value in the same header.
 
 #### `CreateJsonStream`
@@ -202,6 +206,108 @@ using var stream = sdk.CreateStreamWithHeadersProvider(
     new MyHeadersProvider(),
     options);  // optional
 ```
+
+#### Personal access token (Private Preview)
+
+> **Private Preview.** PAT authentication for Zerobus requires server-side enablement.
+
+The `*WithPersonalAccessToken` factories authenticate with a Databricks personal access
+token (PAT). Create the PAT with the `zerobus` API scope in the workspace that the Zerobus
+endpoint belongs to. The SDK sends it as a bearer token when it creates or recovers a
+stream. It does not exchange or refresh the token. Once the token expires or is revoked,
+creating or recovering a stream fails with a non-retryable `ZerobusException`
+(`IsRetryable` is `false`); create a new stream with a new token, and see
+[Replaying records after the token is rotated](#replaying-records-after-the-token-is-rotated)
+to keep the records the failed stream had not acknowledged. A `null` token throws
+`ArgumentNullException`, and an empty token throws a non-retryable `ZerobusException`.
+
+PAT authentication does not use the workspace URL, so `UnityCatalogUrl` can be omitted.
+See [`examples/JsonPat`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonPat) for a runnable version.
+
+```csharp
+using var sdk = ZerobusSdk.CreateBuilder()
+    .Endpoint(serverEndpoint)
+    .Build();
+
+using var stream = sdk.CreateJsonStreamWithPersonalAccessToken("catalog.schema.table", token);
+
+for (int id = 1; id <= 100; id++)
+{
+    stream.IngestRecord($$"""{"id": {{id}}, "message": "Hello"}""");
+}
+stream.Flush();
+```
+
+Each factory also has an `Async` variant.
+
+#### `CreateJsonStreamWithPersonalAccessToken`
+
+Creates a JSON-only stream with personal access token authentication (Private Preview),
+as shown in the example above.
+
+#### `CreateProtoStreamWithPersonalAccessToken`
+
+Creates a protobuf-only stream with personal access token authentication (Private Preview).
+
+```csharp
+using var stream = sdk.CreateProtoStreamWithPersonalAccessToken(
+    "catalog.schema.table",
+    descriptorProto,
+    token,
+    options);  // optional
+```
+
+#### `CreateStreamWithPersonalAccessToken`
+
+Creates the untyped stream with personal access token authentication (Private Preview).
+
+```csharp
+var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
+using var stream = sdk.CreateStreamWithPersonalAccessToken(
+    new TableProperties("catalog.schema.table"),
+    token,
+    options);  // the default RecordType is Proto, which needs a descriptor
+```
+
+#### Replaying records after the token is rotated
+
+A failed stream keeps the records it has not yet acknowledged. `RecreateStream` reuses the
+original token, so to continue with a new PAT, read those records from the failed stream and
+replay them on a new stream. Here `failed` is the JSON stream that failed with the old token,
+and `tableName` and `options` are the values used to create it.
+
+```csharp
+string[] pending = failed.GetUnackedRecords();
+using var next = sdk.CreateJsonStreamWithPersonalAccessToken(tableName, newToken, options);
+foreach (var record in pending)
+{
+    next.IngestRecord(record);
+}
+next.Flush();
+failed.Dispose();
+```
+
+Replay one record at a time. A single `IngestRecords` call is rejected as a whole, and queues
+nothing, when the batch is over the stream's payload limit (just under 10 MiB), and a backlog
+can be larger than that. Each record already fit within the limit when it was first ingested.
+
+`GetUnackedRecords()` must be called after the failure and before `failed` is disposed. For a
+protobuf stream it returns `ReadOnlyMemory<byte>[]`, and `IngestRecord` takes each record's
+`Span` as it is. Create the replacement with `CreateProtoStreamWithPersonalAccessToken`, which
+also needs the descriptor:
+
+```csharp
+ReadOnlyMemory<byte>[] pending = failed.GetUnackedRecords();
+using var next = sdk.CreateProtoStreamWithPersonalAccessToken(tableName, descriptorProto, newToken, options);
+foreach (var record in pending)
+{
+    next.IngestRecord(record.Span);
+}
+next.Flush();
+failed.Dispose();
+```
+
+Records that reached the server before the failure can be written twice by the replay.
 
 #### `RecreateStream`
 
@@ -415,7 +521,8 @@ var options = StreamConfigurationOptions.Default with
 | `StreamPausedMaxWaitTimeMs` | `null`    | Graceful close wait time     |
 
 Typed factories set `RecordType` automatically. You only need to set it manually when using
-the untyped `CreateStream` or `CreateStreamWithHeadersProvider` APIs.
+the untyped `CreateStream`, `CreateStreamWithHeadersProvider`, or
+`CreateStreamWithPersonalAccessToken` APIs.
 
 ### Error Handling
 
@@ -489,9 +596,17 @@ rest of the producer setup.
 The native `zerobus_ffi` shared library is built automatically when you run `dotnet build`. The MSBuild target invokes `build_native.sh`, which:
 
 1. Detects your OS and architecture
-2. Runs `cargo build --release` in the `zerobus-ffi` crate
+2. Runs `cargo build --release --features pat-auth` in the `zerobus-ffi` crate
 3. Copies the shared library (`.dylib` / `.so` / `.dll`) to `src/Zerobus/runtimes/<RID>/native/`
-4. Skips the rebuild if the library is already up to date
+4. Uses Cargo's incremental build to avoid recompiling unchanged dependencies
+
+The FFI's `pat-auth` feature exports the personal access token entry points that the
+`*WithPersonalAccessToken` methods call. The SDK's build and its NuGet package always
+include it. If you supply your own `libzerobus_ffi` (for example with
+`-p:SkipNativeBuild=true`), build it with
+`cargo build -p zerobus-ffi --release --features pat-auth`; otherwise the PAT methods
+throw a non-retryable `ZerobusException` that names the required feature. OAuth and
+custom-headers stream factories do not require `pat-auth`.
 
 ### Manual Build
 
@@ -500,7 +615,7 @@ You can also run the script directly:
 ```bash
 cd dotnet
 ./build_native.sh           # Build for current platform
-./build_native.sh --force   # Force rebuild
+./build_native.sh --force   # Compatibility alias for a normal build
 ```
 
 ### Runtime Directories
@@ -601,6 +716,7 @@ dotnet/
     ├── JsonSingle/                            # Single JSON record ingestion
     ├── JsonBatch/                             # Batch JSON record ingestion
     ├── ProtoSingle/                           # Single protobuf record ingestion
+    └── JsonPat/                               # JSON ingestion with a personal access token
 ```
 
 ## Architecture

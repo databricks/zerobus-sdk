@@ -317,28 +317,52 @@ mod tests {
         }
     }
 
-    /// Every `Java_*` export must run its body through `guard` / `guard_or`, so a
-    /// panic becomes a Java exception instead of aborting the JVM. A thin wrapper
-    /// that only calls another `Java_*` export may skip it, marked with
-    /// `FORWARDS_MARKER` above it. `JNI_OnLoad` / `JNI_OnUnload` are not `Java_*`
-    /// exports and are not checked.
+    /// Every Java JNI handler must run its body through `guard` / `guard_or`, so a panic
+    /// becomes a Java exception instead of aborting the JVM. A thin forwarding wrapper may
+    /// skip the guard when marked with `FORWARDS_MARKER`; Java methods are registered, not exported by name.
     #[test]
-    fn jni_exports_use_the_guard() {
+    fn jni_handlers_use_the_guard_and_registration_table() {
         let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();
         rust_sources(&src_dir, &mut files);
 
-        let mut exports = 0;
+        let mut handlers = 0;
         let mut violations = Vec::new();
         for path in files {
             let file_name = path.strip_prefix(&src_dir).unwrap().display().to_string();
+            if file_name == "test_helper.rs" && !cfg!(feature = "test-helpers") {
+                continue;
+            }
             let content = fs::read_to_string(&path).unwrap();
             let lines: Vec<&str> = content.lines().collect();
             for (i, line) in lines.iter().enumerate() {
                 if !line.contains("extern \"system\" fn Java_") {
                     continue;
                 }
-                exports += 1;
+                handlers += 1;
+                let export_name = line
+                    .split_once("fn ")
+                    .map(|(_, name)| name)
+                    .unwrap()
+                    .split(['<', '('])
+                    .next()
+                    .unwrap()
+                    .trim();
+                if !crate::registration::java_declares_native_method(export_name) {
+                    violations.push(format!(
+                        "  {}:{}: {} has no Java native method; remove it",
+                        file_name,
+                        i + 1,
+                        export_name
+                    ));
+                } else if !crate::registration::contains_handler(export_name) {
+                    violations.push(format!(
+                        "  {}:{}: {} is not in the RegisterNatives table",
+                        file_name,
+                        i + 1,
+                        export_name
+                    ));
+                }
 
                 // The body starts after the first `{` (signatures contain no braces);
                 // its first expression must be the guard call.
@@ -348,13 +372,22 @@ mod tests {
                     .iter()
                     .any(|call| body.starts_with(call));
 
-                // Attributes and comments directly above the export.
-                let marked = lines[..i]
+                // Attributes and comments directly above the handler.
+                let preceding = lines[..i]
                     .iter()
                     .rev()
                     .map(|l| l.trim())
                     .take_while(|l| l.starts_with("#[") || l.starts_with("//"))
-                    .any(|l| l == FORWARDS_MARKER);
+                    .collect::<Vec<_>>();
+                let marked = preceding.contains(&FORWARDS_MARKER);
+                if preceding.contains(&"#[no_mangle]") {
+                    violations.push(format!(
+                        "  {}:{}: {} still relies on a name-based JNI export",
+                        file_name,
+                        i + 1,
+                        export_name
+                    ));
+                }
                 let forwards = marked && body.starts_with("Java_");
 
                 if !guarded && !forwards {
@@ -364,16 +397,16 @@ mod tests {
         }
 
         assert!(
-            exports > 0,
-            "found no Java_* exports under {}",
+            handlers > 0,
+            "found no Java JNI handlers under {}",
             src_dir.display()
         );
         assert!(
             violations.is_empty(),
-            "\nFound JNI exports whose body does not go through errors::guard / guard_or.\n\
+            "\nFound JNI handlers whose body does not go through errors::guard / guard_or.\n\
              Wrap the body: guard(env, |env| native_fn(env, ...)), or guard_or(env, -1, ...).\n\
-             A wrapper that only calls another guarded Java_* export may instead carry\n\
-             the comment `{}` above it.\n\n{}\n",
+             A wrapper that only calls another guarded handler may instead carry the comment\n\
+             `{}` above it.\n\n{}\n",
             FORWARDS_MARKER,
             violations.join("\n")
         );

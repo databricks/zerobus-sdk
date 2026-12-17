@@ -1007,31 +1007,37 @@ mod pat_auth {
     fn test_create_stream_with_pat_empty_token_is_non_retryable_error() {
         let sdk = build_unreachable_sdk();
         let table = CString::new("main.default.events").unwrap();
-        let token = CString::new("").unwrap();
         let opts = json_stream_config();
-        let mut create_result = presumed_success_result();
 
-        let stream = zerobus_sdk_create_stream_with_pat(
-            sdk,
-            table.as_ptr(),
-            ptr::null(),
-            0,
-            token.as_ptr(),
-            &opts as *const _,
-            &mut create_result as *mut CResult,
-        );
+        for token in ["", " ", "\t\r\n"] {
+            let token_c = CString::new(token).unwrap();
+            let mut create_result = presumed_success_result();
 
-        assert!(stream.is_null(), "an empty token must not create a stream");
-        let (success, retryable, msg) = drain_result(&mut create_result);
-        assert!(!success, "result should indicate failure");
-        assert!(
-            !retryable,
-            "an empty token is a caller error and must not be retryable"
-        );
-        assert!(
-            msg.contains("personal access token must not be empty"),
-            "unexpected error message: {msg}"
-        );
+            let stream = zerobus_sdk_create_stream_with_pat(
+                sdk,
+                table.as_ptr(),
+                ptr::null(),
+                0,
+                token_c.as_ptr(),
+                &opts as *const _,
+                &mut create_result as *mut CResult,
+            );
+
+            assert!(
+                stream.is_null(),
+                "{token:?}: an empty token must not create a stream"
+            );
+            let (success, retryable, msg) = drain_result(&mut create_result);
+            assert!(!success, "{token:?}: result should indicate failure");
+            assert!(
+                !retryable,
+                "{token:?}: an empty token is a caller error and must not be retryable"
+            );
+            assert!(
+                msg.contains("personal access token must not be empty"),
+                "{token:?}: unexpected error message: {msg}"
+            );
+        }
 
         zerobus_sdk_free(sdk);
     }
@@ -1479,6 +1485,94 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     ));
     assert!(!r.success);
     zerobus_free_error_message(r.error_message);
+}
+
+// Every blocking stream call checks for a null handle before it clones the
+// stream `Arc`, so a null handle is a non-retryable error, never a crash.
+#[test]
+fn test_blocking_stream_calls_reject_null_stream() {
+    use crate::{
+        zerobus_sdk_recreate_stream, zerobus_stream_flush, zerobus_stream_get_unacked_records,
+        zerobus_stream_ingest_json_record, zerobus_stream_ingest_json_records,
+        zerobus_stream_ingest_proto_record, zerobus_stream_ingest_proto_records,
+        zerobus_stream_is_closed, zerobus_stream_wait_for_offset,
+    };
+
+    // Starts retryable so the non-retryable assert proves the call wrote it.
+    fn retryable_success_result() -> CResult {
+        CResult {
+            success: true,
+            error_message: ptr::null_mut(),
+            is_retryable: true,
+        }
+    }
+    fn assert_rejected(r: &CResult, call: &str) {
+        assert!(!r.success, "{call} should fail");
+        assert!(!r.is_retryable, "{call} should be non-retryable");
+        zerobus_free_error_message(r.error_message);
+    }
+
+    let proto: [u8; 1] = [0];
+    let proto_ptrs = [proto.as_ptr()];
+    let proto_lens = [proto.len()];
+    let json = CString::new("{}").unwrap();
+    let json_ptrs = [json.as_ptr()];
+
+    let mut r = retryable_success_result();
+    let offset =
+        zerobus_stream_ingest_proto_record(ptr::null_mut(), proto.as_ptr(), proto.len(), &mut r);
+    assert_eq!(offset, -1);
+    assert_rejected(&r, "ingest_proto_record");
+
+    r = retryable_success_result();
+    assert_eq!(
+        zerobus_stream_ingest_json_record(ptr::null_mut(), json.as_ptr(), &mut r),
+        -1
+    );
+    assert_rejected(&r, "ingest_json_record");
+
+    r = retryable_success_result();
+    let offset = zerobus_stream_ingest_proto_records(
+        ptr::null_mut(),
+        proto_ptrs.as_ptr(),
+        proto_lens.as_ptr(),
+        1,
+        &mut r,
+    );
+    assert_eq!(offset, -1);
+    assert_rejected(&r, "ingest_proto_records");
+
+    r = retryable_success_result();
+    assert_eq!(
+        zerobus_stream_ingest_json_records(ptr::null_mut(), json_ptrs.as_ptr(), 1, &mut r),
+        -1
+    );
+    assert_rejected(&r, "ingest_json_records");
+
+    r = retryable_success_result();
+    assert!(!zerobus_stream_wait_for_offset(ptr::null_mut(), 0, &mut r));
+    assert_rejected(&r, "wait_for_offset");
+
+    r = retryable_success_result();
+    assert!(!zerobus_stream_flush(ptr::null_mut(), &mut r));
+    assert_rejected(&r, "flush");
+
+    r = retryable_success_result();
+    let records = zerobus_stream_get_unacked_records(ptr::null_mut(), &mut r);
+    assert!(records.records.is_null());
+    assert_eq!(records.len, 0);
+    assert_rejected(&r, "get_unacked_records");
+
+    assert!(zerobus_stream_is_closed(ptr::null_mut()));
+
+    // A valid SDK reaches the stream check of recreate.
+    let sdk = build_unreachable_sdk();
+
+    r = retryable_success_result();
+    assert!(zerobus_sdk_recreate_stream(sdk, ptr::null_mut(), &mut r).is_null());
+    assert_rejected(&r, "recreate_stream");
+
+    zerobus_sdk_free(sdk);
 }
 
 // ========================================================================

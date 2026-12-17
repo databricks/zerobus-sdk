@@ -39,14 +39,17 @@ class FakeHarness:
         self.calls.append(("create_stream", kw))
         return "stream-A", self._fault_for("create_stream")
 
-    async def ingest_record(self, stream_id, record_json):
+    async def ingest_record(self, stream_id, record_json="", *, record_bytes=None):
         self._check("ingest_record")
-        self.calls.append(("ingest_record", stream_id, json.loads(record_json)))
+        # Record the decoded dict for the JSON path, or the raw bytes for the pre-encoded path.
+        payload = record_bytes if record_bytes is not None else json.loads(record_json)
+        self.calls.append(("ingest_record", stream_id, payload))
         return self._offset(), self._fault_for("ingest_record")
 
-    async def ingest_records(self, stream_id, records_json):
+    async def ingest_records(self, stream_id, records_json=None, *, records_bytes=None):
         self._check("ingest_records")
-        self.calls.append(("ingest_records", stream_id, [json.loads(rj) for rj in records_json]))
+        payload = records_bytes if records_bytes is not None else [json.loads(rj) for rj in (records_json or [])]
+        self.calls.append(("ingest_records", stream_id, payload))
         # SDK batch ingest assigns the whole batch one offset, so advance once per call.
         return self._offset(), self._fault_for("ingest_records")
 

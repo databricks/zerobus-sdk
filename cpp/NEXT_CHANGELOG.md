@@ -12,14 +12,28 @@
   streams, with its expiry, to authenticate Zerobus' other [API
   protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
   (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
+- Added personal access token (PAT) authentication for JSON and protobuf streams
+  (Private Preview). PAT authentication for Zerobus requires server-side
+  enablement, and it is opt-in at build time: configure the SDK with
+  `-DZEROBUS_PAT_AUTH=ON` (off by default; builds without it are unchanged).
+  With the option on, a prebuilt FFI library passed with `-DZEROBUS_FFI_LIBRARY`
+  must be built with the FFI's `pat-auth` feature, as the C++ release bundle's
+  archive is; CMake checks it with `nm` at configure time. Pass a
+  `zerobus::PersonalAccessToken` to `Sdk::create_stream()` to authenticate with a
+  Databricks PAT created with the `zerobus` API scope; the builder's
+  `unity_catalog_url()` is then optional. The SDK cannot refresh a PAT, so an
+  expired or revoked token fails stream creation or recovery with a
+  non-retryable `ZerobusException`. Not yet available for Arrow Flight streams.
+  See `examples/json/pat.cpp`.
 
 - Added `SdkBuilder::producer_id`, which sets a producer id: the name of the
   application or component that writes the data. The SDK sends it as a
   `producer/<id>` token in the `user-agent` header, after the SDK prefix and
   before the application name. `build()` throws `ZerobusException` if the id
   is longer than 128 bytes or holds a byte outside ASCII letters, digits
-  and ``!#$%&'*+-.^_`|~/``. A blank value means no producer id, and the last
-  call wins.
+  and ``!#$%&'*+-.^_`|~/``. `build()` also throws if a producer id is set and
+  the application name is not ASCII. A blank value means no producer id, and
+  the last call wins.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
@@ -95,4 +109,9 @@
 
 - Add `zerobus::get_token` and the `zerobus::OAuthToken` struct (`access_token`,
   `expires_at`) in `zerobus/token.hpp`, included by `zerobus/zerobus.hpp`.
+- Added `zerobus::PersonalAccessToken` and the
+  `Sdk::create_stream(const TableProperties&, const PersonalAccessToken&, const StreamOptions& = {})`
+  overload (Private Preview). Both are declared in every build; without
+  `-DZEROBUS_PAT_AUTH=ON` the overload throws a non-retryable
+  `ZerobusException` that names the option.
 - Added `SdkBuilder::producer_id`.

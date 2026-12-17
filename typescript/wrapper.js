@@ -8,6 +8,43 @@
 const native = require('./index.js');
 const { makeEncoder } = require('./avro.js');
 
+// Some native async paths tag SDK errors with "ZBRETRYABLE:<0|1> ".
+// Strip that marker and expose the core verdict as `err.isRetryable`. Keep this literal in
+// sync with src/lib.rs. Errors without the marker are left untouched.
+const RETRYABLE_MARKER = /^ZBRETRYABLE:([01]) ([\s\S]*)$/;
+
+function normalizeSdkError(err) {
+  if (err instanceof Error && typeof err.message === 'string') {
+    const match = RETRYABLE_MARKER.exec(err.message);
+    if (match) {
+      err.message = match[2];
+      err.isRetryable = match[1] === '1';
+    }
+  }
+  return err;
+}
+
+// Attach retryability to marker-based native rejections without changing resolved values.
+function rethrowSdkError(err) {
+  throw normalizeSdkError(err);
+}
+function withRetryable(promise) {
+  return promise.then(undefined, rethrowSdkError);
+}
+
+// Arrow ingest already attaches retryability natively; patch only marker-based methods.
+function wrapStreamErrors(stream) {
+  for (const name of ['waitForOffset', 'flush', 'close', 'getUnackedBatches']) {
+    const method = stream[name];
+    Object.defineProperty(stream, name, {
+      value: (...args) => withRetryable(method.apply(stream, args)),
+      writable: true,
+      configurable: true,
+    });
+  }
+  return stream;
+}
+
 class ZerobusStream {
   constructor(nativeStream, avroEncoder) {
     this._native = nativeStream;
@@ -25,11 +62,11 @@ class ZerobusStream {
   ingestRecords(records) { return this._native.ingestRecords(this._encodeBatch(records)); }
   ingestRecordOffset(payload) { return this._native.ingestRecordOffset(this._encode(payload)); }
   ingestRecordsOffset(records) { return this._native.ingestRecordsOffset(this._encodeBatch(records)); }
-  waitForOffset(offsetId) { return this._native.waitForOffset(offsetId); }
-  flush() { return this._native.flush(); }
-  close() { return this._native.close(); }
-  getUnackedRecords() { return this._native.getUnackedRecords(); }
-  getUnackedBatches() { return this._native.getUnackedBatches(); }
+  waitForOffset(offsetId) { return withRetryable(this._native.waitForOffset(offsetId)); }
+  flush() { return withRetryable(this._native.flush()); }
+  close() { return withRetryable(this._native.close()); }
+  getUnackedRecords() { return withRetryable(this._native.getUnackedRecords()); }
+  getUnackedBatches() { return withRetryable(this._native.getUnackedBatches()); }
 }
 
 class ZerobusSdk {
@@ -40,14 +77,22 @@ class ZerobusSdk {
   // forwards it to the server); makeEncoder returns null for non-Avro streams.
   async createStream(tableProperties, clientId, clientSecret, options, headersProvider) {
     const encoder = makeEncoder(tableProperties && tableProperties.avroSchema);
-    const nativeStream = await this._native.createStream(
-      tableProperties, clientId, clientSecret, options, headersProvider
-    );
-    return new ZerobusStream(nativeStream, encoder);
+    try {
+      const nativeStream = await this._native.createStream(
+        tableProperties, clientId, clientSecret, options, headersProvider
+      );
+      return new ZerobusStream(nativeStream, encoder);
+    } catch (err) {
+      throw normalizeSdkError(err);
+    }
   }
   async recreateStream(stream) {
-    const nativeStream = await this._native.recreateStream(stream._native);
-    return new ZerobusStream(nativeStream, stream._avro);
+    try {
+      const nativeStream = await this._native.recreateStream(stream._native);
+      return new ZerobusStream(nativeStream, stream._avro);
+    } catch (err) {
+      throw normalizeSdkError(err);
+    }
   }
 }
 
@@ -63,7 +108,12 @@ class OAuthToken {
 }
 
 async function getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId) {
-  const raw = await native.getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
+  let raw;
+  try {
+    raw = await native.getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
+  } catch (err) {
+    throw normalizeSdkError(err);
+  }
   const expiresAt = raw.expiresAtMs == null ? undefined : new Date(raw.expiresAtMs);
   return new OAuthToken(raw.accessToken, expiresAt);
 }
@@ -74,21 +124,35 @@ async function getToken(workspaceUrl, tableName, clientId, clientSecret, workspa
 if (typeof native.ZerobusSdk.prototype.createStreamWithPersonalAccessToken === 'function') {
   ZerobusSdk.prototype.createStreamWithPersonalAccessToken = async function (tableProperties, token, options) {
     const encoder = makeEncoder(tableProperties && tableProperties.avroSchema);
-    const nativeStream = await this._native.createStreamWithPersonalAccessToken(
-      tableProperties, token, options
-    );
-    return new ZerobusStream(nativeStream, encoder);
+    try {
+      const nativeStream = await this._native.createStreamWithPersonalAccessToken(
+        tableProperties, token, options
+      );
+      return new ZerobusStream(nativeStream, encoder);
+    } catch (err) {
+      throw normalizeSdkError(err);
+    }
   };
 }
 
 // Forward Arrow Flight only when the native binding was built with it, so feature
-// detection on the wrapper matches the native surface.
+// detection on the wrapper matches the native surface. Normalize cold stream methods in place.
 if (typeof native.ZerobusSdk.prototype.createArrowStream === 'function') {
-  ZerobusSdk.prototype.createArrowStream = function (tableProperties, clientId, clientSecret, options) {
-    return this._native.createArrowStream(tableProperties, clientId, clientSecret, options);
+  ZerobusSdk.prototype.createArrowStream = async function (tableProperties, clientId, clientSecret, options) {
+    try {
+      const nativeStream = await this._native.createArrowStream(tableProperties, clientId, clientSecret, options);
+      return wrapStreamErrors(nativeStream);
+    } catch (err) {
+      throw normalizeSdkError(err);
+    }
   };
-  ZerobusSdk.prototype.recreateArrowStream = function (stream) {
-    return this._native.recreateArrowStream(stream);
+  ZerobusSdk.prototype.recreateArrowStream = async function (stream) {
+    try {
+      const nativeStream = await this._native.recreateArrowStream(stream);
+      return wrapStreamErrors(nativeStream);
+    } catch (err) {
+      throw normalizeSdkError(err);
+    }
   };
 }
 

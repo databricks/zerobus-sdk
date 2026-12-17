@@ -98,13 +98,24 @@ class HarnessClient:
         resp = await self._call(self._stub.CreateStream(req, timeout=self._t), "harness.CreateStream")
         return resp.stream_id, _fault(resp)
 
-    async def ingest_record(self, stream_id: str, record_json: str) -> tuple[int, Optional[SdkFault]]:
-        req = harness_pb.IngestRecordRequest(stream_id=stream_id, record_json=record_json)
+    async def ingest_record(
+        self, stream_id: str, record_json: str = "", *, record_bytes: Optional[bytes] = None
+    ) -> tuple[int, Optional[SdkFault]]:
+        # record_bytes is the pre-encoded path (PREENCODED tuples); record_json is the default.
+        if record_bytes is not None:
+            req = harness_pb.IngestRecordRequest(stream_id=stream_id, record_bytes=record_bytes)
+        else:
+            req = harness_pb.IngestRecordRequest(stream_id=stream_id, record_json=record_json)
         resp = await self._call(self._stub.IngestRecord(req, timeout=self._t), "harness.IngestRecord")
         return resp.offset, _fault(resp)
 
-    async def ingest_records(self, stream_id: str, records_json: list[str]) -> tuple[int, Optional[SdkFault]]:
-        req = harness_pb.IngestRecordsRequest(stream_id=stream_id, record_json=records_json)
+    async def ingest_records(
+        self, stream_id: str, records_json: Optional[list[str]] = None, *, records_bytes: Optional[list[bytes]] = None
+    ) -> tuple[int, Optional[SdkFault]]:
+        if records_bytes is not None:
+            req = harness_pb.IngestRecordsRequest(stream_id=stream_id, record_bytes=records_bytes)
+        else:
+            req = harness_pb.IngestRecordsRequest(stream_id=stream_id, record_json=records_json or [])
         resp = await self._call(self._stub.IngestRecords(req, timeout=self._t), "harness.IngestRecords")
         return resp.offset, _fault(resp)
 

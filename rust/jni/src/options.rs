@@ -4,6 +4,7 @@
 //! then applied to a `StreamBuilder` inside the async task that builds the stream.
 
 use crate::callbacks::JavaAckCallback;
+use crate::class_cache::get_class_cache;
 use databricks_zerobus_ingest_sdk::{
     AckCallback, ArrowCompression, PersistentStreamBuilder, StreamBuilder,
 };
@@ -148,13 +149,10 @@ pub fn extract_arrow_stream_options(
     env: &mut JNIEnv,
     options: &JObject,
 ) -> Result<ExtractedArrowStreamOptions, jni::errors::Error> {
+    let compression_descriptor =
+        format!("()L{}/IPCCompressionType;", get_class_cache().java_package);
     let compression_enum = env
-        .call_method(
-            options,
-            "ipcCompression",
-            "()Lcom/databricks/zerobus/IPCCompressionType;",
-            &[],
-        )?
+        .call_method(options, "ipcCompression", &compression_descriptor, &[])?
         .l()?;
     let compression_jstring = env
         .call_method(&compression_enum, "name", "()Ljava/lang/String;", &[])?

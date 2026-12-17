@@ -157,6 +157,20 @@ aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, shared multiplexing is recommended to reduce
 connection overhead.
 
+### JSON/protobuf stream handle lifetime
+
+Keep the stream handle valid while an operation starts. Once a blocking ingest,
+wait, flush, unacked-record read, or recreate call has taken its stream reference,
+`zerobus_stream_free` drops only the caller's reference. The call can finish.
+Call close only after every other call on this handle has returned (an async
+call: after its callback fires). A `*_nowait` ingest keeps using the stream in a
+background task after it returns, and nothing signals when that task ends: do
+not call close while such a task may still run. These rules should go away
+with https://github.com/databricks/zerobus-sdk/issues/1129.
+Do not call `zerobus_stream_free`, or any other function on this handle,
+during a synchronous close or before an asynchronous close callback.
+This does not apply to Arrow or persistent stream handles.
+
 ### Producer id
 
 To send a producer id, the name of the application or component that writes the
@@ -173,7 +187,8 @@ The SDK sends it as a `producer/<id>` token in the `user-agent` header, right
 after the SDK prefix and before any application name.
 Surrounding whitespace is trimmed. `zerobus_sdk_builder_build` fails if the id
 is longer than 128 bytes after trimming, is not valid UTF-8, or holds a byte
-other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``. A blank
+other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``. It also
+fails if a producer id is set and the application name is not ASCII. A blank
 value means no producer id, and the last call wins. A null `value` is a no-op
 and keeps the earlier id. A `user-agent` value returned by a
 `HeadersProviderCallback` is sent before the SDK value in the same header.
