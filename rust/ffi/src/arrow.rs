@@ -1188,25 +1188,44 @@ pub extern "C" fn zerobus_arrow_get_default_config(
 }
 
 // A completed future is dropped before the callback, so a callback may free its stream.
+fn spawn_arrow<T: Send + 'static, C: Send + 'static>(
+    future: impl Future<Output = ZerobusResult<T>> + Send + 'static,
+    callback: C,
+    user_data: *mut c_void,
+    failure: T,
+    invoke: fn(C, T, CResult, *mut c_void),
+) {
+    let user_data = SendPtr::new(user_data);
+    RUNTIME.spawn(async move {
+        let outcome = AssertUnwindSafe(future).catch_unwind().await;
+        let (value, result) = match outcome {
+            Ok(Ok(value)) => (value, CResult::success()),
+            Ok(Err(error)) => (failure, CResult::error(error)),
+            Err(payload) => {
+                let message = panic_message(payload.as_ref());
+                error!(panic = %message, "Arrow async operation panicked");
+                (
+                    failure,
+                    CResult::message(&message, false, ZEROBUS_ERROR_PANIC),
+                )
+            }
+        };
+        invoke(callback, value, result, user_data.get());
+    });
+}
+
 pub(crate) fn spawn_arrow_offset(
     future: impl Future<Output = ZerobusResult<i64>> + Send + 'static,
     callback: OffsetAsyncCallback,
     user_data: *mut c_void,
 ) {
-    let user_data = SendPtr::new(user_data);
-    RUNTIME.spawn(async move {
-        let outcome = AssertUnwindSafe(future).catch_unwind().await;
-        let (offset, result) = match outcome {
-            Ok(Ok(offset)) => (offset, CResult::success()),
-            Ok(Err(error)) => (-1, CResult::error(error)),
-            Err(payload) => {
-                let message = panic_message(payload.as_ref());
-                error!(panic = %message, "Arrow async operation panicked");
-                (-1, CResult::message(&message, false, ZEROBUS_ERROR_PANIC))
-            }
-        };
-        invoke_offset_async_callback(callback, offset, result, user_data.get());
-    });
+    spawn_arrow(
+        future,
+        callback,
+        user_data,
+        -1,
+        invoke_offset_async_callback,
+    );
 }
 
 pub(crate) fn spawn_arrow_bool(
@@ -1214,23 +1233,13 @@ pub(crate) fn spawn_arrow_bool(
     callback: BoolAsyncCallback,
     user_data: *mut c_void,
 ) {
-    let user_data = SendPtr::new(user_data);
-    RUNTIME.spawn(async move {
-        let outcome = AssertUnwindSafe(future).catch_unwind().await;
-        let (value, result) = match outcome {
-            Ok(Ok(())) => (true, CResult::success()),
-            Ok(Err(error)) => (false, CResult::error(error)),
-            Err(payload) => {
-                let message = panic_message(payload.as_ref());
-                error!(panic = %message, "Arrow async operation panicked");
-                (
-                    false,
-                    CResult::message(&message, false, ZEROBUS_ERROR_PANIC),
-                )
-            }
-        };
-        invoke_bool_async_callback(callback, value, result, user_data.get());
-    });
+    spawn_arrow(
+        async move { future.await.map(|()| true) },
+        callback,
+        user_data,
+        false,
+        invoke_bool_async_callback,
+    );
 }
 
 /// Schedules ingestion of an Arrow IPC stream containing one record batch.
