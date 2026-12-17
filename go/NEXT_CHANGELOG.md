@@ -53,6 +53,10 @@
   alongside the federated symbols. Go CI builds, vets, and tests the SDK with and
   without the tag.
 - Blocking native stream calls now hold their own reference to the FFI stream handle ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
+- High-volume per-record, per-batch and per-acknowledgment ingest events, ingest/flush spans
+  and token cache hits in the Rust core are now at TRACE instead of DEBUG. To retain these
+  diagnostics while keeping the rest of the SDK's logs, set
+  `RUST_LOG=databricks_zerobus_ingest_sdk=debug,databricks_zerobus_ingest_sdk::stream=trace,databricks_zerobus_ingest_sdk::token_cache=trace`.
 
 ### API Changes
 
