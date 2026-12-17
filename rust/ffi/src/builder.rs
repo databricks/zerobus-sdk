@@ -1,7 +1,7 @@
 //! `ZerobusSdkBuilder` FFI surface.
 
 use crate::common::*;
-use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusSdk, ZerobusSdkBuilder};
+use databricks_zerobus_ingest_sdk::{NoTlsConfig, TlsSettings, ZerobusSdk, ZerobusSdkBuilder};
 use std::os::raw::c_char;
 use std::ptr;
 use std::sync::Arc;
@@ -26,7 +26,11 @@ pub struct CZerobusSdkBuilder {
 
 /// Concrete type behind `*mut CZerobusSdkBuilder`. All cast sites in this
 /// module must agree on this alias.
-type SdkBuilderAlloc = ZerobusSdkBuilder;
+struct SdkBuilderAlloc {
+    inner: ZerobusSdkBuilder,
+    tls: Option<TlsSettings>,
+    disable_tls: bool,
+}
 
 /// SAFETY: `b` must be a valid pointer from `_new` that hasn't been consumed
 /// or freed.
@@ -45,7 +49,7 @@ where
     if b.is_null() {
         return;
     }
-    let slot = &mut *(b as *mut SdkBuilderAlloc);
+    let slot = &mut (*(b as *mut SdkBuilderAlloc)).inner;
     let taken = std::mem::take(slot);
     *slot = f(taken);
 }
@@ -57,7 +61,11 @@ pub extern "C" fn zerobus_sdk_builder_new() -> *mut CZerobusSdkBuilder {
     // No CResult out-param: a caught panic surfaces as a NULL handle.
     ffi_guard(ptr::null_mut(), ptr::null_mut(), || {
         init_logging();
-        let boxed: Box<SdkBuilderAlloc> = Box::new(ZerobusSdk::builder());
+        let boxed: Box<SdkBuilderAlloc> = Box::new(SdkBuilderAlloc {
+            inner: ZerobusSdk::builder(),
+            tls: None,
+            disable_tls: false,
+        });
         Box::into_raw(boxed) as *mut CZerobusSdkBuilder
     })
 }
@@ -187,8 +195,11 @@ pub extern "C" fn zerobus_sdk_builder_token_refresh_buffer_ms(
 /// Selects a no-TLS gRPC channel. TLS is on by default.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_disable_tls(builder: *mut CZerobusSdkBuilder) {
-    ffi_guard(ptr::null_mut(), (), move || unsafe {
-        with_builder(builder, |b| b.tls_config(Arc::new(NoTlsConfig)))
+    ffi_guard(ptr::null_mut(), (), move || {
+        // SAFETY: the builder is exclusively held until build or free.
+        if let Some(state) = unsafe { builder.cast::<SdkBuilderAlloc>().as_mut() } {
+            state.disable_tls = true;
+        }
     })
 }
 
@@ -216,7 +227,20 @@ pub extern "C" fn zerobus_sdk_builder_build(
         }
         // Reclaim ownership of the builder Box so it is dropped on every path,
         // mirroring the Rust builder's consume-on-build semantics.
-        let inner = *unsafe { Box::from_raw(builder as *mut SdkBuilderAlloc) };
+        let state = *unsafe { Box::from_raw(builder as *mut SdkBuilderAlloc) };
+        let inner = match (state.disable_tls, state.tls) {
+            (true, Some(_)) => {
+                write_invalid_argument(
+                    result,
+                    "Cannot disable TLS when TLS settings are configured",
+                    false,
+                );
+                return ptr::null_mut();
+            }
+            (true, None) => state.inner.tls_config(Arc::new(NoTlsConfig)),
+            (false, Some(settings)) => state.inner.tls_config(Arc::new(settings)),
+            (false, None) => state.inner,
+        };
         match inner.build() {
             Ok(sdk) => {
                 write_success_result(result);
@@ -239,5 +263,143 @@ pub extern "C" fn zerobus_sdk_builder_free(builder: *mut CZerobusSdkBuilder) {
                 let _ = Box::from_raw(builder as *mut SdkBuilderAlloc);
             }
         }
+    })
+}
+
+fn configure_tls(
+    builder: *mut CZerobusSdkBuilder,
+    result: *mut CResult,
+    update: impl FnOnce(TlsSettings) -> Result<TlsSettings, CResult>,
+) -> bool {
+    // SAFETY: setters require exclusive access to the live builder.
+    let Some(state) = (unsafe { builder.cast::<SdkBuilderAlloc>().as_mut() }) else {
+        write_error_code(
+            result,
+            "Builder pointer is null",
+            false,
+            ZEROBUS_ERROR_INVALID_POINTER,
+        );
+        return false;
+    };
+    // Preserve the previous trust configuration if parsing the arguments fails.
+    match update(state.tls.clone().unwrap_or_default()) {
+        Ok(settings) => {
+            state.tls = Some(settings);
+            write_success_result(result);
+            true
+        }
+        Err(error) => {
+            write_result(result, error);
+            false
+        }
+    }
+}
+
+/// Trust an additional CA certificate in PEM format. May be called repeatedly.
+/// Strings must be NUL-terminated UTF-8 and are copied during the call.
+/// Incompatible with disabling TLS. Returns false on invalid input.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_tls_ca_certificate_pem(
+    builder: *mut CZerobusSdkBuilder,
+    pem: *const c_char,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        configure_tls(builder, result, |settings| {
+            // SAFETY: the caller supplies NUL-terminated strings valid for this call.
+            Ok(settings.with_ca_certificate_pem(unsafe { required_c_str(pem)? }))
+        })
+    })
+}
+
+/// Trust a PEM CA file. The core checks the file again before connecting or reusing a channel.
+/// Strings must be NUL-terminated UTF-8 and are copied during the call.
+/// Incompatible with disabling TLS. Returns false on invalid input.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_tls_ca_certificate_file(
+    builder: *mut CZerobusSdkBuilder,
+    path: *const c_char,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        configure_tls(builder, result, |settings| {
+            // SAFETY: the caller supplies NUL-terminated strings valid for this call.
+            Ok(settings.with_ca_certificate_file(unsafe { required_c_str(path)? }))
+        })
+    })
+}
+
+/// Set the client certificate chain and matching private key as PEM for mutual TLS.
+/// Strings must be NUL-terminated UTF-8 and are copied during the call.
+/// Incompatible with disabling TLS. Returns false on invalid input.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_tls_client_identity_pem(
+    builder: *mut CZerobusSdkBuilder,
+    certificate: *const c_char,
+    private_key: *const c_char,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        configure_tls(builder, result, |settings| {
+            // SAFETY: the caller supplies NUL-terminated strings valid for this call.
+            Ok(
+                settings
+                    .with_client_identity_pem(unsafe { required_c_str(certificate)? }, unsafe {
+                        required_c_str(private_key)?
+                    }),
+            )
+        })
+    })
+}
+
+/// Set PEM file paths for mutual TLS. The core checks the files again on reconnect.
+/// Strings must be NUL-terminated UTF-8 and are copied during the call.
+/// Incompatible with disabling TLS. Returns false on invalid input.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_tls_client_identity_files(
+    builder: *mut CZerobusSdkBuilder,
+    certificate_path: *const c_char,
+    private_key_path: *const c_char,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        configure_tls(builder, result, |settings| {
+            // SAFETY: the caller supplies NUL-terminated strings valid for this call.
+            Ok(settings
+                .with_client_identity_files(unsafe { required_c_str(certificate_path)? }, unsafe {
+                    required_c_str(private_key_path)?
+                }))
+        })
+    })
+}
+
+/// Override the TLS server name used for certificate verification and SNI.
+/// Strings must be NUL-terminated UTF-8 and are copied during the call.
+/// Incompatible with disabling TLS. Returns false on invalid input.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_tls_domain_name(
+    builder: *mut CZerobusSdkBuilder,
+    domain_name: *const c_char,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        configure_tls(builder, result, |settings| {
+            // SAFETY: the caller supplies NUL-terminated strings valid for this call.
+            Ok(settings.with_domain_name(unsafe { required_c_str(domain_name)? }))
+        })
+    })
+}
+
+/// Trust only explicitly supplied CAs, excluding operating system roots.
+/// Incompatible with disabling TLS. Returns false on invalid input.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_builder_tls_without_native_roots(
+    builder: *mut CZerobusSdkBuilder,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        configure_tls(builder, result, |settings| {
+            Ok(settings.without_native_roots())
+        })
     })
 }

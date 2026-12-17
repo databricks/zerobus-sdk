@@ -96,6 +96,9 @@ public abstract class StreamAuth
     private sealed class AsyncHeadersAdapter(IAsyncHeadersProvider provider, CancellationToken token) : IHeadersProvider
     {
         public IDictionary<string, string> GetHeaders() => InvokeAsync(provider.GetHeadersAsync, token);
+
+        public IReadOnlyDictionary<string, ReadOnlyMemory<byte>>? GetBinaryHeaders() =>
+            InvokeAsync(provider.GetBinaryHeadersAsync, token);
     }
 
     internal sealed class PatAuth(string token) : StreamAuth

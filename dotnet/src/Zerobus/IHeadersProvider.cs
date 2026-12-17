@@ -47,4 +47,10 @@ public interface IHeadersProvider
     /// </exception>
     /// <exception cref="Exception">Any other exception is a permanent failure.</exception>
     IDictionary<string, string> GetHeaders();
+
+    /// <summary>
+    /// Returns optional raw binary metadata. Use lowercase keys ending in
+    /// <c>-bin</c> and supply each key in only one of the two dictionaries.
+    /// </summary>
+    IReadOnlyDictionary<string, ReadOnlyMemory<byte>>? GetBinaryHeaders() => null;
 }
