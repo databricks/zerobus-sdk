@@ -470,7 +470,7 @@ impl ResolvedTls {
 
         // tonic rejects such a name only when the endpoint is configured, with an
         // error that doesn't say why and that would be retried.
-        if let Some(domain_name) = self.domain_name {
+        if let Some(domain_name) = self.domain_name.as_deref() {
             if let Err(err) = ServerName::try_from(domain_name) {
                 return Err(ZerobusError::InvalidArgument(format!(
                     "TLS domain name {domain_name:?} is not a DNS name or an IP address: {err}"
