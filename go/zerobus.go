@@ -203,7 +203,8 @@ func WithApplicationName(name string) SdkOption {
 // id is longer than 128 bytes after trimming, holds a byte other than an ASCII letter, digit
 // or one of !#$%&'*+-.^_`|~/, contains a NUL byte, or is not valid UTF-8. It
 // also returns one if a producer id is set and the application name is not
-// ASCII.
+// ASCII. A user-agent from a headers provider must also be ASCII. The SDK
+// cannot check it, and the server drops a non-ASCII user-agent.
 func WithProducerID(id string) SdkOption {
 	id = strings.TrimSpace(id)
 	return func(options *sdkOptions) {

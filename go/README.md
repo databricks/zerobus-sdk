@@ -765,8 +765,9 @@ trimmed; a blank id means no producer id, and the last `WithProducerID` wins.
 An id longer than 128 bytes after trimming, or with a byte other than an ASCII letter, digit
 or one of ``!#$%&'*+-.^_`|~/``, returns a non-retryable construction error. So
 does a producer id with an application name that is not ASCII. A
-`user-agent` value returned by a `HeadersProvider` is sent before the SDK
-value in the same header.
+`user-agent` from a headers provider must also be ASCII. The SDK cannot check
+it, and the server drops a non-ASCII `user-agent`. A `user-agent` value
+returned by a `HeadersProvider` is sent before the SDK value in the same header.
 
 Every JSON/protobuf stream gets a dedicated gRPC connection by default. Pass
 `WithConnectionPerStream(false)` to multiplex streams over one shared HTTP/2
