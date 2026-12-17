@@ -66,8 +66,8 @@ jobs:
         working-directory: rust
 
     env:
-      # The SDK P/Invokes the PAT entry points, which the FFI exports only with `pat-auth`.
-      FFI_FEATURES: pat-auth
+      # Keep the native features in sync with dotnet/build_native.sh.
+      FFI_FEATURES: pat-auth,avro
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4

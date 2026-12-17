@@ -22,6 +22,11 @@ pat-auth = ["databricks-zerobus-ingest-sdk/pat-auth"]
 # functions; `zerobus.h` declares them under `ZEROBUS_EOS`. No new dependencies
 # or toolchain floor. The Go SDK build paths turn it on.
 eos = ["databricks-zerobus-ingest-sdk/eos"]
+# Avro record format (Beta; ephemeral streams only — persistent streams reject
+# it). Exports `zerobus_sdk_create_avro_stream*` and
+# `zerobus_stream_ingest_avro_record*`; `zerobus.h` declares them under
+# `ZEROBUS_AVRO`. Raises the build toolchain floor to Rust 1.88 (apache-avro).
+avro = ["databricks-zerobus-ingest-sdk/avro"]
 
 [dependencies]
 databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.0.0", features = ["arrow-flight", "internal-arrow-c-data", "testing"] }

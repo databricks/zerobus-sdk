@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 // Builder option application helpers
 
-fn apply_c_stream_options<'a>(
+pub(crate) fn apply_c_stream_options<'a>(
     builder: StreamBuilder<'a>,
     c: &CStreamConfigurationOptions,
 ) -> ZerobusResult<StreamBuilder<'a>> {
@@ -61,14 +61,14 @@ fn apply_c_stream_options<'a>(
 }
 
 #[derive(Clone, Copy)]
-struct SendPtr<T>(*mut T);
+pub(crate) struct SendPtr<T>(*mut T);
 
 impl<T> SendPtr<T> {
-    const fn new(ptr: *mut T) -> Self {
+    pub(crate) const fn new(ptr: *mut T) -> Self {
         Self(ptr)
     }
 
-    const fn get(self) -> *mut T {
+    pub(crate) const fn get(self) -> *mut T {
         self.0
     }
 }
@@ -305,7 +305,7 @@ async fn build_stream_from_parts(
     Ok(Arc::into_raw(Arc::new(stream)) as *mut CZerobusStream)
 }
 
-fn invoke_create_stream_async_callback(
+pub(crate) fn invoke_create_stream_async_callback(
     callback: CreateStreamAsyncCallback,
     stream: *mut CZerobusStream,
     result: CResult,
@@ -329,7 +329,7 @@ fn invoke_create_stream_async_callback(
     }
 }
 
-fn invoke_offset_async_callback(
+pub(crate) fn invoke_offset_async_callback(
     callback: OffsetAsyncCallback,
     offset: i64,
     result: CResult,
@@ -423,6 +423,8 @@ pub(crate) fn encoded_records_to_c_array(
         .map(|record| match record {
             EncodedRecord::Proto(data) => Ok((false, data)),
             EncodedRecord::Json(json_str) => Ok((true, json_str.into_bytes())),
+            #[cfg(feature = "avro")]
+            EncodedRecord::Avro(data) => Ok((false, data)),
             _ => Err(ZerobusError::InvalidStateError(
                 "unacknowledged records include a record type the C API does not support"
                     .to_string(),

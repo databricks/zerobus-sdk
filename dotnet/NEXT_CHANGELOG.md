@@ -42,6 +42,14 @@
 - Added `StreamAuth.OAuth` and `StreamAuth.Headers` and create/async
   overloads that accept a reusable authentication value.
 
+- Added Avro streams (Beta) with `CreateAvroStream` / `CreateAvroStreamAsync`
+  using `StreamAuth`. Set `TableProperties.AvroSchema` to the JSON writer schema;
+  `AvroZerobusStream` ingests pre-encoded datums. Generic creates reject Avro.
+  The native build enables `avro`, raising the source-build toolchain floor to
+  Rust 1.88 (breaking for older toolchains); upgrade Rust before building. A
+  library without the feature raises a non-retryable `ZerobusException`. See
+  `examples/AvroBatch`.
+
 ### Deprecations
 
 - The credential overloads `CreateStream`, `CreateStreamAsync`,
@@ -168,6 +176,9 @@
 - The bundled native libraries are built with the FFI's `pat-auth` feature, which exports the personal access token entry points.
 - `build_native.sh` runs cargo on every build, so the `--force` flag is now a no-op. It is still accepted so existing scripts keep working.
 
+- Native build paths enable `pat-auth,avro`. `build_native.sh` always invokes
+  Cargo; `--force` remains accepted but has no effect.
+
 ### API Changes
 
 - Added static `ZerobusSdk.GetToken(string workspaceUrl, string tableName, string clientId, string clientSecret, string workspaceId)`
@@ -178,3 +189,6 @@
   `CreateProtoStreamWithPersonalAccessToken`, each with an `Async` variant
   (Private Preview). They throw `ArgumentNullException` for a `null` token and a
   non-retryable `ZerobusException` for an empty one.
+- Added `RecordType.Avro`, `TableProperties.AvroSchema`, `AvroZerobusStream`,
+  `ZerobusSdk.CreateAvroStream` / `CreateAvroStreamAsync` with `StreamAuth`, and
+  `RecreateStream` / `RecreateStreamAsync` overloads for Avro streams (Beta).
