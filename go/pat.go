@@ -150,7 +150,7 @@ func sdkCreateStreamWithPersonalAccessToken(
 
 	cOpts := convertConfigToC(options)
 
-	var cres cResult
+	cres := newCResult()
 	ptr := C.zerobus_sdk_create_stream_with_pat(
 		sdkPtr,
 		cTableName,
