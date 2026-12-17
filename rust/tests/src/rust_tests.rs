@@ -1342,8 +1342,8 @@ mod stream_initialization_and_basic_lifecycle_tests {
         use std::ffi::CString;
         use std::time::{Duration, Instant};
         use zerobus_ffi::{
-            zerobus_get_default_config, zerobus_sdk_create_stream_with_headers_provider,
-            zerobus_sdk_free, zerobus_stream_free, CResult, CZerobusStream,
+            zerobus_sdk_create_stream_with_headers_provider, zerobus_sdk_free, zerobus_stream_free,
+            CResult, CZerobusStream,
         };
 
         let table = CString::new(TABLE_NAME).unwrap();
@@ -1354,7 +1354,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
         };
 
         let sdk = build_ffi_sdk(server_url, &mut result).unwrap();
-        let mut options = zerobus_get_default_config();
+        let mut options = crate::utils::ffi_default_config();
         options.record_type = 2; // JSON
         options.recovery = false;
         // The default timeout already waits for the late ack; a shorter one makes
