@@ -1666,6 +1666,51 @@ mod stream_initialization_and_basic_lifecycle_tests {
         Ok(())
     }
 
+    // A stalled create request stands in for a connection that stopped answering
+    // without closing: the retry must not reuse it.
+    #[tokio::test]
+    async fn test_timed_out_stream_creation_retries_on_a_new_connection(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::StalledCreateStream,
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_1".to_string(),
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let mut stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery_timeout_ms(300)
+            .recovery_backoff_ms(10)
+            .build()
+            .await?;
+
+        assert_eq!(mock_server.get_create_requests().await.len(), 2);
+        assert_eq!(
+            mock_server.get_connection_count().await,
+            2,
+            "the retry after a timed-out attempt must open a new connection"
+        );
+        stream.close().await?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn test_non_retriable_error_during_stream_creation(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -5517,6 +5562,68 @@ mod failure_scenarios_tests {
                 max_offset
             );
 
+            Ok(())
+        }
+
+        // Recovery's first attempt stalls on the stream's connection; the next attempt must
+        // run on a new connection instead of timing out on the same one again.
+        #[tokio::test]
+        async fn test_timed_out_recovery_attempt_retries_on_a_new_connection(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+            let (mock_server, server_url) = start_mock_server().await?;
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockResponse::CreateStream {
+                            stream_id: "test_stream_recovery".to_string(),
+                            delay_ms: 0,
+                        },
+                        MockResponse::Error {
+                            status: tonic::Status::unavailable("Temporary network issue"),
+                            delay_ms: 0,
+                        },
+                        MockResponse::StalledCreateStream,
+                        MockResponse::CreateStream {
+                            stream_id: "test_stream_recovered".to_string(),
+                            delay_ms: 0,
+                        },
+                        MockResponse::RecordAck {
+                            ack_up_to_offset: 0,
+                            delay_ms: 0,
+                        },
+                    ],
+                )
+                .await;
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                .recovery(true)
+                .recovery_timeout_ms(300)
+                .recovery_backoff_ms(10)
+                .build()
+                .await?;
+
+            let offset = stream
+                .ingest_record_offset(b"test-record-0".to_vec())
+                .await?;
+            stream.wait_for_offset(offset).await?;
+
+            assert_eq!(mock_server.get_create_requests().await.len(), 3);
+            assert_eq!(
+                mock_server.get_connection_count().await,
+                2,
+                "the retry after a timed-out recovery attempt must open a new connection"
+            );
             Ok(())
         }
 

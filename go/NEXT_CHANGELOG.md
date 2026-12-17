@@ -22,6 +22,10 @@
 
 ### Bug Fixes
 
+- A stream creation or recovery attempt that times out now opens a new connection
+  for the next attempt. Previously every retry reused the same connection, so when a
+  connection stopped responding without closing, each attempt waited its full
+  `RecoveryTimeoutMs` and stream creation failed after all retries.
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   return the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause is no longer reported as retryable.
