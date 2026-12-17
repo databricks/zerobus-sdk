@@ -7,13 +7,18 @@
 - This release breaks the C ABI so later minor releases can grow it. See
   Breaking Changes for migration steps.
 
-### New Features and Improvements
+### API Changes
 
-- Added `CStreamAuth` and `ZEROBUS_STRUCT_STREAM_AUTH` to select and inspect
-  stream authentication. PAT authentication requires the `pat-auth` feature.
-- Added `zerobus_sdk_create_stream_with_auth` and
-  `zerobus_sdk_create_stream_with_auth_async` for JSON and protobuf streams,
-  including asynchronous federated authentication.
+- Added `CStreamAuth`, `CStreamAuthKind`, and the
+  `CStreamAuthKind_HEADERS_PROVIDER`, `CStreamAuthKind_OAUTH`, and
+  `CStreamAuthKind_FEDERATED` constants. The `CStreamAuthKind_PAT` constant is
+  available only with the `pat-auth` feature.
+- Added `ZEROBUS_STRUCT_STREAM_AUTH` for `zerobus_ffi_struct_size`, and added
+  `zerobus_sdk_create_stream_with_auth` and
+  `zerobus_sdk_create_stream_with_auth_async` for JSON and protobuf streams.
+  The PAT kind requires the `pat-auth` feature and `ZEROBUS_PAT_AUTH`.
+
+### New Features and Improvements
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
