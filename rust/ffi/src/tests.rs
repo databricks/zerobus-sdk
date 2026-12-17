@@ -1638,6 +1638,11 @@ mod pat_auth {
                 stream.is_null(),
                 "{token:?}: an empty token must not create a stream"
             );
+            assert_eq!(
+                create_result.error_code,
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT
+            );
+            assert_eq!(create_result.grpc_code, -1);
             let (success, retryable, msg) = drain_result(&mut create_result);
             assert!(!success, "{token:?}: result should indicate failure");
             assert!(
@@ -1692,24 +1697,29 @@ mod pat_auth {
     #[test]
     fn test_create_stream_with_pat_async_reports_completion_error_via_callback() {
         let sdk = build_unreachable_sdk();
-        let token = CString::new("").unwrap();
+        for token in ["", " ", "\t\r\n"] {
+            let token = CString::new(token).unwrap();
+            let (stream_is_null, callback_success, callback_retryable, callback_message, codes) =
+                create_stream_with_pat_async_outcome(sdk, &token);
 
-        let (stream_is_null, callback_success, callback_retryable, callback_message, _) =
-            create_stream_with_pat_async_outcome(sdk, &token);
-
-        assert!(
-            stream_is_null,
-            "callback should receive a null stream on failure"
-        );
-        assert!(!callback_success, "callback result should indicate failure");
-        assert!(
-            !callback_retryable,
-            "an empty token should be reported as a non-retryable error"
-        );
-        assert!(
-            callback_message.contains("personal access token must not be empty"),
-            "unexpected callback error message: {callback_message}"
-        );
+            assert!(
+                stream_is_null,
+                "callback should receive a null stream on failure"
+            );
+            assert!(!callback_success, "callback result should indicate failure");
+            assert!(
+                !callback_retryable,
+                "an empty token should be reported as a non-retryable error"
+            );
+            assert_eq!(
+                (codes.1, codes.2),
+                (crate::ZEROBUS_ERROR_INVALID_ARGUMENT, -1)
+            );
+            assert!(
+                callback_message.contains("personal access token must not be empty"),
+                "unexpected callback error message: {callback_message}"
+            );
+        }
 
         zerobus_sdk_free(sdk);
     }
@@ -2188,9 +2198,8 @@ fn test_blocking_stream_calls_reject_null_stream() {
     // Starts retryable so the non-retryable assert proves the call wrote it.
     fn retryable_success_result() -> CResult {
         CResult {
-            success: true,
-            error_message: ptr::null_mut(),
             is_retryable: true,
+            ..presumed_success_result()
         }
     }
     fn assert_rejected(r: &CResult, call: &str) {

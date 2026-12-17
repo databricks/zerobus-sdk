@@ -1382,6 +1382,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
 
         let table = CString::new(TABLE_NAME).unwrap();
         let mut result = CResult {
+            struct_size: std::mem::size_of::<CResult>(),
+            error_code: 0,
+            grpc_code: -1,
             success: false,
             error_message: std::ptr::null_mut(),
             is_retryable: false,
@@ -1443,6 +1446,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
         let caller = std::thread::spawn(move || {
             let stream = stream_address as *mut CZerobusStream;
             let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
                 success: false,
                 error_message: std::ptr::null_mut(),
                 is_retryable: false,
