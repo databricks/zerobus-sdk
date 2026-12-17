@@ -32,6 +32,14 @@ feature. It is off by default. The Go SDK build turns it on:
 cargo build -p zerobus-ffi --release --features eos
 ```
 
+The Avro entry points (Beta, see [Avro streams](#avro-streams)) are compiled
+only with the `avro` feature. It is off by default and raises the build
+toolchain floor to Rust 1.88:
+
+```bash
+cargo build -p zerobus-ffi --release --features avro
+```
+
 ## Cross-compilation
 
 ```bash
@@ -80,6 +88,31 @@ FFI release libraries do not include them.
 Pass NULL as `resume_stream_id` to create a stream, or a saved stream ID to
 resume it. A resumed stream numbers its offsets from the resume watermark plus
 one. Only JSON and compiled protobuf records are supported.
+
+### Avro streams
+
+**Beta:** the Avro record format is opt-in at build time and supports
+ephemeral streams only. The entry points are exported only when the library
+is built with `--features avro` (which requires Rust 1.88). `zerobus.h`
+declares them only when `ZEROBUS_AVRO` is defined before it is included. The
+prebuilt FFI release libraries do not include them.
+
+| Operation | Entry points |
+|-----------|--------------|
+| Create | `zerobus_sdk_create_avro_stream`, `zerobus_sdk_create_avro_stream_async`, `zerobus_sdk_create_avro_stream_with_headers_provider`, `zerobus_sdk_create_avro_stream_with_headers_provider_async` |
+| Ingest | `zerobus_stream_ingest_avro_record`, `zerobus_stream_ingest_avro_records` (each with `_async` and `_nowait` variants) |
+
+The writer schema is passed as an Avro schema JSON string once at creation and
+validated before any connection opens; a malformed schema fails with a
+non-retryable error. `zerobus_sdk_recreate_stream` carries the schema over.
+Records are pre-encoded Avro binary datums (no container files, no framing):
+the FFI holds no encoder, so encode each datum in your own language against
+the writer schema and pass the bytes. `zerobus_stream_get_unacked_records`
+returns Avro datums as `CRecord`s with `is_json = false`, like proto bytes.
+Passing `record_type = 4` to the generic create functions fails with a message
+that names the dedicated create function, and ingesting a datum into a stream
+of another record format fails without sending anything. Persistent streams
+reject Avro.
 
 ### Authentication
 

@@ -59,6 +59,20 @@
   stores the returned message in `CHeaders.error_message` to report a
   temporary failure that the SDK retries when recovery is enabled; a message
   from `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
+- Added the Avro record format (Beta) behind the off-by-default `avro` Cargo
+  feature (`cargo build -p zerobus-ffi --features avro`); `zerobus.h` declares
+  the new functions only when `ZEROBUS_AVRO` is defined. The four
+  `zerobus_sdk_create_avro_stream*` functions take the writer schema as JSON
+  once at creation (a malformed schema fails with a non-retryable error before
+  any connection opens). The six `zerobus_stream_ingest_avro_record*` /
+  `zerobus_stream_ingest_avro_records*` functions ingest pre-encoded Avro
+  binary datums — single, batch, and nowait variants included; the FFI holds
+  no encoder, so a wrapper that offers a record-object API encodes datums in
+  its own language. Ephemeral streams only: persistent streams still reject
+  Avro, and passing `record_type = 4` to the generic create functions fails
+  with a message that names the dedicated create function. The header change
+  is additive and byte-identical with or without the feature. Building with
+  the feature raises the toolchain floor to Rust 1.88 (apache-avro).
 
 ### Bug Fixes
 
@@ -176,3 +190,13 @@
   under `#if defined(ZEROBUS_EOS)`, and no existing declaration changes.
 - Added `zerobus_alloc_retryable_error_message`. The `zerobus.h` change is
   additive; `CHeaders` keeps its layout.
+- Added `zerobus_sdk_create_avro_stream`,
+  `zerobus_sdk_create_avro_stream_async`,
+  `zerobus_sdk_create_avro_stream_with_headers_provider`,
+  `zerobus_sdk_create_avro_stream_with_headers_provider_async`,
+  `zerobus_stream_ingest_avro_record`, `zerobus_stream_ingest_avro_record_async`,
+  `zerobus_stream_ingest_avro_record_nowait`, `zerobus_stream_ingest_avro_records`,
+  `zerobus_stream_ingest_avro_records_async`, and
+  `zerobus_stream_ingest_avro_records_nowait` (Beta) behind the off-by-default
+  `avro` feature; `zerobus.h` declares them under `#if defined(ZEROBUS_AVRO)`,
+  and no existing declaration changes.

@@ -12,8 +12,8 @@ extern crate libc;
 // shared header helpers from `common` (`zerobus_alloc_header_array`,
 // `zerobus_alloc_cstring`, `zerobus_free_headers`) → arrow fns → builder fns →
 // sdk fns → stream fns ending with `zerobus_free_error_message` and
-// `zerobus_get_default_config` → proto fns → token fns. `common` also declares
-// the shared types and the header helpers listed above.
+// `zerobus_get_default_config` → proto fns → token fns → avro fns. `common`
+// also declares the shared types and the header helpers listed above.
 //
 // A comment between each declaration breaks rustfmt's contiguous-`mod` grouping,
 // so it cannot alphabetize them and reorder the generated header.
@@ -38,6 +38,10 @@ mod token;
 // persistent_stream follows token.
 #[cfg(feature = "eos")]
 mod persistent_stream;
+// avro follows persistent_stream, so its declarations append to the generated
+// header too.
+#[cfg(feature = "avro")]
+mod avro;
 
 // Test module
 #[cfg(test)]
@@ -45,6 +49,8 @@ mod tests;
 
 pub use arrow::*;
 pub use arrow_c_data::*;
+#[cfg(feature = "avro")]
+pub use avro::*;
 pub use builder::*;
 pub use common::*;
 pub use federated::{CIdpToken, IdpTokenSupplierCallback};
