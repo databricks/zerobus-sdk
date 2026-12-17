@@ -11,7 +11,8 @@ mod arrow_flight_tests {
         import_c_data_record_batch, FFI_ArrowArray, FFI_ArrowSchema,
     };
     use databricks_zerobus_ingest_sdk::{
-        ConnectorFactory, GrpcCode, NoTlsConfig, ProxyConnector, TlsSettings, ZerobusError, ZerobusSdk,
+        ConnectorFactory, GrpcCode, NoTlsConfig, ProxyConnector, TlsSettings, ZerobusError,
+        ZerobusSdk,
     };
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
