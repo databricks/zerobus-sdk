@@ -6225,6 +6225,27 @@ mod stream_auth {
     }
 
     #[test]
+    fn begin_stream_auth_rejects_kind_before_preparing_and_frees_user_data() {
+        let (user_data, frees) = counted_user_data();
+        let mut auth = base_auth(Kind::OAUTH, user_data);
+        auth.client_id = ptr::null();
+        let mut result = presumed_success_result();
+        let owner = unsafe { crate::stream::StreamAuthOwner::read(&auth) };
+        let prepared = unsafe {
+            crate::stream::begin_stream_auth(owner, false, &mut result, |auth| {
+                assert_eq!(auth.kind.0, Kind::OAUTH.0);
+                Some("kind is not supported here")
+            })
+        };
+        assert!(prepared.is_none());
+        assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+        let (success, retryable, message) = drain_result(&mut result);
+        assert_eq!((success, retryable), (false, false));
+        assert_eq!(message, "kind is not supported here");
+        assert_eq!(frees.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn create_with_auth_releases_user_data_when_rejected_fields_are_readable() {
         let fixture = Fixture::new();
         let known_size = std::mem::size_of::<CStreamAuth>();
