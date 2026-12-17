@@ -978,6 +978,65 @@ mod arrow_stream_stats {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn terminal_rotation_is_recorded_before_ingest_returns(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::GracefulClose {
+                        duration_ms: 100,
+                        delay_ms: 0,
+                        ack_up_to_offset: None,
+                        ack_up_to_records: None,
+                    }],
+                )
+                .await;
+
+            let stream = sdk_for(&server_url)?
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema.clone())
+                .recovery(false)
+                .build_arrow()
+                .await?;
+            let (reached, proceed) = stream.arm_close_finalize_barrier().await;
+            stream
+                .ingest_batch(create_test_record_batch(
+                    schema.clone(),
+                    vec![1],
+                    vec![Some("a")],
+                ))
+                .await?;
+            reached.notified().await;
+
+            let ingest_error = stream
+                .ingest_batch(create_test_record_batch(schema, vec![2], vec![Some("b")]))
+                .await
+                .expect_err("closed stream must reject ingestion");
+            let last = stream.stats().last_error;
+            proceed.notify_one();
+
+            assert!(
+                matches!(&ingest_error, ZerobusError::StreamClosedError(status)
+                    if status.code() == GrpcCode::Unavailable
+                        && status.message() == "Server requested graceful stream rotation"),
+                "ingest got {ingest_error:?}"
+            );
+            let last = last.expect("terminal rotation must be recorded before ingest returns");
+            assert_eq!(last.grpc_code(), Some(GrpcCode::Unavailable));
+            assert_eq!(last.message, ingest_error.to_string());
+            Ok::<(), Box<dyn std::error::Error>>(())
+        })
+        .await
+        .expect("terminal rotation test timed out")
+    }
+
     // The close signal carries a partial ack, so the rotation is waiting for the second row
     // when the close is requested. The interrupted rotation is routine and must not be recorded.
     #[tokio::test]
