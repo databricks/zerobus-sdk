@@ -788,7 +788,7 @@ pub struct CStreamAuth {
 /// The smallest `struct_size` the FFI accepts: the first `CStreamAuth` version,
 /// which ends at `free_user_data`. Fixed, so it does not grow when a field is
 /// appended.
-const C_STREAM_AUTH_MIN_SIZE: usize = offset_of!(CStreamAuth, free_user_data)
+pub(crate) const C_STREAM_AUTH_MIN_SIZE: usize = offset_of!(CStreamAuth, free_user_data)
     + std::mem::size_of::<Option<HeadersProviderFreeCallback>>();
 
 /// Earlier CStreamAuth sizes kept for the mux layout, oldest first. The first
