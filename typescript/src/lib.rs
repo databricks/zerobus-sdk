@@ -974,8 +974,10 @@ macro_rules! define_zerobus_sdk_options {
             /// bytes of ASCII letters, digits and ``!#$%&'*+-.^_`|~/``;
             /// otherwise the constructor throws. It also throws if a producer
             /// id is set and the application name is not ASCII. A `user-agent`
-            /// value returned by a headers provider is sent before the SDK
-            /// value in the same header.
+            /// from a headers provider must also be ASCII. The SDK cannot check
+            /// it, and the server drops a non-ASCII `user-agent`. A
+            /// `user-agent` value returned by a headers provider is sent
+            /// before the SDK value in the same header.
             pub producer_id: Option<String>,
             /// Whether every JSON/protobuf stream gets a dedicated gRPC connection.
             /// Defaults to true.
