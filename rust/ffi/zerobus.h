@@ -2227,14 +2227,20 @@ void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
  * The callback runs on the `zerobus-ffi-log` thread. It may call any SDK function,
  * including this one; events emitted on that thread are not forwarded. It must not
  * unwind or let an exception escape. The queue holds 4096 events; when full, new
- * events are dropped and the count is reported as one WARN record at most once
- * per second.
+ * events are dropped and the count is reported as one WARN record delivered at
+ * every `min_level`, at most once per second.
  *
- * The caller owns `user_data`; the FFI never frees it. A successful call from
- * another thread returns after the old callback finishes. When called from the
- * callback, keep the old `user_data` valid until that callback returns. A failed
- * call leaves the old registration unchanged. Queued events go to the callback
- * current at delivery.
+ * Without a hook, the caller owns that registration's `user_data`. After a
+ * successful set or clear from another thread, the caller may free the old data.
+ * If called from the callback, keep the old data valid until that callback
+ * returns. With a hook, the FFI owns the data and calls the hook once after its
+ * registration is replaced or cleared and the last delivery ends. A set from the
+ * callback calls the hook after that callback returns. On failure, the hook runs
+ * for the passed `user_data` before this function returns. A clear also calls the
+ * hook for its passed `user_data` before returning. Hooks run on the replacing or
+ * clearing thread, on the forwarder thread after a callback set, or on the caller's
+ * thread for a failure. A failed call leaves the old registration unchanged.
+ * Queued events go to the callback current at delivery.
  *
  * A call from another thread waits for a running callback; do not hold a lock
  * that the callback takes while you call this function.
@@ -2246,6 +2252,7 @@ void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 bool zerobus_set_log_callback(CLogCallback callback,
                               CLogLevel min_level,
                               void *user_data,
+                              void (*free_user_data)(void*),
                               struct CResult *result);
 
 /**

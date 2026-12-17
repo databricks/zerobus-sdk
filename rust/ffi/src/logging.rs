@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::{c_char, c_void, CString};
 use std::fmt::{self, Debug, Write};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context as TaskContext, Poll, Wake, Waker};
@@ -34,7 +35,7 @@ static INSTALL: OnceLock<Result<(), String>> = OnceLock::new();
 static LOG_BRIDGE: AtomicBool = AtomicBool::new(false);
 static FORWARDER: OnceLock<Forwarder> = OnceLock::new();
 static DELIVERY: Mutex<()> = Mutex::new(());
-static REGISTRATION: Mutex<Option<Registration>> = Mutex::new(None);
+static REGISTRATION: Mutex<Option<Arc<Registration>>> = Mutex::new(None);
 
 thread_local! {
     static IS_FORWARDER: Cell<bool> = const { Cell::new(false) };
@@ -65,12 +66,29 @@ pub struct CLogRecord {
 /// Called with a log record and the registered user data.
 pub type CLogCallback = Option<extern "C" fn(*const CLogRecord, *mut c_void)>;
 
-#[derive(Clone, Copy)]
 struct Registration {
     callback: extern "C" fn(*const CLogRecord, *mut c_void),
     level: u8,
-    // An integer carries the opaque pointer between threads without dereferencing it.
-    user_data: usize,
+    user_data: OwnedUserData,
+}
+
+struct OwnedUserData {
+    // An integer keeps the opaque pointer Send without dereferencing it here.
+    pointer: usize,
+    free: Option<extern "C" fn(*mut c_void)>,
+}
+
+impl Drop for OwnedUserData {
+    fn drop(&mut self) {
+        let Some(free) = self.free else {
+            return;
+        };
+        if catch_unwind(AssertUnwindSafe(|| free(self.pointer as *mut c_void))).is_err() {
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                tracing::error!("log callback free_user_data panicked; contained at FFI boundary");
+            }));
+        }
+    }
 }
 
 struct Forwarder {
@@ -345,9 +363,13 @@ impl Wake for ThreadWake {
 }
 
 fn deliver(record: LogRecord, ignore_level: bool) {
-    let _delivery = DELIVERY.lock().unwrap_or_else(|e| e.into_inner());
-    let registration = *REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(registration) = registration.filter(|r| ignore_level || record.level <= r.level) {
+    let delivery = DELIVERY.lock().unwrap_or_else(|e| e.into_inner());
+    let registration = REGISTRATION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .filter(|r| ignore_level || record.level <= r.level);
+    if let Some(registration) = registration.as_ref() {
         let target = CString::new(record.target.replace('\0', "\u{fffd}")).expect("NUL replaced");
         let message = CString::new(record.message.replace('\0', "\u{fffd}")).expect("NUL replaced");
         let c_record = CLogRecord {
@@ -356,8 +378,10 @@ fn deliver(record: LogRecord, ignore_level: bool) {
             target: target.as_ptr(),
             message: message.as_ptr(),
         };
-        (registration.callback)(&c_record, registration.user_data as *mut c_void);
+        (registration.callback)(&c_record, registration.user_data.pointer as *mut c_void);
     }
+    drop(delivery);
+    drop(registration);
 }
 
 pub(crate) fn take_drop_report(
@@ -443,14 +467,20 @@ fn ensure_forwarder() -> Result<(), String> {
 /// The callback runs on the `zerobus-ffi-log` thread. It may call any SDK function,
 /// including this one; events emitted on that thread are not forwarded. It must not
 /// unwind or let an exception escape. The queue holds 4096 events; when full, new
-/// events are dropped and the count is reported as one WARN record at most once
-/// per second.
+/// events are dropped and the count is reported as one WARN record delivered at
+/// every `min_level`, at most once per second.
 ///
-/// The caller owns `user_data`; the FFI never frees it. A successful call from
-/// another thread returns after the old callback finishes. When called from the
-/// callback, keep the old `user_data` valid until that callback returns. A failed
-/// call leaves the old registration unchanged. Queued events go to the callback
-/// current at delivery.
+/// Without a hook, the caller owns that registration's `user_data`. After a
+/// successful set or clear from another thread, the caller may free the old data.
+/// If called from the callback, keep the old data valid until that callback
+/// returns. With a hook, the FFI owns the data and calls the hook once after its
+/// registration is replaced or cleared and the last delivery ends. A set from the
+/// callback calls the hook after that callback returns. On failure, the hook runs
+/// for the passed `user_data` before this function returns. A clear also calls the
+/// hook for its passed `user_data` before returning. Hooks run on the replacing or
+/// clearing thread, on the forwarder thread after a callback set, or on the caller's
+/// thread for a failure. A failed call leaves the old registration unchanged.
+/// Queued events go to the callback current at delivery.
 ///
 /// A call from another thread waits for a running callback; do not hold a lock
 /// that the callback takes while you call this function.
@@ -463,12 +493,18 @@ pub extern "C" fn zerobus_set_log_callback(
     callback: CLogCallback,
     min_level: CLogLevel,
     user_data: *mut c_void,
+    free_user_data: Option<extern "C" fn(*mut c_void)>,
     result: *mut CResult,
 ) -> bool {
+    let mut incoming_user_data = Some(OwnedUserData {
+        pointer: user_data as usize,
+        free: free_user_data,
+    });
     if !result_size_valid(result) {
+        drop(incoming_user_data);
         return false;
     }
-    ffi_guard(result, false, || {
+    ffi_guard(result, false, move || {
         if !(1..=5).contains(&min_level.0) {
             write_result(
                 result,
@@ -487,22 +523,27 @@ pub extern "C" fn zerobus_set_log_callback(
             );
             return false;
         }
-        let update = || {
+        let mut new_registration = callback.map(|callback| {
+            Arc::new(Registration {
+                callback,
+                level: min_level.0 as u8,
+                user_data: incoming_user_data
+                    .take()
+                    .expect("callback user data is owned before registration"),
+            })
+        });
+        let mut update = || -> Result<Option<Arc<Registration>>, ()> {
             if callback.is_some() {
                 if let Err(error) = ensure_forwarder() {
                     write_result(
                         result,
                         CResult::message(&error, false, ZEROBUS_ERROR_INVALID_STATE),
                     );
-                    return false;
+                    return Err(());
                 }
             }
             let mut registration = REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
-            *registration = callback.map(|callback| Registration {
-                callback,
-                level: min_level.0 as u8,
-                user_data: user_data as usize,
-            });
+            let old = std::mem::replace(&mut *registration, new_registration.take());
             LEVEL.store(
                 if callback.is_some() {
                     min_level.0 as u8
@@ -517,17 +558,23 @@ pub extern "C" fn zerobus_set_log_callback(
             if LOG_BRIDGE.load(Ordering::Acquire) {
                 log::set_max_level(LevelFilter::current().as_log());
             }
-            true
+            Ok(old)
         };
-        let success = if IS_FORWARDER.with(Cell::get) {
+        let result_of_update = if IS_FORWARDER.with(Cell::get) {
             update()
         } else {
-            let _delivery = DELIVERY.lock().unwrap_or_else(|e| e.into_inner());
-            update()
+            let delivery = DELIVERY.lock().unwrap_or_else(|e| e.into_inner());
+            let updated = update();
+            drop(delivery);
+            updated
         };
-        if success {
-            write_result(result, CResult::success());
+        match result_of_update {
+            Ok(old) => {
+                drop(old);
+                write_result(result, CResult::success());
+                true
+            }
+            Err(()) => false,
         }
-        success
     })
 }
