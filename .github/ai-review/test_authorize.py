@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest.mock import patch
 
@@ -32,12 +33,13 @@ class AuthorizationTests(unittest.TestCase):
     def test_commands_require_membership_and_write(self):
         with patch.object(authorize, "github", self.api):
             for login in ("member", "admin", "maintainer"):
-                for command, full in (("/review", False), ("/review full", True)):
+                for command, action in (("/review", "review"), ("please\r\n/review full\r\n", "full"),
+                                        ("/review stop", "stop")):
                     with self.subTest(login=login, command=command):
                         self.comment(login, command)
-                        self.assertEqual(self.request("issue_comment", actor=login), (42, full))
+                        self.assertEqual(self.request("issue_comment", actor=login), (42, action))
             for login in ("outsider", "reader"):
-                for command in ("/review", "/review full"):
+                for command in ("/review", "/review full", "/review stop"):
                     self.comment(login, command)
                     self.assertIsNone(self.request("issue_comment", actor=login))
 
@@ -47,7 +49,7 @@ class AuthorizationTests(unittest.TestCase):
                                   ("outsider", "outsider"), ("member", "maintainer")):
                 self.payload["pull_request"] = {"number": 42, "draft": False,
                                                 "user": {"login": author, "type": "User"}}
-                expected = None if "outsider" in (author, actor) else (42, False)
+                expected = None if "outsider" in (author, actor) else (42, "auto")
                 self.assertEqual(self.request("pull_request_target", actor), expected)
 
     def test_dispatch_and_reruns_check_current_requester(self):
@@ -55,7 +57,7 @@ class AuthorizationTests(unittest.TestCase):
         with patch.object(authorize, "github", self.api):
             self.assertIsNone(self.request("workflow_dispatch", actor="outsider"))
             self.assertIsNone(self.request("workflow_dispatch", rerun_by="outsider"))
-            self.assertEqual(self.request("workflow_dispatch", rerun_by="admin"), ("42", True))
+            self.assertEqual(self.request("workflow_dispatch", rerun_by="admin"), ("42", "full"))
             self.comment("member")
             self.assertIsNone(self.request("issue_comment", rerun_by="outsider"))
 
@@ -75,3 +77,45 @@ class AuthorizationTests(unittest.TestCase):
         ]):
             with self.assertRaises(RuntimeError):
                 self.request("issue_comment")
+
+
+    def test_multiple_commands_are_ambiguous(self):
+        with patch.object(authorize, "github") as api:
+            self.comment("member", "/review\n/review stop")
+            self.assertIsNone(self.request("issue_comment"))
+            api.assert_not_called()
+
+    @patch.dict(os.environ, GITHUB_RUN_ATTEMPT="1")
+    def test_pause_survives_fresh_runner_and_ignores_imitations(self):
+        comments = []
+
+        def api(endpoint, *, pages=False, payload=None):
+            if pages:
+                return comments
+            comments.append({"user": {"id": authorize.BOT_ID}, "body": payload["body"]})
+
+        with patch.object(authorize, "github", api):
+            self.assertFalse(authorize.start(42, "stop", {}))
+            comments.append({"user": {"id": 9}, "body": authorize.RESUMED})
+            self.assertFalse(authorize.start(42, "auto", {}))
+            with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"):
+                self.assertFalse(authorize.start(42, "review", {}))
+            self.assertTrue(authorize.start(42, "full", {}))
+            self.assertTrue(authorize.start(42, "auto", {}))
+
+
+    @patch.dict(os.environ, GITHUB_RUN_ATTEMPT="1")
+    def test_acknowledge_the_requested_comment(self):
+        with patch.object(authorize, "github", return_value=[]) as api:
+            self.assertTrue(authorize.start(42, "review", {"comment": {"id": 123}}))
+            api.assert_called_with("issues/comments/123/reactions", payload={"content": "eyes"})
+
+    def test_bot_and_draft_events_cannot_start_automatic_review(self):
+        with patch.object(authorize, "github") as api:
+            self.payload["pull_request"] = {"number": 42, "draft": True,
+                                            "user": {"login": "member", "type": "User"}}
+            self.assertIsNone(self.request("pull_request_target"))
+            self.payload["pull_request"]["draft"] = False
+            self.payload["sender"]["type"] = "Bot"
+            self.assertIsNone(self.request("pull_request_target"))
+            api.assert_not_called()
