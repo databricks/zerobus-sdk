@@ -35,23 +35,28 @@ cargo build -p zerobus-ffi --release --features eos
 ## Logging and threads
 
 `zerobus_set_log_callback` registers a process-wide log callback and minimum
-level. It replaces stderr output while set; pass NULL to restore stderr output
-controlled by `RUST_LOG`. Spans are not recorded while a callback is set, so
-after NULL, logs inside those spans print without span context, and `RUST_LOG`
-span filters do not match them. Invalid levels are rejected even when unregistering.
-Only SDK targets reach the callback. It receives logs on the `zerobus-ffi-log`
-thread. The queue holds 4096 events; when it is full, new events are dropped and
-the count is reported at most once per second.
+level. `min_level` accepts `ERROR` through `TRACE`, even when unregistering. Events
+at that level and more severe reach the callback; for example, WARN receives WARN
+and ERROR. It replaces stderr output while set; pass NULL to restore stderr output
+controlled by `RUST_LOG`. Clearing discards queued events; they are not written
+to stderr. Spans are not recorded while a callback is set, so after NULL, logs
+inside those spans print without span context, and `RUST_LOG` span filters do not
+match them. Only targets `databricks_zerobus_ingest_sdk` and `zerobus_ffi`, and
+their `::` descendants, reach the callback. `RUST_LOG` does not filter callback
+events. The callback runs on the `zerobus-ffi-log` thread. The queue holds 4096
+events; when full, new events are dropped and the count is reported at most once
+per second.
 
 The callback may call any SDK function, including `zerobus_set_log_callback`.
-Events emitted on the callback thread are not forwarded. The callback must not unwind
-or let an exception escape. Record strings are valid only during the call.
-Keep `user_data` valid until a later registration from another thread returns.
-When registration changes inside the callback, keep the old `user_data` valid
-until that call returns. Queued events use the registration and level current at
-delivery. A call from another thread waits for a running callback; do not hold a
-lock that the callback takes while you call this function. Registration fails
-with `ZEROBUS_ERROR_INVALID_ARGUMENT` for an invalid level, and with
+Events emitted on the callback thread are not forwarded. The callback must not
+unwind or let an exception escape. Record strings are valid only during the call.
+The caller owns `user_data`; the FFI never frees it. A successful call from
+another thread returns after the old callback finishes. When called from the
+callback, keep the old `user_data` valid until that callback returns. A failed
+call leaves the old registration unchanged. Queued events go to the callback
+current at delivery. A call from another thread waits for a running callback; do
+not hold a lock that the callback takes while you call this function. Registration
+fails with `ZEROBUS_ERROR_INVALID_ARGUMENT` for an invalid level, and with
 `ZEROBUS_ERROR_INVALID_STATE` when a foreign global tracing subscriber is
 installed or the forwarder thread cannot start; both are non-retryable. If the
 host owns the `log` logger, registration still succeeds, but those logs stay

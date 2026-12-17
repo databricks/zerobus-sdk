@@ -1807,24 +1807,29 @@ void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 
 /**
  * Sets or clears the process-wide log callback. `min_level` must be ERROR through
- * TRACE, also when `callback` is NULL. While a callback is set, it replaces stderr
- * output; NULL restores stderr output controlled by `RUST_LOG`. Calling again
- * replaces the callback, level and `user_data`.
+ * TRACE, also when `callback` is NULL. The callback receives events at `min_level`
+ * and more severe; WARN receives WARN and ERROR. While set, it replaces stderr
+ * output; NULL restores stderr output controlled by `RUST_LOG`. Clearing discards
+ * queued events; they are not written to stderr. Calling again replaces the
+ * callback, level and `user_data`.
  *
- * Only SDK targets reach the callback. `target` is the event target and `message`
- * is the event message followed by its fields as `key=value`. Both strings are
- * NUL-terminated and valid only during the call.
+ * Targets `databricks_zerobus_ingest_sdk` and `zerobus_ffi`, and their `::`
+ * descendants, reach the callback. `RUST_LOG` does not filter callback events.
+ * The record contains the event `target` and the event `message` followed by
+ * fields as `key=value`. Both strings are NUL-terminated and valid only during
+ * the call.
  *
  * The callback runs on the `zerobus-ffi-log` thread. It may call any SDK function,
  * including this one; events emitted on that thread are not forwarded. It must not
- * unwind or let an exception escape. The queue holds 4096 events; when it is
- * full, new events are dropped and the count is reported as one WARN record at
- * most once per second.
+ * unwind or let an exception escape. The queue holds 4096 events; when full, new
+ * events are dropped and the count is reported as one WARN record at most once
+ * per second.
  *
- * When this function returns on another thread, the old callback is not running
- * and is not called again, so its `user_data` may be freed. When called from the
- * callback, the running call is the old one; it is not called again after it
- * returns. Queued events go to the callback current at delivery.
+ * The caller owns `user_data`; the FFI never frees it. A successful call from
+ * another thread returns after the old callback finishes. When called from the
+ * callback, keep the old `user_data` valid until that callback returns. A failed
+ * call leaves the old registration unchanged. Queued events go to the callback
+ * current at delivery.
  *
  * A call from another thread waits for a running callback; do not hold a lock
  * that the callback takes while you call this function.
