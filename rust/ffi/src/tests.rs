@@ -2500,6 +2500,19 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     assert!(!r.success);
     zerobus_free_error_message(r.error_message);
 
+    // Empty batches still require a live handle, even when no record is read.
+    r = presumed_success_result();
+    assert!(!zerobus_stream_ingest_json_records_async(
+        ptr::null_mut(),
+        &ptr::null(),
+        0,
+        offset_cb,
+        ptr::null_mut(),
+        &mut r,
+    ));
+    assert_eq!(r.error_code, crate::ZEROBUS_ERROR_INVALID_POINTER);
+    zerobus_free_error_message(r.error_message);
+
     r = CResult {
         success: true,
         error_message: ptr::null_mut(),

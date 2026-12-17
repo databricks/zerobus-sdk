@@ -8,6 +8,8 @@
 
 ### Bug Fixes
 
+- Native bindings can close a gRPC stream while in-flight operations retain it. Only teardown takes the shutdown lock.
+
 ### Documentation
 
 ### Internal Changes
