@@ -6600,23 +6600,32 @@ mod stream_auth {
         let sdk = build_unreachable_sdk();
         let table = CString::new("main.default.events").unwrap();
         let schema_bytes = one_field_schema_ipc_bytes();
-        let (user_data, frees) = counted_user_data();
-        let auth = base_auth(Kind::PAT, user_data);
-        let mut result = presumed_success_result();
-        let stream = zerobus_sdk_create_arrow_stream_with_auth(
-            sdk,
-            table.as_ptr(),
-            schema_bytes.as_ptr(),
-            schema_bytes.len(),
-            &auth,
-            ptr::null(),
-            &mut result,
-        );
-        assert!(stream.is_null(), "a PAT must not create an Arrow stream");
-        assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
-        let (success, retryable, _) = drain_result(&mut result);
-        assert_eq!((success, retryable), (false, false));
-        assert_eq!(frees.load(Ordering::SeqCst), 1, "free_user_data");
+        for valid in [true, false] {
+            let (user_data, frees) = counted_user_data();
+            let mut auth = base_auth(Kind::PAT, user_data);
+            if !valid {
+                auth.token = ptr::null();
+            }
+            let mut result = presumed_success_result();
+            let stream = zerobus_sdk_create_arrow_stream_with_auth(
+                if valid { sdk } else { ptr::null_mut() },
+                table.as_ptr(),
+                schema_bytes.as_ptr(),
+                schema_bytes.len(),
+                &auth,
+                ptr::null(),
+                &mut result,
+            );
+            assert!(stream.is_null(), "a PAT must not create an Arrow stream");
+            assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+            let (success, retryable, message) = drain_result(&mut result);
+            assert_eq!((success, retryable), (false, false));
+            assert_eq!(
+                message,
+                "CStreamAuthKind_PAT is not supported for Arrow streams"
+            );
+            assert_eq!(frees.load(Ordering::SeqCst), 1, "free_user_data");
+        }
         zerobus_sdk_free(sdk);
     }
 
