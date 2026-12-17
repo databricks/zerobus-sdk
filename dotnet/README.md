@@ -588,11 +588,16 @@ var workload = StreamAuth.Federated(() => GetIdpToken(), clientId);
 
 `PersonalAccessToken` is Private Preview: the server must enable it for your workspace.
 `Federated` exchanges an identity-provider token for a Databricks token. The supplier
-must be thread-safe. The SDK calls it on internal native threads, only when its token
-cache has no valid token or must refresh one, and can call it from several threads at the
-same time. If it throws, the create or recovery fails. The error is retryable, unless the
-exception is a `ZerobusException` with `IsRetryable` false. Without a client ID, `Federated`
-uses account federation.
+must be thread-safe. The SDK calls it on native threads and cannot interrupt it. Set a
+timeout on the IdP request, and do not wait on SDK calls that need the token being supplied.
+A null or empty result, or one with a NUL character, is a non-retryable error. If a refresh
+fails, the SDK uses a still-valid cached token when available. Otherwise the error reaches
+create or recovery, which may retry it. An exception is retryable unless it is a
+`ZerobusException` with `IsRetryable` false.
+
+Reuse one `Federated` value per identity. Tokens are cached per SDK and table. Without a
+client ID, account federation caches per value. Workload identity caches per client ID:
+values with the same client ID share tokens, so a supplier might not be called.
 
 A value is immutable and can be used for several streams. Then the SDK can call one headers
 provider or token supplier from several threads at the same time. `ToString()` never shows
@@ -710,8 +715,9 @@ The FFI's `pat-auth` feature exports the personal access token entry points that
 include it. If you supply your own `libzerobus_ffi` (for example with
 `-p:SkipNativeBuild=true`), build it with
 `cargo build -p zerobus-ffi --release --features pat-auth`; otherwise the PAT methods
-throw a non-retryable `ZerobusException` that names the required feature. OAuth and
-custom-headers stream factories do not require `pat-auth`.
+and creates using `StreamAuth.PersonalAccessToken` throw a non-retryable
+`ZerobusException` that names the required feature. OAuth and custom-headers stream
+factories do not require `pat-auth`.
 
 ### Manual Build
 

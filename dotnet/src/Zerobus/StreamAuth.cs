@@ -65,8 +65,8 @@ public abstract class StreamAuth
     /// <summary>
     /// Authentication with a personal access token (PAT). Private Preview:
     /// the server must enable it for your workspace. The SDK sends the token
-    /// as it is and does not refresh it. The token cache settings do not
-    /// apply.
+    /// as it is and does not refresh it. Stream creation requires a native
+    /// library built with the pat-auth feature.
     /// </summary>
     /// <param name="token">The personal access token.</param>
     /// <exception cref="ArgumentNullException"><paramref name="token"/> is null.</exception>
@@ -86,16 +86,17 @@ public abstract class StreamAuth
     /// for a Databricks token at its workspace URL, set with
     /// <see cref="ZerobusSdkBuilder.UnityCatalogUrl"/>. See
     /// <see cref="Federated(Func{string}, string)"/> for workload identity.
+    /// Reuse one value per identity: tokens are cached per SDK, table, and value.
     /// </summary>
     /// <param name="idpTokenSupplier">
-    /// Returns an identity-provider token. It must be thread-safe: the SDK
-    /// calls it on internal native threads, only when its token cache has no
-    /// valid token or must refresh one, and can call it from several threads
-    /// at the same time (for example, for several tables). An exception
-    /// becomes a create or recovery error. The error is retryable, unless the
-    /// exception is a <see cref="ZerobusException"/> with
-    /// <see cref="ZerobusException.IsRetryable"/> false. A null or empty
-    /// result is a non-retryable error.
+    /// Returns an identity-provider token. It must be thread-safe. The SDK calls
+    /// it on native threads and cannot interrupt it. Set an IdP request timeout;
+    /// do not wait on SDK calls that need the token being supplied. On refresh
+    /// failure, the SDK uses a still-valid cached token when available. Otherwise
+    /// the error reaches create or recovery, which may retry it. An exception is
+    /// retryable unless it is a <see cref="ZerobusException"/> with
+    /// <see cref="ZerobusException.IsRetryable"/> false. A null or empty result,
+    /// or one with a NUL character, is a non-retryable error.
     /// </param>
     /// <exception cref="ArgumentNullException"><paramref name="idpTokenSupplier"/> is null.</exception>
     public static StreamAuth Federated(Func<string> idpTokenSupplier)
@@ -108,17 +109,19 @@ public abstract class StreamAuth
     /// Federated authentication with workload identity. Like
     /// <see cref="Federated(Func{string})"/>, and the token exchange at the
     /// workspace URL (<see cref="ZerobusSdkBuilder.UnityCatalogUrl"/>) also
-    /// sends <paramref name="clientId"/>.
+    /// sends <paramref name="clientId"/>. Reuse one value per identity: tokens
+    /// are cached per SDK, table, and client ID. Values with the same client ID
+    /// share tokens, so a supplier might not be called.
     /// </summary>
     /// <param name="idpTokenSupplier">
-    /// Returns an identity-provider token. It must be thread-safe: the SDK
-    /// calls it on internal native threads, only when its token cache has no
-    /// valid token or must refresh one, and can call it from several threads
-    /// at the same time (for example, for several tables). An exception
-    /// becomes a create or recovery error. The error is retryable, unless the
-    /// exception is a <see cref="ZerobusException"/> with
-    /// <see cref="ZerobusException.IsRetryable"/> false. A null or empty
-    /// result is a non-retryable error.
+    /// Returns an identity-provider token. It must be thread-safe. The SDK calls
+    /// it on native threads and cannot interrupt it. Set an IdP request timeout;
+    /// do not wait on SDK calls that need the token being supplied. On refresh
+    /// failure, the SDK uses a still-valid cached token when available. Otherwise
+    /// the error reaches create or recovery, which may retry it. An exception is
+    /// retryable unless it is a <see cref="ZerobusException"/> with
+    /// <see cref="ZerobusException.IsRetryable"/> false. A null or empty result,
+    /// or one with a NUL character, is a non-retryable error.
     /// </param>
     /// <param name="clientId">The service principal's client ID.</param>
     /// <exception cref="ArgumentNullException">
@@ -187,7 +190,7 @@ public abstract class StreamAuth
         {
             IdpTokenSupplier = idpTokenSupplier;
             ClientId = clientId;
-            // The SDK keys its token cache by this value, once per StreamAuth value.
+            // Account federation needs a stable identity separate from the supplier pointer.
             CacheIdentity = "dotnet:" + Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
         }
 
