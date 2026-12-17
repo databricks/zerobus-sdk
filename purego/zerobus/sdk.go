@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -349,7 +350,15 @@ func (s *SDK) createStreamConfigured(
 	if err != nil {
 		return nil, &Error{Op: op, cause: err, retryable: false}
 	}
-	core, err := stream.NewProtoJSONStream(openingCtx, conn, params, sc.cfg, sc.callback)
+	var coreConn io.Closer
+	var core *stream.CoreStream[*zerobuspb.EphemeralStreamRequest, *zerobuspb.EphemeralStreamResponse]
+	if dedicated {
+		core, coreConn, err = stream.NewProtoJSONStreamWithDial(
+			openingCtx, conn, s.dialConn, params, sc.cfg, sc.callback,
+		)
+	} else {
+		core, err = stream.NewProtoJSONStream(openingCtx, conn, params, sc.cfg, sc.callback)
+	}
 	if err != nil {
 		if dedicated {
 			_ = conn.Close()
@@ -364,7 +373,7 @@ func (s *SDK) createStreamConfigured(
 		maxBufferedPayloadBytes: positiveOrDefault64(sc.cfg.MaxBufferedPayloadBytes, stream.DefaultMaxBufferedPayloadBytes),
 	}
 	if dedicated {
-		st.streamConn = conn
+		st.streamConn = coreConn
 	}
 	if sc.recordType == zerobuspb.RecordType_PROTO {
 		st.jsonConverter, st.jsonConverterErr = dynamicproto.NewFromDescriptorProtoBytes(sc.descriptor)
