@@ -186,9 +186,11 @@
 
 - Already scheduled async Arrow operations keep the stream alive after
   `zerobus_arrow_stream_free`. For IPC-only streams they still complete. For C Data
-  streams, free aborts them and drops unacknowledged batches. Call
-  `zerobus_arrow_stream_close` before free to keep the data. Do not race free with
-  a blocking call or with scheduling an operation.
+  streams, free aborts them. Free drops unacknowledged batches for both kinds. To
+  keep the data, wait for every ingest callback, then call
+  `zerobus_arrow_stream_close`, then free; if close fails, read
+  `zerobus_arrow_stream_get_unacked_batches` first. Do not race free with a
+  blocking call or with scheduling an operation.
 
 - Arrow stream creation now reports whether the error is retryable, as
   ordinary stream creation does. A temporary failure, such as a retryable

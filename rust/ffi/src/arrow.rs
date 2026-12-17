@@ -674,17 +674,21 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ZerobusArrowStream>) {
     }
 }
 
-/// Frees an Arrow Flight stream instance. Free does not flush.
+/// Frees an Arrow Flight stream instance. Free does not flush, and it drops
+/// unacknowledged batches for both stream kinds.
 ///
-/// IPC-only streams: free does not block. Pending async operations still complete, and each
+/// To keep the data: wait until every ingest callback has run, then call
+/// `zerobus_arrow_stream_close`, then free. If close fails, read
+/// `zerobus_arrow_stream_get_unacked_batches` before free.
+///
+/// IPC-only streams: free does not block. Pending async operations still run, and each
 /// callback runs once. A callback can run after free returns.
 ///
 /// C Data streams: once the stream accepts an Arrow C Data batch, free aborts it and blocks
 /// until background shutdown completes, every Flight request body reaches EOF or is dropped,
 /// and all retained foreign owners are released. Unacknowledged batches are dropped. Pending
 /// async operations fail, except an ingest that already queued its batch: it still reports its
-/// offset. Each callback runs once and can run after free returns. To keep the data, call
-/// `zerobus_arrow_stream_close` before free.
+/// offset. Each callback runs once and can run after free returns.
 /// If shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while
 /// continuing to wait; it does not return on a timeout.
 /// When the calling restrictions below are respected, no C Data release callback for that
@@ -954,7 +958,8 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset(
     })
 }
 
-/// Flushes all pending batches and waits for their acknowledgment.
+/// Flushes pending batches and waits for their acknowledgment. Only ingests that
+/// have an offset when the call starts are covered.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_flush(
     stream: *mut CArrowStream,
@@ -984,7 +989,11 @@ pub extern "C" fn zerobus_arrow_stream_flush(
     })
 }
 
-/// Gracefully closes the stream, flushing all pending batches first.
+/// Gracefully closes the stream, flushing pending batches first. Only ingests
+/// that have an offset when the call starts are covered. Call close only after
+/// every other call on this handle has returned, and every async ingest after its
+/// callback has run. On failure, unacknowledged batches stay readable with
+/// `zerobus_arrow_stream_get_unacked_batches` until free.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_close(
     stream: *mut CArrowStream,
@@ -1207,7 +1216,8 @@ pub(crate) fn spawn_arrow_offset(
 /// runtime thread, possibly before this function returns. On validation failure, returns
 /// false without a callback. `user_data` must remain valid until the callback returns.
 /// Calls run concurrently, so offsets can be assigned in a different order than the
-/// calls were made.
+/// calls were made. The callback offset means the batch is queued, not durable;
+/// see `zerobus_arrow_stream_free` for how to keep the data.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
     stream: *mut CArrowStream,
@@ -1252,7 +1262,8 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
 /// returns. On validation failure, returns false without a callback. `user_data` must
 /// remain valid until the callback returns.
 /// Calls run concurrently, so offsets can be assigned in a different order than the
-/// calls were made.
+/// calls were made. The callback offset means the batch is queued, not durable;
+/// see `zerobus_arrow_stream_free` for how to keep the data.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
     stream: *mut CArrowStream,
