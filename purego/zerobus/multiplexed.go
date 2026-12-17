@@ -104,7 +104,8 @@ type MultiplexedAckCallback interface {
 // WithMultiplexedAckCallback registers a callback for asynchronous ack and
 // error notifications on a multiplexed stream.
 //
-// It is only valid with CreateMultiplexedStream. CreateStream and
+// It is only valid with CreateMultiplexedStream. CreateStream,
+// CreateStreamWithPersonalAccessToken (zerobus_pat build tag), and
 // CreateStreamWithProvider reject it with a non-retryable error.
 //
 // Multiplexed streams are a Beta API.
