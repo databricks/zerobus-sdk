@@ -5759,8 +5759,8 @@ fn bad_result_size_still_releases_callback_user_data() {
 mod stream_auth {
     use super::*;
     use crate::common::{
-        read_stream_auth, NULL_STREAM_AUTH, STREAM_AUTH_PARTIAL_FIELD, STREAM_AUTH_TOO_LARGE,
-        STREAM_AUTH_TOO_SMALL, STREAM_AUTH_UNKNOWN_FIELDS,
+        read_stream_auth, MAX_STRUCT_SIZE, NULL_STREAM_AUTH, STREAM_AUTH_PARTIAL_FIELD,
+        STREAM_AUTH_TOO_LARGE, STREAM_AUTH_TOO_SMALL, STREAM_AUTH_UNKNOWN_FIELDS,
     };
     use crate::{
         zerobus_sdk_create_stream_with_auth, zerobus_sdk_create_stream_with_auth_async,
@@ -6209,6 +6209,50 @@ mod stream_auth {
                     &what,
                 );
                 assert_eq!(bytes, before, "{what}: the result must be untouched");
+            }
+        }
+        zerobus_sdk_free(fixture.sdk);
+    }
+
+    #[test]
+    fn create_with_auth_releases_user_data_when_rejected_fields_are_readable() {
+        let fixture = Fixture::new();
+        let min_size = end_of!(free_user_data);
+        let known_size = std::mem::size_of::<CStreamAuth>();
+        let rows = [
+            (min_size - 1, None, 0, "below minimum"),
+            (min_size + 4, None, 1, "partial field"),
+            (known_size + 16, Some(known_size + 9), 1, "nonzero tail"),
+            (MAX_STRUCT_SIZE + 1, None, 0, "above cap"),
+        ];
+        for (struct_size, poke, expected_frees, name) in rows {
+            for asynchronous in [false, true] {
+                let what = format!("{name}, async: {asynchronous}");
+                let (user_data, frees) = counted_user_data();
+                let auth = base_auth(Kind::OAUTH, user_data);
+                let mut bytes = auth_bytes(auth, struct_size, 0);
+                if let Some(offset) = poke {
+                    bytes[offset] = 1;
+                }
+                let mut result = presumed_success_result();
+                create_fails(
+                    fixture.args(BadArg::Valid),
+                    bytes.as_ptr().cast(),
+                    asynchronous,
+                    &mut result,
+                    &what,
+                );
+                assert_eq!(
+                    result.error_code,
+                    crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+                    "{what}"
+                );
+                let (success, retryable, _) = drain_result(&mut result);
+                assert_eq!((success, retryable), (false, false), "{what}");
+                assert_eq!(frees.load(Ordering::SeqCst), expected_frees, "{what}");
+                if expected_frees == 0 {
+                    drop(unsafe { Arc::from_raw(user_data as *const AtomicUsize) });
+                }
             }
         }
         zerobus_sdk_free(fixture.sdk);

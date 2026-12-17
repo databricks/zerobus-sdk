@@ -619,13 +619,14 @@ typedef uint32_t CStreamAuthKind;
  * `ZEROBUS_ERROR_INVALID_POINTER`; a bad size, an unknown kind or a rejected
  * field fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`.
  *
- * A null struct, or one rejected for its size or a nonzero unknown field,
- * leaves `user_data` with the caller. Otherwise the FFI takes it even on
- * failure. When set, `free_user_data` runs exactly
- * once, after the last callback returns. If no provider takes `user_data`,
- * the hook runs at once. Without it, the caller must keep `user_data` alive
- * until all callbacks finish. Callbacks and the free hook may run on internal
- * threads, must be thread-safe, and must not unwind across the C boundary.
+ * A null struct, or one with a size below the minimum or above 4096, leaves
+ * `user_data` with the caller. Otherwise, the FFI takes it when
+ * `free_user_data` is set, even if another size or field check rejects the
+ * struct. The hook runs exactly once: at once if creation fails or no callback
+ * owner takes `user_data`, otherwise after the last callback returns. Without
+ * the hook, the caller must keep `user_data` alive until all callbacks finish.
+ * Callbacks and the free hook may run on internal threads, must be thread-safe,
+ * and must not unwind across the C boundary.
  * Strings and the struct need only remain valid until the create call returns.
  */
 typedef struct CStreamAuth {
