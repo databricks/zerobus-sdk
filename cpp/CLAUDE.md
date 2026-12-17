@@ -10,7 +10,7 @@ management is RAII and errors are reported by throwing `zerobus::ZerobusExceptio
 cpp/
 ├── include/zerobus/      # Public headers (the API surface)
 │   ├── zerobus.hpp       # Umbrella header — include this
-│   ├── sdk.hpp           # Sdk + SdkBuilder + TableProperties
+│   ├── sdk.hpp           # Sdk + SdkBuilder + TableProperties + PersonalAccessToken
 │   ├── stream.hpp        # Stream (proto/JSON ingestion)
 │   ├── arrow_stream.hpp  # ArrowStream (Arrow Flight)
 │   ├── proto_schema.hpp  # ProtoSchema (UC JSON → descriptor + encoder)
@@ -63,10 +63,29 @@ Run from `cpp/`:
   (`build-<sanitizer>`), so they don't clash with a normal `build/` (CMake
   caches the compiler per build dir).
 
+- `make test PAT_AUTH=ON` — Build + run with the `ZEROBUS_PAT_AUTH` CMake
+  option on (personal access token auth, Private Preview; off by default). The
+  Makefile always passes the option, so a later run without `PAT_AUTH=ON` turns
+  it off again in the same build dir.
+
 CMake builds the FFI library from local Rust source by default
 (`cargo build --release` in `rust/ffi`). To link a prebuilt/vendored library
 instead, configure with `-DZEROBUS_FFI_LIBRARY=<path-to-.a>` and
 `-DZEROBUS_FFI_HEADER_DIR=<dir>`.
+
+With `-DZEROBUS_PAT_AUTH=ON`, the source build adds `--features pat-auth` and
+uses its own target dir, `rust/target/pat-auth` (sanitizer builds:
+`rust/target/sanitize-<s>-pat-auth`): `rust/target/release` is shared with
+other FFI builds that leave the feature out, so an archive there can be newer
+than the sources and still lack the PAT symbols. A prebuilt library must then
+be built with `pat-auth`, as the C++ release bundle's is (the C FFI release
+libraries are not). `BuildRustFfi.cmake` reads it with `nm` and stops at
+configure time when it lacks `zerobus_sdk_create_stream_with_pat`; where `nm`
+cannot read it, linking fails with an undefined reference instead. With the
+option off, none of this applies. The `pat-auth` feature is passed in three
+places that must agree: `cmake/BuildRustFfi.cmake` (ON path), `build-ffi` in
+the `Makefile` (`PAT_AUTH=ON`, same target dir), and `FFI_FEATURES` in
+`.github/workflows/release-cpp.yml` (always, for the bundle's archive).
 
 ## FFI boundary: RAII + static linking
 
@@ -110,6 +129,9 @@ When using a custom `HeadersProvider`:
   allocator without checking `zerobus_free_headers` in the FFI crate.
 - Exceptions thrown from `get_headers()` are caught and surfaced as a
   headers-provider error; they never cross the FFI boundary as C++ exceptions.
+  A `ZerobusException` with `is_retryable()` true goes through
+  `zerobus_alloc_retryable_error_message` and is retried; any other exception
+  is permanent.
 
 ### Ack callback
 
@@ -120,15 +142,41 @@ When a `StreamOptions::ack_callback` is set:
   `AckCallback*`. `to_c()` installs them only when the callback is non-null and
   zeroes all three fields otherwise (see `detail/config_convert.hpp`).
 - The `Stream` keeps a `std::shared_ptr<AckCallback>` alive for its whole
-  lifetime, but that is **not always sufficient**: a callback still running when
-  `close()` hits its wait budget (`StreamOptions::callback_wait_policy`) can be
-  invoked on a freed object once the `Stream` is destroyed. `CallbackWaitPolicy::
-  forever()` is the only policy that guarantees no callback runs after `close()`
-  returns. This is the canonical FFI-side view of the contract in
-  `include/zerobus/ack_callback.hpp` — keep the two in sync.
+  lifetime. A successful `close()`, the destructor and move-assignment call
+  `zerobus_stream_free`, which waits for a running callback with no time limit,
+  so no callback runs after they return, with any
+  `StreamOptions::callback_wait_policy`. The policy only decides whether
+  `close()` delivers every queued callback (`CallbackWaitPolicy::forever()`) or
+  drops the rest at its budget. After a `close()` that throws, the handle stays
+  alive and a callback can still run. This is the canonical FFI-side view of
+  the contract in `include/zerobus/ack_callback.hpp` — keep the two in sync.
 - `AckCallback::on_ack` / `on_error` are `noexcept`. The trampolines must not let
   anything unwind across the boundary; an escaping exception calls
   `std::terminate` at the throw site.
+
+### Personal access token
+
+`Sdk::create_stream(table, PersonalAccessToken, options)` (Private Preview) is
+gated by the `ZEROBUS_PAT_AUTH` CMake option, off by default, which maps to the
+FFI's off-by-default `pat-auth` Cargo feature (no new dependencies; see Build
+commands for every path that passes it). The public API is the same either
+way, so code using it compiles in both settings:
+
+- ON: `CMakeLists.txt` defines the `ZEROBUS_PAT_AUTH` macro PRIVATE on
+  `zerobus_cpp`, so `zerobus.h` declares the PAT prototypes for `src/` only, and
+  `src/sdk.cpp` calls `zerobus_sdk_create_stream_with_pat`. The wrapper leaves
+  the empty-token check to the core (non-retryable; `sdk_test` pins the
+  message).
+- OFF: `src/sdk.cpp` compiles a stub that throws a non-retryable
+  `ZerobusException` naming `-DZEROBUS_PAT_AUTH=ON`, and `zerobus_cpp` has no
+  reference to the PAT entry point, so it links an FFI built without
+  `pat-auth`.
+
+`tests/CMakeLists.txt` passes the option to `sdk_test` as
+`ZEROBUS_TEST_PAT_AUTH` (0 or 1), which selects the PAT cases or the stub case;
+CI builds and tests both settings. The server gates the preview as well. There
+is no Arrow overload because the server does not yet accept a PAT for Arrow
+Flight.
 
 ## Configuration mapping
 
@@ -200,15 +248,17 @@ Rust C FFI archive (`libzerobus_ffi.a`) — a stable C ABI, and the one piece a
 consumer can't build without a Rust toolchain. A consumer then either builds
 everything from source (needs Rust) via `add_subdirectory` / `FetchContent` /
 `find_package`, or points `-DZEROBUS_FFI_LIBRARY=` at the matching prebuilt FFI
-archive from a release and builds only the C++ (no Rust needed).
+archive from a C++ release bundle (built with `pat-auth`, so it also works with
+`-DZEROBUS_PAT_AUTH=ON`) and builds only the C++ (no Rust needed).
 
 - Create the `cpp/v<semver>` tag.
 - Manually dispatch the `release-zerobus-sdk-cpp.yml` orchestrator (in
   `secure-public-registry-releases-eng`) with the tag as `ref`. It invokes
   `release-cpp.yml` in this repo to build the per-platform bundles (the Rust C
-  FFI archive cross-built with `cargo-zigbuild`, plus the platform-neutral C++
-  source tree), scans the artifacts, and cuts the GitHub Release with a
-  per-platform `tar.gz` attached and notes from `cpp/CHANGELOG.md`.
+  FFI archive cross-built with `cargo-zigbuild` and `--features pat-auth`, plus
+  the platform-neutral C++ source tree), scans the artifacts, and cuts the
+  GitHub Release with a per-platform `tar.gz` attached and notes from
+  `cpp/CHANGELOG.md`.
 - Version source: `cpp/include/zerobus/version.hpp` (`ZEROBUS_CPP_VERSION`) and
   the `project(... VERSION ...)` line in `cpp/CMakeLists.txt` — keep them in
   sync (CMake fails configuration if they disagree). The release validates the
@@ -228,7 +278,7 @@ archive from a release and builds only the C++ (no Rust needed).
 - Tests are **dependency-free**: each is a plain executable that returns
   non-zero on failure and is registered with CTest (see `tests/CMakeLists.txt`),
   so the build is hermetic — no vendored framework, no package manager, no
-  network. Tests reach into the private `src/detail` headers, so each links the
-  library target and adds `src/` to its include path. If real third-party C++
-  test dependencies are ever needed, that's the point to revisit the tooling —
-  not before.
+  network access beyond a refused loopback connection. Tests reach into the
+  private `src/detail` headers, so each links the library target and adds
+  `src/` to its include path. If real third-party C++ test dependencies are
+  ever needed, that's the point to revisit the tooling — not before.

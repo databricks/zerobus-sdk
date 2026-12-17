@@ -18,8 +18,6 @@ use arrow_flight::error::FlightError;
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch, Mutex, Notify, Semaphore};
 use tokio::time::{timeout, Duration, Instant};
-use tokio_retry::strategy::FixedInterval;
-use tokio_retry::RetryIf;
 use tracing::{debug, error, info, instrument, warn};
 
 pub use arrow_array::RecordBatch;
@@ -32,6 +30,7 @@ pub use self::options::{
     ArrowCompression, ArrowDictionaryHandling, ArrowStreamConfigurationOptions,
 };
 use self::supervisor::{Supervisor, SupervisorTaskHandle};
+use crate::backoff::retry_with_delays;
 use crate::errors::{should_retry_initial_connection, ZerobusError};
 use crate::grpc_status::GrpcStatus;
 use crate::headers_provider::HeadersProvider;
@@ -116,6 +115,7 @@ struct TestHooks {
     ack_idle: TestNotifyGate,
     failed_enqueue: TestBarrierGate,
     ingest_admission: TestBarrierGate,
+    close_validation: TestBarrierGate,
     close_finalize: TestBarrierGate,
     request_body_before_batch_poll: TestBarrierGate,
     request_body_shutdown: TestBarrierGate,
@@ -203,6 +203,8 @@ pub struct ZerobusArrowStream {
     _last_ack_rx: watch::Receiver<Option<OffsetId>>,
     /// True once the stream is terminally closed and unacknowledged batches may be retrieved.
     is_closed: Arc<AtomicBool>,
+    /// Set when the caller starts closing the stream.
+    user_closed: AtomicBool,
     /// Rejects new ingests once terminal finalization or a failed enqueue owns admission.
     admission_closed: Arc<AtomicBool>,
     /// Coordinates one resumable explicit-close request with the recovery supervisor.
@@ -265,10 +267,16 @@ pub struct ZerobusArrowStream {
 impl ZerobusArrowStream {
     /// Creates a new Arrow Flight stream.
     ///
-    /// If `recovery` is enabled in options, initial connection will be retried
-    /// up to `recovery_retries` times with `recovery_backoff_ms` delay between attempts.
+    /// The initial connection is retried up to `effective_create_retries()` times: the
+    /// explicit `create_retries` when set (even if `recovery` is off), otherwise
+    /// `recovery_retries` when `recovery` is on, and none when it is off. Each retry waits
+    /// `recovery_backoff_ms` plus jitter, or at least the server's `RetryInfo` delay (or a
+    /// token endpoint `Retry-After` after a 408 or 429) when it sent one (see
+    /// `crate::backoff::retry_delay`). Reconnects after a lost stream are not
+    /// affected and still follow `recovery`.
     /// One available retry may refresh credentials after an authentication rejection;
-    /// a second authentication rejection remains terminal.
+    /// a second authentication rejection remains terminal. With zero retries, an
+    /// authentication rejection fails at once.
     #[instrument(level = "debug", skip_all, fields(table_name = %table_properties.table_name))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn new(
@@ -334,6 +342,7 @@ impl ZerobusArrowStream {
             last_ack_tx,
             _last_ack_rx,
             is_closed,
+            user_closed: AtomicBool::new(false),
             admission_closed,
             close,
             supervisor_task,
@@ -371,8 +380,6 @@ impl ZerobusArrowStream {
         let options = stream.options.clone();
         let headers_provider = Arc::clone(&stream.headers_provider);
         let request_bodies = stream.request_bodies.clone();
-        let strategy = FixedInterval::from_millis(options.recovery_backoff_ms)
-            .take(options.recovery_retries as usize);
 
         let create_attempt = || {
             let endpoint = endpoint.clone();
@@ -405,14 +412,27 @@ impl ZerobusArrowStream {
             }
         };
         // Keep auth errors globally non-retryable, but let initial setup refresh one
-        // stale credential when recovery has at least one retry in its budget and the
-        // provider can actually refresh it.
-        let mut auth_retry_available =
-            options.recovery_retries > 0 && headers_provider.can_refresh();
+        // stale credential when the first open has at least one retry in its budget
+        // (`create_retries`, or `recovery_retries` when unset) and the provider can
+        // actually refresh it.
+        let create_retries = options.effective_create_retries();
+        // An explicit `create_retries` applies even when `recovery` is off.
+        let first_open_retries_enabled = create_retries > 0;
+        let mut auth_retry_available = first_open_retries_enabled && headers_provider.can_refresh();
         let should_retry = |e: &ZerobusError| {
-            should_retry_initial_connection(e, options.recovery, &mut auth_retry_available)
+            should_retry_initial_connection(
+                e,
+                first_open_retries_enabled,
+                &mut auth_retry_available,
+            )
         };
-        let creation = RetryIf::spawn(strategy, create_attempt, should_retry).await;
+        let creation = retry_with_delays(
+            options.recovery_backoff_ms,
+            create_retries,
+            create_attempt,
+            should_retry,
+        )
+        .await;
 
         let connection = match creation {
             Ok(result) => result,
@@ -464,11 +484,16 @@ impl ZerobusArrowStream {
     ///
     /// # Errors
     ///
-    /// * `StreamClosedError` - If the stream is closing or closed
+    /// * `InvalidStateError` - If the caller started closing the stream
+    /// * The terminal error - If the stream failed independently of user close
     /// * The terminal request-stream error if enqueueing fails with recovery disabled;
     ///   the call waits for terminal finalization before returning that error
     /// * `InvalidArgument` - If the batch schema doesn't match the stream schema, or the
     ///   batch has zero rows (an empty batch carries no data to send or acknowledge)
+    ///
+    /// A recorded terminal error (such as `InvalidSchema`) describes the failed stream,
+    /// not this batch. Don't discard the batch on that basis; address the cause and
+    /// recreate the stream as appropriate.
     ///
     /// # Examples
     ///
@@ -487,7 +512,7 @@ impl ZerobusArrowStream {
     #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub async fn ingest_batch(&self, batch: RecordBatch) -> ZerobusResult<OffsetId> {
         if self.is_ingest_admission_closed() {
-            return Err(Self::stream_closing_or_closed_error());
+            return Err(self.ingest_closed_error().await);
         }
 
         self.validate_batch(&batch)?;
@@ -529,16 +554,19 @@ impl ZerobusArrowStream {
     ) -> ZerobusResult<tokio::sync::OwnedSemaphorePermit> {
         let mut close_rx = self.close.subscribe();
         if self.is_ingest_admission_closed() {
-            return Err(Self::stream_closing_or_closed_error());
+            return Err(self.ingest_closed_error().await);
         }
         tokio::select! {
             // An available permit wins without polling the close watcher. Admission
             // is checked again under `ingest_mutex` if close starts concurrently.
             biased;
             permit = Arc::clone(&self.inflight).acquire_owned() => {
-                permit.map_err(|_| Self::stream_closing_or_closed_error())
+                match permit {
+                    Ok(permit) => Ok(permit),
+                    Err(_) => Err(self.ingest_closed_error().await),
+                }
             }
-            _ = close_rx.changed() => Err(Self::stream_closing_or_closed_error()),
+            _ = close_rx.changed() => Err(self.ingest_closed_error().await),
         }
     }
 
@@ -571,7 +599,8 @@ impl ZerobusArrowStream {
         let _guard = self.ingest_mutex.lock().await;
         admit()?;
         if self.is_ingest_admission_closed() {
-            return Err(Self::stream_closing_or_closed_error());
+            drop(_guard);
+            return Err(self.ingest_closed_error().await);
         }
 
         let offset_id = self.offset_generator.next();
@@ -697,10 +726,15 @@ impl ZerobusArrowStream {
     /// `tableToIPC(table, 'stream')`, etc.). Dictionary messages between the schema and
     /// the RecordBatch are supported. Trailing stream metadata (such as an end-of-stream
     /// marker after `finish()`) is allowed after that batch.
+    ///
+    /// After the caller starts `close()`, ingestion returns a non-retryable
+    /// `InvalidStateError`. A recorded terminal error (such as `InvalidSchema`)
+    /// describes the failed stream, not these bytes. Don't discard them on that
+    /// basis; address the cause and recreate the stream as appropriate.
     #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub async fn ingest_ipc_batch(&self, ipc_bytes: Bytes) -> ZerobusResult<OffsetId> {
         if self.is_ingest_admission_closed() {
-            return Err(Self::stream_closing_or_closed_error());
+            return Err(self.ingest_closed_error().await);
         }
 
         let batch = self.prepare_ipc_batch(&ipc_bytes)?;
@@ -949,9 +983,9 @@ impl ZerobusArrowStream {
     ///
     /// # Cancellation safety
     ///
-    /// Once the close request is published, further ingests are rejected. Cancelling the
-    /// future does not cancel that request: call `close()` again to await the same original
-    /// deadline and final outcome.
+    /// Once the close request is published, ingests return `InvalidStateError` even if
+    /// this future is cancelled. Teardown continues; call `close()` again to await the
+    /// same original deadline and final outcome.
     ///
     /// # Examples
     ///
@@ -973,6 +1007,29 @@ impl ZerobusArrowStream {
             table_name = %self.table_properties.table_name,
             "Closing Arrow Flight stream"
         );
+        let timeout = Duration::from_millis(self.options.flush_timeout_ms);
+        let initial_deadline =
+            match configured_deadline(Instant::now(), timeout, "flush_timeout_ms") {
+                Ok(deadline) => deadline,
+                Err(error) => {
+                    #[cfg(feature = "test-hooks")]
+                    {
+                        let barrier = self.test_hooks.close_validation.lock().await.take();
+                        if let Some(barrier) = barrier {
+                            barrier.reached.notify_one();
+                            barrier.proceed.notified().await;
+                        }
+                    }
+                    if matches!(self.close.state(), CloseState::Open)
+                        && !self.admission_closed.load(Ordering::Acquire)
+                    {
+                        return Err(error);
+                    }
+                    // Terminal admission never reopens; its outcome takes precedence.
+                    Instant::now()
+                }
+            };
+        self.user_closed.store(true, Ordering::Release);
         let mut close_rx = self.close.subscribe();
 
         loop {
@@ -984,11 +1041,11 @@ impl ZerobusArrowStream {
                     let guard = self.ingest_mutex.lock().await;
                     match self.close.state() {
                         CloseState::Open if !self.admission_closed.load(Ordering::Acquire) => {
-                            let deadline = configured_deadline(
-                                Instant::now(),
-                                Duration::from_millis(self.options.flush_timeout_ms),
-                                "flush_timeout_ms",
-                            )?;
+                            // If the clock advances past its range while waiting, retain
+                            // the already-validated deadline rather than undoing close.
+                            let deadline = Instant::now()
+                                .checked_add(timeout)
+                                .unwrap_or(initial_deadline);
                             let request = CloseRequest {
                                 target_offset: self.offset_generator.last(),
                                 deadline,
@@ -1220,6 +1277,13 @@ impl ZerobusArrowStream {
         self.close_internal().await
     }
 
+    /// Test-only: parks close after deadline validation fails.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub async fn arm_close_validation_barrier(&self) -> (Arc<Notify>, Arc<Notify>) {
+        Self::arm_test_barrier(&self.test_hooks.close_validation).await
+    }
+
     /// Test-only: parks close finalization after choosing the local outcome and before
     /// moving pending batches into the final failed-batch snapshot.
     #[cfg(feature = "test-hooks")]
@@ -1310,13 +1374,31 @@ impl ZerobusArrowStream {
     }
 
     pub(crate) fn is_ingest_admission_closed(&self) -> bool {
-        self.admission_closed.load(Ordering::Acquire)
+        self.user_closed.load(Ordering::Acquire)
+            || self.admission_closed.load(Ordering::Acquire)
             || self.is_closed.load(Ordering::Relaxed)
             || self.close.has_started()
     }
 
-    fn stream_closing_or_closed_error() -> ZerobusError {
-        ZerobusError::StreamClosedError(GrpcStatus::internal("Stream is closing or closed"))
+    async fn ingest_closed_error(&self) -> ZerobusError {
+        let mut outcome_rx = self.close.subscribe_outcome();
+        let mut close_rx = self.close.subscribe();
+        loop {
+            if self.user_closed.load(Ordering::Acquire) {
+                return ZerobusError::InvalidStateError("Stream is closed".into());
+            }
+            if let Some(outcome) = outcome_rx.borrow_and_update().clone() {
+                return outcome.err().unwrap_or_else(|| {
+                    ZerobusError::StreamClosedError(GrpcStatus::internal(
+                        "Stream is closing or closed",
+                    ))
+                });
+            }
+            tokio::select! {
+                _ = outcome_rx.changed() => {},
+                _ = close_rx.changed() => {},
+            }
+        }
     }
 
     fn close_coordinator_stopped_error() -> ZerobusError {

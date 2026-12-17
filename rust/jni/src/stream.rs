@@ -3,6 +3,8 @@
 //! This module provides JNI functions for stream operations including
 //! record ingestion, acknowledgment waiting, flushing, and closing.
 
+#![allow(non_snake_case)]
+
 use crate::async_bridge::{create_completable_future, spawn_and_complete_void};
 use crate::class_cache::{as_jclass, get_class_cache};
 use crate::errors::{guard, guard_or, throw_from_zerobus_error, throw_zerobus_exception};
@@ -16,7 +18,10 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 /// Wrap payload bytes as the `EncodedRecord` variant for the stream's `RecordType`.
-fn encoded_record_from(record_type: RecordType, bytes: Vec<u8>) -> Result<EncodedRecord, String> {
+pub(crate) fn encoded_record_from(
+    record_type: RecordType,
+    bytes: Vec<u8>,
+) -> Result<EncodedRecord, String> {
     match record_type {
         RecordType::Proto => Ok(EncodedRecord::Proto(bytes)),
         RecordType::Json => String::from_utf8(bytes)
@@ -88,7 +93,6 @@ async fn close_native_stream(
 /// ```java
 /// private static native void nativeDestroy(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeDestroy<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -112,7 +116,6 @@ fn native_destroy<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: 
 /// ```java
 /// private native CompletableFuture<Void> nativeIngestRecord(long handle, byte[] payload);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeIngestRecord<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -191,7 +194,6 @@ fn native_ingest_record<'local>(
 /// ```java
 /// private native long nativeIngestRecordOffset(long handle, byte[] payload);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeIngestRecordOffset<
     'local,
 >(
@@ -259,7 +261,6 @@ fn native_ingest_record_offset<'local>(
 /// ```java
 /// private native long nativeIngestRecordsOffset(long handle, List<byte[]> payloads);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeIngestRecordsOffset<
     'local,
 >(
@@ -361,7 +362,6 @@ fn native_ingest_records_offset<'local>(
 /// ```java
 /// private native void nativeWaitForOffset(long handle, long offset);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeWaitForOffset<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -403,7 +403,6 @@ fn native_wait_for_offset<'local>(
 /// ```java
 /// private native void nativeFlush(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeFlush<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -439,7 +438,6 @@ fn native_flush<'local>(mut env: JNIEnv<'local>, _obj: JObject<'local>, handle: 
 /// ```java
 /// private native void nativeClose(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeClose<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -466,7 +464,6 @@ fn native_close<'local>(mut env: JNIEnv<'local>, _obj: JObject<'local>, handle: 
 /// ```java
 /// private native boolean nativeIsClosed(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeIsClosed<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -512,7 +509,6 @@ fn unsupported_record_type_error() -> databricks_zerobus_ingest_sdk::ZerobusErro
 /// ```java
 /// private native List<byte[]> nativeGetUnackedRecords(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeGetUnackedRecords<
     'local,
 >(
@@ -607,7 +603,6 @@ mod tests;
 /// ```java
 /// private native List<EncodedBatch> nativeGetUnackedBatches(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeGetUnackedBatches<
     'local,
 >(

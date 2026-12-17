@@ -108,6 +108,7 @@ public class ZerobusProtoStream extends BaseZerobusStream {
    * @param record the Protocol Buffer message to ingest
    * @param <T> the message type
    * @return the offset ID assigned to this record
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public <T extends Message> long ingestRecordOffset(T record) throws ZerobusException {
@@ -122,6 +123,7 @@ public class ZerobusProtoStream extends BaseZerobusStream {
    *
    * @param encodedBytes the pre-encoded protobuf bytes
    * @return the offset ID assigned to this record
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public long ingestRecordOffset(byte[] encodedBytes) throws ZerobusException {
@@ -142,6 +144,7 @@ public class ZerobusProtoStream extends BaseZerobusStream {
    * @param records the Protocol Buffer messages to ingest
    * @param <T> the message type
    * @return the offset ID for the batch, or empty if the iterable is empty
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public <T extends Message> Optional<Long> ingestRecordsOffset(Iterable<T> records)
@@ -161,6 +164,7 @@ public class ZerobusProtoStream extends BaseZerobusStream {
    *
    * @param encodedRecords the pre-encoded protobuf byte arrays
    * @return the offset ID for the batch, or empty if the list is empty
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if the stream is not in a valid state or an error occurs
    */
   public Optional<Long> ingestRecordsOffset(List<byte[]> encodedRecords) throws ZerobusException {

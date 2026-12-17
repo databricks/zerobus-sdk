@@ -118,17 +118,134 @@ stream, err := sdk.CreateStreamWithProvider(ctx, "catalog.schema.table",
 
 `NewStaticHeadersProvider` returns fixed headers for tests or external credentials.
 
+When the server rejects credentials, the SDK calls the provider's `Invalidate`.
+On the first open, the SDK retries once so a refreshed credential can be sent,
+provided the first-open retry budget has a retry left. The built-in PAT provider
+is an exception: its credential cannot be refreshed, so it is never retried
+after an authentication rejection.
+
+### Personal access token (Private Preview)
+
+> **Private Preview, opt-in.** PAT authentication for Zerobus requires
+> server-side enablement. The API in this section is compiled only with the
+> `zerobus_pat` build tag; a build without the tag behaves exactly as if PAT
+> support did not exist.
+
+To opt in, add the tag to every `go` command that builds your program:
+
+```bash
+go build -tags zerobus_pat ./...
+go test -tags zerobus_pat ./...
+```
+
+`-tags` takes a comma-separated list, so add `zerobus_pat` to any tags your
+build already sets. Without the tag, `CreateStreamWithPersonalAccessToken` and
+`NewPersonalAccessTokenHeadersProvider` do not exist and a call to either fails
+to compile. pkg.go.dev and `go doc` build documentation without custom tags, so
+they don't list these two functions; this section and the doc comments in
+`zerobus/pat.go` describe them.
+
+Use `CreateStreamWithPersonalAccessToken` to authenticate with a Databricks
+personal access token (PAT). Create the PAT with the `zerobus` API scope in the
+workspace that the Zerobus endpoint belongs to. The SDK sends it as a bearer
+token when it creates or recovers a stream. It does not exchange, cache, or
+refresh the token. Once the token expires or is revoked, creating or recovering
+a stream fails with a non-retryable error (`Retryable(err)` reports `false`).
+The SDK does not retry that failure, not even with the one-shot
+credential-refresh retry available to other streams when their first-open budget
+permits it, because a PAT cannot be refreshed. Only the SDK's own PAT provider
+skips that retry; a provider you implement keeps it, with or without the tag. With
+`WithWaitForReady()`, the rejection at creation is returned by
+`CreateStreamWithPersonalAccessToken`; otherwise, and during recovery, it
+surfaces on `Flush`, `WaitForOffset`, or the ack callbacks.
+
+```go
+token := os.Getenv("DATABRICKS_TOKEN")
+stream, err := sdk.CreateStreamWithPersonalAccessToken(ctx, "catalog.schema.table",
+    token, zerobus.WithJSON(), zerobus.WithWaitForReady())
+if err != nil {
+    log.Fatal(err)
+}
+defer stream.Close()
+```
+
+An empty or whitespace-only token, or one containing control or non-ASCII
+characters, is rejected before the SDK connects. Validation errors never contain
+the token, and the SDK never adds it to errors or logs. PAT authentication does
+not use the workspace URL, so the `ucEndpoint` passed to `New` may be an empty
+string when you create only PAT streams. OAuth streams (`CreateStream`) still
+need it, and so does `FetchProtoDescriptorFromUC`, which PAT authentication does
+not cover: it still needs OAuth client credentials. This SDK has no Arrow Flight
+ingestion, so PAT authentication applies to its proto and JSON streams.
+
+`NewPersonalAccessTokenHeadersProvider` returns the same provider for
+`CreateStreamWithProvider` and `NewUnaryClientWithProvider`; formatting it with
+`fmt` redacts the token.
+
+See `examples/json/pat/main.go` for a complete example; run it with
+`go run -tags zerobus_pat ./json/pat` from `examples/`.
+
+## Stream open
+
 By default, stream open is asynchronous: `CreateStream` returns after argument
 validation while first-open runs in the background, and terminal open failures
 surface on `Flush`/`WaitForOffset`/ack callbacks. Values from the creation
 context propagate to the connection and later reconnects, but cancellation and
 deadlines are detached because first-open outlives the call.
 
-Pass `WithWaitForReady()` to make `CreateStream` /
+Pass `WithWaitForReady()` to make `CreateStream`,
+`CreateStreamWithPersonalAccessToken` (`zerobus_pat` build tag), or
 `CreateStreamWithProvider` block until first-open succeeds or fails. In this
 mode, the creation context directly bounds token resolution, handshake, retry
 backoff, and every attempt before success. Cancellation is detached after the
 first successful open, so it does not terminate the live stream.
+
+## OAuth tokens for other clients
+
+`GetToken` mints the same table-scoped OAuth token the SDK uses for its streams and
+returns an `OAuthToken` with `AccessToken` and `ExpiresAt` (the zero `time.Time` if the
+server reported no lifetime). Use it to authenticate clients of Zerobus' other
+[API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols),
+such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new
+token, so call it from the client's refresh hook.
+
+For example, a [franz-go](https://github.com/twmb/franz-go) Kafka producer writing to
+Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka)
+can authenticate with SASL/OAUTHBEARER. franz-go asks for a token on every broker
+connection, so the callback reuses one until a minute before it expires:
+
+```go
+import (
+    "context"
+    "sync"
+    "time"
+
+    "github.com/twmb/franz-go/pkg/sasl/oauth"
+)
+
+var (
+    mu  sync.Mutex
+    tok zerobus.OAuthToken
+)
+
+mechanism := oauth.Oauth(func(ctx context.Context) (oauth.Auth, error) {
+    mu.Lock()
+    defer mu.Unlock()
+    if time.Until(tok.ExpiresAt) < time.Minute {
+        fresh, err := zerobus.GetToken(ctx, workspaceURL, tableName, clientID, clientSecret, workspaceID)
+        if err != nil {
+            return oauth.Auth{}, err
+        }
+        tok = fresh
+    }
+    return oauth.Auth{Token: tok.AccessToken}, nil
+})
+// Pass kgo.SASL(mechanism) to kgo.NewClient.
+```
+
+See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for the workspace URL and workspace ID, and the Zerobus Kafka documentation linked above
+for the rest of the producer setup.
 
 ## Record types
 
@@ -269,20 +386,149 @@ For proto streams, records queued through `IngestJSON*` are returned as
 converted protobuf bytes. Replay them through `IngestRecordOffset` /
 `IngestRecordsOffset`, not through the `IngestJSON*` methods.
 
-Recovery and buffering can be tuned with `WithRecoveryRetries`,
-`WithRecoveryTimeout`, `WithRecoveryBackoff`, `WithLackOfAckTimeout`,
-`WithMaxInflight`, `WithMaxBufferedPayloadBytes`, `WithMaxBatchRecords`, and
-`WithStreamPausedMaxWait`.
+The first-open retry limit and reconnect limit can be set separately. By default
+both follow the recovery setting: a retryable first-open failure is retried up
+to `WithRecoveryRetries` times when recovery is enabled, and is not retried
+when it is disabled. `WithCreateRetries` sets the first-open budget explicitly,
+independently of recovery. The reconnect retry count still comes from the
+recovery settings; the one difference is that when `WithCreateRetries` is set,
+failed first-open attempts are not counted against the reconnect budget of a
+stream that pauses right after opening (as in the Rust core), while unset keeps
+the earlier accounting. Use it, for example, to fail fast on a refused first
+open (a connection pool growing under server pressure) while keeping reconnects
+for a stream that did open:
+
+```go
+stream, err := sdk.CreateStream(ctx, "catalog.schema.table",
+    clientID, clientSecret,
+    zerobus.WithJSON(),
+    zerobus.WithCreateRetries(0), // no first-open retries; reconnects unaffected
+    zerobus.WithWaitForReady(),   // return the first-open result from CreateStream
+)
+```
+
+Each first-open retry waits as `WithRecoveryBackoff` sets: between the base and
+twice it (2 to 4 s by default), or between a longer server `RetryInfo` delay and
+twice that. Each attempt is bounded by `WithRecoveryTimeout` (15 s by default).
+Both apply even with recovery disabled, so
+`WithRecovery(zerobus.RecoveryDisabled), WithCreateRetries(1)` waits 2 to 4 s
+before its one retry.
+
+Without `WithWaitForReady()`, the first open runs asynchronously and its
+failure is not returned by `CreateStream`. Once the stream has failed, it can
+surface through `IngestRecordOffset`, `Flush`, or `WaitForOffset`, or through
+the ack callback for queued records. A `Flush` with no queued records can
+return before the background open completes.
+
+Recovery and buffering can be tuned with `WithCreateRetries`,
+`WithRecoveryRetries`, `WithRecoveryTimeout`, `WithRecoveryBackoff`,
+`WithLackOfAckTimeout`, `WithMaxInflight`, `WithMaxBufferedPayloadBytes`,
+`WithMaxBatchRecords`, and `WithStreamPausedMaxWait`.
+
+## Unary ingestion (sparse traffic)
+
+A unary client sends each batch in one `InsertRecords` request and returns once
+the batch is durable. It opens no stream, so there is nothing to flush or close.
+
+**Choose by traffic pattern:**
+
+- **Use a stream** when records arrive continuously or at high volume. A stream
+  keeps many records in flight, so its throughput does not depend on the round
+  trip time. This is the right default.
+- **Use a unary client** only for sparse traffic, such as a few batches per
+  minute, where keeping a stream open is not worth it. Each call waits for the
+  server, so a loop of unary calls sends one batch per round trip.
+- Never send one record per unary call in a loop. Collect the records you have
+  and send them in one `IngestRecords` call. `IngestRecord` sends one record
+  as a batch of one; prefer `IngestRecords`.
+
+```go
+client, err := sdk.NewUnaryClient("catalog.schema.orders",
+    clientID, clientSecret, zerobus.WithUnaryJSON())
+if err != nil {
+    log.Fatal(err)
+}
+
+// One call for the whole batch; it returns once every record is durable.
+if _, err := client.IngestRecords(ctx, batch); err != nil {
+    log.Fatal(err)
+}
+```
+
+Create the client once per table and reuse it. `NewUnaryClient` sends nothing;
+the connection opens on the first call. For custom auth, use
+`NewUnaryClientWithProvider` with a `HeadersProvider`. `WithUnaryJSON()` is
+required: unary calls support only JSON. A `UnaryClient` is safe for concurrent
+use, and concurrent calls run in parallel. It has no `Close`: `sdk.Close()`
+releases its connection, and later non-empty calls fail with a non-retryable
+error.
+
+How a call behaves:
+
+- **All-or-nothing:** one invalid record rejects the whole batch.
+- **Validation:** every record must be valid UTF-8 and exactly one JSON
+  object. Otherwise the call fails, names the 0-based index of a bad record,
+  and sends nothing. Field names and types are checked by the server. A
+  validation failure returns an `*Error` whose cause is a
+  `*ValidationError`; use `errors.As` to get the failed check
+  (`ValidationKind`) and the index of the bad record.
+- **Size limit:** `WithUnaryMaxPayloadBytes` (default just under the 10 MiB
+  service limit) applies to the whole request body, including the JSON array
+  brackets and commas. A larger batch fails before any network I/O, with a
+  `*ValidationError` of kind `ValidationPayloadTooLarge`. `RecordIndex` is the
+  0-based index of the first record that takes the body over the limit.
+- **Retries:** a retryable error is retried `WithUnaryRecoveryRetries` times
+  (default 4). Each wait includes random jitter and is in [base, 2 × base),
+  where base is `WithUnaryRecoveryBackoff` (default 2 seconds, so [2 s, 4 s)).
+  If a `ResourceExhausted` rejection has a server `RetryInfo` delay, the wait
+  is in [floor, 2 × floor), where floor is the larger of the hint and base.
+  A retried batch can be written twice if an earlier attempt reached the server
+  (at-least-once). With `WithUnaryRecovery(zerobus.RecoveryDisabled)`, nothing
+  is retried, so the SDK never writes a batch twice. One authentication
+  rejection (`Unauthenticated` or `PermissionDenied`) invalidates the
+  credential and uses one retry; a second one is final. The SDK's personal
+  access token provider (`zerobus_pat` build tag) gets no such retry, because
+  a PAT cannot be refreshed.
+- **Timeout:** `WithUnaryLackOfAckTimeout` (default 60 seconds) bounds each
+  attempt, from getting the headers (at most half of it) until the server
+  confirms the batch. `ctx` bounds the whole call, including retries and
+  backoff.
+- **Errors:** a failed call returns `*Error`. Use `Retryable(err)` to check
+  whether the last failure was retryable. Validation errors are not retryable,
+  and the typed `*ValidationError` cause guarantees nothing was sent.
+  A headers provider error that implements `IsRetryable() bool` is retried if
+  it returns true. Other provider errors are retried unless they carry a
+  terminal gRPC status or wrap a context error; an attempt timeout is retried.
+  When `ctx` is done, the error wraps `ctx.Err()` and is not retryable. After
+  `SDK.Close`, calls with a non-empty batch fail with a non-retryable error,
+  also a call in flight. An error from a call that was sent does not prove
+  that nothing was written: resending the batch can write it twice.
+- **Result:** a successful call returns a non-nil `*UnaryIngestResult`, and a
+  failed call returns `nil`. It has no fields yet: the server returns no data.
+- **Empty batch:** succeeds at once and sends nothing.
+
+**Connection:** all unary clients of one SDK share one HTTP/2 connection,
+separate from streams and not affected by `WithConnectionPerStream`. While a
+call is in flight, the connection sends keepalive pings, so a connection that
+dropped silently between calls is detected and the retry reconnects.
+
+**Settings:** `WithUnaryJSON`, `WithUnaryRecovery`, `WithUnaryRecoveryRetries`,
+`WithUnaryRecoveryBackoff`, `WithUnaryLackOfAckTimeout`, and
+`WithUnaryMaxPayloadBytes`, with the same defaults as streams. A zero
+`WithUnaryRecoveryRetries` turns retries off; a negative value uses the
+default. A zero or negative value for the other settings uses the default.
+
+See [`examples/json/unary`](examples/json/unary/main.go) for a complete program.
 
 ## Package layout
 
 ```
 purego/
-├── zerobus/              PUBLIC API: SDK, Stream, options, errors
+├── zerobus/              PUBLIC API: SDK, Stream, UnaryClient, options, errors
 └── internal/
     ├── stream/           generic ingestion core (buffer, watermark, supervisor)
-    ├── transport/        gRPC connection, TLS, EphemeralStream handshake
-    ├── auth/             HeadersProvider, token cache, UC OAuth
+    ├── transport/        gRPC connection, TLS, EphemeralStream handshake, InsertRecords call
+    ├── auth/             HeadersProvider, token cache, UC OAuth, PAT
     ├── schema/           UC schema -> protobuf descriptor conversion
     ├── ucschema/         UC REST schema fetch client
     ├── dynamicproto/     JSON -> protobuf runtime conversion
@@ -310,8 +556,9 @@ Cutting a release:
   from this repository: a maintainer there dispatches the `zerobus-sdk-purego`
   workflow with the tag, first with `dry-run` enabled as a rehearsal.
 - That workflow validates the tag and the `## Release v<semver>` changelog
-  heading, invokes `release-purego.yml` here to build, vet, and test the module,
-  and scans the `purego/` source. On a real (non-dry) run it then creates the
+  heading, invokes `release-purego.yml` here to build, vet, and test the module
+  and the examples, each with and without the `zerobus_pat` build tag, and
+  scans the `purego/` source. On a real (non-dry) run it then creates the
   GitHub Release with notes taken from `CHANGELOG.md`.
 - The Git tag is the version of record. Keep the `version` const in
   `zerobus/sdk.go` (the gRPC user-agent) in sync with it; `release-purego.yml`

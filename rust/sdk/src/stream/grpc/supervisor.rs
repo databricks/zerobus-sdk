@@ -9,12 +9,10 @@
 //! seams.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tokio::sync::RwLock;
 use tokio::time::Duration;
-use tokio_retry::strategy::FixedInterval;
-use tokio_retry::RetryIf;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::{debug, error, info, instrument, warn};
@@ -22,6 +20,7 @@ use tracing::{debug, error, info, instrument, warn};
 use super::transport::GrpcConnectionMode;
 use super::types::{CallbackMessage, OneshotMap, RecordLandingZone};
 use super::{ZerobusStream, STREAM_TEARDOWN_DRAIN_TIMEOUT_MS};
+use crate::backoff::{retry_delay, retry_with_delays};
 use crate::errors::should_retry_initial_connection;
 use crate::grpc_channel::GrpcChannelSource;
 use crate::grpc_status::{GrpcCode, GrpcStatus};
@@ -62,6 +61,7 @@ impl ZerobusStream {
         is_closed: Arc<AtomicBool>,
         sync_mutex: Arc<tokio::sync::Mutex<()>>,
         terminal_token: CancellationToken,
+        terminal_error: Arc<OnceLock<ZerobusError>>,
         failed_records: Arc<RwLock<Vec<EncodedBatch>>>,
         stream_init_result_tx: tokio::sync::oneshot::Sender<ZerobusResult<StreamInitInfo>>,
         server_error_tx: tokio::sync::watch::Sender<Option<ZerobusError>>,
@@ -69,13 +69,21 @@ impl ZerobusStream {
         callback_tx: Option<tokio::sync::mpsc::UnboundedSender<CallbackMessage>>,
     ) -> ZerobusResult<()> {
         let mut initial_stream_creation = true;
+        // Whether the previous connection ended in a (retryable) failure rather
+        // than a clean server-initiated close, and the server's RetryInfo delay
+        // (or token endpoint Retry-After) for that failure, if any.
+        let mut reconnect_after_failure = false;
+        let mut reconnect_server_delay: Option<Duration> = None;
         let mut stream_init_result_tx = Some(stream_init_result_tx);
-        // One-shot budget: initial setup may spend a single recovery retry to refresh a
+        // Whether the first open may retry at all. An explicit `create_retries` applies even
+        // when `recovery` is off; reconnects never consult this.
+        let first_open_retries_enabled = options.effective_create_retries() > 0;
+        // One-shot budget: the first open may spend a single one of its retries to refresh a
         // stale credential after an auth rejection. Reconnect iterations never consume it,
         // so mid-stream auth behavior is unchanged. Auth errors stay globally non-retryable.
         // A provider that cannot refresh its credential opts out, so its rejection surfaces at once.
         let mut initial_auth_retry_available =
-            options.recovery_retries > 0 && headers_provider.can_refresh();
+            first_open_retries_enabled && headers_provider.can_refresh();
 
         loop {
             debug!("Supervisor task loop");
@@ -97,9 +105,25 @@ impl ZerobusStream {
             let landing_zone_receiver = Arc::clone(&landing_zone);
             let landing_zone_recovery = Arc::clone(&landing_zone);
 
-            // 1. Create a stream.
-            let strategy = FixedInterval::from_millis(options.recovery_backoff_ms)
-                .take(options.recovery_retries as usize);
+            // 1. Create a stream. After a failure, wait before the first reconnect so
+            // that streams the server drops together don't all reconnect together. A
+            // clean server-initiated close still reconnects immediately, as before.
+            // The wait honors the server's RetryInfo delay (or token endpoint
+            // Retry-After) when it sent one.
+            if reconnect_after_failure {
+                let delay = retry_delay(options.recovery_backoff_ms, reconnect_server_delay);
+                info!(
+                    backoff_ms = delay.as_millis() as u64,
+                    "Waiting before reconnecting after stream failure"
+                );
+                tokio::select! {
+                    _ = cancellation_token.cancelled() => {
+                        debug!("Supervisor task cancelled during recovery backoff, exiting");
+                        return Ok(());
+                    }
+                    _ = tokio::time::sleep(delay) => {}
+                }
+            }
 
             // Initial setup may refresh one stale credential (auth rejection consumes the
             // one-shot budget); reconnect keeps the plain `recovery && is_retryable()` rule
@@ -111,6 +135,13 @@ impl ZerobusStream {
             // stream but its response is lost, retrying can create an orphaned stream. Resumes
             // are idempotent because they use the already-minted stream id.
             let is_initial = initial_stream_creation;
+            // The first open uses `create_retries` (or `recovery_retries` when unset); a
+            // reconnect always uses `recovery_retries`.
+            let max_retries = if is_initial {
+                options.effective_create_retries()
+            } else {
+                options.recovery_retries
+            };
             let attempt = AtomicUsize::new(0);
             let create_attempt = || {
                 let channel_source = Arc::clone(&channel_source);
@@ -158,7 +189,8 @@ impl ZerobusStream {
                     if let Err(ref e) = result {
                         warn!(
                             attempt = attempt_no,
-                            max_attempts = options.recovery_retries + 1,
+                            // Saturating: `u32::MAX` is a natural "retry forever" value.
+                            max_attempts = max_retries.saturating_add(1),
                             retryable = e.is_retryable(),
                             backoff_ms = options.recovery_backoff_ms,
                             "Stream creation attempt failed: {}",
@@ -172,14 +204,20 @@ impl ZerobusStream {
                 if is_initial {
                     should_retry_initial_connection(
                         e,
-                        options.recovery,
+                        first_open_retries_enabled,
                         &mut initial_auth_retry_available,
                     )
                 } else {
                     options.recovery && e.is_retryable()
                 }
             };
-            let creation = RetryIf::spawn(strategy, create_attempt, should_retry).await;
+            let creation = retry_with_delays(
+                options.recovery_backoff_ms,
+                max_retries,
+                create_attempt,
+                should_retry,
+            )
+            .await;
 
             let connection = match creation {
                 Ok(connection) => connection,
@@ -191,7 +229,7 @@ impl ZerobusStream {
                     } else {
                         error!(
                             attempts = attempt.load(Ordering::Relaxed),
-                            max_attempts = options.recovery_retries + 1,
+                            max_attempts = options.recovery_retries.saturating_add(1),
                             table_name = %table_properties.table_name,
                             "Recovery failed; giving up stream re-creation: {}",
                             e
@@ -200,6 +238,7 @@ impl ZerobusStream {
                             sync_mutex.as_ref(),
                             is_closed.as_ref(),
                             &terminal_token,
+                            &terminal_error,
                             &server_error_tx,
                             landing_zone.clone(),
                             oneshot_map.clone(),
@@ -352,6 +391,14 @@ impl ZerobusStream {
             };
 
             // 5. Handle errors.
+            // A clean end of stream from the server (an OK status) is not a
+            // failure: the next connection opens without waiting, as before.
+            reconnect_after_failure = match &result {
+                Ok(()) => false,
+                Err(ZerobusError::StreamClosedError(status)) => status.code() != GrpcCode::Ok,
+                Err(_) => true,
+            };
+            reconnect_server_delay = result.as_ref().err().and_then(|e| e.server_retry_delay());
             if let Err(error) = result {
                 error!(stream_id = %stream_id, "Stream failure detected: {}", error);
                 let error = match &error {
@@ -369,6 +416,7 @@ impl ZerobusStream {
                         sync_mutex.as_ref(),
                         is_closed.as_ref(),
                         &terminal_token,
+                        &terminal_error,
                         &server_error_tx,
                         landing_zone.clone(),
                         oneshot_map.clone(),
@@ -451,6 +499,7 @@ impl ZerobusStream {
         sync_mutex: &tokio::sync::Mutex<()>,
         is_closed: &AtomicBool,
         terminal_token: &CancellationToken,
+        terminal_error: &OnceLock<ZerobusError>,
         server_error_tx: &tokio::sync::watch::Sender<Option<ZerobusError>>,
         landing_zone: RecordLandingZone,
         oneshot_map: Arc<tokio::sync::Mutex<OneshotMap>>,
@@ -467,7 +516,8 @@ impl ZerobusStream {
         let mut failed = failed_records.write().await;
         let mut map = oneshot_map.lock().await;
 
-        is_closed.store(true, Ordering::Relaxed);
+        let _ = terminal_error.set(error.clone());
+        is_closed.store(true, Ordering::Release);
         let _ = server_error_tx.send(Some(error.clone()));
         terminal_token.cancel();
         Self::drain_pending_records(landing_zone, &mut map, &mut failed, error, callback_tx);
@@ -534,6 +584,7 @@ mod tests {
         let sync_mutex = tokio::sync::Mutex::new(());
         let is_closed = AtomicBool::new(false);
         let terminal_token = CancellationToken::new();
+        let terminal_error = OnceLock::new();
         let (server_error_tx, _) = tokio::sync::watch::channel(None);
         let landing_zone = Arc::new(LandingZone::new(1));
         let oneshot_map = Arc::new(tokio::sync::Mutex::new(OneshotMap::new()));
@@ -552,6 +603,7 @@ mod tests {
             &sync_mutex,
             &is_closed,
             &terminal_token,
+            &terminal_error,
             &server_error_tx,
             Arc::clone(&landing_zone),
             Arc::clone(&oneshot_map),
@@ -576,6 +628,9 @@ mod tests {
 
         assert!(is_closed.load(Ordering::Relaxed));
         assert!(terminal_token.is_cancelled());
+        assert!(
+            matches!(terminal_error.get(), Some(ZerobusError::InvalidStateError(message)) if message == "terminal failure")
+        );
         assert_eq!(landing_zone.len(), 0);
         assert_eq!(failed_records.read().await.as_slice(), &[batch]);
 
@@ -584,6 +639,7 @@ mod tests {
         failed_records.write().await.clear();
         is_closed.store(false, Ordering::Relaxed);
         let terminal_token = CancellationToken::new();
+        let terminal_error = OnceLock::new();
         let (server_error_tx, _) = tokio::sync::watch::channel(None);
         let batch = EncodedBatch::Proto(vec![b"recoverable".to_vec()].into());
         let reservation = landing_zone.reserve_capacity().await;
@@ -602,6 +658,7 @@ mod tests {
             &sync_mutex,
             &is_closed,
             &terminal_token,
+            &terminal_error,
             &server_error_tx,
             Arc::clone(&landing_zone),
             Arc::clone(&oneshot_map),
@@ -615,6 +672,7 @@ mod tests {
         assert_eq!(landing_zone.len(), 1);
         assert!(!is_closed.load(Ordering::Relaxed));
         assert!(!terminal_token.is_cancelled());
+        assert!(terminal_error.get().is_none());
 
         drop(failure);
         drop(map_guard);

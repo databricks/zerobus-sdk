@@ -6,9 +6,9 @@ import (
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
 )
 
-// Error is the error type returned by SDK and Stream operations. It wraps the
-// underlying cause and reports whether reconnecting or retrying the operation
-// could succeed.
+// Error is the error type returned by SDK, Stream and UnaryClient operations.
+// It wraps the underlying cause and reports whether reconnecting or retrying
+// the operation could succeed.
 //
 // Not every error returned by the SDK is an *Error; wrapped standard-library
 // and context errors also flow through. Use errors.As to test for it, or the
@@ -22,7 +22,8 @@ import (
 //	    }
 //	}
 type Error struct {
-	// Op is the SDK operation that failed (e.g. "CreateStream", "Flush").
+	// Op is the SDK operation that failed (e.g. "CreateStream", "Flush",
+	// "IngestRecords").
 	Op string
 	// cause is the underlying error.
 	cause error

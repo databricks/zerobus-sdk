@@ -11,6 +11,8 @@ The Databricks Zerobus Ingest SDK for TypeScript provides a high-performance cli
   - [Choose Your Serialization Format](#choose-your-serialization-format)
   - [Option 1: Using JSON (Quick Start)](#option-1-using-json-quick-start)
   - [Option 2: Using Protocol Buffers (Default, Recommended)](#option-2-using-protocol-buffers-default-recommended)
+  - [Option 3: Using Avro (Beta)](#option-3-using-avro-beta)
+  - [Option 4: Using Arrow Flight](#option-4-using-arrow-flight)
 - [Usage Examples](#usage-examples)
 - [Authentication](#authentication)
 - [Configuration](#configuration)
@@ -32,6 +34,7 @@ The Databricks Zerobus Ingest SDK for TypeScript provides a high-performance cli
 - **Type widening**: Accept high-level types (plain objects, protobuf messages) or low-level types (strings, buffers) - automatically handles serialization
 - **Batch ingestion**: Ingest multiple records with a single acknowledgment for higher throughput
 - **OAuth 2.0 authentication**: Secure authentication with client credentials
+- **Personal access token authentication** *(Private Preview)*: Authenticate with a Databricks personal access token via `createStreamWithPersonalAccessToken()`; requires server-side enablement and is not available for Arrow Flight streams yet. See [Personal access token](#personal-access-token-private-preview)
 - **TypeScript support**: Full type definitions for excellent IDE support
 - **Cross-platform**: Supports Linux, macOS, and Windows
 
@@ -44,7 +47,7 @@ The Databricks Zerobus Ingest SDK for TypeScript provides a high-performance cli
 
 ### Source Build Requirements
 
-- **Rust toolchain**: 1.70 or higher - [Install Rust](https://rustup.rs/)
+- **Rust toolchain**: 1.70 or higher (1.88 or higher for the Avro and VARIANT features) - [Install Rust](https://rustup.rs/)
 - **Cargo**: Included with Rust
 - Platform C/C++ build tools
 
@@ -525,6 +528,83 @@ a `number` selects `int` and a `BigInt` selects `long`; a same-type union such a
 `["float","double"]` takes the wrapped form `{ double: 1.5 }`. See the
 [Avro examples](examples/avro/README.md) for the full set of conventions.
 
+### Option 4: Using Arrow Flight
+
+`createArrowStream` accepts a table name and exactly one of these schema inputs:
+
+- `schemaFields`: an array of fields using `ArrowDataType` values for scalar types.
+  An unknown `dataType` is rejected.
+- `arrowSchema`: an `apache-arrow` `Schema`, including nested types. Install the optional
+  peer with `npm install apache-arrow` to use this input.
+- `schemaIpc`: a `Buffer` containing a schema-only Arrow IPC stream. No Arrow peer
+  is needed to pass already-serialized IPC bytes.
+
+For TypeScript annotations, use `ArrowTableProperties` with `schemaFields`, or
+`ArrowSchemaTableProperties` with exactly one of `arrowSchema` and `schemaIpc`.
+
+Use the same schema to construct every batch, and pass its IPC stream bytes to
+`ingestBatch`. The SDK requires the batch and stream schemas to be equal, including
+names, nullability, and metadata. The wrapper does not change the schema. See the
+[runnable nested example](examples/arrow/nested.ts) for struct, list, and map batches.
+
+The [type mappings](../README.md#type-mappings) table lists the canonical Arrow type for
+each Delta type. For compatibility with the target table:
+
+- Field order and nullability must match at every level. Apache Arrow JS `Field`
+  defaults to non-nullable, so pass `true` explicitly where the table is nullable.
+- A missing nullable top-level column is filled with nulls; missing nested fields are
+  rejected. Each list's child field must be named `item`.
+- Maps must have `keysSorted: false` and a non-nullable entries struct with a
+  non-nullable key and the table's value nullability. Map entry and key/value field
+  names can differ from the `entries`, `keys` and `values` names in that table.
+- The server also accepts `Utf8` for `LargeUtf8` and `Binary` for `LargeBinary` fields,
+  including VARIANT children, and converts them. Extra field
+  metadata is rejected except `ARROW:extension:name` and `ARROW:extension:metadata`,
+  such as the `arrow.parquet.variant` extension marker.
+
+A Delta `VARIANT` has the Arrow shape `Struct<metadata: Binary, value: Binary>` in that
+order, with non-nullable children. The enclosing field can be nullable when the table
+allows it. `buildVariantColumn` encodes an array of JSON texts into that column in one
+native call, and `variantStructType` returns the exact `Struct` type for the schema field:
+
+```typescript
+import * as arrow from 'apache-arrow';
+import { buildVariantColumn, variantStructType } from '@databricks/zerobus-ingest-sdk';
+
+const device = arrow.vectorFromArray(['s1', 's2', 's3'], new arrow.Utf8());
+const schema = new arrow.Schema([
+  new arrow.Field('device', new arrow.Utf8(), true),
+  // Cast to your apache-arrow types; the SDK's declarations cannot name them for you.
+  new arrow.Field('event', variantStructType(arrow) as unknown as arrow.Struct, true),
+]);
+
+// Pass your apache-arrow module so the column combines with your own makeData/RecordBatch.
+const event = buildVariantColumn(['{"order":{"id":42,"total":4.5}}', null, 'null'], arrow);
+const data = arrow.makeData({
+  type: new arrow.Struct(schema.fields),
+  length: 3,
+  children: [device.data[0], event.data[0] as unknown as arrow.Data],
+});
+```
+
+Each entry is JSON text (as produced by `JSON.stringify`) or null/undefined for a SQL
+NULL; a variant null is the JSON text `null` (the JS string `'null'`). Invalid JSON throws an error naming the
+row index. Numbers follow parquet-variant: integers take the narrowest of i8/i16/i32/i64
+that fits, any fraction or exponent becomes a double — never a decimal, unlike Databricks
+SQL `parse_json` — integers outside the signed 64-bit range become doubles, and duplicate
+JSON object keys are last-wins.
+
+The call runs synchronously on the JS thread: roughly 2.4 µs per row for small objects
+and 49 µs per row for 2.5 KB objects. Both helpers require your apache-arrow module as
+`arrowModule`: the column must come from the same module copy as the `makeData` and
+`RecordBatch` it goes into. A column from a different copy (an ESM import is separate from
+a CommonJS `require`) produces a malformed batch IPC, which the server reports as arrow-rs
+"refers to node not found in schema".
+
+These helpers are built with the `variant` Cargo feature. Published binaries and
+`npm run build:all` include it; enable it in a source build with `npm run build:variant`.
+See the [variant example](examples/arrow/variant.ts).
+
 ## Usage Examples
 
 The source repository contains complete, runnable examples in `examples/`.
@@ -546,6 +626,10 @@ export ZEROBUS_TABLE_NAME="main.default.air_quality"
 # Run JSON examples
 npm run example:json:single
 npm run example:json:batch
+
+# Personal access token example (Private Preview); reads DATABRICKS_TOKEN instead of the client ID and secret
+export DATABRICKS_TOKEN="your-personal-access-token"
+npm run example:json:pat
 
 # For Protocol Buffers, generate TypeScript code and descriptor
 npm run build:proto
@@ -616,7 +700,7 @@ See `examples/json/batch.ts` and `examples/proto/batch.ts` for batch ingestion e
 
 ## Authentication
 
-The SDK uses OAuth 2.0 Client Credentials for authentication:
+By default, the SDK uses OAuth 2.0 Client Credentials for authentication:
 
 ```typescript
 import { ZerobusSdk } from '@databricks/zerobus-ingest-sdk';
@@ -636,9 +720,77 @@ The SDK automatically fetches access tokens and includes these headers:
 - `"authorization": "Bearer <oauth_token>"` - Obtained via OAuth 2.0 Client Credentials flow
 - `"x-databricks-zerobus-table-name": "<table_name>"` - The fully qualified table name
 
+### Personal access token (Private Preview)
+
+> **Private Preview.** PAT authentication for Zerobus requires server-side
+> enablement and the `pat-auth` Cargo feature. Published npm binaries and
+> `npm run build:all` include it. A source build can enable it with
+> `npm run build -- --features pat-auth`; the default `npm run build` leaves it off
+> and the method reports that the feature is required.
+
+Use `createStreamWithPersonalAccessToken()` to authenticate with a Databricks personal
+access token (PAT). Create the PAT with the `zerobus` API scope in the workspace that the
+Zerobus endpoint belongs to. The SDK sends it as a bearer token when it creates or recovers
+a stream. It does not exchange, cache, or refresh the token. Once the token expires or is
+revoked, the SDK does not retry the authentication failure: stream creation rejects, or the
+stream fails during recovery.
+
+The method takes the same table properties and options as `createStream()`, so it works
+with JSON, Protocol Buffers, and Avro streams, and `recreateStream()` reuses the token.
+Arrow Flight streams (`createArrowStream()`) do not support it yet. `ZerobusSdk` still
+needs the workspace URL, but PAT authentication does not use it.
+
+```typescript
+const stream = await sdk.createStreamWithPersonalAccessToken(
+    tableProperties,
+    process.env.DATABRICKS_TOKEN!,
+    options
+);
+for (const record of records) {
+    await stream.ingestRecordOffset(record); // queue only; do not wait per record
+}
+await stream.flush(); // wait once for all pending acknowledgments
+await stream.close();
+```
+
+An empty or whitespace-only token is rejected before the SDK connects, and the SDK does
+not trim the token. The token stays in the native layer, never passing through a
+JavaScript callback, and the SDK leaves it out of its error messages.
+
+See [`examples/json/pat.ts`](examples/json/pat.ts) for a complete example.
+
+#### Rotating a personal access token
+
+The SDK cannot refresh a PAT, and `recreateStream()` reuses the original token. After an
+authentication failure, replay a terminally failed JSON stream with a new PAT. Here `failed`
+is the failed stream, `tableProperties` and `options` are the values used to create it
+(including `recordType: RecordType.Json`), and `newToken` is the replacement PAT. Read the
+batches before calling `failed.close()`, which releases the native handle either way and
+can reject with the failure that was just handled.
+
+```typescript
+const batches = await failed.getUnackedBatches();
+const next = await sdk.createStreamWithPersonalAccessToken(tableProperties, newToken, options);
+for (const batch of batches) {
+    await next.ingestRecordsOffset(batch.map((record) => record.toString('utf8')));
+}
+await next.flush();
+try {
+    await failed.close();
+} catch (closeError) {
+    console.error('Failed stream released:', closeError);
+}
+```
+
+JSON records are returned as UTF-8 Buffers and must be converted back to strings before
+replay. For protobuf and Avro streams, pass each batch of Buffers directly to
+`ingestRecordsOffset()` instead. Keep `next` open for further ingestion and close it when
+done. Unacknowledged records may already have reached the server, so replay can duplicate
+them.
+
 ### Custom Authentication
 
-Beyond OAuth, you can use custom headers for Personal Access Tokens (PAT) or other auth methods:
+For other authentication methods, supply custom headers:
 
 ```typescript
 const stream = await sdk.createStream(
@@ -661,6 +813,37 @@ const stream = await sdk.createStream(
 
 **Note:** The SDK automatically adds the `user-agent` header if not provided.
 
+### OAuth Tokens for Other Clients
+
+`getToken()` mints the same table-scoped OAuth token the SDK uses for its streams and resolves to an `OAuthToken` with `accessToken` and `expiresAt` (a `Date`, or `undefined` if the server reported no lifetime). Use it to authenticate clients of Zerobus' other [API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols), such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints a new token, so call it from the client's refresh hook.
+
+For example, a [KafkaJS](https://kafka.js.org/) producer writing to Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka) can authenticate with SASL/OAUTHBEARER. KafkaJS asks for a token on every broker connection, so the provider reuses one until a minute before it expires:
+
+```typescript
+import { Kafka } from 'kafkajs';
+import { getToken, OAuthToken } from '@databricks/zerobus-ingest-sdk';
+
+let token: OAuthToken | undefined;
+
+async function zerobusToken(): Promise<string> {
+  if (!token?.expiresAt || token.expiresAt.getTime() - Date.now() < 60_000) {
+    token = await getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
+  }
+  return token.accessToken;
+}
+
+const kafka = new Kafka({
+  brokers: [bootstrapServer],
+  ssl: true,
+  sasl: {
+    mechanism: 'oauthbearer',
+    oauthBearerProvider: async () => ({ value: await zerobusToken() }),
+  },
+});
+```
+
+See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id) for the workspace URL and workspace ID, and the Zerobus Kafka documentation linked above for the rest of the producer setup.
+
 ## Configuration
 
 ### Stream Configuration Options
@@ -671,7 +854,7 @@ const stream = await sdk.createStream(
 | `maxInflightRequests` | 1,000,000 | Maximum number of unacknowledged requests |
 | `recovery` | true | Enable automatic stream recovery |
 | `recoveryTimeoutMs` | 15,000 | Timeout for recovery operations (ms) |
-| `recoveryBackoffMs` | 2,000 | Delay between recovery attempts (ms) |
+| `recoveryBackoffMs` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `recoveryRetries` | 4 | Maximum number of recovery attempts |
 | `flushTimeoutMs` | 300,000 | Timeout for flush operations (ms) |
 | `serverLackOfAckTimeoutMs` | 60,000 | Server acknowledgment timeout (ms) |
@@ -745,6 +928,8 @@ const descriptorBase64 = loadDescriptorProto({
 
 The SDK includes automatic recovery for transient failures (enabled by default with `recovery: true`). `getUnackedBatches()` and `recreateStream()` succeed only after a terminal native-stream failure, which already closes the stream. An enqueue failure leaves the wrapper active, so those calls reject; rethrow the original error. Do not call `stream.close()` before `recreateStream()`, because close releases the native handle.
 
+Thrown errors now carry retryability. A rejected SDK call is a `ZerobusSdkError` (an `Error` with an optional `isRetryable`): `true` for a transient failure, `false` for a terminal one (an authentication or invalid-argument error), and `undefined` for an error the binding raises before the call reaches the core (an argument or payload-shape check). Read it to decide whether recovery is worthwhile: `recreateStream()` can help a transient failure, but a terminal one (`isRetryable: false`) needs a fix, not a retry. A stream that has failed rejects later ingests with that failure's own `isRetryable`, so don't repeat the call on it: recover a transient failure with `recreateStream()`, and fix the cause of a terminal one (`isRetryable: false`) first.
+
 ```typescript
 let replacement;
 try {
@@ -778,9 +963,14 @@ try {
 }
 ```
 
+For a complete, unit-tested recover-and-replay helper that reads `isRetryable`, recovers a
+failed stream on a fresh one, and re-sends the records the loop never reached, see
+[`examples/json/recovery.ts`](examples/json/recovery.ts).
+
 **Best Practices:**
 - **Rely on automatic recovery** (default): The SDK will automatically retry transient failures
 - **Use `recreateStream()` for permanent failures**: Automatically recovers all unacknowledged batches
+  - In PAT mode, an authentication failure is not recoverable with `recreateStream()`; see [Rotating a personal access token](#rotating-a-personal-access-token)
 - **Use `getUnackedRecords()` for inspection only**: Primarily for debugging or understanding failed records
 - Always close streams in a `finally` block to ensure proper cleanup
 
@@ -827,6 +1017,30 @@ Creates a new ingestion stream using OAuth 2.0 Client Credentials authentication
 
 Automatically includes these headers:
 - `"authorization": "Bearer <oauth_token>"` (fetched via OAuth 2.0 Client Credentials flow)
+- `"x-databricks-zerobus-table-name": "<table_name>"`
+
+Returns a `ZerobusStream` instance.
+
+---
+
+```typescript
+async createStreamWithPersonalAccessToken(
+    tableProperties: TableProperties,
+    token: string,
+    options?: StreamConfigurationOptions
+): Promise<ZerobusStream>
+```
+
+*(Private Preview; requires server-side enablement.)* Creates a new ingestion stream
+authenticated with a Databricks personal access token created with the `zerobus` API scope.
+`tableProperties` and `options` work as for `createStream()`. The SDK sends the token as a
+bearer token and never refreshes it, so once it expires or is revoked, the SDK does not
+retry the authentication failure: stream creation rejects, or the stream fails during
+recovery. An empty or whitespace-only token is rejected before connecting. Not available for Arrow Flight streams. See
+[Personal access token](#personal-access-token-private-preview).
+
+Automatically includes these headers:
+- `"authorization": "Bearer <token>"`
 - `"x-databricks-zerobus-table-name": "<table_name>"`
 
 Returns a `ZerobusStream` instance.
@@ -1025,9 +1239,11 @@ Returns unacknowledged record payloads as a flat array for inspection purposes.
 **Important:** This can only be called after a terminal stream failure. Do not call
 `stream.close()` first: the TypeScript wrapper releases the underlying stream handle on close.
 
-**Returns:** Array of Buffer containing the raw record payloads
+**Returns:** Array of Buffers containing the raw record payloads. JSON Buffers contain UTF-8
+strings; convert them back to strings for replay. Protobuf and Avro Buffers can be replayed
+directly.
 
-**Use case:** For inspecting unacknowledged individual records when using `ingestRecord()`. **Note:** This method is primarily for debugging and inspection. For recovery, use `recreateStream()` (recommended) or automatic recovery (default).
+**Use case:** For inspecting unacknowledged individual records when using `ingestRecord()`. For recovery, use `recreateStream()` or automatic recovery (default); for PAT rotation, see [Rotating a personal access token](#rotating-a-personal-access-token).
 
 ---
 
@@ -1040,9 +1256,11 @@ Returns unacknowledged records grouped by their original batches for inspection 
 **Important:** This can only be called after a terminal stream failure. Do not call
 `stream.close()` first: the TypeScript wrapper releases the underlying stream handle on close.
 
-**Returns:** Array of arrays, where each inner array represents a batch of records as Buffers
+**Returns:** Array of arrays, where each inner array represents a batch of records as Buffers.
+JSON Buffers contain UTF-8 strings; convert them back to strings for replay. Protobuf and Avro
+Buffers can be replayed directly.
 
-**Use case:** For inspecting unacknowledged batches when using `ingestRecords()`. Preserves the original batch structure. **Note:** This method is primarily for debugging and inspection. For recovery, use `recreateStream()` (recommended) or automatic recovery (default).
+**Use case:** For inspecting unacknowledged batches when using `ingestRecords()`. Preserves the original batch structure. For recovery, use `recreateStream()` or automatic recovery (default); for PAT rotation, see [Rotating a personal access token](#rotating-a-personal-access-token).
 
 **Example:**
 ```typescript

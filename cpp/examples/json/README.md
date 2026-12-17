@@ -12,6 +12,9 @@ Databricks Delta tables using the Zerobus C++ SDK.
 - [Batch Example](#batch-example)
   - [Running the Example](#running-the-example-1)
   - [Code Highlights](#code-highlights-1)
+- [Personal Access Token Example (Private Preview)](#personal-access-token-example-private-preview)
+  - [Running the Example](#running-the-example-2)
+  - [Code Highlights](#code-highlights-2)
 - [Adapting for Your Custom Table](#adapting-for-your-custom-table)
 
 ## Overview
@@ -31,8 +34,11 @@ table's columns by name.
 - **`batch.cpp`** — ingest multiple records at once using
   `ingest_json_records()`, with an async ack callback and a custom
   `HeadersProvider` (shown commented out)
+- **`pat.cpp`** *(Private Preview)* — ingest records one at a time on a stream
+  authenticated with a personal access token; needs the SDK built with
+  `-DZEROBUS_PAT_AUTH=ON` to run
 
-Both open a JSON stream by setting `StreamOptions::record_type` to
+All three open a JSON stream by setting `StreamOptions::record_type` to
 `RecordType::Json` and leaving `TableProperties::descriptor_proto` empty.
 
 ## Single-Record Example
@@ -180,18 +186,89 @@ options.callback_wait_policy = zerobus::CallbackWaitPolicy::forever();
 Both handlers are `noexcept` (an escaping exception calls `std::terminate`), run
 serialized on another thread (synchronize shared state — the example uses
 `std::atomic`), and must not call back into the `Stream`. `forever()` makes
-`close()` wait for every in-flight callback, so none can touch captured state
-after it goes out of scope. See
+sure `close()` delivers every queued ack before it returns. After `close()`
+returns, no callback touches captured state. See
 [`ack_callback.hpp`](../../include/zerobus/ack_callback.hpp) for the full
 contract.
 
 **Custom authentication.** Instead of OAuth client credentials, implement
 `HeadersProvider` and pass it to the `create_stream()` overload that takes one
-(shown commented out in `batch.cpp`). `get_headers()` returns the headers the
-endpoint expects — at minimum an `authorization` bearer token and
-`x-databricks-zerobus-table-name`. When a provider supplies auth,
+(shown commented out in `batch.cpp`). `get_headers()` returns the headers your
+endpoint needs to authenticate the request, usually an `authorization` bearer
+token. With a custom provider the SDK adds neither `authorization` nor
+`x-databricks-zerobus-table-name` on these gRPC streams, so return the
+table-name header too when the endpoint needs it, as the built-in providers do
+for the Databricks endpoint. On Arrow Flight streams (`create_arrow_stream`)
+the SDK sets the table-name header itself and ignores the provider's value.
+When a provider supplies auth,
 `unity_catalog_url()` is optional on the builder. See
 [`headers_provider.hpp`](../../include/zerobus/headers_provider.hpp).
+
+## Personal Access Token Example (Private Preview)
+
+PAT authentication for Zerobus requires server-side enablement, and the SDK
+must be built with `-DZEROBUS_PAT_AUTH=ON` (`make build PAT_AUTH=ON` from
+`cpp/`); see [Personal access
+token](../../README.md#personal-access-token-private-preview). `pat.cpp` builds
+without the option too, but then stream creation fails with:
+
+```
+Zerobus error: personal access token authentication (Private Preview) is not enabled in this build of the Zerobus C++ SDK; configure it with -DZEROBUS_PAT_AUTH=ON (retryable=false)
+```
+
+### Running the Example
+
+1. Export `ZEROBUS_SERVER_ENDPOINT` and `ZEROBUS_TABLE_NAME` (see
+   [Prerequisites](../README.md#prerequisites)), plus `DATABRICKS_TOKEN`: a
+   personal access token created with the `zerobus` API scope in the workspace
+   that the Zerobus endpoint belongs to. The client ID and secret and the
+   workspace URL are not needed. The user who owns the PAT needs the same Unity
+   Catalog grants on the table as the service principal (`USE CATALOG`,
+   `USE SCHEMA`, `SELECT`, `MODIFY`).
+   ```bash
+   export ZEROBUS_SERVER_ENDPOINT="<your-zerobus-server-endpoint>"
+   export ZEROBUS_TABLE_NAME="catalog.schema.orders"
+   export DATABRICKS_TOKEN="<your-personal-access-token>"
+   ```
+
+2. Run:
+   ```bash
+   ./build/examples/json_pat
+   ```
+
+**Expected output:**
+```
+Record 1 queued with offset ID: 0
+Record 2 queued with offset ID: 1
+Record 3 queued with offset ID: 2
+Record 4 queued with offset ID: 3
+Record 5 queued with offset ID: 4
+All records acknowledged. Stream closed successfully.
+```
+
+### Code Highlights
+
+```cpp
+zerobus::Sdk sdk = zerobus::Sdk::builder()
+                       .endpoint(server_endpoint)   // no unity_catalog_url()
+                       .build();
+
+zerobus::StreamOptions options;
+options.record_type = zerobus::RecordType::Json;
+
+zerobus::Stream stream =
+    sdk.create_stream(props, zerobus::PersonalAccessToken{token}, options);
+for (int id = 1; id <= kNumRecords; ++id) {
+  stream.ingest_json_record(make_order_json(id, now));   // queue only
+}
+stream.flush();   // wait once for all acks
+stream.close();
+```
+
+The SDK sends the token as a bearer token and does not refresh it: once it
+expires or is revoked, creating or recovering the stream fails with a
+non-retryable `ZerobusException`. Arrow Flight streams do not support PAT
+authentication yet.
 
 ## Adapting for Your Custom Table
 

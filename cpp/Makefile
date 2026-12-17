@@ -28,6 +28,20 @@ SANITIZE_FLAG += -DCMAKE_C_COMPILER=$(CLANG_CC) -DCMAKE_CXX_COMPILER=$(CLANG_CXX
 	-DZEROBUS_RUST_NIGHTLY_TOOLCHAIN=$(RUST_NIGHTLY_TOOLCHAIN)
 endif
 
+# Personal access token auth (Private Preview), off by default, e.g.
+# `make test PAT_AUTH=ON`. Always passed so that a later run without it turns
+# the option back off in the same build dir. build-ffi then builds the FFI with
+# its pat-auth feature into the target dir that CMake's ON build links from
+# (see BuildRustFfi.cmake); release-cpp.yml carries the same feature.
+PAT_AUTH ?= OFF
+ifeq ($(PAT_AUTH),ON)
+PAT_AUTH_FLAG := -DZEROBUS_PAT_AUTH=ON
+FFI_CARGO_FLAGS := --target-dir ../target/pat-auth --features pat-auth
+else
+PAT_AUTH_FLAG := -DZEROBUS_PAT_AUTH=OFF
+FFI_CARGO_FLAGS :=
+endif
+
 # All hand-written C++ sources (excludes the CMake build tree and fetched deps).
 SOURCES := $(shell find include src tests examples -name '*.cpp' -o -name '*.hpp' 2>/dev/null)
 
@@ -47,16 +61,18 @@ help:
 	@echo ""
 	@echo "  Add SANITIZE=address (or thread/undefined) to build+test with a sanitizer,"
 	@echo "  e.g. 'make test SANITIZE=address'."
+	@echo "  Add PAT_AUTH=ON to enable personal access token auth (Private Preview),"
+	@echo "  e.g. 'make test PAT_AUTH=ON'."
 
 configure:
-	cmake -S . -B $(BUILD_DIR) -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DCMAKE_EXPORT_COMPILE_COMMANDS=ON $(SANITIZE_FLAG)
+	cmake -S . -B $(BUILD_DIR) -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DCMAKE_EXPORT_COMPILE_COMMANDS=ON $(SANITIZE_FLAG) $(PAT_AUTH_FLAG)
 
 build: configure
 	cmake --build $(BUILD_DIR) -j $(JOBS)
 
 # Build just the Rust FFI static library (cargo build --release in rust/ffi).
 build-ffi:
-	cd ../rust/ffi && cargo build --release
+	cd ../rust/ffi && cargo build --release $(FFI_CARGO_FLAGS)
 
 test: build
 	cd $(BUILD_DIR) && ctest --output-on-failure

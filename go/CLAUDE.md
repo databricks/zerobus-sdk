@@ -28,6 +28,7 @@ go/
 ├── ffi.go           # cgo bindings — calls C functions from zerobus.h
 ├── arrow_ffi.go     # Arrow Flight cgo bindings
 ├── arrow_stream.go  # Arrow stream public API
+├── pat.go           # PAT auth API and cgo binding (zerobus_pat build tag only)
 ├── ack.go           # Acknowledgment types
 ├── errors.go        # ZerobusError
 ├── types.go         # Configuration types
@@ -50,9 +51,24 @@ Run from `go/`:
 - `make build` — Build Rust FFI lib + Go SDK
 - `make build-rust` — Build only Rust FFI layer
 - `make build-go` — Build Rust FFI (via `build-rust`) then the Go SDK
-- `make test` — Run tests
+- `make test` — Run Rust tests, then Go tests without and with the `zerobus_pat` tag
+- `make test-go-pat` — Run only the Go tests with the `zerobus_pat` tag
 - `make lint` — go vet + cargo clippy
 - `make fmt` — gofmt + cargo fmt
+
+Go builds, lints, and tests the FFI with the `eos` and `pat-auth` Cargo features.
+
+## PAT auth build tag
+
+PAT auth (Private Preview) is opt-in: `pat.go`, the PAT tests, and `examples/json/pat`
+build only with `-tags zerobus_pat`. cgo links the C wrapper of every FFI function a
+compiled file calls, so an untagged build must never call a `pat-auth`-only symbol, or
+OAuth-only programs stop linking against an archive built without `pat-auth`. Keep such
+calls in `//go:build zerobus_pat` files; CI fails if an untagged file names
+`zerobus_sdk_create_stream_with_pat`. cgo preambles are per file, so `pat.go` declares
+the extern with `void*` for the SDK handle, options, and result, and uses the `cResult`
+alias from `ffi.go`, instead of redeclaring `ffi.go`'s structs. Builds with the tag need
+an archive built with `pat-auth` (`go generate` or `make build-rust`).
 
 ## FFI boundary: cgo + static linking
 
@@ -63,6 +79,7 @@ This is the most memory-management-sensitive wrapper. Key considerations:
 - **Opaque pointers**: Go holds `unsafe.Pointer` to Rust-allocated `CZerobusSdk` / `CZerobusStream`. Rust owns the memory.
 - **Explicit free required**: `zerobus_sdk_free()`, `zerobus_stream_free()`, `zerobus_arrow_stream_free()`.
 - **Finalizers**: Both `ZerobusSdk` and `ZerobusStream` register `runtime.SetFinalizer` for GC-triggered cleanup, but explicit `Free()`/`Close()` is preferred for deterministic resource release.
+- **`runtime.KeepAlive`**: a method that reads `s.ptr` (or `st.ptr`) and passes it to an FFI call must call `runtime.KeepAlive` on the receiver after the call. Otherwise the receiver is unreachable during the call, and its finalizer can free the native object while Rust still uses it. Never store a native pointer apart from its owner (as `RecordAck` once did); hold the owner instead.
 - **Error strings**: C-allocated error messages (`CResult.error_message`) must be freed via `zerobus_free_error_message()` after converting to Go string with `C.GoString()`.
 
 ### Memory pinning (critical)
@@ -77,6 +94,9 @@ Go's GC can relocate heap objects. When passing Go memory to C:
 
 When using custom `HeadersProvider` (instead of default OAuth):
 - A `cgo.Handle` wraps the Go interface value and prevents GC collection.
+- The handle stays a `C.uintptr_t` on the Go side. Only the C stubs in the cgo preambles
+  convert it to and from the FFI's `void* user_data`: a handle held in a pointer-typed Go
+  variable can make the runtime throw `invalid pointer found on stack`.
 - The handle is passed to the FFI as `user_data`, and its **ownership is handed to
   the FFI** along with a `free_user_data` destroy callback (`goFreeHeadersProvider`).
   The FFI invokes it exactly once on every path — on success after any in-flight
@@ -87,6 +107,18 @@ When using custom `HeadersProvider` (instead of default OAuth):
 - This replaces the older per-stream handle registry: freeing the handle on `close()`
   could race a recovery `get_headers` still running on a worker thread (use-after-free).
 - Leaking a handle leaks the Go `HeadersProvider` object and any resources it holds.
+- `CreateStreamWithFederatedToken` / `CreateArrowStreamWithFederatedToken` follow the same
+  contract: each create wraps the `*FederatedToken` in a new `cgo.Handle`, and the FFI releases
+  it via `goFreeIdpTokenSupplier`.
+- Everything a callback hands the FFI to free is allocated by the FFI: strings
+  (`CIdpToken`, `CHeader` keys and values, error messages) with `ffiCString` /
+  `ffiErrorCString` (`zerobus_alloc_cstring`), and the header array with
+  `zerobus_alloc_header_array`. Never `C.CString` or `C.malloc`: on Windows the two
+  heaps can differ. `ffiCString` returns nil for a NUL byte, which is an error, not a
+  truncated value. A header error message must never be nil (nil reads as success), so use
+  `ffiErrorCString`.
+- Both callbacks recover panics (`callHeadersProvider`, `callIdpTokenSupplier`), so
+  none unwinds into Rust.
 
 ### Arrow batch cleanup
 
@@ -122,7 +154,7 @@ Go SDK is safe for concurrent use from multiple goroutines. Internal synchroniza
 ## Release
 
 - Version source: git tag only (no version file in Go).
-- Dispatch `release-go.yml` (`workflow_dispatch`) on the version-bump branch. It builds FFI archives from `rust/` and uploads `go-lib-*` artifacts; it does not create a tag, and pushing `go/v*` does not start it. Commit the `.a` files into `go/lib/` on that branch, merge, then create the signed `go/v<semver>` tag once on the merge commit.
+- Dispatch `release-go.yml` (`workflow_dispatch`) on the version-bump branch. It builds FFI archives from `rust/` with `eos` and `pat-auth` and uploads `go-lib-*` artifacts; it does not create a tag, and pushing `go/v*` does not start it. Commit the `.a` files into `go/lib/` on that branch, merge, then create the signed `go/v<semver>` tag once on the merge commit.
 - Go modules resolve via git (pkg.go.dev needs no registry upload). The tagged commit is the module, so `go/lib/` must already be in git before the tag. Never move a `go/v*` tag (Go checksum database).
 - The publisher Go job scans and uploads `go-libs-scanned`. It is not the source of the tagged libs and does not cut a GitHub Release.
 - Do not wait on an `ffi/v*` GitHub Release. That release is for C++/FFI consumers; Go rebuilds FFI from `rust/` on the version-bump branch.

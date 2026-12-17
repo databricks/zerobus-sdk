@@ -182,6 +182,32 @@ func TestTokenCacheInvalidateForcesMintOnNextCall(t *testing.T) {
 	}
 }
 
+func TestTokenCacheInvalidateTokenDropsOnlyThatToken(t *testing.T) {
+	c := newTokenCache()
+	var calls atomic.Int64
+	mint := func(_ context.Context, _ mintReason) (fetchedToken, error) {
+		return fetchedToken{token: fmt.Sprintf("tok-%d", calls.Add(1)), expiresIn: dur(3600)}, nil
+	}
+
+	getOrFetch(t, c, "id", "secret", "c.s.t", mint) // tok-1
+	c.invalidateToken("id", "secret", "c.s.t", "", "tok-1")
+	getOrFetch(t, c, "id", "secret", "c.s.t", mint) // tok-2
+
+	// A late rejection of tok-1 must keep the newer tok-2.
+	c.invalidateToken("id", "secret", "c.s.t", "", "tok-1")
+	if got := getOrFetch(t, c, "id", "secret", "c.s.t", mint); got != "tok-2" {
+		t.Fatalf("token = %q, want tok-2 kept", got)
+	}
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("want 2 mints, got %d", n)
+	}
+
+	c.invalidateToken("id", "secret", "c.s.t", "", "tok-2")
+	if got := getOrFetch(t, c, "id", "secret", "c.s.t", mint); got != "tok-3" {
+		t.Fatalf("token = %q, want a re-mint (tok-3)", got)
+	}
+}
+
 func TestTokenCacheWithinRefreshBufferRemints(t *testing.T) {
 	c := newTokenCache()
 	// A cached token past its refresh point is re-minted on the next call, and

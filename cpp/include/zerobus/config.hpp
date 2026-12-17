@@ -19,15 +19,20 @@ enum class RecordType : std::int32_t {
 };
 
 /// How long `close()` waits for the async ack-callback task to drain before
-/// giving up. A callback that outruns the wait can outlive `close()` (see
-/// `AckCallback` for the lifetime contract). Exactly one of three states holds,
-/// so the finite budget and the "wait forever" flag can never contradict:
+/// giving up. At the budget, the rest of the queued callbacks are dropped (see
+/// `AckCallback` for the lifetime contract). Exactly one of
+/// three states holds, so the finite budget and the "wait forever" flag can
+/// never contradict:
 ///
 /// - `use_default()` (the default): the finite budget baked into the FFI.
 /// - `duration(ms)`: an explicit finite budget; the task is aborted after `ms`.
-/// - `forever()`: no deadline — `close()` blocks until every in-flight callback
-///   finishes. The only policy that guarantees no callback runs after `close()`
-///   returns; the tradeoff is that a wedged callback blocks `close()`.
+/// - `forever()`: no deadline — `close()` blocks until every queued callback
+///   is delivered. The only policy that delivers them all; with the others,
+///   the rest are dropped at the budget.
+///
+/// With any policy, a successful `close()` (and the destructor) waits for a
+/// running callback with no time limit, so no callback runs after it returns
+/// and a wedged callback blocks it.
 class CallbackWaitPolicy {
  public:
   /// Use the finite budget baked into the FFI default.
@@ -81,7 +86,12 @@ struct StreamOptions {
   bool recovery = true;
   /// Total time budget for a recovery attempt.
   std::uint64_t recovery_timeout_ms = 15'000;
-  /// Backoff between recovery retries.
+  /// Base delay between stream creation and recovery retries. Each wait is this
+  /// value plus random jitter of up to the same amount, so it lies between this
+  /// value and twice this value. A longer server RetryInfo delay, or a token
+  /// endpoint's `Retry-After` after a 408 or 429 (honored up to 60 s), takes
+  /// the place of this value in both, so a 60 s delay waits 60 to 120 s. A
+  /// value of 0 retries immediately unless the server sends such a delay.
   std::uint64_t recovery_backoff_ms = 2'000;
   /// Number of recovery retries before giving up.
   std::uint32_t recovery_retries = 4;
@@ -127,7 +137,14 @@ struct ArrowStreamOptions {
   bool recovery = true;
   /// Total time budget for a recovery attempt.
   std::uint64_t recovery_timeout_ms = 15'000;
-  /// Backoff between recovery retries.
+  /// Base delay between stream creation and recovery retries. Each wait is this
+  /// value plus random jitter of up to the same amount, so it lies between this
+  /// value and twice this value. A longer server RetryInfo delay, or a token
+  /// endpoint's `Retry-After` after a 408 or 429 (honored up to 60 s), takes
+  /// the place of this value in both, so a 60 s delay waits 60 to 120 s. A
+  /// value of 0 retries immediately unless the server sends such a delay. A
+  /// server-initiated stream rotation is not a failure: its reconnect waits
+  /// only a random 0 to 250 ms, at most this value.
   std::uint64_t recovery_backoff_ms = 2'000;
   /// Number of recovery retries before giving up.
   std::uint32_t recovery_retries = 4;

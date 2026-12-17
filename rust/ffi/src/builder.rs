@@ -79,8 +79,9 @@ pub extern "C" fn zerobus_sdk_builder_endpoint(
     })
 }
 
-/// Sets the Unity Catalog URL. Optional with a custom headers provider.
-/// No-op on null.
+/// Sets the workspace URL (used for Unity Catalog and OAuth). Optional with a
+/// custom headers provider or a personal access token
+/// (`zerobus_sdk_create_stream_with_pat[_async]`). No-op on null.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_unity_catalog_url(
     builder: *mut CZerobusSdkBuilder,
@@ -178,7 +179,7 @@ pub extern "C" fn zerobus_sdk_builder_build(
         match inner.build() {
             Ok(sdk) => {
                 write_success_result(result);
-                Box::into_raw(Box::new(sdk)) as *mut CZerobusSdk
+                Arc::into_raw(Arc::new(sdk)) as *mut CZerobusSdk
             }
             Err(err) => {
                 if !result.is_null() {

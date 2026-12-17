@@ -487,25 +487,55 @@ async fn personal_access_token_resolves_to_pat_provider() {
 #[tokio::test]
 async fn empty_personal_access_token_is_rejected() {
     let sdk = test_sdk();
-    let builder = || {
-        sdk.stream_builder()
-            .table("t")
-            .personal_access_token("")
-            .json()
-    };
+    for token in ["", " ", "\t\r\n"] {
+        let builder = || {
+            sdk.stream_builder()
+                .table("t")
+                .personal_access_token(token)
+                .json()
+        };
+        // Nothing listens on the test endpoint, so a connection attempt would
+        // fail with a different error.
+        let assert_rejected = |result: ZerobusResult<()>| {
+            let Err(error) = result else {
+                panic!("{token:?} was accepted");
+            };
+            assert!(!error.is_retryable(), "{token:?}");
+            assert!(
+                matches!(&error, ZerobusError::InvalidArgument(message)
+                    if message == "personal access token must not be empty"),
+                "{token:?}: {error:?}"
+            );
+        };
 
-    assert!(matches!(
-        builder().validate(),
-        Err(ZerobusError::InvalidArgument(_))
-    ));
-    assert!(matches!(
-        builder().build().await,
-        Err(ZerobusError::InvalidArgument(_))
-    ));
-    assert!(matches!(
-        builder().multiplexed(2).validate(),
-        Err(ZerobusError::InvalidArgument(_))
-    ));
+        assert_rejected(builder().validate());
+        assert_rejected(builder().build().await.map(|_| ()));
+        assert_rejected(builder().multiplexed(2).validate());
+        assert_rejected(builder().multiplexed(2).build().await.map(|_| ()));
+    }
+}
+
+#[cfg(feature = "pat-auth")]
+#[tokio::test]
+async fn personal_access_token_with_surrounding_whitespace_is_sent_as_given() {
+    let sdk = test_sdk();
+    let token = format!(" {TEST_PAT}\t");
+    let builder = sdk
+        .stream_builder()
+        .table("t")
+        .personal_access_token(token.as_str())
+        .json();
+    builder
+        .validate()
+        .expect("a token with content is accepted");
+
+    assert_eq!(
+        resolved_headers(&builder)
+            .await
+            .get("authorization")
+            .unwrap(),
+        &format!("Bearer {token}")
+    );
 }
 
 #[cfg(feature = "pat-auth")]
@@ -859,4 +889,142 @@ async fn arrow_mux_rejects_stats_exporter() {
         mux.build_arrow().await,
         Err(ZerobusError::InvalidArgument(message)) if message == expected
     ));
+}
+
+#[test]
+fn create_retries_unset_uses_recovery_retries_for_first_open() {
+    let sdk = test_sdk();
+    let options = sdk
+        .stream_builder()
+        .table("t")
+        .oauth("a", "b")
+        .json()
+        .recovery_retries(3)
+        .grpc_options(RecordType::Json);
+    assert_eq!(options.create_retries, None);
+    assert_eq!(options.recovery_retries, 3);
+    assert_eq!(options.effective_create_retries(), 3);
+}
+
+#[test]
+fn create_retries_setter_reaches_grpc_options() {
+    let sdk = test_sdk();
+    let options = sdk
+        .stream_builder()
+        .table("t")
+        .oauth("a", "b")
+        .json()
+        .recovery_retries(4)
+        .create_retries(0)
+        .grpc_options(RecordType::Json);
+    assert_eq!(options.create_retries, Some(0));
+    assert_eq!(options.recovery_retries, 4);
+    assert_eq!(options.effective_create_retries(), 0);
+}
+
+#[cfg(feature = "arrow-flight")]
+#[test]
+fn create_retries_setter_reaches_arrow_options() {
+    use arrow_schema::{DataType, Field, Schema as ArrowSchema};
+
+    let sdk = test_sdk();
+    let schema = Arc::new(ArrowSchema::new(vec![Field::new(
+        "id",
+        DataType::Int32,
+        false,
+    )]));
+    let options = sdk
+        .stream_builder()
+        .table("t")
+        .oauth("a", "b")
+        .arrow(schema)
+        .recovery_retries(0)
+        .create_retries(2)
+        .arrow_options();
+    assert_eq!(options.create_retries, Some(2));
+    assert_eq!(options.recovery_retries, 0);
+    assert_eq!(options.effective_create_retries(), 2);
+}
+
+#[cfg(feature = "arrow-flight")]
+#[test]
+fn create_retries_unset_arrow_options_use_recovery_retries() {
+    use arrow_schema::{DataType, Field, Schema as ArrowSchema};
+
+    let sdk = test_sdk();
+    let schema = Arc::new(ArrowSchema::new(vec![Field::new(
+        "id",
+        DataType::Int32,
+        false,
+    )]));
+    let options = sdk
+        .stream_builder()
+        .table("t")
+        .oauth("a", "b")
+        .arrow(schema)
+        .recovery_retries(5)
+        .arrow_options();
+    assert_eq!(options.create_retries, None);
+    assert_eq!(options.effective_create_retries(), 5);
+}
+
+#[cfg(all(feature = "arrow-flight", feature = "pat-auth"))]
+#[tokio::test]
+async fn arrow_build_rejects_personal_access_token() {
+    let sdk = test_sdk();
+    let pat_builder = || arrow_test_builder(&sdk).personal_access_token(TEST_PAT);
+    let expected = "personal access token authentication is not supported for Arrow Flight streams: use .oauth(), .federated_auth(), or .headers_provider()";
+
+    assert!(matches!(
+        pat_builder().core.reject_pat_for_arrow(),
+        Err(ZerobusError::InvalidArgument(message)) if message == expected
+    ));
+    // The guard runs before any connection, so no server is needed.
+    assert!(matches!(
+        pat_builder().build_arrow().await,
+        Err(ZerobusError::InvalidArgument(message)) if message == expected
+    ));
+    assert!(matches!(
+        pat_builder().multiplexed(2).validate(),
+        Err(ZerobusError::InvalidArgument(message)) if message == expected
+    ));
+    assert!(matches!(
+        pat_builder().multiplexed(2).build_arrow().await,
+        Err(ZerobusError::InvalidArgument(message)) if message == expected
+    ));
+}
+
+#[cfg(all(feature = "arrow-flight", feature = "pat-auth"))]
+#[test]
+fn arrow_pat_guard_ignores_non_pat_auth_and_grpc_streams() {
+    struct StubProvider;
+    #[async_trait::async_trait]
+    impl HeadersProvider for StubProvider {
+        async fn get_headers(&self) -> crate::ZerobusResult<HashMap<&'static str, String>> {
+            Ok(HashMap::new())
+        }
+    }
+
+    let sdk = test_sdk();
+    for builder in [
+        arrow_test_builder(&sdk),
+        arrow_test_builder(&sdk).headers_provider(Arc::new(StubProvider)),
+        // A later auth call replaces the PAT.
+        arrow_test_builder(&sdk)
+            .personal_access_token(TEST_PAT)
+            .oauth("a", "b"),
+    ] {
+        assert!(builder.core.reject_pat_for_arrow().is_ok());
+        assert!(builder.validate_arrow().is_ok());
+        assert!(builder.multiplexed(2).validate().is_ok());
+    }
+
+    // The guard is Arrow-only: a PAT on a gRPC stream still validates.
+    let grpc = sdk
+        .stream_builder()
+        .table("t")
+        .personal_access_token(TEST_PAT)
+        .json();
+    assert!(grpc.validate().is_ok());
+    assert!(grpc.multiplexed(2).validate().is_ok());
 }
