@@ -23,9 +23,9 @@
 - Added `ZerobusSdkBuilder.ProducerId(string)`, which sets a producer id: the
   name of the application or component that writes the data. The SDK sends it as
   a `producer/<id>` token in the `User-Agent` header, after the SDK prefix and
-  before the application name. `Build()` throws a non-retryable
-  `ZerobusException` if the id is longer than 128 bytes after trimming or holds
-  a byte outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. `Build()` also
+  before the application name. `Build()` trims the id, then throws a
+  non-retryable `ZerobusException` if it is longer than 128 bytes or holds a
+  byte outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. `Build()` also
   throws it if a producer id is set and the application name is not ASCII. A
   `User-Agent` from a headers provider must also be ASCII. The SDK cannot check
   it, and the server drops a non-ASCII `User-Agent`. A blank value means no
