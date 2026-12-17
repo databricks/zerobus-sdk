@@ -1791,10 +1791,7 @@ mod ffi_async_tests {
         expect_offset_ok(&mut ingest.receiver, 0).await;
         assert_eq!(ingest.calls.load(Ordering::SeqCst), 1);
 
-        // With one inflight permit taken, a second C-Data ingest waits in
-        // reserve_capacity. Its array release is gated, so the abort during
-        // free parks the FFI runtime worker that drops the batch - only that
-        // worker, never this test thread.
+        // Hold the second batch release to check the free fence.
         let (gate_tx, gate_rx) = std::sync::mpsc::sync_channel::<()>(0);
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
         let batch = create_test_record_batch(schema, vec![2], vec![Some("b")]);
@@ -1807,8 +1804,6 @@ mod ffi_async_tests {
         );
         let mut second_ingest = schedule_ingest_c_data_recorded(stream, &mut second);
         assert_eq!(second_ingest.calls.load(Ordering::SeqCst), 0);
-        // The import already released the schema; the array stays pending in
-        // reserve_capacity.
         second.assert_releases(0, 1);
 
         let mut free_done = free_stream_on_thread(stream);
@@ -1838,12 +1833,9 @@ mod ffi_async_tests {
         // returns once every release has run; the callbacks may still follow.
         first.assert_releases(1, 1);
         second.assert_releases(1, 1);
-        // The second ingest waits in reserve_capacity, so its failure is the
-        // deterministic closed-stream error.
         expect_offset_err(&mut second_ingest.receiver, ZEROBUS_ERROR_STREAM_CLOSED).await;
         assert_eq!(second_ingest.calls.load(Ordering::SeqCst), 1);
 
-        // No release callback may run after free returns.
         free_sdk(sdk).await;
         first.assert_releases(1, 1);
         second.assert_releases(1, 1);
