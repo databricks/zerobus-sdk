@@ -25,6 +25,27 @@ impl ZerobusStream {
         }
     }
 
+    /// The terminal cause the supervisor published once this stream has failed, or `None`
+    /// while it is still open. `recreate_stream` uses this to surface the replacement's real
+    /// failure when a replay enqueue is masked by the generic retryable `StreamClosedError`
+    /// that `check_open` returns on a closed stream.
+    ///
+    /// `is_closed` becomes visible before the cause is published, so this waits for
+    /// `terminal_token` (which every path cancels immediately after setting `is_closed`, with
+    /// no await in between) before reading — the same hand-off `mux_lane::terminal_cause` uses.
+    /// It cannot hang: a set `is_closed` guarantees the token is already cancelled or about to
+    /// be, and a still-open stream returns `None` without awaiting.
+    pub(crate) async fn published_error(&self) -> Option<ZerobusError> {
+        if !self.is_closed.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.terminal_token.cancelled().await;
+        self.server_error_rx
+            .borrow()
+            .clone()
+            .map(Self::normalize_wait_error)
+    }
+
     /// Internal method to wait for a specific offset to be acknowledged.
     /// Used by both `flush()` and `wait_for_offset()`.
     async fn wait_for_offset_internal(
@@ -72,8 +93,13 @@ impl ZerobusStream {
                         }
                     }
                     // fail_stream sets is_closed, publishes the error, then cancels
-                    // terminal_token. This path can observe closure before the final
-                    // watch value; the mux terminal-cause hook waits on the token before reading it.
+                    // terminal_token. This path can observe closure before the final watch
+                    // value — and during recovery it still holds the transient error until a
+                    // reopen succeeds. So always wait for the token (cancelled right after
+                    // is_closed, with no await between, as the mux terminal-cause hook does),
+                    // then read, rather than returning a stale or synthetic error early. The
+                    // wait returns at once once the token is cancelled.
+                    self.terminal_token.cancelled().await;
                     if let Some(server_error) = error_rx.borrow().clone() {
                         return Err(Self::normalize_wait_error(server_error));
                     }
@@ -91,19 +117,10 @@ impl ZerobusStream {
                         // Loop continues to check new offset value.
                     }
                     _ = error_rx.changed() => {
-                        // Server error occurred, return it immediately if stream is closed.
-                        if let Some(server_error) = error_rx.borrow().clone() {
-                            if self.is_closed.load(Ordering::Relaxed) {
-                                // Re-check offset before failing, it might have been updated.
-                                let offset = *offset_receiver.borrow_and_update();
-                                if let Some(offset) = offset {
-                                    if offset >= offset_to_wait {
-                                        return Ok(());
-                                    }
-                                }
-                                return Err(Self::normalize_wait_error(server_error));
-                            }
-                        }
+                        // Loop back rather than read the watch here: during recovery it holds
+                        // a transient error, and the is_closed check at the top of the loop
+                        // waits for terminal_token before reading the cause, so it won't return
+                        // that stale error if the stream has just failed.
                     }
                 }
             }

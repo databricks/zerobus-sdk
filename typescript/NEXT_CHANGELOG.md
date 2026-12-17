@@ -33,6 +33,11 @@
   and see the README for recovery. Behavior change: cold-method errors from direct native
   `index.js` imports now carry a `ZBRETRYABLE:<0|1> ` prefix. Import from the package entry point
   for clean messages and `isRetryable`, or accept the marker in direct imports.
+- Arrow Flight supports nested Arrow types using `ArrowSchemaTableProperties` with `arrowSchema`,
+  an apache-arrow Schema, or `schemaIpc`, a schema-only IPC stream Buffer. Existing
+  `ArrowTableProperties.schemaFields` remains available for scalar types; provide exactly
+  one schema input. VARIANT uses `Struct<metadata: Binary, value: Binary>` containing
+  pre-encoded bytes.
 - Arrow Flight streams now compress IPC payloads with ZSTD by default. Leaving
   `ArrowStreamConfigurationOptions.ipcCompression` unset now means `IpcCompressionType.Zstd`
   instead of no compression. To keep sending uncompressed payloads, set it to the new
@@ -67,13 +72,24 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `flush()` and `waitForOffset()` on a failing stream now
+  reject with the stream's real error instead of a generic retryable "Stream closed" error, so
+  a terminal cause has `isRetryable: false`.
+- Behavior change (no API change): when a replayed record fails during recovery,
+  `recreateStream()` now rejects with the replacement stream's real error instead of a
+  generic retryable "Stream closed" error, so a terminal cause has `isRetryable: false`. The
+  Arrow Flight recovery path is fixed the same way.
+
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.
   Migration: stream creation now retries a token 408 or 429 instead of failing at
   once, and the error message now ends in "retry after N s" or "retry later";
   update code that matched the old message.
-
+- Unknown `schemaFields` `dataType` values now fail stream creation with an
+  invalid-argument error instead of silently becoming `Utf8`.
+  Migration: use an `ArrowDataType` value, for example `ArrowDataType.Utf8` for a
+  string column.
 - A stream that authenticates with OAuth now gives up on a token request after 30
   seconds with a retryable error, even when `recoveryTimeoutMs` is longer. A token
   endpoint that never answered previously held the attempt until `recoveryTimeoutMs`
@@ -90,6 +106,12 @@
 
 ### Documentation
 
+- Added a stream-recovery example (`examples/json/recovery.ts`) with an `ingestWithRecovery()`
+  helper that recovers a failed stream with `recreateStream()`, verified end-to-end against a
+  mock gRPC server in `test/recovery.test.ts`. A thrown error with `isRetryable` false is
+  terminal (fix the cause); a thrown retryable error means the batch is unconfirmed — some or
+  all of it may already be durable, so re-run only if your writes are idempotent. The main
+  README's Error Handling section links to it.
 - Documented the GCP workspace URL and Zerobus endpoint formats. The formats for
   AWS, Azure, and GCP now live in one [connection URL
   table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id),
@@ -109,6 +131,9 @@
 ### API Changes
 
 - Add the `ZerobusSdkError` type, an `Error` with an optional `isRetryable: boolean`, for rejections from SDK calls.
+- Added `ArrowSchemaTableProperties` and `ArrowSchemaLike`; `createArrowStream` accepts
+  `ArrowTableProperties | ArrowSchemaTableProperties`. The native `ArrowTableProperties`
+  gains `schemaIpc` and makes `schemaFields` optional at the binding level.
 - `IpcCompressionType` gains `None` (`-1`), which disables IPC compression.
 - Add `getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId)` and
   the `OAuthToken` class (`accessToken`, `expiresAt`), which `util.inspect` prints

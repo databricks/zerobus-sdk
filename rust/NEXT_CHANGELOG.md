@@ -65,6 +65,16 @@
 
 ### Bug Fixes
 
+- `flush()` and `wait_for_offset()` on a failing stream now return the stream's real error
+  instead of a generic retryable `StreamClosedError`, so a terminal cause seen while the
+  stream is closing is no longer reported as retryable.
+- `recreate_stream` and `recreate_arrow_stream` now return the replacement stream's real
+  published failure when a replayed record fails and the replacement closes before the next
+  replay enqueue. Previously that next enqueue returned the generic retryable
+  `StreamClosedError` (gRPC `check_open`, or the Arrow equivalent), masking a terminal cause
+  (such as `InvalidArgument`) as retryable — so a caller that retries on `is_retryable()` could
+  loop on a record the server keeps rejecting. Behavior change (no API change): the error
+  returned in this case changes from retryable to the real (possibly terminal) verdict.
 - OAuth token endpoint responses with HTTP 408 (Request Timeout) or 429 (Too Many
   Requests) are now retried as transient failures instead of failing immediately as a
   non-retryable `InvalidUCTokenError`. They now return the new, retryable
@@ -108,6 +118,12 @@
   drops or times out while the token response is being read, or drops before any response
   arrives. They previously failed with a non-retryable `InvalidUCTokenError`. This applies
   to stream creation, `DefaultTokenFactory::get_token`, and `schema::fetch_uc_read_token`.
+- A `TlsSettings::with_domain_name` value that isn't a DNS name or an IP
+  address, such as one with a scheme or a port, now makes stream creation fail
+  at once with a non-retryable `ZerobusError::InvalidArgument` that names the
+  value. It used to give a retryable `FailedToEstablishTlsConnectionError` with
+  no reason, or a retryable `ChannelCreationError` when the settings also loaded
+  files, so stream creation retried it until the recovery retries ran out.
 
 - Fix gRPC streams built with `recovery_retries(u32::MAX)` (or the new
   `create_retries(u32::MAX)`) in debug builds. Logging the attempt limit overflowed
@@ -141,6 +157,12 @@
 
 ### Documentation
 
+- Clarified the custom `HeadersProvider` docs: the SDK uses the returned headers,
+  subject to its metadata validation and encoding, and does not require an
+  `authorization` header. On gRPC streams (JSON, Protobuf, and Avro) the SDK does
+  not add `x-databricks-zerobus-table-name`, so a custom provider includes it when
+  the endpoint needs it; Arrow Flight streams set that header themselves and
+  ignore the provider's value.
 - Corrected the `ZerobusSdkBuilder::application_name` and `HeadersProvider`
   docs: a `user-agent` value returned by a headers provider is sent before the
   SDK value, not ignored.

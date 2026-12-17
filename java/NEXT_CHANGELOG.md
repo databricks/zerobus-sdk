@@ -15,6 +15,13 @@
 
 ### Bug Fixes
 
+- With an updated JNI library, a `TlsOptions.Builder.domainName` value that passes the Java
+  builder's checks but is not a DNS name or an IP address now fails stream creation with a
+  `NonRetriableException` that names the value. It previously gave a retryable TLS or channel
+  creation error, so stream creation retried until its retries ran out.
+- Behavior change (no API change): `flush()` and `waitForOffset()` on a failing stream now
+  throw the stream's real error instead of a generic retryable "Stream closed" error, so a
+  terminal cause throws `NonRetriableException`.
 - Behavior change (no API change): `close()` on a stream other than an Arrow Flight
   stream, persistent streams included, now throws the stream's terminal error when a
   stream failure, such as a dropped connection with `recovery(false)`, closed the stream
@@ -35,6 +42,13 @@
   Migration: `catch (ZerobusException e)` still catches this subclass. Code that retries plain `ZerobusException` but stops on `NonRetriableException` now stops for a closed stream. Recover with `recreateStream(...)` or `recreateArrowStream(...)`. For persistent streams, follow [Recovering after a failure](https://github.com/databricks/zerobus-sdk/blob/main/java/README.md#recovering-after-a-failure): resume, then send again every record after `getResumeWatermark()`.
 
 ### Documentation
+
+- Corrected the `HeadersProvider` Javadoc: the SDK uses the returned headers,
+  subject to its metadata validation and encoding, and does not require an
+  `authorization` header. On gRPC streams (JSON, protobuf, and Avro) the SDK does
+  not add `x-databricks-zerobus-table-name`, so a custom provider includes it when
+  the endpoint needs it; Arrow Flight streams set that header themselves and
+  ignore the provider's value.
 
 ### Internal Changes
 

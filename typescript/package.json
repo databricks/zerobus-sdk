@@ -75,6 +75,7 @@
     "test": "tsx --test test/unit.test.ts test/integration.test.ts",
     "test:unit": "tsx --test test/unit.test.ts",
     "test:native-ingest": "tsx --test test/native-ingest.test.ts",
+    "test:recovery": "tsx --test test/recovery.test.ts",
     "test:integration": "tsx --test test/integration.test.ts",
     "universal": "napi universal",
     "version": "napi version",
@@ -84,6 +85,7 @@
     "example:proto:single": "tsx examples/proto/single.ts",
     "example:proto:batch": "tsx examples/proto/batch.ts",
     "example:arrow": "tsx examples/arrow/batch.ts",
+    "example:arrow:nested": "tsx examples/arrow/nested.ts",
     "example:avro:single": "tsx examples/avro/single.ts",
     "example:avro:batch": "tsx examples/avro/batch.ts",
     "example:avro:types": "tsx examples/avro/all_types.ts"

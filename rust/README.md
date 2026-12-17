@@ -477,7 +477,15 @@ When a proactive refresh fails, the SDK keeps serving the still-valid cached tok
 
 For advanced use cases, you can implement the `HeadersProvider` trait to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header.
 
-> **Note:** The headers you provide must still conform to the authentication protocol expected by the Zerobus service. The default implementation, `OAuthHeadersProvider`, serves as the reference for the required headers (`authorization` and `x-databricks-zerobus-table-name`). This feature provides flexibility in *how* you source your credentials, not in changing the authentication protocol itself.
+> **Note:** The SDK uses the headers the provider returns and adds no `authorization` header
+> of its own, so return the headers your endpoint needs to authenticate the request, usually
+> `authorization`. Headers must pass gRPC metadata validation, and a `-bin` name is decoded
+> from its standard base64 value and sent as binary metadata. On gRPC streams (JSON,
+> Protobuf, and Avro) the SDK does not add `x-databricks-zerobus-table-name` either, so
+> include it when the endpoint needs it, as the built-in providers do for the Databricks
+> endpoint. On Arrow Flight streams the SDK sets that header itself and ignores the
+> provider's value. The default implementation, `OAuthHeadersProvider`, is the reference for
+> the built-in OAuth flow.
 
 **Example:**
 
@@ -642,7 +650,7 @@ let sdk = ZerobusSdk::builder()
     .build()?;
 ```
 
-Call `without_native_roots()` to trust only the CA certificates that you add. You must add at least one PEM certificate. The SDK rejects a CA entry that holds no certificate, such as a private key file. Use `with_domain_name(...)` to check the server certificate against a different domain name.
+Call `without_native_roots()` to trust only the CA certificates that you add. You must add at least one PEM certificate. The SDK rejects a CA entry that holds no certificate, such as a private key file. Use `with_domain_name(...)` to check the server certificate against a different domain name. The value is a DNS name or an IP address, without a scheme or port; anything else gives a non-retryable `ZerobusError::InvalidArgument` when a stream is opened.
 
 If the SDK cannot use a CA certificate or a client identity that you pass as PEM data, it returns `ZerobusError::InvalidArgument` with the reason. This error is not retryable, so recovery does not retry a configuration mistake.
 

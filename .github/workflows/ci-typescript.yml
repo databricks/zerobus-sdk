@@ -131,11 +131,18 @@ jobs:
       - name: Test PAT feature-off path
         run: node test/pat-feature-off.test.js
 
+      - name: Type-check without optional features
+        run: node test/wrapper-types.cjs featureless
+
       - name: Build
         run: npm run build:debug:all
 
       - name: Test
         run: npm run test:unit
+
+      - name: Test Rust binding
+        if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'
+        run: cargo test --features arrow-flight
 
       # Type-check the conformance harness (one Linux entry). It uses the testing-only
       # noTls/noAuth options, so regenerate index.d.ts with the `testing` feature first
@@ -153,6 +160,12 @@ jobs:
       - name: Test native ingest errors (testing build)
         if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'
         run: npm run test:native-ingest
+
+      # recovery.test.ts drives the recovery example against a mock gRPC server using the
+      # same testing-only noTls mock, so it runs here too.
+      - name: Test recovery example (testing build)
+        if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'
+        run: npm run test:recovery
 
       - name: Test conformance harness records
         if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'

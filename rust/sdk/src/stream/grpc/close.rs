@@ -407,6 +407,84 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn published_error_waits_for_the_failure_to_publish_its_error() {
+        let (stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        // An open stream has no published cause (returns without awaiting the token).
+        assert!(stream.published_error().await.is_none());
+
+        // fail_stream sets is_closed before it publishes the error and cancels the token, so
+        // published_error() must wait for the token rather than read a stale/None value early.
+        stream.is_closed.store(true, Ordering::Relaxed);
+        let published = stream.published_error();
+        tokio::pin!(published);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut published)
+                .await
+                .is_err()
+        );
+
+        error_tx
+            .send(Some(ZerobusError::InvalidArgument("bad record".into())))
+            .unwrap();
+        stream.terminal_token.cancel();
+
+        let cause = published
+            .await
+            .expect("the terminal cause once the token is cancelled");
+        assert!(matches!(&cause, ZerobusError::InvalidArgument(msg) if msg == "bad record"));
+        assert!(!cause.is_retryable());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn flush_waits_for_the_failure_to_publish_its_error() {
+        let (stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        stream
+            .ingest_record_offset(b"unacked".to_vec())
+            .await
+            .unwrap();
+        // fail_stream sets the closed flag before it publishes its error.
+        stream.is_closed.store(true, Ordering::Relaxed);
+        let flush = stream.flush();
+        tokio::pin!(flush);
+        assert!(tokio::time::timeout(Duration::from_millis(20), &mut flush)
+            .await
+            .is_err());
+        error_tx
+            .send(Some(ZerobusError::InvalidArgument("bad record".into())))
+            .unwrap();
+        stream.terminal_token.cancel();
+        assert!(matches!(flush.await, Err(ZerobusError::InvalidArgument(_))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn flush_returns_the_terminal_cause_not_a_stale_recovery_error() {
+        let (stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        stream
+            .ingest_record_offset(b"unacked".to_vec())
+            .await
+            .unwrap();
+        // A transient error from a recovery attempt is still in the watch when the stream
+        // then fails terminally. flush() must wait for and return the terminal cause, not the
+        // stale retryable one it would read without the wait.
+        error_tx
+            .send(Some(ZerobusError::StreamClosedError(
+                GrpcStatus::unavailable("recovering"),
+            )))
+            .unwrap();
+        stream.is_closed.store(true, Ordering::Relaxed);
+        let flush = stream.flush();
+        tokio::pin!(flush);
+        assert!(tokio::time::timeout(Duration::from_millis(20), &mut flush)
+            .await
+            .is_err());
+        error_tx
+            .send(Some(ZerobusError::InvalidArgument("bad record".into())))
+            .unwrap();
+        stream.terminal_token.cancel();
+        assert!(matches!(flush.await, Err(ZerobusError::InvalidArgument(_))));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn retried_close_after_cancelled_close_reports_unacked_records() {
         let (release_supervisor, supervisor_gate) = oneshot::channel();
         let supervisor = tokio::spawn(async move {

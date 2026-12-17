@@ -38,6 +38,13 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
+  throw the stream's real error instead of a generic retryable "Stream closed" error, so a
+  terminal cause has `IsRetryable == false`.
+- Behavior change (no API change): when a replayed record fails during recovery,
+  `RecreateStream()` now throws the replacement stream's real error instead of a generic
+  retryable "Stream closed" error, so a terminal cause has `IsRetryable == false`.
+
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.

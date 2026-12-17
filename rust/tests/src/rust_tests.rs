@@ -3,13 +3,15 @@ mod utils;
 use std::sync::Arc;
 
 use databricks_zerobus_ingest_sdk::{
-    message_descriptor, GrpcCode, NoTlsConfig, ProtoBytes, StreamType, ZerobusError, ZerobusSdk,
+    message_descriptor, GrpcCode, NoTlsConfig, ProtoBytes, StreamType, TlsSettings, ZerobusError,
+    ZerobusSdk,
 };
 use tracing::info;
 use utils::{
     advance_tokio_time_near_instant_limit, create_test_descriptor_proto,
     run_with_paused_time_watchdog, setup_tracing, BinaryHeadersProvider, CountingHeadersProvider,
-    HangingInvalidationHeadersProvider, TestCallback, TestHeadersProvider,
+    HangingInvalidationHeadersProvider, TableNameOnlyHeadersProvider, TestCallback,
+    TestHeadersProvider,
 };
 use zerobus_test_support::databricks::zerobus::RecordType as WireRecordType;
 use zerobus_test_support::grpc::{self, start_mock_server, MockResponse};
@@ -95,6 +97,50 @@ mod stream_initialization_and_basic_lifecycle_tests {
         assert_eq!(
             mock_server.get_test_bin_headers().await,
             vec![Some(b"\0\xff\r\n".to_vec())]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_stream_open_without_authorization_header_sends_provider_headers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockResponse::CreateStream {
+                    stream_id: "test_stream_1".to_string(),
+                    delay_ms: 0,
+                }],
+            )
+            .await;
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+        let mut stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TableNameOnlyHeadersProvider(
+                "provider_table_header",
+            )))
+            .json()
+            .recovery(false)
+            .build()
+            .await?;
+        stream.close().await?;
+
+        let auth = mock_server.get_auth_headers().await;
+        assert_eq!(auth.len(), 1);
+        assert!(
+            !auth[0].has_authorization,
+            "the SDK must not add an authorization header of its own"
+        );
+        assert_eq!(
+            auth[0].table_name.as_deref(),
+            Some("provider_table_header"),
+            "the provider's table-name value must reach the wire, not the builder's table"
         );
         Ok(())
     }
@@ -1696,6 +1742,46 @@ mod stream_initialization_and_basic_lifecycle_tests {
 
         assert!(
             matches!(error, ZerobusError::InvalidZerobusEndpointError(_)),
+            "{error:?}"
+        );
+        assert!(!error.is_retryable());
+
+        Ok(())
+    }
+
+    /// A TLS domain name that isn't a DNS name or an IP address can never work,
+    /// so stream creation must fail at once instead of after the recovery retries.
+    #[tokio::test]
+    async fn test_invalid_tls_domain_name_fails_stream_creation_without_retrying(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+        info!("Starting test_invalid_tls_domain_name_fails_stream_creation_without_retrying");
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint("https://localhost:1")
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(
+                TlsSettings::new().with_domain_name("zerobus.example.com:443"),
+            ))
+            .build()?;
+
+        let build = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .max_inflight_requests(100)
+            .recovery(true)
+            .recovery_backoff_ms(60_000)
+            .build();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(10), build)
+            .await
+            .map_err(|_| "stream creation retried an invalid TLS domain name")?
+            .err()
+            .expect("an invalid TLS domain name must fail stream creation");
+
+        assert!(
+            matches!(error, ZerobusError::InvalidArgument(_)),
             "{error:?}"
         );
         assert!(!error.is_retryable());

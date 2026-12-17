@@ -15,6 +15,7 @@ JSON examples are recommended for getting started - they're simpler and don't re
 - **`single.ts`** - Ingest records one at a time using `ingestRecordOffset()` / `ingestRecord()`
 - **`batch.ts`** - Ingest multiple records at once using `ingestRecordsOffset()` / `ingestRecords()`
 - **`pat.ts`** *(Private Preview)* - Authenticate with a personal access token using `createStreamWithPersonalAccessToken()`
+- **`recovery.ts`** - The `ingestWithRecovery()` pattern: ingest, `flush()`, and recover a failed stream with `recreateStream()`, classifying failures by `isRetryable`. A pattern to copy rather than a runnable script (a real server cannot be failed on demand); verified end-to-end against a mock gRPC server in `test/recovery.test.ts`.
 
 ## Two Ways to Pass Data
 

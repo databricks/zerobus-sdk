@@ -42,6 +42,10 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `flush()` and `wait_for_offset()` on a failing stream now
+  return the stream's real error instead of a generic retryable "Stream closed" error, so a
+  terminal cause has `is_retryable() == false`.
+
 - Behavior change (no API change): `Stream::close()` now throws `ZerobusException` with
   the stream's terminal error when a stream failure, such as a dropped connection with
   `recovery = false`, closed the stream while records were still unacknowledged. It
@@ -68,6 +72,11 @@
 
 ### Documentation
 
+- Corrected the custom `HeadersProvider` example docs: the SDK uses the returned
+  headers and does not require an `authorization` header. The SDK does not add
+  `x-databricks-zerobus-table-name` on gRPC streams, so a custom provider includes
+  it when the endpoint needs it; Arrow Flight streams set that header themselves
+  and ignore the provider's value.
 - Documented the GCP workspace URL and Zerobus endpoint formats. The formats for
   AWS, Azure, and GCP now live in one [connection URL
   table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id),
