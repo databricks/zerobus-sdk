@@ -7,17 +7,6 @@
 - This release breaks the C ABI so later minor releases can grow it. See
   Breaking Changes for migration steps.
 
-### API Changes
-
-- Added `CStreamAuth`, `CStreamAuthKind`, and the
-  `CStreamAuthKind_HEADERS_PROVIDER`, `CStreamAuthKind_OAUTH`, and
-  `CStreamAuthKind_FEDERATED` constants. The `CStreamAuthKind_PAT` constant is
-  available only with the `pat-auth` feature.
-- Added `ZEROBUS_STRUCT_STREAM_AUTH` for `zerobus_ffi_struct_size`, and added
-  `zerobus_sdk_create_stream_with_auth` and
-  `zerobus_sdk_create_stream_with_auth_async` for JSON and protobuf streams.
-  The PAT kind requires the `pat-auth` feature and `ZEROBUS_PAT_AUTH`.
-
 ### New Features and Improvements
 
 - Behavior change (no API change): stream creation and recovery retries now wait
@@ -244,6 +233,14 @@
 
 ### API Changes
 
+- Added `CStreamAuth`, `CStreamAuthKind`, and the
+  `CStreamAuthKind_HEADERS_PROVIDER`, `CStreamAuthKind_OAUTH`, and
+  `CStreamAuthKind_FEDERATED` constants. The `CStreamAuthKind_PAT` constant is
+  available only with the `pat-auth` feature.
+- Added `ZEROBUS_STRUCT_STREAM_AUTH` for `zerobus_ffi_struct_size`, and added
+  `zerobus_sdk_create_stream_with_auth` and
+  `zerobus_sdk_create_stream_with_auth_async` for JSON and protobuf streams.
+  The PAT kind requires the `pat-auth` feature and `ZEROBUS_PAT_AUTH`.
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 
 - Added the additive `zerobus_sdk_create_stream_with_pat` and
