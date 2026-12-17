@@ -736,8 +736,10 @@ typedef void (*RecordArrayAsyncCallback)(struct CRecordArray records,
 /**
  * Callback for asynchronous Arrow stream creation and recreation.
  *
- * `stream` is null on failure. `result` and its error message are valid only
- * during the callback. The callback runs on an SDK thread and must not unwind.
+ * `stream` is null on failure. On success the caller owns the new stream and
+ * frees it with `zerobus_arrow_stream_free`. `result` and its error message are
+ * valid only during the callback. The callback runs on an SDK thread and must
+ * not unwind.
  */
 typedef void (*CreateArrowStreamAsyncCallback)(struct CArrowStream *stream,
                                                const struct CResult *result,
@@ -1860,9 +1862,12 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_auth(struct CZerobusSd
 /**
  * Recreates an Arrow stream and re-sends its unacknowledged batches.
  *
- * The source must be closed. A source that imported C Data is rejected with
+ * The source must be closed. An open source fails with non-retryable
+ * `ZEROBUS_ERROR_INVALID_STATE`. A source that imported C Data is rejected with
  * non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not race this call with
  * source ingestion or free. The source stays valid and the caller must free it.
+ * On success the caller owns the new stream and frees it with
+ * `zerobus_arrow_stream_free`.
  * A failed recreate may already have re-sent batches; retrying can send them twice.
  */
 struct CArrowStream *zerobus_sdk_recreate_arrow_stream(struct CZerobusSdk *sdk,
@@ -1872,9 +1877,12 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream(struct CZerobusSdk *sdk,
 /**
  * Schedules Arrow stream recreation and re-sends unacknowledged batches.
  *
- * The source must be closed. A source that imported C Data is rejected with
- * non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not race scheduling with
- * source ingestion or free. The source stays valid and the caller must free it.
+ * The source must be closed. An open source fails in the callback with
+ * non-retryable `ZEROBUS_ERROR_INVALID_STATE`. A source that imported C Data is
+ * rejected with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not race
+ * scheduling with source ingestion or free. The source stays valid and the
+ * caller must free it. On success the caller owns the new stream and frees it
+ * with `zerobus_arrow_stream_free`.
  * A failed recreate may already have re-sent batches; retrying can send them twice.
  * Returns false without a callback on validation failure. Otherwise the callback
  * runs once on an SDK thread, possibly before return. The SDK handle must be
