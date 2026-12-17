@@ -390,7 +390,8 @@ public class StreamAuthOwnershipTests
                 });
             }
             Assert.That(ex!.IsRetryable, Is.False);
-            Assert.That(ex.Message, Does.Contain("pat-auth").And.Not.Contain("dapi-secret"));
+            Assert.That(ex.RawMessage, Is.EqualTo("The native Zerobus library was built without the 'pat-auth' feature; personal access token authentication is not available."));
+            Assert.That(ex.Message, Does.Not.Contain("dapi-secret"));
             Assert.That(reachedNativeCall, Is.False);
         }
         finally
