@@ -868,9 +868,10 @@ void zerobus_sdk_builder_connection_per_stream(struct CZerobusSdkBuilder *builde
 void zerobus_sdk_builder_token_cache_enabled(struct CZerobusSdkBuilder *builder, bool enabled);
 
 /**
- * Sets how long before a cached token's expiry it is refreshed, in
- * milliseconds. Default 300000 (5 minutes). The actual lead time is capped at
- * half the cached token's lifetime. Applies to the built-in OAuth and
+ * Sets the refresh buffer, in milliseconds: a cached token is re-minted on
+ * the next stream creation once it is within this buffer of its expiry.
+ * Default 300000 (5 minutes). The actual lead time is capped at half the
+ * cached token's lifetime. Applies to the built-in OAuth and
  * federated authentication paths; has no effect on personal access token
  * authentication, or when token caching is disabled. No-op on null.
  */
