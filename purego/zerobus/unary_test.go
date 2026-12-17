@@ -1216,6 +1216,9 @@ func TestUnaryClientProviderHeadersAndUserAgent(t *testing.T) {
 	if len(ua) != 1 || !strings.HasPrefix(ua[0], want) {
 		t.Errorf("user-agent = %v, want one value starting with %q", ua, want)
 	}
+	if len(ua) == 1 && !strings.HasPrefix(ua[0], "zerobus-sdk-go-purego/") {
+		t.Errorf("user-agent = %q, want prefix zerobus-sdk-go-purego/", ua[0])
+	}
 }
 
 func TestUnaryClientInvalidProviderHeaderSendsNothing(t *testing.T) {
