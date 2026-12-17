@@ -6214,6 +6214,87 @@ mod stream_auth {
         zerobus_sdk_free(fixture.sdk);
     }
 
+    struct PoisonTableName {
+        bytes: *mut u8,
+        len: usize,
+    }
+
+    extern "C" fn poison_table_name(user_data: *mut c_void) {
+        let table = unsafe { &*(user_data as *const PoisonTableName) };
+        unsafe { ptr::write_bytes(table.bytes, 0xff, table.len) };
+    }
+
+    #[test]
+    fn create_with_auth_copies_inputs_before_freeing_user_data() {
+        let fixture = Fixture::new();
+        for asynchronous in [false, true] {
+            let table_name = CString::new("main.default.events").unwrap();
+            let poison = PoisonTableName {
+                bytes: table_name.as_ptr() as *mut u8,
+                len: table_name.as_bytes().len(),
+            };
+            let mut auth = base_auth(
+                Kind::OAUTH,
+                (&poison as *const PoisonTableName).cast_mut().cast(),
+            );
+            auth.free_user_data = Some(poison_table_name);
+            let mut args = fixture.args(BadArg::Valid);
+            args.table = table_name.as_ptr();
+            let mut result = presumed_success_result();
+
+            if asynchronous {
+                let (callback_user_data, receiver) = create_stream_outcome_channel();
+                let started = zerobus_sdk_create_stream_with_auth_async(
+                    args.sdk,
+                    args.table,
+                    args.descriptor.as_ptr(),
+                    args.descriptor.len(),
+                    &auth,
+                    args.options,
+                    send_create_stream_outcome,
+                    callback_user_data,
+                    &mut result,
+                );
+                assert_create_stream_scheduled(
+                    started,
+                    callback_user_data,
+                    &result,
+                    "create_stream_with_auth_async",
+                );
+                let (stream_is_null, success, retryable, _, _) = receiver
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("create callback should report the connection failure");
+                assert!(stream_is_null);
+                assert!(!success);
+                assert!(
+                    retryable,
+                    "the copied table name should reach stream creation"
+                );
+            } else {
+                let stream = zerobus_sdk_create_stream_with_auth(
+                    args.sdk,
+                    args.table,
+                    args.descriptor.as_ptr(),
+                    args.descriptor.len(),
+                    &auth,
+                    args.options,
+                    &mut result,
+                );
+                assert!(stream.is_null());
+                assert!(!result.success);
+                assert!(
+                    result.is_retryable,
+                    "the copied table name should reach stream creation"
+                );
+                assert_ne!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+                drain_result(&mut result);
+            }
+
+            assert_eq!(table_name.as_bytes(), vec![0xff; poison.len]);
+        }
+        zerobus_sdk_free(fixture.sdk);
+    }
+
     #[test]
     fn create_with_auth_frees_accepted_user_data_once_on_every_failure_path() {
         let fixture = Fixture::new();
