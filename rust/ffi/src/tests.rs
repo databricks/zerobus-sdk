@@ -5759,8 +5759,8 @@ fn bad_result_size_still_releases_callback_user_data() {
 mod stream_auth {
     use super::*;
     use crate::common::{
-        read_stream_auth, MAX_STRUCT_SIZE, NULL_STREAM_AUTH, STREAM_AUTH_PARTIAL_FIELD,
-        STREAM_AUTH_TOO_LARGE, STREAM_AUTH_TOO_SMALL, STREAM_AUTH_UNKNOWN_FIELDS,
+        read_stream_auth, MAX_STRUCT_SIZE, NULL_STREAM_AUTH, STREAM_AUTH_TOO_LARGE,
+        STREAM_AUTH_TOO_SMALL, STREAM_AUTH_UNKNOWN_FIELDS,
     };
     use crate::{
         zerobus_sdk_create_stream_with_auth, zerobus_sdk_create_stream_with_auth_async,
@@ -5796,13 +5796,10 @@ mod stream_auth {
     }
 
     #[test]
-    fn read_stream_auth_accepts_each_version_size_and_zero_fills_the_rest() {
+    fn read_stream_auth_accepts_full_size_and_zero_tail() {
         let auth = full_auth();
         let known = std::mem::size_of::<CStreamAuth>();
         let rows = [
-            (end_of!(free_user_data), "the first version's size"),
-            (end_of!(client_secret), "the client_secret version's size"),
-            (end_of!(token), "the token version's size"),
             (known, "the current size"),
             (known + 16, "the current size plus a zero tail"),
             (4096, "the maximum size"),
@@ -5849,12 +5846,13 @@ mod stream_auth {
             NULL_STREAM_AUTH
         );
         let known = std::mem::size_of::<CStreamAuth>();
-        let min_size = end_of!(free_user_data);
-        let rows: [(usize, Option<(usize, u8)>, &str); 7] = [
+        assert_eq!(STREAM_AUTH_TOO_SMALL, "CStreamAuth struct_size is not the size of a known CStreamAuth version; set it to sizeof(CStreamAuth)");
+        let rows: [(usize, Option<(usize, u8)>, &str); 8] = [
             (0, None, STREAM_AUTH_TOO_SMALL),
-            (min_size - 1, None, STREAM_AUTH_TOO_SMALL),
-            (min_size + 4, None, STREAM_AUTH_PARTIAL_FIELD),
-            (end_of!(idp_token_callback), None, STREAM_AUTH_PARTIAL_FIELD),
+            (end_of!(free_user_data), None, STREAM_AUTH_TOO_SMALL),
+            (end_of!(client_secret), None, STREAM_AUTH_TOO_SMALL),
+            (end_of!(token), None, STREAM_AUTH_TOO_SMALL),
+            (known - 1, None, STREAM_AUTH_TOO_SMALL),
             (4097, None, STREAM_AUTH_TOO_LARGE),
             (known + 16, Some((known + 9, 1)), STREAM_AUTH_UNKNOWN_FIELDS),
             (4096, Some((4095, 1)), STREAM_AUTH_UNKNOWN_FIELDS),
@@ -6226,11 +6224,10 @@ mod stream_auth {
     #[test]
     fn create_with_auth_releases_user_data_when_rejected_fields_are_readable() {
         let fixture = Fixture::new();
-        let min_size = end_of!(free_user_data);
         let known_size = std::mem::size_of::<CStreamAuth>();
         let rows = [
-            (min_size - 1, None, 0, "below minimum"),
-            (min_size + 4, None, 1, "partial field"),
+            (end_of!(free_user_data), None, 0, "old minimum"),
+            (known_size - 1, None, 0, "below minimum"),
             (known_size + 16, Some(known_size + 9), 1, "nonzero tail"),
             (MAX_STRUCT_SIZE + 1, None, 0, "above cap"),
         ];

@@ -166,9 +166,9 @@ and select one kind:
 A null federated `client_id` selects account federation. `cache_identity` must
 be a stable, non-empty identity; never derive it from a pointer. Any kind may
 supply `user_data` and `free_user_data`. If `free_user_data` is set and its
-field is readable, the FFI calls it exactly once, even when another size or
-field check rejects the struct.
-A null struct, or one with a size below the minimum or above 4096, leaves
+struct size is between `sizeof(CStreamAuth)` and 4096 inclusive, the FFI calls
+it exactly once, even when a tail or field check rejects the struct.
+A null struct, or one with a size below `sizeof(CStreamAuth)` or above 4096, leaves
 `user_data` with the caller. Without a free hook, the caller keeps `user_data`
 valid until its callbacks finish. See `CStreamAuth` in the header for sizes,
 callback lifetime, and threading rules.
