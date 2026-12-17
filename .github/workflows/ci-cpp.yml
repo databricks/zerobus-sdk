@@ -55,6 +55,45 @@ jobs:
       - name: Run tests
         run: make test
 
+      # Personal access token auth (Private Preview) is off by default; build
+      # and test the ON setting too, in its own build dir.
+      - name: Build + test with ZEROBUS_PAT_AUTH=ON
+        run: make test PAT_AUTH=ON BUILD_DIR=build-pat-auth
+
+      # With the option on, configure reads a prebuilt FFI library with nm
+      # (cmake/BuildRustFfi.cmake). The pat-auth archive built above must pass
+      # the check, and an archive without zerobus_sdk_create_stream_with_pat
+      # must stop configure with the check's error.
+      - name: Verify the prebuilt FFI configure check (ZEROBUS_PAT_AUTH=ON)
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/prebuilt-ffi-check"
+          mkdir -p "$scratch"
+          # CMake wraps long messages, so match on whitespace-normalized text.
+          normalized() { tr -s ' \n' ' ' < "$1"; }
+
+          cmake -S . -B "$scratch/pat-auth" -DZEROBUS_PAT_AUTH=ON \
+            -DZEROBUS_FFI_LIBRARY="$GITHUB_WORKSPACE/rust/target/pat-auth/release/libzerobus_ffi.a" \
+            2>&1 | tee "$scratch/pat-auth.log"
+          if normalized "$scratch/pat-auth.log" | grep -E "was not checked|not checking" >/dev/null; then
+            echo "::error::configure could not check the pat-auth FFI archive"
+            exit 1
+          fi
+
+          printf 'void zerobus_sdk_create_stream(void) {}\n' > "$scratch/only_create_stream.c"
+          cc -c "$scratch/only_create_stream.c" -o "$scratch/only_create_stream.o"
+          ar rcs "$scratch/libonly_create_stream.a" "$scratch/only_create_stream.o"
+          if cmake -S . -B "$scratch/no-pat" -DZEROBUS_PAT_AUTH=ON \
+              -DZEROBUS_FFI_LIBRARY="$scratch/libonly_create_stream.a" \
+              > "$scratch/no-pat.log" 2>&1; then
+            cat "$scratch/no-pat.log"
+            echo "::error::configure accepted an FFI archive without zerobus_sdk_create_stream_with_pat"
+            exit 1
+          fi
+          cat "$scratch/no-pat.log"
+          normalized "$scratch/no-pat.log" \
+            | grep "was built without the pat-auth Cargo feature" >/dev/null
+
   sanitize:
     runs-on:
       group: databricks-protected-runner-group
@@ -90,14 +129,14 @@ jobs:
       # existing suite under it. This catches the memory bugs a thin FFI wrapper
       # is prone to (use-after-free, double-free, buffer overflow), in both the
       # C++ wrapper and the instrumented Rust core. Debug build for readable
-      # stack traces.
+      # stack traces. PAT_AUTH=ON compiles the most code, including the PAT path.
       - name: Build + test with AddressSanitizer
         env:
           # The Rust core's global tokio runtime is intentionally never torn
           # down, so the leak detector would flag it as a false positive.
           # Disable leak detection; keep the use-after-free/double-free checks.
           ASAN_OPTIONS: detect_leaks=0
-        run: make test SANITIZE=address BUILD_TYPE=Debug CLANG_CC=clang CLANG_CXX=clang++
+        run: make test SANITIZE=address PAT_AUTH=ON BUILD_TYPE=Debug CLANG_CC=clang CLANG_CXX=clang++
 
   sanitize-thread:
     runs-on:
@@ -134,8 +173,9 @@ jobs:
       # concurrency contracts (e.g. concurrent readers on a shared ProtoSchema).
       # The Rust FFI is instrumented too, so races inside the core are visible,
       # not just on the C++ side. Debug build for readable stack traces.
+      # PAT_AUTH=ON compiles the most code, including the PAT path.
       - name: Build + test with ThreadSanitizer
         env:
           # Fail the job on the first race rather than merely printing it.
           TSAN_OPTIONS: halt_on_error=1
-        run: make test SANITIZE=thread BUILD_TYPE=Debug CLANG_CC=clang CLANG_CXX=clang++
+        run: make test SANITIZE=thread PAT_AUTH=ON BUILD_TYPE=Debug CLANG_CC=clang CLANG_CXX=clang++

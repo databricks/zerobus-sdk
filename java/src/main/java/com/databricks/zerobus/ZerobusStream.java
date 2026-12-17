@@ -128,6 +128,7 @@ public class ZerobusStream<RecordType extends Message> extends BaseZerobusStream
    *
    * @param record the Protocol Buffer record to ingest
    * @return a CompletableFuture that completes when the record is acknowledged
+   * @throws NonRetriableException if the stream is closed
    * @throws ZerobusException if the stream is not in a valid state for ingestion
    */
   public CompletableFuture<Void> ingestRecord(RecordType record) throws ZerobusException {

@@ -7,6 +7,7 @@ The Databricks Zerobus Ingest SDK for Java provides a high-performance client fo
 - [Features](#features)
 - [Architecture](#architecture)
 - [Requirements](#requirements)
+- [Shading](#shading)
 - [Quick Start User Guide](#quick-start-user-guide)
   - [Building Your Application](#building-your-application)
   - [Choose Your Serialization Format](#choose-your-serialization-format)
@@ -151,6 +152,29 @@ to load.
 - **Java**: 8 or higher to run a published JAR. Building and testing from source requires JDK 11 or higher.
 - **Maven**: 3.6 or higher - [Download Maven](https://maven.apache.org/download.cgi)
 - **Protocol Buffers Compiler** (`protoc`): not needed on your `PATH` to build the SDK. Maven downloads the `protoc` version set in the POM. Compiling your own schemas needs a standalone `protoc`; see [Define Your Protocol Buffer Schema](#define-your-protocol-buffer-schema).
+
+## Shading
+
+Maven Shade is tested for relocating the entire `com.databricks.zerobus` package. Other shading tools
+that relocate class references and class-name strings should work. Shading avoids class-name
+collisions, for example when generated classes from an application use the same package, and can
+isolate separate SDK copies.
+
+The unrelocated package tries `java.library.path` first; relocated copies skip it. Both then look
+for the matching native library beside `NativeLoader` in its `file:` archive or directory, or in a
+jar-style code-source URL ending in `!/` (including nested layouts whose URL handler supports
+relative entry lookup). The code-source resource wins when present. If it is absent or that layout
+cannot be resolved, the loader falls back to the defining classloader's resource lookup, so the
+classes JAR and a separate native JAR can share a classpath. Resource entries under `/native/**`
+keep their paths and must remain available.
+
+Classloader fallback follows the classloader's normal resource ordering. Make sure it resolves this
+SDK's native resource rather than an incompatible parent copy; separate classloaders do not change
+parent-first resource ordering.
+
+Java SDK 1.11.0 requires JNI ABI 6 exactly. If you supply a native library through
+`java.library.path`, replace it with a matching ABI 6 build before upgrading, or remove it from the
+path so the JAR's bundled library is used.
 
 ## Quick Start User Guide
 
@@ -839,8 +863,9 @@ stops before you save it, you cannot resume the stream.
 A persistent stream has no `getUnackedRecords()` and no `recreateStream()`. To recover, follow
 these steps:
 
-1. Close the failed stream with `close()`. Try-with-resources does this for you. A `flush()` or
-   `waitForOffset()` timeout does not close the stream.
+1. Close the failed stream with `close()`. Try-with-resources does this for you. If the failure
+   left records unacknowledged, `close()` throws it; the native stream is released either way. A
+   `flush()` or `waitForOffset()` timeout does not close the stream.
 2. Call `resume(streamId)` with the same table and record format.
 3. Read `getResumeWatermark()`. This is the last offset the server committed, or empty if it
    committed nothing.
@@ -1183,8 +1208,11 @@ try {
         lastFuture.join();  // wait once, after the loop
     }
 } finally {
-    stream.close();
-    sdk.close();
+    try {
+        stream.close();  // throws if a failure left records unacknowledged
+    } finally {
+        sdk.close();
+    }
 }
 ```
 
@@ -1271,7 +1299,7 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
 | `maxInflightRecords` | 1000000 | Maximum number of unacknowledged records |
 | `recovery` | true | Enable automatic stream recovery |
 | `recoveryTimeoutMs` | 15000 | Timeout for recovery operations (ms) |
-| `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
+| `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `recoveryRetries` | 4 | Maximum number of recovery attempts |
 | `flushTimeoutMs` | 300000 | Timeout for flush operations (ms) |
 | `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms) |
@@ -1286,7 +1314,7 @@ Used with `ZerobusArrowStream`. Build via `ArrowStreamConfigurationOptions.build
 | `maxInflightBatches` | 1000 | Maximum number of unacknowledged Arrow batches |
 | `recovery` | true | Enable automatic stream recovery |
 | `recoveryTimeoutMs` | 15000 | Timeout for recovery operations (ms) |
-| `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a server-initiated rotation waits 0.5 to 1.5 times this value |
+| `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; a server-initiated rotation waits 0.5 to 1.5 times this value |
 | `recoveryRetries` | 4 | Maximum number of recovery attempts |
 | `serverLackOfAckTimeoutMs` | 60000 | Server acknowledgment timeout (ms) |
 | `flushTimeoutMs` | 300000 | Timeout for flush operations (ms) |
@@ -1410,13 +1438,16 @@ At the **ERROR** level, the SDK logs:
 The SDK throws two types of exceptions:
 
 - `ZerobusException`: Retriable errors (e.g., network issues, temporary server errors)
-- `NonRetriableException`: Non-retriable errors (e.g., invalid credentials, missing table)
+- `NonRetriableException`: Non-retriable errors (e.g., invalid credentials, missing table, closed stream)
+
+An operation that requires an open stream throws `NonRetriableException` if the stream is closed. The SDK also closes the stream itself after an unrecoverable failure; the original error goes to pending `waitForOffset()` and `flush()` calls and to `AckCallback.onError()` (not Arrow). To recover, use `recreateStream(...)` (Arrow: `recreateArrowStream(...)`). For a persistent stream, follow [Recovering after a failure](#recovering-after-a-failure).
 
 ```java
 try {
     stream.ingestRecordOffset(record);
 } catch (NonRetriableException e) {
-    // Fatal error - do not retry
+    // Fatal error - do not retry this call. If stream.isClosed(), the stream is closed for good:
+    // recover with recreateStream(...) (Arrow: recreateArrowStream(...)), or for a persistent stream see "Recovering after a failure".
     logger.error("Non-retriable error: " + e.getMessage());
     throw e;
 } catch (ZerobusException e) {
@@ -1988,7 +2019,7 @@ Sets the recovery operation timeout in milliseconds (default: 15000).
 ```java
 StreamConfigurationOptionsBuilder setRecoveryBackoffMs(int recoveryBackoffMs)
 ```
-Sets the base delay between stream creation and recovery retries in milliseconds (default: 2000). Each wait is this value plus random jitter of up to the same amount, so it lies between this value and twice this value. A longer server RetryInfo delay takes the place of this value in both, so a 60 s delay waits 60 to 120 s.
+Sets the base delay between stream creation and recovery retries in milliseconds (default: 2000). Each wait is this value plus random jitter of up to the same amount, so it lies between this value and twice this value. A longer server RetryInfo delay, or a token endpoint's `Retry-After` after a 408 or 429 (honored up to 60 s), takes the place of this value in both, so a 60 s delay waits 60 to 120 s.
 
 ```java
 StreamConfigurationOptionsBuilder setRecoveryRetries(int recoveryRetries)
@@ -2067,7 +2098,7 @@ ZerobusException(String message, Throwable cause)
 
 ### NonRetriableException
 
-Exception for non-retriable errors (extends `ZerobusException`).
+Exception for non-retriable errors (extends `ZerobusException`). Also thrown by an operation that requires an open stream when the stream is closed.
 
 **Constructors:**
 ```java

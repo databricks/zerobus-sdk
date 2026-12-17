@@ -1,7 +1,7 @@
 use super::*;
 use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusSdk};
 
-use zerobus_test_support::mock_grpc::start_mock_server;
+use zerobus_test_support::grpc::start_mock_server;
 
 const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
 

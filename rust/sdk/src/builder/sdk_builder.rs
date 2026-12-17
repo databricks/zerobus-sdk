@@ -151,7 +151,7 @@ impl ZerobusSdkBuilder {
     /// header sent on every request.
     ///
     /// The default user-agent value is `zerobus-sdk-rs/<version>`. When this is
-    /// set, the value sent is
+    /// set, the SDK value is
     /// `zerobus-sdk-rs/<version>[ producer/<id>][ <application_name>]`.
     /// The SDK version prefix is preserved, and the application name adds
     /// caller-supplied identification (e.g. `"my-app/1.0"`).
@@ -163,7 +163,7 @@ impl ZerobusSdkBuilder {
     /// If [`producer_id`](Self::producer_id) is set, its token comes before
     /// this value. If [`sdk_identifier`](Self::sdk_identifier) is also set,
     /// the override replaces the SDK prefix but this value is still appended —
-    /// the wire value becomes
+    /// the SDK value becomes
     /// `<sdk_identifier>[ producer/<id>][ <application_name>]`.
     ///
     /// The value is trimmed of surrounding whitespace; a blank value is ignored
@@ -172,6 +172,8 @@ impl ZerobusSdkBuilder {
     /// or a printable character — e.g. a newline or other control byte) is
     /// rejected by [`build`](Self::build) with
     /// [`ZerobusError::InvalidArgument`](crate::ZerobusError::InvalidArgument).
+    /// `build` also fails if a producer id is set and the application name is
+    /// not ASCII, because the server drops a non-ASCII `user-agent`.
     ///
     /// # Arguments
     ///
@@ -188,7 +190,7 @@ impl ZerobusSdkBuilder {
     ///
     /// The SDK sends it as a `producer/<id>` token in the HTTP `user-agent`
     /// header of every request, unary calls included, right after the SDK
-    /// prefix. The value sent is
+    /// prefix. The SDK value is
     /// `zerobus-sdk-rs/<version>[ producer/<id>][ <application_name>]`. If
     /// [`sdk_identifier`](Self::sdk_identifier) is set, it replaces the
     /// `zerobus-sdk-rs/<version>` prefix.
@@ -199,10 +201,16 @@ impl ZerobusSdkBuilder {
     /// ASCII letter or digit or one of ``!#$%&'*+-.^_`|~/``. Otherwise
     /// [`build`](Self::build) returns
     /// [`ZerobusError::InvalidArgument`](crate::ZerobusError::InvalidArgument).
+    /// `build` also fails if a producer id is set and the application name or
+    /// the SDK identifier override is not ASCII, because the server drops a
+    /// non-ASCII `user-agent`.
     ///
     /// A `user-agent` value returned by a
     /// [`HeadersProvider`](crate::HeadersProvider) is sent before the SDK
-    /// value in the same header.
+    /// value in the same header. If a headers provider also sends a
+    /// `producer/` token, the server uses the provider's token, because the
+    /// provider value comes first in the header
+    /// ([#1221](https://github.com/databricks/zerobus-sdk/issues/1221)).
     ///
     /// # Arguments
     ///
@@ -219,8 +227,10 @@ impl ZerobusSdkBuilder {
     ///
     /// Empty values are ignored and the default identifier is used. If
     /// [`application_name`](Self::application_name) is also set, it is still
-    /// appended after this override — the wire value becomes
+    /// appended after this override — the SDK value becomes
     /// `<sdk_identifier>[ producer/<id>][ <application_name>]`.
+    /// [`build`](Self::build) fails if a producer id is set and this value is
+    /// not ASCII, because the server drops a non-ASCII `user-agent`.
     ///
     /// # Arguments
     ///
@@ -281,6 +291,8 @@ impl ZerobusSdkBuilder {
     /// - The `application_name` is not a valid `user-agent` header value
     /// - The `producer_id` is longer than 128 bytes after trimming or holds a
     ///   character that is not allowed
+    /// - A `producer_id` is set and the `application_name` or `sdk_identifier`
+    ///   is not ASCII
     #[allow(clippy::result_large_err)]
     pub fn build(self) -> ZerobusResult<ZerobusSdk> {
         let zerobus_endpoint = self
@@ -361,6 +373,29 @@ impl ZerobusSdkBuilder {
             Some(override_id) if !override_id.is_empty() => override_id,
             _ => DEFAULT_SDK_IDENTIFIER,
         };
+
+        // The server drops the whole `user-agent` header when it holds a
+        // non-ASCII byte, so a producer id must not be paired with one. The
+        // SDK prefix appears first in the header, so check it first.
+        if producer_id.is_some() {
+            if let Some(bad) = sdk_prefix.bytes().find(|b| !b.is_ascii()) {
+                return Err(ZerobusError::InvalidArgument(format!(
+                    "sdk_identifier contains the non-ASCII byte 0x{:02x}; it must be ASCII \
+                     when producer_id is set, because the server drops a non-ASCII user-agent",
+                    bad
+                )));
+            }
+            if let Some(bad) =
+                application_name.and_then(|name| name.bytes().find(|b| !b.is_ascii()))
+            {
+                return Err(ZerobusError::InvalidArgument(format!(
+                    "application_name contains the non-ASCII byte 0x{:02x}; it must be ASCII \
+                     when producer_id is set, because the server drops a non-ASCII user-agent",
+                    bad
+                )));
+            }
+        }
+
         let mut sdk_identifier = sdk_prefix.to_string();
         if let Some(id) = producer_id {
             sdk_identifier.push_str(" producer/");
@@ -830,6 +865,59 @@ mod tests {
                     other.err()
                 ),
             }
+        }
+    }
+
+    #[test]
+    fn test_producer_id_rejects_non_ascii_user_agent_parts() {
+        // Without a producer id a non-ASCII application name still builds.
+        let sdk = ZerobusSdkBuilder::new()
+            .endpoint("https://workspace.zerobus.databricks.com")
+            .application_name("café/1.0")
+            .build()
+            .expect("should build");
+
+        let expected = format!("{} café/1.0", crate::DEFAULT_SDK_IDENTIFIER);
+        assert_eq!(&*sdk.sdk_identifier, expected);
+
+        // A blank producer id means none is set, so the name may stay non-ASCII.
+        let sdk = ZerobusSdkBuilder::new()
+            .endpoint("https://workspace.zerobus.databricks.com")
+            .producer_id("  ")
+            .application_name("café/1.0")
+            .build()
+            .expect("should build");
+
+        assert_eq!(&*sdk.sdk_identifier, expected);
+
+        // With a producer id, the error names the first UTF-8 byte of `é`.
+        let result = ZerobusSdkBuilder::new()
+            .endpoint("https://workspace.zerobus.databricks.com")
+            .producer_id("orders")
+            .application_name("café/1.0")
+            .build();
+        match result {
+            Err(ZerobusError::InvalidArgument(msg)) => assert_eq!(
+                msg,
+                "application_name contains the non-ASCII byte 0xc3; it must be ASCII when \
+                 producer_id is set, because the server drops a non-ASCII user-agent"
+            ),
+            other => panic!("expected InvalidArgument, got {:?}", other.err()),
+        }
+
+        // The same rule for an SDK identifier override, named as such.
+        let result = ZerobusSdkBuilder::new()
+            .endpoint("https://workspace.zerobus.databricks.com")
+            .producer_id("orders")
+            .sdk_identifier("café/1.0")
+            .build();
+        match result {
+            Err(ZerobusError::InvalidArgument(msg)) => assert_eq!(
+                msg,
+                "sdk_identifier contains the non-ASCII byte 0xc3; it must be ASCII when \
+                 producer_id is set, because the server drops a non-ASCII user-agent"
+            ),
+            other => panic!("expected InvalidArgument, got {:?}", other.err()),
         }
     }
 }

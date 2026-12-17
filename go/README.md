@@ -21,8 +21,11 @@ We are keen to hear feedback from you on this SDK. Please [file issues](https://
   - [Architecture Overview](#architecture-overview)
   - [Data Flow](#data-flow)
   - [Authentication Flow](#authentication-flow)
+  - [Personal Access Token Authentication (Private Preview)](#personal-access-token-authentication-private-preview)
   - [Custom Authentication](#custom-authentication)
   - [External-IdP Federation (e.g. Entra ID)](#external-idp-federation-eg-entra-id)
+- [Persistent Streams (in development)](#persistent-streams-in-development)
+  - [Create, save the stream ID, and resume](#create-save-the-stream-id-and-resume)
 - [Usage Guide](#usage-guide)
   - [1. Initialize the SDK](#1-initialize-the-sdk)
   - [2. Configure Authentication](#2-configure-authentication)
@@ -83,7 +86,7 @@ The Zerobus Go SDK is a CGO-based wrapper around a high-performance Rust core. F
 
 **Prerequisites:**
 
-Before using the SDK, you need a Databricks workspace URL, a Delta table, and a service principal. See the [monorepo prerequisites](https://github.com/databricks/zerobus-sdk/blob/main/README.md#prerequisites) for detailed setup instructions.
+Before using the SDK, you need a Databricks workspace URL, a Delta table, and a service principal (or a PAT with the `zerobus` scope for the PAT example). See the [monorepo prerequisites](https://github.com/databricks/zerobus-sdk/blob/main/README.md#prerequisites) for detailed setup instructions.
 
 - **Go 1.21+**
 - **CGO enabled** (enabled by default)
@@ -96,7 +99,7 @@ Before using the SDK, you need a Databricks workspace URL, a Delta table, and a 
 go get github.com/databricks/zerobus-sdk/go@latest
 ```
 
-> Tagged releases and checkouts that include `go/lib/` archives (including `@main` and commit hashes) do not need Rust or `go generate`. Rebuild the FFI only when you change `rust/ffi` or the archive for your platform is missing.
+> Tagged releases and checkouts that include `go/lib/` archives (including `@main` and commit hashes) do not need Rust or `go generate`. Rebuild the FFI only when you change `rust/ffi` or the archive for your platform is missing. Builds with the opt-in `zerobus_pat` tag have an extra archive requirement; see [Personal Access Token Authentication](#personal-access-token-authentication-private-preview).
 
 **In your code:**
 
@@ -263,6 +266,78 @@ if err := stream.WaitForOffset(offset); err != nil {
 log.Println("Record confirmed by server")
 ```
 
+### Protocol Buffers Without a `.proto` File
+
+`ProtoSchema` builds the descriptor from the table's Unity Catalog metadata and
+encodes JSON records into it. Pass it the body of
+`GET /api/2.1/unity-catalog/tables/{full_name}`; the SDK does not fetch it.
+
+```go
+schema, err := zerobus.NewProtoSchemaFromUCJSON(tableJSON)
+if err != nil {
+    log.Fatal(err)
+}
+defer schema.Free()
+
+stream, err := sdk.CreateStream(
+    zerobus.TableProperties{
+        TableName:       "catalog.schema.table",
+        DescriptorProto: schema.DescriptorProto(),
+    },
+    clientID,
+    clientSecret,
+    zerobus.DefaultStreamConfigurationOptions(), // RecordTypeProto
+)
+if err != nil {
+    log.Fatal(err)
+}
+defer stream.Close()
+
+// rows holds one JSON record per row, such as
+// `{"id": 1, "created_at": 1700000000000000}`.
+for _, row := range rows {
+    record, err := schema.EncodeJSON(row)
+    if err != nil {
+        log.Fatal(err)
+    }
+    if _, err := stream.IngestRecordOffset(record); err != nil {
+        log.Fatal(err)
+    }
+}
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
+```
+
+It works the same way with a persistent stream. `EncodeJSON` expects these
+JSON forms:
+
+| Column type | JSON value |
+|-------------|------------|
+| `DATE` | integer days since the Unix epoch |
+| `TIMESTAMP`, `TIMESTAMP_NTZ` | integer microseconds since the Unix epoch |
+| `DECIMAL` | string, such as `"123.45"` |
+| `BINARY` | base64 string |
+| `VARIANT` | string that holds the variant's JSON |
+| `BIGINT` above 2^53 | string, to keep its precision |
+| `ARRAY`, `MAP`, `STRUCT` | array, object, object |
+
+Keys that are not columns are ignored. A record that omits a non-nullable
+scalar or `STRUCT` column fails to encode. A row with every column null encodes
+to zero bytes, which the ingest calls accept as a record.
+
+The descriptor is a proto2 message whose nullable fields also set
+`proto3_optional`, and `protodesc.NewFile` rejects that combination. To build a
+`protoreflect` descriptor from `DescriptorProto()`, for example for `dynamicpb`,
+first clear `Proto3Optional` on every field, nested messages included. The flag
+does not change the wire format.
+
+A `MAP` inside a `STRUCT` needs one more step. Its map entry message is named
+after the struct path, such as `AddressTagsEntry` for the field `tags` of the
+column `address`, and `protodesc.NewFile` accepts only the field name plus
+`Entry`, here `TagsEntry`. Rename the entry message, and set the field's type
+name to the new name. A top-level `MAP` column needs no rename.
+
 ### Next Steps
 
 - See [Usage Guide](#usage-guide) for detailed step-by-step documentation
@@ -288,7 +363,10 @@ go/
 │   │   ├── single/                 # Single record ingestion
 │   │   │   ├── main.go
 │   │   │   └── go.mod
-│   │   └── batch/                  # Batch ingestion
+│   │   ├── batch/                  # Batch ingestion
+│   │   │   ├── main.go
+│   │   │   └── go.mod
+│   │   └── pat/                    # Personal access token auth (Private Preview)
 │   │       ├── main.go
 │   │       └── go.mod
 │   └── proto/                      # Protocol Buffer examples
@@ -357,13 +435,89 @@ The Go SDK consists of three layers:
 
 ### Authentication Flow
 
-The SDK uses OAuth 2.0 client credentials flow:
+`CreateStream` and `CreateArrowStream` use the OAuth 2.0 client credentials flow:
 
 1. SDK constructs authorization request with Unity Catalog privileges
 2. Sends request to `{workspace_url}/oidc/v1/token` with client credentials
 3. Token includes scoped permissions for the specific table
 4. Token is attached to gRPC metadata as Bearer token
 5. Fresh tokens are fetched automatically on each connection
+
+### Personal Access Token Authentication (Private Preview)
+
+> **Private Preview, opt-in.** PAT authentication for Zerobus requires
+> server-side enablement. The API in this section is compiled only with the
+> `zerobus_pat` build tag; a build without the tag behaves exactly as if PAT
+> support did not exist.
+
+To opt in, add the tag to every `go` command that builds your program:
+
+```bash
+go build -tags zerobus_pat ./...
+go test -tags zerobus_pat ./...
+```
+
+`-tags` takes a comma-separated list, so add `zerobus_pat` to any tags your
+build already sets. Without the tag, `CreateStreamWithPersonalAccessToken` does
+not exist and a call to it fails to compile. pkg.go.dev and `go doc` build
+documentation without custom tags, so they don't list it; this section and the
+doc comment in `pat.go` describe it.
+
+A build with the tag also needs an FFI archive built with the FFI's `pat-auth`
+Cargo feature, which exports the PAT entry point; with any other archive it fails
+at link time because `zerobus_sdk_create_stream_with_pat` is undefined. Tagged
+releases that include `CreateStreamWithPersonalAccessToken` bundle such archives.
+The archives committed to a source checkout can predate the feature; run
+`go generate` in `go/` to rebuild them (see [Building from Source](#building-from-source)).
+Builds without the tag never reference that symbol.
+
+Use `CreateStreamWithPersonalAccessToken` to authenticate with a Databricks personal
+access token (PAT). Create the PAT with the `zerobus` API scope in the workspace that
+the Zerobus endpoint belongs to. The SDK sends it as a bearer token when it creates or
+recovers a stream. It does not exchange, cache, or refresh the token, and never logs
+it. Once the token expires or is revoked, creating or recovering the stream fails with
+a non-retryable `ZerobusError`. `NewZerobusSdk` still takes a workspace URL argument;
+PAT authentication does not use it.
+
+Stream creation also fails with a non-retryable `ZerobusError`, before the token is
+sent, for an empty token, a token that contains a NUL byte or is not valid UTF-8,
+and a token that contains a control character other than tab (such as CR or LF) or
+DEL, which an HTTP header value cannot carry. The SDK sends any other token exactly
+as given and does not trim it, so a whitespace-only token reaches the server, which
+rejects it.
+
+PAT authentication works with JSON and Protocol Buffer streams only. Arrow Flight
+streams do not support it yet; use `CreateArrowStream` (OAuth),
+`CreateArrowStreamWithFederatedToken`, or `CreateArrowStreamWithHeadersProvider` for them.
+
+```go
+options := zerobus.DefaultStreamConfigurationOptions()
+options.RecordType = zerobus.RecordTypeJson
+
+stream, err := sdk.CreateStreamWithPersonalAccessToken(
+    zerobus.TableProperties{TableName: "catalog.schema.table"},
+    os.Getenv("DATABRICKS_TOKEN"),
+    options,
+)
+if err != nil {
+    log.Fatal(err)
+}
+defer stream.Close()
+
+for _, record := range records {
+    // Queue only; do not wait for each record.
+    if _, err := stream.IngestRecordOffset(record); err != nil {
+        log.Fatal(err)
+    }
+}
+// Wait once for all pending acknowledgments.
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
+```
+
+See [`examples/json/pat/`](examples/json/pat/) for a complete working example; run
+it with `go run -tags zerobus_pat .` from that directory.
 
 ### Custom Authentication
 
@@ -470,6 +624,80 @@ if err := stream.Flush(); err != nil {
 
 See [`examples/json/federated`](examples/json/federated) for a runnable example.
 
+## Persistent Streams (in development)
+
+A persistent stream (Eos) is a durable stream. The server records its identity and its committed offset. A stream can survive a process restart. Use `CreatePersistentStream` to open a new stream, and `ResumePersistentStream` to reconnect to it.
+
+Persistent streams are in development. The API can change in a minor release. Use them for evaluation, not for production workloads that cannot tolerate an API change.
+
+Only JSON and Protocol Buffer records are supported. Avro is not supported.
+
+### Create, save the stream ID, and resume
+
+1. Create the stream.
+2. Save `StreamID()` to durable storage.
+3. Ingest records in a loop, then call `Flush()` once.
+4. Close the stream.
+5. After a restart, call `ResumePersistentStream` with the saved ID.
+6. Read `ResumeWatermark()`. Ingest only the records above it.
+
+```go
+opts := zerobus.DefaultStreamConfigurationOptions()
+opts.RecordType = zerobus.RecordTypeJson
+
+stream, err := sdk.CreatePersistentStream(
+    zerobus.TableProperties{TableName: tableName},
+    clientID,
+    clientSecret,
+    opts,
+)
+if err != nil {
+    log.Fatal(err)
+}
+saveStreamID(stream.StreamID()) // Persist the ID before you ingest.
+
+for _, record := range records {
+    if _, err := stream.IngestRecordOffset(record); err != nil {
+        log.Fatal(err)
+    }
+}
+if err := stream.Flush(); err != nil {
+    log.Fatal(err)
+}
+stream.Close()
+```
+
+To resume, pass the saved ID. The resumed stream numbers its offsets from `ResumeWatermark() + 1`:
+
+```go
+resumed, err := sdk.ResumePersistentStream(
+    zerobus.TableProperties{TableName: tableName},
+    savedID,
+    clientID,
+    clientSecret,
+    opts,
+)
+if err != nil {
+    log.Fatal(err)
+}
+defer resumed.Close()
+
+start := 0
+if watermark, ok := resumed.ResumeWatermark(); ok {
+    start = int(watermark) + 1 // Records up to the watermark are committed.
+}
+```
+
+Ingesting a record that the server already committed writes it again. Replay only the records above the watermark.
+
+Use `CreatePersistentStreamWithHeadersProvider` and `ResumePersistentStreamWithHeadersProvider` for a custom `HeadersProvider`.
+
+`StreamPausedMaxWaitTimeMs` has no effect on a persistent stream. After the server sends a close signal, a persistent stream reconnects at once and resumes from the committed offset. If you set the option, the SDK ignores it and logs a warning.
+
+A persistent stream follows the same concurrency rule as `ZerobusStream`: several goroutines can ingest on one stream, but `Close()` must not overlap other calls. Wait for those goroutines to return before you call `Close()`. To confirm that every record was acknowledged, call `Flush()` and check its error before `Close()`.
+
+See [`examples/json/persistent`](examples/json/persistent) for a runnable example.
+
 ## Usage Guide
 
 This section provides detailed step-by-step documentation. For a quick start, see [Quick Start](#quick-start). For working examples, see [Examples](#examples).
@@ -539,6 +767,10 @@ clientSecret := os.Getenv("DATABRICKS_CLIENT_SECRET")
 ```
 
 See the examples directory for how to obtain OAuth credentials.
+
+To authenticate with a Databricks personal access token instead (opt-in with the
+`zerobus_pat` build tag), see
+[Personal Access Token Authentication (Private Preview)](#personal-access-token-authentication-private-preview).
 
 ### 3. Create a Stream
 
@@ -689,7 +921,10 @@ for partition := 0; partition < 4; partition++ {
                 log.Printf("Failed to ingest: %v", err)
                 continue
             }
-            // Note: stream.Close() will flush all pending records
+        }
+        // The deferred Close() drops its error, so confirm durability here.
+        if err := stream.Flush(); err != nil {
+            log.Printf("partition %d: records not acknowledged: %v", p, err)
         }
     }(p)
 }
@@ -802,7 +1037,7 @@ if err := stream.Close(); err != nil {
 | `MaxInflightRequests` | `uint64` | 1,000,000 | Maximum number of in-flight requests |
 | `Recovery` | `bool` | true | Enable automatic stream recovery on failure |
 | `RecoveryTimeoutMs` | `uint64` | 15,000 | Timeout for recovery operations (ms) |
-| `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s) |
+| `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `RecoveryRetries` | `uint32` | 4 | Maximum number of recovery attempts |
 | `FlushTimeoutMs` | `uint64` | 300,000 | Timeout for flush operations (ms) |
 | `ServerLackOfAckTimeoutMs` | `uint64` | 60,000 | Timeout waiting for server acks (ms) |
@@ -862,6 +1097,7 @@ The `examples/` directory contains complete, runnable examples organized by form
 - **`examples/json/single/`** - Single record ingestion with JSON
 - **`examples/json/batch/`** - Batch ingestion with JSON
 - **`examples/json/federated/`** - JSON ingestion authenticated with external-IdP federation (Microsoft Entra ID)
+- **`examples/json/pat/`** - JSON ingestion authenticated with a personal access token (Private Preview; build with `-tags zerobus_pat` and set `DATABRICKS_TOKEN` instead of the OAuth client credentials)
 
 **Protocol Buffer Examples:**
 - **`examples/proto/single/`** - Single record ingestion with protobuf
@@ -941,7 +1177,10 @@ The schema must match the target Delta table's column names and types.
 
 ### Custom Authentication
 
-Same pattern as `CreateStreamWithHeadersProvider`:
+PAT authentication works with JSON and Protocol Buffer streams only. Arrow Flight
+streams do not support it yet; use `CreateArrowStream` (OAuth),
+`CreateArrowStreamWithFederatedToken`, or `CreateArrowStreamWithHeadersProvider` for them.
+A headers provider follows the same pattern as `CreateStreamWithHeadersProvider`:
 
 ```go
 stream, err := sdk.CreateArrowStreamWithHeadersProvider(
@@ -970,7 +1209,7 @@ if err := stream.Flush(); err != nil {
 | `MaxInflightBatches` | `uint64` | 1,000 | Maximum in-flight batches |
 | `Recovery` | `RecoverySetting` | RecoveryEnabled | Automatic recovery on failure |
 | `RecoveryTimeoutMs` | `uint64` | 15,000 | Timeout per recovery attempt (ms) |
-| `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a server-initiated rotation waits 0.5 to 1.5 times this value |
+| `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; a server-initiated rotation waits 0.5 to 1.5 times this value |
 | `RecoveryRetries` | `uint32` | 4 | Maximum recovery attempts |
 | `ServerLackOfAckTimeoutMs` | `uint64` | 60,000 | Server ack timeout (ms) |
 | `FlushTimeoutMs` | `uint64` | 300,000 | Flush timeout (ms) |
@@ -1003,6 +1242,9 @@ go test -cover ./...
 
 # Run specific test file
 go test -v ./ffi_test.go
+
+# Include the PAT tests (needs an FFI archive built with pat-auth)
+go test -tags zerobus_pat ./...
 ```
 
 The test suite includes:
@@ -1013,7 +1255,7 @@ The test suite includes:
 ## Best Practices
 
 1. **Reuse SDK Instances** - Create one `ZerobusSdk` per application and reuse for multiple streams
-2. **Always Close Streams** - Use `defer stream.Close()` to ensure all data is flushed
+2. **Always Close Streams** - Use `defer stream.Close()` to release the stream. A deferred `Close()` drops its error, so call `Flush()` and check its error to confirm that every record was acknowledged
 3. **Ingest, then `Flush()`** - `IngestRecordOffset()`/`IngestRecordsOffset()` return as soon as the record is queued and track acknowledgment in the background. The idiomatic flow is to ingest in a loop and call `Flush()` to confirm durability. Use `WaitForOffset()` when a specific record must be confirmed before continuing (acks are ordered, so the last offset confirms the whole group). Just avoid calling `WaitForOffset()` after every record in a tight loop, since that limits throughput to one record per round-trip.
 4. **Choose the Right Ingestion Method**:
    - Use `IngestRecordsOffset()` for high throughput batch ingestion
@@ -1185,6 +1427,23 @@ func (sdk *ZerobusSdk) CreateStreamWithFederatedToken(
 ```
 
 Creates a new ingestion stream authenticated by external-IdP token federation (for example Microsoft Entra ID). See [External-IdP Federation](#external-idp-federation-eg-entra-id).
+
+```go
+func (sdk *ZerobusSdk) CreateStreamWithPersonalAccessToken(
+    tableProps TableProperties,
+    token string,
+    options *StreamConfigurationOptions,
+) (*ZerobusStream, error)
+```
+
+**Private Preview** (requires server-side enablement; compiled only with the
+`zerobus_pat` build tag). Creates a new JSON or Protocol Buffer ingestion stream
+authenticated with a Databricks personal access token created with the `zerobus` API
+scope. The SDK cannot refresh the token. An empty token, or one containing a NUL byte,
+invalid UTF-8, or a byte that an HTTP header value cannot carry, fails stream creation;
+a rejected, expired, or revoked token fails stream creation or recovery. All of these
+are non-retryable `ZerobusError`s. Not available for Arrow Flight streams. See
+[Personal Access Token Authentication](#personal-access-token-authentication-private-preview).
 
 ```go
 func (sdk *ZerobusSdk) Free()
@@ -1419,6 +1678,30 @@ Gracefully shuts down the stream, first waiting for all pending records to be ac
 
 Always use `defer stream.Close()` to ensure cleanup even if errors occur.
 
+### `ZerobusPersistentStream`
+
+A durable stream (Eos). In development: the API can change in a minor release. Open one with `ZerobusSdk.CreatePersistentStream`, `CreatePersistentStreamWithHeadersProvider`, `ResumePersistentStream`, or `ResumePersistentStreamWithHeadersProvider`.
+
+| Method | Description |
+|--------|-------------|
+| `StreamID() string` | Returns the durable stream ID. Save it to resume the stream. Captured when the stream opens. |
+| `ResumeWatermark() (int64, bool)` | Returns the committed offset captured when the stream opened, and whether one exists. A new stream returns `false`. A resumed stream numbers its offsets from the watermark plus one. |
+| `IngestRecordOffset(payload interface{}) (int64, error)` | Queues one record and returns its offset. The payload is `[]byte` (Protocol Buffer) or `string` (JSON). Does not wait for the acknowledgment. |
+| `IngestRecordsOffset(records []interface{}) (int64, error)` | Queues a batch and returns one offset for the batch. All records must have the same type. An empty batch returns `-1` and no error. |
+| `WaitForOffset(offset int64) error` | Blocks until the server acknowledges the offset. Acks are ordered, so waiting on the last offset confirms the earlier ones. |
+| `Flush() error` | Blocks until every pending record is acknowledged. |
+| `IsClosed() bool` | Reports whether the stream is closed. A close that has started counts as closed. |
+| `Close() error` | Flushes pending records, then closes and frees the stream. Calling it again returns `nil`. |
+
+Constructors on `ZerobusSdk`:
+
+| Method | Description |
+|--------|-------------|
+| `CreatePersistentStream(tableProps, clientID, clientSecret, options)` | Opens a new stream with OAuth credentials. |
+| `ResumePersistentStream(tableProps, streamID, clientID, clientSecret, options)` | Reconnects to a stream by ID. The ID must not be empty. |
+| `CreatePersistentStreamWithHeadersProvider(tableProps, headersProvider, options)` | Opens a new stream with a custom `HeadersProvider`. |
+| `ResumePersistentStreamWithHeadersProvider(tableProps, streamID, headersProvider, options)` | Reconnects to a stream by ID with a custom `HeadersProvider`. |
+
 ### `RecordAck` (Deprecated)
 
 **Deprecated:** This type is maintained for backwards compatibility only. Use `IngestRecordOffset()` instead of `IngestRecord()` to get the offset directly.
@@ -1486,6 +1769,17 @@ type TableProperties struct {
 
 - `TableName` - Full table name (e.g., "catalog.schema.table")
 - `DescriptorProto` - Optional Protocol buffer descriptor loaded from generated files (required for Proto record type, nil for JSON)
+
+### `ProtoSchema`
+
+A table's protobuf schema, built from its Unity Catalog metadata. Safe for concurrent use; `Free` must not overlap other calls. Copies of a `ProtoSchema` share one schema, so `Free` on any of them frees it for all.
+
+| Function or method | Description |
+|--------------------|-------------|
+| `NewProtoSchemaFromUCJSON(ucTableJSON string) (*ProtoSchema, error)` | Builds the schema from the body of `GET /api/2.1/unity-catalog/tables/{full_name}`. |
+| `DescriptorProto() []byte` | Returns a copy of the serialized `DescriptorProto`. Set it as `TableProperties.DescriptorProto`. Nullable fields set `proto3_optional` in a proto2 message, which `protodesc.NewFile` rejects; clear `Proto3Optional` on every field before you build a `protoreflect` descriptor from it. A `MAP` inside a `STRUCT` also needs its map entry renamed; see [Protocol Buffers Without a `.proto` File](#protocol-buffers-without-a-proto-file). |
+| `EncodeJSON(recordJSON string) ([]byte, error)` | Encodes one JSON record to protobuf bytes. See [Protocol Buffers Without a `.proto` File](#protocol-buffers-without-a-proto-file) for the value forms. |
+| `Free()` | Releases the native schema. Calling it again does nothing. |
 
 ### `StreamConfigurationOptions`
 
@@ -1597,6 +1891,14 @@ cd zerobus-sdk/go
 make build
 ```
 
+`make build`, `make build-rust`, and `go generate` build the FFI with its `eos` and
+`pat-auth` Cargo features and copy the archive into `go/lib/<os>_<arch>/`. That
+archive links builds both with and without the `zerobus_pat` build tag. An archive
+built with `--features eos` alone still links untagged builds, but a build with
+`-tags zerobus_pat` then fails at link time because
+`zerobus_sdk_create_stream_with_pat` is undefined. `go generate` checks the archive
+for that symbol and rebuilds it if the symbol is missing.
+
 ### Build Specific Components
 
 ```bash
@@ -1609,7 +1911,7 @@ make build-go
 # Build examples
 make examples
 
-# Run tests
+# Run tests (Rust, then Go without and with the zerobus_pat build tag)
 make test
 
 # Format code

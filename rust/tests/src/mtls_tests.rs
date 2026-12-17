@@ -21,7 +21,7 @@ use databricks_zerobus_ingest_sdk::{
 use rcgen::{generate_simple_self_signed, CertifiedKey};
 use tracing::info;
 use utils::{setup_tracing, TestHeadersProvider};
-use zerobus_test_support::mock_grpc::{start_mock_mtls_server, MockResponse, MockZerobusServer};
+use zerobus_test_support::grpc::{start_mock_mtls_server, MockResponse, MockZerobusServer};
 
 const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
 

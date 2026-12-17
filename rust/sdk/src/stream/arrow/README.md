@@ -241,7 +241,8 @@ On a retryable active failure:
 2. Wait the backoff unless explicit close interrupts it. It is
    `recovery_backoff_ms` plus random jitter of up to the same amount, and at least
    the server's `RetryInfo` delay when the failure was a `ResourceExhausted`
-   rejection that carried one (`crate::backoff`). The first attempt after a clean
+   rejection that carried one, or the token endpoint's `Retry-After` when the
+   failure was a token 408 or 429 (`crate::backoff`). The first attempt after a clean
    server rotation instead waits a random 0 to 250 ms (at most
    `recovery_backoff_ms`); an attempt that fails is a transient failure, so the
    next attempt waits the full backoff.

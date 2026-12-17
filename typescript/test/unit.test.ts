@@ -24,7 +24,8 @@ import {
     TableProperties,
     StreamConfigurationOptions,
 } from '../index';
-import { OAuthToken, getToken, ZerobusSdk as WrappedZerobusSdk } from '../wrapper';
+import { OAuthToken, getToken, ZerobusSdk as WrappedZerobusSdk, ZerobusStream as WrappedZerobusStream } from '../wrapper';
+import type { ZerobusSdkError } from '../wrapper';
 import { HeadersProvider } from '../src/headers_provider';
 import { loadDescriptorProto } from '../utils/descriptor.js';
 // AvroEncoder lives in the internal avro.js module; require it directly for tests.
@@ -532,6 +533,113 @@ describe('Package entry (ESM interop)', () => {
     });
 });
 
+describe('Wrapped ingest promises', () => {
+    it('returns each native promise unchanged on success and rejection', async () => {
+        const methods = ['ingestRecord', 'ingestRecords', 'ingestRecordOffset', 'ingestRecordsOffset'] as const;
+        for (const method of methods) {
+            const payload = method.includes('Records') ? ['{}'] : '{}';
+            const success = Promise.resolve(1n);
+            const successNative = { [method]: () => success };
+            const successStream = new (WrappedZerobusStream as any)(successNative, null);
+            assert.strictEqual(successStream[method](payload), success);
+            assert.strictEqual(await success, 1n);
+
+            const error = Object.assign(new Error('Failed to ingest record'), { isRetryable: true });
+            const rejected = Promise.reject(error);
+            const failureNative = { [method]: () => rejected };
+            const failureStream = new (WrappedZerobusStream as any)(failureNative, null);
+            assert.strictEqual(failureStream[method](payload), rejected);
+            await assert.rejects(rejected, (err: ZerobusSdkError) => {
+                assert.strictEqual(err, error);
+                assert.strictEqual(err.isRetryable, true);
+                assert.doesNotMatch(err.message, /ZBRETRYABLE/);
+                return true;
+            });
+        }
+    });
+
+    it('returns the native Arrow ingest promise unchanged', async () => {
+        const success = Promise.resolve(1n);
+        const error = Object.assign(new Error('Failed to ingest batch'), { isRetryable: false });
+        const rejected = Promise.reject(error);
+        const promises = [success, rejected];
+        const nativeStream = { ingestBatch: (_buffer: Buffer) => promises.shift() };
+        const sdk = new WrappedZerobusSdk('https://example.invalid', 'https://example.invalid');
+        (sdk as any)._native = { createArrowStream: async () => nativeStream };
+        const stream = await sdk.createArrowStream({ tableName: 'c.s.t', schemaFields: [] }, '', '');
+        assert.strictEqual(stream, nativeStream);
+        assert.strictEqual(stream.ingestBatch, nativeStream.ingestBatch);
+        assert.strictEqual(stream.ingestBatch(Buffer.alloc(0)), success);
+        assert.strictEqual(await success, 1n);
+        assert.strictEqual(stream.ingestBatch(Buffer.alloc(0)), rejected);
+        await assert.rejects(rejected, (err: ZerobusSdkError) => {
+            assert.strictEqual(err, error);
+            assert.strictEqual(err.isRetryable, false);
+            assert.doesNotMatch(err.message, /ZBRETRYABLE/);
+            return true;
+        });
+    });
+
+    it('normalizes every gRPC marker method', async () => {
+        const methods = ['waitForOffset', 'flush', 'close', 'getUnackedRecords', 'getUnackedBatches'] as const;
+        const nativeStream = Object.fromEntries(methods.map((name) => [name, function (this: unknown) {
+            assert.strictEqual(this, nativeStream);
+            return Promise.reject(new Error('ZBRETRYABLE:1 grpc failure'));
+        }]));
+        const stream = new (WrappedZerobusStream as any)(nativeStream, null);
+        for (const name of methods) {
+            await assert.rejects(stream[name](1n), (err: ZerobusSdkError) => {
+                assert.strictEqual(err.message, 'grpc failure');
+                assert.strictEqual(err.isRetryable, true);
+                return true;
+            });
+        }
+    });
+
+    it('normalizes Arrow marker methods on native instances, including recreated streams', async () => {
+        const methods = ['waitForOffset', 'flush', 'close', 'getUnackedBatches'] as const;
+        const makeStream = () => {
+            const prototype: any = { ingestBatch() { return Promise.resolve(1n); } };
+            const stream = Object.create(prototype);
+            for (const name of methods) {
+                prototype[name] = function () {
+                    assert.strictEqual(this, stream);
+                    return Promise.reject(new Error('ZBRETRYABLE:0 arrow failure'));
+                };
+            }
+            return stream;
+        };
+        const first = makeStream();
+        const second = makeStream();
+        const ingestBatch = first.ingestBatch;
+        const sdk = new WrappedZerobusSdk('https://example.invalid', 'https://example.invalid');
+        (sdk as any)._native = {
+            createArrowStream: async () => first,
+            recreateArrowStream: async (stream: unknown) => {
+                assert.strictEqual(stream, first);
+                return second;
+            },
+        };
+        const stream = await sdk.createArrowStream({ tableName: 'c.s.t', schemaFields: [] }, '', '');
+        assert.strictEqual(stream, first);
+        assert.strictEqual(stream.ingestBatch, ingestBatch);
+        const recreated = await sdk.recreateArrowStream(stream);
+        assert.strictEqual(recreated, second);
+        for (const current of [stream, recreated]) {
+            for (const name of methods) {
+                const descriptor = Object.getOwnPropertyDescriptor(current, name);
+                assert.strictEqual(descriptor?.writable, true);
+                assert.strictEqual(descriptor?.configurable, true);
+                await assert.rejects((current as any)[name](1n), (err: ZerobusSdkError) => {
+                    assert.strictEqual(err.message, 'arrow failure');
+                    assert.strictEqual(err.isRetryable, false);
+                    return true;
+                });
+            }
+        }
+    });
+});
+
 describe('getToken', () => {
     const SECRET_TOKEN = 'secret-token-value';
     let server: http.Server;
@@ -568,9 +676,19 @@ describe('getToken', () => {
         assert.ok(!util.inspect(token).includes(SECRET_TOKEN));
     });
 
-    it('rejects when the token endpoint rejects the request', async () => {
+    it('rejects a 401 as terminal (isRetryable false) with no marker in the message', async () => {
         status = 401;
-        await assert.rejects(fetchToken(), /401/);
+        const err = await fetchToken().catch((e) => e);
+        assert.match(err.message, /401/);
+        assert.strictEqual(err.isRetryable, false);
+        assert.doesNotMatch(err.message, /ZBRETRYABLE/);
+    });
+
+    it('rejects a 429 as retryable (isRetryable true) with no marker in the message', async () => {
+        status = 429;
+        const err = await fetchToken().catch((e) => e);
+        assert.strictEqual(err.isRetryable, true);
+        assert.doesNotMatch(err.message, /ZBRETRYABLE/);
     });
 });
 
@@ -724,7 +842,7 @@ describe('Personal access token authentication (Private Preview)', () => {
         }
     });
 
-    async function rejectionOf(call: () => Promise<unknown>): Promise<Error & { code?: string }> {
+    async function rejectionOf(call: () => Promise<unknown>): Promise<ZerobusSdkError & { code?: string }> {
         try {
             await call();
         } catch (err) {
@@ -745,12 +863,24 @@ describe('Personal access token authentication (Private Preview)', () => {
                 assert.strictEqual(typeof Sdk.prototype.createStreamWithPersonalAccessToken, 'function');
             });
 
-            it('rejects an empty token before connecting', async () => {
-                const err = await rejectionOf(() =>
-                    newSdk().createStreamWithPersonalAccessToken(tableProperties, '', options)
-                );
-                assert.match(err.message, /personal access token must not be empty/);
-            });
+            for (const [kind, token] of [
+                ['an empty token', ''],
+                ['a space-only token', ' '],
+                ['a tab, CR and LF token', '\t\r\n'],
+            ] as const) {
+                it(`rejects ${kind} before connecting`, async () => {
+                    const err = await rejectionOf(() =>
+                        newSdk().createStreamWithPersonalAccessToken(tableProperties, token, options)
+                    );
+                    assert.match(err.message, /personal access token must not be empty/);
+                    if (entry === 'wrapper') {
+                        // The core rejects such a token with InvalidArgument, so the wrapper
+                        // must decode the cold-path marker into isRetryable: false.
+                        assert.strictEqual(err.isRetryable, false);
+                        assert.doesNotMatch(err.message, /ZBRETRYABLE/);
+                    }
+                });
+            }
 
             it('passes a non-empty token on to stream creation without exposing it', async () => {
                 const err = await rejectionOf(() =>
@@ -812,6 +942,8 @@ describe('Personal access token authentication (Private Preview)', () => {
                 const viaOauth = await rejectionOf(() => sdk.createStream(conflicting, 'id', 'secret', undefined));
                 assert.match(viaPat.message, /mutually exclusive/);
                 assert.strictEqual(viaPat.message, viaOauth.message);
+                // A binding-raised argument error (before the core) carries no retryability flag.
+                assert.strictEqual(viaPat.isRetryable, undefined);
             });
 
             it('leaves createStream on OAuth, fetching a token first', async () => {
