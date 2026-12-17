@@ -1678,7 +1678,7 @@ bool zerobus_get_default_config(struct CStreamConfigurationOptions *out);
 
 /**
  * Creates an Arrow Flight stream using `auth`. `schema_ipc_bytes` must encode
- * an IPC stream with only a schema. A PAT auth fails with non-retryable
+ * an IPC stream with only a schema. An otherwise valid PAT auth fails with non-retryable
  * `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` is still freed. See
  * `CStreamAuth` for ownership. The SDK handle must be valid during this
  * call; free must not race it. Non-null input pointers must be valid.

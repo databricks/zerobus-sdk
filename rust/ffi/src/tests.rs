@@ -6813,10 +6813,18 @@ mod stream_auth {
     #[test]
     fn create_persistent_stream_with_auth_rejects_federated_auth() {
         let fixture = Fixture::new();
-        for bad in [BadArg::Valid, BadArg::NullSdk] {
-            let what = format!("{bad:?}");
+        // The last row has no IdP callback: the kind is rejected before the fields.
+        for (bad, null_callback) in [
+            (BadArg::Valid, false),
+            (BadArg::NullSdk, false),
+            (BadArg::Valid, true),
+        ] {
+            let what = format!("{bad:?}, null idp_token_callback: {null_callback}");
             let (user_data, frees) = counted_user_data();
-            let auth = base_auth(Kind::FEDERATED, user_data);
+            let mut auth = base_auth(Kind::FEDERATED, user_data);
+            if null_callback {
+                auth.idp_token_callback = None;
+            }
             let mut result = presumed_success_result();
             create_fails(
                 fixture.args(bad),
