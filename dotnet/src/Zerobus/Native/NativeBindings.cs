@@ -28,6 +28,29 @@ internal struct CHeaders
     public IntPtr ErrorMessage; // char*
 }
 
+internal enum CStreamAuthKind : uint
+{
+    HeadersProvider = 1,
+    OAuth = 2,
+    Pat = 3,
+    Federated = 4,
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct CStreamAuth
+{
+    public nuint StructSize;
+    public CStreamAuthKind Kind;
+    public IntPtr HeadersCallback;
+    public IntPtr UserData;
+    public IntPtr FreeUserData;
+    public IntPtr ClientId;
+    public IntPtr ClientSecret;
+    public IntPtr Token;
+    public IntPtr IdpTokenCallback;
+    public IntPtr CacheIdentity;
+}
+
 /// <summary>
 /// Opaque SDK handle. We only ever hold pointers to this.
 /// </summary>
@@ -332,57 +355,19 @@ internal static partial class NativeMethods
 
     // --- Stream creation ---
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream")]
-    public static extern unsafe IntPtr SdkCreateStream(
-        IntPtr sdk,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
-        byte* descriptorProtoBytes,
-        nuint descriptorProtoLen,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string clientId,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string clientSecret,
-        ref CStreamConfigurationOptions options,
-        ref CResult result);
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream_with_auth")]
+    public static extern unsafe IntPtr SdkCreateStreamWithAuth(
+        IntPtr sdk, [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
+        byte* descriptorProtoBytes, nuint descriptorProtoLen, ref CStreamAuth auth,
+        ref CStreamConfigurationOptions options, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream_with_headers_provider")]
-    public static extern unsafe IntPtr SdkCreateStreamWithHeadersProvider(
-        IntPtr sdk,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
-        byte* descriptorProtoBytes,
-        nuint descriptorProtoLen,
-        HeadersProviderCallback headersCallback,
-        IntPtr userData,
-        HeadersProviderFreeCallback? freeUserData,
-        ref CStreamConfigurationOptions options,
-        ref CResult result);
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream_with_headers_provider_async")]
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream_with_auth_async")]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern unsafe bool SdkCreateStreamWithHeadersProviderAsync(
-        IntPtr sdk,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
-        byte* descriptorProtoBytes,
-        nuint descriptorProtoLen,
-        HeadersProviderCallback headersCallback,
-        IntPtr userData,
-        HeadersProviderFreeCallback? freeUserData,
-        ref CStreamConfigurationOptions options,
-        CreateStreamAsyncCallback callback,
-        IntPtr callbackUserData,
-        ref CResult result);
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream_async")]
-    [return: MarshalAs(UnmanagedType.U1)]
-    public static extern unsafe bool SdkCreateStreamAsync(
-        IntPtr sdk,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
-        byte* descriptorProtoBytes,
-        nuint descriptorProtoLen,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string clientId,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string clientSecret,
-        ref CStreamConfigurationOptions options,
-        CreateStreamAsyncCallback callback,
-        IntPtr userData,
-        ref CResult result);
+    public static extern unsafe bool SdkCreateStreamWithAuthAsync(
+        IntPtr sdk, [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
+        byte* descriptorProtoBytes, nuint descriptorProtoLen, ref CStreamAuth auth,
+        ref CStreamConfigurationOptions options, CreateStreamAsyncCallback callback,
+        IntPtr callbackUserData, ref CResult result);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream_with_pat")]
     public static extern unsafe IntPtr SdkCreateStreamWithPersonalAccessToken(

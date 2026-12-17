@@ -35,6 +35,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     private IntPtr _ptr;
     private int _disposed;
     private readonly ReaderWriterLockSlim _lifetimeLock = new();
+    private readonly SemaphoreSlim _recreateGate = new(1, 1);
     private int _inflightAsyncOperations;
     private readonly ManualResetEventSlim _asyncOperationsDrained = new(initialState: true);
 
@@ -415,39 +416,60 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         Dispose(false);
     }
 
-    /// <summary>
-    /// Returns the raw native pointer to the underlying C stream.
-    /// Internal use only.
-    /// </summary>
-    internal IntPtr NativePointer
+    // Only one recreation may replay the source's unacked records.
+    internal ZerobusStream Recreate(Func<IntPtr, IntPtr> create)
     {
-        get
+        _recreateGate.Wait();
+        try
         {
-            return WithReadLock(ptr => ptr);
+            return CompleteRecreate(WithReadLock(create));
+        }
+        finally
+        {
+            _recreateGate.Release();
         }
     }
 
-    /// <summary>
-    /// Transfers this stream's native pointer to a new wrapper around
-    /// <paramref name="newPtr"/>, disposing this one. The provider (when one is
-    /// used) is owned by the FFI, not the stream, so only the pointer moves.
-    /// Internal use only.
-    /// </summary>
-    internal ZerobusStream Recreate(IntPtr newPtr)
+    internal async Task<ZerobusStream> RecreateAsync(Func<IntPtr, Task<IntPtr>> create)
     {
-        var disposed = Interlocked.CompareExchange(ref _disposed, 1, 0);
-        ObjectDisposedException.ThrowIf(disposed != 0, this);
+        await _recreateGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var newPtr = await WithReadLockAsync(create).ConfigureAwait(false);
+            return CompleteRecreate(newPtr);
+        }
+        finally
+        {
+            _recreateGate.Release();
+        }
+    }
 
-        using var handle = WithWriteLock();
+    // Takes ownership of newPtr after a guarded native recreation.
+    internal ZerobusStream CompleteRecreate(IntPtr newPtr)
+    {
+        try
+        {
+            var disposed = Interlocked.CompareExchange(ref _disposed, 1, 0);
+            if (disposed != 0)
+            {
+                // Disposal owns the source; a completed replay must still be returned.
+                return new ZerobusStream(newPtr);
+            }
 
-        var oldPtr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
-        var newStream = new ZerobusStream(newPtr);
+            using (WithWriteLock())
+            {
+                var oldPtr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+                if (oldPtr != IntPtr.Zero)
+                    NativeMethods.StreamFree(oldPtr);
+            }
 
-        // Free the old native stream (don't Close — it's already failed/closed)
-        if (oldPtr != IntPtr.Zero)
-            NativeMethods.StreamFree(oldPtr);
-
-        return newStream;
+            return new ZerobusStream(newPtr);
+        }
+        catch
+        {
+            NativeMethods.StreamFree(newPtr);
+            throw;
+        }
     }
 
     private IntPtr GetNativePointerForCall()

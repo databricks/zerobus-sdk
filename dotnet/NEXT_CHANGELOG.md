@@ -39,7 +39,22 @@
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `RecoveryRetries`.
 
+- Added `StreamAuth.OAuth` and `StreamAuth.Headers` and create/async
+  overloads that accept a reusable authentication value.
+
 ### Deprecations
+
+- The credential overloads `CreateStream`, `CreateStreamAsync`,
+  `CreateJsonStream`, `CreateJsonStreamAsync`, `CreateProtoStream`, and
+  `CreateProtoStreamAsync`, and the headers-provider methods
+  `CreateStreamWithHeadersProvider`, `CreateStreamWithHeadersProviderAsync`,
+  `CreateJsonStreamWithHeadersProvider`, `CreateJsonStreamWithHeadersProviderAsync`,
+  `CreateProtoStreamWithHeadersProvider`, and `CreateProtoStreamWithHeadersProviderAsync`
+  are deprecated and will be removed in 1.0.0. Use the corresponding create method
+  with `StreamAuth.OAuth(clientId, clientSecret)` or `StreamAuth.Headers(provider)`.
+  Calls with all-null untyped arguments may need a cast to select an overload.
+  The new `StreamAuth.OAuth` rejects empty credentials, while deprecated
+  credential overloads retain their previous handling of empty strings.
 
 ### Bug Fixes
 
@@ -110,6 +125,17 @@
   valid; Go, C++ and the .NET batch ingest already accept it. Migration: code
   that relied on the single-record ingest rejecting an empty payload must
   validate it itself.
+- Typed stream creates on a disposed SDK now throw `ObjectDisposedException`.
+  Where a native error was previously returned, catch `ObjectDisposedException`
+  instead of `ZerobusException`.
+- Disposing the SDK during an in-flight stream create or recreate now defers
+  releasing its native handle until the operation completes, preventing a
+  use-after-free. `Dispose()` does not block.
+- Recreating a stream now keeps the source alive until the native call finishes.
+  A completed recreation can still return its replacement if source disposal
+  races with it; a replacement that cannot be wrapped is freed. Concurrent
+  recreations are serialized to avoid replaying the same unacknowledged records
+  more than once.
 
 ### Documentation
 

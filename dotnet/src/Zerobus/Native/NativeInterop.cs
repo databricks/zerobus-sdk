@@ -108,102 +108,56 @@ internal static class NativeInterop
             throw ex;
     }
 
-    /// <summary>
-    /// Creates a stream with OAuth credentials.
-    /// </summary>
-    public static unsafe IntPtr SdkCreateStream(
-        IntPtr sdkPtr,
-        string tableName,
-        ReadOnlySpan<byte> descriptorProto,
-        string clientId,
-        string clientSecret,
-        ref CStreamConfigurationOptions options)
+    internal static unsafe IntPtr SdkCreateStreamWithAuth(
+        IntPtr sdkPtr, string tableName, ReadOnlySpan<byte> descriptorProto,
+        StreamAuth auth, ref CStreamConfigurationOptions options)
     {
+        using var nativeAuth = NativeStreamAuth.Create(auth);
         var result = CResult.Create();
         IntPtr ptr;
-
         fixed (byte* descPtr = descriptorProto)
         {
-            ptr = NativeMethods.SdkCreateStream(
-                sdkPtr,
-                tableName,
-                descPtr,
-                (nuint)descriptorProto.Length,
-                clientId,
-                clientSecret,
-                ref options,
-                ref result);
+            ptr = NativeMethods.SdkCreateStreamWithAuth(sdkPtr, tableName, descPtr,
+                (nuint)descriptorProto.Length, ref nativeAuth.Value, ref options, ref result);
+            nativeAuth.TransferOwnership();
         }
-
         if (ptr == IntPtr.Zero)
-        {
-            var ex = ToException(ref result);
-            throw ex ?? new ZerobusException("Failed to create stream", isRetryable: false);
-        }
-
+            throw ToException(ref result) ?? new ZerobusException("Failed to create stream", isRetryable: false);
         return ptr;
     }
-    /// <summary>
-    /// Creates a stream with OAuth credentials asynchronously.
-    /// Returns immediately; the returned <see cref="Task{IntPtr}"/> completes on the Tokio
-    /// thread when stream creation succeeds or fails.
-    /// </summary>
-    /// <remarks>
-    /// <paramref name="descriptorProto"/> is copied by Rust before this method returns, so
-    /// the span does not need to remain valid after the call.
-    /// </remarks>
-    public static unsafe Task<IntPtr> SdkCreateStreamAsync(
-        IntPtr sdkPtr,
-        string tableName,
-        ReadOnlySpan<byte> descriptorProto,
-        string clientId,
-        string clientSecret,
-        ref CStreamConfigurationOptions options)
+
+    internal static unsafe Task<IntPtr> SdkCreateStreamWithAuthAsync(
+        IntPtr sdkPtr, string tableName, ReadOnlySpan<byte> descriptorProto,
+        StreamAuth auth, ref CStreamConfigurationOptions options)
     {
+        using var nativeAuth = NativeStreamAuth.Create(auth);
         var tcs = new TaskCompletionSource<IntPtr>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        CreateStreamAsyncCallback callbackDelegate = (stream, result, _) =>
+        CreateStreamAsyncCallback callback = (stream, result, _) => ApplyResult(tcs, (CResult*)result, stream);
+        var callbackHandle = GCHandle.Alloc(callback);
+        try
         {
-            ApplyResult(tcs, (CResult*)result, stream);
-        };
-
-        var handle = GCHandle.Alloc(callbackDelegate);
-
-        fixed (byte* descPtr = descriptorProto)
-        {
-            var result = CResult.Create();
-            if (!NativeMethods.SdkCreateStreamAsync(
-                    sdkPtr,
-                    tableName,
-                    descPtr,
-                    (nuint)descriptorProto.Length,
-                    clientId,
-                    clientSecret,
-                    ref options,
-                    callbackDelegate,
-                    IntPtr.Zero,
-                    ref result))
+            fixed (byte* descPtr = descriptorProto)
             {
-                var ex = ToException(ref result)
-                         ?? new ZerobusException("Failed to schedule async stream creation", isRetryable: false);
-                tcs.TrySetException(ex);
+                var result = CResult.Create();
+                bool scheduled = NativeMethods.SdkCreateStreamWithAuthAsync(sdkPtr, tableName, descPtr,
+                    (nuint)descriptorProto.Length, ref nativeAuth.Value, ref options, callback, IntPtr.Zero, ref result);
+                nativeAuth.TransferOwnership();
+                if (!scheduled)
+                    tcs.TrySetException(ToException(ref result)
+                        ?? new ZerobusException("Failed to schedule async stream creation", isRetryable: false));
             }
         }
-
-        _ = tcs.Task.ContinueWith(
-            _ =>
-            {
-                if (handle.IsAllocated)
-                    handle.Free();
-            },
-            TaskContinuationOptions.ExecuteSynchronously);
-
+        catch
+        {
+            callbackHandle.Free();
+            throw;
+        }
+        _ = tcs.Task.ContinueWith(_ => callbackHandle.Free(), TaskContinuationOptions.ExecuteSynchronously);
         return tcs.Task;
     }
 
-
     /// <summary>
-    /// Creates a stream with a personal access token.
+    /// Recreates a stream from an existing stream.
     /// </summary>
     public static unsafe IntPtr SdkCreateStreamWithPersonalAccessToken(
         IntPtr sdkPtr,
@@ -320,98 +274,6 @@ internal static class NativeInterop
 
     /// <summary>
     /// Creates a stream with a custom headers provider callback.
-    /// </summary>
-    public static unsafe IntPtr SdkCreateStreamWithHeadersProvider(
-        IntPtr sdkPtr,
-        string tableName,
-        ReadOnlySpan<byte> descriptorProto,
-        HeadersProviderCallback callback,
-        IntPtr userData,
-        HeadersProviderFreeCallback freeUserData,
-        ref CStreamConfigurationOptions options)
-    {
-        var result = CResult.Create();
-        IntPtr ptr;
-
-        fixed (byte* descPtr = descriptorProto)
-        {
-            ptr = NativeMethods.SdkCreateStreamWithHeadersProvider(
-                sdkPtr,
-                tableName,
-                descPtr,
-                (nuint)descriptorProto.Length,
-                callback,
-                userData,
-                freeUserData,
-                ref options,
-                ref result);
-        }
-
-        if (ptr == IntPtr.Zero)
-        {
-            var ex = ToException(ref result);
-            throw ex ?? new ZerobusException("Failed to create stream with headers provider", isRetryable: false);
-        }
-
-        return ptr;
-    }
-
-    /// <summary>
-    /// Creates a stream with a custom headers provider callback asynchronously.
-    /// </summary>
-    public static unsafe Task<IntPtr> SdkCreateStreamWithHeadersProviderAsync(
-        IntPtr sdkPtr,
-        string tableName,
-        byte[] descriptorProto,
-        HeadersProviderCallback headersCallback,
-        IntPtr userData,
-        HeadersProviderFreeCallback? freeUserData,
-        CStreamConfigurationOptions options)
-    {
-        var tcs = new TaskCompletionSource<IntPtr>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        CreateStreamAsyncCallback completionCallback = (stream, result, _) =>
-        {
-            ApplyResult(tcs, (CResult*)result, stream);
-        };
-
-        var callbackHandle = GCHandle.Alloc(completionCallback);
-
-        fixed (byte* descPtr = descriptorProto)
-        {
-            var result = CResult.Create();
-            if (!NativeMethods.SdkCreateStreamWithHeadersProviderAsync(
-                    sdkPtr,
-                    tableName,
-                    descPtr,
-                    (nuint)descriptorProto.Length,
-                    headersCallback,
-                    userData,
-                    freeUserData,
-                    ref options,
-                    completionCallback,
-                    IntPtr.Zero,
-                    ref result))
-            {
-                var ex = ToException(ref result)
-                         ?? new ZerobusException("Failed to schedule async stream creation with headers provider", isRetryable: false);
-                tcs.TrySetException(ex);
-            }
-        }
-
-        _ = tcs.Task.ContinueWith(
-            _ =>
-            {
-                if (callbackHandle.IsAllocated)
-                    callbackHandle.Free();
-            },
-            TaskContinuationOptions.ExecuteSynchronously);
-
-        return tcs.Task;
-    }
-
-    /// <summary>
-    /// Recreates a stream from an existing stream.
     /// </summary>
     public static IntPtr SdkRecreateStream(IntPtr sdkPtr, IntPtr streamPtr)
     {

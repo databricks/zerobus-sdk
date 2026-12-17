@@ -27,9 +27,9 @@ public class HeadersProviderIntegrationTests : IntegrationTestBase
 
         var tableProps = CreateTableProperties();
 
-        using var stream = sdk.CreateStreamWithHeadersProvider(
+        using var stream = sdk.CreateStream(
             tableProps,
-            provider,
+            StreamAuth.Headers(provider),
             StreamConfigurationOptions.Default with { Recovery = false });
 
         Assert.That(provider.CallCount, Is.GreaterThan(0));
@@ -62,9 +62,9 @@ public class HeadersProviderIntegrationTests : IntegrationTestBase
 
         var tableProps = CreateTableProperties();
 
-        await using var stream = await sdk.CreateStreamWithHeadersProviderAsync(
+        await using var stream = await sdk.CreateStreamAsync(
             tableProps,
-            provider,
+            StreamAuth.Headers(provider),
             StreamConfigurationOptions.Default with { Recovery = false });
 
         Assert.That(provider.CallCount, Is.GreaterThan(0));

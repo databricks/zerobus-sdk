@@ -33,8 +33,7 @@ var options = StreamConfigurationOptions.Default with
 using var stream = sdk.CreateProtoStream(
     tableName,
     descriptorProto,
-    clientId,
-    clientSecret,
+    StreamAuth.OAuth(clientId, clientSecret),
     options);
 
 Console.WriteLine("Ingesting protobuf records...");
