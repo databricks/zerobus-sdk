@@ -4,6 +4,12 @@
 
 ### Breaking Changes
 
+- Await async create calls to observe validation errors, which now fault the task.
+
+- Empty batch calls now throw `ArgumentException`. Skip empty arrays before
+  ingesting. No offset is assigned when no records are queued.
+- `MaxInflightRequests` accepts 1 through 2,147,483,647. Use `null` for the default.
+
 - In 1.0, `Dispose()` and `DisposeAsync()` log close failures and release the stream.
   Call `Close()` or `CloseAsync()` explicitly to handle a failed flush or recover
   records. Concurrent closes share the result, including a failure on a stream
@@ -18,6 +24,13 @@
   non-retryable `ZerobusException` naming the expected and actual version, or
   explaining that the library has no ABI version. Failed checks are retried on
   later calls.
+- Added cancellation tokens to the asynchronous stream APIs, `IAsyncDisposable`
+  to the SDK, and protobuf factories taking `ReadOnlyMemory<byte>`. A canceled
+  wait leaves in-flight native work running. Mutating calls check cancellation
+  before dispatch and then return their actual outcome.
+
+- Added `ZerobusException.ErrorCode` and the optional numeric `GrpcCode`.
+
 - Added reusable `StreamAuth.PersonalAccessToken` (Private Preview),
   `StreamAuth.Federated`, `StreamAuth.FederatedAsync`, and
   `StreamAuth.HeadersAsync` with `IAsyncHeadersProvider`. Configure the token
@@ -84,13 +97,22 @@
 
 ### Deprecations
 
+- Use `StreamAuth.PersonalAccessToken(token)` with the typed stream factories. The PAT-specific factories will be removed in 2.0.0.
+
+- The untyped `ZerobusStream` will be removed in 2.0.0. Use
+  `CreateJsonStream` or `CreateProtoStream` and the corresponding typed stream.
+
+- Replace timeout and backoff settings ending in `Ms` with their `TimeSpan?`
+  equivalents, for example `FlushTimeout = TimeSpan.FromMinutes(2)`. Values
+  must be whole milliseconds. The `Ms` properties will be removed in 2.0.0.
+
 - The credential overloads `CreateStream`, `CreateStreamAsync`,
   `CreateJsonStream`, `CreateJsonStreamAsync`, `CreateProtoStream`, and
   `CreateProtoStreamAsync`, and the headers-provider methods
   `CreateStreamWithHeadersProvider`, `CreateStreamWithHeadersProviderAsync`,
   `CreateJsonStreamWithHeadersProvider`, `CreateJsonStreamWithHeadersProviderAsync`,
   `CreateProtoStreamWithHeadersProvider`, and `CreateProtoStreamWithHeadersProviderAsync`
-  are deprecated and will be removed in 1.0.0. Use the corresponding create method
+  are deprecated and will be removed in 2.0.0. Use the corresponding create method
   with `StreamAuth.OAuth(clientId, clientSecret)` or `StreamAuth.Headers(provider)`.
   Calls with all-null untyped arguments may need a cast to select an overload.
   The new `StreamAuth.OAuth` rejects empty credentials, while deprecated

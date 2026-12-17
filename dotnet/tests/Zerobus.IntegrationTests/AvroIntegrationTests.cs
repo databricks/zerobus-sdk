@@ -72,12 +72,12 @@ public class AvroIntegrationTests : IntegrationTestBase
         Assert.Throws<ArgumentNullException>(() => sdk.CreateAvroStream(tableProperties: null!, auth));
         Assert.Throws<ArgumentNullException>(() => sdk.CreateAvroStream(CreateAvroTableProperties(), null!));
         Assert.Throws<ArgumentNullException>(() => sdk.CreateAvroStream(noName, auth));
-        Assert.Throws<ArgumentNullException>(() => sdk.CreateAvroStreamAsync(tableProperties: null!, auth));
-        Assert.Throws<ArgumentNullException>(() => sdk.CreateAvroStreamAsync(CreateAvroTableProperties(), null!));
-        Assert.Throws<ArgumentNullException>(() => sdk.CreateAvroStreamAsync(noName, auth));
+        Assert.ThrowsAsync<ArgumentNullException>(async () => await sdk.CreateAvroStreamAsync(tableProperties: null!, auth));
+        Assert.ThrowsAsync<ArgumentNullException>(async () => await sdk.CreateAvroStreamAsync(CreateAvroTableProperties(), null!));
+        Assert.ThrowsAsync<ArgumentNullException>(async () => await sdk.CreateAvroStreamAsync(noName, auth));
         sdk.Dispose();
         Assert.Throws<ArgumentNullException>(() => sdk.CreateAvroStream(null!, auth));
-        Assert.Throws<ArgumentNullException>(() => sdk.CreateAvroStreamAsync(null!, auth));
+        Assert.ThrowsAsync<ArgumentNullException>(async () => await sdk.CreateAvroStreamAsync(null!, auth));
     }
 
     [Test]
@@ -253,9 +253,8 @@ public class AvroIntegrationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task IngestEmptyBatch_ReturnsNegativeOne()
+    public async Task IngestEmptyBatch_FailsWithoutSending()
     {
-        // Mirror the JSON/proto batch contract: an empty batch returns -1 and sends nothing.
         await using var fixture = await MockServerFixture.StartAsync();
 
         fixture.MockServer.InjectResponses(TestTableName,
@@ -270,8 +269,8 @@ public class AvroIntegrationTests : IntegrationTestBase
         using var stream = sdk.CreateAvroStream(
             CreateAvroTableProperties(), StreamAuth.Headers(new TestHeadersProvider()), options);
 
-        Assert.That(stream.IngestRecords([]), Is.EqualTo(-1));
-        Assert.That(await stream.IngestRecordsAsync([]), Is.EqualTo(-1));
+        Assert.Throws<ArgumentException>(() => stream.IngestRecords([]));
+        Assert.ThrowsAsync<ArgumentException>(async () => await stream.IngestRecordsAsync([]));
         Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(0));
     }
 

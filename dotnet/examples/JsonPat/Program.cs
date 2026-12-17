@@ -19,7 +19,7 @@ using var sdk = ZerobusSdk.CreateBuilder()
     .Build();
 
 // Create JSON stream.
-using var stream = sdk.CreateJsonStreamWithPersonalAccessToken(tableName, token);
+using var stream = sdk.CreateJsonStream(tableName, StreamAuth.PersonalAccessToken(token));
 
 Console.WriteLine("Ingesting records...");
 int failed = 0;

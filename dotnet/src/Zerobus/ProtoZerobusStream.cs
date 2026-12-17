@@ -22,6 +22,10 @@ public sealed class ProtoZerobusStream : TypedZerobusStream
         return InnerStream.IngestRecordAsync(payload);
     }
 
+    /// <summary>Cancel before dispatch. Once scheduled, the operation runs to completion.</summary>
+    public Task<long> IngestRecordAsync(byte[] payload, CancellationToken cancellationToken) =>
+        InnerStream.IngestRecordAsync(payload, cancellationToken);
+
     /// <inheritdoc cref="ZerobusStream.IngestRecord(ReadOnlySpan{byte})"/>
     public long IngestRecord(ReadOnlySpan<byte> payload)
     {
@@ -39,6 +43,10 @@ public sealed class ProtoZerobusStream : TypedZerobusStream
     {
         return InnerStream.IngestRecordsAsync(records);
     }
+
+    /// <summary>Cancel before dispatch. Once scheduled, the operation runs to completion.</summary>
+    public Task<long> IngestRecordsAsync(byte[][] records, CancellationToken cancellationToken) =>
+        InnerStream.IngestRecordsAsync(records, cancellationToken);
 
     /// <summary>
     /// Retrieves all records that have not yet been acknowledged by the server.
@@ -73,4 +81,8 @@ public sealed class ProtoZerobusStream : TypedZerobusStream
     {
         return InnerStream.GetUnackedRecordsAsync();
     }
+
+    /// <summary>Cancel the managed wait. The native operation continues.</summary>
+    public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync(CancellationToken cancellationToken) =>
+        InnerStream.GetUnackedRecordsAsync(cancellationToken);
 }

@@ -26,11 +26,15 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
         _innerStream.WaitForOffset(offset);
     }
 
-    /// <inheritdoc cref="ZerobusStream.WaitForOffsetAsync"/>
+    /// <inheritdoc cref="ZerobusStream.WaitForOffsetAsync(long)"/>
     public Task WaitForOffsetAsync(long offset)
     {
         return _innerStream.WaitForOffsetAsync(offset);
     }
+
+    /// <summary>Cancel the managed wait. The native operation continues.</summary>
+    public Task WaitForOffsetAsync(long offset, CancellationToken cancellationToken) =>
+        _innerStream.WaitForOffsetAsync(offset, cancellationToken);
 
     /// <inheritdoc cref="ZerobusStream.Flush"/>
     public void Flush()
@@ -38,11 +42,15 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
         _innerStream.Flush();
     }
 
-    /// <inheritdoc cref="ZerobusStream.FlushAsync"/>
+    /// <inheritdoc cref="ZerobusStream.FlushAsync()"/>
     public Task FlushAsync()
     {
         return _innerStream.FlushAsync();
     }
+
+    /// <summary>Cancel the managed wait. The native operation continues.</summary>
+    public Task FlushAsync(CancellationToken cancellationToken) =>
+        _innerStream.FlushAsync(cancellationToken);
 
     /// <inheritdoc cref="ZerobusStream.Close"/>
     public void Close()
@@ -50,11 +58,15 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
         _innerStream.Close();
     }
 
-    /// <inheritdoc cref="ZerobusStream.CloseAsync"/>
+    /// <inheritdoc cref="ZerobusStream.CloseAsync()"/>
     public Task CloseAsync()
     {
         return _innerStream.CloseAsync();
     }
+
+    /// <summary>Cancel before dispatch. Once scheduled, the operation runs to completion.</summary>
+    public Task CloseAsync(CancellationToken cancellationToken) =>
+        _innerStream.CloseAsync(cancellationToken);
 
     /// <inheritdoc />
     public void Dispose()

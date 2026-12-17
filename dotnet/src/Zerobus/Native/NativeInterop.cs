@@ -71,7 +71,8 @@ internal static partial class NativeInterop
         var message = result->ErrorMessage != IntPtr.Zero
             ? Marshal.PtrToStringUTF8(result->ErrorMessage) ?? "unknown error"
             : "unknown error";
-        return new ZerobusException(message, result->IsRetryable);
+        return new ZerobusException(message, result->IsRetryable,
+            (ZerobusErrorCode)result->ErrorCode, result->GrpcCode);
     }
 
     /// <summary>
@@ -95,7 +96,8 @@ internal static partial class NativeInterop
             message = "unknown error";
         }
 
-        return new ZerobusException(message, result.IsRetryable);
+        return new ZerobusException(message, result.IsRetryable,
+            (ZerobusErrorCode)result.ErrorCode, result.GrpcCode);
     }
 
     /// <summary>
@@ -408,12 +410,12 @@ internal static partial class NativeInterop
     }
 
     /// <summary>
-    /// Ingests a batch of protobuf records and returns the batch offset (or -1 if empty).
+    /// Ingests a batch of protobuf records and returns the batch offset.
     /// </summary>
     public static unsafe long StreamIngestProtoRecords(IntPtr streamPtr, byte[][] records)
     {
         if (records.Length == 0)
-            return -1;
+            throw new ArgumentException("A batch must contain at least one record.", nameof(records));
 
         var result = CResult.Create();
         var numRecords = (nuint)records.Length;
@@ -448,7 +450,6 @@ internal static partial class NativeInterop
                     numRecords,
                     ref result);
 
-                if (offset == -2) return -1; // empty batch
                 if (offset < 0)
                 {
                     ThrowIfFailed(ref result);
@@ -469,14 +470,14 @@ internal static partial class NativeInterop
     }
 
     /// <summary>
-    /// Ingests a batch of protobuf records asynchronously and returns the batch offset (or -1 if empty).
+    /// Ingests a batch of protobuf records asynchronously and returns the batch offset.
     /// </summary>
     public static Task<long> StreamIngestProtoRecordsAsync(
         IntPtr streamPtr,
         byte[][] records)
     {
         if (records.Length == 0)
-            return Task.FromResult(-1L);
+            throw new ArgumentException("A batch must contain at least one record.", nameof(records));
 
         var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
         var numRecords = (nuint)records.Length;
@@ -484,7 +485,7 @@ internal static partial class NativeInterop
 
         var callback = new OffsetAsyncCallback((offset, result, _) =>
         {
-            unsafe { ApplyResult(tcs, (CResult*)result, offset == -2 ? -1 : offset); }
+            unsafe { ApplyResult(tcs, (CResult*)result, offset); }
         });
 
         var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
@@ -553,12 +554,12 @@ internal static partial class NativeInterop
     }
 
     /// <summary>
-    /// Ingests a batch of JSON records and returns the batch offset (or -1 if empty).
+    /// Ingests a batch of JSON records and returns the batch offset.
     /// </summary>
     public static unsafe long StreamIngestJsonRecords(IntPtr streamPtr, string[] records)
     {
         if (records.Length == 0)
-            return -1;
+            throw new ArgumentException("A batch must contain at least one record.", nameof(records));
 
         var result = CResult.Create();
         var numRecords = (nuint)records.Length;
@@ -591,7 +592,6 @@ internal static partial class NativeInterop
                     numRecords,
                     ref result);
 
-                if (offset == -2) return -1; // empty batch
                 if (offset < 0)
                 {
                     ThrowIfFailed(ref result);
@@ -612,14 +612,14 @@ internal static partial class NativeInterop
     }
 
     /// <summary>
-    /// Ingests a batch of JSON records asynchronously and returns the batch offset (or -1 if empty).
+    /// Ingests a batch of JSON records asynchronously and returns the batch offset.
     /// </summary>
     public static Task<long> StreamIngestJsonRecordsAsync(
         IntPtr streamPtr,
         string[] records)
     {
         if (records.Length == 0)
-            return Task.FromResult(-1L);
+            throw new ArgumentException("A batch must contain at least one record.", nameof(records));
 
         var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
         var numRecords = (nuint)records.Length;
@@ -627,7 +627,7 @@ internal static partial class NativeInterop
 
         var callback = new OffsetAsyncCallback((offset, result, _) =>
         {
-            unsafe { ApplyResult(tcs, (CResult*)result, offset == -2 ? -1 : offset); }
+            unsafe { ApplyResult(tcs, (CResult*)result, offset); }
         });
 
         var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
@@ -790,13 +790,13 @@ internal static partial class NativeInterop
     }
 
     /// <summary>
-    /// Ingests a batch of pre-encoded Avro datums and returns the batch offset (or -1 if empty).
+    /// Ingests a batch of pre-encoded Avro datums and returns the batch offset.
     /// </summary>
     public static unsafe long StreamIngestAvroRecords(IntPtr streamPtr, byte[][] records)
     {
         ValidateAvroRecords(records);
         if (records.Length == 0)
-            return -1;
+            throw new ArgumentException("A batch must contain at least one record.", nameof(records));
 
         var result = CResult.Create();
         var numRecords = (nuint)records.Length;
@@ -830,7 +830,6 @@ internal static partial class NativeInterop
                     numRecords,
                     ref result);
 
-                if (offset == -2) return -1; // empty batch
                 if (offset < 0)
                 {
                     ThrowIfFailed(ref result);
@@ -852,7 +851,7 @@ internal static partial class NativeInterop
 
     /// <summary>
     /// Ingests a batch of pre-encoded Avro datums asynchronously and returns the batch
-    /// offset (or -1 if empty).
+    /// offset.
     /// </summary>
     public static Task<long> StreamIngestAvroRecordsAsync(
         IntPtr streamPtr,
@@ -860,7 +859,7 @@ internal static partial class NativeInterop
     {
         ValidateAvroRecords(records);
         if (records.Length == 0)
-            return Task.FromResult(-1L);
+            throw new ArgumentException("A batch must contain at least one record.", nameof(records));
 
         var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
         var numRecords = (nuint)records.Length;
@@ -868,7 +867,7 @@ internal static partial class NativeInterop
 
         var callback = new OffsetAsyncCallback((offset, result, _) =>
         {
-            unsafe { ApplyResult(tcs, (CResult*)result, offset == -2 ? -1 : offset); }
+            unsafe { ApplyResult(tcs, (CResult*)result, offset); }
         });
 
         var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
@@ -1214,6 +1213,9 @@ internal static partial class NativeInterop
 
         var config = DefaultConfig();
 
+        if (options.MaxInflightRequests is 0 or > int.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(options.MaxInflightRequests),
+                "MaxInflightRequests must be between 1 and 2147483647.");
         config.MaxInflightRequests = options.MaxInflightRequests ?? config.MaxInflightRequests;
         config.Recovery = options.Recovery;
         config.RecoveryTimeoutMs = options.RecoveryTimeoutMs ?? config.RecoveryTimeoutMs;

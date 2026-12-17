@@ -13,7 +13,7 @@ var tableName = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")
     ?? throw new InvalidOperationException("ZEROBUS_TABLE_NAME not set");
 
 // Create SDK instance.
-using var sdk = ZerobusSdk.CreateBuilder()
+await using var sdk = ZerobusSdk.CreateBuilder()
     .Endpoint(serverEndpoint)
     .UnityCatalogUrl(workspaceUrl)
     .Build();
@@ -22,10 +22,11 @@ using var sdk = ZerobusSdk.CreateBuilder()
 var options = StreamConfigurationOptions.Default with
 {
     MaxInflightRequests = 50_000,
+    FlushTimeout = TimeSpan.FromMinutes(2),
 };
 
 // Create JSON stream.
-using var stream = sdk.CreateJsonStream(
+await using var stream = await sdk.CreateJsonStreamAsync(
     tableName,
     StreamAuth.OAuth(clientId, clientSecret),
     options);
@@ -41,11 +42,11 @@ string[] batchRecords =
     """{"device_name": "sensor-005", "temp": 24, "humidity": 64}""",
 ];
 
-stream.IngestRecords(batchRecords);
+await stream.IngestRecordsAsync(batchRecords);
 Console.WriteLine($"Queued batch of {batchRecords.Length} records");
 
 // Wait once for the entire batch to be acknowledged.
-stream.Flush();
+await stream.FlushAsync();
 // Explicit close reports errors before the using declaration frees the stream.
-stream.Close();
+await stream.CloseAsync();
 Console.WriteLine("Batch successfully acknowledged!");

@@ -2,6 +2,7 @@ namespace Databricks.Zerobus;
 
 /// <summary>
 /// Configuration options for creating a Zerobus stream.
+/// Durations must be non-negative whole milliseconds.
 /// Start with <see cref="Default"/> and override only the fields you need.
 /// </summary>
 /// <example>
@@ -18,7 +19,7 @@ public sealed record StreamConfigurationOptions
     /// <summary>
     /// Maximum number of requests that can be in-flight (pending acknowledgment) at once.
     /// <c>null</c> uses the SDK default.
-    /// Default: 1,000,000.
+    /// Use a value from 1 to 2,147,483,647. Default: 1,000,000.
     /// </summary>
     public ulong? MaxInflightRequests { get; init; }
 
@@ -29,22 +30,38 @@ public sealed record StreamConfigurationOptions
     public bool Recovery { get; init; } = true;
 
     /// <summary>
-    /// Timeout for each recovery attempt in milliseconds.
+    /// Timeout for each recovery attempt.
     /// <c>null</c> uses the SDK default.
-    /// Default: 15,000 (15 seconds).
+    /// Default: 15 seconds.
     /// </summary>
-    public ulong? RecoveryTimeoutMs { get; init; }
+    public TimeSpan? RecoveryTimeout { get; init; }
+
+    /// <summary>Backwards-compatible millisecond view of <see cref="RecoveryTimeout"/>.</summary>
+    [Obsolete("Use RecoveryTimeout instead. This property will be removed in 2.0.0.", DiagnosticId = "ZB0002")]
+    public ulong? RecoveryTimeoutMs
+    {
+        get => RecoveryTimeout is TimeSpan value ? TimeoutConverter.ToMilliseconds(value, nameof(RecoveryTimeout)) : null;
+        init => RecoveryTimeout = TimeoutConverter.FromMilliseconds(value);
+    }
 
     /// <summary>
-    /// Base delay between stream creation and recovery retries in milliseconds. Each wait is this
+    /// Base delay between stream creation and recovery retries. Each wait is this
     /// value plus random jitter of up to the same amount, so it lies between this value and twice
     /// this value. A longer server RetryInfo delay, or a token endpoint's <c>Retry-After</c> after
     /// a 408 or 429 (honored up to 60 s), takes the place of this value in both, so a 60 s delay
     /// waits 60 to 120 s. A value of 0 retries immediately unless the server sends such a delay.
     /// <c>null</c> uses the SDK default.
-    /// Default: 2,000 (2 seconds).
+    /// Default: 2 seconds.
     /// </summary>
-    public ulong? RecoveryBackoffMs { get; init; }
+    public TimeSpan? RecoveryBackoff { get; init; }
+
+    /// <summary>Backwards-compatible millisecond view of <see cref="RecoveryBackoff"/>.</summary>
+    [Obsolete("Use RecoveryBackoff instead. This property will be removed in 2.0.0.", DiagnosticId = "ZB0002")]
+    public ulong? RecoveryBackoffMs
+    {
+        get => RecoveryBackoff is TimeSpan value ? TimeoutConverter.ToMilliseconds(value, nameof(RecoveryBackoff)) : null;
+        init => RecoveryBackoff = TimeoutConverter.FromMilliseconds(value);
+    }
 
     /// <summary>
     /// Maximum number of recovery retry attempts.
@@ -54,18 +71,34 @@ public sealed record StreamConfigurationOptions
     public uint? RecoveryRetries { get; init; }
 
     /// <summary>
-    /// Server acknowledgment timeout in milliseconds.
+    /// Server acknowledgment timeout.
     /// <c>null</c> uses the SDK default.
-    /// Default: 60,000 (60 seconds).
+    /// Default: 60 seconds.
     /// </summary>
-    public ulong? ServerLackOfAckTimeoutMs { get; init; }
+    public TimeSpan? ServerLackOfAckTimeout { get; init; }
+
+    /// <summary>Backwards-compatible millisecond view of <see cref="ServerLackOfAckTimeout"/>.</summary>
+    [Obsolete("Use ServerLackOfAckTimeout instead. This property will be removed in 2.0.0.", DiagnosticId = "ZB0002")]
+    public ulong? ServerLackOfAckTimeoutMs
+    {
+        get => ServerLackOfAckTimeout is TimeSpan value ? TimeoutConverter.ToMilliseconds(value, nameof(ServerLackOfAckTimeout)) : null;
+        init => ServerLackOfAckTimeout = TimeoutConverter.FromMilliseconds(value);
+    }
 
     /// <summary>
-    /// Flush operation timeout in milliseconds.
+    /// Flush operation timeout.
     /// <c>null</c> uses the SDK default.
-    /// Default: 300,000 (5 minutes).
+    /// Default: 5 minutes.
     /// </summary>
-    public ulong? FlushTimeoutMs { get; init; }
+    public TimeSpan? FlushTimeout { get; init; }
+
+    /// <summary>Backwards-compatible millisecond view of <see cref="FlushTimeout"/>.</summary>
+    [Obsolete("Use FlushTimeout instead. This property will be removed in 2.0.0.", DiagnosticId = "ZB0002")]
+    public ulong? FlushTimeoutMs
+    {
+        get => FlushTimeout is TimeSpan value ? TimeoutConverter.ToMilliseconds(value, nameof(FlushTimeout)) : null;
+        init => FlushTimeout = TimeoutConverter.FromMilliseconds(value);
+    }
 
     /// <summary>
     /// Type of record to ingest (Proto, Json, Avro, or Unspecified).
@@ -78,16 +111,24 @@ public sealed record StreamConfigurationOptions
     public RecordType RecordType { get; init; } = RecordType.Proto;
 
     /// <summary>
-    /// Maximum time in milliseconds to wait during graceful stream close
+    /// Maximum time to wait during graceful stream close
     /// when the server sends a CloseStreamSignal.
     /// <list type="bullet">
     ///   <item><c>null</c> — Wait for the full server-specified duration (most graceful, default).</item>
     ///   <item><c>0</c> — Immediate recovery, close stream right away.</item>
-    ///   <item>A positive value — Wait up to <c>min(value, serverDuration)</c> milliseconds.</item>
+    ///   <item>A positive value — Wait up to <c>min(value, serverDuration)</c>.</item>
     /// </list>
     /// Default: null.
     /// </summary>
-    public ulong? StreamPausedMaxWaitTimeMs { get; init; }
+    public TimeSpan? StreamPausedMaxWaitTime { get; init; }
+
+    /// <summary>Backwards-compatible millisecond view of <see cref="StreamPausedMaxWaitTime"/>.</summary>
+    [Obsolete("Use StreamPausedMaxWaitTime instead. This property will be removed in 2.0.0.", DiagnosticId = "ZB0002")]
+    public ulong? StreamPausedMaxWaitTimeMs
+    {
+        get => StreamPausedMaxWaitTime is TimeSpan value ? TimeoutConverter.ToMilliseconds(value, nameof(StreamPausedMaxWaitTime)) : null;
+        init => StreamPausedMaxWaitTime = TimeoutConverter.FromMilliseconds(value);
+    }
 
     /// <summary>
     /// Receives acknowledgments and errors for ingested records in the background (Beta).
@@ -132,10 +173,10 @@ public sealed record StreamConfigurationOptions
     public static StreamConfigurationOptions Default => new()
     {
         MaxInflightRequests = 1_000_000,
-        RecoveryTimeoutMs = 15_000,
-        RecoveryBackoffMs = 2_000,
+        RecoveryTimeout = TimeSpan.FromMilliseconds(15_000),
+        RecoveryBackoff = TimeSpan.FromMilliseconds(2_000),
         RecoveryRetries = 4,
-        ServerLackOfAckTimeoutMs = 60_000,
-        FlushTimeoutMs = 300_000,
+        ServerLackOfAckTimeout = TimeSpan.FromMilliseconds(60_000),
+        FlushTimeout = TimeSpan.FromMilliseconds(300_000),
     };
 }

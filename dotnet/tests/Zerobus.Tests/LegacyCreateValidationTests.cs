@@ -25,13 +25,13 @@ public class LegacyCreateValidationTests
         AssertParam(() => sdk.CreateStream(null!, null!, (string)null!), "tableProperties");
         AssertParam(() => sdk.CreateStream(table, null!, (string)null!), "clientId");
         AssertParam(() => sdk.CreateStream(table, "id", null!), "clientSecret");
-        AssertParam(() => sdk.CreateStreamAsync(null!, null!, (string)null!), "tableProperties");
-        AssertParam(() => sdk.CreateStreamAsync(table, null!, (string)null!), "clientId");
-        AssertParam(() => sdk.CreateStreamAsync(table, "id", null!), "clientSecret");
+        AssertParamAsync(async () => await sdk.CreateStreamAsync(null!, null!, (string)null!), "tableProperties");
+        AssertParamAsync(async () => await sdk.CreateStreamAsync(table, null!, (string)null!), "clientId");
+        AssertParamAsync(async () => await sdk.CreateStreamAsync(table, "id", null!), "clientSecret");
         AssertParam(() => sdk.CreateStreamWithHeadersProvider(null!, null!), "tableProperties");
         AssertParam(() => sdk.CreateStreamWithHeadersProvider(table, null!), "headersProvider");
-        AssertParam(() => sdk.CreateStreamWithHeadersProviderAsync(null!, null!), "tableProperties");
-        AssertParam(() => sdk.CreateStreamWithHeadersProviderAsync(table, null!), "headersProvider");
+        AssertParamAsync(async () => await sdk.CreateStreamWithHeadersProviderAsync(null!, null!), "tableProperties");
+        AssertParamAsync(async () => await sdk.CreateStreamWithHeadersProviderAsync(table, null!), "headersProvider");
     }
 
     [Test]
@@ -77,9 +77,9 @@ public class LegacyCreateValidationTests
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         sdk.Dispose();
         Assert.Throws<ObjectDisposedException>(() => sdk.CreateStream(null!, null!, (string)null!));
-        Assert.Throws<ObjectDisposedException>(() => sdk.CreateStreamAsync(null!, null!, (string)null!));
+        Assert.ThrowsAsync<ObjectDisposedException>(async () => await sdk.CreateStreamAsync(null!, null!, (string)null!));
         Assert.Throws<ObjectDisposedException>(() => sdk.CreateStreamWithHeadersProvider(null!, null!));
-        Assert.Throws<ObjectDisposedException>(() => sdk.CreateStreamWithHeadersProviderAsync(null!, null!));
+        Assert.ThrowsAsync<ObjectDisposedException>(async () => await sdk.CreateStreamWithHeadersProviderAsync(null!, null!));
         AssertParam(() => sdk.CreateJsonStream(null!, null!, (string)null!), "tableName");
         AssertParamAsync(async () => await sdk.CreateJsonStreamAsync(null!, null!, (string)null!), "tableName");
         AssertParam(() => sdk.CreateProtoStream(null!, null!, null!, (string)null!), "tableName");
@@ -102,7 +102,7 @@ public class LegacyCreateValidationTests
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         var auth = StreamAuth.Headers(new Provider());
         AssertParam(() => sdk.CreateStream(tableProperties: null!, auth: auth), "tableProperties");
-        AssertParam(() => sdk.CreateStreamAsync(tableProperties: null!, auth: auth), "tableProperties");
+        AssertParamAsync(async () => await sdk.CreateStreamAsync(tableProperties: null!, auth: auth), "tableProperties");
         AssertParam(() => sdk.CreateJsonStream(tableName: null!, auth: auth), "tableName");
         AssertParamAsync(async () => await sdk.CreateJsonStreamAsync(tableName: null!, auth: auth), "tableName");
         AssertParam(() => sdk.CreateProtoStream(tableName: null!, descriptorProto: null!, auth: auth), "tableName");
