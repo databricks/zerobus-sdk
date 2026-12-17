@@ -799,6 +799,8 @@ impl ZerobusStream {
 /// by implementing a getHeadersCallback() function. A `user-agent` value
 /// returned by a `JsHeadersProvider` is sent before the SDK value in the
 /// same header.
+/// A `user-agent` from a headers provider must also be ASCII. The SDK cannot
+/// check it, and the server drops a non-ASCII `user-agent`.
 #[napi(object)]
 pub struct JsHeadersProvider {
     /// JavaScript function: () => Array<[string, string]>
