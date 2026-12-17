@@ -212,7 +212,7 @@ internal static class NativeInterop
         string token,
         ref CStreamConfigurationOptions options)
     {
-        var result = new CResult();
+        var result = CResult.Create();
         IntPtr ptr;
 
         try
@@ -272,7 +272,7 @@ internal static class NativeInterop
         {
             fixed (byte* descPtr = descriptorProto)
             {
-                var result = new CResult();
+                var result = CResult.Create();
                 bool scheduled;
                 try
                 {
