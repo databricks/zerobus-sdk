@@ -34,6 +34,23 @@
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `RecoveryRetries`.
 
+- Added Avro record format support (Beta). Set the writer schema on
+  `TableProperties.AvroSchema` and create the stream with the new
+  `CreateAvroStream`, `CreateAvroStreamAsync`, `CreateAvroStreamWithHeadersProvider`,
+  or `CreateAvroStreamWithHeadersProviderAsync` factory, which returns an
+  `AvroZerobusStream` that ingests pre-encoded Avro binary datums (single
+  `byte[]`/`ReadOnlySpan<byte>` and `byte[][]` batch, sync and async). The schema is
+  validated before any connection opens, so a malformed schema fails with a
+  non-retryable `ZerobusException`. Avro streams are ephemeral only and have no PAT
+  variant. The generic `CreateStream*` methods reject `RecordType.Avro` with a
+  non-retryable error naming `CreateAvroStream`.
+  This needs the native library to be built with the FFI's new `avro` feature: the
+  SDK's build, `build_native.sh`, and the release workflow now build it with
+  `--features pat-auth,avro`, so building the native library from source needs Rust
+  1.88 or newer. With a native library that lacks the feature, the Avro factories
+  throw a non-retryable `ZerobusException` naming the required feature. See the new
+  `examples/AvroBatch` example.
+
 ### Deprecations
 
 ### Bug Fixes
@@ -113,7 +130,7 @@
 
 - Made the .NET release workflow build-only, consistent with the other SDKs. It now packs the NuGet package and uploads it as an artifact; publishing and the GitHub Release happen downstream.
 - Pin the full NuGet restore graph with `packages.lock.json` and fail CI restore when the lock files are stale (`RestoreLockedMode`).
-- The bundled native libraries are built with the FFI's `pat-auth` feature, which exports the personal access token entry points.
+- The bundled native libraries are built with the FFI's `pat-auth` feature, which exports the personal access token entry points, and the FFI's `avro` feature, which exports the Avro entry points (Beta).
 - `build_native.sh` runs cargo on every build, so the `--force` flag is now a no-op. It is still accepted so existing scripts keep working.
 
 ### API Changes
@@ -126,3 +143,11 @@
   `CreateProtoStreamWithPersonalAccessToken`, each with an `Async` variant
   (Private Preview). They throw `ArgumentNullException` for a `null` token and a
   non-retryable `ZerobusException` for an empty one.
+- Added Avro support (Beta): `RecordType.Avro`, the init-only
+  `TableProperties.AvroSchema` property, the `AvroZerobusStream` typed stream
+  (pre-encoded Avro binary datums), `ZerobusSdk.CreateAvroStream`,
+  `CreateAvroStreamAsync`, `CreateAvroStreamWithHeadersProvider`,
+  `CreateAvroStreamWithHeadersProviderAsync`, and the matching
+  `RecreateStream(AvroZerobusStream)` / `RecreateStreamAsync(AvroZerobusStream)`
+  overloads. Tracks the FFI's `zerobus_sdk_create_avro_stream*` and
+  `zerobus_stream_ingest_avro_record*` entry points. There is no PAT Avro factory.

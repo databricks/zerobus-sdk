@@ -12,4 +12,21 @@ namespace Databricks.Zerobus;
 /// </param>
 public sealed record TableProperties(
     string TableName,
-    byte[]? DescriptorProto = null);
+    byte[]? DescriptorProto = null)
+{
+    /// <summary>
+    /// Avro writer schema as a JSON string (Beta). Required for
+    /// <see cref="RecordType.Avro"/> streams and mutually exclusive with
+    /// <see cref="DescriptorProto"/>; ignored for all other record types.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// var properties = new TableProperties("catalog.schema.table")
+    /// {
+    ///     AvroSchema = """{"type":"record","name":"r","fields":[{"name":"id","type":"long"}]}""",
+    /// };
+    /// using var stream = sdk.CreateAvroStream(properties, clientId, clientSecret);
+    /// </code>
+    /// </example>
+    public string? AvroSchema { get; init; }
+}
