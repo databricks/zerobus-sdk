@@ -30,6 +30,10 @@ SURROGATE_PRODUCER_ID_MESSAGE = (
     "Invalid argument: producer_id contains the byte 0xef; "
     "only ASCII letters, digits and !#$%&'*+-.^_`|~/ are allowed."
 )
+NON_ASCII_APPLICATION_NAME_MESSAGE = (
+    "Invalid argument: application_name contains the non-ASCII byte 0xc3; it must be ASCII "
+    "when producer_id is set, because the server drops a non-ASCII user-agent."
+)
 
 
 def _sync_sdk():
@@ -74,6 +78,18 @@ class TestNonRetriableMapping(unittest.TestCase):
     def test_invalid_producer_id_async(self):
         exc = self._assert_non_retriable(lambda: AsyncSdk(HOST, UC, producer_id="team a"))
         self.assertIn("producer_id", str(exc))
+
+    def test_producer_id_with_non_ascii_application_name_sync(self):
+        exc = self._assert_non_retriable(
+            lambda: SyncSdk(HOST, UC, application_name="café/1.0", producer_id="orders-writer")
+        )
+        self.assertEqual(str(exc), NON_ASCII_APPLICATION_NAME_MESSAGE)
+
+    def test_producer_id_with_non_ascii_application_name_async(self):
+        exc = self._assert_non_retriable(
+            lambda: AsyncSdk(HOST, UC, application_name="café/1.0", producer_id="orders-writer")
+        )
+        self.assertEqual(str(exc), NON_ASCII_APPLICATION_NAME_MESSAGE)
 
     def test_producer_id_with_lone_surrogate_sync(self):
         exc = self._assert_non_retriable(lambda: SyncSdk(HOST, UC, producer_id="team\udcff"))
