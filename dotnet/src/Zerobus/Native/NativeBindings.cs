@@ -182,19 +182,21 @@ internal static class CStreamAuthKind
 /// message wins over a token.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
-internal struct CIdpToken
+internal unsafe struct CIdpToken
 {
+    public nuint StructSize;
     public IntPtr Token;
     public IntPtr ErrorMessage;
     public byte IsRetryable;
+    public fixed byte Reserved0[7];
 }
 
 /// <summary>
 /// Callback signature for the federated identity-provider token supplier.
-/// Matches: CIdpToken (*IdpTokenSupplierCallback)(void* user_data)
+/// Matches: void (*IdpTokenSupplierCallback)(void* user_data, CIdpToken* out)
 /// </summary>
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-internal delegate CIdpToken IdpTokenSupplierCallback(IntPtr userData);
+internal delegate void IdpTokenSupplierCallback(IntPtr userData, IntPtr output);
 
 /// <summary>
 /// Bits of zerobus_ffi_features().

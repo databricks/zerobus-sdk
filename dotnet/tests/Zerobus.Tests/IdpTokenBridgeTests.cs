@@ -17,6 +17,7 @@ public class IdpTokenBridgeTests
         {
             Assert.That(Marshal.PtrToStringUTF8(result.Token), Is.EqualTo(token));
             Assert.That(result.ErrorMessage, Is.EqualTo(IntPtr.Zero));
+            Assert.That(result.IsRetryable, Is.Zero);
         }
         finally
         {
@@ -76,16 +77,104 @@ public class IdpTokenBridgeTests
         }
     }
 
-    private static CIdpToken InvokeCallback(Func<string> supplier)
+    [TestCase(false)]
+    [TestCase(true)]
+    public void NativeCallback_MinimumBuffer_DoesNotWritePastCapacity(bool error)
     {
+        var minimum = (int)Marshal.OffsetOf<CIdpToken>(nameof(CIdpToken.IsRetryable)) + 1;
+        var fullSize = Marshal.SizeOf<CIdpToken>();
+        var output = Marshal.AllocHGlobal(fullSize + 8);
+        Func<string> supplier = error ? () => throw new ZerobusException("temporary", true) : () => "jwt";
         var handle = IdpTokenBridge.AllocHandle(new IdpTokenBridge(supplier), supplier);
         try
         {
-            return IdpTokenBridge.NativeCallback(handle);
+            for (var i = 0; i < fullSize + 8; i++) Marshal.WriteByte(output, i, i < minimum ? (byte)0 : (byte)0xa5);
+            Marshal.WriteIntPtr(output, (IntPtr)minimum);
+            IdpTokenBridge.NativeCallback(handle, output);
+            Assert.That(Marshal.ReadIntPtr(output).ToInt64(), Is.EqualTo(minimum));
+            var token = Marshal.ReadIntPtr(output, (int)Marshal.OffsetOf<CIdpToken>(nameof(CIdpToken.Token)));
+            var message = Marshal.ReadIntPtr(output, (int)Marshal.OffsetOf<CIdpToken>(nameof(CIdpToken.ErrorMessage)));
+            try
+            {
+                Assert.That(Marshal.PtrToStringUTF8(error ? message : token), Is.EqualTo(error ? "temporary" : "jwt"));
+                Assert.That(error ? token : message, Is.EqualTo(IntPtr.Zero));
+                Assert.That(Marshal.ReadByte(output, minimum - 1), Is.EqualTo(error ? 1 : 0));
+                for (var i = minimum; i < fullSize + 8; i++)
+                    Assert.That(Marshal.ReadByte(output, i), Is.EqualTo(0xa5), $"byte {i}");
+            }
+            finally
+            {
+                if (token != IntPtr.Zero) NativeMethods.FreeErrorMessage(token);
+                if (message != IntPtr.Zero) NativeMethods.FreeErrorMessage(message);
+            }
         }
         finally
         {
             IdpTokenBridge.NativeFree(handle);
+            Marshal.FreeHGlobal(output);
+        }
+    }
+
+    [Test]
+    public void NativeCallback_NullOutput_DoesNotCallSupplier()
+    {
+        var calls = 0;
+        Func<string> supplier = () => { calls++; return "jwt"; };
+        var handle = IdpTokenBridge.AllocHandle(new IdpTokenBridge(supplier), supplier);
+        try
+        {
+            Assert.DoesNotThrow(() => IdpTokenBridge.NativeCallback(handle, IntPtr.Zero));
+            Assert.That(calls, Is.Zero);
+        }
+        finally
+        {
+            IdpTokenBridge.NativeFree(handle);
+        }
+    }
+
+    [Test]
+    public void NativeCallback_InvalidHandle_ReturnsNonRetryableError()
+    {
+        var output = AllocateOutput();
+        try
+        {
+            IdpTokenBridge.NativeCallback(IntPtr.Zero, output);
+            var result = Marshal.PtrToStructure<CIdpToken>(output);
+            try
+            {
+                Assert.That(result.Token, Is.EqualTo(IntPtr.Zero));
+                Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Is.EqualTo("The identity-provider token supplier failed."));
+                Assert.That(result.IsRetryable, Is.Zero);
+            }
+            finally { FreeResult(result); }
+        }
+        finally { Marshal.FreeHGlobal(output); }
+    }
+
+    private static IntPtr AllocateOutput()
+    {
+        var size = Marshal.SizeOf<CIdpToken>();
+        var output = Marshal.AllocHGlobal(size);
+        for (var i = 0; i < size; i++) Marshal.WriteByte(output, i, 0);
+        Marshal.WriteIntPtr(output, (IntPtr)size);
+        return output;
+    }
+
+    private static CIdpToken InvokeCallback(Func<string> supplier)
+    {
+        var handle = IdpTokenBridge.AllocHandle(new IdpTokenBridge(supplier), supplier);
+        var output = AllocateOutput();
+        try
+        {
+            IdpTokenBridge.Callback(handle, output);
+            var reserved = (int)Marshal.OffsetOf<CIdpToken>(nameof(CIdpToken.Reserved0));
+            for (var i = 0; i < 7; i++) Assert.That(Marshal.ReadByte(output, reserved + i), Is.Zero);
+            return Marshal.PtrToStructure<CIdpToken>(output);
+        }
+        finally
+        {
+            IdpTokenBridge.NativeFree(handle);
+            Marshal.FreeHGlobal(output);
         }
     }
 

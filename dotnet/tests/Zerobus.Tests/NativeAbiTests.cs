@@ -27,6 +27,17 @@ public class NativeAbiTests
     }
 
     [Test]
+    public void IdpToken_LayoutMatchesNative()
+    {
+        Assert.That(Marshal.OffsetOf<CIdpToken>(nameof(CIdpToken.StructSize)).ToInt32(), Is.Zero);
+        Assert.That(Marshal.OffsetOf<CIdpToken>(nameof(CIdpToken.Token)).ToInt32(), Is.EqualTo(IntPtr.Size));
+        Assert.That(Marshal.OffsetOf<CIdpToken>(nameof(CIdpToken.ErrorMessage)).ToInt32(), Is.EqualTo(2 * IntPtr.Size));
+        Assert.That(Marshal.OffsetOf<CIdpToken>(nameof(CIdpToken.IsRetryable)).ToInt32(), Is.EqualTo(3 * IntPtr.Size));
+        Assert.That(Marshal.OffsetOf<CIdpToken>(nameof(CIdpToken.Reserved0)).ToInt32(), Is.EqualTo(3 * IntPtr.Size + 1));
+        Assert.That(Marshal.SizeOf<CIdpToken>(), Is.EqualTo(3 * IntPtr.Size + 8));
+    }
+
+    [Test]
     public void NativeFeatures_IncludePatAuth()
     {
         Assert.That(NativeMethods.FfiFeatures() & 1ul, Is.EqualTo(1ul));
