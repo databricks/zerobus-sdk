@@ -1074,6 +1074,7 @@ enum UnaryAuth {
 /// Every message names the TS properties: the core's `build()` errors name Rust
 /// methods (`.table()`, `.json()`, `.personal_access_token()`), which a
 /// TypeScript user must not see.
+// napi::Error is large; the napi entry points return it as is.
 #[allow(clippy::result_large_err)]
 fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
     let set_variants = auth.oauth.is_some() as u32
@@ -1133,6 +1134,7 @@ fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
 /// Reads one unary OAuth credential. napi's own `String` conversion echoes a
 /// non-string value in its error, so the type is checked here; a non-string
 /// value gets the same fixed text as an empty one, which names only the field.
+// napi::Error is large; the napi entry points return it as is.
 #[allow(clippy::result_large_err)]
 fn oauth_credential_from_js(value: Unknown, field: &str) -> Result<String> {
     let invalid = || Error::from_reason(format!("{field} must be a non-empty string"));
