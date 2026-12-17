@@ -4,6 +4,21 @@
 
 ### New Features and Improvements
 
+- Behavior change (no API change): a gRPC `FailedPrecondition` rejection is now
+  non-retryable. Stream creation fails after one attempt and a lost stream is
+  not reconnected when the server answers with `FailedPrecondition` ("the system
+  is not in a state required for the operation's execution"), for example when
+  ingestion is blocked for the workspace. The status stops recovery where the
+  SDK classifies it as a stream error; the one unchanged exception is an error
+  trailer answering a gRPC rotation's graceful close, still treated as a clean
+  end. Reconnecting cannot change that state, so retrying only delayed the same
+  failure while records stayed unacknowledged; the rejection now reports
+  `ZerobusError.Retryable() == false`.
+
+  Callers who relied on the automatic retries for this status now get the error
+  at once. Correct the failed condition before reopening the stream or calling
+  again.
+
 - Added personal access token (PAT) authentication for JSON and protobuf streams
   (Private Preview). PAT authentication for Zerobus requires server-side enablement,
   so it is opt-in: `CreateStreamWithPersonalAccessToken` is compiled only with the
