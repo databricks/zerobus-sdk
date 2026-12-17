@@ -313,6 +313,10 @@ static void test_sdk_user_agent(void)
     }
 }
 
+#define BYTE_ERROR(hex)                                                        \
+    "producer_id contains the byte " hex "; only ASCII letters, digits and "   \
+    "!#$%&'*+-.^_`|~/ are allowed"
+
 /* Surrounding whitespace, Unicode included, is trimmed from the producer id.
  * Whitespace inside the id is still rejected. */
 static void test_sdk_producer_id_trims_whitespace(void)
@@ -324,24 +328,41 @@ static void test_sdk_producer_id_trims_whitespace(void)
         b, sv(" \t\v\f\r\nteam/app-1 \n"), NULL));
     check_user_agent(b, "producer/team/app-1");
 
-    /* Leading U+00A0 (no-break space), trailing U+3000 (ideographic space). */
-    CHECK_OK(
-        zerobus_sdk_builder_set_producer_id(b, sv("\xc2\xa0orders"), NULL));
-    check_user_agent(b, "producer/orders");
-    CHECK_OK(
-        zerobus_sdk_builder_set_producer_id(b, sv("orders\xe3\x80\x80"), NULL));
-    check_user_agent(b, "producer/orders");
+    static const char *const trimmed[] = {
+        "\xc2\xa0orders",           /* leading U+00A0 (no-break space) */
+        "orders\xe3\x80\x80",       /* trailing U+3000 (ideographic space) */
+        "\xc2\x85orders\xc2\x85",   /* U+0085 (next line) */
+        "\xe2\x80\x80orders",       /* U+2000 (en quad) */
+        "orders\xe2\x80\x8a",       /* U+200A (hair space) */
+        " \xc2\xa0orders \xc2\xa0", /* a space and U+00A0 */
+    };
+    for (size_t i = 0; i < sizeof(trimmed) / sizeof(trimmed[0]); ++i) {
+        CHECK_OK(zerobus_sdk_builder_set_producer_id(b, sv(trimmed[i]), NULL));
+        check_user_agent(b, "producer/orders");
+    }
 
-    CHECK_EQ_INT(zerobus_sdk_builder_set_producer_id(b,
-                                                     sv("ord\xc2\xa0"
-                                                        "ers"),
-                                                     &err),
-                 ZEROBUS_STATUS_INVALID_ARGUMENT);
-    CHECK(err != NULL &&
-          zb_view_equals(zerobus_error_message(err),
-                         "producer_id contains the byte 0xc2; only ASCII "
-                         "letters, digits and !#$%&'*+-.^_`|~/ are allowed"));
-    zerobus_error_free(err);
+    /* Not trimmed: whitespace inside the id, U+200B (zero width space, not
+     * White_Space), and an overlong 3-byte encoding of a space. */
+    static const struct {
+        const char *id;
+        const char *message;
+    } rejected[] = {
+        {"ord\xc2\xa0"
+         "ers",
+         BYTE_ERROR("0xc2")},
+        {"\xe2\x80\x8borders", BYTE_ERROR("0xe2")},
+        {"\xe0\x80\xa0orders", BYTE_ERROR("0xe0")},
+    };
+    for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); ++i) {
+        CHECK_EQ_INT(
+            zerobus_sdk_builder_set_producer_id(b, sv(rejected[i].id), &err),
+            ZEROBUS_STATUS_INVALID_ARGUMENT);
+        CHECK(err != NULL &&
+              zb_view_equals(zerobus_error_message(err), rejected[i].message));
+        zerobus_error_free(err);
+        err = NULL;
+    }
+    check_user_agent(b, "producer/orders");
 
     zerobus_sdk_builder_free(b);
 }
@@ -350,9 +371,8 @@ static void test_sdk_producer_id_trims_whitespace(void)
 static void test_sdk_producer_id_blank_clears(void)
 {
     static const zerobus_string_view_t blanks[] = {
-        {"", 0},
-        {"   ", 3},
-        {" \t\n", 3},
+        {"", 0},      {"   ", 3},
+        {" \t\n", 3}, {"\xc2\xa0", 2}, /* U+00A0 (no-break space) */
         {NULL, 0},
     };
     zerobus_sdk_builder_t *b = new_user_agent_builder();
@@ -381,10 +401,6 @@ static void test_sdk_producer_id_accepts_every_allowed_byte(void)
     check_user_agent(b, "producer/AZaz09!#$%&'*+-.^_`|~/");
     zerobus_sdk_builder_free(b);
 }
-
-#define BYTE_ERROR(hex)                                                        \
-    "producer_id contains the byte " hex "; only ASCII letters, digits and "   \
-    "!#$%&'*+-.^_`|~/ are allowed"
 
 /* The setter rejects each byte that is not allowed, with a non-NULL error.
  * Non-ASCII and control bytes are octal escapes, so the next letter is not
