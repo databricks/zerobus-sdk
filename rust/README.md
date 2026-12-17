@@ -475,7 +475,7 @@ When a proactive refresh fails, the SDK keeps serving the still-valid cached tok
 
 ### Custom Authentication
 
-For advanced use cases, you can implement the `HeadersProvider` trait to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header.
+For advanced use cases, you can implement the `HeadersProvider` trait to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. A `user-agent` from a headers provider must also be ASCII. The SDK cannot check it, and the server drops a non-ASCII `user-agent`.
 
 > **Note:** The SDK uses the headers the provider returns and adds no `authorization` header
 > of its own, so return the headers your endpoint needs to authenticate the request, usually
