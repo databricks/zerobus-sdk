@@ -152,8 +152,10 @@ pub extern "C" fn zerobus_sdk_builder_application_name(
 /// ``!#$%&'*+-.^_`|~/``. It also fails if a producer id is set and the
 /// application name is not ASCII. A `user-agent` from a headers provider must
 /// also be ASCII. The SDK cannot check it, and the server drops a non-ASCII
-/// `user-agent`. The last call wins. A `user-agent` from a headers provider is
-/// sent before the SDK value in the same header. Null is a no-op.
+/// `user-agent`. If it holds a `producer/` token, the server uses that token,
+/// not the one set with `zerobus_sdk_builder_producer_id`. The last call wins.
+/// A `user-agent` from a headers provider is sent before the SDK value in the
+/// same header. Null is a no-op.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_builder_producer_id(
     builder: *mut CZerobusSdkBuilder,

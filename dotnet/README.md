@@ -132,7 +132,9 @@ name. Surrounding whitespace is trimmed. `Build()` throws a non-retryable
 ``!#$%&'*+-.^_`|~/``. `Build()` also throws it if a producer id is set and the
 application name is not ASCII. A `User-Agent` from a headers provider must also
 be ASCII. The SDK cannot check it, and the server drops a non-ASCII
-`User-Agent`. A blank value means no producer id, and the last call wins. A NUL
+`User-Agent`. If it holds a `producer/` token, the server uses that token, not
+the one set with `ProducerId(...)`. A blank value means no producer id, and the
+last call wins. A NUL
 character throws `ArgumentException`. A `User-Agent` value returned
 by an `IHeadersProvider` is sent before the SDK value in the same header.
 
@@ -475,7 +477,7 @@ stream.Close();
 
 ### `IHeadersProvider`
 
-Interface for custom authentication. A `User-Agent` value returned by an `IHeadersProvider` is sent before the SDK value in the same header. A `User-Agent` from a headers provider must also be ASCII. The SDK cannot check it, and the server drops a non-ASCII `User-Agent`.
+Interface for custom authentication. A `User-Agent` value returned by an `IHeadersProvider` is sent before the SDK value in the same header. A `User-Agent` from a headers provider must also be ASCII. The SDK cannot check it, and the server drops a non-ASCII `User-Agent`. If it holds a `producer/` token, the server uses that token, not the one set with `ProducerId(...)`.
 
 ```csharp
 public class CustomHeadersProvider : IHeadersProvider
