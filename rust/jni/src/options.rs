@@ -4,7 +4,10 @@
 //! then applied to a `StreamBuilder` inside the async task that builds the stream.
 
 use crate::callbacks::JavaAckCallback;
-use databricks_zerobus_ingest_sdk::{AckCallback, ArrowCompression, StreamBuilder};
+use crate::class_cache::get_class_cache;
+use databricks_zerobus_ingest_sdk::{
+    AckCallback, ArrowCompression, PersistentStreamBuilder, StreamBuilder,
+};
 use jni::objects::JObject;
 use jni::JNIEnv;
 use std::sync::Arc;
@@ -85,6 +88,29 @@ pub fn apply_stream_options<'a>(
     builder
 }
 
+/// Apply extracted JSON/protobuf stream options to a persistent stream builder.
+///
+/// Applies the same values as [`apply_stream_options`]. The persistent builder has
+/// no graceful-pause setting, so `stream_paused_max_wait_time_ms` is not set.
+pub fn apply_persistent_stream_options<'a>(
+    builder: PersistentStreamBuilder<'a>,
+    opts: ExtractedStreamOptions,
+) -> PersistentStreamBuilder<'a> {
+    let mut builder = builder
+        .max_inflight_requests(opts.max_inflight_requests)
+        .recovery(opts.recovery)
+        .recovery_timeout_ms(opts.recovery_timeout_ms)
+        .recovery_backoff_ms(opts.recovery_backoff_ms)
+        .recovery_retries(opts.recovery_retries)
+        .server_lack_of_ack_timeout_ms(opts.server_lack_of_ack_timeout_ms)
+        .flush_timeout_ms(opts.flush_timeout_ms)
+        .callback_max_wait_time_ms(Some(5000));
+    if let Some(cb) = opts.ack_callback {
+        builder = builder.ack_callback(cb);
+    }
+    builder
+}
+
 /// Extract the AckCallback from a Java StreamConfigurationOptions object.
 fn extract_ack_callback(
     env: &mut JNIEnv,
@@ -123,13 +149,10 @@ pub fn extract_arrow_stream_options(
     env: &mut JNIEnv,
     options: &JObject,
 ) -> Result<ExtractedArrowStreamOptions, jni::errors::Error> {
+    let compression_descriptor =
+        format!("()L{}/IPCCompressionType;", get_class_cache().java_package);
     let compression_enum = env
-        .call_method(
-            options,
-            "ipcCompression",
-            "()Lcom/databricks/zerobus/IPCCompressionType;",
-            &[],
-        )?
+        .call_method(options, "ipcCompression", &compression_descriptor, &[])?
         .l()?;
     let compression_jstring = env
         .call_method(&compression_enum, "name", "()Ljava/lang/String;", &[])?

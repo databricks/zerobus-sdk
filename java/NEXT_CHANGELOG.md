@@ -1,72 +1,69 @@
 # NEXT CHANGELOG
 
-## Release v1.9.0
+## Release v1.11.0
 
 ### Major Changes
 
-- This version requires a `libzerobus_jni` built from the same release, even if
-  you don't use federated auth. If you load the library from
-  `java.library.path`, rebuild it before upgrading: the SDK tries that path
-  first and fails to load an older library instead of falling back to the
-  bundled one.
-
 ### New Features and Improvements
 
-- Added external-IdP token federation (for example Microsoft Entra ID). Call
-  `StreamBuilder.federatedAuth(FederatedToken)` to authenticate without a
-  Databricks OAuth secret. The SDK exchanges the token from your
-  `IdpTokenSupplier` for a Zerobus-scoped Databricks token (RFC 8693 token
-  exchange), caches it, and refreshes it before it expires. Use
-  `FederatedToken.accountLevel(supplier)` for account-level federation, or
-  `FederatedToken.workloadIdentity(supplier, clientId)` for workload identity
-  federation as a service principal. Works with JSON, protobuf, Avro, and Arrow
-  streams, and `recreateStream` reuses the stream's `FederatedToken`. See
-  `examples/json/FederatedAuthExample.java`.
-- Add `ZerobusSdk.builder()` returning a `ZerobusSdkBuilder`, which sets the endpoints, application
-  name, connection mode, and TLS options. The existing `ZerobusSdk` constructors still work and
-  keep their defaults.
-- Add `TlsOptions` to configure TLS: trust only the CA certificates you add
-  (`trustSystemRoots(false)`), add CA certificates as PEM text or as files, present a client
-  certificate for mutual TLS as PEM text or as files, and override the server domain name.
-  Certificate files are read on each new connection, so rotated files take effect without a restart.
-  Previously the SDK always used the operating system's CA certificates. These settings apply to the
-  Zerobus gRPC connection only. OAuth and federated token requests to the workspace URL trust the
-  operating system's CA certificates and the SDK's bundled public roots, ignore TlsOptions, and
-  present no client certificate.
-- `HeadersProvider` header names ending in `-bin` are now accepted. The value must be the standard
-  base64 encoding of the bytes, and the SDK sends the decoded bytes as binary gRPC metadata. Names
-  beginning with `grpc-` and ending in `-bin` are reserved and rejected.
+- Support relocating the entire `com.databricks.zerobus` Java package with Maven Shade. Other
+  shading tools that relocate class references and class-name strings should work. The relocated
+  classes register their native methods at load time and can coexist with unrelocated copies in one
+  JVM. Native loading prefers the library beside `NativeLoader`, then searches classloader resources
+  when it is absent, allowing classes and native resources to live in separate JARs. See the README's
+  Shading section.
 
 ### Bug Fixes
 
-- Fix `AckCallback` notifications being silently dropped after a callback throws. An exception from `onAck` or `onError` was left pending on the SDK thread that ran the callback, so every later callback on that thread, including callbacks of other streams, failed without reaching Java. The exception is now cleared and normally logged at ERROR level with its stack trace through the SDK's SLF4J logger (visible when an SLF4J binding is configured; if logging itself fails, the exception is dropped), and later callbacks are delivered. Callbacks also no longer leave the thrown exception and the `onError` message referenced by native code after they return.
-- Fix the JVM aborting when the native library panics. A panic reaching the JNI boundary aborted the whole process. A panic during a native method call now surfaces as a `NonRetriableException`, and a panic while the library loads makes `System.load` fail with `UnsatisfiedLinkError`.
-- Calling a blocking SDK or stream method, such as `flush()`, `close()`, `waitForOffset()`, or `isClosed()`, from an `AckCallback` now throws `IllegalStateException`. Previously it aborted the JVM. Hand such work to another thread instead.
+- With an updated JNI library, a `TlsOptions.Builder.domainName` value that passes the Java
+  builder's checks but is not a DNS name or an IP address now fails stream creation with a
+  `NonRetriableException` that names the value. It previously gave a retryable TLS or channel
+  creation error, so stream creation retried until its retries ran out.
+- Behavior change (no API change): `flush()` and `waitForOffset()` on a failing stream now
+  throw the stream's real error instead of a generic retryable "Stream closed" error, so a
+  terminal cause throws `NonRetriableException`.
+- Behavior change (no API change): `close()` on a stream other than an Arrow Flight
+  stream, persistent streams included, now throws the stream's terminal error when a
+  stream failure, such as a dropped connection with `recovery(false)`, closed the stream
+  while records were still unacknowledged. It returned normally, so try-with-resources
+  gave no sign that the records were lost, and a persistent stream has no `getUnacked*()`
+  methods to find them. The native stream is still released, and `recreateStream()` still
+  re-ingests the unacknowledged records. Arrow Flight streams already threw. If your code
+  calls `close()` after handling the stream's failure, expect `close()` to throw that
+  failure once, and make sure other cleanup, such as `sdk.close()`, still runs when it
+  throws ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
+- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
+  attempt.
+  Migration: the error is now `ZerobusException` instead of
+  `NonRetriableException`; update code that caught `NonRetriableException` for a
+  token 408 or 429.
+- Throw `NonRetriableException` instead of the retryable `ZerobusException` when an operation requires an open stream but the stream is closed, including an empty batch (ordinary, persistent, and Arrow streams) ([#1225](https://github.com/databricks/zerobus-sdk/issues/1225)).
+  Migration: `catch (ZerobusException e)` still catches this subclass. Code that retries plain `ZerobusException` but stops on `NonRetriableException` now stops for a closed stream. Recover with `recreateStream(...)` or `recreateArrowStream(...)`. For persistent streams, follow [Recovering after a failure](https://github.com/databricks/zerobus-sdk/blob/main/java/README.md#recovering-after-a-failure): resume, then send again every record after `getResumeWatermark()`.
 
 ### Documentation
 
-- Documented the GCP workspace URL and Zerobus endpoint formats. The formats for
-  AWS, Azure, and GCP now live in one [connection URL
-  table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id),
-  and this SDK's README, examples, proto generator docs, and API docs link to it
-  instead of repeating cloud-specific URLs.
+- Corrected the `HeadersProvider` Javadoc: the SDK uses the returned headers,
+  subject to its metadata validation and encoding, and does not require an
+  `authorization` header. On gRPC streams (JSON, protobuf, and Avro) the SDK does
+  not add `x-databricks-zerobus-table-name`, so a custom provider includes it when
+  the endpoint needs it; Arrow Flight streams set that header themselves and
+  ignore the provider's value.
 
 ### Internal Changes
 
-- Bumped the native JNI ABI version to 3 for the new federated stream-creation
-  methods and the TLS-options constructor. Release a `jni/v*` build from this
-  source before the Java release, and rebuild any laptop-built macOS dylibs that
-  `release-java.yml` imports through `macos-binaries-release`.
+- Added a testing-only `nativeCreateNoTls` JNI export (plaintext, behind the JNI
+  `testing` feature), reached only by the conformance harness via the
+  package-private `ZerobusSdk.forTestingNoTls`. The native ABI version is now 5;
+  release a `jni/v*` build from this source before the next Java release.
+- JNI native methods are registered at library load time for the package containing the Java SDK.
+  The ABI version is now 6; release a matching `jni/v*` build from this source before the next
+  Java release. The bundled library already matches. If you provide `libzerobus_jni` through
+  `java.library.path`, replace it with the matching JNI build, or remove it so the SDK loads the
+  bundled one.
 
 ### Breaking Changes
 
 ### Deprecations
 
 ### API Changes
-
-- The JAR now includes the generated `InsertRecordsRequest` and
-  `InsertRecordsResponse` classes from the shared service proto. They are wire
-  types, not a supported API.
-- New public API: `ZerobusSdk.builder()` returning `ZerobusSdkBuilder`; `TlsOptions` and
-  `TlsOptions.Builder` (created with `TlsOptions.builder()`). `ZerobusSdkBuilder.tlsOptions(...)` takes
-  a `TlsOptions`.

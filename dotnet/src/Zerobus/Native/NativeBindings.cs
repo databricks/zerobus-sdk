@@ -117,6 +117,13 @@ internal struct CRecordArray
     public nuint Len;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+internal struct CZerobusToken
+{
+    public IntPtr AccessToken;    // freed by zerobus_free_token
+    public ulong ExpiresAtUnixMs; // 0 if the server reported no lifetime
+}
+
 /// <summary>
 /// Callback signature for the headers provider.
 /// Matches: CHeaders (*HeadersProviderCallback)(void* user_data)
@@ -272,6 +279,29 @@ internal static partial class NativeMethods
         IntPtr userData,
         ref CResult result);
 
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream_with_pat")]
+    public static extern unsafe IntPtr SdkCreateStreamWithPersonalAccessToken(
+        IntPtr sdk,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
+        byte* descriptorProtoBytes,
+        nuint descriptorProtoLen,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string token,
+        ref CStreamConfigurationOptions options,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream_with_pat_async")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern unsafe bool SdkCreateStreamWithPersonalAccessTokenAsync(
+        IntPtr sdk,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
+        byte* descriptorProtoBytes,
+        nuint descriptorProtoLen,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string token,
+        ref CStreamConfigurationOptions options,
+        CreateStreamAsyncCallback callback,
+        IntPtr userData,
+        ref CResult result);
+
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_stream")]
     public static extern IntPtr SdkRecreateStream(
         IntPtr sdk,
@@ -288,6 +318,7 @@ internal static partial class NativeMethods
         ref CResult result);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_is_closed")]
+    [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool StreamIsClosed(IntPtr stream);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_free")]
@@ -432,6 +463,9 @@ internal static partial class NativeMethods
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_alloc_cstring")]
     public static extern unsafe IntPtr AllocCString(byte* data, nuint len);
 
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_alloc_retryable_error_message")]
+    public static extern unsafe IntPtr AllocRetryableErrorMessage(byte* data, nuint len);
+
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_free_headers")]
     public static extern void FreeHeaders(CHeaders headers);
 
@@ -478,4 +512,20 @@ internal static partial class NativeMethods
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_free")]
     public static extern void SdkBuilderFree(IntPtr builder);
+
+    // --- OAuth token ---
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_get_token")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool GetToken(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string workspaceUrl,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string clientId,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string clientSecret,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string workspaceId,
+        ref CZerobusToken token,
+        ref CResult result);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_free_token")]
+    public static extern void FreeToken(ref CZerobusToken token);
 }

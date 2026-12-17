@@ -30,7 +30,7 @@ namespace Databricks.Zerobus;
 ///     .Build();
 /// </code>
 ///
-/// Custom headers provider (workspace URL not required):
+/// Custom headers provider or personal access token (workspace URL not required):
 /// <code>
 /// using var sdk = ZerobusSdk.CreateBuilder()
 ///     .Endpoint(serverEndpoint)
@@ -67,7 +67,8 @@ public sealed class ZerobusSdkBuilder : IDisposable
 
     /// <summary>
     /// Sets the Databricks workspace URL, used for Unity Catalog and OAuth token acquisition.
-    /// Required when using OAuth credentials; optional with a custom headers provider.
+    /// Required when using OAuth credentials; optional with a custom headers provider or a
+    /// personal access token.
     /// </summary>
     /// <param name="unityCatalogUrl">The Databricks workspace URL, used for Unity Catalog and OAuth.</param>
     /// <returns>This builder, for chaining.</returns>
@@ -86,6 +87,11 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// Wrapper SDKs use this to identify themselves; end-user code should prefer
     /// <see cref="ApplicationName"/> instead.
     /// </summary>
+    /// <remarks>
+    /// The default is <c>zerobus-sdk-dotnet/&lt;version&gt;</c>, where
+    /// <c>&lt;version&gt;</c> is the version of this package. An empty or
+    /// whitespace-only value also uses the default.
+    /// </remarks>
     /// <param name="sdkIdentifier">The SDK identifier string.</param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="sdkIdentifier"/> is null.</exception>
@@ -164,8 +170,11 @@ public sealed class ZerobusSdkBuilder : IDisposable
                 NativeMethods.SdkBuilderEndpoint(builderPtr, _endpoint);
             if (_unityCatalogUrl is not null)
                 NativeMethods.SdkBuilderUnityCatalogUrl(builderPtr, _unityCatalogUrl);
-            if (_sdkIdentifier is not null)
-                NativeMethods.SdkBuilderSdkIdentifier(builderPtr, _sdkIdentifier);
+            // Always send an identifier. Without one, the core sends its own
+            // identifier, and the FFI ignores an empty value.
+            NativeMethods.SdkBuilderSdkIdentifier(
+                builderPtr,
+                string.IsNullOrWhiteSpace(_sdkIdentifier) ? SdkVersion.DefaultSdkIdentifier : _sdkIdentifier);
             if (_applicationName is not null)
                 NativeMethods.SdkBuilderApplicationName(builderPtr, _applicationName);
             if (_connectionPerStream.HasValue)

@@ -2,16 +2,20 @@
 //!
 //! This module provides JNI functions for creating and managing ZerobusSdk instances.
 
+#![allow(non_snake_case)]
+
 use crate::arrow_stream::NativeArrowStreamHandle;
 use crate::async_bridge::{create_completable_future, spawn_and_complete};
-use crate::errors::{guard, guard_or, throw_from_zerobus_error, throw_zerobus_exception};
+use crate::errors::{
+    guard, guard_or, throw_from_zerobus_error, throw_non_retriable_exception,
+    throw_zerobus_exception,
+};
 use crate::federated_auth::java_idp_token_supplier;
 use crate::headers_provider::JavaHeadersProvider;
 use crate::options::{
     apply_arrow_stream_options, apply_stream_options, extract_arrow_stream_options,
     extract_stream_options,
 };
-use crate::runtime::block_on;
 use crate::stream::NativeStreamHandle;
 use crate::tls_options::extract_tls_options;
 use databricks_zerobus_ingest_sdk::{
@@ -23,14 +27,13 @@ use jni::JNIEnv;
 use std::sync::Arc;
 
 /// Native ABI version; bump in lockstep with Java's `NativeLoader.EXPECTED_NATIVE_ABI` whenever
-/// native method signatures change, so a stale library is rejected at load.
-const NATIVE_ABI_VERSION: jint = 3;
+/// native signatures or registration behavior changes, so a stale library is rejected at load.
+const NATIVE_ABI_VERSION: jint = 6;
 
 /// # JNI Signature
 /// ```java
 /// private static native int nativeAbiVersion();
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_NativeLoader_nativeAbiVersion<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -68,7 +71,7 @@ impl NativeSdkHandle {
 }
 
 /// How a stream created over JNI authenticates.
-enum JniStreamAuth {
+pub(crate) enum JniStreamAuth {
     /// OAuth client credentials.
     OAuth {
         client_id: String,
@@ -83,6 +86,9 @@ enum JniStreamAuth {
         idp_token_supplier: IdpTokenSupplier,
         client_id: Option<String>,
     },
+    /// A Databricks personal access token (Private Preview). No `Debug`, so
+    /// the token can't end up in a formatted message.
+    PersonalAccessToken { token: String },
 }
 
 impl JniStreamAuth {
@@ -94,7 +100,9 @@ impl JniStreamAuth {
                 client_id,
                 client_secret,
             } => (client_id.clone(), client_secret.clone()),
-            Self::HeadersProvider(_) | Self::Federated { .. } => (String::new(), String::new()),
+            Self::HeadersProvider(_)
+            | Self::Federated { .. }
+            | Self::PersonalAccessToken { .. } => (String::new(), String::new()),
         }
     }
 
@@ -109,13 +117,14 @@ impl JniStreamAuth {
                 idp_token_supplier,
                 client_id,
             } => builder.federated_auth(idp_token_supplier, client_id),
+            Self::PersonalAccessToken { token } => builder.personal_access_token(token),
         }
     }
 }
 
 /// Reads OAuth credentials, or a `HeadersProvider` when one is passed (the
 /// credentials are then empty and ignored).
-fn extract_oauth_or_headers_provider_auth(
+pub(crate) fn extract_oauth_or_headers_provider_auth(
     env: &mut JNIEnv<'_>,
     client_id: &JString<'_>,
     client_secret: &JString<'_>,
@@ -177,6 +186,23 @@ fn extract_federated_auth(
         idp_token_supplier: java_idp_token_supplier(supplier_ref, cache_identity),
         client_id,
     })
+}
+
+/// Reads the personal access token passed by the Java builder. The errors
+/// never include the token or the underlying JNI error. An empty token is
+/// left to the SDK, which rejects it when the stream is built.
+fn extract_personal_access_token(
+    env: &mut JNIEnv<'_>,
+    token: &JString<'_>,
+) -> Result<JniStreamAuth, String> {
+    if token.is_null() {
+        return Err("Personal access token must not be null".to_string());
+    }
+    let token: String = env
+        .get_string(token)
+        .map_err(|_| "Failed to read the personal access token".to_string())?
+        .into();
+    Ok(JniStreamAuth::PersonalAccessToken { token })
 }
 
 fn create_sdk<'local>(
@@ -246,7 +272,6 @@ fn create_sdk<'local>(
 /// ```java
 /// private static native long nativeCreate(String serverEndpoint, String unityCatalogEndpoint, String applicationName);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreate<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -288,7 +313,6 @@ fn native_create<'local>(
 /// ```java
 /// private static native long nativeCreateWithConnectionPerStream(String serverEndpoint, String unityCatalogEndpoint, String applicationName, boolean connectionPerStream);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateWithConnectionPerStream<
     'local,
 >(
@@ -335,7 +359,6 @@ fn native_create_with_connection_per_stream<'local>(
 /// ```java
 /// private static native long nativeCreateWithOptions(String serverEndpoint, String unityCatalogEndpoint, String applicationName, boolean connectionPerStream, TlsOptions tlsOptions);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateWithOptions<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -391,13 +414,65 @@ fn native_create_with_options<'local>(
     )
 }
 
+/// TESTING ONLY: create an SDK that connects over plaintext gRPC (no TLS) to an `http://`
+/// endpoint. Needs the `testing` cargo feature; without it this throws.
+///
+/// # JNI Signature
+/// ```java
+/// private static native long nativeCreateNoTls(String serverEndpoint);
+/// ```
+pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateNoTls<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    server_endpoint: JString<'local>,
+) -> jlong {
+    guard_or(env, 0, |env| native_create_no_tls(env, server_endpoint))
+}
+
+fn native_create_no_tls<'local>(
+    mut env: JNIEnv<'local>,
+    server_endpoint: JString<'local>,
+) -> jlong {
+    let server_endpoint: String = match env.get_string(&server_endpoint) {
+        Ok(s) => s.into(),
+        Err(e) => {
+            throw_zerobus_exception(&mut env, &format!("Invalid server endpoint: {}", e));
+            return 0;
+        }
+    };
+    #[cfg(feature = "testing")]
+    {
+        let sdk_identifier = format!("zerobus-sdk-java/{}", env!("CARGO_PKG_VERSION"));
+        match ZerobusSdk::builder()
+            .endpoint(server_endpoint)
+            .no_tls()
+            .sdk_identifier(sdk_identifier)
+            .build()
+        {
+            Ok(sdk) => NativeSdkHandle::new(sdk).into_raw(),
+            Err(e) => {
+                throw_from_zerobus_error(&mut env, &e);
+                0
+            }
+        }
+    }
+    #[cfg(not(feature = "testing"))]
+    {
+        let _ = server_endpoint;
+        throw_zerobus_exception(
+            &mut env,
+            "zerobus-jni was built without the `testing` feature; no-TLS is unavailable",
+        );
+        0
+    }
+}
+
 /// Destroy a ZerobusSdk instance.
 ///
 /// # JNI Signature
 /// ```java
 /// private static native void nativeDestroy(long handle);
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeDestroy<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
@@ -431,7 +506,6 @@ fn native_destroy<'local>(_env: JNIEnv<'local>, _class: JClass<'local>, handle: 
 /// );
 /// ```
 // Not guarded itself: it only forwards to a guarded entry point.
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStream<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -458,8 +532,6 @@ pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStream
         format_code,
     )
 }
-
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStreamWithHeadersProvider<
     'local,
 >(
@@ -550,7 +622,6 @@ fn native_create_stream_with_headers_provider<'local>(
 ///     int formatCode
 /// );
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStreamWithFederatedAuth<
     'local,
 >(
@@ -606,6 +677,79 @@ fn native_create_stream_with_federated_auth<'local>(
         Ok(auth) => auth,
         Err(message) => {
             throw_zerobus_exception(&mut env, &message);
+            return JObject::null();
+        }
+    };
+    create_stream(
+        env,
+        sdk_handle,
+        table_name,
+        descriptor_proto,
+        avro_schema,
+        auth,
+        options,
+        format_code,
+    )
+}
+
+/// Create a new stream authenticated with a Databricks personal access token
+/// (Private Preview). A `null` token throws `NonRetriableException`.
+///
+/// # JNI Signature
+/// ```java
+/// private native CompletableFuture<Long> nativeCreateStreamWithPat(
+///     long sdkHandle,
+///     String tableName,
+///     byte[] descriptorProto,
+///     String avroSchemaJson,
+///     String token,
+///     Object options,
+///     int formatCode
+/// );
+/// ```
+pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStreamWithPat<'local>(
+    env: JNIEnv<'local>,
+    _obj: JObject<'local>,
+    sdk_handle: jlong,
+    table_name: JString<'local>,
+    descriptor_proto: JByteArray<'local>,
+    avro_schema: JString<'local>,
+    token: JString<'local>,
+    options: JObject<'local>,
+    format_code: jint,
+) -> JObject<'local> {
+    guard(env, |env| {
+        native_create_stream_with_pat(
+            env,
+            _obj,
+            sdk_handle,
+            table_name,
+            descriptor_proto,
+            avro_schema,
+            token,
+            options,
+            format_code,
+        )
+    })
+}
+
+// The argument list mirrors the fixed JNI signature of nativeCreateStreamWithPat.
+#[allow(clippy::too_many_arguments)]
+fn native_create_stream_with_pat<'local>(
+    mut env: JNIEnv<'local>,
+    _obj: JObject<'local>,
+    sdk_handle: jlong,
+    table_name: JString<'local>,
+    descriptor_proto: JByteArray<'local>,
+    avro_schema: JString<'local>,
+    token: JString<'local>,
+    options: JObject<'local>,
+    format_code: jint,
+) -> JObject<'local> {
+    let auth = match extract_personal_access_token(&mut env, &token) {
+        Ok(auth) => auth,
+        Err(message) => {
+            throw_non_retriable_exception(&mut env, &message);
             return JObject::null();
         }
     };
@@ -774,89 +918,6 @@ fn create_stream<'local>(
     future
 }
 
-/// Recreate a stream from a failed stream.
-///
-/// # JNI Signature
-/// ```java
-/// private native CompletableFuture<Long> nativeRecreateStream(long sdkHandle, long streamHandle);
-/// ```
-#[no_mangle]
-pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeRecreateStream<'local>(
-    env: JNIEnv<'local>,
-    _obj: JObject<'local>,
-    sdk_handle: jlong,
-    stream_handle: jlong,
-) -> JObject<'local> {
-    guard(env, |env| {
-        native_recreate_stream(env, _obj, sdk_handle, stream_handle)
-    })
-}
-
-fn native_recreate_stream<'local>(
-    mut env: JNIEnv<'local>,
-    _obj: JObject<'local>,
-    sdk_handle: jlong,
-    stream_handle: jlong,
-) -> JObject<'local> {
-    // Create the CompletableFuture to return
-    let future = match create_completable_future(&mut env) {
-        Ok(f) => f,
-        Err(e) => {
-            throw_zerobus_exception(&mut env, &format!("Failed to create future: {}", e));
-            return JObject::null();
-        }
-    };
-
-    // Create a global reference to the future
-    let future_ref = match env.new_global_ref(&future) {
-        Ok(r) => r,
-        Err(e) => {
-            throw_zerobus_exception(&mut env, &format!("Failed to create global ref: {}", e));
-            return JObject::null();
-        }
-    };
-
-    // Get SDK and stream handles
-    let sdk = unsafe { NativeSdkHandle::borrow_from_raw(sdk_handle) };
-    let sdk_arc = sdk.sdk.clone();
-
-    let stream = unsafe { NativeStreamHandle::borrow_from_raw(stream_handle) };
-    let client_id = stream.client_id.clone();
-    let client_secret = stream.client_secret.clone();
-    let record_type = stream.record_type;
-
-    // Take the stream out of the handle for recreation
-    let old_stream = {
-        let mut guard = block_on(stream.stream.lock());
-        guard.take()
-    };
-
-    let old_stream = match old_stream {
-        Some(s) => s,
-        None => {
-            throw_zerobus_exception(&mut env, "Stream already closed or recreated");
-            return JObject::null();
-        }
-    };
-
-    // Spawn async operation
-    spawn_and_complete(
-        future_ref,
-        async move {
-            let new_stream = sdk_arc.recreate_stream(&old_stream).await?;
-            Ok(NativeStreamHandle::new(
-                new_stream,
-                record_type,
-                client_id,
-                client_secret,
-            ))
-        },
-        |handle| handle.into_raw(),
-    );
-
-    future
-}
-
 /// Create a new Arrow stream.
 ///
 /// # JNI Signature
@@ -871,7 +932,6 @@ fn native_recreate_stream<'local>(
 /// );
 /// ```
 // Not guarded itself: it only forwards to a guarded entry point.
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateArrowStream<'local>(
     env: JNIEnv<'local>,
     _obj: JObject<'local>,
@@ -894,8 +954,6 @@ pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateArrowS
         options,
     )
 }
-
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateArrowStreamWithHeadersProvider<
     'local,
 >(
@@ -967,7 +1025,6 @@ fn native_create_arrow_stream_with_headers_provider<'local>(
 ///     Object options
 /// );
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateArrowStreamWithFederatedAuth<
     'local,
 >(
@@ -1120,83 +1177,92 @@ fn create_arrow_stream<'local>(
     future
 }
 
-/// Recreate an Arrow stream from a failed stream.
-///
-/// # JNI Signature
-/// ```java
-/// private native CompletableFuture<Long> nativeRecreateArrowStream(long sdkHandle, long streamHandle);
-/// ```
-#[no_mangle]
-pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeRecreateArrowStream<'local>(
-    env: JNIEnv<'local>,
-    _obj: JObject<'local>,
-    sdk_handle: jlong,
-    stream_handle: jlong,
-) -> JObject<'local> {
-    guard(env, |env| {
-        native_recreate_arrow_stream(env, _obj, sdk_handle, stream_handle)
-    })
-}
+#[cfg(test)]
+mod tests {
+    use super::JniStreamAuth;
+    use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusError, ZerobusSdk};
+    use std::sync::Arc;
+    use zerobus_test_support::grpc::{
+        start_mock_server, CapturedAuthHeaders, MockResponse, MockZerobusServer,
+    };
 
-fn native_recreate_arrow_stream<'local>(
-    mut env: JNIEnv<'local>,
-    _obj: JObject<'local>,
-    sdk_handle: jlong,
-    stream_handle: jlong,
-) -> JObject<'local> {
-    // Create the CompletableFuture to return
-    let future = match create_completable_future(&mut env) {
-        Ok(f) => f,
-        Err(e) => {
-            throw_zerobus_exception(&mut env, &format!("Failed to create future: {}", e));
-            return JObject::null();
+    const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
+    const TEST_PAT: &str = "dapi-jni-test-secret";
+
+    fn pat_auth(token: &str) -> JniStreamAuth {
+        JniStreamAuth::PersonalAccessToken {
+            token: token.to_string(),
         }
-    };
+    }
 
-    // Create a global reference to the future
-    let future_ref = match env.new_global_ref(&future) {
-        Ok(r) => r,
-        Err(e) => {
-            throw_zerobus_exception(&mut env, &format!("Failed to create global ref: {}", e));
-            return JObject::null();
-        }
-    };
+    async fn mock_sdk() -> Result<(MockZerobusServer, ZerobusSdk), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        // Unreachable on purpose: PAT authentication must not contact the workspace URL.
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("http://127.0.0.1:9")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+        Ok((mock_server, sdk))
+    }
 
-    // Get SDK and stream handles
-    let sdk = unsafe { NativeSdkHandle::borrow_from_raw(sdk_handle) };
-    let sdk_arc = sdk.sdk.clone();
+    #[test]
+    fn pat_auth_keeps_no_oauth_credentials_on_the_stream_handle() {
+        assert_eq!(
+            pat_auth(TEST_PAT).stored_credentials(),
+            (String::new(), String::new())
+        );
+    }
 
-    let stream = unsafe { NativeArrowStreamHandle::borrow_from_raw(stream_handle) };
-    let client_id = stream.client_id.clone();
-    let client_secret = stream.client_secret.clone();
+    #[tokio::test]
+    async fn pat_auth_opens_the_stream_with_the_bearer_token(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, sdk) = mock_sdk().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockResponse::CreateStream {
+                    stream_id: "pat_stream".to_string(),
+                    delay_ms: 0,
+                }],
+            )
+            .await;
 
-    // Take the stream out of the handle for recreation
-    let old_stream = {
-        let mut guard = block_on(stream.stream.lock());
-        guard.take()
-    };
+        let mut stream = pat_auth(TEST_PAT)
+            .apply(sdk.stream_builder().table(TABLE_NAME))
+            .json()
+            .recovery(false)
+            .build()
+            .await?;
+        stream.close().await?;
 
-    let old_stream = match old_stream {
-        Some(s) => s,
-        None => {
-            throw_zerobus_exception(&mut env, "Arrow stream already closed or recreated");
-            return JObject::null();
-        }
-    };
+        assert_eq!(
+            mock_server.get_auth_headers().await,
+            vec![CapturedAuthHeaders {
+                has_authorization: true,
+                authorization: Some(format!("Bearer {TEST_PAT}")),
+                table_name: Some(TABLE_NAME.to_string()),
+            }]
+        );
+        Ok(())
+    }
 
-    // Spawn async operation
-    spawn_and_complete(
-        future_ref,
-        async move {
-            let new_stream = sdk_arc.recreate_arrow_stream(&old_stream).await?;
-            Ok(NativeArrowStreamHandle::new(
-                new_stream,
-                client_id,
-                client_secret,
-            ))
-        },
-        |handle| handle.into_raw(),
-    );
+    #[tokio::test]
+    async fn pat_auth_rejects_an_empty_token_as_non_retryable(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, sdk) = mock_sdk().await?;
 
-    future
+        let result = pat_auth("")
+            .apply(sdk.stream_builder().table(TABLE_NAME))
+            .json()
+            .recovery(false)
+            .build()
+            .await;
+
+        let err = result.err().expect("an empty token must be rejected");
+        assert!(matches!(err, ZerobusError::InvalidArgument(_)), "{err}");
+        assert!(!err.is_retryable());
+        assert!(mock_server.get_auth_headers().await.is_empty());
+        Ok(())
+    }
 }

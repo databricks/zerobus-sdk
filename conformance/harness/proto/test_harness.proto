@@ -57,7 +57,7 @@ message CreateStreamRequest {
   string server_endpoint = 3;
   string table_path = 4;
   // Schema artifact, populated per format:
-  bytes descriptor_proto_bytes = 5;  // PROTO: serialized google.protobuf.DescriptorProto
+  bytes file_descriptor_proto_bytes = 5;  // PROTO: serialized google.protobuf.FileDescriptorProto for the schema's whole file (package + syntax=proto3)
   string avro_schema_json = 6;       // AVRO: Avro writer schema JSON
   bytes arrow_schema_ipc = 7;        // ARROW: an Arrow IPC stream carrying just the schema (schema message + EOS)
 }
@@ -73,6 +73,14 @@ message IngestRecordRequest {
   // record type and submits it via the SDK.
   // Keys are the schema's field names as declared in schema.proto (snake_case), not camelCase.
   string record_json = 2;
+  // Pre-encoded record payload (proto wire bytes), supplied instead of record_json for an SDK
+  // whose proto ingest takes only encoded bytes (.NET: Google.Protobuf for C# has no dynamic
+  // message, so the harness cannot build one from a runtime descriptor). The orchestrator owns
+  // the encoding; the harness forwards these bytes to the SDK's byte-based ingest and never
+  // encodes. The stream's format picks the field: record_bytes on a pre-encoded proto stream,
+  // record_json otherwise -- not by checking which one is set, since record_bytes is empty for
+  // an all-default record (proto3 omits an empty bytes field).
+  bytes record_bytes = 3;
 }
 
 message IngestRecordResponse {
@@ -84,6 +92,10 @@ message IngestRecordsRequest {
   string stream_id = 1;
   // Canonical logical records, each a JSON object string (keys = schema field names, snake_case).
   repeated string record_json = 2;
+  // Pre-encoded record payloads (proto wire bytes), one per record, supplied instead of
+  // record_json for an SDK whose proto ingest takes only encoded bytes (see IngestRecordRequest).
+  // The stream's format picks the field, not a check of which one is set.
+  repeated bytes record_bytes = 3;
 }
 
 message IngestRecordsResponse {

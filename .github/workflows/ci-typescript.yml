@@ -125,8 +125,58 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
+      - name: Build without optional features
+        run: npm run build:debug
+
+      - name: Test PAT feature-off path
+        run: node test/pat-feature-off.test.js
+
+      - name: Type-check without optional features
+        run: node test/wrapper-types.cjs featureless
+
+      - name: Test variant feature-off path
+        run: node test/variant-feature-off.test.js
+
+      - name: Build with Arrow Flight only
+        run: npm run build:debug:arrow
+
+      - name: Type-check VARIANT gating with Arrow only
+        run: node test/wrapper-types.cjs arrow-only
+
       - name: Build
         run: npm run build:debug:all
 
       - name: Test
         run: npm run test:unit
+
+      - name: Test Rust binding
+        if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'
+        run: cargo test --features variant
+
+      # Type-check the conformance harness (one Linux entry). It uses the testing-only
+      # noTls/noAuth options, so regenerate index.d.ts with the `testing` feature first
+      # (runs after Test, so the testing build does not affect the SDK tests).
+      - name: Build conformance harness
+        if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'
+        run: |
+          npx napi build --platform --features testing,arrow-flight,avro
+          cd ../conformance/harness/typescript
+          npm ci --no-audit --no-fund
+          npm run build
+
+      # native-ingest.test.ts needs the testing-only noTls mock, so it is kept out of
+      # the shipped-like unit suite above and run here against the testing build.
+      - name: Test native ingest errors (testing build)
+        if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'
+        run: npm run test:native-ingest
+
+      # recovery.test.ts drives the recovery example against a mock gRPC server using the
+      # same testing-only noTls mock, so it runs here too.
+      - name: Test recovery example (testing build)
+        if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'
+        run: npm run test:recovery
+
+      - name: Test conformance harness records
+        if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'
+        working-directory: conformance/harness/typescript
+        run: npm test

@@ -2,11 +2,47 @@
 /* eslint-disable */
 'use strict';
 
-// Public entry point: a thin JS wrapper over the native NAPI binding that encodes Avro
-// record objects before ingest and forwards everything else unchanged.
+// Public entry point: a thin JS wrapper over the native NAPI binding.
 
 const native = require('./index.js');
 const { makeEncoder } = require('./avro.js');
+
+// Some native async paths tag SDK errors with "ZBRETRYABLE:<0|1> ".
+// Strip that marker and expose the core verdict as `err.isRetryable`. Keep this literal in
+// sync with src/lib.rs. Errors without the marker are left untouched.
+const RETRYABLE_MARKER = /^ZBRETRYABLE:([01]) ([\s\S]*)$/;
+
+function normalizeSdkError(err) {
+  if (err instanceof Error && typeof err.message === 'string') {
+    const match = RETRYABLE_MARKER.exec(err.message);
+    if (match) {
+      err.message = match[2];
+      err.isRetryable = match[1] === '1';
+    }
+  }
+  return err;
+}
+
+// Attach retryability to marker-based native rejections without changing resolved values.
+function rethrowSdkError(err) {
+  throw normalizeSdkError(err);
+}
+function withRetryable(promise) {
+  return promise.then(undefined, rethrowSdkError);
+}
+
+// Arrow ingest already attaches retryability natively; patch only marker-based methods.
+function wrapStreamErrors(stream) {
+  for (const name of ['waitForOffset', 'flush', 'close', 'getUnackedBatches']) {
+    const method = stream[name];
+    Object.defineProperty(stream, name, {
+      value: (...args) => withRetryable(method.apply(stream, args)),
+      writable: true,
+      configurable: true,
+    });
+  }
+  return stream;
+}
 
 class ZerobusStream {
   constructor(nativeStream, avroEncoder) {
@@ -25,11 +61,11 @@ class ZerobusStream {
   ingestRecords(records) { return this._native.ingestRecords(this._encodeBatch(records)); }
   ingestRecordOffset(payload) { return this._native.ingestRecordOffset(this._encode(payload)); }
   ingestRecordsOffset(records) { return this._native.ingestRecordsOffset(this._encodeBatch(records)); }
-  waitForOffset(offsetId) { return this._native.waitForOffset(offsetId); }
-  flush() { return this._native.flush(); }
-  close() { return this._native.close(); }
-  getUnackedRecords() { return this._native.getUnackedRecords(); }
-  getUnackedBatches() { return this._native.getUnackedBatches(); }
+  waitForOffset(offsetId) { return withRetryable(this._native.waitForOffset(offsetId)); }
+  flush() { return withRetryable(this._native.flush()); }
+  close() { return withRetryable(this._native.close()); }
+  getUnackedRecords() { return withRetryable(this._native.getUnackedRecords()); }
+  getUnackedBatches() { return withRetryable(this._native.getUnackedBatches()); }
 }
 
 class ZerobusSdk {
@@ -40,25 +76,215 @@ class ZerobusSdk {
   // forwards it to the server); makeEncoder returns null for non-Avro streams.
   async createStream(tableProperties, clientId, clientSecret, options, headersProvider) {
     const encoder = makeEncoder(tableProperties && tableProperties.avroSchema);
-    const nativeStream = await this._native.createStream(
-      tableProperties, clientId, clientSecret, options, headersProvider
-    );
-    return new ZerobusStream(nativeStream, encoder);
+    try {
+      const nativeStream = await this._native.createStream(
+        tableProperties, clientId, clientSecret, options, headersProvider
+      );
+      return new ZerobusStream(nativeStream, encoder);
+    } catch (err) {
+      throw normalizeSdkError(err);
+    }
   }
   async recreateStream(stream) {
-    const nativeStream = await this._native.recreateStream(stream._native);
-    return new ZerobusStream(nativeStream, stream._avro);
+    try {
+      const nativeStream = await this._native.recreateStream(stream._native);
+      return new ZerobusStream(nativeStream, stream._avro);
+    } catch (err) {
+      throw normalizeSdkError(err);
+    }
   }
 }
 
-// Forward Arrow Flight only when the native binding was built with it, so feature
-// detection on the wrapper matches the native surface.
-if (typeof native.ZerobusSdk.prototype.createArrowStream === 'function') {
-  ZerobusSdk.prototype.createArrowStream = function (tableProperties, clientId, clientSecret, options) {
-    return this._native.createArrowStream(tableProperties, clientId, clientSecret, options);
+class OAuthToken {
+  constructor(accessToken, expiresAt) {
+    this.accessToken = accessToken;
+    this.expiresAt = expiresAt;
+  }
+  [Symbol.for('nodejs.util.inspect.custom')]() {
+    const expiresAt = this.expiresAt === undefined ? 'undefined' : this.expiresAt.toISOString();
+    return `OAuthToken { accessToken: '<redacted>', expiresAt: ${expiresAt} }`;
+  }
+}
+
+async function getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId) {
+  let raw;
+  try {
+    raw = await native.getToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
+  } catch (err) {
+    throw normalizeSdkError(err);
+  }
+  const expiresAt = raw.expiresAtMs == null ? undefined : new Date(raw.expiresAtMs);
+  return new OAuthToken(raw.accessToken, expiresAt);
+}
+
+// Personal access token streams (Private Preview; contract in wrapper.d.ts) are forwarded
+// only when the native binding defines the method. A binding built without the `pat-auth`
+// Cargo feature defines one that throws an error naming the feature.
+if (typeof native.ZerobusSdk.prototype.createStreamWithPersonalAccessToken === 'function') {
+  ZerobusSdk.prototype.createStreamWithPersonalAccessToken = async function (tableProperties, token, options) {
+    const encoder = makeEncoder(tableProperties && tableProperties.avroSchema);
+    try {
+      const nativeStream = await this._native.createStreamWithPersonalAccessToken(
+        tableProperties, token, options
+      );
+      return new ZerobusStream(nativeStream, encoder);
+    } catch (err) {
+      throw normalizeSdkError(err);
+    }
   };
-  ZerobusSdk.prototype.recreateArrowStream = function (stream) {
-    return this._native.recreateArrowStream(stream);
+}
+
+function requireArrow(action) {
+  let arrowPath;
+  try {
+    arrowPath = require.resolve('apache-arrow');
+  } catch (error) {
+    if (error.code === 'MODULE_NOT_FOUND') {
+      throw new Error(`${action} requires the optional apache-arrow package; install apache-arrow`);
+    }
+    throw error;
+  }
+  return require(arrowPath);
+}
+
+function serializeArrowSchema(schema) {
+  const arrow = requireArrow('Using arrowSchema');
+  if (!schema || !Array.isArray(schema.fields)) {
+    throw new TypeError('arrowSchema must be an apache-arrow Schema');
+  }
+
+  // Arrow's IPC visitor uses instanceof internally; adapt foreign types without mutating them.
+  const supportedTypes = new Set([
+    arrow.Type.Null, arrow.Type.Int, arrow.Type.Float, arrow.Type.Binary, arrow.Type.Utf8,
+    arrow.Type.Bool, arrow.Type.Decimal, arrow.Type.Date, arrow.Type.Time, arrow.Type.Timestamp,
+    arrow.Type.Interval, arrow.Type.List, arrow.Type.Struct, arrow.Type.Union,
+    arrow.Type.FixedSizeBinary, arrow.Type.FixedSizeList, arrow.Type.Map, arrow.Type.Duration,
+    arrow.Type.LargeBinary, arrow.Type.LargeUtf8, arrow.Type.Dictionary,
+  ]);
+  const types = new WeakMap();
+  function adaptType(type) {
+    if (!type || typeof type !== 'object') throw new TypeError('Invalid Arrow schema field type');
+    if (!supportedTypes.has(type.typeId)) {
+      const name = type.constructor && type.constructor.name || 'unknown';
+      throw new TypeError(`Unsupported Arrow data type ${name} (typeId ${String(type.typeId)})`);
+    }
+    if (types.has(type)) return types.get(type);
+    const adapted = new Proxy(Object.create(arrow.DataType.prototype), {
+      get(_target, property) {
+        const value = type[property];
+        if (property === 'children' && value) return value.map(adaptField);
+        if ((property === 'dictionary' || property === 'indices') && value) return adaptType(value);
+        return value;
+      },
+    });
+    types.set(type, adapted);
+    return adapted;
+  }
+  function adaptField(field) {
+    return new arrow.Field(field.name, adaptType(field.type), field.nullable, field.metadata);
+  }
+  const localSchema = new arrow.Schema(schema.fields.map(adaptField), schema.metadata);
+  const writer = new arrow.RecordBatchStreamWriter();
+  writer.reset(undefined, localSchema);
+  return Buffer.from(writer.finish().toUint8Array(true));
+}
+
+// Forward VARIANT helpers only when the native binding was built with the variant
+// feature, so feature detection on the wrapper matches the native surface.
+if (typeof native.encodeVariantJson === 'function') {
+  // A Delta VARIANT is Struct<metadata: Binary, value: Binary>, children non-nullable
+  // and in this order; the server rejects any other layout.
+  const variantStructFields = (arrow) => [
+    new arrow.Field('metadata', new arrow.Binary(), false),
+    new arrow.Field('value', new arrow.Binary(), false),
+  ];
+
+  function requireArrowModule(arrowModule) {
+    const required = ['Field', 'Binary', 'Struct', 'Vector', 'makeData'];
+    if (arrowModule && required.every((name) => typeof arrowModule[name] === 'function')) {
+      return arrowModule;
+    }
+    throw new TypeError(
+      'arrowModule must be an apache-arrow module: pass `import * as arrow from "apache-arrow"`'
+    );
+  }
+
+  function variantStructType(arrowModule) {
+    const arrow = requireArrowModule(arrowModule);
+    return new arrow.Struct(variantStructFields(arrow));
+  }
+
+  function checkJsonRows(jsons, name) {
+    if (!Array.isArray(jsons)) {
+      throw new TypeError(`${name} expects an array of JSON texts, got ${typeof jsons}`);
+    }
+    for (let i = 0; i < jsons.length; i++) {
+      const json = jsons[i];
+      if (json !== null && json !== undefined && typeof json !== 'string') {
+        throw new TypeError(
+          `${name} expects JSON text (use JSON.stringify) or null at row ${i}, got ${typeof json}`
+        );
+      }
+    }
+  }
+
+  function encodeVariantJson(jsons) {
+    checkJsonRows(jsons, 'encodeVariantJson');
+    return native.encodeVariantJson(jsons);
+  }
+
+  function buildVariantColumn(jsons, arrowModule) {
+    checkJsonRows(jsons, 'buildVariantColumn');
+    const arrow = requireArrowModule(arrowModule);
+    const encoding = native.encodeVariantJson(jsons);
+    const length = encoding.metadataOffsets.length - 1;
+    const data = arrow.makeData({
+      type: new arrow.Struct(variantStructFields(arrow)),
+      length,
+      nullCount: encoding.nullCount,
+      nullBitmap: encoding.validity,
+      children: [
+        arrow.makeData({ type: new arrow.Binary(), length, valueOffsets: encoding.metadataOffsets, data: encoding.metadata }),
+        arrow.makeData({ type: new arrow.Binary(), length, valueOffsets: encoding.valueOffsets, data: encoding.value }),
+      ],
+    });
+    return new arrow.Vector([data]);
+  }
+
+  module.exports.encodeVariantJson = encodeVariantJson;
+  module.exports.variantStructType = variantStructType;
+  module.exports.buildVariantColumn = buildVariantColumn;
+}
+
+// Forward Arrow Flight only when the native binding was built with it, so feature
+// detection on the wrapper matches the native surface. Normalize cold stream methods in place.
+if (typeof native.ZerobusSdk.prototype.createArrowStream === 'function') {
+  ZerobusSdk.prototype.createArrowStream = async function (tableProperties, clientId, clientSecret, options) {
+    const { arrowSchema, schemaFields, schemaIpc, ...rest } = tableProperties;
+    if ([arrowSchema, schemaFields, schemaIpc].filter(value => value != null).length !== 1) {
+      const error = new Error('Exactly one of arrowSchema, schemaFields and schemaIpc must be set');
+      error.code = 'InvalidArg';
+      throw error;
+    }
+    // Rest spread copies only own properties, so read tableName directly to keep an inherited value or getter.
+    const normalized = { ...rest, tableName: tableProperties.tableName };
+    if (arrowSchema != null) normalized.schemaIpc = serializeArrowSchema(arrowSchema);
+    else if (schemaFields != null) normalized.schemaFields = schemaFields;
+    else normalized.schemaIpc = schemaIpc;
+    try {
+      const nativeStream = await this._native.createArrowStream(normalized, clientId, clientSecret, options);
+      return wrapStreamErrors(nativeStream);
+    } catch (err) {
+      throw normalizeSdkError(err);
+    }
+  };
+  ZerobusSdk.prototype.recreateArrowStream = async function (stream) {
+    try {
+      const nativeStream = await this._native.recreateArrowStream(stream);
+      return wrapStreamErrors(nativeStream);
+    } catch (err) {
+      throw normalizeSdkError(err);
+    }
   };
 }
 
@@ -71,3 +297,5 @@ module.exports.ArrowDataType = native.ArrowDataType;
 module.exports.ZerobusArrowStream = native.ZerobusArrowStream;
 module.exports.ZerobusSdk = ZerobusSdk;
 module.exports.ZerobusStream = ZerobusStream;
+module.exports.OAuthToken = OAuthToken;
+module.exports.getToken = getToken;

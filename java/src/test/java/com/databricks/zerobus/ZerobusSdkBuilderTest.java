@@ -274,7 +274,7 @@ class ZerobusSdkBuilderTest {
     TlsOptions tls =
         TlsOptions.builder().trustSystemRoots(false).addCaCertificatePem(VALID_CA_PEM).build();
     LocalProbe probe = probeLocalServer(tls);
-    assertTrue(probe.connected, probe.failure);
+    assertTrue(probe.connected, String.valueOf(probe.failure));
     assertEquals(TLS_HANDSHAKE_RECORD, probe.firstByte);
   }
 
@@ -282,23 +282,26 @@ class ZerobusSdkBuilderTest {
   void domainNameReachesTheCoreBeforeTheHandshake() throws Exception {
     assumeNativeLibrary();
     LocalProbe control = probeLocalServer(TlsOptions.builder().build());
-    assertTrue(control.connected, control.failure);
+    assertTrue(control.connected, String.valueOf(control.failure));
     assertEquals(TLS_HANDSHAKE_RECORD, control.firstByte);
-    // The Java check accepts this name. The core rejects it before connecting, and its error does
-    // not name the domain.
+    // The Java check accepts this name; the core rejects it before connecting.
     LocalProbe probe =
         probeLocalServer(TlsOptions.builder().domainName("zerobus..example.com").build());
     assertFalse(probe.connected, "the client should not connect");
-    assertEquals("Failed to establish TLS connection.", probe.failure);
+    assertTrue(probe.failure instanceof NonRetriableException, String.valueOf(probe.failure));
+    assertEquals(
+        "Invalid argument: TLS domain name \"zerobus..example.com\" is not a DNS name or an IP"
+            + " address: invalid dns name.",
+        probe.failure.getMessage());
   }
 
   /** What the local server observed during one stream creation attempt. */
   private static final class LocalProbe {
     private final boolean connected;
     private final int firstByte;
-    private final String failure;
+    private final Throwable failure;
 
-    private LocalProbe(boolean connected, int firstByte, String failure) {
+    private LocalProbe(boolean connected, int firstByte, Throwable failure) {
       this.connected = connected;
       this.firstByte = firstByte;
       this.failure = failure;
@@ -325,11 +328,11 @@ class ZerobusSdkBuilderTest {
                 .recovery(false)
                 .json()
                 .build();
-        String failure = null;
+        Throwable failure = null;
         try {
           stream.get(2, TimeUnit.SECONDS);
         } catch (ExecutionException e) {
-          failure = String.valueOf(e.getCause().getMessage());
+          failure = e.getCause();
         } catch (TimeoutException e) {
           // The handshake is waiting for the server, so the client has connected.
         }
@@ -358,12 +361,12 @@ class ZerobusSdkBuilderTest {
     }
   }
 
-  private static String failureOf(CompletableFuture<ZerobusJsonStream> stream) throws Exception {
+  private static Throwable failureOf(CompletableFuture<ZerobusJsonStream> stream) throws Exception {
     try {
       stream.get(10, TimeUnit.SECONDS);
       return null;
     } catch (ExecutionException e) {
-      return String.valueOf(e.getCause().getMessage());
+      return e.getCause();
     }
   }
 

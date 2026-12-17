@@ -69,6 +69,64 @@ public class IngestionIntegrationTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task IngestEmptyRecord()
+    {
+        // An all-default proto message encodes to zero bytes, which is a valid record. The SDK
+        // must accept it (as Go and C++ do), not reject it with "empty data" (issue #1382).
+        await using var fixture = await MockServerFixture.StartAsync();
+
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("test_stream_empty"),
+            MockResponses.RecordAckResponse(0),
+        ]);
+
+        using var sdk = CreateDefaultSdk(fixture);
+        var tableProps = CreateTableProperties();
+        var options = CreateDefaultOptions();
+
+        using var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+
+        var offsetId = stream.IngestRecord(Array.Empty<byte>());
+
+        Assert.That(offsetId, Is.EqualTo(0));
+
+        // Flush (not a fixed delay) so the write is durable before asserting: IngestRecord only
+        // queues, and the mock counts the write before it acks, so Flush makes the count reliable.
+        stream.Flush();
+
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1));
+        Assert.That(fixture.MockServer.GetMaxOffsetSent(), Is.EqualTo(0));
+    }
+
+    [Test]
+    public async Task IngestEmptyRecord_AsyncApi()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("test_stream_empty_async"),
+            MockResponses.RecordAckResponse(0),
+        ]);
+
+        using var sdk = CreateDefaultSdk(fixture);
+        var tableProps = CreateTableProperties();
+        var options = CreateDefaultOptions();
+
+        await using var stream = await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options);
+
+        var offsetId = await stream.IngestRecordAsync(Array.Empty<byte>());
+
+        Assert.That(offsetId, Is.EqualTo(0));
+
+        await stream.WaitForOffsetAsync(offsetId);
+
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1));
+        Assert.That(fixture.MockServer.GetMaxOffsetSent(), Is.EqualTo(0));
+    }
+
+    [Test]
     public async Task IngestMultipleRecords()
     {
         await using var fixture = await MockServerFixture.StartAsync();

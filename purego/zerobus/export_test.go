@@ -58,6 +58,7 @@ func NewWithDial(dial func() (*transport.Conn, error), zerobusEndpoint, ucEndpoi
 	}
 	sdk := newSDK(conn, zerobusEndpoint, ucEndpoint, cfg)
 	sdk.dialConn = dial
+	sdk.dialUnaryConn = dial
 	return sdk, nil
 }
 
@@ -165,4 +166,27 @@ func (m *MultiplexedStream) Lane(i int) *Stream { return m.lanes[i] }
 func ResolveMultiplexedStreamConfig(tableName string, streamCount int, opts ...StreamOption) (laneMaxInflight int, err error) {
 	sc, err := multiplexedStreamConfig(tableName, streamCount, opts)
 	return sc.cfg.MaxInflight, err
+}
+
+// ResolveCreateRetries applies the given options and returns the resolved
+// first-open retry setting: nil when unset.
+func ResolveCreateRetries(opts ...StreamOption) *int {
+	sc := defaultStreamConfig()
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&sc)
+		}
+	}
+	return sc.cfg.CreateRetries
+}
+
+// BuildUnaryBody exposes buildUnaryBody for body-building tests.
+func BuildUnaryBody(records [][]byte, maxPayloadBytes int) ([]byte, error) {
+	return buildUnaryBody(records, maxPayloadBytes)
+}
+
+// ResolveUnaryConfig returns the retry and size settings from options.
+func ResolveUnaryConfig(opts ...UnaryOption) (retries int, backoff, attemptTimeout time.Duration, maxPayloadBytes int) {
+	c := resolveUnaryConfig(opts)
+	return c.retries, c.backoff, c.attemptTimeout, c.maxPayloadBytes
 }

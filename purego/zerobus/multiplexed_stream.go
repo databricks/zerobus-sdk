@@ -114,7 +114,8 @@ type inflightCount struct {
 }
 
 // CreateMultiplexedStream opens a multiplexed stream for tableName with
-// streamCount lanes. auth is OAuth or Headers.
+// streamCount lanes. auth is OAuth or Headers; for personal access token auth,
+// see Headers.
 //
 // streamCount must be between 1 and MaxMultiplexedStreams. The lanes split the
 // WithMaxInflight budget evenly (MaxInflight / streamCount per lane, the

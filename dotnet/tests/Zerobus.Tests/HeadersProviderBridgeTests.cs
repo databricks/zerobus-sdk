@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using Databricks.Zerobus;
 using Databricks.Zerobus.Native;
 using NUnit.Framework;
@@ -12,7 +13,10 @@ namespace Databricks.Zerobus.Tests;
 // the FFI now owns the provider handle and releases it via NativeFree after any
 // in-flight GetHeaders returns, instead of the stream freeing it on dispose.
 // The live race itself is driven from the Rust core (the supervisor holds the
-// provider Arc across the callback). Pure-managed, so no native lib is needed.
+// provider Arc across the callback). The NativeFree tests are pure-managed; the
+// snapshot test and the error-path tests below call the native lib, because the
+// bridge allocates its error messages and header arrays through the Rust FFI
+// (like NativeInteropTests).
 [TestFixture]
 public class HeadersProviderBridgeTests
 {
@@ -60,5 +64,232 @@ public class HeadersProviderBridgeTests
     {
         // Freeing IntPtr.Zero must not throw (mirrors delete nullptr / nil guard).
         Assert.DoesNotThrow(() => HeadersProviderBridge.NativeFree(IntPtr.Zero));
+    }
+
+    // Shrinks in both read paths the bridge could take: enumeration, and the
+    // Count + CopyTo pair that Enumerable.ToArray() uses. A revert to ToArray()
+    // must see the same shrink as the enumerating snapshot.
+    private sealed class ShrinkingHeaders : Dictionary<string, string>, ICollection<KeyValuePair<string, string>>,
+        IEnumerable<KeyValuePair<string, string>>
+    {
+        IEnumerator<KeyValuePair<string, string>> IEnumerable<KeyValuePair<string, string>>.GetEnumerator()
+        {
+            Remove("second");
+            return base.GetEnumerator();
+        }
+
+        void ICollection<KeyValuePair<string, string>>.CopyTo(KeyValuePair<string, string>[] array, int arrayIndex)
+        {
+            Remove("second");
+            // The base ICollection.CopyTo is an explicit implementation and cannot
+            // be called from here, so copy the shrunk contents with its enumerator.
+            var index = arrayIndex;
+            var enumerator = base.GetEnumerator();
+            while (enumerator.MoveNext())
+            {
+                array[index++] = enumerator.Current;
+            }
+        }
+    }
+
+    private sealed class ShrinkingProvider : IHeadersProvider
+    {
+        public IDictionary<string, string> GetHeaders() => new ShrinkingHeaders
+        {
+            ["first"] = "one",
+            ["second"] = "two",
+        };
+    }
+
+    [Test]
+    public unsafe void NativeCallback_SnapshotsHeadersBeforeSizingNativeArray()
+    {
+        // ShrinkingHeaders drops "second" on enumeration and on CopyTo, so sizing
+        // from Count before reading the entries leaves a stale or empty slot.
+        IDictionary<string, string> live = new ShrinkingHeaders { ["first"] = "one", ["second"] = "two" };
+        Assert.That(live.Count, Is.EqualTo(2));
+        var enumerated = 0;
+        foreach (var _ in live) enumerated++;
+        Assert.That(enumerated, Is.EqualTo(1), "enumeration must shrink the dictionary");
+        ICollection<KeyValuePair<string, string>> copied = new ShrinkingHeaders { ["first"] = "one", ["second"] = "two" };
+        copied.CopyTo(new KeyValuePair<string, string>[2], 0);
+        Assert.That(copied.Count, Is.EqualTo(1), "CopyTo must shrink the dictionary");
+
+        var bridge = new HeadersProviderBridge(new ShrinkingProvider());
+        var result = bridge.NativeCallback(IntPtr.Zero);
+        try
+        {
+            Assert.That(result.ErrorMessage, Is.EqualTo(IntPtr.Zero));
+            Assert.That(result.Count, Is.EqualTo((nuint)1), "snapshot must not size from the stale Count");
+            Assert.That(result.Headers, Is.Not.EqualTo(IntPtr.Zero));
+            var headers = (CHeader*)result.Headers;
+            Assert.That(Marshal.PtrToStringUTF8(headers[0].Key), Is.EqualTo("first"));
+            Assert.That(Marshal.PtrToStringUTF8(headers[0].Value), Is.EqualTo("one"));
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(result);
+        }
+    }
+
+    // --- Error paths ---
+
+    // A retryable ZerobusException must reach the core as a temporary error: the
+    // bridge builds the message with zerobus_alloc_retryable_error_message, which
+    // prefixes a private marker the core strips and reports as retryable. Any
+    // other exception (and a non-retryable ZerobusException) stays permanent.
+    // The expected text is built with the same helper on the same UTF-8 bytes,
+    // so equality pins both the marker and the payload.
+
+    private sealed class ThrowingProvider : IHeadersProvider
+    {
+        private readonly Exception _exception;
+
+        public ThrowingProvider(Exception exception) => _exception = exception;
+
+        public IDictionary<string, string> GetHeaders() => throw _exception;
+    }
+
+    private static CHeaders InvokeCallback(Exception exception)
+    {
+        var bridge = new HeadersProviderBridge(new ThrowingProvider(exception));
+        return bridge.NativeCallback(IntPtr.Zero);
+    }
+
+    // Returns (not frees) the helper's output for the message's UTF-8 bytes.
+    // Free it with NativeMethods.FreeErrorMessage.
+    private static unsafe IntPtr ExpectedRetryableMessage(string message)
+    {
+        var utf8 = Encoding.UTF8.GetBytes(message);
+        fixed (byte* data = utf8)
+        {
+            return NativeMethods.AllocRetryableErrorMessage(data, (nuint)utf8.Length);
+        }
+    }
+
+    private static IEnumerable<TestCaseData> RetryableMessages()
+    {
+        // Names avoid embedding a raw NUL byte in the discovered test name.
+        yield return new TestCaseData("boom")
+            .SetArgDisplayNames("boom");
+        yield return new TestCaseData(string.Empty)
+            .SetArgDisplayNames("empty");
+        yield return new TestCaseData("a\0b")
+            .SetArgDisplayNames("interior NUL");
+        yield return new TestCaseData("é😀")
+            .SetArgDisplayNames("non-ASCII");
+    }
+
+    [TestCaseSource(nameof(RetryableMessages))]
+    public void NativeCallback_RetryableZerobusException_MarksMessageAsTemporary(string message)
+    {
+        var expected = ExpectedRetryableMessage(message);
+        var result = default(CHeaders);
+        try
+        {
+            result = InvokeCallback(new ZerobusException(message, isRetryable: true));
+
+            Assert.That(result.Headers, Is.EqualTo(IntPtr.Zero));
+            Assert.That(result.Count, Is.EqualTo((nuint)0));
+            Assert.That(result.ErrorMessage, Is.Not.EqualTo(IntPtr.Zero));
+
+            var text = Marshal.PtrToStringUTF8(result.ErrorMessage);
+            // Equal to the helper output for the same bytes, not the plain
+            // "ZerobusException (retryable): ..." fallback.
+            Assert.That(text, Is.EqualTo(Marshal.PtrToStringUTF8(expected)));
+            Assert.That(text, Is.Not.EqualTo(message));
+            // The helper replaces interior NUL bytes with spaces.
+            Assert.That(text, Does.EndWith(message.Replace('\0', ' ')));
+            Assert.That(text, Is.Not.Empty);
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(result);
+            NativeMethods.FreeErrorMessage(expected);
+        }
+    }
+
+    [Test]
+    public void NativeCallback_NonRetryableZerobusException_ReturnsPlainMessage()
+    {
+        var exception = new ZerobusException("boom", isRetryable: false);
+        var result = default(CHeaders);
+        try
+        {
+            result = InvokeCallback(exception);
+
+            Assert.That(result.ErrorMessage, Is.Not.EqualTo(IntPtr.Zero));
+            // Exact equality with Message proves the text carries no marker.
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage),
+                Is.EqualTo(exception.Message));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage),
+                Is.EqualTo("ZerobusException: boom"));
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(result);
+        }
+    }
+
+    [Test]
+    public void NativeCallback_OtherException_ReturnsPlainMessage()
+    {
+        var exception = new InvalidOperationException("boom");
+        var result = default(CHeaders);
+        try
+        {
+            result = InvokeCallback(exception);
+
+            Assert.That(result.ErrorMessage, Is.Not.EqualTo(IntPtr.Zero));
+            // Exact equality with Message proves the text carries no marker.
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage),
+                Is.EqualTo(exception.Message));
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(result);
+        }
+    }
+
+    [Test]
+    public void NativeCallback_InteriorNulInPlainMessage_ReturnsEmptyFallback()
+    {
+        // zerobus_alloc_cstring returns NULL on an interior NUL, so the bridge
+        // falls back to an empty message: a NULL ErrorMessage would mean success.
+        var result = default(CHeaders);
+        try
+        {
+            result = InvokeCallback(new InvalidOperationException("a\0b"));
+
+            Assert.That(result.ErrorMessage, Is.Not.EqualTo(IntPtr.Zero));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Is.Empty);
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(result);
+        }
+    }
+
+    [Test]
+    public void NativeCallback_NullMessageRetryableException_StaysTemporary()
+    {
+        var expected = ExpectedRetryableMessage(string.Empty);
+        var result = default(CHeaders);
+        try
+        {
+            result = InvokeCallback(new ZerobusException(null!, isRetryable: true));
+
+            Assert.That(result.ErrorMessage, Is.Not.EqualTo(IntPtr.Zero));
+            var text = Marshal.PtrToStringUTF8(result.ErrorMessage);
+            // The bridge sends empty bytes to the helper, so the error stays
+            // marked rather than falling back to the plain permanent message.
+            Assert.That(text, Is.EqualTo(Marshal.PtrToStringUTF8(expected)));
+            Assert.That(text, Is.Not.Empty);
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(result);
+            NativeMethods.FreeErrorMessage(expected);
+        }
     }
 }

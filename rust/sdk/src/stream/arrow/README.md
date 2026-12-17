@@ -163,12 +163,14 @@ observe an offset while a failed enqueue is rolling that offset back.
 
 ## Admission, pause, and closure
 
-Three flags represent different lifecycle facts:
+Four flags represent different lifecycle facts:
 
 - `is_paused` is a reversible transport gate. New batches are accepted and
   buffered, but not sent. Successful reconnect clears it.
 - `admission_closed` is a one-way API gate. New batches are permanently rejected
   once terminal finalization or an unrecoverable enqueue failure owns admission.
+- `user_closed` is set when the caller starts closing the stream; new ingests
+  return `InvalidStateError` from that point.
 - `is_closed` indicates that terminal failed-batch retrieval is available.
 
 `CloseState` separately publishes the explicit-close protocol:
@@ -219,14 +221,33 @@ the option to `Some(0)` skips ACK waiting but does not skip transport cleanup.
 When recovery is disabled, the same half-close/drain still runs, but the stream
 then terminates instead of reconnecting.
 
+Before reconnecting after a rotation whose drain ended without a transport
+error, the supervisor waits a random 0 to 250 ms, capped at
+`recovery_backoff_ms`, so streams rotated together don't all reconnect at once.
+A rotation is not a failure, so it skips the backoff and does not grow with
+retries; the client buffers everything while it waits.
+
 ## Recovery and replay
+
+The first open, in `ZerobusArrowStream::new` (`build_arrow()`), is not recovery: it
+runs before the supervisor starts. It retries up to `create_retries` times when that
+is set, even with `recovery` off. Unset, it retries up to `recovery_retries` times
+when `recovery` is on and not at all when it is off. Reconnects after that always
+follow `recovery` and `recovery_retries`.
 
 Only the supervisor reconnects or publishes a replacement sender.
 
 On a retryable active failure:
 
 1. Pause ingestion sends and detach the failed sender under `ingest_mutex`.
-2. Wait the configured backoff unless explicit close interrupts it.
+2. Wait the backoff unless explicit close interrupts it. It is
+   `recovery_backoff_ms` plus random jitter of up to the same amount, and at least
+   the server's `RetryInfo` delay when the failure was a `ResourceExhausted`
+   rejection that carried one, or the token endpoint's `Retry-After` when the
+   failure was a token 408 or 429 (`crate::backoff`). The first attempt after a clean
+   server rotation instead waits a random 0 to 250 ms (at most
+   `recovery_backoff_ms`); an attempt that fails is a transient failure, so the
+   next attempt waits the full backoff.
 3. Establish a replacement DoPut exchange and wait for READY.
 4. Rebuild pending ranges from the durable record watermark.
 5. Replay every unacknowledged suffix and any batches buffered during replay.
@@ -293,7 +314,9 @@ inspect `get_unacked_batches()` after an error; the returned set may be empty.
 `CloseFinalizer`:
 
 1. Closes admission and detaches the sender under `ingest_mutex`.
-2. Publishes the selected terminal error for waiters.
+2. Publishes the selected terminal error for waiters. The first published
+   outcome wins: later publications (for example a reaper racing a close) are
+   ignored, so the outcome is sticky.
 3. Moves unacknowledged pending suffixes into `failed_batches`.
 4. Publishes the sticky `CloseState::Finalized` result.
 

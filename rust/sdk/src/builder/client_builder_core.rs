@@ -123,22 +123,13 @@ const PAT_AUTH_HINT: &str = ".personal_access_token(), ";
 const PAT_AUTH_HINT: &str = "";
 
 pub(super) fn missing_auth_error() -> String {
-    missing_auth_text(PAT_AUTH_HINT)
-}
-
-/// The missing-auth error of a builder that has no `.personal_access_token()`.
-pub(super) fn missing_auth_error_without_pat() -> String {
-    missing_auth_text("")
-}
-
-fn missing_auth_text(pat_hint: &str) -> String {
     #[cfg(feature = "testing")]
     {
-        format!("authentication is required: call .oauth(), .federated_auth(), {pat_hint}.headers_provider(), or .no_auth()")
+        format!("authentication is required: call .oauth(), .federated_auth(), {PAT_AUTH_HINT}.headers_provider(), or .no_auth()")
     }
     #[cfg(not(feature = "testing"))]
     {
-        format!("authentication is required: call .oauth(), .federated_auth(), {pat_hint}or .headers_provider()")
+        format!("authentication is required: call .oauth(), .federated_auth(), {PAT_AUTH_HINT}or .headers_provider()")
     }
 }
 
@@ -153,6 +144,9 @@ pub(super) struct ClientBuilderCore<'a> {
     pub(super) format: Option<FormatConfig>,
     pub(super) recovery: bool,
     pub(super) recovery_retries: u32,
+    /// Retries of the first open only. `None` uses `recovery_retries` when
+    /// `recovery` is on and means no retries when it is off. Streams only.
+    pub(super) create_retries: Option<u32>,
     pub(super) recovery_backoff_ms: u64,
     pub(super) server_lack_of_ack_timeout_ms: u64,
     pub(super) max_ingest_payload_bytes: usize,
@@ -168,6 +162,7 @@ impl<'a> ClientBuilderCore<'a> {
             format: None,
             recovery: defaults::RECOVERY,
             recovery_retries: defaults::RECOVERY_RETRIES,
+            create_retries: None,
             recovery_backoff_ms: defaults::RECOVERY_BACKOFF_MS,
             server_lack_of_ack_timeout_ms: defaults::SERVER_LACK_OF_ACK_TIMEOUT_MS,
             max_ingest_payload_bytes: defaults::MAX_INGEST_PAYLOAD_BYTES,
@@ -236,25 +231,35 @@ impl<'a> ClientBuilderCore<'a> {
 
     /// Checks that the table name and authentication are set, in that order.
     pub(super) fn validate_target(&self) -> ZerobusResult<()> {
-        self.validate_target_with(missing_auth_error)
-    }
-
-    /// Like [`validate_target`](Self::validate_target), with `missing_auth`
-    /// giving the error text when no authentication is set.
-    pub(super) fn validate_target_with(&self, missing_auth: fn() -> String) -> ZerobusResult<()> {
         if self.table_name.is_empty() {
             return Err(ZerobusError::InvalidArgument(
                 "table name is required: call .table()".into(),
             ));
         }
         if self.auth.is_none() {
-            return Err(ZerobusError::InvalidArgument(missing_auth()));
+            return Err(ZerobusError::InvalidArgument(missing_auth_error()));
         }
         #[cfg(feature = "pat-auth")]
-        if matches!(&self.auth, Some(AuthConfig::PersonalAccessToken { token }) if token.is_empty())
-        {
+        if let Some(AuthConfig::PersonalAccessToken { token }) = &self.auth {
+            // Whitespace alone can never authenticate, so it fails here like an
+            // empty token. Only this check trims: the token is sent as given.
+            if token.trim().is_empty() {
+                return Err(ZerobusError::InvalidArgument(
+                    "personal access token must not be empty".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Rejects a personal access token for an Arrow Flight stream, before any
+    /// connection is opened, because the Arrow Flight endpoint does not accept one.
+    #[cfg(all(feature = "arrow-flight", feature = "pat-auth"))]
+    pub(super) fn reject_pat_for_arrow(&self) -> ZerobusResult<()> {
+        if matches!(self.auth, Some(AuthConfig::PersonalAccessToken { .. })) {
             return Err(ZerobusError::InvalidArgument(
-                "personal access token must not be empty".into(),
+                "personal access token authentication is not supported for Arrow Flight streams: use .oauth(), .federated_auth(), or .headers_provider()"
+                    .into(),
             ));
         }
         Ok(())

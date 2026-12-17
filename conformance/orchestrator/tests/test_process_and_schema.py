@@ -88,7 +88,7 @@ def test_malformed_endpoint_is_rejected():
 def test_simple_record_schema_artifacts():
     s = load_schema("simple_record")
     assert {"proto", "avro", "json", "arrow"} <= set(s.formats)
-    assert s.descriptor_proto_bytes  # DescriptorProto, not the FileDescriptorSet
+    assert s.file_descriptor_proto_bytes  # FileDescriptorProto, not the FileDescriptorSet
     assert '"SimpleRecord"' in s.avro_schema_json
     assert s.arrow_schema_ipc  # Arrow IPC schema for the arrow_flight path
 
@@ -101,12 +101,70 @@ def test_schema_files_agree_on_field_names_and_order():
     from zerobus_test_runner.data.schemas import schema_dir
 
     art = load_schema("simple_record")
-    proto_fields = [f.name for f in descriptor_pb2.DescriptorProto.FromString(art.descriptor_proto_bytes).field]
+    proto_fields = [
+        f.name
+        for f in descriptor_pb2.FileDescriptorProto.FromString(art.file_descriptor_proto_bytes).message_type[0].field
+    ]
     avro_fields = [f["name"] for f in _json.loads(art.avro_schema_json)["fields"]]
     arrow_fields = [
         f["name"] for f in _json.loads((schema_dir("simple_record") / "schema.arrow.json").read_text())["fields"]
     ]
     assert proto_fields == avro_fields == arrow_fields
+
+
+def test_nested_record_full_file_descriptor():
+    from google.protobuf import descriptor_pb2, descriptor_pool
+
+    art = load_schema("nested_record")
+    file = descriptor_pb2.FileDescriptorProto.FromString(art.file_descriptor_proto_bytes)
+    assert file.package == "zerobus.conformance.fixtures"
+    assert file.syntax == "proto3"
+    assert file.message_type[0].name == "NestedRecord"
+    pool = descriptor_pool.DescriptorPool()
+    pool.Add(file)
+    field = pool.FindMessageTypeByName("zerobus.conformance.fixtures.NestedRecord").fields_by_name["inner"]
+    assert field.message_type.full_name == "zerobus.conformance.fixtures.NestedRecord.Inner"
+
+
+def test_record_referencing_sibling_message_is_rejected(tmp_path, monkeypatch):
+    # The SDK gets only the record message's descriptor, so a field pointing at a sibling top-level
+    # message cannot resolve. The orchestrator must reject it, not send a schema that silently fails.
+    from zerobus_test_runner.data import schemas
+
+    d = tmp_path / "siblingref"
+    d.mkdir()
+    (d / "schema.proto").write_text(
+        'syntax = "proto3";\nmessage Row { Detail detail = 1; }\nmessage Detail { string x = 1; }\n'
+    )
+    monkeypatch.setattr(schemas, "SCHEMAS_DIR", tmp_path)
+    schemas.load_schema.cache_clear()
+    try:
+        with pytest.raises(ScenarioError, match="outside Row"):
+            schemas.load_schema("siblingref")
+    finally:
+        schemas.load_schema.cache_clear()
+
+
+def test_schema_rebuilt_on_cache_miss(tmp_path, monkeypatch):
+    from google.protobuf import descriptor_pb2
+    from zerobus_test_runner.data import schemas
+
+    d = tmp_path / "row"
+    d.mkdir()
+    src = d / "schema.proto"
+    src.write_text('syntax = "proto3"; message Row { string old = 1; }')
+    monkeypatch.setattr(schemas, "SCHEMAS_DIR", tmp_path)
+    schemas.load_schema.cache_clear()
+    try:
+        first = schemas.load_schema("row")
+        src.write_text('syntax = "proto3"; message Row { string updated = 1; }')
+        assert schemas.load_schema("row") is first
+        schemas.load_schema.cache_clear()
+        second = schemas.load_schema("row")
+        file = descriptor_pb2.FileDescriptorProto.FromString(second.file_descriptor_proto_bytes)
+        assert file.message_type[0].field[0].name == "updated"
+    finally:
+        schemas.load_schema.cache_clear()
 
 
 def test_exit_ok_truth_table():

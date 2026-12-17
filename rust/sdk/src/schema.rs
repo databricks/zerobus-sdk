@@ -88,6 +88,7 @@ use thiserror::Error;
 
 mod fetch;
 
+pub(crate) use fetch::request_workspace_token;
 pub use fetch::{fetch_uc_read_token, fetch_uc_table_schema, SchemaFetchOptions};
 
 /// A single column from a Unity Catalog table.
