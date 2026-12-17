@@ -504,6 +504,8 @@ class sync:
                     NonRetriableException is raised.
                     NonRetriableException is also raised if a producer id is set and the
                     application name is not ASCII.
+                    A user-agent from a headers provider must also be ASCII. The SDK cannot
+                    check it, and the server drops a non-ASCII user-agent.
                     A user-agent returned by a headers provider is sent before the
                     SDK value in the same header.
             """
@@ -806,6 +808,8 @@ class aio:
                     NonRetriableException is raised.
                     NonRetriableException is also raised if a producer id is set and the
                     application name is not ASCII.
+                    A user-agent from a headers provider must also be ASCII. The SDK cannot
+                    check it, and the server drops a non-ASCII user-agent.
                     A user-agent returned by a headers provider is sent before the
                     SDK value in the same header.
             """
