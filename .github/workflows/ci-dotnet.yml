@@ -147,6 +147,9 @@ jobs:
 
   user-experience:
     if: inputs.run_published_artifact_tests
+    # A clean build must find the library even outside rust/target.
+    env:
+      CARGO_TARGET_DIR: ../target-dotnet
     strategy:
       fail-fast: false
       matrix:
@@ -178,6 +181,10 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/scripts/configure-cargo.sh"
 
       - name: Test .NET build works (user step 2)
+        run: dotnet build
+
+      - name: Test Arrow batch example builds
+        working-directory: dotnet/examples/ArrowBatch
         run: dotnet build
 
       - name: Test JSON single example builds

@@ -130,8 +130,12 @@ build_target() {
     target_path="$target_dir/$LIB_NAME"
 
     echo "→ Building $rid ($rust_target)"
-    cargo build --release --target "$rust_target" --features "$FFI_FEATURES"
-    cargo_out="../target/$rust_target/release/$LIB_NAME"
+    # Use one explicit directory for Cargo and the copy below, even when a
+    # user's Cargo config redirects builds and rust/target contains an old DLL.
+    local cargo_target_dir="${CARGO_TARGET_DIR:-../target}"
+    cargo build --release --target "$rust_target" --features "$FFI_FEATURES" \
+        --target-dir "$cargo_target_dir"
+    local cargo_out="$cargo_target_dir/$rust_target/release/$LIB_NAME"
 
     if [[ ! -f "$cargo_out" ]]; then
         echo ""
