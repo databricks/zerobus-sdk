@@ -253,7 +253,7 @@ pub struct CArrowBatchArray {
 
 // ---- Arrow pointer validation helpers ----
 
-fn validate_arrow_stream_ptr<'a>(
+pub(crate) fn validate_arrow_stream_ptr<'a>(
     stream: *mut CArrowStream,
 ) -> Result<&'a ZerobusArrowStream, &'static str> {
     if stream.is_null() {
@@ -266,7 +266,7 @@ fn validate_arrow_stream_ptr<'a>(
 ///
 /// # Safety
 /// `stream` must be a live pointer returned by an Arrow stream create function.
-unsafe fn clone_arrow_stream_arc(stream: *mut CArrowStream) -> Arc<ZerobusArrowStream> {
+pub(crate) unsafe fn clone_arrow_stream_arc(stream: *mut CArrowStream) -> Arc<ZerobusArrowStream> {
     Arc::increment_strong_count(stream as *const ZerobusArrowStream);
     Arc::from_raw(stream as *const ZerobusArrowStream)
 }
