@@ -1117,12 +1117,13 @@ Auto-recovered if `Recovery` is enabled:
 - Stream closed by a retryable transport or server failure. The SDK recovers only while `Recovery` is enabled and has retries left; once it stops, every ingest returns the stored cause — read `GetUnackedRecords()`, `Close()` the stream, and retry on a new one. For a `ZerobusPersistentStream`, `Close()` it, call `ResumePersistentStream` with the saved ID, and replay only the records above the resumed stream's `ResumeWatermark()`.
 
 ### Non-Retryable Errors
-Require manual intervention:
+Require manual intervention. Correct the condition before reopening or retrying:
 - Invalid OAuth credentials
 - Invalid table name
 - Schema mismatch
 - Authentication failure
 - Permission denied
+- `FailedPrecondition` - The server is not in the state the operation requires, for example ingestion blocked for the workspace. Reconnecting cannot change that state
 
 **Check if an error is retryable:**
 
