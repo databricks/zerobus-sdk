@@ -321,6 +321,8 @@ class ZerobusSdk:
                 application name is not ASCII.
                 A user-agent from a headers provider must also be ASCII. The SDK cannot
                 check it, and the server drops a non-ASCII user-agent.
+                If it holds a producer/ token, the server uses that token, not the
+                one set with producer_id.
                 A user-agent returned by a headers provider is sent before the
                 SDK value in the same header.
             _no_tls: TESTING ONLY. Connect over plaintext (``http://``) without TLS.

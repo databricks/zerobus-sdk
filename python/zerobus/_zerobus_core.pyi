@@ -250,6 +250,8 @@ class HeadersProvider:
     A user-agent value returned by a HeadersProvider is sent before the SDK value
     in the same header. A user-agent from a headers provider must also be ASCII.
     The SDK cannot check it, and the server drops a non-ASCII user-agent.
+    If it holds a producer/ token, the server uses that token, not the one set
+    with producer_id.
 
     For custom authentication, subclass this and implement get_headers().
     For standard OAuth 2.0, use the client_id/client_secret parameters
@@ -513,6 +515,8 @@ class sync:
                     application name is not ASCII.
                     A user-agent from a headers provider must also be ASCII. The SDK cannot
                     check it, and the server drops a non-ASCII user-agent.
+                    If it holds a producer/ token, the server uses that token, not the
+                    one set with producer_id.
                     A user-agent returned by a headers provider is sent before the
                     SDK value in the same header.
             """
@@ -817,6 +821,8 @@ class aio:
                     application name is not ASCII.
                     A user-agent from a headers provider must also be ASCII. The SDK cannot
                     check it, and the server drops a non-ASCII user-agent.
+                    If it holds a producer/ token, the server uses that token, not the
+                    one set with producer_id.
                     A user-agent returned by a headers provider is sent before the
                     SDK value in the same header.
             """
