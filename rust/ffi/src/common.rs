@@ -737,8 +737,9 @@ impl CStreamAuthKind {
 
 /// Stream authentication. Zero the struct, including padding, and set
 /// `struct_size` to `sizeof(CStreamAuth)` before setting the kind and fields.
-/// An older size must end at `free_user_data`, `client_secret` or `token`.
-/// Unknown trailing bytes must be zero. Sizes above 4096 are rejected.
+/// Older sizes end at `free_user_data` (HEADERS_PROVIDER), `client_secret` (also
+/// OAUTH), or `token` (also PAT). The current size adds FEDERATED. Unknown
+/// trailing bytes must be zero. Sizes above 4096 are rejected.
 ///
 /// HEADERS_PROVIDER uses `headers_callback`; OAUTH uses `client_id` and
 /// `client_secret`. Both ignore other kinds' fields. PAT uses `token` and
@@ -790,10 +791,11 @@ pub struct CStreamAuth {
 const C_STREAM_AUTH_MIN_SIZE: usize = offset_of!(CStreamAuth, free_user_data)
     + std::mem::size_of::<Option<HeadersProviderFreeCallback>>();
 
-/// `sizeof(CStreamAuth)` of every released header, oldest first. A smaller
-/// `struct_size` than the current one must be one of them, so no field is
-/// copied in part. Append the new size when adding fields. Each entry is
-/// fixed (it ends at a named field), so an append does not change it.
+/// Earlier CStreamAuth sizes kept for the mux layout, oldest first. The first
+/// supports HEADERS_PROVIDER; the second also supports OAUTH; the third also
+/// supports PAT. The current size adds FEDERATED. A smaller `struct_size` must
+/// match one of these sizes, so no field is copied in part. Append each new size
+/// when adding fields; existing entries end at named fields and do not change.
 const C_STREAM_AUTH_VERSION_SIZES: [usize; 4] = [
     C_STREAM_AUTH_MIN_SIZE,
     offset_of!(CStreamAuth, client_secret) + std::mem::size_of::<*const c_char>(),
