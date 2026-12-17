@@ -139,8 +139,9 @@ CREATE TABLE catalog.schema.variant_example (
 );
 ```
 
-Then run:
+Then build with the `variant` feature, which includes Arrow Flight, and run:
 
 ```bash
+npm run build:debug:variant
 npm run example:arrow:variant
 ```

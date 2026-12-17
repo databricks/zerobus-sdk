@@ -78,10 +78,11 @@ try {
   // non-vacuous: they fail if the helpers are declared or callable.
   const noVariant = `
     import * as sdkNs from './sdk/wrapper';
+    const arrowModule = {} as import('./sdk/wrapper').ArrowModuleLike;
     // @ts-expect-error VARIANT helpers are not callable without the variant feature.
-    sdkNs.buildVariantColumn(['{}']);
+    sdkNs.buildVariantColumn(['{}'], arrowModule);
     // @ts-expect-error
-    sdkNs.variantStructType();
+    sdkNs.variantStructType(arrowModule);
     // @ts-expect-error encodeVariantJson does not exist without the variant feature.
     sdkNs.encodeVariantJson(['{}']);
   `;
