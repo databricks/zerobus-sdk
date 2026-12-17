@@ -22,6 +22,7 @@ use databricks_zerobus_ingest_sdk::{
 };
 use futures::FutureExt;
 use std::future::Future;
+use std::io::Write as _;
 use std::os::raw::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -606,12 +607,12 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
 
 /// Logs a fatal reason and aborts the process. While a log callback is set,
 /// `error!` only queues the record and stderr output is off, so the reason is
-/// also printed to stderr. Without a callback, the fmt layer already printed
-/// the line and the repeat is skipped.
+/// also printed to stderr. Without a callback, the fmt layer handles stderr output
+/// when `RUST_LOG` enables the event.
 fn fatal(message: &str) -> ! {
     error!(message = %message);
     if crate::logging::callback_active() {
-        eprintln!("{message}");
+        let _ = writeln!(std::io::stderr(), "{message}");
     }
     std::process::abort();
 }
@@ -679,7 +680,8 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Arc<ZerobusArrowStream>) {
             // which may release it after this function returns.
             error!(%error, "Unable to start Arrow stream shutdown thread; aborting process");
             if crate::logging::callback_active() {
-                eprintln!(
+                let _ = writeln!(
+                    std::io::stderr(),
                     "Unable to start Arrow stream shutdown thread; aborting process error={error}"
                 );
             }
