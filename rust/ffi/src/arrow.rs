@@ -851,23 +851,25 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data(
     schema: *mut CArrowSchema,
     result: *mut CResult,
 ) -> i64 {
-    with_imported_c_data(
-        stream,
-        array,
-        schema,
-        result,
-        -1,
-        |stream, batch| match RUNTIME.block_on(stream.ingest_batch(batch)) {
-            Ok(offset) => {
-                write_success_result(result);
-                offset
-            }
-            Err(error) => {
-                write_result(result, CResult::error(error));
-                -1
-            }
-        },
-    )
+    ffi_guard(ptr::null_mut(), -1, move || {
+        with_imported_c_data(
+            stream,
+            array,
+            schema,
+            result,
+            -1,
+            |stream, batch| match RUNTIME.block_on(stream.ingest_batch(batch)) {
+                Ok(offset) => {
+                    write_success_result(result);
+                    offset
+                }
+                Err(error) => {
+                    write_result(result, CResult::error(error));
+                    -1
+                }
+            },
+        )
+    })
 }
 
 /// Ingests one Arrow RecordBatch supplied as Arrow IPC stream bytes.
@@ -1288,14 +1290,16 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
     user_data: *mut c_void,
     result: *mut CResult,
 ) -> bool {
-    with_imported_c_data(stream, array, schema, result, false, |_, batch| {
-        let stream = unsafe { clone_arrow_stream_arc(stream) };
-        write_success_result(result);
-        spawn_arrow_offset(
-            async move { stream.ingest_batch(batch).await },
-            callback,
-            user_data,
-        );
-        true
+    ffi_guard(ptr::null_mut(), false, move || {
+        with_imported_c_data(stream, array, schema, result, false, |_, batch| {
+            let stream = unsafe { clone_arrow_stream_arc(stream) };
+            write_success_result(result);
+            spawn_arrow_offset(
+                async move { stream.ingest_batch(batch).await },
+                callback,
+                user_data,
+            );
+            true
+        })
     })
 }
