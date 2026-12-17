@@ -65,6 +65,27 @@ contributor's workflow changes in this repository, because same-repository runs 
 secrets. Ask the contributor to split out the workflow change, or recreate it on a maintainer branch
 after review.
 
+### AI pull request reviews
+
+Members of the Databricks GitHub organization with write, maintain or admin
+access to this repository can post `/review` as a standalone comment on any
+open, non-draft PR to `main`, including one from a fork. Automatic reviews run
+when an eligible member opens, reopens or marks a PR ready and its author is
+also eligible. Pushes alone do not start a review.
+
+The first review covers the full PR. After a push, `/review` checks the files
+changed since the last complete review on the same base. A new base or rewritten
+history starts a full review. Use `/review full` to review the entire PR again,
+including after editing its description. The **AI PR Review** workflow also
+accepts a PR number through **Run workflow**.
+
+The workflow sends the PR title, description, selected patches and repository
+guides to the configured Databricks AI Gateway. Omnigent runs independent Claude
+and Codex reviewers, then has Codex check candidate findings against the patch.
+The review names the commit and flags files with incomplete or oversized patches.
+Maintainers make the merge decision. Edit the [reviewer prompts](.github/ai-review/prompts)
+or the repository and language-specific `CLAUDE.md` files to change the criteria.
+
 ## Signed Commits
 
 This repo requires all contributors to sign their commits. To configure this, you can follow [Github's documentation](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits) to create a GPG key, upload it to your Github account, and configure your git client to sign commits.
