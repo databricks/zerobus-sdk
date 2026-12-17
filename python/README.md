@@ -631,7 +631,10 @@ except NonRetriableException as e:
     # Fatal: do not retry; fix the cause (credentials, table, schema)
     raise
 except ZerobusException as e:
-    # Transient: retry with backoff
+    # Transient. The SDK recovers while recovery is enabled and has retries left.
+    # Once it stops, every ingest raises this same error and get_unacked_records()
+    # succeeds: recreate with sdk.recreate_stream(stream) (see Handling Stream
+    # Failures) and retry there.
     ...
 ```
 

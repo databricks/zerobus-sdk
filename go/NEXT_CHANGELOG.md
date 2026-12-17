@@ -24,6 +24,14 @@
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   return the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause is no longer reported as retryable.
+- Ingest on a stream already failed by a terminal error now returns that error's real
+  cause with the correct retryability, the same closed-stream error `Flush()` and
+  `WaitForOffset()` report, instead of a synthetic retryable "Stream is closed" error.
+  Use-after-close is unchanged: `Close()` frees the stream, so ingest on a closed
+  stream still returns the wrapper's non-retryable "Stream has been closed" error
+  before reaching the core. Empty batches still return -1 with no error.
+  Migration: ingest on a failed stream can now return a non-retryable cause such as
+  `PermissionDenied`; stop retrying it and recreate the stream instead.
 
 ### Documentation
 

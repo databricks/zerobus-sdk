@@ -9,7 +9,7 @@
 //! seams.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tokio::sync::RwLock;
 use tokio::time::Duration;
@@ -61,6 +61,7 @@ impl ZerobusStream {
         is_closed: Arc<AtomicBool>,
         sync_mutex: Arc<tokio::sync::Mutex<()>>,
         terminal_token: CancellationToken,
+        terminal_error: Arc<OnceLock<ZerobusError>>,
         failed_records: Arc<RwLock<Vec<EncodedBatch>>>,
         stream_init_result_tx: tokio::sync::oneshot::Sender<ZerobusResult<StreamInitInfo>>,
         server_error_tx: tokio::sync::watch::Sender<Option<ZerobusError>>,
@@ -237,6 +238,7 @@ impl ZerobusStream {
                             sync_mutex.as_ref(),
                             is_closed.as_ref(),
                             &terminal_token,
+                            &terminal_error,
                             &server_error_tx,
                             landing_zone.clone(),
                             oneshot_map.clone(),
@@ -414,6 +416,7 @@ impl ZerobusStream {
                         sync_mutex.as_ref(),
                         is_closed.as_ref(),
                         &terminal_token,
+                        &terminal_error,
                         &server_error_tx,
                         landing_zone.clone(),
                         oneshot_map.clone(),
@@ -496,6 +499,7 @@ impl ZerobusStream {
         sync_mutex: &tokio::sync::Mutex<()>,
         is_closed: &AtomicBool,
         terminal_token: &CancellationToken,
+        terminal_error: &OnceLock<ZerobusError>,
         server_error_tx: &tokio::sync::watch::Sender<Option<ZerobusError>>,
         landing_zone: RecordLandingZone,
         oneshot_map: Arc<tokio::sync::Mutex<OneshotMap>>,
@@ -512,7 +516,8 @@ impl ZerobusStream {
         let mut failed = failed_records.write().await;
         let mut map = oneshot_map.lock().await;
 
-        is_closed.store(true, Ordering::Relaxed);
+        let _ = terminal_error.set(error.clone());
+        is_closed.store(true, Ordering::Release);
         let _ = server_error_tx.send(Some(error.clone()));
         terminal_token.cancel();
         Self::drain_pending_records(landing_zone, &mut map, &mut failed, error, callback_tx);
@@ -579,6 +584,7 @@ mod tests {
         let sync_mutex = tokio::sync::Mutex::new(());
         let is_closed = AtomicBool::new(false);
         let terminal_token = CancellationToken::new();
+        let terminal_error = OnceLock::new();
         let (server_error_tx, _) = tokio::sync::watch::channel(None);
         let landing_zone = Arc::new(LandingZone::new(1));
         let oneshot_map = Arc::new(tokio::sync::Mutex::new(OneshotMap::new()));
@@ -597,6 +603,7 @@ mod tests {
             &sync_mutex,
             &is_closed,
             &terminal_token,
+            &terminal_error,
             &server_error_tx,
             Arc::clone(&landing_zone),
             Arc::clone(&oneshot_map),
@@ -621,6 +628,9 @@ mod tests {
 
         assert!(is_closed.load(Ordering::Relaxed));
         assert!(terminal_token.is_cancelled());
+        assert!(
+            matches!(terminal_error.get(), Some(ZerobusError::InvalidStateError(message)) if message == "terminal failure")
+        );
         assert_eq!(landing_zone.len(), 0);
         assert_eq!(failed_records.read().await.as_slice(), &[batch]);
 
@@ -629,6 +639,7 @@ mod tests {
         failed_records.write().await.clear();
         is_closed.store(false, Ordering::Relaxed);
         let terminal_token = CancellationToken::new();
+        let terminal_error = OnceLock::new();
         let (server_error_tx, _) = tokio::sync::watch::channel(None);
         let batch = EncodedBatch::Proto(vec![b"recoverable".to_vec()].into());
         let reservation = landing_zone.reserve_capacity().await;
@@ -647,6 +658,7 @@ mod tests {
             &sync_mutex,
             &is_closed,
             &terminal_token,
+            &terminal_error,
             &server_error_tx,
             Arc::clone(&landing_zone),
             Arc::clone(&oneshot_map),
@@ -660,6 +672,7 @@ mod tests {
         assert_eq!(landing_zone.len(), 1);
         assert!(!is_closed.load(Ordering::Relaxed));
         assert!(!terminal_token.is_cancelled());
+        assert!(terminal_error.get().is_none());
 
         drop(failure);
         drop(map_guard);

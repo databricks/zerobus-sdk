@@ -420,7 +420,8 @@ impl ZerobusStream {
     ///
     /// Promise resolving to:
     /// - `bigint`: offset ID for non-empty batches
-    /// - `null`: for empty batches
+    /// - `null`: for empty batches, while the stream is open. On a closed or
+    ///   failed stream the promise rejects instead, even for an empty batch.
     ///
     /// # Example
     ///
@@ -567,7 +568,9 @@ impl ZerobusStream {
     /// # Returns
     ///
     /// `Promise<bigint | null>` - Resolves to the offset ID immediately after the batch
-    /// is queued (does not wait for server acknowledgment). Returns null for empty batches.
+    /// is queued (does not wait for server acknowledgment). Returns null for empty
+    /// batches while the stream is open; on a closed or failed stream the promise
+    /// rejects instead, even for an empty batch.
     ///
     /// # Example
     ///
