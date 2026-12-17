@@ -308,6 +308,8 @@
   using `BoolAsyncCallback`.
 - Added `zerobus_arrow_stream_ingest_batch_async` and
   `zerobus_arrow_stream_ingest_c_data_async`, using `OffsetAsyncCallback`.
+- Added `CLogLevel`, `CLogRecord`, `CLogCallback`, and
+  `zerobus_set_log_callback` for the additive log callback API.
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 - Added `zerobus_sdk_builder_token_cache_enabled` and
   `zerobus_sdk_builder_token_refresh_buffer_ms`. The `zerobus.h` change is
