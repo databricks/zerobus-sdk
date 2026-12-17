@@ -2,7 +2,9 @@
 /* eslint-disable */
 'use strict';
 
-// Public entry point: a thin JS wrapper over the native NAPI binding.
+// Public entry point: a thin JS wrapper over the native NAPI binding. For a unary client,
+// it resolves a headersProvider callback once at create and turns every throw into a
+// rejection.
 
 const native = require('./index.js');
 const { makeEncoder } = require('./avro.js');
@@ -11,6 +13,9 @@ const { makeEncoder } = require('./avro.js');
 // Strip that marker and expose the core verdict as `err.isRetryable`. Keep this literal in
 // sync with src/lib.rs. Errors without the marker are left untouched.
 const RETRYABLE_MARKER = /^ZBRETRYABLE:([01]) ([\s\S]*)$/;
+
+// The auth variants of createUnaryClient; keep in sync with UnaryClientAuth in wrapper.d.ts.
+const UNARY_AUTH_VARIANTS = ['oauth', 'headersProvider', 'personalAccessToken'];
 
 function normalizeSdkError(err) {
   if (err instanceof Error && typeof err.message === 'string') {
@@ -68,6 +73,59 @@ class ZerobusStream {
   getUnackedBatches() { return withRetryable(this._native.getUnackedBatches()); }
 }
 
+// A unary client that returns every failure as a rejection: the native methods
+// convert records before they return a Promise, so a bad record would otherwise
+// throw at the call site (contract in wrapper.d.ts). Core errors get isRetryable.
+class UnaryClient {
+  constructor(nativeClient) {
+    this._native = nativeClient;
+  }
+  async ingestRecord(record) { return withRetryable(this._native.ingestRecord(record)); }
+  async ingestRecords(records) { return withRetryable(this._native.ingestRecords(records)); }
+}
+
+// Calls a unary headers callback once and checks its result. In the native layer
+// a callback that throws, returns a Promise or returns other values aborts the
+// process, so the native side only gets a callback that returns these headers.
+async function resolveUnaryHeaders(provider) {
+  let headers;
+  try {
+    headers = await provider.getHeadersCallback();
+  } catch (err) {
+    // String() itself can throw (a null-prototype object, a throwing getter);
+    // keep the prefix and the cause even then.
+    let message;
+    try {
+      message = err instanceof Error ? err.message : String(err);
+    } catch {
+      message = 'the thrown value cannot be converted to a string';
+    }
+    throw new Error(`Headers callback failed: ${message}`, { cause: err });
+  }
+  const invalid = () => new Error(
+    'auth.headersProvider.getHeadersCallback must return an array of [name, value] string pairs'
+  );
+  if (!Array.isArray(headers)) {
+    throw invalid();
+  }
+  // Read every value once into a new array: an index loop also sees holes, which
+  // every() skips, and the copy cannot change if the caller later changes its array.
+  const copy = [];
+  for (let i = 0; i < headers.length; i++) {
+    const pair = headers[i];
+    if (!Array.isArray(pair) || pair.length !== 2) {
+      throw invalid();
+    }
+    const name = pair[0];
+    const value = pair[1];
+    if (typeof name !== 'string' || typeof value !== 'string') {
+      throw invalid();
+    }
+    copy.push([name, value]);
+  }
+  return copy;
+}
+
 class ZerobusSdk {
   constructor(zerobusEndpoint, unityCatalogUrl, options) {
     this._native = new native.ZerobusSdk(zerobusEndpoint, unityCatalogUrl, options);
@@ -92,6 +150,38 @@ class ZerobusSdk {
     } catch (err) {
       throw normalizeSdkError(err);
     }
+  }
+  // Unary clients take only JSON records, so no Avro encoding is needed. The three
+  // auth variants are read by name, so a getter or an inherited variant is kept.
+  // Only the non-null ones are copied: the native layer counts a present null
+  // property as set. Extra non-variant keys (a TS variable may carry them) are not
+  // copied. Only a lone headersProvider is resolved here; the native layer rejects
+  // any other mix of variants before it builds anything. A class with static
+  // variant fields is a function, so it is read the same way.
+  async createUnaryClient(tableName, auth, options) {
+    let nativeAuth = auth;
+    if (auth != null && (typeof auth === 'object' || typeof auth === 'function')) {
+      nativeAuth = {};
+      for (const name of UNARY_AUTH_VARIANTS) {
+        const value = auth[name];
+        if (value != null) {
+          nativeAuth[name] = value;
+        }
+      }
+      const provider = nativeAuth.headersProvider;
+      // Any lone provider is resolved, not only a plain object: a class with a
+      // static getHeadersCallback is a function, and it must reach the guard too.
+      if (provider != null && nativeAuth.oauth == null && nativeAuth.personalAccessToken == null) {
+        // The native layer aborts the process on a callback that is not a function.
+        if (typeof provider.getHeadersCallback !== 'function') {
+          throw new Error('auth.headersProvider.getHeadersCallback must be a function');
+        }
+        const headers = await resolveUnaryHeaders(provider);
+        nativeAuth = { headersProvider: { getHeadersCallback: () => headers } };
+      }
+    }
+    const nativeClient = await withRetryable(this._native.createUnaryClient(tableName, nativeAuth, options));
+    return new UnaryClient(nativeClient);
   }
 }
 
@@ -295,6 +385,7 @@ module.exports.ZerobusError = native.ZerobusError;
 module.exports.IpcCompressionType = native.IpcCompressionType;
 module.exports.ArrowDataType = native.ArrowDataType;
 module.exports.ZerobusArrowStream = native.ZerobusArrowStream;
+module.exports.UnaryClient = UnaryClient;
 module.exports.ZerobusSdk = ZerobusSdk;
 module.exports.ZerobusStream = ZerobusStream;
 module.exports.OAuthToken = OAuthToken;
