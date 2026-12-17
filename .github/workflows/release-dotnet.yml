@@ -8,19 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       macos-binaries-release:
-        description: >-
-          Required GitHub Release tag holding laptop-built libzerobus_ffi-osx-x64.dylib
-          and libzerobus_ffi-osx-arm64.dylib. Build them on a Mac from rust/ with
-          `MACOSX_DEPLOYMENT_TARGET=10.12 cargo build --release -p zerobus-ffi --features pat-auth --target x86_64-apple-darwin`
-          and `MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release -p zerobus-ffi --features pat-auth --target aarch64-apple-darwin`.
-          Then run `install_name_tool -id @rpath/libzerobus_ffi.dylib` on each
-          target/<triple>/release/libzerobus_ffi.dylib, so the package holds no
-          build path. Smoke-test each library on a Mac with the matching CPU: copy it to
-          dotnet/src/Zerobus/runtimes/<osx-x64|osx-arm64>/native/libzerobus_ffi.dylib and
-          run `dotnet test tests/Zerobus.Tests -p:SkipNativeBuild=true` in dotnet/ (the
-          unit tests load the library and create an SDK; no server or env vars needed).
-          Rename the files to libzerobus_ffi-osx-x64.dylib / libzerobus_ffi-osx-arm64.dylib
-          and upload both to the release.
+        description: "GitHub Release tag holding the macOS dylibs. See dotnet/CONTRIBUTING.md: Release: macOS native libraries."
         required: true
         type: string
 
@@ -256,34 +244,66 @@ jobs:
             echo "RID payload assertion failed; refusing to pack incomplete nupkg."
             exit 1
           fi
-          file src/Zerobus/runtimes/osx-x64/native/libzerobus_ffi.dylib | grep -q "Mach-O 64-bit.*x86_64" \
-            || { echo "osx-x64 dylib is not an x86_64 Mach-O binary"; exit 1; }
-          file src/Zerobus/runtimes/osx-arm64/native/libzerobus_ffi.dylib | grep -q "Mach-O 64-bit.*arm64" \
-            || { echo "osx-arm64 dylib is not an arm64 Mach-O binary"; exit 1; }
-          # A laptop build records its absolute build path as the install name.
-          for lib in src/Zerobus/runtimes/osx-*/native/libzerobus_ffi.dylib; do
+          file -b src/Zerobus/runtimes/osx-x64/native/libzerobus_ffi.dylib | grep -Eq '^Mach-O 64-bit (dynamically linked shared library x86_64|x86_64 dynamically linked shared library)(,|$)' \
+            || { echo "osx-x64 dylib is not an x86_64 Mach-O shared library"; exit 1; }
+          file -b src/Zerobus/runtimes/osx-arm64/native/libzerobus_ffi.dylib | grep -Eq '^Mach-O 64-bit (dynamically linked shared library arm64|arm64 dynamically linked shared library)(,|$)' \
+            || { echo "osx-arm64 dylib is not an arm64 Mach-O shared library"; exit 1; }
+          set -o pipefail
+          for rid in osx-x64 osx-arm64; do
+            lib="src/Zerobus/runtimes/$rid/native/libzerobus_ffi.dylib"
             id=$(llvm-objdump --macho --dylib-id "$lib" | tail -n 1)
-            case "$id" in
-              /*)
-                echo "$lib has the absolute install name $id; run install_name_tool -id @rpath/libzerobus_ffi.dylib on it before upload"
-                exit 1
-                ;;
+            if [ "$id" != '@rpath/libzerobus_ffi.dylib' ]; then
+              echo "$lib has invalid install name: $id"
+              exit 1
+            fi
+
+            case "$rid" in
+              osx-x64) maximum=10.12 ;;
+              osx-arm64) maximum=11.0 ;;
             esac
+            headers=$(llvm-objdump --macho --private-headers "$lib")
+            # Older macOS targets can use LC_VERSION_MIN_MACOSX instead.
+            minos=$(awk '
+              $1 == "cmd" { build = $2 == "LC_BUILD_VERSION"; legacy = $2 == "LC_VERSION_MIN_MACOSX" }
+              build && $1 == "minos" { print $2 }
+              legacy && $1 == "version" { print $2 }
+            ' <<< "$headers")
+            if [[ ! "$minos" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || ! awk -v version="$minos" -v maximum="$maximum" 'BEGIN {
+              split(version, actual, "."); split(maximum, limit, ".")
+              for (i = 1; i <= 3; i++) {
+                if (actual[i] + 0 > limit[i] + 0) exit 1
+                if (actual[i] + 0 < limit[i] + 0) exit 0
+              }
+            }'; then
+              echo "$lib has invalid minimum macOS version: $minos (maximum $maximum)"
+              exit 1
+            fi
           done
 
-      - name: Verify PAT exports in every native runtime
+      - name: Verify exports in every native runtime
         run: |
-          llvm_nm=$(command -v llvm-nm || true)
+          set -o pipefail
+          if ! symbols=$(grep -oE 'EntryPoint[[:space:]]*=[[:space:]]*"zerobus_[a-zA-Z0-9_]+"' src/Zerobus/Native/NativeBindings.cs \
+            | sed -E 's/.*"(zerobus_[a-zA-Z0-9_]+)"/\1/' | sort -u); then
+            echo "Cannot extract native entry points"
+            exit 1
+          fi
+          if [ -z "$symbols" ]; then
+            echo "No native entry points found"
+            exit 1
+          fi
           for lib in src/Zerobus/runtimes/*/native/*; do
             case "$lib" in
-              *.so) exports=$(readelf -W --dyn-syms "$lib") ;;
+              *.so)
+                exports=$(readelf -W --dyn-syms "$lib" | awk '
+                  $7 != "UND" && ($5 == "GLOBAL" || $5 == "WEAK") && ($6 == "DEFAULT" || $6 == "PROTECTED") {
+                    sub(/@.*/, "", $8); print $8
+                  }
+                ')
+                ;;
               *.dylib)
-                if [ -z "$llvm_nm" ]; then
-                  echo "llvm-nm not found; cannot verify Mach-O exports in $lib"
-                  exit 1
-                fi
                 # Mach-O prefixes C symbols with '_'; strip it so the names match.
-                exports=$("$llvm_nm" --extern-only --defined-only "$lib" | sed 's/ _/ /')
+                exports=$(llvm-nm --extern-only --defined-only "$lib" | awk '{sub(/^_/, "", $NF); print $NF}')
                 ;;
               *.dll)
                 formats=$(objdump -i)
@@ -291,18 +311,22 @@ jobs:
                   echo "objdump cannot inspect Windows PE files; cannot verify $lib"
                   exit 1
                 fi
-                exports=$(objdump -p "$lib")
+                exports=$(objdump -p "$lib" | awk '
+                  /^\[Ordinal\/Name Pointer\] Table/ { found = 1; next }
+                  found && /^[[:space:]]*$/ { found = 0 }
+                  found { print $NF }
+                ')
                 ;;
               *.a|*.lib) continue ;;
               *) echo "Cannot verify native exports in $lib"; exit 1 ;;
             esac
-            for symbol in zerobus_sdk_create_stream_with_pat zerobus_sdk_create_stream_with_pat_async; do
-              if ! grep -Fwq "$symbol" <<< "$exports"; then
+            for symbol in $symbols; do
+              if ! grep -Fxq "$symbol" <<< "$exports"; then
                 echo "Missing $symbol in $lib"
                 exit 1
               fi
             done
-            echo "Verified PAT exports in $lib"
+            echo "Verified native exports in $lib"
           done
 
       - name: Package NuGet

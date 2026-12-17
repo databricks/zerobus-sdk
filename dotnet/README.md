@@ -608,7 +608,7 @@ cd dotnet
 
 The native library is placed in the standard .NET runtime identifier layout:
 
-| Platform               | RID                 | Path                                                | NuGet package payload today |
+| Platform               | RID                 | Path                                                | In NuGet package            |
 | ---------------------- | ------------------- | --------------------------------------------------- | --------------------------- |
 | Linux x64 (glibc)      | `linux-x64`         | `runtimes/linux-x64/native/libzerobus_ffi.so`       | Included                    |
 | Linux arm64 (glibc)    | `linux-arm64`       | `runtimes/linux-arm64/native/libzerobus_ffi.so`     | Included                    |
@@ -625,7 +625,7 @@ the runtime layout above.
 
 ### Unit Tests
 
-Unit tests are isolated and do not require the native library:
+Unit tests load the native library. They need no server or credentials:
 
 ```bash
 dotnet test tests/Zerobus.Tests
