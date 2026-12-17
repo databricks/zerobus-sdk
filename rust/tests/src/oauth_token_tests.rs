@@ -2296,6 +2296,12 @@ mod ffi_stream_auth_tests {
                 }
                 Kind::OAUTH => {
                     assert_eq!(env.oauth.mint_count(), 1, "{what}");
+                    let requests = env.rt.block_on(env.oauth.requests());
+                    assert_eq!(
+                        requests[0].header("authorization"),
+                        Some(MINT_BASIC_AUTH),
+                        "{what}: the mint must carry the original credentials"
+                    );
                     assert_eq!(
                         owned.frees.load(Ordering::SeqCst),
                         1,
