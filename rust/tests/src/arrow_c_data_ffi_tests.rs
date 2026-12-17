@@ -1736,7 +1736,9 @@ mod ffi_async_tests {
         let ipc = batch_ipc_bytes(&create_test_record_batch(schema, vec![1], vec![Some("a")]));
         let mut gate = ingest_and_hold(stream, ipc.clone()).await?;
         let mut ingest = schedule_ingest_ipc_recorded(stream, &ipc);
-        assert_callback_count(&ingest.calls, 0, "second ingest").await;
+        // The held first batch keeps the only inflight slot, so the second
+        // ingest cannot finish until the gate opens.
+        assert_eq!(ingest.calls.load(Ordering::SeqCst), 0, "second ingest");
 
         // The pending task owns a stream reference after free returns.
         let mut free_done = free_stream_on_thread(stream);
@@ -1746,11 +1748,11 @@ mod ffi_async_tests {
             "IPC-only free must return while the ingest is pending",
         )
         .await;
-        assert_callback_count(&ingest.calls, 0, "second ingest").await;
+        assert_eq!(ingest.calls.load(Ordering::SeqCst), 0, "second ingest");
 
         gate.release();
         expect_offset_ok(&mut ingest.receiver, 1).await;
-        assert_callback_count(&ingest.calls, 1, "second ingest").await;
+        assert_eq!(ingest.calls.load(Ordering::SeqCst), 1, "second ingest");
         free_sdk(sdk).await;
         Ok(())
     }

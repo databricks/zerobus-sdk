@@ -103,7 +103,16 @@ have fixed layouts and no `struct_size`.
 
 Arrow ingestion also has callback-based asynchronous forms:
 `zerobus_arrow_stream_ingest_batch_async` and `zerobus_arrow_stream_ingest_c_data_async`.
-A successfully scheduled operation invokes its callback once. An invalid result size or stream, null or empty IPC input, malformed IPC, mismatched schema, empty IPC batch, invalid C Data input, or scheduling panic returns false without a callback. An invalid result size is not written. Later ingest errors arrive in the callback. IPC is copied and decoded, and C Data is imported, before return. Calls run concurrently, so offsets can follow a different order than the calls. A callback offset means the batch is queued, not durable. Callbacks run on SDK runtime threads; hand blocking FFI work, such as flush, close or wait, to another thread. Arrow free is permitted from a completion callback under its documented restrictions.
+A successfully scheduled operation invokes its callback once. An invalid result size
+or stream, or a scheduling panic, returns false without a callback; an invalid result
+size is not written. The IPC form also returns false for null, empty or malformed IPC,
+a schema mismatch, or an empty batch. The C Data form returns false for invalid C Data;
+its schema mismatch and empty batch arrive in the callback, like later ingest errors.
+IPC is copied and decoded, and C Data is imported, before return. Calls run concurrently,
+so offsets can follow a different order than the calls. A callback offset means the batch
+is queued, not durable. Callbacks run on SDK runtime threads; hand blocking FFI work, such
+as flush, close or wait, to another thread. Arrow free is permitted from a completion
+callback under its documented restrictions.
 
 `max_inflight_batches` bounds admitted batches, not scheduled calls. Each async call copies IPC bytes or imports C Data before the capacity wait and retains the decoded batch or imported data until admission. Bound your scheduling window: for example, wait for callbacks and flush every N batches before scheduling more.
 

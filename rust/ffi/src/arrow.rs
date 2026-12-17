@@ -1274,7 +1274,8 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
 /// the callback runs once on an SDK runtime thread, possibly before this function
 /// returns. Invalid result size, null pointers, released or invalid C Data, or a scheduling
 /// panic returns false without a callback. An invalid result size is not written. Later
-/// ingest errors arrive in the callback. `user_data` must remain valid until it returns.
+/// ingest errors, including a schema mismatch and an empty batch, arrive in the callback.
+/// `user_data` must remain valid until it returns.
 /// `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
 /// imported C Data while waiting for capacity. Bound the scheduling window, for example
 /// by waiting for callbacks and flushing every N batches.
