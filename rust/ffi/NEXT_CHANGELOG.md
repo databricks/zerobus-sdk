@@ -252,6 +252,9 @@
   `zerobus_sdk_create_stream_with_auth` and
   `zerobus_sdk_create_stream_with_auth_async` for JSON and protobuf streams.
   The PAT kind requires the `pat-auth` feature and `ZEROBUS_PAT_AUTH`.
+- Added `zerobus_sdk_create_arrow_stream_with_auth` for Arrow streams, and
+  `zerobus_sdk_create_persistent_stream_with_auth` for persistent streams
+  (`eos`, under `ZEROBUS_EOS`).
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 
 - Added the additive `zerobus_sdk_create_stream_with_pat` and
