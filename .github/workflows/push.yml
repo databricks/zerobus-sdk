@@ -60,17 +60,20 @@ jobs:
               - 'conformance/harness/proto/**'
               - 'conformance/schemas/**'
               - '.github/workflows/ci-rust.yml'
+              - '.github/scripts/retry-lnk1105.sh'
             java:
               - 'java/**'
               - 'conformance/harness/java/**'
               - 'conformance/harness/proto/**'
               - 'rust/sdk/zerobus_service.proto'
               - '.github/workflows/ci-java.yml'
+              - '.github/scripts/retry-lnk1105.sh'
             typescript:
               - 'typescript/**'
               - 'conformance/harness/typescript/**'
               - 'conformance/harness/proto/**'
               - '.github/workflows/ci-typescript.yml'
+              - '.github/scripts/retry-lnk1105.sh'
             python:
               - 'python/**'
               - 'conformance/harness/python/**'
@@ -81,6 +84,7 @@ jobs:
               - 'go/**'
               - 'rust/sdk/zerobus_service.proto'
               - '.github/workflows/ci-go.yml'
+              - '.github/scripts/retry-lnk1105.sh'
             purego:
               - 'purego/**'
               - 'conformance/harness/purego/**'
@@ -101,6 +105,7 @@ jobs:
               - 'conformance/harness/dotnet/**'
               - 'conformance/harness/proto/**'
               - '.github/workflows/ci-dotnet.yml'
+              - '.github/scripts/retry-lnk1105.sh'
             orchestrator:
               - 'conformance/orchestrator/**'
               - 'conformance/schemas/**'
