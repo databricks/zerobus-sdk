@@ -186,8 +186,10 @@ impl StreamAuthOwner {
                 if auth.headers_callback.is_some()
                     || !auth.client_id.is_null()
                     || !auth.client_secret.is_null()
+                    || auth.idp_token_callback.is_some()
+                    || !auth.cache_identity.is_null()
                 {
-                    return Err(invalid("CStreamAuth headers_callback, client_id and client_secret must be NULL for CStreamAuthKind_PAT"));
+                    return Err(invalid("CStreamAuth headers_callback, client_id, client_secret, idp_token_callback and cache_identity must be NULL for CStreamAuthKind_PAT"));
                 }
                 let token = string(
                     auth.token,

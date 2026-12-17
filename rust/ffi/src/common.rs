@@ -742,7 +742,8 @@ impl CStreamAuthKind {
 ///
 /// HEADERS_PROVIDER uses `headers_callback`; OAUTH uses `client_id` and
 /// `client_secret`. Both ignore other kinds' fields. PAT uses `token` and
-/// rejects `headers_callback`, `client_id`, and `client_secret`. FEDERATED uses
+/// rejects `headers_callback`, `client_id`, `client_secret`,
+/// `idp_token_callback`, and `cache_identity`. FEDERATED uses
 /// `idp_token_callback`, `cache_identity`, and optional `client_id`; a null
 /// `client_id` selects account federation. It rejects `headers_callback`,
 /// `client_secret`, and `token`. PAT requires the `pat-auth` feature.
