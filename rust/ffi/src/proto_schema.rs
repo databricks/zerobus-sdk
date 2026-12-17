@@ -363,6 +363,7 @@ pub extern "C" fn zerobus_proto_schema_fetch_async(
             let schema = fetch_uc_table_schema(&workspace, &table, &token, &options).await?;
             prepare_schema(&schema).map_err(ZerobusError::InvalidArgument)
         });
+        write_success_result(result);
         RUNTIME.spawn(async move {
             let (schema, result) = match fetch.await {
                 Ok(Ok(schema)) => (Box::into_raw(Box::new(schema)).cast(), CResult::success()),
@@ -376,7 +377,6 @@ pub extern "C" fn zerobus_proto_schema_fetch_async(
             callback(schema, &result, user_data.get());
             crate::zerobus_free_error_message(result.error_message);
         });
-        write_success_result(result);
         true
     })
 }

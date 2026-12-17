@@ -367,18 +367,18 @@ pub extern "C" fn zerobus_stream_ingest_avro_records(
             return -1;
         }
 
+        if let Err(msg) = validate_stream_ptr(stream) {
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return -1;
+        }
+
         if num_records == 0 {
             write_success_result(result);
             return -2; // Empty batch
         }
 
-        let stream_ref = match validate_stream_ptr(stream) {
-            Ok(()) => unsafe { clone_stream_arc(stream) },
-            Err(msg) => {
-                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return -1;
-            }
-        };
+        // SAFETY: the caller keeps this validated handle live through the call.
+        let stream_ref = unsafe { clone_stream_arc(stream) };
 
         let records_vec = match unsafe { copy_records(records, record_lens, num_records) } {
             Some(records) => records,
@@ -450,6 +450,11 @@ pub extern "C" fn zerobus_stream_ingest_avro_records_async(
             return false;
         }
 
+        if let Err(msg) = validate_stream_ptr(stream) {
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return false;
+        }
+
         let callback_user_data = SendPtr::new(user_data);
         if num_records == 0 {
             write_success_result(result);
@@ -462,11 +467,6 @@ pub extern "C" fn zerobus_stream_ingest_avro_records_async(
                 );
             });
             return true;
-        }
-
-        if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-            return false;
         }
 
         let records_vec = match unsafe { copy_records(records, record_lens, num_records) } {

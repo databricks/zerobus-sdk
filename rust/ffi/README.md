@@ -444,7 +444,10 @@ aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, shared multiplexing is recommended to reduce
 connection overhead.
 
-### JSON/protobuf stream handle lifetime
+### JSON, protobuf and Avro stream handle lifetime
+
+Pass a valid stream and non-null array pointers even for an empty batch.
+An empty batch returns offset `-2` without enqueueing a record.
 
 Keep the stream handle valid while an operation starts. Once a blocking ingest,
 wait, flush, unacked-record read, or recreate call has taken its stream reference,
