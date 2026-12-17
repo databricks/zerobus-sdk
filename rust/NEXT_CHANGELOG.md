@@ -6,6 +6,11 @@
 
 ### New Features and Improvements
 
+- Added `ArrowSchemaOptions::omit_columns_with_defaults` (`arrow-flight` feature).
+  When set, `arrow_schema_from_uc_columns_with_options` and
+  `arrow_schema_from_uc_schema_with_options` leave out top-level columns that have a
+  column `DEFAULT` value, so the server can fill the default for them. The default is
+  `false`, so existing callers see no change; it may become `true` in a future release.
 - Behavior change (no API change): stream creation and recovery retries, and unary
   `InsertRecords` retries, now wait `recovery_backoff_ms` plus random jitter of up to
   the same amount, instead of a fixed `recovery_backoff_ms` interval. The wait is never

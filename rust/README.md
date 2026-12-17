@@ -1574,6 +1574,25 @@ let schema = arrow_schema_from_uc_columns_with_options(&uc_columns, &options)?;
 
 The physical `Struct<metadata, value>` shape is unchanged. Leave it off (the default) unless a consumer needs the marker: the Arrow Flight server's target schema is unmarked, so a marked schema forces a per-batch server-side cast. If you enable it, build your `RecordBatch` from the same marked schema — `ingest_batch` compares schemas including field metadata and rejects a marked-stream/unmarked-batch mismatch locally.
 
+### Omitting Columns With Defaults (Arrow Flight)
+
+(Requires `features = ["arrow-flight"]`.)
+
+The server fills a column's `DEFAULT` value only for columns that the stream schema leaves out. A column sent with `NULL` values stays `NULL`. Because every batch must match the stream schema exactly, a schema that lists a defaulted column forces you to send it, and its default never applies. Set `omit_columns_with_defaults` on `ArrowSchemaOptions` to leave top-level columns that have a `DEFAULT` out of the generated schema:
+
+```rust
+use databricks_zerobus_ingest_sdk::schema::{
+    arrow_schema_from_uc_schema_with_options, ArrowSchemaOptions,
+};
+
+let mut options = ArrowSchemaOptions::default();
+options.omit_columns_with_defaults = true;
+let schema = arrow_schema_from_uc_schema_with_options(&uc_schema, &options)?;
+# Ok::<(), databricks_zerobus_ingest_sdk::schema::SchemaError>(())
+```
+
+The SDK reads the default from the `CURRENT_DEFAULT` entry in the `metadata` of the column's `type_json`. If `type_json` is missing, empty, or has no such entry, the column is kept. Fields nested inside a `STRUCT` are never omitted. Your `RecordBatch`es must not contain the omitted columns. A column whose default is an expression, such as `current_timestamp()`, is omitted like any other, so the server must be able to fill it; otherwise it rejects the stream. The option is `false` by default. That default may change to `true` in a future release, so set it explicitly if you depend on either behavior.
+
 ### Payload Size Limit
 
 The Zerobus server applies a **10 MiB limit** to the raw record bytes of an ingest call, and *additionally* enforces a transport-layer limit on the full serialized request (record bytes plus protobuf framing and stream metadata). The SDK enforces a limit client-side so you get an immediate `InvalidArgument` error rather than a server rejection:
