@@ -143,6 +143,22 @@ class ZerobusSdkBuilderTest {
   }
 
   @Test
+  void producerIdWithNonAsciiApplicationNameFailsBuildWithNonRetriableException() {
+    assumeNativeLibrary();
+    ZerobusSdkBuilder builder =
+        ZerobusSdk.builder()
+            .serverEndpoint(SERVER_ENDPOINT)
+            .applicationName("caf\u00e9/1.0")
+            .producerId("orders");
+
+    NonRetriableException error = assertThrows(NonRetriableException.class, builder::build);
+    assertEquals(
+        "Invalid argument: application_name contains the non-ASCII byte 0xc3; it must be ASCII"
+            + " when producer_id is set, because the server drops a non-ASCII user-agent.",
+        error.getMessage());
+  }
+
+  @Test
   void rejectsNullTlsOptions() {
     ZerobusSdkBuilder builder = new ZerobusSdkBuilder();
 
