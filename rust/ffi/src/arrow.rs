@@ -273,7 +273,7 @@ fn validate_arrow_stream_ptr_mut<'a>(
 
 /// Deserializes an `Arc<ArrowSchema>` from Arrow IPC stream bytes (schema-only stream).
 #[allow(clippy::result_large_err)]
-fn ipc_bytes_to_schema(
+pub(crate) fn ipc_bytes_to_schema(
     bytes: &[u8],
 ) -> ZerobusResult<std::sync::Arc<databricks_zerobus_ingest_sdk::ArrowSchema>> {
     use std::io::Cursor;
@@ -300,7 +300,7 @@ fn record_batch_to_ipc_bytes(batch: &RecordBatch) -> ZerobusResult<Vec<u8>> {
     Ok(buf)
 }
 
-fn apply_c_arrow_stream_options<'a>(
+pub(crate) fn apply_c_arrow_stream_options<'a>(
     builder: StreamBuilder<'a>,
     c: &CArrowStreamConfigurationOptions,
 ) -> ZerobusResult<StreamBuilder<'a>> {

@@ -141,7 +141,7 @@ FFI release libraries do not include them.
 
 | Operation | Entry points |
 |-----------|--------------|
-| Create or resume | `zerobus_sdk_create_persistent_stream`, `zerobus_sdk_create_persistent_stream_with_headers_provider` |
+| Create or resume | `zerobus_sdk_create_persistent_stream`, `zerobus_sdk_create_persistent_stream_with_headers_provider`, `zerobus_sdk_create_persistent_stream_with_auth` |
 | Ingest | `zerobus_persistent_stream_ingest_{proto,json}_record`, `zerobus_persistent_stream_ingest_{proto,json}_records` |
 | Confirm and close | `zerobus_persistent_stream_flush`, `zerobus_persistent_stream_wait_for_offset`, `zerobus_persistent_stream_close`, `zerobus_persistent_stream_is_closed`, `zerobus_persistent_stream_free` |
 | Identity | `zerobus_persistent_stream_id`, `zerobus_persistent_stream_resume_watermark` |
@@ -150,16 +150,44 @@ Pass NULL as `resume_stream_id` to create a stream, or a saved stream ID to
 resume it. A resumed stream numbers its offsets from the resume watermark plus
 one. Only JSON and compiled protobuf records are supported.
 
+### Choosing an auth mode
+
+Use `zerobus_sdk_create_stream_with_auth` or its `_async` variant for JSON and
+protobuf streams. Zero-initialize `CStreamAuth`, set `struct_size` to its size,
+and select one kind:
+
+| Kind | Fields used | Fields rejected |
+|------|-------------|-----------------|
+| `CStreamAuthKind_HEADERS_PROVIDER` | `headers_callback`, `user_data`, `free_user_data` | None; other fields are ignored. |
+| `CStreamAuthKind_OAUTH` | `client_id`, `client_secret` | None; other fields are ignored. |
+| `CStreamAuthKind_PAT` (Private Preview, `pat-auth`) | `token` | `headers_callback`, `client_id`, `client_secret` |
+| `CStreamAuthKind_FEDERATED` | `idp_token_callback`, `cache_identity`, optional `client_id`, `user_data`, `free_user_data` | `headers_callback`, `client_secret`, `token` |
+
+`zerobus_sdk_create_arrow_stream_with_auth` accepts headers provider, OAuth,
+and federated auth. The core rejects PAT for Arrow. With `eos`,
+`zerobus_sdk_create_persistent_stream_with_auth` accepts headers provider,
+OAuth, and PAT (with `pat-auth`), but not federated auth.
+
+A null federated `client_id` selects account federation. `cache_identity` must
+be a stable, non-empty identity; never derive it from a pointer. Any kind may
+supply `user_data` and `free_user_data`. An accepted struct transfers ownership,
+even if creation fails; a null struct, or one rejected for its size or a
+nonzero unknown field, does not. See
+`CStreamAuth` in the header for sizes, callback lifetime, and threading rules.
+The existing per-auth create functions remain available.
+
 ### Authentication
 
-JSON and protobuf streams authenticate in one of three ways, each with a
-synchronous and an asynchronous entry point:
+JSON and protobuf streams have per-auth create entry points. Federated auth
+has only a synchronous one; for async federated auth, use
+`zerobus_sdk_create_stream_with_auth_async` with `CStreamAuthKind_FEDERATED`:
 
 | Authentication | Entry points |
 |----------------|--------------|
 | OAuth (service principal client ID and secret) | `zerobus_sdk_create_stream`, `zerobus_sdk_create_stream_async` |
 | Custom headers provider callback | `zerobus_sdk_create_stream_with_headers_provider`, `zerobus_sdk_create_stream_with_headers_provider_async` |
 | Personal access token (Private Preview, `pat-auth` feature) | `zerobus_sdk_create_stream_with_pat`, `zerobus_sdk_create_stream_with_pat_async` |
+| Federated token | `zerobus_sdk_create_stream_with_federated_token` |
 
 A headers provider callback receives a pointer to a zeroed `CHeaders` whose
 `struct_size` is the available buffer size. Write only complete fields within
@@ -224,8 +252,9 @@ one-shot credential-refresh retry that OAuth streams get at creation is
 skipped, because a PAT cannot be refreshed. The workspace URL is not used for
 PAT streams; `zerobus_sdk_builder_unity_catalog_url` can be omitted (or NULL
 passed as `zerobus_sdk_new`'s `unity_catalog_url`). PATs are not available for
-Arrow Flight streams yet: use `zerobus_sdk_create_arrow_stream` (OAuth) or
-`zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
+Arrow Flight streams yet: use `zerobus_sdk_create_arrow_stream` (OAuth),
+`zerobus_sdk_create_arrow_stream_with_headers_provider`, or
+`zerobus_sdk_create_arrow_stream_with_auth` with another kind for those.
 
 Token caching applies to the built-in OAuth and federated authentication paths
 only; a PAT is sent as-is and is never cached. Configure it on the SDK builder

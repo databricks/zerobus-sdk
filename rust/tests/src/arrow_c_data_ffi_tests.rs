@@ -24,13 +24,15 @@ mod ffi_c_data_lifetime_tests {
     use databricks_zerobus_ingest_sdk::ZerobusArrowStream;
     use tonic::Status;
     use zerobus_ffi::{
-        zerobus_alloc_retryable_error_message, zerobus_arrow_get_default_config,
-        zerobus_arrow_stream_close, zerobus_arrow_stream_flush, zerobus_arrow_stream_free,
-        zerobus_arrow_stream_ingest_batch, zerobus_arrow_stream_ingest_c_data,
-        zerobus_free_error_message, zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls,
-        zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
+        zerobus_alloc_cstring, zerobus_alloc_header_array, zerobus_alloc_retryable_error_message,
+        zerobus_arrow_get_default_config, zerobus_arrow_stream_close, zerobus_arrow_stream_flush,
+        zerobus_arrow_stream_free, zerobus_arrow_stream_ingest_batch,
+        zerobus_arrow_stream_ingest_c_data, zerobus_free_error_message, zerobus_sdk_builder_build,
+        zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
+        zerobus_sdk_create_arrow_stream_with_auth,
         zerobus_sdk_create_arrow_stream_with_headers_provider, zerobus_sdk_free, CArrowArray,
-        CArrowSchema, CArrowStreamConfigurationOptions, CHeaders, CResult, HeadersProviderCallback,
+        CArrowSchema, CArrowStreamConfigurationOptions, CHeader, CHeaders, CResult, CStreamAuth,
+        CStreamAuthKind, HeadersProviderCallback,
     };
 
     use super::{
@@ -379,6 +381,67 @@ mod ffi_c_data_lifetime_tests {
         .unwrap()
     }
 
+    /// Like `create_ffi_stream_with`, but drives the auth-based create. The
+    /// caller owns the `CStreamAuth` pieces: a HEADERS_PROVIDER callback plus
+    /// the `user_data` pointer and free hook it shares.
+    async fn create_ffi_stream_with_auth(
+        server_url: String,
+        schema: Arc<Schema>,
+        callback: HeadersProviderCallback,
+        user_data: usize,
+        free_hook: extern "C" fn(*mut c_void),
+        options: CArrowStreamConfigurationOptions,
+    ) -> Result<(usize, usize), (String, bool, bool)> {
+        tokio::task::spawn_blocking(move || {
+            let endpoint = CString::new(server_url).unwrap();
+            let builder = zerobus_sdk_builder_new();
+            zerobus_sdk_builder_endpoint(builder, endpoint.as_ptr());
+            zerobus_sdk_builder_disable_tls(builder);
+            let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
+                success: true,
+                error_message: ptr::null_mut(),
+                is_retryable: false,
+            };
+            let sdk = zerobus_sdk_builder_build(builder, &mut result);
+            if sdk.is_null() {
+                let message = take_result_error(&mut result)
+                    .unwrap_or_else(|| "SDK builder returned null".to_string());
+                return Err((message, result.success, result.is_retryable));
+            }
+
+            let table_name = CString::new(TABLE_NAME).unwrap();
+            let schema_bytes = schema_ipc_bytes(schema.as_ref());
+            let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+            auth.struct_size = std::mem::size_of::<CStreamAuth>();
+            auth.kind = CStreamAuthKind::HEADERS_PROVIDER;
+            auth.headers_callback = Some(callback);
+            auth.user_data = user_data as *mut c_void;
+            auth.free_user_data = Some(free_hook);
+            let stream = zerobus_sdk_create_arrow_stream_with_auth(
+                sdk,
+                table_name.as_ptr(),
+                schema_bytes.as_ptr(),
+                schema_bytes.len(),
+                &auth,
+                &options,
+                &mut result,
+            );
+            if stream.is_null() {
+                let error = take_result_error(&mut result)
+                    .unwrap_or_else(|| "Arrow stream builder returned null".to_string());
+                zerobus_sdk_free(sdk);
+                return Err((error, result.success, result.is_retryable));
+            }
+            assert!(result.success, "a non-NULL stream must report success");
+            Ok((sdk as usize, stream as usize))
+        })
+        .await
+        .unwrap()
+    }
+
     async fn ingest_ffi_batch(
         stream: usize,
         mut array: FFI_ArrowArray,
@@ -628,6 +691,80 @@ mod ffi_c_data_lifetime_tests {
         assert!(
             message.contains("Headers provider error: boom"),
             "unexpected provider error: {message}"
+        );
+        Ok(())
+    }
+
+    /// The auth-based Arrow create sends the callback's headers on the wire,
+    /// and the stream owns `user_data` until it is closed and freed.
+    #[tokio::test]
+    async fn ffi_create_with_auth_sends_callback_headers_and_keeps_user_data_until_free(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        extern "C" fn free_counter(user_data: *mut c_void) {
+            let counter = unsafe { Arc::from_raw(user_data as *const AtomicUsize) };
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
+
+        // A `-bin` header: the mock decodes the base64 wire value.
+        extern "C" fn bin_header_callback(_user_data: *mut c_void, out: *mut CHeaders) {
+            let headers = zerobus_alloc_header_array(1);
+            unsafe {
+                *headers = CHeader {
+                    key: zerobus_alloc_cstring(b"x-test-bin".as_ptr(), 10),
+                    value: zerobus_alloc_cstring(b"AP8NCg==".as_ptr(), 8),
+                };
+                std::ptr::write(
+                    out,
+                    CHeaders {
+                        struct_size: std::mem::size_of::<CHeaders>(),
+                        headers,
+                        count: 1,
+                        error_message: ptr::null_mut(),
+                    },
+                );
+            }
+        }
+
+        let (mock_server, server_url) = start_mock_flight_server().await?;
+        let schema = create_test_arrow_schema();
+        let batch = create_test_record_batch(Arc::clone(&schema), vec![1], vec![Some("a")]);
+        let frees = Arc::new(AtomicUsize::new(0));
+        let user_data = Arc::into_raw(Arc::clone(&frees)) as *const AtomicUsize as usize;
+        let mut options = default_arrow_options();
+        options.recovery = false;
+
+        let (sdk, stream) = match create_ffi_stream_with_auth(
+            server_url,
+            schema,
+            bin_header_callback,
+            user_data,
+            free_counter,
+            options,
+        )
+        .await
+        {
+            Ok(handles) => handles,
+            Err((message, _, _)) => panic!("auth-based create failed: {message}"),
+        };
+        assert_eq!(
+            frees.load(Ordering::SeqCst),
+            0,
+            "the stream must own user_data while it lives"
+        );
+
+        assert_eq!(
+            ingest_ffi_ipc_batch(stream, batch_ipc_bytes(&batch)).await?,
+            0
+        );
+        flush_ffi_stream(stream).await?;
+        close_ffi_stream(stream).await?;
+        free_ffi_handles(sdk, stream).await;
+        wait_for_release_count(&frees, 1).await;
+
+        assert_eq!(
+            mock_server.get_test_bin_headers().await,
+            vec![Some(b"\0\xff\r\n".to_vec())],
+            "the callback's header must reach the wire"
         );
         Ok(())
     }

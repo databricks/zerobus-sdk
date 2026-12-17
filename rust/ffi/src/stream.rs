@@ -1,5 +1,9 @@
 //! Stream creation and record ingestion FFI surface.
 
+use crate::arrow::{
+    apply_c_arrow_stream_options, ipc_bytes_to_schema, read_arrow_stream_configuration_options,
+    CArrowStream, CArrowStreamConfigurationOptions,
+};
 use crate::common::*;
 use crate::federated::{
     federated_auth, CallbackIdpTokenSupplier, FederatedAuth, IdpTokenSupplierCallback,
@@ -73,7 +77,7 @@ impl<T> SendPtr<T> {
 // The pointee's lifetime and synchronization remain the caller's contract.
 unsafe impl<T> Send for SendPtr<T> {}
 
-enum StreamCreateAuth {
+pub(crate) enum StreamCreateAuth {
     OAuth {
         client_id: String,
         client_secret: String,
@@ -96,6 +100,120 @@ enum StreamCreateAuth {
     Federated(FederatedAuth),
 }
 
+// This owner is created immediately after the sized read, before `ffi_guard`
+// checks the result buffer. Providers take the free hook when constructed.
+pub(crate) struct StreamAuthOwner(pub(crate) CStreamAuth);
+
+impl Drop for StreamAuthOwner {
+    fn drop(&mut self) {
+        if let Some(free) = self.0.free_user_data.take() {
+            let user_data = self.0.user_data;
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| free(user_data))).is_err() {
+                tracing::error!("stream auth free callback panicked; contained at FFI boundary");
+            }
+        }
+    }
+}
+
+impl StreamAuthOwner {
+    pub(crate) unsafe fn into_auth(mut self) -> Result<StreamCreateAuth, CResult> {
+        let invalid = |msg: &str| CResult::error(ZerobusError::InvalidArgument(msg.to_string()));
+        let null = |msg: &str| CResult::message(msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+        let string = |ptr: *const c_char, null_message: &str| {
+            if ptr.is_null() {
+                return Err(null(null_message));
+            }
+            c_str_to_string(ptr).map_err(invalid)
+        };
+        let auth = self.0;
+        match auth.kind {
+            CStreamAuthKind::HEADERS_PROVIDER => {
+                let callback = auth.headers_callback.ok_or_else(|| null(
+                    "CStreamAuth headers_callback must not be NULL for CStreamAuthKind_HEADERS_PROVIDER",
+                ))?;
+                let provider = CallbackHeadersProvider::new(
+                    callback,
+                    auth.user_data,
+                    self.0.free_user_data.take(),
+                );
+                Ok(StreamCreateAuth::HeadersProvider {
+                    headers_provider: Arc::new(provider),
+                })
+            }
+            CStreamAuthKind::OAUTH => {
+                let client_id = string(
+                    auth.client_id,
+                    "CStreamAuth client_id must not be NULL for CStreamAuthKind_OAUTH",
+                )?;
+                let client_secret = string(
+                    auth.client_secret,
+                    "CStreamAuth client_secret must not be NULL for CStreamAuthKind_OAUTH",
+                )?;
+                Ok(StreamCreateAuth::OAuth {
+                    client_id,
+                    client_secret,
+                })
+            }
+            #[cfg(feature = "pat-auth")]
+            CStreamAuthKind::PAT => {
+                if auth.headers_callback.is_some()
+                    || !auth.client_id.is_null()
+                    || !auth.client_secret.is_null()
+                {
+                    return Err(invalid("CStreamAuth headers_callback, client_id and client_secret must be NULL for CStreamAuthKind_PAT"));
+                }
+                let token = string(
+                    auth.token,
+                    "CStreamAuth token must not be NULL for CStreamAuthKind_PAT",
+                )?;
+                Ok(StreamCreateAuth::PersonalAccessToken { token })
+            }
+            CStreamAuthKind::FEDERATED => {
+                if auth.headers_callback.is_some()
+                    || !auth.client_secret.is_null()
+                    || !auth.token.is_null()
+                {
+                    return Err(invalid("CStreamAuth headers_callback, client_secret and token must be NULL for CStreamAuthKind_FEDERATED"));
+                }
+                let callback = auth.idp_token_callback.ok_or_else(|| {
+                    null("CStreamAuth idp_token_callback must not be NULL for CStreamAuthKind_FEDERATED")
+                })?;
+                let owner = CallbackIdpTokenSupplier::new(
+                    callback,
+                    auth.user_data,
+                    self.0.free_user_data.take(),
+                );
+                federated_auth(owner, auth.client_id, auth.cache_identity)
+                    .map(StreamCreateAuth::Federated)
+                    .map_err(|err| CResult::input_error(err, auth.cache_identity.is_null()))
+            }
+            _ => Err(invalid(
+                "CStreamAuth kind is not a CStreamAuthKind this library supports",
+            )),
+        }
+    }
+}
+
+impl StreamCreateAuth {
+    pub(crate) fn apply_to_builder(self, builder: StreamBuilder<'_>) -> StreamBuilder<'_> {
+        match self {
+            StreamCreateAuth::OAuth {
+                client_id,
+                client_secret,
+            } => builder.oauth(client_id, client_secret),
+            #[cfg(feature = "pat-auth")]
+            StreamCreateAuth::PersonalAccessToken { token } => builder.personal_access_token(token),
+            StreamCreateAuth::HeadersProvider { headers_provider } => {
+                builder.headers_provider(headers_provider)
+            }
+            StreamCreateAuth::Federated(FederatedAuth {
+                idp_token_supplier,
+                client_id,
+            }) => builder.federated_auth(idp_token_supplier, client_id),
+        }
+    }
+}
+
 async fn build_stream_from_parts(
     sdk_ref: &databricks_zerobus_ingest_sdk::ZerobusSdk,
     table_name: String,
@@ -108,31 +226,7 @@ async fn build_stream_from_parts(
         None => CRecordType::Proto,
     };
 
-    let base = match auth {
-        StreamCreateAuth::OAuth {
-            client_id,
-            client_secret,
-        } => sdk_ref
-            .stream_builder()
-            .table(table_name)
-            .oauth(client_id, client_secret),
-        #[cfg(feature = "pat-auth")]
-        StreamCreateAuth::PersonalAccessToken { token } => sdk_ref
-            .stream_builder()
-            .table(table_name)
-            .personal_access_token(token),
-        StreamCreateAuth::HeadersProvider { headers_provider } => sdk_ref
-            .stream_builder()
-            .table(table_name)
-            .headers_provider(headers_provider),
-        StreamCreateAuth::Federated(FederatedAuth {
-            idp_token_supplier,
-            client_id,
-        }) => sdk_ref
-            .stream_builder()
-            .table(table_name)
-            .federated_auth(idp_token_supplier, client_id),
-    };
+    let base = auth.apply_to_builder(sdk_ref.stream_builder().table(table_name));
 
     let mut builder = match record_type {
         CRecordType::Proto => {
@@ -473,6 +567,169 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
                 Err(err) => CResult::error(err),
             };
 
+            invoke_create_stream_async_callback(
+                callback,
+                ptr::null_mut(),
+                callback_result,
+                callback_user_data.get(),
+            );
+        });
+        true
+    })
+}
+
+/// Creates a JSON or protobuf stream using `auth`. For JSON, select JSON in
+/// `options` and pass a null descriptor. See `CStreamAuth` for ownership.
+/// The SDK must remain alive for the call; non-null input pointers must be valid.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_create_stream_with_auth(
+    sdk: *mut CZerobusSdk,
+    table_name: *const c_char,
+    descriptor_proto_bytes: *const u8,
+    descriptor_proto_len: usize,
+    auth: *const CStreamAuth,
+    options: *const CStreamConfigurationOptions,
+    result: *mut CResult,
+) -> *mut CZerobusStream {
+    let auth_is_null = auth.is_null();
+    let auth = unsafe { read_stream_auth(auth) }.map(StreamAuthOwner);
+    ffi_guard(result, ptr::null_mut(), move || {
+        let auth = match auth {
+            Ok(auth) => match unsafe { auth.into_auth() } {
+                Ok(auth) => auth,
+                Err(err) => {
+                    write_result(result, err);
+                    return ptr::null_mut();
+                }
+            },
+            Err(msg) => {
+                write_error_code(result, msg, false, input_error_code(auth_is_null));
+                return ptr::null_mut();
+            }
+        };
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return ptr::null_mut();
+            }
+        };
+        let res = RUNTIME.block_on(async {
+            let table_name = unsafe {
+                c_str_to_string(table_name)
+                    .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?
+            };
+            let descriptor = if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0 {
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len)
+                };
+                Some(
+                    prost_types::DescriptorProto::decode(bytes)
+                        .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?,
+                )
+            } else {
+                None
+            };
+            let options = unsafe { read_stream_configuration_options(options)? };
+            build_stream_from_parts(&sdk_ref, table_name, descriptor, auth, options).await
+        });
+        match res {
+            Ok(stream) => {
+                write_success_result(result);
+                stream
+            }
+            Err(err) => {
+                write_result(result, CResult::input_error(err, table_name.is_null()));
+                ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Schedules stream creation using `auth`. Returns `true` once the request has
+/// been validated and scheduled; then calls `callback` exactly once on an
+/// internal thread. The task keeps the SDK alive. Non-null
+/// input pointers must be valid until this call returns. The callback and its
+/// user data must remain valid until invoked. See `CStreamAuth` for ownership.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
+    sdk: *mut CZerobusSdk,
+    table_name: *const c_char,
+    descriptor_proto_bytes: *const u8,
+    descriptor_proto_len: usize,
+    auth: *const CStreamAuth,
+    options: *const CStreamConfigurationOptions,
+    callback: CreateStreamAsyncCallback,
+    callback_user_data: *mut std::ffi::c_void,
+    result: *mut CResult,
+) -> bool {
+    let auth_is_null = auth.is_null();
+    let auth = unsafe { read_stream_auth(auth) }.map(StreamAuthOwner);
+    ffi_guard(result, false, move || {
+        let auth = match auth {
+            Ok(auth) => match unsafe { auth.into_auth() } {
+                Ok(auth) => auth,
+                Err(err) => {
+                    write_result(result, err);
+                    return false;
+                }
+            },
+            Err(msg) => {
+                write_error_code(result, msg, false, input_error_code(auth_is_null));
+                return false;
+            }
+        };
+        if let Err(msg) = validate_sdk_ptr(sdk) {
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return false;
+        }
+        let table_name_str = match unsafe { c_str_to_string(table_name) } {
+            Ok(s) => s,
+            Err(e) => {
+                write_error_code(result, e, false, input_error_code(table_name.is_null()));
+                return false;
+            }
+        };
+        let descriptor = if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0 {
+            let bytes =
+                unsafe { std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len) };
+            match prost_types::DescriptorProto::decode(bytes) {
+                Ok(desc) => Some(desc),
+                Err(e) => {
+                    write_invalid_argument(result, &e.to_string(), false);
+                    return false;
+                }
+            }
+        } else {
+            None
+        };
+        let options = match unsafe { read_stream_configuration_options(options) } {
+            Ok(options) => options,
+            Err(err) => {
+                write_result(result, CResult::error(err));
+                return false;
+            }
+        };
+        let sdk_ref = unsafe { clone_sdk_arc(sdk) };
+        let callback_user_data = SendPtr::new(callback_user_data);
+        // The callback can run and release `result` before the spawn returns.
+        write_success_result(result);
+        RUNTIME.spawn(async move {
+            let callback_result =
+                match build_stream_from_parts(&sdk_ref, table_name_str, descriptor, auth, options)
+                    .await
+                {
+                    Ok(stream) => {
+                        invoke_create_stream_async_callback(
+                            callback,
+                            stream,
+                            CResult::success(),
+                            callback_user_data.get(),
+                        );
+                        return;
+                    }
+                    Err(err) => CResult::error(err),
+                };
             invoke_create_stream_async_callback(
                 callback,
                 ptr::null_mut(),
@@ -2350,4 +2607,83 @@ pub extern "C" fn zerobus_get_default_config(out: *mut CStreamConfigurationOptio
             &default_stream_configuration_options(),
         )
     }
+}
+
+// Keep this after the gRPC creates to preserve cbindgen type declaration order.
+/// Creates an Arrow Flight stream using `auth`. `schema_ipc_bytes` must encode
+/// an IPC stream with only a schema. A PAT auth fails with non-retryable
+/// `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` is still freed. See
+/// `CStreamAuth` for ownership. The SDK must remain alive for the call;
+/// non-null input pointers must be valid.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
+    sdk: *mut CZerobusSdk,
+    table_name: *const c_char,
+    schema_ipc_bytes: *const u8,
+    schema_ipc_len: usize,
+    auth: *const CStreamAuth,
+    options: *const CArrowStreamConfigurationOptions,
+    result: *mut CResult,
+) -> *mut CArrowStream {
+    let auth_is_null = auth.is_null();
+    let auth = unsafe { read_stream_auth(auth) }.map(StreamAuthOwner);
+    ffi_guard(result, ptr::null_mut(), move || {
+        let auth = match auth {
+            Ok(auth) => match unsafe { auth.into_auth() } {
+                Ok(auth) => auth,
+                Err(err) => {
+                    write_result(result, err);
+                    return ptr::null_mut();
+                }
+            },
+            Err(msg) => {
+                write_error_code(result, msg, false, input_error_code(auth_is_null));
+                return ptr::null_mut();
+            }
+        };
+        let sdk_ref = match validate_sdk_ptr(sdk) {
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return ptr::null_mut();
+            }
+        };
+        let res = RUNTIME.block_on(async {
+            let arrow_options = unsafe { read_arrow_stream_configuration_options(options) }
+                .map_err(CResult::error)?;
+            let table_name = unsafe {
+                c_str_to_string(table_name).map_err(|e| {
+                    CResult::message(e, false, input_error_code(table_name.is_null()))
+                })?
+            };
+            if schema_ipc_bytes.is_null() || schema_ipc_len == 0 {
+                return Err(CResult::message(
+                    "Schema IPC bytes are required for Arrow stream",
+                    false,
+                    input_error_code(schema_ipc_bytes.is_null()),
+                ));
+            }
+            let schema_bytes =
+                unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
+            let schema = ipc_bytes_to_schema(schema_bytes).map_err(CResult::error)?;
+            let mut builder = auth
+                .apply_to_builder(sdk_ref.stream_builder().table(table_name))
+                .arrow(schema);
+            if let Some(options) = arrow_options.as_ref() {
+                builder = apply_c_arrow_stream_options(builder, options).map_err(CResult::error)?;
+            }
+            let stream = builder.build_arrow().await.map_err(CResult::error)?;
+            Ok::<*mut CArrowStream, CResult>(Box::into_raw(Box::new(stream)) as *mut CArrowStream)
+        });
+        match res {
+            Ok(stream) => {
+                write_success_result(result);
+                stream
+            }
+            Err(err) => {
+                write_result(result, err);
+                ptr::null_mut()
+            }
+        }
+    })
 }

@@ -718,6 +718,154 @@ pub type HeadersProviderCallback =
 /// thread that created the stream), so it must be safe to call from any thread.
 pub type HeadersProviderFreeCallback = extern "C" fn(user_data: *mut std::ffi::c_void);
 
+/// Authentication kind for `CStreamAuth` (Beta). Zero is not a valid kind.
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CStreamAuthKind(pub u32);
+
+impl CStreamAuthKind {
+    /// Authenticate with a headers callback.
+    pub const HEADERS_PROVIDER: CStreamAuthKind = CStreamAuthKind(1);
+    /// Authenticate with OAuth client credentials.
+    pub const OAUTH: CStreamAuthKind = CStreamAuthKind(2);
+    /// Authenticate with a personal access token (Private Preview).
+    #[cfg(feature = "pat-auth")]
+    pub const PAT: CStreamAuthKind = CStreamAuthKind(3);
+    /// Authenticate with an external IdP token.
+    pub const FEDERATED: CStreamAuthKind = CStreamAuthKind(4);
+}
+
+/// Stream authentication (Beta). Zero the struct, including padding, and set
+/// `struct_size` to `sizeof(CStreamAuth)` before setting the kind and fields.
+/// An older size must end at `free_user_data`, `client_secret` or `token`.
+/// Unknown trailing bytes must be zero. Sizes above 4096 are rejected.
+///
+/// HEADERS_PROVIDER uses `headers_callback`; OAUTH uses `client_id` and
+/// `client_secret`. Both ignore other kinds' fields. PAT uses `token` and
+/// rejects `headers_callback`, `client_id`, and `client_secret`. FEDERATED uses
+/// `idp_token_callback`, `cache_identity`, and optional `client_id`; a null
+/// `client_id` selects account federation. It rejects `headers_callback`,
+/// `client_secret`, and `token`. PAT requires the `pat-auth` feature.
+/// A null `CStreamAuth` pointer or a null required field fails with
+/// `ZEROBUS_ERROR_INVALID_POINTER`; a bad size, an unknown kind or a rejected
+/// field fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+///
+/// A null struct, or one rejected for its size or a nonzero unknown field,
+/// leaves `user_data` with the caller. Otherwise the FFI takes it even on
+/// failure. When set, `free_user_data` runs exactly
+/// once, after the last callback returns. If no provider takes `user_data`,
+/// the hook runs at once. Without it, the caller must keep `user_data` alive
+/// until all callbacks finish. Callbacks and the free hook may run on internal
+/// threads, must be thread-safe, and must not unwind across the C boundary.
+/// Strings and the struct need only remain valid until the create call returns.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CStreamAuth {
+    pub struct_size: usize,
+    pub kind: CStreamAuthKind,
+    /// Required for HEADERS_PROVIDER; follows `HeadersProviderCallback`.
+    pub headers_callback:
+        Option<extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut CHeaders)>,
+    pub user_data: *mut std::ffi::c_void,
+    pub free_user_data: Option<extern "C" fn(user_data: *mut std::ffi::c_void)>,
+    /// Required for OAUTH; optional federation client ID for FEDERATED.
+    pub client_id: *const c_char,
+    /// Required for OAUTH.
+    pub client_secret: *const c_char,
+    /// Required for PAT.
+    pub token: *const c_char,
+    /// Required for FEDERATED; follows `IdpTokenSupplierCallback`.
+    pub idp_token_callback: Option<
+        extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut crate::federated::CIdpToken),
+    >,
+    /// Stable, non-empty federation cache identity.
+    pub cache_identity: *const c_char,
+}
+
+/// The smallest `struct_size` the FFI accepts: the first `CStreamAuth` version,
+/// which ends at `free_user_data`. Fixed, so it does not grow when a field is
+/// appended.
+const C_STREAM_AUTH_MIN_SIZE: usize = offset_of!(CStreamAuth, free_user_data)
+    + std::mem::size_of::<Option<HeadersProviderFreeCallback>>();
+
+/// `sizeof(CStreamAuth)` of every released header, oldest first. A smaller
+/// `struct_size` than the current one must be one of them, so no field is
+/// copied in part. Append the new size when adding fields. Each entry is
+/// fixed (it ends at a named field), so an append does not change it.
+const C_STREAM_AUTH_VERSION_SIZES: [usize; 4] = [
+    C_STREAM_AUTH_MIN_SIZE,
+    offset_of!(CStreamAuth, client_secret) + std::mem::size_of::<*const c_char>(),
+    offset_of!(CStreamAuth, token) + std::mem::size_of::<*const c_char>(),
+    offset_of!(CStreamAuth, cache_identity) + std::mem::size_of::<*const c_char>(),
+];
+
+// The last entry must be the current size. A field appended without a new
+// entry fails the build here.
+const _: () = assert!(
+    C_STREAM_AUTH_VERSION_SIZES[C_STREAM_AUTH_VERSION_SIZES.len() - 1]
+        == std::mem::size_of::<CStreamAuth>()
+);
+
+// The federated fields follow `token` with no gap, so older callers keep their
+// layout.
+const _: () = assert!(
+    offset_of!(CStreamAuth, idp_token_callback)
+        == offset_of!(CStreamAuth, token) + std::mem::size_of::<*const c_char>()
+);
+
+/// The largest `struct_size` the FFI accepts, so a garbage value cannot make
+/// the unknown-field check read far past the struct.
+const C_STREAM_AUTH_MAX_SIZE: usize = 4096;
+
+pub(crate) const NULL_STREAM_AUTH: &str = "CStreamAuth pointer is null";
+pub(crate) const STREAM_AUTH_TOO_SMALL: &str =
+    "CStreamAuth struct_size is too small; set it to sizeof(CStreamAuth)";
+pub(crate) const STREAM_AUTH_PARTIAL_FIELD: &str =
+    "CStreamAuth struct_size ends inside a field; set it to sizeof(CStreamAuth)";
+pub(crate) const STREAM_AUTH_TOO_LARGE: &str =
+    "CStreamAuth struct_size is too large; set it to sizeof(CStreamAuth)";
+pub(crate) const STREAM_AUTH_UNKNOWN_FIELDS: &str =
+    "CStreamAuth sets fields this library does not support; zero them or use a newer library";
+
+/// Copies `*auth`, reading only its first `struct_size` bytes; fields past
+/// them stay zero. Bytes past the fields this library knows must be zero.
+///
+/// # Safety
+/// A non-null `auth` must point to at least `struct_size` readable bytes.
+pub(crate) unsafe fn read_stream_auth(
+    auth: *const CStreamAuth,
+) -> Result<CStreamAuth, &'static str> {
+    if auth.is_null() {
+        return Err(NULL_STREAM_AUTH);
+    }
+    let struct_size = ptr::addr_of!((*auth).struct_size).read_unaligned();
+    if struct_size < C_STREAM_AUTH_MIN_SIZE {
+        return Err(STREAM_AUTH_TOO_SMALL);
+    }
+    if struct_size > C_STREAM_AUTH_MAX_SIZE {
+        return Err(STREAM_AUTH_TOO_LARGE);
+    }
+    let known_size = std::mem::size_of::<CStreamAuth>();
+    if struct_size < known_size && !C_STREAM_AUTH_VERSION_SIZES.contains(&struct_size) {
+        return Err(STREAM_AUTH_PARTIAL_FIELD);
+    }
+    if struct_size > known_size {
+        let unknown =
+            std::slice::from_raw_parts(auth.cast::<u8>().add(known_size), struct_size - known_size);
+        if unknown.iter().any(|&b| b != 0) {
+            return Err(STREAM_AUTH_UNKNOWN_FIELDS);
+        }
+    }
+    // Zero is valid for every field, including nullable callbacks.
+    let mut copy = std::mem::MaybeUninit::<CStreamAuth>::zeroed();
+    ptr::copy_nonoverlapping(
+        auth.cast::<u8>(),
+        copy.as_mut_ptr().cast::<u8>(),
+        struct_size.min(known_size),
+    );
+    Ok(copy.assume_init())
+}
+
 /// Function pointer type for async stream creation completion.
 ///
 /// `stream` is non-null on success and null on failure. `result` points to a
