@@ -395,6 +395,22 @@ func isCallerCancellation(ctx context.Context) bool {
 // invalidate drops the cached token for the given credentials, table, and
 // scope. The next getOrFetch call will re-mint from scratch.
 func (c *tokenCache) invalidate(clientID, clientSecret, tableName, scope string) {
+	c.invalidateIf(clientID, clientSecret, tableName, scope, func(*cachedToken) bool { return true })
+}
+
+// invalidateToken drops the cached token for the given credentials, table, and
+// scope only while the cached token equals token. A caller whose token was
+// rejected uses this so a newer token that a concurrent mint already cached
+// survives.
+func (c *tokenCache) invalidateToken(clientID, clientSecret, tableName, scope, token string) {
+	c.invalidateIf(clientID, clientSecret, tableName, scope, func(cached *cachedToken) bool {
+		return cached.value == token
+	})
+}
+
+// invalidateIf clears the cached token for the key when drop reports true for
+// it. An absent or empty entry is left alone.
+func (c *tokenCache) invalidateIf(clientID, clientSecret, tableName, scope string, drop func(*cachedToken) bool) {
 	key := newTokenKey(clientID, clientSecret, tableName, scope)
 
 	c.mu.Lock()
@@ -409,7 +425,7 @@ func (c *tokenCache) invalidate(clientID, clientSecret, tableName, scope string)
 	// a fresh entry (with no cached token) already replaced it in the map, so
 	// clearing this stale one would be a silent no-op on the live entry. The
 	// replacement starts empty, so no re-invalidation is needed.
-	if !entry.pruned {
+	if !entry.pruned && entry.cached != nil && drop(entry.cached) {
 		entry.cached = nil
 	}
 	entry.mu.Unlock()

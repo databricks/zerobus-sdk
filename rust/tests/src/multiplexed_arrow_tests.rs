@@ -3,7 +3,7 @@ use std::sync::Arc;
 use arrow_array::{Int64Array, RecordBatch};
 use databricks_zerobus_ingest_sdk::{MessageId, NoTlsConfig, ZerobusError, ZerobusSdk};
 
-use crate::mock_arrow_flight::{start_mock_flight_server, MockFlightResponse};
+use crate::scripted::{start_mock_flight_server, MockFlightResponse};
 use crate::utils::{
     create_test_arrow_schema, create_test_record_batch, record_batch_to_ipc_bytes,
     BinaryHeadersProvider, TestHeadersProvider,
@@ -115,6 +115,60 @@ async fn invalid_batches_do_not_poison_or_consume_lane_offsets() {
 }
 
 #[tokio::test]
+async fn mux_ingest_preserves_terminal_transport_status() {
+    for (status, expected_code, retryable) in [
+        (
+            tonic::Status::unavailable("transport unavailable"),
+            databricks_zerobus_ingest_sdk::GrpcCode::Unavailable,
+            true,
+        ),
+        (
+            tonic::Status::permission_denied("access denied"),
+            databricks_zerobus_ingest_sdk::GrpcCode::PermissionDenied,
+            false,
+        ),
+    ] {
+        let expected_message = status.message().to_string();
+        let (server, endpoint) = start_mock_flight_server().await.unwrap();
+        server
+            .inject_responses(
+                TABLE,
+                vec![MockFlightResponse::Error {
+                    status,
+                    delay_ms: 0,
+                }],
+            )
+            .await;
+        let sdk = sdk(endpoint);
+        let mut mux = builder(&sdk)
+            .recovery(false)
+            .multiplexed(2)
+            .build_arrow()
+            .await
+            .unwrap();
+        mux.ingest_batch(batch(&[1])).await.unwrap();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), mux.flush())
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.is_retryable(), retryable);
+        let batch = batch(&[2]);
+        let errors = [
+            mux.ingest_batch(batch.clone()).await.unwrap_err(),
+            mux.ingest_ipc_batch(record_batch_to_ipc_bytes(&batch))
+                .await
+                .unwrap_err(),
+        ];
+        for error in errors {
+            assert_eq!(error.is_retryable(), retryable);
+            assert!(matches!(error, ZerobusError::StreamClosedError(status)
+                if status.code() == expected_code && status.message() == expected_message));
+        }
+        let _ = mux.close().await;
+    }
+}
+
+#[tokio::test]
 async fn standalone_reserved_ingest_rejects_before_close_finalization() {
     let (_, endpoint) = start_mock_flight_server().await.unwrap();
     let sdk = sdk(endpoint);
@@ -136,7 +190,10 @@ async fn standalone_reserved_ingest_rejects_before_close_finalization() {
         .await
         .unwrap()
         .unwrap_err();
-    assert!(error.to_string().contains("closing or closed"), "{error:?}");
+    assert!(!error.is_retryable());
+    assert!(
+        matches!(error, ZerobusError::InvalidStateError(message) if message == "Stream is closed")
+    );
     assert!(
         !close.is_finished(),
         "ingest must not wait for the parked finalizer"
@@ -152,7 +209,7 @@ async fn standalone_capacity_wait_rejects_when_close_starts() {
     server
         .inject_responses(
             TABLE,
-            vec![crate::mock_arrow_flight::MockFlightResponse::HoldResponseAfterRequestEof],
+            vec![crate::scripted::MockFlightResponse::HoldResponseAfterRequestEof],
         )
         .await;
     let sdk = sdk(endpoint);
@@ -170,7 +227,10 @@ async fn standalone_capacity_wait_rejects_when_close_starts() {
     assert!(futures::poll!(&mut close).is_pending());
     match futures::poll!(&mut ingest) {
         std::task::Poll::Ready(Err(error)) => {
-            assert!(error.to_string().contains("closing or closed"), "{error:?}")
+            assert!(!error.is_retryable());
+            assert!(
+                matches!(error, ZerobusError::InvalidStateError(message) if message == "Stream is closed")
+            );
         }
         other => panic!("capacity waiter must reject without awaiting finalization: {other:?}"),
     }

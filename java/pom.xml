@@ -4,7 +4,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.databricks</groupId>
   <artifactId>zerobus-ingest-sdk</artifactId>
-  <version>1.8.1</version>
+  <version>1.10.0</version>
   <packaging>jar</packaging>
   <name>Zerobus Ingest SDK for Java</name>
   <description>Databricks Zerobus Ingest SDK for Java - Direct ingestion to Delta tables via native Rust SDK</description>
@@ -33,6 +33,8 @@
     <maven.compiler.source>1.8</maven.compiler.source>
     <maven.compiler.target>1.8</maven.compiler.target>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <protobuf.version>4.33.0</protobuf.version>
+    <protoc.version>3.25.9</protoc.version>
     <zerobus.skipNativeLibCheck>false</zerobus.skipNativeLibCheck>
   </properties>
   <dependencies>
@@ -40,7 +42,7 @@
     <dependency>
       <groupId>com.google.protobuf</groupId>
       <artifactId>protobuf-java</artifactId>
-      <version>4.33.0</version>
+      <version>${protobuf.version}</version>
     </dependency>
     <!-- SLF4J API -->
     <dependency>
@@ -112,7 +114,7 @@
         <artifactId>protobuf-maven-plugin</artifactId>
         <version>0.6.1</version>
         <configuration>
-          <protocArtifact>com.google.protobuf:protoc:4.33.0:exe:${os.detected.classifier}</protocArtifact>
+          <protocArtifact>com.google.protobuf:protoc:${protoc.version}:exe:${os.detected.classifier}</protocArtifact>
         </configuration>
         <executions>
           <execution>
@@ -137,6 +139,81 @@
           </execution>
         </executions>
       </plugin>
+      <!-- Generated classes compiled against protobuf-java 4.x carry a bridge method that fails
+           verification on 3.25.x, so the generated sources are recompiled against the protoc version's runtime here. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <version>3.7.0</version>
+        <executions>
+          <execution>
+            <id>protobuf-3-compile-classpath</id>
+            <goals>
+              <goal>copy</goal>
+            </goals>
+            <phase>process-classes</phase>
+            <configuration>
+              <artifactItems>
+                <artifactItem>
+                  <groupId>com.google.protobuf</groupId>
+                  <artifactId>protobuf-java</artifactId>
+                  <version>${protoc.version}</version>
+                </artifactItem>
+              </artifactItems>
+              <outputDirectory>${project.build.directory}/protobuf-3-compile</outputDirectory>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-antrun-plugin</artifactId>
+        <version>3.1.0</version>
+        <executions>
+          <execution>
+            <id>recompile-generated-against-protobuf-3</id>
+            <goals>
+              <goal>run</goal>
+            </goals>
+            <phase>process-classes</phase>
+            <configuration>
+              <target>
+                <delete dir="${project.build.directory}/generated-classes-3"/>
+                <mkdir dir="${project.build.directory}/generated-classes-3"/>
+                <javac debug="true" destdir="${project.build.directory}/generated-classes-3" encoding="UTF-8" includeantruntime="false" release="8" srcdir="${project.build.directory}/generated-sources/protobuf/java">
+                  <classpath>
+                    <pathelement location="${project.build.directory}/protobuf-3-compile/protobuf-java-${protoc.version}.jar"/>
+                  </classpath>
+                </javac>
+                <copy overwrite="true" todir="${project.build.outputDirectory}">
+                  <fileset dir="${project.build.directory}/generated-classes-3"/>
+                </copy>
+              </target>
+            </configuration>
+          </execution>
+          <execution>
+            <id>recompile-test-generated-against-protobuf-3</id>
+            <goals>
+              <goal>run</goal>
+            </goals>
+            <phase>process-test-classes</phase>
+            <configuration>
+              <target>
+                <delete dir="${project.build.directory}/generated-test-classes-3"/>
+                <mkdir dir="${project.build.directory}/generated-test-classes-3"/>
+                <javac debug="true" destdir="${project.build.directory}/generated-test-classes-3" encoding="UTF-8" includeantruntime="false" release="8" srcdir="${project.build.directory}/generated-test-sources/protobuf/java">
+                  <classpath>
+                    <pathelement location="${project.build.directory}/protobuf-3-compile/protobuf-java-${protoc.version}.jar"/>
+                  </classpath>
+                </javac>
+                <copy overwrite="true" todir="${project.build.testOutputDirectory}">
+                  <fileset dir="${project.build.directory}/generated-test-classes-3"/>
+                </copy>
+              </target>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-compiler-plugin</artifactId>
@@ -144,6 +221,10 @@
         <configuration>
           <source>1.8</source>
           <target>1.8</target>
+          <!-- The relocation runner uses profile-only Maven Shade and ASM dependencies. -->
+          <testExcludes>
+            <testExclude>**/RelocatedSdkTestRunner.java</testExclude>
+          </testExcludes>
         </configuration>
       </plugin>
       <plugin>
@@ -347,4 +428,89 @@
       </extension>
     </extensions>
   </build>
+  <profiles>
+    <profile>
+      <id>relocation-test</id>
+      <properties>
+        <maven.test.skip>false</maven.test.skip>
+        <skipTests>${maven.test.skip}</skipTests>
+      </properties>
+      <dependencies>
+        <dependency>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-shade-plugin</artifactId>
+          <version>3.5.1</version>
+          <scope>test</scope>
+        </dependency>
+        <dependency>
+          <groupId>org.apache.maven</groupId>
+          <artifactId>maven-plugin-api</artifactId>
+          <version>3.2.5</version>
+          <scope>test</scope>
+        </dependency>
+        <dependency>
+          <groupId>org.ow2.asm</groupId>
+          <artifactId>asm</artifactId>
+          <version>9.5</version>
+          <scope>test</scope>
+        </dependency>
+      </dependencies>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-compiler-plugin</artifactId>
+            <configuration>
+              <testExcludes combine.self="override"/>
+            </configuration>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-dependency-plugin</artifactId>
+            <version>3.7.0</version>
+            <executions>
+              <execution>
+                <id>relocation-test-classpath</id>
+                <goals>
+                  <goal>build-classpath</goal>
+                </goals>
+                <phase>process-test-classes</phase>
+                <configuration>
+                  <includeScope>test</includeScope>
+                  <outputFile>${project.build.directory}/relocation-test-classpath.txt</outputFile>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.codehaus.mojo</groupId>
+            <artifactId>exec-maven-plugin</artifactId>
+            <version>3.5.0</version>
+            <executions>
+              <execution>
+                <id>run-relocation-test</id>
+                <goals>
+                  <goal>java</goal>
+                </goals>
+                <phase>test</phase>
+                <configuration>
+                  <mainClass>com.databricks.zerobus.RelocatedSdkTestRunner</mainClass>
+                  <classpathScope>test</classpathScope>
+                  <skip>${skipTests}</skip>
+                  <arguments>
+                    <argument>--orchestrate</argument>
+                    <argument>${project.build.outputDirectory}</argument>
+                    <argument>${project.build.testOutputDirectory}</argument>
+                    <argument>${project.build.directory}/relocation-test</argument>
+                    <argument>${project.build.directory}/relocation-test-classpath.txt</argument>
+                    <argument>${project.build.outputDirectory}/native</argument>
+                  </arguments>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

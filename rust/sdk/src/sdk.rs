@@ -70,6 +70,9 @@ pub struct ZerobusSdk {
     /// never share a connection with streams, whatever `connection_per_stream`
     /// says.
     unary_channel: OnceLock<Arc<GrpcChannelSource>>,
+    /// HTTP/2 keepalive interval and timeout of the unary channel. Fixed in
+    /// production; tests shorten them through the SDK builder.
+    pub(crate) unary_keepalive: (Duration, Duration),
     /// Whether JSON/protobuf streams receive dedicated gRPC connections.
     pub(crate) connection_per_stream: bool,
     pub(crate) workspace_id: String,
@@ -213,6 +216,7 @@ impl ZerobusSdk {
             workspace_id,
             shared_stream_channel: OnceLock::new(),
             unary_channel: OnceLock::new(),
+            unary_keepalive: (UNARY_KEEPALIVE_INTERVAL, UNARY_KEEPALIVE_TIMEOUT),
             connection_per_stream,
             tls_config,
             connector_factory,
@@ -279,8 +283,21 @@ impl ZerobusSdk {
                 }
 
                 for batch in batches {
-                    let ack = new_stream.ingest_internal(batch).await?;
-                    tokio::spawn(ack);
+                    match new_stream.ingest_internal(batch).await {
+                        Ok(ack) => {
+                            tokio::spawn(ack);
+                        }
+                        Err(enqueue_error) => {
+                            // A replay enqueue can race the replacement's own failure: the enqueue
+                            // then fails with its own error rather than the stream's terminal cause.
+                            // Prefer the published cause as a guard, so the caller sees the true
+                            // (possibly terminal) verdict.
+                            return Err(new_stream
+                                .published_error()
+                                .await
+                                .unwrap_or(enqueue_error));
+                        }
+                    }
                 }
 
                 Ok(new_stream)
@@ -369,7 +386,12 @@ impl ZerobusSdk {
                 );
 
                 for batch in batches {
-                    let _offset = new_stream.ingest_batch(batch).await?;
+                    if let Err(enqueue_error) = new_stream.ingest_batch(batch).await {
+                        // Same guard as the gRPC path: a replay that races the replacement's
+                        // failure fails with its own enqueue error, so terminal_error()
+                        // surfaces the real (possibly terminal) cause instead.
+                        return Err(new_stream.terminal_error().await.unwrap_or(enqueue_error));
+                    }
                 }
 
                 Ok(new_stream)
@@ -407,7 +429,7 @@ impl ZerobusSdk {
         Arc::clone(self.unary_channel.get_or_init(|| {
             Arc::new(
                 self.new_grpc_channel_source()
-                    .with_keepalive(UNARY_KEEPALIVE_INTERVAL, UNARY_KEEPALIVE_TIMEOUT),
+                    .with_keepalive(self.unary_keepalive.0, self.unary_keepalive.1),
             )
         }))
     }

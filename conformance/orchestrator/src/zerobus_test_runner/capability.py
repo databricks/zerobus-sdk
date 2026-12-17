@@ -47,15 +47,29 @@ CAPABILITIES = {
 
 # Tuples whose harness is actually implemented; a tuple that passes gates 1-3 but is not here is
 # reported NOT_WIRED (distinct from UNSUPPORTED, which means the SDK does not ship it at all).
-# grpc+proto is wired for every harnessed SDK (cgo go has no harness, so it is absent here); the
-# rest are partial.
+# grpc+proto is wired for every harnessed SDK (.NET via PREENCODED bytes; cgo go has no harness,
+# so it is absent here); the rest are partial.
 WIRED = frozenset(
-    {(sdk, "grpc", "proto") for sdk in ("rust", "python", "typescript", "java", "cpp", "dotnet", "purego")}
+    {(sdk, "grpc", "proto") for sdk in ("rust", "python", "typescript", "java", "cpp", "purego")}
+    # .NET proto is wired via orchestrator-supplied pre-encoded bytes (issue #1329): the .NET SDK
+    # ingests only encoded proto bytes and the harness must not encode them, so the orchestrator
+    # encodes (see PREENCODED) and the harness forwards. Its JSON path is a plain pass-through.
+    | {("dotnet", "grpc", "proto"), ("dotnet", "grpc", "json")}
+    # json wired for the pure-Go harness (the SDK takes the record string unchanged)
+    | {("purego", "grpc", "json")}
     # avro wired only where supported (rust, python)
     | {("rust", "grpc", "avro"), ("python", "grpc", "avro")}
     # arrow_flight wired for rust/python/java/typescript (cpp excluded; purego/dotnet unsupported)
     | {(sdk, "arrow_flight", "arrow") for sdk in ("rust", "python", "java", "typescript")}
+    # json wired for typescript (the harness hands record_json to the SDK unchanged)
+    | {("typescript", "grpc", "json")}
 )
+
+# Tuples whose harness cannot encode the record from a runtime descriptor, so the orchestrator
+# supplies the record already encoded (as record_bytes) and the harness only forwards it. Today
+# this is .NET proto: Google.Protobuf for C# has no dynamic message. A member here must also be
+# in WIRED. See issue #1329.
+PREENCODED = frozenset({("dotnet", "grpc", "proto")})
 
 
 class State(str, Enum):
@@ -92,6 +106,12 @@ def is_supported(sdk: str, transport: str, fmt: str) -> bool:
 def is_wired(sdk: str, transport: str, fmt: str) -> bool:
     """Whether the conformance harness implements this tuple (vs. merely the SDK shipping it)."""
     return (sdk, transport, fmt) in WIRED
+
+
+def needs_preencoded(sdk: str, transport: str, fmt: str) -> bool:
+    """Whether the orchestrator must pre-encode the record (send record_bytes, not record_json)
+    because the harness cannot build the record from a runtime descriptor. See PREENCODED."""
+    return (sdk, transport, fmt) in PREENCODED
 
 
 def valid_tuples() -> list[tuple[str, str]]:

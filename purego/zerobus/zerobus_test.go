@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
@@ -163,6 +164,27 @@ func TestResolveStreamTuningOptions(t *testing.T) {
 	}
 }
 
+func TestWithCreateRetriesOption(t *testing.T) {
+	if got := zerobus.ResolveCreateRetries(); got != nil {
+		t.Errorf("default CreateRetries = %d, want unset", *got)
+	}
+	if got := zerobus.ResolveCreateRetries(zerobus.WithCreateRetries(0)); got == nil || *got != 0 {
+		t.Errorf("WithCreateRetries(0) = %v, want explicit 0", got)
+	}
+	if got := zerobus.ResolveCreateRetries(zerobus.WithCreateRetries(3)); got == nil || *got != 3 {
+		t.Errorf("WithCreateRetries(3) = %v, want 3", got)
+	}
+	if got := zerobus.ResolveCreateRetries(zerobus.WithCreateRetries(-1)); got != nil {
+		t.Errorf("WithCreateRetries(-1) = %d, want unset", *got)
+	}
+	if got := zerobus.ResolveCreateRetries(zerobus.WithCreateRetries(3), zerobus.WithCreateRetries(-1)); got != nil {
+		t.Errorf("WithCreateRetries(3), WithCreateRetries(-1) = %d, want unset", *got)
+	}
+	if got := zerobus.ResolveCreateRetries(zerobus.WithCreateRetries(-1), zerobus.WithCreateRetries(0)); got == nil || *got != 0 {
+		t.Errorf("WithCreateRetries(-1), WithCreateRetries(0) = %v, want explicit 0", got)
+	}
+}
+
 func TestNewRejectsInvalidApplicationName(t *testing.T) {
 	tests := []struct {
 		name string
@@ -211,9 +233,21 @@ type echoServer struct {
 	streamID string
 	noAcks   bool
 	noReady  bool
-	creates  chan *zerobuspb.CreateIngestStreamRequest
-	ingests  chan *zerobuspb.EphemeralStreamRequest
-	peers    chan string
+	// openErr, when set, fails every open with this error after reading the
+	// create request, modelling a server that refuses the stream.
+	openErr error
+	// opens counts EphemeralStream invocations, i.e. open attempts.
+	opens   atomic.Int64
+	creates chan *zerobuspb.CreateIngestStreamRequest
+	ingests chan *zerobuspb.EphemeralStreamRequest
+	peers   chan string
+	// authorizations, when set, receives every authorization metadata value
+	// of each create-stream request.
+	authorizations chan []string
+	// rejectCode, when not codes.OK, fails every create-stream request with it.
+	rejectCode codes.Code
+	// createCount counts create-stream requests received, including rejected ones.
+	createCount atomic.Int64
 
 	// failMarker ends the stream with InvalidArgument when a single JSON
 	// record contains it: before the ack, or right after it with failAfterAck.
@@ -230,6 +264,7 @@ type echoServer struct {
 }
 
 func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamServer) error {
+	s.opens.Add(1)
 	if s.peers != nil {
 		p, ok := peer.FromContext(stream.Context())
 		if !ok {
@@ -243,6 +278,17 @@ func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 	}
 	if req.GetCreateStream() == nil {
 		return io.ErrUnexpectedEOF
+	}
+	s.createCount.Add(1)
+	if s.authorizations != nil {
+		md, _ := metadata.FromIncomingContext(stream.Context())
+		s.authorizations <- md.Get("authorization")
+	}
+	if s.openErr != nil {
+		return s.openErr
+	}
+	if s.rejectCode != codes.OK {
+		return status.Error(s.rejectCode, "credentials rejected")
 	}
 	if s.creates != nil {
 		s.creates <- proto.Clone(req.GetCreateStream()).(*zerobuspb.CreateIngestStreamRequest)
@@ -535,6 +581,43 @@ func TestStreamBatchIngest(t *testing.T) {
 	}
 }
 
+// WithCreateRetries(0) fails stream creation on the first retryable open
+// failure, end to end: the server refuses the open with Unavailable,
+// CreateStreamWithProvider returns that retryable failure, and exactly one
+// open attempt is made even though recovery is enabled at its default budget.
+func TestCreateStreamCreateRetriesZeroFailsOnFirstOpenFailure(t *testing.T) {
+	server := &echoServer{
+		streamID: "create-retries-zero",
+		openErr:  status.Error(codes.Unavailable, "server under pressure"),
+	}
+	conn := dialEcho(t, server)
+	sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+	defer sdk.Close()
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test-token"})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider,
+		zerobus.WithJSON(), zerobus.WithCreateRetries(0), zerobus.WithWaitForReady())
+	if err == nil {
+		_ = stream.Close()
+		t.Fatal("CreateStreamWithProvider succeeded, want the refused first open")
+	}
+	if stream != nil {
+		t.Errorf("stream = %v, want nil on failed creation", stream)
+	}
+	if !zerobus.Retryable(err) {
+		t.Errorf("error %v is not retryable, want the retryable open failure", err)
+	}
+	var eb *zerobus.Error
+	if !errors.As(err, &eb) || eb.Op != "CreateStreamWithProvider" {
+		t.Errorf("error %v is not a CreateStreamWithProvider *zerobus.Error", err)
+	}
+	if got := server.opens.Load(); got != 1 {
+		t.Errorf("open attempts = %d, want 1 with CreateRetries = 0", got)
+	}
+}
+
 // ucTokenServer is a stand-in for the Unity Catalog OIDC token endpoint that
 // counts how many client-credentials mints it served.
 type ucTokenServer struct {
@@ -636,6 +719,91 @@ func TestCreateStreamRejectsInvalidArguments(t *testing.T) {
 	assertPermanentError(t, err, "zerobus: CreateStream: auth: oauth: clientID is required")
 	if n := sdk.OpenStreamCount(); n != 0 {
 		t.Errorf("SDK tracks %d streams, want 0 after rejected creates", n)
+	}
+}
+
+// A provider that may refresh its credential keeps its one retry of the first
+// open after an auth rejection.
+func TestCreateStreamAuthRejectionRetriesRefreshableProvider(t *testing.T) {
+	const token = "static-test-token"
+	provider := zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer " + token})
+	testCreateStreamAuthRejection(t, 2, token,
+		func(ctx context.Context, sdk *zerobus.SDK, opts ...zerobus.StreamOption) (*zerobus.Stream, error) {
+			return sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider, opts...)
+		})
+}
+
+// A caller's provider keeps that retry even if it has a CanRefresh method that
+// returns false; the SDK never calls the method.
+func TestCreateStreamAuthRejectionIgnoresProviderCanRefreshMethod(t *testing.T) {
+	const token = "custom-test-token"
+	provider := &canRefreshMethodProvider{
+		HeadersProvider: zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer " + token}),
+	}
+	testCreateStreamAuthRejection(t, 2, token,
+		func(ctx context.Context, sdk *zerobus.SDK, opts ...zerobus.StreamOption) (*zerobus.Stream, error) {
+			return sdk.CreateStreamWithProvider(ctx, "main.sales.orders", provider, opts...)
+		})
+	if got := provider.canRefreshCalls.Load(); got != 0 {
+		t.Fatalf("CanRefresh calls = %d, want 0", got)
+	}
+}
+
+// canRefreshMethodProvider wraps a HeadersProvider with a CanRefresh method
+// that returns false and counts its calls.
+type canRefreshMethodProvider struct {
+	zerobus.HeadersProvider
+	canRefreshCalls atomic.Int64
+}
+
+func (p *canRefreshMethodProvider) CanRefresh() bool {
+	p.canRefreshCalls.Add(1)
+	return false
+}
+
+// testCreateStreamAuthRejection runs create against a server that rejects every
+// create-stream request, with Unauthenticated and then PermissionDenied. It
+// checks that creation fails after wantCreates requests with a permanent error
+// that carries the code and does not contain secret.
+func testCreateStreamAuthRejection(
+	t *testing.T,
+	wantCreates int64,
+	secret string,
+	create func(context.Context, *zerobus.SDK, ...zerobus.StreamOption) (*zerobus.Stream, error),
+) {
+	t.Helper()
+	for _, code := range []codes.Code{codes.Unauthenticated, codes.PermissionDenied} {
+		t.Run(code.String(), func(t *testing.T) {
+			srv := &echoServer{streamID: "stream-rejected", rejectCode: code}
+			conn := dialEcho(t, srv)
+			sdk := zerobus.NewWithConn(conn, "https://ws.zerobus.databricks.com", "https://ws.databricks.com")
+			defer sdk.Close()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			st, err := create(ctx, sdk,
+				zerobus.WithJSON(),
+				zerobus.WithWaitForReady(),
+				zerobus.WithRecoveryRetries(3),
+				zerobus.WithRecoveryBackoff(time.Millisecond),
+			)
+			if err == nil {
+				_ = st.Close()
+				t.Fatal("stream creation succeeded, want the auth rejection")
+			}
+			if zerobus.Retryable(err) {
+				t.Errorf("error %v is retryable, want permanent", err)
+			}
+			if got := status.Code(err); got != code {
+				t.Errorf("status code = %v, want %v (error %v)", got, code, err)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("error %q echoes the token", err)
+			}
+			if got := srv.createCount.Load(); got != wantCreates {
+				t.Errorf("create-stream attempts = %d, want %d", got, wantCreates)
+			}
+		})
 	}
 }
 

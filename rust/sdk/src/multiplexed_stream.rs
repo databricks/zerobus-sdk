@@ -139,8 +139,9 @@ pub(crate) fn multiplexed_ack_callback(
 /// [`MessageId`], acknowledgment, callback, or recovery order across lanes.
 ///
 /// After a mux operation observes a terminal lane failure, the mux rejects new
-/// ingestion and preserves that lane's typed error. Healthy lanes remain alive
-/// to process already-accepted records until [`close`](Self::close) or drop.
+/// ingestion and preserves that lane's typed error. Once the caller starts
+/// [`close`](Self::close), new ingests instead return a non-retryable state error.
+/// Healthy lanes process already-accepted records until close or drop.
 /// [`flush`](Self::flush) waits for every lane's flush attempt, and unacknowledged
 /// records can be recovered with [`get_unacked_records`](Self::get_unacked_records)
 /// or [`get_unacked_batches`](Self::get_unacked_batches).
@@ -188,6 +189,10 @@ impl MultiplexedStream {
     /// [`wait_for_message_id`](Self::wait_for_message_id) with the returned id
     /// to await server acknowledgment. If the chosen sub-stream is at capacity,
     /// this waits for it to drain rather than rerouting.
+    ///
+    /// A recorded terminal lane error (such as `InvalidArgument`) describes the
+    /// failed stream, not this record. Don't discard it on that basis; address the
+    /// cause and recreate the mux as appropriate.
     pub async fn ingest_record(
         &self,
         payload: impl Into<PreparedInput>,
@@ -202,6 +207,18 @@ impl MultiplexedStream {
     /// The whole batch lands on one sub-stream so a single returned id covers
     /// it. Returns `None` for an empty batch unless the mux is already closed
     /// or poisoned, in which case it returns an error.
+    ///
+    /// # Errors
+    ///
+    /// * `InvalidArgument` - If a record doesn't match the stream's format, or if
+    ///   the batch exceeds `max_ingest_payload_bytes`. The call then fails as a
+    ///   whole and queues no records. The message names the 0-based index of the
+    ///   first record over the limit and the total size up to it; don't resend
+    ///   only the records from that index on.
+    ///
+    /// A recorded terminal lane error (such as `InvalidArgument`) describes the
+    /// failed stream, not this batch. Don't discard it on that basis; address the
+    /// cause and recreate the mux as appropriate.
     // TODO: Check if there is a performance advantage in splitting this payload in multiple streams
     pub async fn ingest_records<I, T>(&self, payload: I) -> ZerobusResult<Option<MessageId>>
     where
@@ -209,8 +226,8 @@ impl MultiplexedStream {
         T: Into<PreparedInput>,
     {
         self.core.check_closed()?;
-        let records: Vec<T> = payload.into_iter().collect();
-        if records.is_empty() {
+        let mut records = payload.into_iter().peekable();
+        if records.peek().is_none() {
             return Ok(None);
         }
         self.core
@@ -247,8 +264,8 @@ impl MultiplexedStream {
     /// the first flush error is returned and additional ones are logged.
     /// On error, use [`get_unacked_records`](Self::get_unacked_records) to
     /// recover records that were never acknowledged.
-    /// Retrying a cancelled close resumes teardown once its flush attempt has
-    /// completed, retaining both the flush result and terminal lane failures.
+    /// After cancellation, ingests return `InvalidStateError`; retry `close()` to
+    /// resume teardown, retaining any completed flush result and terminal lane failures.
     pub async fn close(&mut self) -> ZerobusResult<()> {
         self.core.close().await
     }

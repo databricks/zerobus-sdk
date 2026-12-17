@@ -33,6 +33,10 @@ target_compile_definitions(version_test
 zerobus_add_test(proto_schema_test)
 zerobus_add_test(headers_callback_test)
 zerobus_add_test(sdk_test)
+# sdk_test checks the real PAT overload or its stub, whichever this build has.
+target_compile_definitions(sdk_test
+    PRIVATE ZEROBUS_TEST_PAT_AUTH=$<BOOL:${ZEROBUS_PAT_AUTH}>)
+zerobus_add_test(token_test)
 zerobus_add_test(integration_test)
 
 # Concurrency test spawns std::threads, so it needs the platform thread library.

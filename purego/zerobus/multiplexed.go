@@ -75,7 +75,9 @@ func OAuth(clientID, clientSecret string) Auth {
 }
 
 // Headers authenticates every lane with one custom HeadersProvider. The lanes
-// call it concurrently, so it must be safe for concurrent use.
+// call it concurrently, so it must be safe for concurrent use. For personal
+// access token auth (zerobus_pat build tag), pass the provider from
+// NewPersonalAccessTokenHeadersProvider; every lane sends the same token.
 //
 // Multiplexed streams are a Beta API.
 func Headers(provider HeadersProvider) Auth {

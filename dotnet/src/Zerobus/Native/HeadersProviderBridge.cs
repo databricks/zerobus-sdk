@@ -72,9 +72,21 @@ internal sealed class HeadersProviderBridge
 
         try
         {
-            var headers = _provider.GetHeaders();
+            // Snapshot first: the provider may return a live dictionary that changes
+            // during conversion. The array is sized and filled from this snapshot only.
+            // Enumerate instead of ToArray(): ToArray() reads Count and then copies, so a
+            // ConcurrentDictionary that changes between the two gives null keys or throws.
+            var headers = new List<KeyValuePair<string, string>>();
+            var source = _provider.GetHeaders();
+            if (source != null)
+            {
+                foreach (var header in source)
+                {
+                    headers.Add(header);
+                }
+            }
 
-            if (headers is null || headers.Count == 0)
+            if (headers.Count == 0)
             {
                 result.Headers = IntPtr.Zero;
                 result.Count = 0;
@@ -99,18 +111,21 @@ internal sealed class HeadersProviderBridge
                     throw new OutOfMemoryException("Failed to allocate header key string");
                 }
 
+                // Store the key before allocating the value, so a value failure frees it.
+                headerArray[filledCount] = new CHeader
+                {
+                    Key = cKey,
+                    Value = IntPtr.Zero,
+                };
+                filledCount++;
+
                 var cValue = AllocUtf8String(value);
                 if (cValue == IntPtr.Zero)
                 {
                     throw new OutOfMemoryException("Failed to allocate header value string");
                 }
 
-                headerArray[filledCount] = new CHeader
-                {
-                    Key = cKey,
-                    Value = cValue,
-                };
-                filledCount++;
+                headerArray[filledCount - 1].Value = cValue;
             }
 
             result.Headers = arrayPtr;
@@ -123,8 +138,8 @@ internal sealed class HeadersProviderBridge
         {
             if (arrayPtr != IntPtr.Zero)
             {
-                // Only free the headers that were actually filled, not the entire allocated count.
-                // This prevents attempting to free uninitialized memory if an allocation failed mid-loop.
+                // Free only the slots that hold a key, not the entire allocated count.
+                // A slot whose value failed keeps a null value, which the native free skips.
                 NativeMethods.FreeHeaders(new CHeaders
                 {
                     Headers = arrayPtr,
@@ -135,10 +150,44 @@ internal sealed class HeadersProviderBridge
 
             result.Headers = IntPtr.Zero;
             result.Count = 0;
-            result.ErrorMessage = AllocUtf8String(ex.Message);
+            result.ErrorMessage = AllocErrorMessage(ex);
         }
 
         return result;
+    }
+
+    // A non-null message always signals an error: a NULL ErrorMessage means success.
+    private static unsafe IntPtr AllocErrorMessage(Exception ex)
+    {
+        if (ex is ZerobusException { IsRetryable: true } retryable)
+        {
+            // A null message is still a temporary failure: send empty bytes.
+            var temporary = AllocRetryableUtf8String(retryable.RawMessage ?? string.Empty);
+            if (temporary != IntPtr.Zero)
+            {
+                return temporary;
+            }
+        }
+
+        var message = AllocUtf8String(ex.Message);
+        return message != IntPtr.Zero ? message : NativeMethods.AllocCString(null, 0);
+    }
+
+    // Returns NULL if the helper is missing (older native library) or the call throws.
+    private static unsafe IntPtr AllocRetryableUtf8String(string s)
+    {
+        try
+        {
+            var utf8 = Encoding.UTF8.GetBytes(s);
+            fixed (byte* ptr = utf8)
+            {
+                return NativeMethods.AllocRetryableErrorMessage(ptr, (nuint)utf8.Length);
+            }
+        }
+        catch
+        {
+            return IntPtr.Zero;
+        }
     }
 
     private static unsafe IntPtr AllocUtf8String(string s)

@@ -1,6 +1,6 @@
 [package]
 name = "zerobus-jni"
-version = "1.8.1"
+version = "1.10.0"
 authors = ["Databricks"]
 edition = "2021"
 rust-version = "1.70"
@@ -14,7 +14,8 @@ crate-type = ["cdylib"]
 name = "zerobus_jni"
 
 [dependencies]
-databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.1.0", features = ["arrow-flight"] }
+# PAT auth (Private Preview) is always on, so every Java release ships it.
+databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.3.0", features = ["arrow-flight", "eos", "pat-auth"] }
 async-trait.workspace = true
 jni.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
@@ -34,16 +35,14 @@ default = []
 # Requires Rust 1.88 (via `apache-avro` 0.22), above this crate's declared `rust-version`.
 avro = ["databricks-zerobus-ingest-sdk/avro"]
 test-helpers = []
+# TESTING ONLY (conformance harness): enables plaintext `nativeCreateNoTls`. Off by default,
+# so release/CI JNI builds do not expose the no-TLS SDK constructor.
+testing = ["databricks-zerobus-ingest-sdk/testing"]
 
 [dev-dependencies]
-arrow-flight.workspace = true
 databricks-zerobus-ingest-sdk = { path = "../sdk", features = ["arrow-flight", "testing"] }
-futures.workspace = true
 rcgen = "0.13"
-serde.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
-tokio-stream = { workspace = true, features = ["net"] }
 tonic = { workspace = true, features = ["transport"] }
-zerobus-test-support = { path = "../test-support" }
+zerobus-test-support = { path = "../test-support", features = ["arrow-flight"] }

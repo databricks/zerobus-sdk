@@ -27,7 +27,9 @@ examples/
 ├── json/                  (JSON examples - ZerobusJsonStream)
 │   ├── README.md
 │   ├── SingleRecordExample.java
-│   └── BatchIngestionExample.java
+│   ├── BatchIngestionExample.java
+│   ├── FederatedAuthExample.java
+│   └── PatAuthExample.java
 ├── arrow/                 (Arrow Flight examples - ZerobusArrowStream)
 │   ├── README.md
 │   └── ArrowIngestionExample.java
@@ -49,6 +51,8 @@ examples/
 | `proto/BatchIngestionExample` | `ZerobusProtoStream` | Batch ingestion |
 | `json/SingleRecordExample` | `ZerobusJsonStream` | Single record ingestion (Object + String) |
 | `json/BatchIngestionExample` | `ZerobusJsonStream` | Batch ingestion |
+| `json/FederatedAuthExample` | `ZerobusJsonStream` | External-IdP (Entra ID) token federation |
+| `json/PatAuthExample` | `ZerobusJsonStream` | Simple: personal access token authentication (Private Preview) |
 | `arrow/ArrowIngestionExample` | `ZerobusArrowStream` | Three streams demonstrating each IPC compression codec (NONE, LZ4_FRAME, ZSTD); 10 batches per stream, then flush + close |
 | `avro/SingleRecordExample` | `ZerobusAvroStream` | Single record ingestion (GenericRecord + byte[]) |
 | `avro/BatchIngestionExample` | `ZerobusAvroStream` | Batch ingestion |

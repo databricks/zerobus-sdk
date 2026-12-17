@@ -1,6 +1,7 @@
 mod utils;
 
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
@@ -12,7 +13,7 @@ use databricks_zerobus_ingest_sdk::{
 use futures::poll;
 use tracing::info;
 use utils::{create_test_descriptor_proto, setup_tracing, TestHeadersProvider};
-use zerobus_test_support::mock_grpc::{start_mock_server, MockResponse, MockResponseGate};
+use zerobus_test_support::grpc::{start_mock_server, MockResponse, MockResponseGate};
 
 #[derive(Clone)]
 struct TestOpts {
@@ -91,6 +92,45 @@ mod construction_tests {
         assert!(
             matches!(&result, Err(ZerobusError::InvalidArgument(msg)) if *msg == expected),
             "{result:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ingest_records_stops_reading_at_the_first_record_over_the_limit(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+        let (_mock_server, server_url) = start_mock_server().await?;
+        let sdk = create_test_sdk(&server_url).await?;
+        let mux = sdk
+            .stream_builder()
+            .table("builder.schema.lazy_batch")
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .json()
+            .max_ingest_payload_bytes(25)
+            .multiplexed(2)
+            .build()
+            .await?;
+        let pulled = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&pulled);
+        let records = (0..1000).map(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            JsonString("x".repeat(10))
+        });
+
+        let result = mux.ingest_records(records).await;
+
+        let Err(ZerobusError::InvalidArgument(msg)) = &result else {
+            panic!("expected InvalidArgument, got {result:?}");
+        };
+        assert_eq!(
+            msg,
+            "Ingest payload too large: 30 bytes after record 2 exceeds the configured limit of 25 bytes"
+        );
+        assert_eq!(
+            pulled.load(Ordering::SeqCst),
+            3,
+            "records 0 and 1 fit, record 2 exceeds the limit"
         );
         Ok(())
     }
@@ -904,6 +944,68 @@ mod failure_tests {
     }
 
     #[tokio::test]
+    async fn test_retryable_terminal_cause_is_preserved_by_mux(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        let gate = Arc::new(MockResponseGate::new());
+        mock_server
+            .inject_responses(
+                TABLE_FAIL,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "retryable-lane".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::GatedError {
+                        status: tonic::Status::unavailable("mux transport unavailable"),
+                        gate: Arc::clone(&gate),
+                        sent: Arc::new(tokio::sync::Notify::new()),
+                    },
+                ],
+            )
+            .await;
+        mock_server
+            .inject_responses(
+                TABLE_OK,
+                vec![MockResponse::CreateStream {
+                    stream_id: "healthy-lane".to_string(),
+                    delay_ms: 0,
+                }],
+            )
+            .await;
+        let sdk = create_test_sdk(&server_url).await?;
+        let failed = create_test_stream(&sdk, TABLE_FAIL, default_options()).await?;
+        let healthy = create_test_stream(&sdk, TABLE_OK, default_options()).await?;
+        let mut mux = MultiplexedStream::new(vec![failed, healthy]);
+        mux.ingest_record(b"queued".to_vec()).await?;
+        {
+            let flush = mux.flush();
+            tokio::pin!(flush);
+            assert!(matches!(poll!(&mut flush), Poll::Pending));
+            gate.release();
+            let error = tokio::time::timeout(Duration::from_secs(5), &mut flush)
+                .await?
+                .unwrap_err();
+            assert!(error.is_retryable());
+            assert!(matches!(error, ZerobusError::StreamClosedError(status)
+            if status.code() == GrpcCode::Unavailable && status.message() == "mux transport unavailable"));
+        }
+        let errors = [
+            mux.ingest_record(b"later".to_vec()).await.unwrap_err(),
+            mux.ingest_records(vec![b"later".to_vec()])
+                .await
+                .unwrap_err(),
+        ];
+        for error in errors {
+            assert!(error.is_retryable());
+            assert!(matches!(error, ZerobusError::StreamClosedError(status)
+                if status.code() == GrpcCode::Unavailable && status.message() == "mux transport unavailable"));
+        }
+        let _ = mux.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_flush_error_on_closed_substream_poisons_mux(
     ) -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
@@ -1213,6 +1315,19 @@ mod failure_tests {
             matches!(&close_error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::PermissionDenied),
             "Expected PermissionDenied to beat the healthy lane timeout, got {close_error:?}"
         );
+
+        for error in [
+            mux.ingest_record(b"after close".to_vec())
+                .await
+                .unwrap_err(),
+            mux.ingest_records(vec![b"after close".to_vec()])
+                .await
+                .unwrap_err(),
+            mux.ingest_records(Vec::<Vec<u8>>::new()).await.unwrap_err(),
+        ] {
+            assert!(!error.is_retryable());
+            assert!(matches!(error, ZerobusError::InvalidStateError(_)));
+        }
 
         let mut unacked: Vec<_> = mux
             .get_unacked_records()

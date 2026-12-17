@@ -1,32 +1,106 @@
 # NEXT CHANGELOG
 
-## Release v1.12.0
+## Release v1.13.0
 
 ### Major Changes
 
 ### New Features and Improvements
 
-- Added personal access token (PAT) authentication (Private Preview). PAT
-  authentication for Zerobus requires server-side enablement.
-  Pass `auth=PersonalAccessToken(token)` to `create_stream()` (sync and async), or call
-  `personal_access_token(token)` on the persistent stream builder, to authenticate with
-  a Databricks PAT created with the `zerobus` API scope. The token stays in the Rust
-  core, so no Python callback runs per request, and it is never shown in `repr()`. It
-  is compiled into the wheel; no extra is needed. See `examples/sync_example_pat.py`.
+- Behavior change (no API change): stream creation and recovery retries now wait
+  `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
+  `recovery_backoff_ms` interval. The wait is never shorter than `recovery_backoff_ms`;
+  with the default 2 s it is 2–4 s per retry. If the server rejects a stream with
+  ResourceExhausted and sends a RetryInfo delay, the retry waits at least that delay,
+  plus jitter. Recovery of a gRPC stream after a failure also waits once before its
+  first reconnect (2–4 s by default), so streams the server drops together don't
+  reconnect together. A gRPC stream that ends cleanly from the server reconnects
+  immediately; an Arrow Flight rotation that winds down cleanly waits only 0–250 ms.
+
+  With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
+  stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
+  window close to the previous one, lower `recovery_retries`.
+- Added `create_retries` to `StreamConfigurationOptions` and `ArrowStreamConfigurationOptions`,
+  and `create_retries(n: int)` to `PersistentStreamBuilder`. It bounds retries for a first open
+  separately from reconnects, including stream creation, persistent `build()` and `resume()`,
+  and `recreate_stream()` / `recreate_arrow_stream()`. Before this option, limiting first-open
+  retries meant lowering `recovery_retries` (which also limits reconnect retries) or disabling
+  recovery (no reconnects). With the option unset, the previous behavior remains: the first
+  open follows `recovery_retries` when `recovery=True` and is not retried when `recovery=False`.
+  An integer `n` retries the first open up to `n` times regardless of `recovery`; other
+  non-retryable errors are not retried. While the first open has at least one retry, one
+  auth rejection is retried once after the credential is refreshed (not with a personal
+  access token, which can't be refreshed), and that retry uses one of the retries; with `0`
+  an auth rejection is not retried. Reconnects still follow `recovery` and
+  `recovery_retries`. A retry of a persistent `build()` is not idempotent: if the server
+  creates the stream but the response is lost, the retry creates a second stream. Use
+  `create_retries(0)` on the builder to keep `build()` to one attempt; it also makes
+  `resume()` on that builder a single attempt, so use a builder without it for `resume()`.
+
+- `get_token()` returns the table-scoped OAuth token the SDK uses for its streams,
+  with its expiry, to authenticate Zerobus' other [API
+  protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols)
+  (REST, OpenTelemetry, MQTT, Kafka). Every call mints a new token.
 
 ### Bug Fixes
 
+- Behavior change (no API change): `flush()` and `wait_for_offset()` on a failing stream now
+  raise the stream's real error instead of a generic retryable "Stream closed" error, so a
+  terminal cause raises `NonRetriableException`.
+- Behavior change (no API change): when a replayed record fails during recovery,
+  `recreate_stream()` now raises the replacement stream's real error instead of a generic
+  retryable "Stream closed" error, so a terminal cause raises `NonRetriableException`. The
+  Arrow Flight recovery path is fixed the same way.
+- Ingest after `close()` now raises the non-retryable `NonRetriableException` instead
+  of the retryable `ZerobusException`. It still subclasses `ZerobusException`, so broad
+  `except` handlers keep working. Ingest after a terminal stream failure now surfaces
+  the stream's real cause with the correct retryability, the same error `flush()` and
+  `wait_for_offset()` raise. Empty batches are unaffected: they return `None` without
+  touching the stream.
+  Migration: ingest on a failed stream can now raise a non-retryable cause such as
+  `PermissionDenied`; stop retrying it and recreate the stream instead.
+- Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
+  recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
+  attempt.
+  Migration: the error is now `ZerobusException` instead of
+  `NonRetriableException`; update code that caught `NonRetriableException` for a
+  token 408 or 429.
+
+- A `FederatedToken` whose `idp_token_supplier` returns an empty or
+  whitespace-only string now fails `create_stream` with `NonRetriableException`.
+  Before, the SDK sent an empty `subject_token` to the token endpoint.
+- `PersonalAccessToken` and `PersistentStreamBuilder.personal_access_token()` (Private
+  Preview) now raise `ValueError` for a whitespace-only token, as they already did for
+  an empty one. Before, such a token was passed on to stream creation. The SDK still
+  does not strip the token it sends.
+- Behavior change (no API change): `close()`, sync and async, on a stream other than an
+  Arrow Flight stream, persistent streams included, now raises the stream's terminal error
+  when a stream failure, such as a dropped connection with `recovery=False`, closed the
+  stream while records were still unacknowledged. It returned `None`, so a caller that
+  relied on `close()` to flush got no sign that the records were lost. A repeated
+  `close()` returns `None` as before. `get_unacked_records()`, `get_unacked_batches()` and
+  `recreate_stream()` still work after the error. Arrow Flight streams already raised. If
+  your code calls `close()` after handling the stream's failure, expect `close()` to raise
+  that failure once, and make sure other cleanup still runs when it raises
+  ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
+
 ### Documentation
 
-- Documented the GCP workspace URL and Zerobus endpoint formats. The formats for
-  AWS, Azure, and GCP now live in one [connection URL
-  table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id),
-  and this SDK's README, examples, proto generator, and API docs link to it instead
-  of repeating cloud-specific URLs.
-- The examples exit with an error naming the missing environment variable instead of
-  falling back to placeholder values.
+- Corrected the `HeadersProvider` docs: the SDK uses the returned headers,
+  subject to its metadata validation and encoding, and does not require an
+  `authorization` header. On gRPC streams (JSON, Protobuf, and Avro) the SDK does
+  not add `x-databricks-zerobus-table-name`, so a custom provider includes it when
+  the endpoint needs it; Arrow Flight streams set that header themselves and
+  ignore the provider's value.
 
 ### Internal Changes
+
+- Added end-to-end tests for `FederatedToken` that call `create_stream` against a
+  mock token endpoint, covering the exchange request in both modes, token caching
+  and isolation, refresh, supplier errors, and token-endpoint errors, on the sync
+  and async SDKs.
+- Added testing-only private `_no_tls` and `_no_auth` hooks to the sync `ZerobusSdk`
+  for the Layer-1 conformance test harness. They work only in a wheel built with
+  `--features testing`; otherwise they raise `ValueError`.
 
 ### Breaking Changes
 
@@ -34,11 +108,12 @@
 
 ### API Changes
 
-- Added `PersonalAccessToken`, exported from `zerobus` and `zerobus.sdk.shared`. It
-  raises `ValueError` for an empty token (Private Preview).
-- `create_stream(auth=...)` now accepts a `PersonalAccessToken` as well as a
-  `FederatedToken`. As before, `auth=` cannot be combined with
-  `client_id`/`client_secret` (Private Preview).
-- Added `PersistentStreamBuilder.personal_access_token(token)`, taking the token string or
-  a `PersonalAccessToken`. It replaces an earlier `oauth()` or `headers_provider()` call,
-  and they replace it (Private Preview).
+- Added `create_retries: Optional[int] = None` to `StreamConfigurationOptions` and
+  `ArrowStreamConfigurationOptions`, and `PersistentStreamBuilder.create_retries(n: int)`.
+  The options accept `None` (unset); the builder method takes an integer only. A
+  non-integer value, including `bool`, raises `TypeError`; an integer outside
+  `0..=4294967295` raises `ValueError`.
+- Add `get_token(workspace_url, table_name, client_id, client_secret, workspace_id)`
+  to `zerobus` and `zerobus.sdk.sync`, its async counterpart `zerobus.sdk.aio.get_token`,
+  and the `OAuthToken` dataclass (`access_token`, `expires_at`), whose `repr` omits
+  the access token.

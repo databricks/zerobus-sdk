@@ -32,8 +32,9 @@ class FederatedToken:
 
     Args:
         idp_token_supplier: A zero-arg callable returning the current external
-            IdP token as a string, synchronous (``str``) or asynchronous (an
-            awaitable of ``str``; async requires the async SDK). Called only when
+            IdP token as a non-empty string, synchronous (``str``) or asynchronous
+            (an awaitable of ``str``; async requires the async SDK). An empty or
+            whitespace-only token fails with ``NonRetriableException``. Called only when
             a fresh token must be minted, not on every request. Keep a *synchronous*
             callback fast: it runs inline and holds the interpreter (GIL) while it
             blocks, so a slow blocking one stalls the SDK for the whole IdP
@@ -61,8 +62,11 @@ class FederatedToken:
 
 
 def _require_non_empty_token(token: str) -> str:
-    """Return ``token`` if it is a non-empty string; never echo it in the error."""
-    if not isinstance(token, str) or not token:
+    """Return ``token`` unchanged if it is a string that is not empty or whitespace-only.
+
+    Never echoes the token in the error. As in the Rust core, only the check strips it.
+    """
+    if not isinstance(token, str) or not token.strip():
         raise ValueError("personal access token must be a non-empty string")
     return token
 
@@ -89,10 +93,11 @@ class PersonalAccessToken:
     reveal it.
 
     Args:
-        token: The personal access token. Must be a non-empty string.
+        token: The personal access token. Must be a string that is not empty or
+            whitespace-only. The SDK does not strip it.
 
     Raises:
-        ValueError: If ``token`` is empty or not a string.
+        ValueError: If ``token`` is empty, whitespace-only, or not a string.
     """
 
     token: str = field(repr=False)
