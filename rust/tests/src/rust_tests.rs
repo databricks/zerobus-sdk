@@ -2653,10 +2653,11 @@ mod stream_initialization_and_basic_lifecycle_tests {
         let ingest_result = stream
             .ingest_record_offset(b"test record data".to_vec())
             .await;
-        assert!(matches!(
-            ingest_result,
-            Err(ZerobusError::StreamClosedError(_))
-        ));
+        let error = ingest_result.unwrap_err();
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(error, ZerobusError::InvalidStateError(message) if message == "Stream is closed")
+        );
 
         Ok(())
     }
@@ -2699,10 +2700,11 @@ mod stream_initialization_and_basic_lifecycle_tests {
         let batch = vec![b"record 1".to_vec(), b"record 2".to_vec()];
         let ingest_result = stream.ingest_records_offset(batch).await;
 
-        assert!(matches!(
-            ingest_result,
-            Err(ZerobusError::StreamClosedError(_))
-        ));
+        let error = ingest_result.unwrap_err();
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(error, ZerobusError::InvalidStateError(message) if message == "Stream is closed")
+        );
 
         Ok(())
     }
@@ -4691,6 +4693,120 @@ mod failure_scenarios_tests {
         }
 
         #[tokio::test]
+        async fn test_ingest_after_unavailable_preserves_retryable_terminal_status(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let (mock_server, server_url) = start_mock_server().await?;
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockResponse::CreateStream {
+                            stream_id: "terminal-unavailable".to_string(),
+                            delay_ms: 0,
+                        },
+                        MockResponse::Error {
+                            status: tonic::Status::unavailable("transport unavailable"),
+                            delay_ms: 0,
+                        },
+                    ],
+                )
+                .await;
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                .recovery(false)
+                .build()
+                .await?;
+
+            stream.ingest_record_offset(b"first".to_vec()).await?;
+            assert!(stream.flush().await.is_err());
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !stream.is_closed() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+
+            let single = stream
+                .ingest_record_offset(b"later".to_vec())
+                .await
+                .unwrap_err();
+            let batch = stream
+                .ingest_records_offset(vec![b"later".to_vec()])
+                .await
+                .unwrap_err();
+            for error in [single, batch] {
+                assert!(error.is_retryable());
+                assert!(matches!(error, ZerobusError::StreamClosedError(status)
+                    if status.code() == databricks_zerobus_ingest_sdk::GrpcCode::Unavailable
+                        && status.message() == "transport unavailable"));
+            }
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_capacity_wait_returns_real_terminal_cause(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let (mock_server, server_url) = start_mock_server().await?;
+            let gate = Arc::new(grpc::MockResponseGate::new());
+            let sent = Arc::new(tokio::sync::Notify::new());
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockResponse::CreateStream {
+                            stream_id: "capacity-terminal".to_string(),
+                            delay_ms: 0,
+                        },
+                        MockResponse::GatedError {
+                            status: tonic::Status::permission_denied("terminal capacity failure"),
+                            gate: Arc::clone(&gate),
+                            sent,
+                        },
+                    ],
+                )
+                .await;
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                .max_inflight_requests(1)
+                .recovery(false)
+                .build()
+                .await?;
+            stream.ingest_record_offset(b"first".to_vec()).await?;
+            let waiting = stream.ingest_record_offset(b"blocked".to_vec());
+            tokio::pin!(waiting);
+            assert!(futures::poll!(&mut waiting).is_pending());
+            gate.release();
+            let error = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+                .await?
+                .unwrap_err();
+            assert!(!error.is_retryable());
+            assert!(matches!(error, ZerobusError::StreamClosedError(status)
+                if status.code() == databricks_zerobus_ingest_sdk::GrpcCode::PermissionDenied
+                    && status.message() == "terminal capacity failure"));
+            let records: Vec<_> = stream.get_unacked_records().await?.collect();
+            assert!(
+                matches!(records.as_slice(), [databricks_zerobus_ingest_sdk::EncodedRecord::Proto(record)] if record == b"first")
+            );
+            Ok(())
+        }
+
+        #[tokio::test]
         async fn test_server_unresponsiveness_fails_stream(
         ) -> Result<(), Box<dyn std::error::Error>> {
             setup_tracing();
@@ -5808,6 +5924,29 @@ mod failure_scenarios_tests {
                 );
             }
 
+            // Ingest (single and batch) reports the same normalized closed-stream
+            // error as flush/wait, not the raw CreateStreamError.
+            for result in [
+                stream
+                    .ingest_record_offset(b"after exhaustion".to_vec())
+                    .await
+                    .map(|_| ()),
+                stream
+                    .ingest_records_offset(vec![b"after exhaustion".to_vec()])
+                    .await
+                    .map(|_| ()),
+            ] {
+                assert!(
+                    matches!(
+                        result,
+                        Err(ZerobusError::StreamClosedError(ref status))
+                            if status.code() == GrpcCode::Unavailable
+                                && status.message() == "recovery exhausted"
+                    ),
+                    "expected ingest after exhausted recovery to surface as StreamClosedError, got {result:?}"
+                );
+            }
+
             Ok(())
         }
 
@@ -5938,12 +6077,10 @@ mod failure_scenarios_tests {
 
             let ingest_after_failed_close =
                 stream.ingest_record_offset(b"more data".to_vec()).await;
+            let error = ingest_after_failed_close.unwrap_err();
+            assert!(!error.is_retryable());
             assert!(
-                matches!(
-                    ingest_after_failed_close,
-                    Err(ZerobusError::StreamClosedError(_))
-                ),
-                "Expected StreamClosedError after failed close"
+                matches!(error, ZerobusError::InvalidStateError(message) if message == "Stream is closed")
             );
 
             Ok(())
@@ -7571,10 +7708,11 @@ mod api_offset_tests {
         let ingest_result = stream
             .ingest_record_offset(b"test record data".to_vec())
             .await;
-        assert!(matches!(
-            ingest_result,
-            Err(ZerobusError::StreamClosedError(_))
-        ));
+        let error = ingest_result.unwrap_err();
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(error, ZerobusError::InvalidStateError(message) if message == "Stream is closed")
+        );
 
         Ok(())
     }
@@ -7618,10 +7756,11 @@ mod api_offset_tests {
         let batch = vec![b"record 1".to_vec(), b"record 2".to_vec()];
         let ingest_result = stream.ingest_records_offset(batch).await;
 
-        assert!(matches!(
-            ingest_result,
-            Err(ZerobusError::StreamClosedError(_))
-        ));
+        let error = ingest_result.unwrap_err();
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(error, ZerobusError::InvalidStateError(message) if message == "Stream is closed")
+        );
 
         Ok(())
     }

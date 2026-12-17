@@ -51,18 +51,59 @@ try {
     ];
     void [results, countFields(fields), readFields(fields), extended, missingFields, noSchema, bothSchemas, nullSchemas];
   `;
+  // Only valid in a build with the variant feature: the helpers accept ReadonlyArray input
+  // and an ArrowModuleLike built without apache-arrow.
+  const variant = `
+    import {
+      buildVariantColumn, variantStructType, encodeVariantJson,
+      type ArrowModuleLike, type VariantColumnLike, type VariantStructTypeLike, type VariantJsonEncoding,
+    } from './sdk/wrapper';
+    const module: ArrowModuleLike = {
+      Field: Object, Binary: Object, Struct: Object, Vector: Object,
+      makeData: (props: Record<string, unknown>) => undefined,
+    };
+    const jsons: ReadonlyArray<string | null> = ['{"a":1}', null];
+    const column: VariantColumnLike = buildVariantColumn(jsons, module);
+    const structType: VariantStructTypeLike = variantStructType(module);
+    // @ts-expect-error buildVariantColumn requires arrowModule.
+    buildVariantColumn(jsons);
+    // @ts-expect-error variantStructType requires arrowModule.
+    variantStructType();
+    const encoding: VariantJsonEncoding = encodeVariantJson(jsons);
+    const offsets: Int32Array = encoding.metadataOffsets;
+    const bitmap: Uint8Array | undefined = encoding.validity;
+    void [column, structType, encoding, offsets, bitmap];
+  `;
+  // Only valid in builds without the variant feature. Namespace access keeps these
+  // non-vacuous: they fail if the helpers are declared or callable.
+  const noVariant = `
+    import * as sdkNs from './sdk/wrapper';
+    const arrowModule = {} as import('./sdk/wrapper').ArrowModuleLike;
+    // @ts-expect-error VARIANT helpers are not callable without the variant feature.
+    sdkNs.buildVariantColumn(['{}'], arrowModule);
+    // @ts-expect-error
+    sdkNs.variantStructType(arrowModule);
+    // @ts-expect-error encodeVariantJson does not exist without the variant feature.
+    sdkNs.encodeVariantJson(['{}']);
+  `;
   const featureless = `
     // @ts-expect-error Arrow Flight is not present in a featureless build.
     sdk.createArrowStream({ tableName: 't', arrowSchema: schema }, 'id', 'secret');
-  `;
+  ` + noVariant;
+  const arrowOnly = arrow + noVariant;
   const consumer = path.join(dir, 'consumer.ts');
-  fs.writeFileSync(consumer, common + (process.argv[2] === 'arrow' ? arrow : featureless));
+  const mode = process.argv[2];
+  const body = mode === 'arrow' ? arrow
+    : mode === 'variant' ? variant
+    : mode === 'arrow-only' ? arrowOnly
+    : featureless;
+  fs.writeFileSync(consumer, common + body);
   execFileSync(process.execPath, [
     path.join(packageRoot, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict',
     '--target', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext',
     '--typeRoots', path.join(packageRoot, 'node_modules/@types'), consumer,
   ], { cwd: dir, stdio: 'inherit' });
-  console.log(`Wrapper types pass without optional peers (${process.argv[2]})`);
+  console.log(`Wrapper types pass without optional peers (${mode})`);
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
 }
