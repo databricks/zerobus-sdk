@@ -237,7 +237,8 @@
 ### API Changes
 
 - Added `CLogLevel`, `CLogRecord`, `CLogCallback`, and
-  `zerobus_set_log_callback` for the additive log callback API.
+  `zerobus_set_log_callback`. Its optional `free_user_data` hook releases owned
+  data after the last delivery or when registration fails.
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 
 - Added the additive `zerobus_sdk_create_stream_with_pat` and

@@ -5758,6 +5758,7 @@ mod log_callback {
         records: Mutex<Vec<LogRec>>,
         arrived: Condvar,
         hook: Option<Hook>,
+        free_calls: AtomicUsize,
     }
 
     // Owns the recorder that a registration points at. Drop clears the global
@@ -5770,6 +5771,7 @@ mod log_callback {
                 records: Mutex::new(Vec::new()),
                 arrived: Condvar::new(),
                 hook,
+                free_calls: AtomicUsize::new(0),
             }))
         }
         fn ptr(&self) -> *mut c_void {
@@ -5810,7 +5812,7 @@ mod log_callback {
 
     impl Drop for LogSink {
         fn drop(&mut self) {
-            set_log(None, LEVEL_WARN, ptr::null_mut());
+            set_log(None, LEVEL_WARN, ptr::null_mut(), None);
         }
     }
 
@@ -5822,9 +5824,20 @@ mod log_callback {
         message: String,
     }
 
-    fn set_log(callback: CLogCallback, level: i32, user_data: *mut c_void) -> SetOutcome {
+    fn set_log(
+        callback: CLogCallback,
+        level: i32,
+        user_data: *mut c_void,
+        free_user_data: Option<extern "C" fn(*mut c_void)>,
+    ) -> SetOutcome {
         let mut result = CResult::zeroed();
-        let ok = zerobus_set_log_callback(callback, CLogLevel(level), user_data, &mut result);
+        let ok = zerobus_set_log_callback(
+            callback,
+            CLogLevel(level),
+            user_data,
+            free_user_data,
+            &mut result,
+        );
         let message = if result.error_message.is_null() {
             String::new()
         } else {
@@ -5852,7 +5865,21 @@ mod log_callback {
     }
 
     fn register(sink: &LogSink, level: i32) {
-        assert_ok(&set_log(Some(record_log), level, sink.ptr()));
+        assert_ok(&set_log(Some(record_log), level, sink.ptr(), None));
+    }
+
+    fn register_with_free(sink: &LogSink, level: i32) {
+        assert_ok(&set_log(
+            Some(record_log),
+            level,
+            sink.ptr(),
+            Some(free_log_user_data),
+        ));
+    }
+
+    extern "C" fn free_log_user_data(user_data: *mut c_void) {
+        let sink = unsafe { &*(user_data as *const Inner) };
+        sink.free_calls.fetch_add(1, Ordering::SeqCst);
     }
 
     // The recorder never asserts or panics: it runs on the forwarder thread.
@@ -5990,7 +6017,7 @@ mod log_callback {
             let state = state.clone();
             move || {
                 let _ = calling_tx.send(());
-                let outcome = set_log(None, LEVEL_WARN, ptr::null_mut());
+                let outcome = set_log(None, LEVEL_WARN, ptr::null_mut(), None);
                 let in_call_at_return = state.in_call.load(Ordering::SeqCst);
                 state.returned.store(true, Ordering::SeqCst);
                 (outcome, in_call_at_return)
@@ -6022,6 +6049,63 @@ mod log_callback {
     }
 
     #[test]
+    fn log_callback_clear_frees_user_data_once() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let a = LogSink::new(None);
+        let b = LogSink::new(None);
+        register_with_free(&a, LEVEL_WARN);
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 0);
+        assert_ok(&set_log(
+            None,
+            LEVEL_WARN,
+            b.ptr(),
+            Some(free_log_user_data),
+        ));
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(b.0.free_calls.load(Ordering::SeqCst), 1);
+        assert_ok(&set_log(None, LEVEL_WARN, ptr::null_mut(), None));
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(b.0.free_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn log_callback_replacement_frees_after_last_delivery() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let gate = Arc::new(Gate::default());
+        let hook: Hook = {
+            let gate = gate.clone();
+            Box::new(move |message: &str| {
+                if message == "l14-running" {
+                    gate.pass();
+                }
+            })
+        };
+        let a = LogSink::new(Some(hook));
+        let b = LogSink::new(None);
+        register_with_free(&a, LEVEL_WARN);
+        tracing::warn!(target: "zerobus_ffi::test", "l14-running");
+        gate.wait_entered();
+
+        let b_ptr = b.ptr() as usize;
+        let setter = thread::spawn(move || {
+            set_log(Some(record_log), LEVEL_WARN, b_ptr as *mut c_void, None)
+        });
+        thread::sleep(Duration::from_millis(200));
+        assert!(
+            !setter.is_finished(),
+            "replacement returned during a callback"
+        );
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 0);
+
+        gate.open();
+        assert_ok(&setter.join().expect("setter thread"));
+        assert_eq!(a.0.free_calls.load(Ordering::SeqCst), 1);
+        tracing::warn!(target: "zerobus_ffi::test", "l14-new-registration");
+        b.wait_for(|r| r.message == "l14-new-registration");
+        assert_eq!(a.count("l14-new-registration"), 0);
+    }
+
+    #[test]
     fn log_callback_set_from_inside_callback_routes_queued_records() {
         let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let gate = Arc::new(Gate::default());
@@ -6033,7 +6117,8 @@ mod log_callback {
             Box::new(move |message: &str| {
                 if message == "l6-m1" {
                     gate.pass();
-                    let outcome = set_log(Some(record_log), LEVEL_ERROR, b_ptr as *mut c_void);
+                    let outcome =
+                        set_log(Some(record_log), LEVEL_ERROR, b_ptr as *mut c_void, None);
                     let _ = tx.send(outcome.ok && outcome.success);
                 }
             })
@@ -6078,13 +6163,14 @@ mod log_callback {
         let a = LogSink::new(None);
         register(&a, LEVEL_WARN);
         let b = LogSink::new(None);
-        let zero = set_log(Some(record_log), 0, b.ptr());
+        let zero = set_log(Some(record_log), 0, b.ptr(), Some(free_log_user_data));
         assert_eq!(zero.message, "min_level must be ERROR through TRACE");
+        assert_eq!(b.0.free_calls.load(Ordering::SeqCst), 1);
         for outcome in [
             zero,
-            set_log(Some(record_log), 6, b.ptr()),
-            set_log(Some(record_log), -1, b.ptr()),
-            set_log(None, 0, ptr::null_mut()),
+            set_log(Some(record_log), 6, b.ptr(), None),
+            set_log(Some(record_log), -1, b.ptr(), None),
+            set_log(None, 0, ptr::null_mut(), None),
         ] {
             assert!(
                 !outcome.ok
