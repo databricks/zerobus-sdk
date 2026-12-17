@@ -11,7 +11,7 @@ use databricks_zerobus_ingest_sdk::internal::arrow_c_data::{
 };
 use databricks_zerobus_ingest_sdk::internal::{
     abort_arrow_stream_and_wait, arrow_stream_has_ingested_c_data, close_arrow_stream,
-    mark_arrow_stream_c_data_ingested,
+    mark_arrow_stream_c_data_ingested, prepare_arrow_ipc_batch,
 };
 use databricks_zerobus_ingest_sdk::{
     ArrowCompression, ArrowDictionaryHandling, HeadersProvider, RecordBatch, StreamBuilder,
@@ -768,6 +768,62 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch(
     })
 }
 
+fn with_imported_c_data<R: Copy>(
+    stream: *mut CArrowStream,
+    array: *mut CArrowArray,
+    schema: *mut CArrowSchema,
+    result: *mut CResult,
+    failure: R,
+    ingest: impl FnOnce(&ZerobusArrowStream, RecordBatch) -> R,
+) -> R {
+    if !result_size_valid(result) {
+        if !array.is_null() && !schema.is_null() {
+            unsafe {
+                drop(FFI_ArrowArray::from_raw(array.cast::<FFI_ArrowArray>()));
+                drop(FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()));
+            }
+        }
+        return failure;
+    }
+    ffi_guard(result, failure, move || {
+        if array.is_null() || schema.is_null() {
+            write_error_code(
+                result,
+                "ArrowArray and ArrowSchema pointers are required",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
+            return failure;
+        }
+        let array = unsafe { FFI_ArrowArray::from_raw(array.cast::<FFI_ArrowArray>()) };
+        let schema = unsafe { FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()) };
+        if array.is_released() || schema.release().is_none() {
+            write_invalid_argument(
+                result,
+                "Arrow C Data input has already been released",
+                false,
+            );
+            return failure;
+        }
+        let stream = match validate_arrow_stream_ptr(stream) {
+            Ok(stream) => stream,
+            Err(message) => {
+                write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return failure;
+            }
+        };
+        let batch = match unsafe { import_c_data_record_batch(array, schema) } {
+            Ok(batch) => batch,
+            Err(error) => {
+                write_result(result, CResult::error(error));
+                return failure;
+            }
+        };
+        mark_arrow_stream_c_data_ingested(stream);
+        ingest(stream, batch)
+    })
+}
+
 /// Ingests one canonical Arrow C Data Interface RecordBatch.
 ///
 /// When both `array` and `schema` are non-null, this function consumes them on
@@ -795,57 +851,13 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data(
     schema: *mut CArrowSchema,
     result: *mut CResult,
 ) -> i64 {
-    if !result_size_valid(result) {
-        // Both inputs transfer ownership even when the result cannot be written.
-        if !array.is_null() && !schema.is_null() {
-            unsafe {
-                drop(FFI_ArrowArray::from_raw(array.cast::<FFI_ArrowArray>()));
-                drop(FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()));
-            }
-        }
-        return -1;
-    }
-    ffi_guard(result, -1, move || {
-        if array.is_null() || schema.is_null() {
-            write_error_code(
-                result,
-                "ArrowArray and ArrowSchema pointers are required",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
-            return -1;
-        }
-
-        let array = unsafe { FFI_ArrowArray::from_raw(array.cast::<FFI_ArrowArray>()) };
-        let schema = unsafe { FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()) };
-
-        if array.is_released() || schema.release().is_none() {
-            write_invalid_argument(
-                result,
-                "Arrow C Data input has already been released",
-                false,
-            );
-            return -1;
-        }
-
-        let stream_ref = match validate_arrow_stream_ptr(stream) {
-            Ok(stream) => stream,
-            Err(message) => {
-                write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return -1;
-            }
-        };
-
-        let batch = match unsafe { import_c_data_record_batch(array, schema) } {
-            Ok(batch) => batch,
-            Err(error) => {
-                write_result(result, CResult::error(error));
-                return -1;
-            }
-        };
-        mark_arrow_stream_c_data_ingested(stream_ref);
-
-        match RUNTIME.block_on(stream_ref.ingest_batch(batch)) {
+    with_imported_c_data(
+        stream,
+        array,
+        schema,
+        result,
+        -1,
+        |stream, batch| match RUNTIME.block_on(stream.ingest_batch(batch)) {
             Ok(offset) => {
                 write_success_result(result);
                 offset
@@ -854,8 +866,8 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data(
                 write_result(result, CResult::error(error));
                 -1
             }
-        }
-    })
+        },
+    )
 }
 
 /// Ingests one Arrow RecordBatch supplied as Arrow IPC stream bytes.
@@ -1221,16 +1233,26 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
             );
             return false;
         }
-        if let Err(message) = validate_arrow_stream_ptr(stream) {
-            write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
-            return false;
-        }
+        let stream_ref = match validate_arrow_stream_ptr(stream) {
+            Ok(stream) => stream,
+            Err(message) => {
+                write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
         let bytes =
             Bytes::copy_from_slice(unsafe { std::slice::from_raw_parts(ipc_bytes, ipc_len) });
+        let batch = match prepare_arrow_ipc_batch(stream_ref, &bytes) {
+            Ok(batch) => batch,
+            Err(error) => {
+                write_result(result, CResult::error(error));
+                return false;
+            }
+        };
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
         spawn_arrow_offset(
-            async move { stream.ingest_ipc_batch(bytes).await },
+            async move { stream.ingest_batch(batch).await },
             callback,
             user_data,
         );
@@ -1257,50 +1279,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
     user_data: *mut c_void,
     result: *mut CResult,
 ) -> bool {
-    if !result_size_valid(result) {
-        if !array.is_null() && !schema.is_null() {
-            unsafe {
-                drop(FFI_ArrowArray::from_raw(array.cast::<FFI_ArrowArray>()));
-                drop(FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()));
-            }
-        }
-        return false;
-    }
-    ffi_guard(result, false, move || {
-        if array.is_null() || schema.is_null() {
-            write_error_code(
-                result,
-                "ArrowArray and ArrowSchema pointers are required",
-                false,
-                ZEROBUS_ERROR_INVALID_POINTER,
-            );
-            return false;
-        }
-        let array = unsafe { FFI_ArrowArray::from_raw(array.cast::<FFI_ArrowArray>()) };
-        let schema = unsafe { FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()) };
-        if array.is_released() || schema.release().is_none() {
-            write_invalid_argument(
-                result,
-                "Arrow C Data input has already been released",
-                false,
-            );
-            return false;
-        }
-        let stream_ref = match validate_arrow_stream_ptr(stream) {
-            Ok(stream) => stream,
-            Err(message) => {
-                write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return false;
-            }
-        };
-        let batch = match unsafe { import_c_data_record_batch(array, schema) } {
-            Ok(batch) => batch,
-            Err(error) => {
-                write_result(result, CResult::error(error));
-                return false;
-            }
-        };
-        mark_arrow_stream_c_data_ingested(stream_ref);
+    with_imported_c_data(stream, array, schema, result, false, |_, batch| {
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
         spawn_arrow_offset(
