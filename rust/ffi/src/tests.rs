@@ -6070,6 +6070,8 @@ mod stream_auth {
                     |a| a.headers_callback = Some(empty_headers),
                     |a| a.client_id = c"id".as_ptr(),
                     |a| a.client_secret = c"secret".as_ptr(),
+                    |a| a.idp_token_callback = Some(no_token_supplier),
+                    |a| a.cache_identity = c"identity".as_ptr(),
                 ],
             ),
             #[cfg(feature = "pat-auth")]
@@ -6095,8 +6097,15 @@ mod stream_auth {
                         &what,
                     );
                     assert_eq!(result.error_code, code, "{what}");
-                    let (success, retryable, _) = drain_result(&mut result);
+                    let (success, retryable, message) = drain_result(&mut result);
                     assert_eq!((success, retryable), (false, false), "{what}");
+                    if kind.0 == 3 && code == crate::ZEROBUS_ERROR_INVALID_ARGUMENT {
+                        assert_eq!(
+                            message,
+                            "Invalid argument: CStreamAuth headers_callback, client_id, client_secret, idp_token_callback and cache_identity must be NULL for CStreamAuthKind_PAT.",
+                            "{what}"
+                        );
+                    }
                     assert_eq!(frees.load(Ordering::SeqCst), 1, "{what}: free_user_data");
                 }
             }

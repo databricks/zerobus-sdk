@@ -160,7 +160,7 @@ and select one kind:
 |------|-------------|-----------------|
 | `CStreamAuthKind_HEADERS_PROVIDER` | `headers_callback`, `user_data`, `free_user_data` | None; other fields are ignored. |
 | `CStreamAuthKind_OAUTH` | `client_id`, `client_secret` | None; other fields are ignored. |
-| `CStreamAuthKind_PAT` (Private Preview, `pat-auth`) | `token` | `headers_callback`, `client_id`, `client_secret` |
+| `CStreamAuthKind_PAT` (Private Preview, `pat-auth`) | `token` | `headers_callback`, `client_id`, `client_secret`, `idp_token_callback`, `cache_identity` |
 | `CStreamAuthKind_FEDERATED` | `idp_token_callback`, `cache_identity`, optional `client_id`, `user_data`, `free_user_data` | `headers_callback`, `client_secret`, `token` |
 
 A null federated `client_id` selects account federation. `cache_identity` must

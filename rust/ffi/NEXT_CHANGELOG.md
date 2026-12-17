@@ -233,6 +233,8 @@
   nonzero unknown tail rejects the struct. Migration: do not free `user_data`
   after such a rejected create; the hook runs exactly once. A null struct or a
   size below the minimum or above 4096 remains caller-owned.
+- `CStreamAuthKind_PAT` rejects `idp_token_callback` and `cache_identity`, which
+  it previously ignored. Migration: zero both fields when selecting PAT auth.
 
 ### Deprecations
 
