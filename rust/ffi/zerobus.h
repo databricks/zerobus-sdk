@@ -606,9 +606,8 @@ typedef uint32_t CStreamAuthKind;
 /**
  * Stream authentication. Zero the struct, including padding, and set
  * `struct_size` to `sizeof(CStreamAuth)` before setting the kind and fields.
- * Older sizes end at `free_user_data` (HEADERS_PROVIDER), `client_secret` (also
- * OAUTH), or `token` (also PAT). The current size adds FEDERATED. Unknown
- * trailing bytes must be zero. Sizes above 4096 are rejected.
+ * Sizes below `sizeof(CStreamAuth)` or above 4096 are rejected. Unknown
+ * trailing bytes must be zero.
  *
  * HEADERS_PROVIDER uses `headers_callback`; OAUTH uses `client_id` and
  * `client_secret`. Both ignore other kinds' fields. PAT uses `token` and
@@ -621,7 +620,7 @@ typedef uint32_t CStreamAuthKind;
  * `ZEROBUS_ERROR_INVALID_POINTER`; a bad size, an unknown kind or a rejected
  * field fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`.
  *
- * A null struct, or one with a size below the minimum or above 4096, leaves
+ * A null struct, or one with a size below `sizeof(CStreamAuth)` or above 4096, leaves
  * `user_data` with the caller. Otherwise, the FFI takes it when
  * `free_user_data` is set, even if another size or field check rejects the
  * struct. The hook runs exactly once: at once if no callback owner takes

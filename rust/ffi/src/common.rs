@@ -549,7 +549,7 @@ pub(crate) unsafe fn read_sized_struct<T: Copy>(
     bool_fields: &[(usize, &str)],
 ) -> ZerobusResult<T> {
     let full_size = std::mem::size_of::<T>();
-    let given = ptr::read(ptr.cast::<usize>());
+    let given = ptr::read_unaligned(ptr.cast::<usize>());
     if given < min_size {
         return Err(ZerobusError::InvalidArgument(format!(
             "{name}.struct_size is {given}; the minimum is {min_size}"
@@ -737,9 +737,8 @@ impl CStreamAuthKind {
 
 /// Stream authentication. Zero the struct, including padding, and set
 /// `struct_size` to `sizeof(CStreamAuth)` before setting the kind and fields.
-/// Older sizes end at `free_user_data` (HEADERS_PROVIDER), `client_secret` (also
-/// OAUTH), or `token` (also PAT). The current size adds FEDERATED. Unknown
-/// trailing bytes must be zero. Sizes above 4096 are rejected.
+/// Sizes below `sizeof(CStreamAuth)` or above 4096 are rejected. Unknown
+/// trailing bytes must be zero.
 ///
 /// HEADERS_PROVIDER uses `headers_callback`; OAUTH uses `client_id` and
 /// `client_secret`. Both ignore other kinds' fields. PAT uses `token` and
@@ -752,7 +751,7 @@ impl CStreamAuthKind {
 /// `ZEROBUS_ERROR_INVALID_POINTER`; a bad size, an unknown kind or a rejected
 /// field fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`.
 ///
-/// A null struct, or one with a size below the minimum or above 4096, leaves
+/// A null struct, or one with a size below `sizeof(CStreamAuth)` or above 4096, leaves
 /// `user_data` with the caller. Otherwise, the FFI takes it when
 /// `free_user_data` is set, even if another size or field check rejects the
 /// struct. The hook runs exactly once: at once if no callback owner takes
@@ -786,50 +785,15 @@ pub struct CStreamAuth {
     pub cache_identity: *const c_char,
 }
 
-/// The smallest `struct_size` the FFI accepts: the first `CStreamAuth` version,
-/// which ends at `free_user_data`. Fixed, so it does not grow when a field is
-/// appended.
-pub(crate) const C_STREAM_AUTH_MIN_SIZE: usize = offset_of!(CStreamAuth, free_user_data)
-    + std::mem::size_of::<Option<HeadersProviderFreeCallback>>();
-
-/// Earlier CStreamAuth sizes kept for the mux layout, oldest first. The first
-/// supports HEADERS_PROVIDER; the second also supports OAUTH; the third also
-/// supports PAT. The current size adds FEDERATED. A smaller `struct_size` must
-/// match one of these sizes, so no field is copied in part. Append each new size
-/// when adding fields; existing entries end at named fields and do not change.
-const C_STREAM_AUTH_VERSION_SIZES: [usize; 4] = [
-    C_STREAM_AUTH_MIN_SIZE,
-    offset_of!(CStreamAuth, client_secret) + std::mem::size_of::<*const c_char>(),
-    offset_of!(CStreamAuth, token) + std::mem::size_of::<*const c_char>(),
-    offset_of!(CStreamAuth, cache_identity) + std::mem::size_of::<*const c_char>(),
-];
-
-// The last entry must be the current size. A field appended without a new
-// entry fails the build here.
-const _: () = assert!(
-    C_STREAM_AUTH_VERSION_SIZES[C_STREAM_AUTH_VERSION_SIZES.len() - 1]
-        == std::mem::size_of::<CStreamAuth>()
-);
-
-// The federated fields follow `token` with no gap, so older callers keep their
-// layout.
-const _: () = assert!(
-    offset_of!(CStreamAuth, idp_token_callback)
-        == offset_of!(CStreamAuth, token) + std::mem::size_of::<*const c_char>()
-);
-
 pub(crate) const NULL_STREAM_AUTH: &str = "CStreamAuth pointer is null";
 pub(crate) const STREAM_AUTH_TOO_SMALL: &str =
-    "CStreamAuth struct_size is too small; set it to sizeof(CStreamAuth)";
-pub(crate) const STREAM_AUTH_PARTIAL_FIELD: &str =
-    "CStreamAuth struct_size ends inside a field; set it to sizeof(CStreamAuth)";
+    "CStreamAuth struct_size is not the size of a known CStreamAuth version; set it to sizeof(CStreamAuth)";
 pub(crate) const STREAM_AUTH_TOO_LARGE: &str =
     "CStreamAuth struct_size is too large; set it to sizeof(CStreamAuth)";
 pub(crate) const STREAM_AUTH_UNKNOWN_FIELDS: &str =
     "CStreamAuth sets fields this library does not support; zero them or use a newer library";
 
-/// Copies `*auth`, reading only its first `struct_size` bytes; fields past
-/// them stay zero. Bytes past the fields this library knows must be zero.
+/// Copies `*auth` and rejects nonzero unknown trailing bytes.
 ///
 /// # Safety
 /// A non-null `auth` must point to at least `struct_size` readable bytes.
@@ -839,32 +803,24 @@ pub(crate) unsafe fn read_stream_auth(
     if auth.is_null() {
         return Err(NULL_STREAM_AUTH);
     }
-    let struct_size = ptr::addr_of!((*auth).struct_size).read_unaligned();
-    if struct_size < C_STREAM_AUTH_MIN_SIZE {
-        return Err(STREAM_AUTH_TOO_SMALL);
-    }
-    if struct_size > MAX_STRUCT_SIZE {
-        return Err(STREAM_AUTH_TOO_LARGE);
-    }
-    let known_size = std::mem::size_of::<CStreamAuth>();
-    if struct_size < known_size && !C_STREAM_AUTH_VERSION_SIZES.contains(&struct_size) {
-        return Err(STREAM_AUTH_PARTIAL_FIELD);
-    }
-    if struct_size > known_size {
-        let unknown =
-            std::slice::from_raw_parts(auth.cast::<u8>().add(known_size), struct_size - known_size);
-        if unknown.iter().any(|&b| b != 0) {
-            return Err(STREAM_AUTH_UNKNOWN_FIELDS);
-        }
-    }
     // Zero is valid for every field, including nullable callbacks.
-    let mut copy = std::mem::MaybeUninit::<CStreamAuth>::zeroed();
-    ptr::copy_nonoverlapping(
-        auth.cast::<u8>(),
-        copy.as_mut_ptr().cast::<u8>(),
-        struct_size.min(known_size),
-    );
-    Ok(copy.assume_init())
+    read_sized_struct(
+        auth,
+        std::mem::size_of::<CStreamAuth>(),
+        std::mem::zeroed(),
+        "CStreamAuth",
+        &[],
+    )
+    .map_err(|_| {
+        let size = ptr::read_unaligned(auth.cast::<usize>());
+        if size < std::mem::size_of::<CStreamAuth>() {
+            STREAM_AUTH_TOO_SMALL
+        } else if size > MAX_STRUCT_SIZE {
+            STREAM_AUTH_TOO_LARGE
+        } else {
+            STREAM_AUTH_UNKNOWN_FIELDS
+        }
+    })
 }
 
 /// Function pointer type for async stream creation completion.
