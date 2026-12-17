@@ -6,7 +6,8 @@ import java.util.Map;
  * Supplies custom request headers for a Zerobus stream. A {@code user-agent} value returned by a
  * {@link HeadersProvider} is sent before the SDK value in the same header. A {@code user-agent}
  * from a headers provider must also be ASCII. The SDK cannot check it, and the server drops a
- * non-ASCII {@code user-agent}.
+ * non-ASCII {@code user-agent}. If it holds a {@code producer/} token, the server uses that token,
+ * not the one set with {@link ZerobusSdkBuilder#producerId(String)}.
  *
  * <p>Implement this interface to use authentication other than the built-in OAuth client
  * credentials flow, such as a token from a custom identity provider. For a personal access token,
