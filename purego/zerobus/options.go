@@ -222,7 +222,8 @@ func WithRecoveryRetries(n int) StreamOption {
 // With WithWaitForReady, CreateStream returns a terminal first-open error.
 // Otherwise first-open runs asynchronously; after a failure it can surface on
 // an ingest call, Flush, or WaitForOffset, or via the ack callback for queued
-// records.
+// records. CreateMultiplexedStream always waits for the first open, and the
+// budget applies to each lane.
 func WithCreateRetries(n int) StreamOption {
 	return func(c *streamConfig) {
 		if n < 0 {

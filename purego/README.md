@@ -97,6 +97,13 @@ defer mux.Close()
   is always on. Every other option applies to each lane.
   `WithMaxBufferedPayloadBytes` is a per-lane limit, so a stream with N lanes
   can buffer up to N times that value.
+- `WithCreateRetries` applies to each lane: every lane retries its own first
+  open up to that budget, and `CreateMultiplexedStream` waits for all of them.
+- For personal access token auth (`zerobus_pat` build tag, see
+  [Personal access token](#personal-access-token-private-preview)), pass
+  `zerobus.Headers(provider)` with the provider from
+  `zerobus.NewPersonalAccessTokenHeadersProvider(token)`. Every lane sends the
+  same token.
 - Each lane opens its own gRPC connection, unless the SDK was created with
   `WithConnectionPerStream(false)`.
 - Always call `Close`. A multiplexed stream that is dropped without `Close`
