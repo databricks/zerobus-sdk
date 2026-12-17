@@ -5849,7 +5849,21 @@ mod stream_auth {
             NULL_STREAM_AUTH
         );
         let known = std::mem::size_of::<CStreamAuth>();
-        assert_eq!(STREAM_AUTH_TOO_SMALL, "CStreamAuth struct_size is not the size of a known CStreamAuth version; set it to sizeof(CStreamAuth)");
+        // Wrappers surface these texts, so pin each one.
+        assert_eq!(NULL_STREAM_AUTH, "CStreamAuth pointer is null");
+        assert_eq!(
+            STREAM_AUTH_TOO_SMALL,
+            "CStreamAuth struct_size is not the size of a known CStreamAuth version; \
+             set it to sizeof(CStreamAuth)"
+        );
+        assert_eq!(
+            STREAM_AUTH_TOO_LARGE,
+            "CStreamAuth struct_size is too large; set it to sizeof(CStreamAuth)"
+        );
+        assert_eq!(
+            STREAM_AUTH_UNKNOWN_FIELDS,
+            "CStreamAuth sets fields this library does not support; zero them or use a newer library"
+        );
         let rows: [(usize, Option<(usize, u8)>, &str); 8] = [
             (0, None, STREAM_AUTH_TOO_SMALL),
             (end_of!(free_user_data), None, STREAM_AUTH_TOO_SMALL),
@@ -6246,7 +6260,7 @@ mod stream_auth {
     }
 
     #[test]
-    fn create_with_auth_releases_user_data_when_rejected_fields_are_readable() {
+    fn create_with_auth_frees_user_data_only_for_sizes_in_range() {
         let fixture = Fixture::new();
         let known_size = std::mem::size_of::<CStreamAuth>();
         let rows = [

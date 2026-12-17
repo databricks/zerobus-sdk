@@ -658,8 +658,9 @@ typedef struct CStreamAuth {
   void (*idp_token_callback)(void *user_data, struct CIdpToken *out);
   /**
    * A stable, non-empty id for one logical federated identity. For account-level
-   * federation, streams with the same id share one exchanged token and two ids
-   * never share one. Workload identity federation caches by `client_id` instead.
+   * federation, streams on the same SDK that write the same table with the same id
+   * share one exchanged token, and two ids never share one. Workload identity
+   * federation caches by `client_id` instead.
    * Never derive it from a pointer, which can be reused.
    */
   const char *cache_identity;

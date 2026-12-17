@@ -199,7 +199,8 @@ pub(crate) struct FederatedAuth {
 /// `cache_identity` is the wrapper's stable id for one logical federated
 /// identity (for example a random id fixed when a Go `FederatedToken` is
 /// built). For account-level federation it partitions the token cache: streams
-/// with the same id share one exchanged token, and two ids never share one.
+/// on the same SDK that write the same table with the same id share one
+/// exchanged token, and two ids never share one.
 /// Workload identity federation caches by `client_id` instead. It must never be
 /// derived from a pointer, which the allocator can reuse.
 ///
