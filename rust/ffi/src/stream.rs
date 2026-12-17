@@ -2753,7 +2753,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
     })
 }
 
-/// Callback for asynchronous Arrow stream creation and recreation.
+/// Callback for asynchronous Arrow stream recreation.
 ///
 /// `stream` is null on failure. On success the caller owns the new stream and
 /// frees it with `zerobus_arrow_stream_free`. `result` and its error message are
@@ -2799,8 +2799,12 @@ const ARROW_RECREATE_C_DATA_ERROR: &str = "Cannot recreate an Arrow stream that 
 /// non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not race this call with
 /// source ingestion or free. The source stays valid and the caller must free it.
 /// On success the caller owns the new stream and frees it with
-/// `zerobus_arrow_stream_free`.
-/// A failed recreate may already have re-sent batches; retrying can send them twice.
+/// `zerobus_arrow_stream_free`. The new stream uses the source's table, options,
+/// and auth callback with its `user_data`; `free_user_data` runs after the last
+/// of these streams is freed.
+/// After success, recover from the new stream; recreating from the same source
+/// again re-sends its batches. A failed recreate may already have re-sent batches;
+/// retrying can send them twice.
 #[no_mangle]
 pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
     sdk: *mut CZerobusSdk,
@@ -2844,10 +2848,15 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
 /// The source must be closed. An open source fails in the callback with
 /// non-retryable `ZEROBUS_ERROR_INVALID_STATE`. A source that imported C Data is
 /// rejected with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not race
-/// scheduling with source ingestion or free. The source stays valid and the
-/// caller must free it. On success the caller owns the new stream and frees it
-/// with `zerobus_arrow_stream_free`.
-/// A failed recreate may already have re-sent batches; retrying can send them twice.
+/// scheduling with source ingestion or free. After this call returns, the caller
+/// may free the source at any time, including in the callback; the pending
+/// recreate keeps its own reference. On success the caller owns the new stream
+/// and frees it with `zerobus_arrow_stream_free`.
+/// The new stream uses the source's table, options, and auth callback with its
+/// `user_data`; `free_user_data` runs after the last of these streams is freed.
+/// After success, recover from the new stream; recreating from the same source
+/// again re-sends its batches. A failed recreate may already have re-sent batches;
+/// retrying can send them twice.
 /// Returns false without a callback on validation failure. Otherwise the callback
 /// runs once on an SDK thread, possibly before return. The SDK handle must be
 /// valid during this call; free must not race its start. Free does not cancel a

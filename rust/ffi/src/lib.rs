@@ -11,9 +11,9 @@ extern crate libc;
 // stable minimises header churn. The exported functions concatenate as: the
 // shared header helpers from `common` (`zerobus_alloc_header_array`,
 // `zerobus_alloc_cstring`, `zerobus_free_headers`) → arrow fns → builder fns →
-// sdk fns → stream fns ending with `zerobus_free_error_message`,
-// `zerobus_get_default_config` and `zerobus_sdk_create_arrow_stream_with_auth`
-// → proto fns → token fns. `common` also declares
+// sdk fns → stream fns ending with `zerobus_sdk_create_arrow_stream_with_auth`
+// and `zerobus_sdk_recreate_arrow_stream_async` → proto fns → token fns.
+// `common` also declares
 // the shared types and the header helpers listed above.
 //
 // A comment between each declaration breaks rustfmt's contiguous-`mod` grouping,
