@@ -166,7 +166,7 @@ when fields are appended.
 | `CStreamAuthKind_FEDERATED` | `idp_token_callback`, `cache_identity`, optional `client_id`, `user_data`, `free_user_data` | `headers_callback`, `client_secret`, `token` |
 
 `zerobus_sdk_create_arrow_stream_with_auth` accepts headers provider, OAuth,
-and federated auth. The core rejects PAT for Arrow. With `eos`,
+and federated auth. PAT is not supported for Arrow streams. With `eos`,
 `zerobus_sdk_create_persistent_stream_with_auth` accepts headers provider,
 OAuth, and PAT (with `pat-auth`), but not federated auth.
 
