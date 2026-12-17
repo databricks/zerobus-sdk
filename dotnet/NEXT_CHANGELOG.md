@@ -203,6 +203,11 @@
 - Added `StreamAuth`, with `OAuth(clientId, clientSecret)` and
   `Headers(provider)`, and the `ZerobusSdk.CreateStream`, `CreateJsonStream`,
   and `CreateProtoStream` overloads and their `Async` versions that take it.
+- Added `StreamAuth.PersonalAccessToken(token)` (Private Preview),
+  `StreamAuth.Federated(idpTokenSupplier)`, and
+  `StreamAuth.Federated(idpTokenSupplier, clientId)`.
+- `StreamAuth.OAuth` rejects client IDs and secrets that contain a NUL character
+  with `ArgumentException`. Migration: remove NUL characters from these values.
 - Added static `ZerobusSdk.GetToken(string workspaceUrl, string tableName, string clientId, string clientSecret, string workspaceId)`
   and the `OAuthToken` class (`AccessToken`, `ExpiresAt`). Tracks the new FFI
   functions `zerobus_get_token` and `zerobus_free_token`.
