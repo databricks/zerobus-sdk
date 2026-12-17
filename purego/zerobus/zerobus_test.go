@@ -454,9 +454,10 @@ func TestErrorRetryable(t *testing.T) {
 // each ingested record's offset back as a durability ack.
 type echoServer struct {
 	zerobuspb.UnimplementedZerobusServer
-	streamID string
-	noAcks   bool
-	noReady  bool
+	streamID      string
+	noAcks        bool
+	noReady       bool
+	holdFirstOpen bool
 	// openErr, when set, fails every open with this error after reading the
 	// create request, modelling a server that refuses the stream.
 	openErr error
@@ -490,7 +491,7 @@ func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 	if req.GetCreateStream() == nil {
 		return io.ErrUnexpectedEOF
 	}
-	s.createCount.Add(1)
+	createNumber := s.createCount.Add(1)
 	if s.authorizations != nil {
 		md, _ := metadata.FromIncomingContext(stream.Context())
 		s.authorizations <- md.Get("authorization")
@@ -504,7 +505,7 @@ func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 	if s.creates != nil {
 		s.creates <- proto.Clone(req.GetCreateStream()).(*zerobuspb.CreateIngestStreamRequest)
 	}
-	if s.noReady {
+	if s.noReady || (s.holdFirstOpen && createNumber == 1) {
 		<-stream.Context().Done()
 		return stream.Context().Err()
 	}
@@ -550,6 +551,239 @@ func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 		}); err != nil {
 			return err
 		}
+	}
+}
+
+type trackedTCPConn struct {
+	net.Conn
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func (c *trackedTCPConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+func trackedTCPDialer(endpoint string, conns chan<- *trackedTCPConn) func(context.Context, string) (net.Conn, error) {
+	return func(ctx context.Context, _ string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", endpoint)
+		if err != nil {
+			return nil, err
+		}
+		tracked := &trackedTCPConn{Conn: conn, closed: make(chan struct{})}
+		conns <- tracked
+		return tracked, nil
+	}
+}
+
+func waitForTrackedTCPConn(t *testing.T, conns <-chan *trackedTCPConn) *trackedTCPConn {
+	t.Helper()
+	select {
+	case conn := <-conns:
+		return conn
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for TCP connection")
+		return nil
+	}
+}
+
+func waitForTrackedTCPConnClose(t *testing.T, conn *trackedTCPConn) {
+	t.Helper()
+	select {
+	case <-conn.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for TCP connection to close")
+	}
+}
+
+// serveEchoServer serves server on a loopback listener until the test ends.
+func serveEchoServer(t *testing.T, server *echoServer) net.Listener {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gsrv := grpc.NewServer()
+	zerobuspb.RegisterZerobusServer(gsrv, server)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := gsrv.Serve(listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			t.Errorf("gRPC server: %v", err)
+		}
+	}()
+	t.Cleanup(func() {
+		gsrv.Stop()
+		<-done
+	})
+	return listener
+}
+
+// The recovery timeout bounds every open attempt, including the one that must
+// succeed, so it leaves headroom well above a loopback handshake.
+const redialTestRecoveryTimeout = 2 * time.Second
+
+func TestCreateStreamRedialsAfterOpenTimeout(t *testing.T) {
+	clientConns := make(chan *trackedTCPConn, 4)
+	server := &echoServer{
+		streamID:      "redial-after-timeout",
+		holdFirstOpen: true,
+		peers:         make(chan string, 4),
+	}
+	listener := serveEchoServer(t, server)
+
+	dial := func() (*transport.Conn, error) {
+		return transport.Dial("passthrough:///redial-test",
+			transport.WithGRPCDialOptions(
+				grpc.WithContextDialer(trackedTCPDialer(listener.Addr().String(), clientConns)),
+				grpc.WithTransportCredentials(insecure.NewCredentials()),
+			))
+	}
+	sdk, err := zerobus.NewWithDial(dial, "https://zerobus", "https://uc",
+		zerobus.WithConnectionPerStream(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sdk.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	st, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders",
+		zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}),
+		zerobus.WithJSON(),
+		zerobus.WithWaitForReady(),
+		zerobus.WithRecoveryTimeout(redialTestRecoveryTimeout),
+		zerobus.WithRecoveryBackoff(time.Millisecond),
+		zerobus.WithCreateRetries(1),
+	)
+	cancel()
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+
+	var peers [2]string
+	for i := range peers {
+		select {
+		case peers[i] = <-server.peers:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for open attempt %d", i+1)
+		}
+	}
+	if peers[0] == peers[1] {
+		t.Fatalf("open attempts used the same TCP peer %q", peers[0])
+	}
+	if got := server.createCount.Load(); got != 2 {
+		t.Fatalf("create requests = %d, want 2", got)
+	}
+
+	oldConn := waitForTrackedTCPConn(t, clientConns)
+	currentConn := waitForTrackedTCPConn(t, clientConns)
+	if oldConn.LocalAddr().String() != peers[0] || currentConn.LocalAddr().String() != peers[1] {
+		t.Fatalf("dialed peer addresses = %q, %q; open attempts used %q, %q",
+			oldConn.LocalAddr(), currentConn.LocalAddr(), peers[0], peers[1])
+	}
+	waitForTrackedTCPConnClose(t, oldConn)
+	select {
+	case <-currentConn.closed:
+		t.Fatal("current connection closed before stream close")
+	default:
+	}
+
+	if err := st.Close(); err != nil {
+		t.Fatalf("Stream.Close: %v", err)
+	}
+	waitForTrackedTCPConnClose(t, currentConn)
+}
+
+// TestCreateStreamKeepsDialInProgressAfterOpenTimeout blocks the first TCP dial
+// past the first open attempt's timeout. The retry must reuse that dial instead
+// of discarding the connection, so only one dial happens.
+func TestCreateStreamKeepsDialInProgressAfterOpenTimeout(t *testing.T) {
+	server := &echoServer{streamID: "keep-dial-in-progress", peers: make(chan string, 4)}
+	listener := serveEchoServer(t, server)
+
+	releaseFirstDial := make(chan struct{})
+	var dials atomic.Int64
+	dialer := func(ctx context.Context, _ string) (net.Conn, error) {
+		if dials.Add(1) == 1 {
+			select {
+			case <-releaseFirstDial:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
+	}
+
+	// The first attempt's stream call reports its error before the retry starts,
+	// and the retry's stream call releases the blocked dial.
+	var attempts atomic.Int64
+	firstAttemptErr := make(chan error, 1)
+	intercept := func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn,
+		method string, streamer grpc.Streamer, opts ...grpc.CallOption,
+	) (grpc.ClientStream, error) {
+		switch attempts.Add(1) {
+		case 1:
+			s, err := streamer(ctx, desc, cc, method, opts...)
+			firstAttemptErr <- err
+			return s, err
+		case 2:
+			close(releaseFirstDial)
+		}
+		return streamer(ctx, desc, cc, method, opts...)
+	}
+
+	dial := func() (*transport.Conn, error) {
+		return transport.Dial("passthrough:///keep-dial-test",
+			transport.WithGRPCDialOptions(
+				grpc.WithContextDialer(dialer),
+				grpc.WithTransportCredentials(insecure.NewCredentials()),
+				grpc.WithStreamInterceptor(intercept),
+			))
+	}
+	sdk, err := zerobus.NewWithDial(dial, "https://zerobus", "https://uc",
+		zerobus.WithConnectionPerStream(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sdk.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	st, err := sdk.CreateStreamWithProvider(ctx, "main.sales.orders",
+		zerobus.NewStaticHeadersProvider(map[string]string{"authorization": "Bearer test"}),
+		zerobus.WithJSON(),
+		zerobus.WithWaitForReady(),
+		zerobus.WithRecoveryTimeout(redialTestRecoveryTimeout),
+		zerobus.WithRecoveryBackoff(time.Millisecond),
+		zerobus.WithCreateRetries(1),
+	)
+	cancel()
+	if err != nil {
+		t.Fatalf("CreateStreamWithProvider: %v", err)
+	}
+
+	select {
+	case err := <-firstAttemptErr:
+		if err == nil {
+			t.Fatal("first open attempt succeeded while its dial was blocked")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for first open attempt")
+	}
+	if got := dials.Load(); got != 1 {
+		t.Fatalf("TCP dials = %d, want 1 (retry must continue the pending dial)", got)
+	}
+	if got := server.createCount.Load(); got != 1 {
+		t.Fatalf("create requests = %d, want 1", got)
+	}
+	select {
+	case <-server.peers:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the open attempt to reach the server")
+	}
+
+	if err := st.Close(); err != nil {
+		t.Fatalf("Stream.Close: %v", err)
 	}
 }
 
