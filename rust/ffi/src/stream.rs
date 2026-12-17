@@ -112,7 +112,7 @@ impl Drop for StreamAuthOwner {
 }
 
 impl StreamAuthOwner {
-    unsafe fn into_auth(mut self) -> Result<StreamCreateAuth, CResult> {
+    unsafe fn into_auth(&mut self) -> Result<StreamCreateAuth, CResult> {
         let invalid = |msg: &str| CResult::error(ZerobusError::InvalidArgument(msg.to_string()));
         let null = |msg: &str| CResult::message(msg, false, ZEROBUS_ERROR_INVALID_POINTER);
         let string = |ptr: *const c_char, null_message: &str| {
@@ -595,16 +595,17 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth(
     let auth_is_null = auth.is_null();
     let auth = unsafe { read_stream_auth(auth) }.map(StreamAuthOwner);
     ffi_guard(result, ptr::null_mut(), move || {
-        let auth = match auth {
-            Ok(auth) => match unsafe { auth.into_auth() } {
-                Ok(auth) => auth,
-                Err(err) => {
-                    write_result(result, err);
-                    return ptr::null_mut();
-                }
-            },
+        let mut auth_owner = match auth {
+            Ok(auth) => auth,
             Err(msg) => {
                 write_error_code(result, msg, false, input_error_code(auth_is_null));
+                return ptr::null_mut();
+            }
+        };
+        let auth = match unsafe { auth_owner.into_auth() } {
+            Ok(auth) => auth,
+            Err(err) => {
+                write_result(result, err);
                 return ptr::null_mut();
             }
         };
@@ -630,6 +631,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth(
                 };
             let options =
                 unsafe { read_stream_configuration_options(options) }.map_err(CResult::error)?;
+            drop(auth_owner);
             build_stream_from_parts(&sdk_ref, table_name, descriptor, auth, options)
                 .await
                 .map_err(CResult::error)
@@ -669,16 +671,17 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
     let auth_is_null = auth.is_null();
     let auth = unsafe { read_stream_auth(auth) }.map(StreamAuthOwner);
     ffi_guard(result, false, move || {
-        let auth = match auth {
-            Ok(auth) => match unsafe { auth.into_auth() } {
-                Ok(auth) => auth,
-                Err(err) => {
-                    write_result(result, err);
-                    return false;
-                }
-            },
+        let mut auth_owner = match auth {
+            Ok(auth) => auth,
             Err(msg) => {
                 write_error_code(result, msg, false, input_error_code(auth_is_null));
+                return false;
+            }
+        };
+        let auth = match unsafe { auth_owner.into_auth() } {
+            Ok(auth) => auth,
+            Err(err) => {
+                write_result(result, err);
                 return false;
             }
         };
@@ -716,6 +719,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
                 return false;
             }
         };
+        drop(auth_owner);
         let callback_user_data = SendPtr::new(callback_user_data);
         // Written before the spawn: the callback can run on a runtime thread
         // before this function returns, and the caller may release `result` in it.
