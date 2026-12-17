@@ -9,8 +9,8 @@ use crate::async_bridge::{create_completable_future, spawn_and_complete_void};
 use crate::class_cache::{as_jclass, get_class_cache};
 use crate::errors::{guard, guard_or, throw_from_zerobus_error, throw_zerobus_exception};
 use crate::runtime::block_on;
-use databricks_zerobus_ingest_sdk::ZerobusStream;
 use databricks_zerobus_ingest_sdk::{EncodedBatch, EncodedRecord, RecordType};
+use databricks_zerobus_ingest_sdk::{StreamStatsReader, ZerobusStream};
 use jni::objects::{JByteArray, JClass, JList, JObject, JValue};
 use jni::sys::{jboolean, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
@@ -37,6 +37,8 @@ pub(crate) fn encoded_record_from(
 /// Native stream handle stored in Java.
 pub struct NativeStreamHandle {
     pub stream: Arc<Mutex<Option<ZerobusStream>>>,
+    /// Reads statistics without the stream lock, which ingest holds while waiting for capacity.
+    pub stats: StreamStatsReader,
     /// Record format, fixed at creation; the ingest paths read it instead of taking it per call.
     pub record_type: RecordType,
     pub client_id: String,
@@ -50,8 +52,10 @@ impl NativeStreamHandle {
         client_id: String,
         client_secret: String,
     ) -> Self {
+        let stats = stream.stats_reader();
         Self {
             stream: Arc::new(Mutex::new(Some(stream))),
+            stats,
             record_type,
             client_id,
             client_secret,
@@ -243,6 +247,20 @@ fn native_ingest_record_offset<'local>(
             )
         })?;
 
+        #[cfg(feature = "test-helpers")]
+        {
+            let future = stream.ingest_record_offset(record);
+            tokio::pin!(future);
+            std::future::poll_fn(|cx| {
+                let result = std::future::Future::poll(future.as_mut(), cx);
+                if result.is_pending() {
+                    crate::test_helper::signal_ingest_pending();
+                }
+                result
+            })
+            .await
+        }
+        #[cfg(not(feature = "test-helpers"))]
         stream.ingest_record_offset(record).await
     });
 
@@ -734,4 +752,30 @@ fn native_get_unacked_batches<'local>(
     }
 
     list
+}
+
+/// Returns a snapshot of the stream's counters. Does not take the stream lock.
+///
+/// # JNI Signature
+/// ```java
+/// private native StreamStats nativeGetStats(long handle);
+/// ```
+pub extern "system" fn Java_com_databricks_zerobus_BaseZerobusStream_nativeGetStats<'local>(
+    env: JNIEnv<'local>,
+    _obj: JObject<'local>,
+    handle: jlong,
+) -> JObject<'local> {
+    guard_or(env, JObject::null(), |mut env| {
+        if handle == 0 {
+            throw_zerobus_exception(&mut env, "Stream handle is closed");
+            return JObject::null();
+        }
+        // Safety: the Java side only passes a non-zero handle while it is not destroyed; stats
+        // reads and destruction are serialized there.
+        let stream_handle = unsafe { NativeStreamHandle::borrow_from_raw(handle) };
+        let snapshot = stream_handle.stats.stats();
+        #[cfg(feature = "test-helpers")]
+        crate::test_helper::park_stats_read();
+        crate::stream_stats::stats_to_java(&mut env, &snapshot)
+    })
 }

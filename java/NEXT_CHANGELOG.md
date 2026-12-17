@@ -12,6 +12,7 @@
   JVM. Native loading prefers the library beside `NativeLoader`, then searches classloader resources
   when it is absent, allowing classes and native resources to live in separate JARs. See the README's
   Shading section.
+- Added `getStats()` to the stream classes (`ZerobusProtoStream`, `ZerobusJsonStream`, `ZerobusAvroStream`, `ZerobusArrowStream` and the deprecated `ZerobusStream`). It returns an immutable `StreamStats` snapshot with the records in flight, the last acknowledged offset, the number of successful reconnects, and the most recent error. It reads in-memory counters and does not wait for ingest or acknowledgment work. See the Stream Statistics section of the README. The last error also exposes the numeric gRPC status code (`getGrpcStatusCode()`, an `OptionalInt`) and the server's `RetryInfo` delay (`getRetryDelay()`, an `Optional<Duration>`), both empty when the error has none, so callers can handle errors without parsing messages. A server close that ends a stream with recovery off is now recorded as the last error.
 
 ### Bug Fixes
 
@@ -54,13 +55,12 @@
 
 - Added a testing-only `nativeCreateNoTls` JNI export (plaintext, behind the JNI
   `testing` feature), reached only by the conformance harness via the
-  package-private `ZerobusSdk.forTestingNoTls`. The native ABI version is now 5;
-  release a `jni/v*` build from this source before the next Java release.
+  package-private `ZerobusSdk.forTestingNoTls`.
 - JNI native methods are registered at library load time for the package containing the Java SDK.
-  The ABI version is now 6; release a matching `jni/v*` build from this source before the next
-  Java release. The bundled library already matches. If you provide `libzerobus_jni` through
-  `java.library.path`, replace it with the matching JNI build, or remove it so the SDK loads the
-  bundled one.
+- The native ABI version is now 8 for stream statistics. Release a matching `jni/v*` build from
+  this source before the next Java release. The bundled library already matches. If you provide
+  `libzerobus_jni` through `java.library.path`, replace it with the matching JNI build, or remove it
+  so the SDK loads the bundled one.
 
 ### Breaking Changes
 
