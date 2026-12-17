@@ -362,10 +362,6 @@ import (
 	"unsafe"
 )
 
-// cResult lets a cgo file whose preamble does not declare CResult (pat.go)
-// hold one and pass it to the FFI as an opaque pointer.
-type cResult = C.CResult
-
 // expectedFfiAbiVersion is the ABI version this SDK is built against; it must
 // match the ZEROBUS_FFI_ABI_VERSION define in zerobus.h.
 const expectedFfiAbiVersion = uint32(4)
