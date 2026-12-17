@@ -112,7 +112,8 @@ type MultiplexedAckCallback interface {
 // error notifications on a multiplexed stream. It is an alternative to
 // blocking on Flush or WaitForMessageID; both may be used together.
 //
-// It is only valid with CreateMultiplexedStream. CreateStream and
+// It is only valid with CreateMultiplexedStream. CreateStream,
+// CreateStreamWithPersonalAccessToken (zerobus_pat build tag), and
 // CreateStreamWithProvider reject it with a non-retryable error.
 //
 // Multiplexed streams are a Beta API.

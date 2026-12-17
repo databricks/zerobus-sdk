@@ -563,6 +563,27 @@ func TestCreateMultiplexedStreamReturnsLowestIndexLaneError(t *testing.T) {
 	}
 }
 
+// Each lane retries its own first open with the WithCreateRetries budget.
+func TestCreateMultiplexedStreamCreateRetriesPerLane(t *testing.T) {
+	srv := &echoServer{openErr: status.Error(codes.Unavailable, "try again")}
+	sdk := newMuxSDK(t, srv)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	mux, err := sdk.CreateMultiplexedStream(ctx, muxTable, zerobus.Headers(muxHeaders()), 2,
+		zerobus.WithJSON(), noMuxJitter, zerobus.WithRecovery(zerobus.RecoveryDisabled),
+		zerobus.WithCreateRetries(1), zerobus.WithRecoveryBackoff(time.Millisecond))
+	if err == nil {
+		_ = mux.Close()
+		t.Fatal("CreateMultiplexedStream succeeded, want the refused first open")
+	}
+	if !zerobus.Retryable(err) || status.Code(err) != codes.Unavailable {
+		t.Fatalf("error = %v, want retryable Unavailable", err)
+	}
+	if got := srv.createCount.Load(); got != 4 {
+		t.Errorf("open attempts = %d, want 4 (2 lanes x 2)", got)
+	}
+}
+
 func TestCreateMultiplexedStreamJitterPerLane(t *testing.T) {
 	sdk := newMuxSDK(t, &echoServer{streamID: "mux-jitter"})
 	for _, tc := range []struct {

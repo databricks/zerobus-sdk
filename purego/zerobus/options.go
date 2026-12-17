@@ -92,7 +92,6 @@ const (
 type AckCallback = stream.AckCallback
 
 // StreamOption configures a stream created with CreateStream,
-// StreamOption configures a stream created with CreateStream,
 // CreateStreamWithPersonalAccessToken (zerobus_pat build tag),
 // CreateStreamWithProvider, or CreateMultiplexedStream. Record type, recovery
 // behavior, buffering limits, and the ack callback are all set through these
