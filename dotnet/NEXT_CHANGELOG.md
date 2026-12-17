@@ -64,6 +64,14 @@
   Rust 1.88 (breaking for older toolchains); upgrade Rust before building. A
   library without the feature raises a non-retryable `ZerobusException`. See
   `examples/AvroBatch`.
+- Added Arrow Flight streams with IPC schema and batch support, cancellation,
+  `TimeSpan` options, flush, close, and unacknowledged batch snapshots.
+
+- Added `ArrowExtensions` for Apache Arrow schemas and `RecordBatch` values.
+  Supported column layouts use the Arrow C Data interface.
+
+- Added synchronous and asynchronous Arrow stream recreation with replay of
+  unacknowledged batches.
 
 ### Deprecations
 
@@ -200,6 +208,8 @@
 
 - Native build paths enable `pat-auth,avro`. `build_native.sh` always invokes
   Cargo; `--force` remains accepted but has no effect.
+
+- Added internal Arrow Flight native bindings, including async, C Data, and recreation calls.
 
 ### API Changes
 

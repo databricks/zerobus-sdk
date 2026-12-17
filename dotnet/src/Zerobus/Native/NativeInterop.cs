@@ -11,7 +11,7 @@ namespace Databricks.Zerobus.Native;
 /// Provides safe, managed wrappers around the raw P/Invoke layer.
 /// All methods convert <see cref="CResult"/> errors into <see cref="ZerobusException"/>.
 /// </summary>
-internal static class NativeInterop
+internal static partial class NativeInterop
 {
     private const int StackAllocThresholdBytes = 4096;
     internal const string MissingAvroFeatureMessage = "The native Zerobus library was built without the 'avro' feature. Rebuild it with --features avro to use Avro streams.";
