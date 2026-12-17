@@ -213,10 +213,10 @@ type NativeVariantModule = typeof import('./index')
 type VariantPresent<M> = M extends { encodeVariantJson: (...args: never) => unknown } ? true : false
 type NativeVariantEncoding<M> = M extends { encodeVariantJson: (...args: never) => infer R } ? R : never
 type VariantColumnBuilder<M> = VariantPresent<M> extends true
-  ? (jsons: ReadonlyArray<string | null | undefined>, arrowModule?: ArrowModuleLike) => VariantColumnLike
+  ? (jsons: ReadonlyArray<string | null | undefined>, arrowModule: ArrowModuleLike) => VariantColumnLike
   : unknown
 type VariantTypeHelper<M> = VariantPresent<M> extends true
-  ? (arrowModule?: ArrowModuleLike) => VariantStructTypeLike
+  ? (arrowModule: ArrowModuleLike) => VariantStructTypeLike
   : unknown
 type VariantJsonEncoder<M> = VariantPresent<M> extends true
   ? (jsons: ReadonlyArray<string | null | undefined>) => NativeVariantEncoding<M>
@@ -236,16 +236,16 @@ export declare const encodeVariantJson: VariantJsonEncoder<NativeVariantModule>
  * Builds a ready apache-arrow column for a Delta VARIANT field: a Vector of
  * `Struct<metadata: Binary, value: Binary>` with non-nullable children, whose struct
  * validity marks a JS null or undefined row as a SQL NULL. A variant null is the JSON
- * text `"null"`. Each entry must already be JSON text (call `JSON.stringify` yourself);
+ * text `null` (the JS string `'null'`). Each entry must already be JSON text (call `JSON.stringify` yourself);
  * invalid JSON throws an InvalidArg error naming the row index. Fractions become
  * doubles, never decimals (unlike Databricks SQL `parse_json`); integers outside the
  * signed 64-bit range become doubles, and duplicate JSON object keys are last-wins.
  *
- * The column is built with the SDK's apache-arrow copy. If your code imports apache-arrow
- * (an ESM build is a separate module copy from this SDK's `require`), pass your module as
- * `arrowModule` so the column can be combined with your own `makeData` and `RecordBatch`;
- * a column from a different copy produces a malformed batch IPC, which the server reports
- * as arrow-rs "refers to node not found in schema". Cast `data[0]` to your arrow `Data`
+ * Pass your apache-arrow module as `arrowModule` (`import * as arrow from 'apache-arrow'`).
+ * The column must come from the same module copy as the `makeData` and `RecordBatch` it goes
+ * into; a column from a different copy (an ESM import is separate from a CommonJS `require`)
+ * produces a malformed batch IPC, which the server reports as arrow-rs "refers to node not
+ * found in schema". Cast `data[0]` to your arrow `Data`
  * type when passing it as a child of `makeData`. Only present when the native binding is
  * built with the `variant` Cargo feature.
  */
@@ -254,7 +254,7 @@ export declare const buildVariantColumn: VariantColumnBuilder<NativeVariantModul
 /**
  * The exact `Struct<metadata: Binary, value: Binary>` DataType for a VARIANT field, so the
  * non-nullable child layout always matches the server's rules. Pass the same `arrowModule`
- * as {@link buildVariantColumn} when your schema must come from your apache-arrow copy.
+ * as {@link buildVariantColumn}.
  * Only present when the native binding is built with the `variant` Cargo feature.
  */
 export declare const variantStructType: VariantTypeHelper<NativeVariantModule>

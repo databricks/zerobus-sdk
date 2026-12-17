@@ -2296,7 +2296,7 @@ pub struct VariantJsonEncoding {
 /// This is the native layer behind `buildVariantColumn`; call it directly only to build
 /// variant columns with your own apache-arrow code. Each entry is JSON text (as produced
 /// by `JSON.stringify`) or null/undefined for a SQL NULL. A variant null is the JSON text
-/// `"null"`. All rows are encoded in one call so a batch crosses the FFI boundary once.
+/// `null` (the JS string `'null'`). All rows are encoded in one call so a batch crosses the FFI boundary once.
 /// The call runs synchronously on the JS thread: roughly 2.4 µs per row for small
 /// objects and 49 µs per row for 2.5 KB objects.
 ///

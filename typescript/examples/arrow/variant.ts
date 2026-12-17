@@ -9,8 +9,8 @@ const CLIENT_ID = requiredEnv('DATABRICKS_CLIENT_ID');
 const CLIENT_SECRET = requiredEnv('DATABRICKS_CLIENT_SECRET');
 
 // The variant column holds encoded variant bytes built from JSON text. A JS null row is a
-// SQL NULL; a variant null is the JSON text "null". Fractions become doubles, never
-// decimals, and integers outside the signed 64-bit range become doubles.
+// SQL NULL; a variant null is the JSON text null (the JS string 'null'). Fractions become
+// doubles, never decimals, and integers outside the signed 64-bit range become doubles.
 const VARIANT_JSONS = [
     '{"order":{"id":42,"items":["coffee","tea"],"total":4.5}}',
     '[1,2,3]',
@@ -20,7 +20,7 @@ const VARIANT_JSONS = [
     null, // a SQL NULL
 ];
 
-// variantStructType() returns the exact Struct<metadata: Binary, value: Binary> layout the
+// variantStructType(arrow) returns the exact Struct<metadata: Binary, value: Binary> layout the
 // server requires; cast it to your apache-arrow type when declaring the schema field.
 const schema = new arrow.Schema([
     new arrow.Field('device', new arrow.Utf8(), true),

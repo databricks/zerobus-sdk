@@ -63,13 +63,16 @@ try {
       makeData: (props: Record<string, unknown>) => undefined,
     };
     const jsons: ReadonlyArray<string | null> = ['{"a":1}', null];
-    const column: VariantColumnLike = buildVariantColumn(jsons);
-    const withModule: VariantColumnLike = buildVariantColumn(jsons, module);
-    const structType: VariantStructTypeLike = variantStructType();
+    const column: VariantColumnLike = buildVariantColumn(jsons, module);
+    const structType: VariantStructTypeLike = variantStructType(module);
+    // @ts-expect-error buildVariantColumn requires arrowModule.
+    buildVariantColumn(jsons);
+    // @ts-expect-error variantStructType requires arrowModule.
+    variantStructType();
     const encoding: VariantJsonEncoding = encodeVariantJson(jsons);
     const offsets: Int32Array = encoding.metadataOffsets;
     const bitmap: Uint8Array | undefined = encoding.validity;
-    void [column, withModule, structType, encoding, offsets, bitmap];
+    void [column, structType, encoding, offsets, bitmap];
   `;
   // Only valid in builds without the variant feature. Namespace access keeps these
   // non-vacuous: they fail if the helpers are declared or callable.

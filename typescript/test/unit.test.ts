@@ -1029,7 +1029,7 @@ describe('VARIANT columns', () => {
 
     it('builds a Struct<metadata: Binary, value: Binary> column with SQL NULL rows', () => {
         const rows = ['{"a":1}', null, '"null"', '[1,2,{"b":true}]'];
-        const column = buildVariantColumn(rows);
+        const column = buildVariantColumn(rows, arrow);
         assert.strictEqual(column.length, 4);
         assert.strictEqual(column.nullCount, 1);
         assert.strictEqual(column.isValid(0), true);
@@ -1055,12 +1055,12 @@ describe('VARIANT columns', () => {
 
     it('encodes nested JSON and reads it back through IPC', () => {
         const rows = ['{"k":[1,{"x":true},"s"]}', '{"nested":{"deep":{"leaf":3.5}}}'];
-        const column = buildVariantColumn(rows);
+        const column = buildVariantColumn(rows, arrow);
         const expected = encodeVariantJson(rows);
         assert.ok(sameBytes(column.data[0].children[1].values, expected.value));
         const schema = new arrow.Schema([
             new arrow.Field('id', new arrow.Int32(), true),
-            new arrow.Field('v', variantStructType(), true),
+            new arrow.Field('v', variantStructType(arrow), true),
         ]);
         const ids = arrow.vectorFromArray([1, 2], new arrow.Int32());
         const data = arrow.makeData({ type: new arrow.Struct(schema.fields), length: 2, children: [ids.data[0], column.data[0]] });
@@ -1072,7 +1072,7 @@ describe('VARIANT columns', () => {
     });
 
     it('keeps a variant null (JSON text "null") valid and a JS null row invalid', () => {
-        const column = buildVariantColumn(['null', null]);
+        const column = buildVariantColumn(['null', null], arrow);
         assert.strictEqual(column.isValid(0), true);
         assert.strictEqual(column.isValid(1), false);
         const children = column.data[0].children;
@@ -1084,7 +1084,7 @@ describe('VARIANT columns', () => {
 
     it('rejects invalid JSON with an InvalidArg error naming the row index', () => {
         assert.throws(
-            () => buildVariantColumn(['{"a":1}', '{oops']),
+            () => buildVariantColumn(['{"a":1}', '{oops'], arrow),
             (error: any) => {
                 assert.strictEqual(error.code, 'InvalidArg');
                 assert.ok(error.message.startsWith('Invalid JSON at row 1: '), error.message);
@@ -1095,7 +1095,7 @@ describe('VARIANT columns', () => {
 
     it('throws naming the row for entries that are not JSON text or null', () => {
         assert.throws(
-            () => buildVariantColumn(['{"a":1}', 42 as any]),
+            () => buildVariantColumn(['{"a":1}', 42 as any], arrow),
             (error: any) => {
                 assert.ok(error instanceof TypeError);
                 assert.strictEqual(
@@ -1107,19 +1107,21 @@ describe('VARIANT columns', () => {
         );
     });
 
-    it('rejects an arrowModule that is not an apache-arrow module', () => {
-        assert.throws(
-            () => buildVariantColumn(['{}'], {}),
-            (error: any) => {
-                assert.ok(error instanceof TypeError);
-                assert.strictEqual(
-                    error.message,
-                    'arrowModule must be an apache-arrow module: pass `import * as arrow from "apache-arrow"`'
-                );
-                return true;
-            }
-        );
-        assert.throws(() => variantStructType({} as any), /arrowModule must be an apache-arrow module/);
+    it('rejects a missing arrowModule or one that is not an apache-arrow module', () => {
+        for (const arrowModule of [undefined, {}]) {
+            assert.throws(
+                () => buildVariantColumn(['{}'], arrowModule as any),
+                (error: any) => {
+                    assert.ok(error instanceof TypeError);
+                    assert.strictEqual(
+                        error.message,
+                        'arrowModule must be an apache-arrow module: pass `import * as arrow from "apache-arrow"`'
+                    );
+                    return true;
+                }
+            );
+            assert.throws(() => variantStructType(arrowModule as any), /arrowModule must be an apache-arrow module/);
+        }
     });
 
     it('combines with a RecordBatch from a separate ESM apache-arrow copy', async () => {
@@ -1182,7 +1184,7 @@ describe('VARIANT columns', () => {
         assert.deepStrictEqual(ipc, pureIpc);
     });
 
-    it('reports a missing apache-arrow peer for the variant helpers', () => {
+    it('needs no apache-arrow peer for the variant helpers', () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zerobus-variant-peer-'));
         try {
             for (const file of ['wrapper.js', 'avro.js', 'index.js']) {
@@ -1195,10 +1197,9 @@ describe('VARIANT columns', () => {
                 const wrapper = require('./wrapper');
                 const assert = require('node:assert');
                 assert.equal(typeof wrapper.encodeVariantJson, 'function');
-                assert.throws(() => wrapper.variantStructType(),
-                    { message: 'Building a variant type requires the optional apache-arrow package; install apache-arrow' });
-                assert.throws(() => wrapper.buildVariantColumn(['{}']),
-                    { message: 'Building a variant column requires the optional apache-arrow package; install apache-arrow' });
+                assert.throws(() => require('apache-arrow'), { code: 'MODULE_NOT_FOUND' });
+                assert.throws(() => wrapper.variantStructType(), /arrowModule must be an apache-arrow module/);
+                assert.throws(() => wrapper.buildVariantColumn(['{}']), /arrowModule must be an apache-arrow module/);
                 const encoding = wrapper.encodeVariantJson(['1']);
                 assert.equal(encoding.nullCount, 0);
                 assert.equal(encoding.validity, undefined);

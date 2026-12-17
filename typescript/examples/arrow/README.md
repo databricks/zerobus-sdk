@@ -28,7 +28,7 @@ const schema = new arrow.Schema([
 
 // Each entry is JSON text (call JSON.stringify yourself), or null for a SQL NULL.
 // Pass your apache-arrow module so the column combines with your own makeData/RecordBatch.
-const event = buildVariantColumn(['{"order":{"id":42,"total":4.5}}', null, '"null"'], arrow);
+const event = buildVariantColumn(['{"order":{"id":42,"total":4.5}}', null, 'null'], arrow);
 const data = arrow.makeData({
     type: new arrow.Struct(schema.fields),
     length: 3,
@@ -36,7 +36,8 @@ const data = arrow.makeData({
 });
 ```
 
-A JS null row is a SQL NULL; a variant null is the JSON text `"null"`. Fractions become
+A JS null row is a SQL NULL; a variant null is the JSON text `null` (the JS string
+`'null'`). Fractions become
 doubles, never decimals (unlike Databricks SQL `parse_json`); integers outside the signed
 64-bit range become doubles, and duplicate JSON object keys are last-wins. The call runs
 synchronously on the JS thread (roughly 2.4 µs per row for small objects, 49 µs per row

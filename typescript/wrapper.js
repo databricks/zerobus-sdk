@@ -210,7 +210,7 @@ if (typeof native.encodeVariantJson === 'function') {
   }
 
   function variantStructType(arrowModule) {
-    const arrow = arrowModule ? requireArrowModule(arrowModule) : requireArrow('Building a variant type');
+    const arrow = requireArrowModule(arrowModule);
     return new arrow.Struct(variantStructFields(arrow));
   }
 
@@ -223,7 +223,7 @@ if (typeof native.encodeVariantJson === 'function') {
         );
       }
     }
-    const arrow = arrowModule ? requireArrowModule(arrowModule) : requireArrow('Building a variant column');
+    const arrow = requireArrowModule(arrowModule);
     const encoding = native.encodeVariantJson(jsons);
     const length = encoding.metadataOffsets.length - 1;
     const data = arrow.makeData({
