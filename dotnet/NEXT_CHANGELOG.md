@@ -1,6 +1,6 @@
 # NEXT CHANGELOG
 
-## Release v0.2.0
+## Release v1.0.0
 
 ### Breaking Changes
 
@@ -49,6 +49,9 @@
   cache using `TokenCacheEnabled` and `TokenRefreshBuffer` on the SDK builder.
   Credentials containing NUL now fail validation before marshalling.
 
+
+- The NuGet package now includes macOS native libraries (`osx-x64` and
+  `osx-arm64`), so macOS is supported without a source build.
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
@@ -224,6 +227,9 @@
 
 ### Documentation
 
+- Documented proxy variables, the .NET 10 recommendation and supported
+  platforms. Added an integration test for gRPC proxy selection and bypass.
+
 - Corrected installation and source-build prerequisites, separated JSON and
   protobuf stream examples, and added a runnable generated-message example.
 - Documented the asynchronous ingestion model across the README, XML docs, and
@@ -240,6 +246,13 @@
   URLs.
 
 ### Internal Changes
+
+- The examples and package smoke test target .NET 10. The package still includes
+  a .NET 8 build for compatibility. CI runs tests on both target frameworks.
+- Windows source builds and tests now use the same MSVC target as the NuGet
+  package. Install the MSVC C++ build tools and Rust's MSVC target on Windows.
+- Building an example or a single .NET 10 target now builds and copies the
+  native library even on a fresh checkout.
 
 - Updated the result and headers mirrors for native ABI 5; no API or behavior
   change.

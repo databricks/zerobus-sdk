@@ -9,9 +9,14 @@ This document covers .NET-specific development setup and workflow.
 ### Prerequisites
 
 - Git
-- .NET SDK 10.0 or higher (the projects target both .NET 8 and .NET 10)
-- Rust toolchain (`cargo`) - [Install Rust](https://rustup.rs/)
-- Bash shell (used by `build_native.sh`)
+- .NET 10 SDK for development and examples. The SDK and tests also target
+  `net8.0` for compatibility. Install the .NET 8 SDK alongside .NET 10 to run
+  the full test suite, or select `-f net10.0` on a test project.
+- [Rust](https://rustup.rs/) 1.88 or newer with Cargo
+- Bash for `build_native.sh` and Make for the commands below
+- On Windows x64, install Git Bash, Visual Studio C++ Build Tools with the
+  Windows SDK, and the `x86_64-pc-windows-msvc` Rust target.
+- On macOS, install Xcode Command Line Tools.
 
 ### Setting Up Your Development Environment
 
@@ -126,7 +131,7 @@ When making FFI-related changes:
 
 ## NuGet lock files
 
-Direct package versions live in `Directory.Packages.props`. The full restore graph (including transitives) is pinned in `packages.lock.json` next to each project that restores NuGet packages (the SDK, tests, and the Protobuf example). JSON examples have no package references and do not use lock files. CI restore runs in locked mode and fails if those files are stale.
+Direct package versions live in `Directory.Packages.props`. The full restore graph (including transitives) is pinned in `packages.lock.json` next to each project that restores NuGet packages (the SDK, unit and integration tests, and the Avro and Protobuf examples). JSON examples have no package references and do not use lock files. CI restore runs in locked mode and fails if those files are stale.
 
 After changing a version in `Directory.Packages.props`, regenerate the lock files:
 
@@ -136,15 +141,48 @@ dotnet restore
 
 Commit the updated `packages.lock.json` files with the version change.
 
+## Validating the NuGet package
+
+Keep `PackageVersion` (derived from `Version` in the SDK project) aligned with
+the release header in `NEXT_CHANGELOG.md`. After release prep moves the notes
+to `CHANGELOG.md` and leaves an empty template, the last released version applies.
+
+```bash
+bash scripts/check-version.sh
+dotnet pack src/Zerobus/Zerobus.csproj -c Release -o ./packages
+bash scripts/test-package.sh
+```
+
+The smoke test uses an isolated NuGet cache and a separate .NET 10 consumer.
+The consumer references the freshly packed SDK by version and therefore stays
+outside the solution and its locked restore. It builds an SDK without credentials.
+
+### Preparing macOS artifacts
+
+The protected runners build Linux and Windows binaries. The macOS linker also
+needs Apple frameworks, so prepare both macOS libraries on matching Macs.
+
+1. Check out the release commit on both Intel and Apple Silicon, using a native
+   .NET SDK and Rust toolchain on each.
+2. From `dotnet/` run `bash scripts/prepare-macos.sh` on each machine. It builds
+   with PAT and Avro, sets the dylib install name, applies an ad hoc signature,
+   verifies the signature, runs unit tests, then runs the NuGet smoke test.
+3. Attach `packages/libzerobus_ffi-osx-x64.dylib` and
+   `packages/libzerobus_ffi-osx-arm64.dylib` to a GitHub Release tagged at that
+   commit. Supply the tag as `macos-binaries-release` in **Build .NET SDK**.
+   The workflow verifies all seven libraries in the package, their
+   architectures and the symbols used by the .NET binding.
+
 ## Continuous Integration
 
 All pull requests must pass CI checks.
 
 Typical checks include:
 
-- **formatting**: `dotnet format` and `cargo fmt`
-- **lint**: Rust lint (`cargo clippy`)
-- **test**: .NET and Rust test suites
+- Formatting via `dotnet format` and `cargo fmt`
+- Rust tests and both .NET targets on Linux x64 and Windows x64
+- NuGet consumer smoke tests on Linux x64, Windows x64 and Linux arm64 under QEMU
+- Package version and changelog agreement
 
 You can view CI results in the GitHub Actions tab of your pull request.
 

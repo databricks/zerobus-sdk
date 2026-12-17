@@ -74,7 +74,7 @@ case "$OS" in
             exit 1
         fi
         RIDS=("win-x64")
-        RUST_TARGETS=("x86_64-pc-windows-gnu")
+        RUST_TARGETS=("x86_64-pc-windows-msvc")
         LIB_NAME="zerobus_ffi.dll"
         ;;
     *)
@@ -142,7 +142,15 @@ build_target() {
     fi
 
     mkdir -p "$target_dir"
-    cp "$cargo_out" "$target_path"
+    # Frameworks can build in parallel. Never expose a partially copied library.
+    local staged="$target_path.$$.tmp"
+    cp "$cargo_out" "$staged"
+    if [[ "$OS" == Darwin ]]; then
+        install_name_tool -id "@rpath/$LIB_NAME" "$staged"
+        codesign --force --sign - "$staged"
+        codesign --verify "$staged"
+    fi
+    mv -f "$staged" "$target_path"
 }
 
 for i in "${!RIDS[@]}"; do
