@@ -214,15 +214,27 @@ if (typeof native.encodeVariantJson === 'function') {
     return new arrow.Struct(variantStructFields(arrow));
   }
 
-  function buildVariantColumn(jsons, arrowModule) {
+  function checkJsonRows(jsons, name) {
+    if (!Array.isArray(jsons)) {
+      throw new TypeError(`${name} expects an array of JSON texts, got ${typeof jsons}`);
+    }
     for (let i = 0; i < jsons.length; i++) {
       const json = jsons[i];
       if (json !== null && json !== undefined && typeof json !== 'string') {
         throw new TypeError(
-          `buildVariantColumn expects JSON text (use JSON.stringify) or null at row ${i}, got ${typeof json}`
+          `${name} expects JSON text (use JSON.stringify) or null at row ${i}, got ${typeof json}`
         );
       }
     }
+  }
+
+  function encodeVariantJson(jsons) {
+    checkJsonRows(jsons, 'encodeVariantJson');
+    return native.encodeVariantJson(jsons);
+  }
+
+  function buildVariantColumn(jsons, arrowModule) {
+    checkJsonRows(jsons, 'buildVariantColumn');
     const arrow = requireArrowModule(arrowModule);
     const encoding = native.encodeVariantJson(jsons);
     const length = encoding.metadataOffsets.length - 1;
@@ -239,7 +251,7 @@ if (typeof native.encodeVariantJson === 'function') {
     return new arrow.Vector([data]);
   }
 
-  module.exports.encodeVariantJson = native.encodeVariantJson;
+  module.exports.encodeVariantJson = encodeVariantJson;
   module.exports.variantStructType = variantStructType;
   module.exports.buildVariantColumn = buildVariantColumn;
 }

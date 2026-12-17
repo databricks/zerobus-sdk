@@ -1094,17 +1094,19 @@ describe('VARIANT columns', () => {
     });
 
     it('throws naming the row for entries that are not JSON text or null', () => {
-        assert.throws(
-            () => buildVariantColumn(['{"a":1}', 42 as any], arrow),
-            (error: any) => {
-                assert.ok(error instanceof TypeError);
-                assert.strictEqual(
-                    error.message,
-                    'buildVariantColumn expects JSON text (use JSON.stringify) or null at row 1, got number'
-                );
-                return true;
-            }
-        );
+        for (const [name, call] of [
+            ['buildVariantColumn', (jsons: any) => buildVariantColumn(jsons, arrow)],
+            ['encodeVariantJson', (jsons: any) => encodeVariantJson(jsons)],
+        ] as const) {
+            assert.throws(() => call(['{"a":1}', 42]), {
+                name: 'TypeError',
+                message: `${name} expects JSON text (use JSON.stringify) or null at row 1, got number`,
+            });
+            assert.throws(() => call('{"a":1}'), {
+                name: 'TypeError',
+                message: `${name} expects an array of JSON texts, got string`,
+            });
+        }
     });
 
     it('rejects a missing arrowModule or one that is not an apache-arrow module', () => {

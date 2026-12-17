@@ -2524,4 +2524,65 @@ mod variant_tests {
             }
         }
     }
+
+    #[test]
+    fn integers_take_the_narrowest_type_and_fractions_become_doubles() {
+        let rows = [
+            "127",
+            "128",
+            "-129",
+            "32768",
+            "2147483648",
+            "9223372036854775807",
+            "9223372036854775808",
+            "1.0",
+            "1e2",
+        ];
+        let encoding =
+            variant_json_encoding(rows.iter().map(|r| Some(r.to_string())).collect()).unwrap();
+        let decoded: Vec<Variant> = (0..rows.len())
+            .map(|row| {
+                let metadata = row_slice(&encoding.metadata, &encoding.metadata_offsets, row);
+                let value = row_slice(&encoding.value, &encoding.value_offsets, row);
+                Variant::try_new(metadata, value).unwrap()
+            })
+            .collect();
+        assert_eq!(
+            decoded,
+            [
+                Variant::Int8(127),
+                Variant::Int16(128),
+                Variant::Int16(-129),
+                Variant::Int32(32768),
+                Variant::Int64(2_147_483_648),
+                Variant::Int64(i64::MAX),
+                Variant::Double(9_223_372_036_854_775_808.0),
+                Variant::Double(1.0),
+                Variant::Double(100.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicate_object_keys_keep_the_last_value() {
+        let encoding = variant_json_encoding(vec![Some(r#"{"a":1,"a":2}"#.to_string())]).unwrap();
+        let Variant::Object(object) =
+            Variant::try_new(&encoding.metadata, &encoding.value).unwrap()
+        else {
+            panic!("expected an object");
+        };
+        assert_eq!(object.len(), 1);
+        assert_eq!(object.get("a"), Some(Variant::Int8(2)));
+    }
+
+    #[test]
+    fn offsets_stop_at_the_int32_limit() {
+        assert_eq!(next_offset(i32::MAX - 1, 1, 0).unwrap(), i32::MAX);
+        let error = next_offset(i32::MAX, 1, 7).unwrap_err();
+        assert_eq!(error.status, Status::InvalidArg);
+        assert_eq!(
+            error.reason,
+            "Variant column at row 7 exceeds the Int32 Arrow offset limit of 2 GiB"
+        );
+    }
 }

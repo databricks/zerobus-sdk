@@ -227,7 +227,8 @@ type VariantJsonEncoder<M> = VariantPresent<M> extends true
  * concatenated bytes with Int32Array row offsets, a validity bitmap, and a null count.
  * Runs synchronously on the JS thread (roughly 2.4 µs per row for small objects, 49 µs
  * per row for 2.5 KB objects). See the native `encodeVariantJson` declaration for the
- * byte layout and number semantics. Only present when the native binding is built with
+ * byte layout and number semantics. Throws a TypeError naming the row for an entry that is
+ * not a string, null or undefined. Only present when the native binding is built with
  * the `variant` Cargo feature (`npm run build:variant`; published packages include it).
  */
 export declare const encodeVariantJson: VariantJsonEncoder<NativeVariantModule>
