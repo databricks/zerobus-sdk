@@ -73,7 +73,7 @@ impl<T> SendPtr<T> {
 // The pointee's lifetime and synchronization remain the caller's contract.
 unsafe impl<T> Send for SendPtr<T> {}
 
-enum StreamCreateAuth {
+pub(crate) enum StreamCreateAuth {
     OAuth {
         client_id: String,
         client_secret: String,
@@ -98,7 +98,7 @@ enum StreamCreateAuth {
 
 // This owner is created immediately after the sized read, before `ffi_guard`
 // checks the result buffer. Providers take the free hook when constructed.
-struct StreamAuthOwner(CStreamAuth);
+pub(crate) struct StreamAuthOwner(CStreamAuth);
 
 fn free_stream_auth_user_data(free: HeadersProviderFreeCallback, user_data: *mut std::ffi::c_void) {
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| free(user_data))).is_err() {
@@ -115,7 +115,7 @@ impl Drop for StreamAuthOwner {
 }
 
 impl StreamAuthOwner {
-    unsafe fn read(auth: *const CStreamAuth) -> Result<Self, &'static str> {
+    pub(crate) unsafe fn read(auth: *const CStreamAuth) -> Result<Self, &'static str> {
         match read_stream_auth(auth) {
             Ok(auth) => Ok(Self(auth)),
             Err(error) => {
@@ -218,6 +218,32 @@ impl StreamAuthOwner {
             _ => Err(invalid(
                 "CStreamAuth kind is not a CStreamAuthKind this library supports",
             )),
+        }
+    }
+}
+
+pub(crate) unsafe fn begin_stream_auth(
+    auth: Result<StreamAuthOwner, &'static str>,
+    auth_is_null: bool,
+    result: *mut CResult,
+    reject: impl FnOnce(&CStreamAuth) -> Option<&'static str>,
+) -> Option<(StreamAuthOwner, StreamCreateAuth)> {
+    let mut owner = match auth {
+        Ok(auth) => auth,
+        Err(msg) => {
+            write_error_code(result, msg, false, input_error_code(auth_is_null));
+            return None;
+        }
+    };
+    if let Some(msg) = reject(&owner.0) {
+        write_invalid_argument(result, msg, false);
+        return None;
+    }
+    match owner.prepare_auth() {
+        Ok(auth) => Some((owner, auth)),
+        Err(err) => {
+            write_result(result, err);
+            None
         }
     }
 }
@@ -627,20 +653,11 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth(
     let auth_is_null = auth.is_null();
     let auth = unsafe { StreamAuthOwner::read(auth) };
     ffi_guard(result, ptr::null_mut(), move || {
-        let mut auth_owner = match auth {
-            Ok(auth) => auth,
-            Err(msg) => {
-                write_error_code(result, msg, false, input_error_code(auth_is_null));
-                return ptr::null_mut();
-            }
-        };
-        let auth = match unsafe { auth_owner.prepare_auth() } {
-            Ok(auth) => auth,
-            Err(err) => {
-                write_result(result, err);
-                return ptr::null_mut();
-            }
-        };
+        let (auth_owner, auth) =
+            match unsafe { begin_stream_auth(auth, auth_is_null, result, |_| None) } {
+                Some(auth) => auth,
+                None => return ptr::null_mut(),
+            };
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
@@ -703,20 +720,11 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
     let auth_is_null = auth.is_null();
     let auth = unsafe { StreamAuthOwner::read(auth) };
     ffi_guard(result, false, move || {
-        let mut auth_owner = match auth {
-            Ok(auth) => auth,
-            Err(msg) => {
-                write_error_code(result, msg, false, input_error_code(auth_is_null));
-                return false;
-            }
-        };
-        let auth = match unsafe { auth_owner.prepare_auth() } {
-            Ok(auth) => auth,
-            Err(err) => {
-                write_result(result, err);
-                return false;
-            }
-        };
+        let (auth_owner, auth) =
+            match unsafe { begin_stream_auth(auth, auth_is_null, result, |_| None) } {
+                Some(auth) => auth,
+                None => return false,
+            };
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
