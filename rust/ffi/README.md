@@ -238,8 +238,9 @@ the SDK retries it when recovery is enabled. A message from
 
 External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
 (or the Arrow equivalent), or `CStreamAuthKind_FEDERATED` with
-`zerobus_sdk_create_stream_with_auth` or its `_async` variant. Its token callback
-fills a zeroed `CIdpToken` output
+`zerobus_sdk_create_stream_with_auth`, its `_async` variant, or
+`zerobus_sdk_create_arrow_stream_with_auth`. Its token callback fills a zeroed
+`CIdpToken` output
 buffer. The SDK sets `struct_size` to the buffer size. Write only complete
 fields that fit, and set `struct_size` to the size written, at most the supplied
 size; leaving it unchanged means the full buffer was written. The minimum is the

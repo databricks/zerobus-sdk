@@ -1678,10 +1678,14 @@ bool zerobus_get_default_config(struct CStreamConfigurationOptions *out);
 
 /**
  * Creates an Arrow Flight stream using `auth`. `schema_ipc_bytes` must encode
- * an IPC stream with only a schema. PAT is not supported for Arrow streams and
- * fails with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`; its `user_data` is still freed. See
- * `CStreamAuth` for ownership. The SDK handle must be valid during this
- * call; free must not race it. Non-null input pointers must be valid.
+ * an IPC stream with only a schema. PAT is not supported for Arrow streams.
+ * A PAT auth fails with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`; its
+ * `user_data` is still freed. See `CStreamAuth` for ownership. The SDK handle
+ * must be valid during this call; free must not race it. Non-null input pointers
+ * must be valid.
+ *
+ * Returns NULL on error; see `result`. Free the handle with
+ * `zerobus_arrow_stream_free`.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream_with_auth(struct CZerobusSdk *sdk,
                                                                const char *table_name,
