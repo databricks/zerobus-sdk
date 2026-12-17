@@ -106,6 +106,69 @@ stream fails, `Close()` can return before pending callbacks run: they may still 
 from `Flush()` and `GetUnackedRecords()` as the source of truth for which records failed. See
 [`examples/JsonAckCallback/`](examples/JsonAckCallback/).
 
+## Observability
+
+Call `stream.GetStats()` to read the local state of a JSON, protobuf, Avro, or
+Arrow stream. The call returns immediately and leaves errors and queued records
+intact. `LastAcknowledgedOffset` is null until the first full batch is acknowledged.
+`LastError` is a `ZerobusException` retained across successful reconnects. Check
+`LastErrorTimestamp` and `LastErrorRetryDelay` for its UTC time and any retry
+delay the server suggested. A snapshot can span concurrent updates.
+
+```csharp
+var stats = stream.GetStats();
+Console.WriteLine($"{stats.RecordsInFlight} records pending, {stats.Reconnects} reconnects");
+if (stats.LastError is { } error)
+    Console.WriteLine($"{stats.LastErrorTimestamp:u} {error.ErrorCode}");
+```
+
+### Application logging
+
+Pass your application's `Microsoft.Extensions.Logging.ILoggerFactory` to the builder.
+The SDK uses the `Databricks.Zerobus` category and preserves the Rust target in
+the structured `Target` field.
+
+```csharp
+using var sdk = ZerobusSdk.CreateBuilder()
+    .Endpoint(serverEndpoint)
+    .UnityCatalogUrl(workspaceUrl)
+    .LoggerFactory(loggerFactory)
+    .Build();
+```
+
+The native logger is process-wide. It also receives logs from SDK instances
+created without a factory. Use the same factory for all active registrations.
+Registering a different one throws `InvalidOperationException`. The first
+registration sets the minimum native log level from the factory's filter.
+Keep the factory alive until all registered SDKs are disposed. The SDK leaves
+factory disposal to you and restores stderr after the last registration ends.
+
+A background reader delivers events. A slow provider can cause events to be
+dropped when the 1,024-entry queue fills. Disposal does not wait for the logger.
+Avoid writing logs back into the same ingestion stream.
+
+### Metrics
+
+Subscribe to the `Databricks.Zerobus` meter with a `System.Diagnostics.Metrics`
+listener or OpenTelemetry before creating streams. Once enabled for a stream,
+collection stays active for subsequent streams in the process. Already-open
+streams are excluded. All instruments are process-wide and have no table labels.
+
+| Instrument | Meaning |
+| --- | --- |
+| `zerobus.records.sent` | Records accepted for sending |
+| `zerobus.bytes.sent` | Payload bytes accepted for sending |
+| `zerobus.records.acknowledged` | Acknowledged records |
+| `zerobus.bytes.acknowledged` | Acknowledged payload bytes |
+| `zerobus.records.in_flight` | Gauge of records awaiting acknowledgement |
+| `zerobus.reconnects` | Successful automatic reconnects |
+| `zerobus.errors` | Updates to streams' last errors, which can include multiple reports of one failure |
+
+Counters exclude automatic replays. Explicit stream recreation counts as a new
+stream. Byte counts use encoded record sizes for gRPC and estimated buffer sizes
+for Arrow. A partial Arrow acknowledgement credits individual records. Bytes
+are credited when the full batch is acknowledged.
+
 ## Authentication
 
 Create one reusable `StreamAuth` with `StreamAuth.OAuth(clientId, clientSecret)`

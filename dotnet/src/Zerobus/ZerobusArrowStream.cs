@@ -29,6 +29,9 @@ public sealed partial class ZerobusArrowStream : IDisposable, IAsyncDisposable
     internal T WithRecreateLock<T>(Func<IntPtr, T> operation) => WithReadLock(operation);
     internal Task<T> WithRecreateLockAsync<T>(Func<IntPtr, Task<T>> operation) => WithReadLockAsync(operation);
 
+    /// <summary>Reads local stream statistics without waiting for acknowledgements or clearing errors.</summary>
+    public StreamStats GetStats() => WithReadLock(static ptr => StreamStats.Read(ptr, arrow: true));
+
     /// <summary>Returns whether the stream has been closed.</summary>
     /// <exception cref="ObjectDisposedException">The stream has been disposed.</exception>
     public bool IsClosed() => WithReadLock(ptr => Volatile.Read(ref _closed) != 0 || NativeInterop.ArrowIsClosed(ptr));

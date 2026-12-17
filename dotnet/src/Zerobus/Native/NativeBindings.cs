@@ -228,6 +228,7 @@ internal static class FfiStructKind
     internal const int Token = 9;
     internal const int IdpToken = 10;
     internal const int StreamAuth = 11;
+    internal const int StreamStats = 12;
 }
 
 /// <summary>

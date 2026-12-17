@@ -125,6 +125,7 @@ internal static class AckCallbackRegistry
     // unless the application adds a listener.
     private static void LogCallbackException(string method, long offset, Exception ex)
     {
+        NativeLogger.LogError($"IAckCallback.{method}(offset {offset}) threw", ex);
         try
         {
             Trace.TraceError($"Zerobus: IAckCallback.{method}(offset {offset}) threw: {ex}");

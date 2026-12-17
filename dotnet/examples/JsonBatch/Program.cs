@@ -47,6 +47,8 @@ Console.WriteLine($"Queued batch of {batchRecords.Length} records");
 
 // Wait once for the entire batch to be acknowledged.
 await stream.FlushAsync();
+var stats = stream.GetStats();
+Console.WriteLine($"Acknowledged offset {stats.LastAcknowledgedOffset}, reconnects {stats.Reconnects}");
 // Explicit close reports errors before the using declaration frees the stream.
 await stream.CloseAsync();
 Console.WriteLine("Batch successfully acknowledged!");
