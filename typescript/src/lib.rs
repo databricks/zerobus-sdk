@@ -1032,9 +1032,11 @@ impl UnaryClient {
 #[napi(object)]
 pub struct OAuthCredentials {
     /// OAuth 2.0 client ID of the Databricks service principal.
-    pub client_id: String,
+    #[napi(ts_type = "string")]
+    pub client_id: Unknown,
     /// OAuth 2.0 client secret of the Databricks service principal.
-    pub client_secret: String,
+    #[napi(ts_type = "string")]
+    pub client_secret: Unknown,
 }
 
 /// Native shape of the unary auth object. The public type is the union of the
@@ -1084,19 +1086,12 @@ fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
     }
 
     if let Some(oauth) = auth.oauth {
-        if oauth.client_id.is_empty() {
-            return Err(Error::from_reason(
-                "auth.oauth.clientId must be a non-empty string",
-            ));
-        }
-        if oauth.client_secret.is_empty() {
-            return Err(Error::from_reason(
-                "auth.oauth.clientSecret must be a non-empty string",
-            ));
-        }
         return Ok(UnaryAuth::OAuth {
-            client_id: oauth.client_id,
-            client_secret: oauth.client_secret,
+            client_id: oauth_credential_from_js(oauth.client_id, "auth.oauth.clientId")?,
+            client_secret: oauth_credential_from_js(
+                oauth.client_secret,
+                "auth.oauth.clientSecret",
+            )?,
         });
     }
 
@@ -1133,6 +1128,22 @@ fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
     }
 
     unreachable!("exactly one auth variant was set")
+}
+
+/// Reads one unary OAuth credential. napi's own `String` conversion echoes a
+/// non-string value in its error, so the type is checked here; a non-string
+/// value gets the same fixed text as an empty one, which names only the field.
+#[allow(clippy::result_large_err)]
+fn oauth_credential_from_js(value: Unknown, field: &str) -> Result<String> {
+    let invalid = || Error::from_reason(format!("{field} must be a non-empty string"));
+    if value.get_type()? != ValueType::String {
+        return Err(invalid());
+    }
+    let value = JsString::from_unknown(value)?.into_utf8()?.into_owned()?;
+    if value.is_empty() {
+        return Err(invalid());
+    }
+    Ok(value)
 }
 
 /// JavaScript headers provider callback wrapper.

@@ -163,8 +163,9 @@ class ZerobusSdk {
         }
       }
       const provider = nativeAuth.headersProvider;
-      if (provider != null && typeof provider === 'object'
-          && nativeAuth.oauth == null && nativeAuth.personalAccessToken == null) {
+      // Any lone provider is resolved, not only a plain object: a class with a
+      // static getHeadersCallback is a function, and it must reach the guard too.
+      if (provider != null && nativeAuth.oauth == null && nativeAuth.personalAccessToken == null) {
         // The native layer aborts the process on a callback that is not a function.
         if (typeof provider.getHeadersCallback !== 'function') {
           throw new Error('auth.headersProvider.getHeadersCallback must be a function');

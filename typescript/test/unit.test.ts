@@ -1735,6 +1735,22 @@ describe('Unary client', () => {
             assert.match(err.message, /^auth\.oauth\.clientSecret must be a non-empty string$/);
         });
 
+        // napi's own string conversion echoes a non-string value in its error.
+        // The secret stays off the call line (see the token cases below).
+        const SECRET = 'SUPERSECRET';
+        for (const [field, credentials] of [
+            ['clientId', { clientId: { value: SECRET }, clientSecret: 's' }],
+            ['clientSecret', { clientId: 'id', clientSecret: { value: SECRET } }],
+        ] as const) {
+            it(`rejects a non-string oauth ${field} without echoing its value`, async () => {
+                const err = await rejectionOf(() =>
+                    newSdk().createUnaryClient(TABLE, { oauth: credentials } as unknown as UnaryClientAuth, undefined)
+                );
+                assert.strictEqual(err.message, `auth.oauth.${field} must be a non-empty string`);
+                assert.ok(!String(err.stack).includes(SECRET), 'error stack must not contain the value');
+            });
+        }
+
         it('rejects an empty personal access token before connecting', async () => {
             const err = await rejectionOf(() =>
                 newSdk().createUnaryClient(TABLE, { personalAccessToken: '' }, undefined)
@@ -1841,6 +1857,28 @@ describe('Unary client', () => {
                 assert.match(err.message, /^auth\.headersProvider\.getHeadersCallback must be a function$/);
             });
         }
+
+        // A class is a function, not an object; its static callback must still be resolved.
+        it('resolves a class provider with a static async headers callback', async () => {
+            let calls = 0;
+            class Provider {
+                static async getHeadersCallback(): Promise<Array<[string, string]>> {
+                    calls += 1;
+                    return validHeaders();
+                }
+            }
+            const client = await newSdk().createUnaryClient(TABLE, { headersProvider: Provider }, undefined);
+            assert.ok(client instanceof UnaryClient);
+            assert.strictEqual(calls, 1);
+        });
+
+        it('rejects a class provider without a static headers callback', async () => {
+            class Provider {}
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, { headersProvider: Provider } as unknown as UnaryClientAuth, undefined)
+            );
+            assert.strictEqual(err.message, 'auth.headersProvider.getHeadersCallback must be a function');
+        });
 
         // TS lets a variable with extra fields pass the auth union; an extra key
         // must not skip the wrapper checks, or the native layer aborts the process.

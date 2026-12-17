@@ -35,7 +35,7 @@ The Databricks Zerobus Ingest SDK for TypeScript provides a high-performance cli
 - **Batch ingestion**: Ingest multiple records with a single acknowledgment for higher throughput
 - **Unary ingestion**: For sparse traffic, send a JSON batch in one request with `createUnaryClient()`, without opening a stream. See [Unary Ingestion](#unary-ingestion)
 - **OAuth 2.0 authentication**: Secure authentication with client credentials
-- **Personal access token authentication** *(Private Preview)*: Authenticate with a Databricks personal access token via `createStreamWithPersonalAccessToken()`; requires server-side enablement and is not available for Arrow Flight streams yet. See [Personal access token](#personal-access-token-private-preview)
+- **Personal access token authentication** *(Private Preview)*: Authenticate with a Databricks personal access token via `createStreamWithPersonalAccessToken()` or `createUnaryClient()` with `auth.personalAccessToken` (see [UnaryClientAuth](#unaryclientauth)); requires server-side enablement and is not available for Arrow Flight streams yet. See [Personal access token](#personal-access-token-private-preview)
 - **TypeScript support**: Full type definitions for excellent IDE support
 - **Cross-platform**: Supports Linux, macOS, and Windows
 
@@ -773,7 +773,7 @@ The SDK automatically fetches access tokens and includes these headers:
 > enablement and the `pat-auth` Cargo feature. Published npm binaries and
 > `npm run build:all` include it. A source build can enable it with
 > `npm run build -- --features pat-auth`; the default `npm run build` leaves it off
-> and the method reports that the feature is required.
+> and both PAT entry points report that the feature is required.
 
 Use `createStreamWithPersonalAccessToken()` to authenticate with a Databricks personal
 access token (PAT). Create the PAT with the `zerobus` API scope in the workspace that the
@@ -805,6 +805,9 @@ not trim the token. The token stays in the native layer, never passing through a
 JavaScript callback, and the SDK leaves it out of its error messages.
 
 See [`examples/json/pat.ts`](examples/json/pat.ts) for a complete example.
+
+A unary client takes a PAT too: pass `{ personalAccessToken }` as the `auth` of
+`createUnaryClient()`. See [UnaryClientAuth](#unaryclientauth).
 
 #### Rotating a personal access token
 
