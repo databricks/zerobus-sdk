@@ -54,6 +54,7 @@ int main() {
               "CArrowBatchArray");
   expect_size(ZEROBUS_STRUCT_TOKEN, sizeof(CZerobusToken), "CZerobusToken");
   expect_size(ZEROBUS_STRUCT_IDP_TOKEN, sizeof(CIdpToken), "CIdpToken");
+  expect_size(ZEROBUS_STRUCT_STREAM_AUTH, sizeof(CStreamAuth), "CStreamAuth");
 
   // The SDK builder's load-time check: the expected version passes; another
   // version throws a non-retryable exception that names both versions.
