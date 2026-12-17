@@ -5758,7 +5758,7 @@ mod log_callback {
         records: Mutex<Vec<LogRec>>,
         arrived: Condvar,
         hook: Option<Hook>,
-        free_calls: AtomicUsize,
+        free_calls: Arc<AtomicUsize>,
     }
 
     // Owns the recorder that a registration points at. Drop clears the global
@@ -5767,11 +5767,14 @@ mod log_callback {
 
     impl LogSink {
         fn new(hook: Option<Hook>) -> Self {
+            Self::with_free_calls(hook, Arc::new(AtomicUsize::new(0)))
+        }
+        fn with_free_calls(hook: Option<Hook>, free_calls: Arc<AtomicUsize>) -> Self {
             Self(Box::new(Inner {
                 records: Mutex::new(Vec::new()),
                 arrived: Condvar::new(),
                 hook,
-                free_calls: AtomicUsize::new(0),
+                free_calls,
             }))
         }
         fn ptr(&self) -> *mut c_void {
@@ -6109,29 +6112,45 @@ mod log_callback {
     fn log_callback_set_from_inside_callback_routes_queued_records() {
         let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let gate = Arc::new(Gate::default());
+        let finish_gate = Arc::new(Gate::default());
+        let free_calls = Arc::new(AtomicUsize::new(0));
         let b = LogSink::new(None);
         let b_ptr = b.ptr() as usize;
         let (tx, rx) = mpsc::channel();
         let hook: Hook = {
             let gate = gate.clone();
+            let finish_gate = finish_gate.clone();
+            let free_calls = free_calls.clone();
             Box::new(move |message: &str| {
                 if message == "l6-m1" {
                     gate.pass();
                     let outcome =
                         set_log(Some(record_log), LEVEL_ERROR, b_ptr as *mut c_void, None);
-                    let _ = tx.send(outcome.ok && outcome.success);
+                    let result = (
+                        outcome.ok && outcome.success,
+                        free_calls.load(Ordering::SeqCst),
+                    );
+                    let _ = tx.send(result);
+                    finish_gate.pass();
                 }
             })
         };
-        let a = LogSink::new(Some(hook));
-        register(&a, LEVEL_WARN);
+        let a = LogSink::with_free_calls(Some(hook), free_calls.clone());
+        register_with_free(&a, LEVEL_WARN);
         tracing::warn!(target: "zerobus_ffi::test", "l6-m1");
         gate.wait_entered();
         tracing::warn!(target: "zerobus_ffi::test", "l6-m2");
         tracing::error!(target: "zerobus_ffi::test", "l6-m3");
         gate.open();
-        assert!(rx.recv_timeout(WAIT).expect("set must return"));
+        let (set_succeeded, free_calls_before_callback_return) =
+            rx.recv_timeout(WAIT).expect("set must return");
+        assert!(set_succeeded);
+        assert_eq!(free_calls_before_callback_return, 0);
+        finish_gate.wait_entered();
+        assert_eq!(free_calls.load(Ordering::SeqCst), 0);
+        finish_gate.open();
         b.sync("l6");
+        assert_eq!(free_calls.load(Ordering::SeqCst), 1);
         assert_eq!(b.count("l6-m3"), 1);
         assert_eq!(b.count("l6-m2"), 0);
         assert_eq!(a.count("l6-m1"), 1);
