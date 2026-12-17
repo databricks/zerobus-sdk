@@ -478,8 +478,8 @@ fn ensure_forwarder() -> Result<(), String> {
 /// callback calls the hook after that callback returns. On failure, the hook runs
 /// for the passed `user_data` before this function returns. A clear also calls the
 /// hook for its passed `user_data` before returning. Hooks run on the replacing or
-/// clearing thread, on the forwarder thread after a callback set, or on the caller's
-/// thread for a failure. A failed call leaves the old registration unchanged.
+/// clearing thread, on the forwarder thread after a callback set or while a
+/// delivery still holds the registration, or on the caller's thread for a failure. A failed call leaves the old registration unchanged.
 /// Queued events go to the callback current at delivery.
 ///
 /// A successful call from another thread waits for a running callback; do not
