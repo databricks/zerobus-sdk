@@ -11,7 +11,7 @@ mod arrow_flight_tests {
         import_c_data_record_batch, FFI_ArrowArray, FFI_ArrowSchema,
     };
     use databricks_zerobus_ingest_sdk::{
-        ConnectorFactory, NoTlsConfig, ProxyConnector, ZerobusError, ZerobusSdk,
+        ConnectorFactory, NoTlsConfig, ProxyConnector, TlsSettings, ZerobusError, ZerobusSdk,
     };
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
@@ -149,6 +149,45 @@ mod arrow_flight_tests {
             Ok(())
         }
 
+        /// A TLS domain name that isn't a DNS name or an IP address can never work,
+        /// so stream creation must fail at once instead of after the recovery retries.
+        #[tokio::test]
+        async fn test_invalid_tls_domain_name_fails_stream_creation_without_retrying(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+            info!("Starting test_invalid_tls_domain_name_fails_stream_creation_without_retrying");
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint("https://localhost:1")
+                .tls_config(Arc::new(
+                    TlsSettings::new().with_domain_name("zerobus.example.com:443"),
+                ))
+                .unity_catalog_url("https://mock-uc.com")
+                .build()?;
+
+            let build = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(create_test_arrow_schema())
+                .recovery(true)
+                .recovery_backoff_ms(60_000)
+                .build_arrow();
+            let error = tokio::time::timeout(std::time::Duration::from_secs(10), build)
+                .await
+                .map_err(|_| "stream creation retried an invalid TLS domain name")?
+                .err()
+                .expect("an invalid TLS domain name must fail stream creation");
+
+            assert!(
+                matches!(error, ZerobusError::InvalidArgument(_)),
+                "{error:?}"
+            );
+            assert!(!error.is_retryable());
+
+            Ok(())
+        }
+
         #[tokio::test]
         async fn test_initial_auth_rejection_refreshes_once_then_succeeds(
         ) -> Result<(), Box<dyn std::error::Error>> {
@@ -266,10 +305,17 @@ mod arrow_flight_tests {
             mock_server
                 .inject_responses(
                     TABLE_NAME,
-                    vec![MockFlightResponse::Error {
-                        status: Status::invalid_argument("permanent cleanup error"),
-                        delay_ms: 0,
-                    }],
+                    vec![
+                        MockFlightResponse::BatchAck {
+                            ack_up_to_offset: 0,
+                            delay_ms: 0,
+                            ack_up_to_records: 1,
+                        },
+                        MockFlightResponse::Error {
+                            status: Status::invalid_argument("permanent cleanup error"),
+                            delay_ms: 0,
+                        },
+                    ],
                 )
                 .await;
 
@@ -292,18 +338,30 @@ mod arrow_flight_tests {
             tokio::time::pause();
             advance_tokio_time_near_instant_limit().await;
 
-            match stream.close().await {
-                Err(ZerobusError::InvalidArgument(message)) => {
-                    assert!(message.contains("flush_timeout_ms"));
-                }
-                Err(error) => panic!("unexpected close error: {error}"),
-                Ok(()) => panic!("unrepresentable close deadline was accepted"),
-            }
-            assert!(!stream.is_closed());
-
+            let (validation_reached, validation_proceed) =
+                stream.arm_close_validation_barrier().await;
             let (reached, proceed) = stream.arm_close_finalize_barrier().await;
-            let batch = create_test_record_batch(schema, vec![1], vec![Some("still usable")]);
-            stream.ingest_batch(batch).await?;
+            {
+                let close = stream.close_concurrently_for_test();
+                tokio::pin!(close);
+                assert!(futures::poll!(&mut close).is_pending());
+                validation_reached.notified().await;
+
+                let batch =
+                    create_test_record_batch(schema.clone(), vec![1], vec![Some("still usable")]);
+                run_with_paused_time_watchdog(stream.ingest_batch(batch)).await?;
+                validation_proceed.notify_one();
+                match close.await {
+                    Err(ZerobusError::InvalidArgument(message)) => {
+                        assert!(message.contains("flush_timeout_ms"));
+                    }
+                    Err(error) => panic!("unexpected close error: {error}"),
+                    Ok(()) => panic!("unrepresentable close deadline was accepted"),
+                }
+                assert!(!stream.is_closed());
+            }
+            let batch = create_test_record_batch(schema, vec![2], vec![Some("after failed close")]);
+            run_with_paused_time_watchdog(stream.ingest_batch(batch)).await?;
             run_with_paused_time_watchdog(reached.notified()).await;
 
             let mut close_future = Box::pin(stream.close());
@@ -1452,9 +1510,11 @@ mod arrow_flight_tests {
                 "cancelled teardown is not finalized yet"
             );
             let batch = create_test_record_batch(schema, vec![2], vec![Some("late")]);
+            let error = stream.ingest_batch(batch).await.unwrap_err();
+            assert!(!error.is_retryable());
             assert!(
-                stream.ingest_batch(batch).await.is_err(),
-                "Closing must reject new ingests"
+                matches!(error, ZerobusError::InvalidStateError(ref m) if m == "Stream is closed"),
+                "expected non-retryable InvalidStateError, got {error:?}"
             );
             assert!(
                 stream.get_unacked_batches().await.is_err(),
@@ -1646,9 +1706,10 @@ mod arrow_flight_tests {
             assert!(!stream.is_closed(), "the snapshot is not yet published");
 
             let late = create_test_record_batch(schema, vec![2], vec![Some("too late")]);
+            let error = stream.ingest_batch(late).await.unwrap_err();
+            assert!(!error.is_retryable());
             assert!(
-                stream.ingest_batch(late).await.is_err(),
-                "terminal finalization must close admission before publishing is_closed"
+                matches!(error, ZerobusError::StreamClosedError(status) if status.code() == databricks_zerobus_ingest_sdk::GrpcCode::InvalidArgument && status.message() == "terminal peer error")
             );
 
             proceed.notify_one();
@@ -1667,6 +1728,118 @@ mod arrow_flight_tests {
             }
             assert_eq!(stream.get_unacked_batches().await?.len(), 1);
 
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_ingest_preserves_terminal_status_for_batch_and_ipc(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            for (status, expected_code, retryable) in [
+                (
+                    Status::unavailable("connection lost"),
+                    databricks_zerobus_ingest_sdk::GrpcCode::Unavailable,
+                    true,
+                ),
+                (
+                    Status::permission_denied("access denied"),
+                    databricks_zerobus_ingest_sdk::GrpcCode::PermissionDenied,
+                    false,
+                ),
+            ] {
+                let (mock_server, server_url) = start_mock_flight_server().await?;
+                let schema = create_test_arrow_schema();
+                let expected_message = status.message().to_string();
+                mock_server
+                    .inject_responses(
+                        TABLE_NAME,
+                        vec![MockFlightResponse::Error {
+                            status,
+                            delay_ms: 0,
+                        }],
+                    )
+                    .await;
+                let sdk = ZerobusSdk::builder()
+                    .endpoint(server_url)
+                    .unity_catalog_url("https://mock-uc.com")
+                    .tls_config(Arc::new(NoTlsConfig))
+                    .build()?;
+                let mut stream = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .arrow(schema.clone())
+                    .recovery(false)
+                    .build_arrow()
+                    .await?;
+                let (reached, proceed) = stream.arm_close_finalize_barrier().await;
+                let batch = create_test_record_batch(schema, vec![1], vec![Some("test")]);
+                stream.ingest_batch(batch.clone()).await?;
+                tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified()).await?;
+                let errors = [
+                    stream.ingest_batch(batch.clone()).await.unwrap_err(),
+                    stream
+                        .ingest_ipc_batch(record_batch_to_ipc_bytes(&batch))
+                        .await
+                        .unwrap_err(),
+                ];
+                for error in errors {
+                    assert_eq!(error.is_retryable(), retryable);
+                    assert!(matches!(error, ZerobusError::StreamClosedError(status)
+                        if status.code() == expected_code && status.message() == expected_message));
+                }
+                proceed.notify_one();
+                let _ = stream.close().await;
+            }
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn test_aborted_finalizer_keeps_first_terminal_cause(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::Error {
+                        status: Status::permission_denied("original terminal failure"),
+                        delay_ms: 0,
+                    }],
+                )
+                .await;
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+            let mut stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema.clone())
+                .recovery(false)
+                .build_arrow()
+                .await?;
+            let (reached, _proceed) = stream.arm_close_finalize_barrier().await;
+            let batch = create_test_record_batch(schema, vec![1], vec![Some("pending")]);
+            stream.ingest_batch(batch.clone()).await?;
+            tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified()).await?;
+            stream.abort_supervisor_for_test().await;
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !stream.is_closed() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            let ingest_error = stream.ingest_batch(batch).await.unwrap_err();
+            let close_error = stream.close().await.unwrap_err();
+            for error in [ingest_error, close_error] {
+                assert!(!error.is_retryable());
+                assert!(matches!(error, ZerobusError::StreamClosedError(status)
+                    if status.code() == databricks_zerobus_ingest_sdk::GrpcCode::PermissionDenied
+                        && status.message() == "original terminal failure"));
+            }
+            assert_eq!(stream.get_unacked_batches().await?.len(), 1);
             Ok(())
         }
 
@@ -2624,9 +2797,17 @@ mod arrow_flight_tests {
 
             stream.close().await?;
 
-            let batch = create_test_record_batch(schema, vec![1], vec![Some("test")]);
-            let result = stream.ingest_batch(batch).await;
-            assert!(result.is_err(), "Expected error when ingesting after close");
+            let batches = [
+                create_test_record_batch(schema.clone(), vec![1], vec![Some("test")]),
+                create_test_record_batch(schema, vec![], vec![]),
+            ];
+            for batch in batches {
+                let error = stream.ingest_batch(batch).await.unwrap_err();
+                assert!(!error.is_retryable());
+                assert!(
+                    matches!(error, ZerobusError::InvalidStateError(message) if message == "Stream is closed")
+                );
+            }
 
             Ok(())
         }
@@ -4819,6 +5000,11 @@ mod arrow_flight_tests {
                 }
                 other => panic!("expected Err(InvalidSchema) from post-close flush, got {other:?}"),
             }
+            let batch = create_test_record_batch(schema, vec![3], vec![Some("after failure")]);
+            let error = stream.ingest_batch(batch).await.unwrap_err();
+            assert!(!error.is_retryable());
+            assert!(matches!(error, ZerobusError::InvalidSchema { causes, .. }
+                if causes == vec![SchemaValidationCause::FieldNotInTable, SchemaValidationCause::MissingRequiredColumn]));
 
             Ok(())
         }
@@ -5572,8 +5758,11 @@ mod arrow_flight_tests {
 
             let batch = create_test_record_batch(schema, vec![1], vec![Some("test")]);
             let ipc_bytes = record_batch_to_ipc_bytes(&batch);
-            let result = stream.ingest_ipc_batch(ipc_bytes).await;
-            assert!(result.is_err(), "Expected error when ingesting after close");
+            let error = stream.ingest_ipc_batch(ipc_bytes).await.unwrap_err();
+            assert!(!error.is_retryable());
+            assert!(
+                matches!(error, ZerobusError::InvalidStateError(message) if message == "Stream is closed")
+            );
 
             Ok(())
         }

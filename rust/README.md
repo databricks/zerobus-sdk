@@ -477,7 +477,15 @@ When a proactive refresh fails, the SDK keeps serving the still-valid cached tok
 
 For advanced use cases, you can implement the `HeadersProvider` trait to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header.
 
-> **Note:** The headers you provide must still conform to the authentication protocol expected by the Zerobus service. The default implementation, `OAuthHeadersProvider`, serves as the reference for the required headers (`authorization` and `x-databricks-zerobus-table-name`). This feature provides flexibility in *how* you source your credentials, not in changing the authentication protocol itself.
+> **Note:** The SDK uses the headers the provider returns and adds no `authorization` header
+> of its own, so return the headers your endpoint needs to authenticate the request, usually
+> `authorization`. Headers must pass gRPC metadata validation, and a `-bin` name is decoded
+> from its standard base64 value and sent as binary metadata. On gRPC streams (JSON,
+> Protobuf, and Avro) the SDK does not add `x-databricks-zerobus-table-name` either, so
+> include it when the endpoint needs it, as the built-in providers do for the Databricks
+> endpoint. On Arrow Flight streams the SDK sets that header itself and ignores the
+> provider's value. The default implementation, `OAuthHeadersProvider`, is the reference for
+> the built-in OAuth flow.
 
 **Example:**
 
@@ -642,7 +650,7 @@ let sdk = ZerobusSdk::builder()
     .build()?;
 ```
 
-Call `without_native_roots()` to trust only the CA certificates that you add. You must add at least one PEM certificate. The SDK rejects a CA entry that holds no certificate, such as a private key file. Use `with_domain_name(...)` to check the server certificate against a different domain name.
+Call `without_native_roots()` to trust only the CA certificates that you add. You must add at least one PEM certificate. The SDK rejects a CA entry that holds no certificate, such as a private key file. Use `with_domain_name(...)` to check the server certificate against a different domain name. The value is a DNS name or an IP address, without a scheme or port; anything else gives a non-retryable `ZerobusError::InvalidArgument` when a stream is opened.
 
 If the SDK cannot use a CA certificate or a client identity that you pass as PEM data, it returns `ZerobusError::InvalidArgument` with the reason. This error is not retryable, so recovery does not retry a configuration mistake.
 
@@ -1343,8 +1351,8 @@ Also accepts `0` or `no`.
 | `endpoint(...)` | Required | Set the Zerobus API endpoint. |
 | `unity_catalog_url(...)` | Unset | Set the Databricks workspace URL. Required for built-in OAuth or federated authentication (both exchange tokens at this URL). |
 | `tls_config(...)` | System CA certificates | Provide custom TLS configuration. |
-| `application_name(...)` | Unset | Append an application identifier to the SDK's HTTP `user-agent` header. The SDK value in the header becomes `zerobus-sdk-rs/<version>[ producer/<id>][ <application_name>]`. `build()` also fails if a producer id is set and the application name is not ASCII, because the server drops a non-ASCII `user-agent`. |
-| `producer_id(...)` | Unset | Set a producer id that names the application or component that writes the data. Unlike `application_name`, which names the client software and its version (for example `my-app/1.0`), the producer id is a stable name for the writer, with no version. Sent as a `producer/<id>` token in the `user-agent` header on every request, unary calls included. The value is trimmed; a blank value means no producer id. After trimming it must be at most 128 bytes of ASCII letters, digits and ``!#$%&'*+-.^_`\|~/``, or `build()` returns `ZerobusError::InvalidArgument`. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. If a headers provider also sends a `producer/` token, the server uses the provider's token, because the provider value comes first in the header ([#1221](https://github.com/databricks/zerobus-sdk/issues/1221)). `build()` also fails if a producer id is set and the application name is not ASCII. |
+| `application_name(...)` | Unset | Append an application identifier to the SDK's HTTP `user-agent` header. The SDK value in the header becomes `zerobus-sdk-rs/<version>[ producer/<id>][ <application_name>]`. `build()` also fails if a producer id is set and the application name is not ASCII, because the server drops a non-ASCII `user-agent`. A `user-agent` from a headers provider must also be ASCII. The SDK cannot check it, and the server drops a non-ASCII `user-agent`. |
+| `producer_id(...)` | Unset | Set a producer id that names the application or component that writes the data. Unlike `application_name`, which names the client software and its version (for example `my-app/1.0`), the producer id is a stable name for the writer, with no version. Sent as a `producer/<id>` token in the `user-agent` header on every request, unary calls included. The value is trimmed; a blank value means no producer id. After trimming it must be at most 128 bytes of ASCII letters, digits and ``!#$%&'*+-.^_`\|~/``, or `build()` returns `ZerobusError::InvalidArgument`. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. If a headers provider also sends a `producer/` token, the server uses the provider's token, because the provider value comes first in the header ([#1221](https://github.com/databricks/zerobus-sdk/issues/1221)). `build()` also fails if a producer id is set and the application name is not ASCII. A `user-agent` from a headers provider must also be ASCII. The SDK cannot check it, and the server drops a non-ASCII `user-agent`. |
 | `connection_per_stream(bool)` | `true` | Give each JSON/protobuf stream a dedicated gRPC connection. Pass `false` to multiplex streams over one shared HTTP/2 connection. Arrow Flight streams are unaffected because they already use dedicated connections. |
 | `token_cache_enabled(bool)` | `true` | Enable or disable token caching for the built-in OAuth and federated paths. |
 | `token_refresh_buffer(Duration)` | 5 minutes | Set how long before expiry a cached OAuth or federated token is refreshed. |
@@ -1484,7 +1492,7 @@ Auto-recovered if `recovery` is enabled:
 - Network failures
 - Connection timeouts
 - Temporary server errors
-- Stream closed by server
+- Stream closed by a retryable transport or server failure. Once `is_closed()` is true, the SDK has stopped recovering: every ingest returns the stored cause, so recreate the stream (for example with `recreate_stream`) and retry there. For a `PersistentStream`, `resume()` its saved `stream_id` instead and replay only the records above the resumed stream's `resume_watermark()`.
 - `ChannelCreationError` - The SDK couldn't open a channel, for example while TLS certificate files are being replaced
 - `TokenTemporarilyUnavailable` - The OAuth token endpoint returned a 408 or 429. The SDK honors the response's `Retry-After` header, capped at 60 s. A retry waits between the larger of the hint and `recovery_backoff_ms` and twice that value (60 to 120 s at the cap with the default 2 s backoff). Without a usable hint, the normal backoff applies. With the defaults, four retries of a first stream open or unary call can add up to 8 minutes of backoff, excluding attempt time. A lost gRPC stream can also wait once before its first reconnect. Lower `create_retries` for a first open or `recovery_retries` for recovery and unary calls to fail sooner.
 
@@ -1494,6 +1502,7 @@ Require manual intervention:
 - `InvalidTableName` - Table doesn't exist or invalid format
 - `InvalidZerobusEndpointError` - The Zerobus endpoint isn't a valid URI
 - `InvalidArgument` - Invalid parameters, schema mismatch, or payload too large (see [Payload Size Limit](#payload-size-limit))
+- `InvalidStateError` - Ingest attempted after the caller started closing the stream
 - `InvalidSchema` (Arrow Flight) - The client's Arrow schema does not match the target Delta table (see [Schema Mismatch](#schema-mismatch-arrow-flight))
 - `Code::Unauthenticated` - Authentication failure
 - `Code::PermissionDenied` - Insufficient table permissions
@@ -1600,7 +1609,10 @@ match stream.ingest_record_offset(payload).await {
         stream.wait_for_offset(offset).await?;
     }
     Err(e) if e.is_retryable() => {
-        eprintln!("Retryable error, SDK will auto-recover: {}", e);
+        // The SDK retries while recovery is enabled and has retries left. Once
+        // the stream is closed (`is_closed()`) it has stopped: recreate the
+        // stream (for example with `recreate_stream`) and retry there.
+        eprintln!("Retryable error: {}", e);
     }
     Err(e) => {
         eprintln!("Fatal error, manual intervention needed: {}", e);

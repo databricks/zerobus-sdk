@@ -174,6 +174,8 @@ impl ZerobusSdkBuilder {
     /// [`ZerobusError::InvalidArgument`](crate::ZerobusError::InvalidArgument).
     /// `build` also fails if a producer id is set and the application name is
     /// not ASCII, because the server drops a non-ASCII `user-agent`.
+    /// A `user-agent` from a headers provider must also be ASCII. The SDK
+    /// cannot check it, and the server drops a non-ASCII `user-agent`.
     ///
     /// # Arguments
     ///
@@ -211,6 +213,8 @@ impl ZerobusSdkBuilder {
     /// `producer/` token, the server uses the provider's token, because the
     /// provider value comes first in the header
     /// ([#1221](https://github.com/databricks/zerobus-sdk/issues/1221)).
+    /// A `user-agent` from a headers provider must also be ASCII. The SDK
+    /// cannot check it, and the server drops a non-ASCII `user-agent`.
     ///
     /// # Arguments
     ///
@@ -231,6 +235,8 @@ impl ZerobusSdkBuilder {
     /// `<sdk_identifier>[ producer/<id>][ <application_name>]`.
     /// [`build`](Self::build) fails if a producer id is set and this value is
     /// not ASCII, because the server drops a non-ASCII `user-agent`.
+    /// A `user-agent` from a headers provider must also be ASCII. The SDK
+    /// cannot check it, and the server drops a non-ASCII `user-agent`.
     ///
     /// # Arguments
     ///
@@ -378,21 +384,16 @@ impl ZerobusSdkBuilder {
         // non-ASCII byte, so a producer id must not be paired with one. The
         // SDK prefix appears first in the header, so check it first.
         if producer_id.is_some() {
-            if let Some(bad) = sdk_prefix.bytes().find(|b| !b.is_ascii()) {
-                return Err(ZerobusError::InvalidArgument(format!(
-                    "sdk_identifier contains the non-ASCII byte 0x{:02x}; it must be ASCII \
-                     when producer_id is set, because the server drops a non-ASCII user-agent",
-                    bad
-                )));
-            }
-            if let Some(bad) =
-                application_name.and_then(|name| name.bytes().find(|b| !b.is_ascii()))
-            {
-                return Err(ZerobusError::InvalidArgument(format!(
-                    "application_name contains the non-ASCII byte 0x{:02x}; it must be ASCII \
-                     when producer_id is set, because the server drops a non-ASCII user-agent",
-                    bad
-                )));
+            for (field, value) in [
+                ("sdk_identifier", Some(sdk_prefix)),
+                ("application_name", application_name),
+            ] {
+                if let Some(bad) = value.and_then(|v| v.bytes().find(|b| !b.is_ascii())) {
+                    return Err(ZerobusError::InvalidArgument(format!(
+                        "{field} contains the non-ASCII byte 0x{bad:02x}; it must be ASCII \
+                         when producer_id is set, because the server drops a non-ASCII user-agent"
+                    )));
+                }
             }
         }
 

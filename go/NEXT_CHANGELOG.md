@@ -11,7 +11,8 @@
   behaves exactly as before. Call the method with a Databricks PAT created with the
   `zerobus` API scope. The SDK sends the token as given, never refreshes or logs it,
   and fails stream creation or recovery with a non-retryable error once the token is
-  rejected, expired, or revoked. Not available for Arrow Flight streams. A build with
+  rejected, expired, or revoked. An empty or whitespace-only token is rejected before
+  connecting. Not available for Arrow Flight streams. A build with
   the tag links only against FFI archives built with the FFI's `pat-auth` feature;
   the archives bundled with this release include it, and in a source checkout
   `go generate` rebuilds archives that lack it. See `examples/json/pat/`
@@ -21,7 +22,26 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
+  return the stream's real error instead of a generic retryable "Stream closed" error, so a
+  terminal cause is no longer reported as retryable.
+- Ingest on a stream already failed by a terminal error now returns that error's real
+  cause with the correct retryability, the same closed-stream error `Flush()` and
+  `WaitForOffset()` report, instead of a synthetic retryable "Stream is closed" error.
+  Use-after-close is unchanged: `Close()` frees the stream, so ingest on a closed
+  stream still returns the wrapper's non-retryable "Stream has been closed" error
+  before reaching the core. Empty batches still return -1 with no error.
+  Migration: ingest on a failed stream can now return a non-retryable cause such as
+  `PermissionDenied`; stop retrying it and recreate the stream instead.
+
 ### Documentation
+
+- Clarified the custom `HeadersProvider` docs: the SDK uses the returned headers,
+  subject to its metadata validation and encoding, and does not require an
+  `authorization` header. On gRPC streams (JSON and Protobuf) the SDK does not add
+  `x-databricks-zerobus-table-name`, so a custom provider includes it when the
+  endpoint needs it; Arrow Flight streams set that header themselves and ignore
+  the provider's value.
 
 ### Internal Changes
 

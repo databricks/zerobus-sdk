@@ -11,6 +11,8 @@ The Databricks Zerobus Ingest SDK for TypeScript provides a high-performance cli
   - [Choose Your Serialization Format](#choose-your-serialization-format)
   - [Option 1: Using JSON (Quick Start)](#option-1-using-json-quick-start)
   - [Option 2: Using Protocol Buffers (Default, Recommended)](#option-2-using-protocol-buffers-default-recommended)
+  - [Option 3: Using Avro (Beta)](#option-3-using-avro-beta)
+  - [Option 4: Using Arrow Flight](#option-4-using-arrow-flight)
 - [Usage Examples](#usage-examples)
 - [Authentication](#authentication)
 - [Configuration](#configuration)
@@ -45,7 +47,7 @@ The Databricks Zerobus Ingest SDK for TypeScript provides a high-performance cli
 
 ### Source Build Requirements
 
-- **Rust toolchain**: 1.70 or higher - [Install Rust](https://rustup.rs/)
+- **Rust toolchain**: 1.70 or higher (1.88 or higher for the Avro and VARIANT features) - [Install Rust](https://rustup.rs/)
 - **Cargo**: Included with Rust
 - Platform C/C++ build tools
 
@@ -526,6 +528,83 @@ a `number` selects `int` and a `BigInt` selects `long`; a same-type union such a
 `["float","double"]` takes the wrapped form `{ double: 1.5 }`. See the
 [Avro examples](examples/avro/README.md) for the full set of conventions.
 
+### Option 4: Using Arrow Flight
+
+`createArrowStream` accepts a table name and exactly one of these schema inputs:
+
+- `schemaFields`: an array of fields using `ArrowDataType` values for scalar types.
+  An unknown `dataType` is rejected.
+- `arrowSchema`: an `apache-arrow` `Schema`, including nested types. Install the optional
+  peer with `npm install apache-arrow` to use this input.
+- `schemaIpc`: a `Buffer` containing a schema-only Arrow IPC stream. No Arrow peer
+  is needed to pass already-serialized IPC bytes.
+
+For TypeScript annotations, use `ArrowTableProperties` with `schemaFields`, or
+`ArrowSchemaTableProperties` with exactly one of `arrowSchema` and `schemaIpc`.
+
+Use the same schema to construct every batch, and pass its IPC stream bytes to
+`ingestBatch`. The SDK requires the batch and stream schemas to be equal, including
+names, nullability, and metadata. The wrapper does not change the schema. See the
+[runnable nested example](examples/arrow/nested.ts) for struct, list, and map batches.
+
+The [type mappings](../README.md#type-mappings) table lists the canonical Arrow type for
+each Delta type. For compatibility with the target table:
+
+- Field order and nullability must match at every level. Apache Arrow JS `Field`
+  defaults to non-nullable, so pass `true` explicitly where the table is nullable.
+- A missing nullable top-level column is filled with nulls; missing nested fields are
+  rejected. Each list's child field must be named `item`.
+- Maps must have `keysSorted: false` and a non-nullable entries struct with a
+  non-nullable key and the table's value nullability. Map entry and key/value field
+  names can differ from the `entries`, `keys` and `values` names in that table.
+- The server also accepts `Utf8` for `LargeUtf8` and `Binary` for `LargeBinary` fields,
+  including VARIANT children, and converts them. Extra field
+  metadata is rejected except `ARROW:extension:name` and `ARROW:extension:metadata`,
+  such as the `arrow.parquet.variant` extension marker.
+
+A Delta `VARIANT` has the Arrow shape `Struct<metadata: Binary, value: Binary>` in that
+order, with non-nullable children. The enclosing field can be nullable when the table
+allows it. `buildVariantColumn` encodes an array of JSON texts into that column in one
+native call, and `variantStructType` returns the exact `Struct` type for the schema field:
+
+```typescript
+import * as arrow from 'apache-arrow';
+import { buildVariantColumn, variantStructType } from '@databricks/zerobus-ingest-sdk';
+
+const device = arrow.vectorFromArray(['s1', 's2', 's3'], new arrow.Utf8());
+const schema = new arrow.Schema([
+  new arrow.Field('device', new arrow.Utf8(), true),
+  // Cast to your apache-arrow types; the SDK's declarations cannot name them for you.
+  new arrow.Field('event', variantStructType(arrow) as unknown as arrow.Struct, true),
+]);
+
+// Pass your apache-arrow module so the column combines with your own makeData/RecordBatch.
+const event = buildVariantColumn(['{"order":{"id":42,"total":4.5}}', null, 'null'], arrow);
+const data = arrow.makeData({
+  type: new arrow.Struct(schema.fields),
+  length: 3,
+  children: [device.data[0], event.data[0] as unknown as arrow.Data],
+});
+```
+
+Each entry is JSON text (as produced by `JSON.stringify`) or null/undefined for a SQL
+NULL; a variant null is the JSON text `null` (the JS string `'null'`). Invalid JSON throws an error naming the
+row index. Numbers follow parquet-variant: integers take the narrowest of i8/i16/i32/i64
+that fits, any fraction or exponent becomes a double — never a decimal, unlike Databricks
+SQL `parse_json` — integers outside the signed 64-bit range become doubles, and duplicate
+JSON object keys are last-wins.
+
+The call runs synchronously on the JS thread: roughly 2.4 µs per row for small objects
+and 49 µs per row for 2.5 KB objects. Both helpers require your apache-arrow module as
+`arrowModule`: the column must come from the same module copy as the `makeData` and
+`RecordBatch` it goes into. A column from a different copy (an ESM import is separate from
+a CommonJS `require`) produces a malformed batch IPC, which the server reports as arrow-rs
+"refers to node not found in schema".
+
+These helpers are built with the `variant` Cargo feature. Published binaries and
+`npm run build:all` include it; enable it in a source build with `npm run build:variant`.
+See the [variant example](examples/arrow/variant.ts).
+
 ## Usage Examples
 
 The source repository contains complete, runnable examples in `examples/`.
@@ -849,7 +928,7 @@ const descriptorBase64 = loadDescriptorProto({
 
 The SDK includes automatic recovery for transient failures (enabled by default with `recovery: true`). `getUnackedBatches()` and `recreateStream()` succeed only after a terminal native-stream failure, which already closes the stream. An enqueue failure leaves the wrapper active, so those calls reject; rethrow the original error. Do not call `stream.close()` before `recreateStream()`, because close releases the native handle.
 
-Thrown errors now carry retryability. A rejected SDK call is a `ZerobusSdkError` (an `Error` with an optional `isRetryable`): `true` for a transient failure, `false` for a terminal one (an authentication or invalid-argument error), and `undefined` for an error the binding raises before the call reaches the core (an argument or payload-shape check). Read it to decide whether recovery is worthwhile: `recreateStream()` can help a transient failure, but a terminal one (`isRetryable: false`) needs a fix, not a retry. A stream that has failed keeps reporting `isRetryable: true` on later ingests, so recover it with `recreateStream()` rather than retrying the same call on that stream.
+Thrown errors now carry retryability. A rejected SDK call is a `ZerobusSdkError` (an `Error` with an optional `isRetryable`): `true` for a transient failure, `false` for a terminal one (an authentication or invalid-argument error), and `undefined` for an error the binding raises before the call reaches the core (an argument or payload-shape check). Read it to decide whether recovery is worthwhile: `recreateStream()` can help a transient failure, but a terminal one (`isRetryable: false`) needs a fix, not a retry. A stream that has failed rejects later ingests with that failure's own `isRetryable`, so don't repeat the call on it: recover a transient failure with `recreateStream()`, and fix the cause of a terminal one (`isRetryable: false`) first.
 
 ```typescript
 let replacement;
@@ -883,6 +962,10 @@ try {
     }
 }
 ```
+
+For a complete, unit-tested recover-and-replay helper that reads `isRetryable`, recovers a
+failed stream on a fresh one, and re-sends the records the loop never reached, see
+[`examples/json/recovery.ts`](examples/json/recovery.ts).
 
 **Best Practices:**
 - **Rely on automatic recovery** (default): The SDK will automatically retry transient failures

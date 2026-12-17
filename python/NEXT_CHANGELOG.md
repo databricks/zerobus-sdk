@@ -54,6 +54,21 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `flush()` and `wait_for_offset()` on a failing stream now
+  raise the stream's real error instead of a generic retryable "Stream closed" error, so a
+  terminal cause raises `NonRetriableException`.
+- Behavior change (no API change): when a replayed record fails during recovery,
+  `recreate_stream()` now raises the replacement stream's real error instead of a generic
+  retryable "Stream closed" error, so a terminal cause raises `NonRetriableException`. The
+  Arrow Flight recovery path is fixed the same way.
+- Ingest after `close()` now raises the non-retryable `NonRetriableException` instead
+  of the retryable `ZerobusException`. It still subclasses `ZerobusException`, so broad
+  `except` handlers keep working. Ingest after a terminal stream failure now surfaces
+  the stream's real cause with the correct retryability, the same error `flush()` and
+  `wait_for_offset()` raise. Empty batches are unaffected: they return `None` without
+  touching the stream.
+  Migration: ingest on a failed stream can now raise a non-retryable cause such as
+  `PermissionDenied`; stop retrying it and recreate the stream instead.
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.
@@ -80,6 +95,13 @@
   ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
 
 ### Documentation
+
+- Corrected the `HeadersProvider` docs: the SDK uses the returned headers,
+  subject to its metadata validation and encoding, and does not require an
+  `authorization` header. On gRPC streams (JSON, Protobuf, and Avro) the SDK does
+  not add `x-databricks-zerobus-table-name`, so a custom provider includes it when
+  the endpoint needs it; Arrow Flight streams set that header themselves and
+  ignore the provider's value.
 
 ### Internal Changes
 

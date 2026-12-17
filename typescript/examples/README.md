@@ -39,6 +39,8 @@ The SDK supports four serialization formats and two ingestion methods:
 | [Proto Single](proto/README.md#single-record-example) | Protocol Buffers | Single-record | `npm run example:proto:single` |
 | [Proto Batch](proto/README.md#batch-example) | Protocol Buffers | Batch | `npm run example:proto:batch` |
 | [Arrow](arrow/README.md) | Arrow Flight | Multi-row batches in a loop | `npm run example:arrow` |
+| [Arrow nested types](arrow/README.md#run) | Arrow Flight | Struct, list, and map batches | `npm run example:arrow:nested` |
+| [Arrow variant column](arrow/README.md#variant-example) | Arrow Flight | VARIANT column encoded from JSON | `npm run example:arrow:variant` |
 
 ## Prerequisites
 

@@ -38,6 +38,20 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
+  throw the stream's real error instead of a generic retryable "Stream closed" error, so a
+  terminal cause has `IsRetryable == false`.
+- Behavior change (no API change): when a replayed record fails during recovery,
+  `RecreateStream()` now throws the replacement stream's real error instead of a generic
+  retryable "Stream closed" error, so a terminal cause has `IsRetryable == false`.
+- Ingest after `Close()`/`CloseAsync()` on an open stream (before `Dispose()`) now throws
+  a non-retryable `ZerobusException` instead of a retryable one. Ingest on a stream already failed by a
+  terminal error now throws that error's real cause with the correct `IsRetryable`, the
+  same `ZerobusException` `Flush()` and `WaitForOffset()` throw, instead of a synthetic
+  retryable "Stream is closed" error. After `Dispose()`, ingest still throws
+  `ObjectDisposedException`. Empty batches still return -1.
+  Migration: ingest on a failed stream can now throw a non-retryable cause such as
+  `PermissionDenied`; stop retrying it and recreate the stream instead.
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.
