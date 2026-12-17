@@ -106,14 +106,18 @@ Arrow ingestion also has callback-based asynchronous forms:
 A successfully scheduled operation invokes its callback once. A validation failure returns
 false without a callback. The IPC bytes are copied, and C Data ownership is transferred,
 before the call returns. Calls run concurrently, so offsets can follow a different order
-than the calls.
+than the calls. A callback offset means the batch is queued, not durable.
 
-Free does not flush. For an IPC-only stream, pending operations still complete. For a C Data
-stream, free aborts them: pending operations fail, except an ingest that already queued its
-batch, which still reports its offset; unacknowledged batches are dropped. Call
-`zerobus_arrow_stream_close` before free to keep the data. Do not race free with a
-blocking call or with scheduling another operation. The header describes the C Data shutdown
-requirements.
+Free does not flush, and it drops unacknowledged batches. To keep the data, wait until
+every ingest callback has run, then call `zerobus_arrow_stream_close`, then free. If close
+fails, read `zerobus_arrow_stream_get_unacked_batches` before free. Flush and close cover
+only ingests that have an offset when they start, so call close only after every other
+call on the handle has returned or called back.
+
+For an IPC-only stream, pending operations still run after free. For a C Data stream, free
+aborts them: pending operations fail, except an ingest that already queued its batch, which
+still reports its offset. Do not race free with a blocking call or with scheduling another
+operation. The header describes the C Data shutdown requirements.
 
 ## Cross-compilation
 
@@ -297,7 +301,8 @@ not call close while such a task may still run. These rules should go away
 with https://github.com/databricks/zerobus-sdk/issues/1129.
 Do not call `zerobus_stream_free`, or any other function on this handle,
 during a synchronous close or before an asynchronous close callback.
-This does not apply to Arrow or persistent stream handles.
+The free rules here do not apply to Arrow or persistent stream handles; the
+close rule applies to Arrow streams too.
 
 ### Results
 
