@@ -38,6 +38,17 @@ public class NativeInteropTests
     }
 
     [Test]
+    public void ConvertConfig_AvroRecordType_MapsToNativeAvroCode()
+    {
+        var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Avro };
+
+        var native = NativeInterop.ConvertConfig(options);
+
+        // The FFI's Avro code is 4 (3 is reserved on the wire).
+        Assert.That(native.RecordType, Is.EqualTo(4));
+    }
+
+    [Test]
     public void ConvertConfig_NullStreamPausedWait_SetsFlagToFalse()
     {
         var options = StreamConfigurationOptions.Default;

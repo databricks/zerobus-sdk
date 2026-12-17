@@ -22,8 +22,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$SCRIPT_DIR/.."
 FFI_DIR="$REPO_ROOT/rust/ffi"
 RUNTIMES_DIR="$SCRIPT_DIR/src/Zerobus/runtimes"
-# The SDK P/Invokes the PAT entry points, which the FFI exports only with `pat-auth`.
-FFI_FEATURES="pat-auth"
+# The SDK P/Invokes the PAT entry points (`pat-auth`) and the Avro entry points
+# (`avro`), which the FFI exports only when built with those features.
+FFI_FEATURES="pat-auth,avro"
 
 BUILD_ALL=0
 for arg in "$@"; do

@@ -97,14 +97,17 @@ jobs:
         if: matrix.os == 'linux-ubuntu-latest'
         env:
           ZEROBUS_TEST_FFI_NO_PAT: '1'
+          ZEROBUS_TEST_FFI_NO_AVRO: '1'
         # Same target triple as build_native.sh, so dependency artifacts are reused. This
-        # overwrites the pat-auth library in that target directory; no later step reads it,
-        # and the test run loads the runtimes copy below.
+        # overwrites the feature library in that target directory; no later step reads it,
+        # and the test run loads the runtimes copy below. The default build has neither
+        # pat-auth nor avro, so both missing-feature test classes run against it.
         run: |
           cargo build --release --manifest-path ../rust/Cargo.toml -p zerobus-ffi --target x86_64-unknown-linux-gnu
           cp ../rust/target/x86_64-unknown-linux-gnu/release/libzerobus_ffi.so src/Zerobus/runtimes/linux-x64/native/
           dotnet test tests/Zerobus.IntegrationTests/Zerobus.IntegrationTests.csproj \
-            -p:SkipNativeBuild=true --filter 'FullyQualifiedName~MissingPatFeatureIntegrationTests'
+            -p:SkipNativeBuild=true \
+            --filter 'FullyQualifiedName~MissingPatFeatureIntegrationTests|FullyQualifiedName~MissingAvroFeatureIntegrationTests'
 
   user-experience:
     if: inputs.run_published_artifact_tests
@@ -157,4 +160,8 @@ jobs:
 
       - name: Test JSON PAT example builds
         working-directory: dotnet/examples/JsonPat
+        run: dotnet build
+
+      - name: Test Avro batch example builds
+        working-directory: dotnet/examples/AvroBatch
         run: dotnet build

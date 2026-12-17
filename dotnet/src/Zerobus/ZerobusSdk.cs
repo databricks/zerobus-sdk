@@ -252,6 +252,145 @@ public sealed class ZerobusSdk : IDisposable
         return new ProtoZerobusStream(stream);
     }
 
+    /// <summary>
+    /// Creates an Avro-only stream with OAuth 2.0 client credentials authentication (Beta).
+    /// This factory sets <see cref="StreamConfigurationOptions.RecordType"/> to
+    /// <see cref="RecordType.Avro"/> automatically and returns a stream wrapper that
+    /// exposes pre-encoded Avro ingest overloads only.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <strong>Beta.</strong> Avro streams are ephemeral only and require a native library
+    /// built with the FFI's <c>avro</c> feature; otherwise creation fails with a
+    /// non-retryable <see cref="ZerobusException"/>.
+    /// </para>
+    /// <para>
+    /// The writer schema is taken from <see cref="TableProperties.AvroSchema"/> and must be
+    /// a non-blank Avro schema as a JSON string. It is validated before any connection
+    /// opens: a malformed schema fails with a non-retryable <see cref="ZerobusException"/>.
+    /// The schema is set once at creation; <see cref="RecreateStream(AvroZerobusStream)"/>
+    /// carries it over. Records are pre-encoded Avro binary datums — the SDK does not
+    /// encode objects and does not validate datums against the schema.
+    /// </para>
+    /// </remarks>
+    /// <param name="tableProperties">
+    /// Table properties with <see cref="TableProperties.TableName"/> and
+    /// <see cref="TableProperties.AvroSchema"/> set; <see cref="TableProperties.DescriptorProto"/>
+    /// must be <c>null</c>.
+    /// </param>
+    /// <param name="clientId">OAuth 2.0 client ID.</param>
+    /// <param name="clientSecret">OAuth 2.0 client secret.</param>
+    /// <param name="options">Optional stream configuration overrides.</param>
+    /// <returns>A new <see cref="AvroZerobusStream"/> ready for Avro ingestion.</returns>
+    /// <exception cref="ArgumentException">
+    /// Thrown if <see cref="TableProperties.AvroSchema"/> is null or blank, or
+    /// <see cref="TableProperties.DescriptorProto"/> is not <c>null</c>.
+    /// </exception>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the stream cannot be created (malformed schema, missing native feature,
+    /// auth failure, invalid table, etc.).
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    /// <example>
+    /// <code>
+    /// var properties = new TableProperties("catalog.schema.table")
+    /// {
+    ///     AvroSchema = """{"type":"record","name":"r","fields":[{"name":"id","type":"long"}]}""",
+    /// };
+    /// using var stream = sdk.CreateAvroStream(properties, clientId, clientSecret);
+    /// </code>
+    /// </example>
+    public AvroZerobusStream CreateAvroStream(
+        TableProperties tableProperties,
+        string clientId,
+        string clientSecret,
+        StreamConfigurationOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(clientId);
+        ArgumentNullException.ThrowIfNull(clientSecret);
+
+        var stream = CreateAvroStreamCore(
+            tableProperties,
+            clientId,
+            clientSecret,
+            NormalizeStreamOptions(options, RecordType.Avro));
+
+        return new AvroZerobusStream(stream);
+    }
+
+    /// <summary>
+    /// Creates an Avro-only stream asynchronously (Beta).
+    /// </summary>
+    /// <inheritdoc cref="CreateAvroStream(TableProperties, string, string, StreamConfigurationOptions?)" path="/remarks | /param | /returns | /exception"/>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    public async Task<AvroZerobusStream> CreateAvroStreamAsync(
+        TableProperties tableProperties,
+        string clientId,
+        string clientSecret,
+        StreamConfigurationOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(clientId);
+        ArgumentNullException.ThrowIfNull(clientSecret);
+
+        var stream = await CreateAvroStreamCoreAsync(
+                tableProperties,
+                clientId,
+                clientSecret,
+                NormalizeStreamOptions(options, RecordType.Avro))
+            .ConfigureAwait(false);
+
+        return new AvroZerobusStream(stream);
+    }
+
+    private ZerobusStream CreateAvroStreamCore(
+        TableProperties tableProperties,
+        string clientId,
+        string clientSecret,
+        StreamConfigurationOptions? options)
+    {
+        ValidateAvroStreamConfiguration(tableProperties);
+
+        var nativeOpts = NativeInterop.ConvertConfig(options);
+
+        var streamPtr = NativeInterop.SdkCreateAvroStream(
+            _ptr,
+            tableProperties.TableName,
+            tableProperties.AvroSchema!,
+            clientId,
+            clientSecret,
+            ref nativeOpts);
+        GC.KeepAlive(this);
+
+        return new ZerobusStream(streamPtr);
+    }
+
+    private async Task<ZerobusStream> CreateAvroStreamCoreAsync(
+        TableProperties tableProperties,
+        string clientId,
+        string clientSecret,
+        StreamConfigurationOptions? options)
+    {
+        ValidateAvroStreamConfiguration(tableProperties);
+
+        var nativeOpts = NativeInterop.ConvertConfig(options);
+
+        var createTask = NativeInterop.SdkCreateAvroStreamAsync(
+                _ptr,
+                tableProperties.TableName,
+                tableProperties.AvroSchema!,
+                clientId,
+                clientSecret,
+                ref nativeOpts);
+        GC.KeepAlive(this);
+        var streamPtr = await createTask.ConfigureAwait(false);
+
+        return new ZerobusStream(streamPtr);
+    }
+
     private ZerobusStream CreateStreamCore(
         TableProperties tableProperties,
         string clientId,
@@ -513,6 +652,185 @@ public sealed class ZerobusSdk : IDisposable
                 handlePtr,
                 bridge.FreeCallback,
                 nativeOpts);
+        GC.KeepAlive(this);
+        var streamPtr = await createTask.ConfigureAwait(false);
+
+        // The FFI owns the provider handle now; the stream keeps no reference.
+        return new ZerobusStream(streamPtr);
+    }
+
+    /// <summary>
+    /// Creates an Avro-only stream using a custom headers provider (Beta).
+    /// This factory sets <see cref="StreamConfigurationOptions.RecordType"/> to
+    /// <see cref="RecordType.Avro"/> automatically and returns a stream wrapper that
+    /// exposes pre-encoded Avro ingest overloads only.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <strong>Beta.</strong> Avro streams are ephemeral only and require a native library
+    /// built with the FFI's <c>avro</c> feature; otherwise creation fails with a
+    /// non-retryable <see cref="ZerobusException"/>.
+    /// </para>
+    /// <para>
+    /// The writer schema is taken from <see cref="TableProperties.AvroSchema"/> and must be
+    /// a non-blank Avro schema as a JSON string. It is validated before any connection
+    /// opens: a malformed schema fails with a non-retryable <see cref="ZerobusException"/>.
+    /// The schema is set once at creation; <see cref="RecreateStream(AvroZerobusStream)"/>
+    /// carries it over. Records are pre-encoded Avro binary datums — the SDK does not
+    /// encode objects and does not validate datums against the schema.
+    /// </para>
+    /// </remarks>
+    /// <param name="tableProperties">
+    /// Table properties with <see cref="TableProperties.TableName"/> and
+    /// <see cref="TableProperties.AvroSchema"/> set; <see cref="TableProperties.DescriptorProto"/>
+    /// must be <c>null</c>.
+    /// </param>
+    /// <param name="headersProvider">Custom authentication headers provider.</param>
+    /// <param name="options">Optional stream configuration overrides.</param>
+    /// <returns>A new <see cref="AvroZerobusStream"/> ready for Avro ingestion.</returns>
+    /// <exception cref="ArgumentException">
+    /// Thrown if <see cref="TableProperties.AvroSchema"/> is null or blank, or
+    /// <see cref="TableProperties.DescriptorProto"/> is not <c>null</c>.
+    /// </exception>
+    /// <exception cref="ZerobusException">
+    /// Thrown if the stream cannot be created (malformed schema, missing native feature,
+    /// headers provider error, network issues, etc.).
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    public AvroZerobusStream CreateAvroStreamWithHeadersProvider(
+        TableProperties tableProperties,
+        IHeadersProvider headersProvider,
+        StreamConfigurationOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(headersProvider);
+
+        var stream = CreateAvroStreamWithHeadersProviderCore(
+            tableProperties,
+            headersProvider,
+            NormalizeStreamOptions(options, RecordType.Avro));
+
+        return new AvroZerobusStream(stream);
+    }
+
+    /// <summary>
+    /// Creates an Avro-only stream using a custom headers provider asynchronously (Beta).
+    /// </summary>
+    /// <inheritdoc cref="CreateAvroStreamWithHeadersProvider(TableProperties, IHeadersProvider, StreamConfigurationOptions?)" path="/remarks | /param | /returns | /exception"/>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    public async Task<AvroZerobusStream> CreateAvroStreamWithHeadersProviderAsync(
+        TableProperties tableProperties,
+        IHeadersProvider headersProvider,
+        StreamConfigurationOptions? options = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(headersProvider);
+
+        var stream = await CreateAvroStreamWithHeadersProviderCoreAsync(
+                tableProperties,
+                headersProvider,
+                NormalizeStreamOptions(options, RecordType.Avro))
+            .ConfigureAwait(false);
+
+        return new AvroZerobusStream(stream);
+    }
+
+    private ZerobusStream CreateAvroStreamWithHeadersProviderCore(
+        TableProperties tableProperties,
+        IHeadersProvider headersProvider,
+        StreamConfigurationOptions? options)
+    {
+        ValidateAvroStreamConfiguration(tableProperties);
+
+        var nativeOpts = NativeInterop.ConvertConfig(options);
+
+        // Create the callback bridge that the native code will invoke. The bridge
+        // holds both delegate instances, so rooting the bridge keeps their native
+        // thunks alive.
+        var bridge = new HeadersProviderBridge(headersProvider);
+
+        // Ownership transfer: the GCHandle to the bridge is handed to the FFI as
+        // user_data. The FFI releases it via the free callback (NativeFree)
+        // exactly once — after any in-flight GetHeaders has returned. The stream
+        // therefore owns nothing and never frees this handle itself.
+        var handle = GCHandle.Alloc(bridge);
+        var handlePtr = GCHandle.ToIntPtr(handle);
+        var tableName = tableProperties.TableName;
+        var avroSchema = tableProperties.AvroSchema!;
+
+        IntPtr streamPtr;
+        try
+        {
+            streamPtr = NativeInterop.SdkCreateAvroStreamWithHeadersProvider(
+                _ptr,
+                tableName,
+                avroSchema,
+                bridge.Callback,
+                handlePtr,
+                bridge.FreeCallback,
+                ref nativeOpts);
+            GC.KeepAlive(this);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // The entry point is missing, so the FFI never ran and never took
+            // ownership of user_data — release the handle here.
+            handle.Free();
+            throw new ZerobusException(NativeInterop.MissingAvroFeatureMessage, isRetryable: false);
+        }
+        catch
+        {
+            // On any other thrown failure the FFI already invoked the free callback
+            // (the provider is built before any fallible work), so the handle is
+            // already freed — do NOT free it again here (double-free).
+            throw;
+        }
+
+        // The FFI owns the provider handle now; the stream keeps no reference.
+        return new ZerobusStream(streamPtr);
+    }
+
+    private async Task<ZerobusStream> CreateAvroStreamWithHeadersProviderCoreAsync(
+        TableProperties tableProperties,
+        IHeadersProvider headersProvider,
+        StreamConfigurationOptions? options)
+    {
+        ValidateAvroStreamConfiguration(tableProperties);
+
+        var nativeOpts = NativeInterop.ConvertConfig(options);
+
+        var bridge = new HeadersProviderBridge(headersProvider);
+
+        var handle = GCHandle.Alloc(bridge);
+        var handlePtr = GCHandle.ToIntPtr(handle);
+        var tableName = tableProperties.TableName;
+        var avroSchema = tableProperties.AvroSchema!;
+
+        Task<IntPtr> createTask;
+        try
+        {
+            // Ownership transfer point: this call hands the bridge GCHandle to the
+            // FFI as user_data. On failure, the native side has already invoked the
+            // free callback; on success, it owns cleanup for the full stream lifetime.
+            createTask = NativeInterop.SdkCreateAvroStreamWithHeadersProviderAsync(
+                _ptr,
+                tableName,
+                avroSchema,
+                bridge.Callback,
+                handlePtr,
+                bridge.FreeCallback,
+                nativeOpts);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // The entry point is missing, so the FFI never ran and never took
+            // ownership of user_data — release the handle here.
+            handle.Free();
+            throw new ZerobusException(NativeInterop.MissingAvroFeatureMessage, isRetryable: false);
+        }
+
         GC.KeepAlive(this);
         var streamPtr = await createTask.ConfigureAwait(false);
 
@@ -917,6 +1235,45 @@ public sealed class ZerobusSdk : IDisposable
         return new ProtoZerobusStream(recreated);
     }
 
+    /// <summary>
+    /// Recreates an Avro-only stream after the original stream has failed or closed (Beta).
+    /// The Avro writer schema is carried over from the original stream.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This method transfers ownership from <paramref name="stream"/> to the returned stream.
+    /// The input stream is disposed as part of recreation and cannot be used afterward.
+    /// </para>
+    /// <para>
+    /// <strong>Beta.</strong> Requires a native library built with the FFI's <c>avro</c> feature.
+    /// </para>
+    /// </remarks>
+    /// <param name="stream">The existing Avro stream to recreate from.</param>
+    /// <returns>A new <see cref="AvroZerobusStream"/> ready for record ingestion.</returns>
+    /// <exception cref="ZerobusException">Thrown if the stream cannot be recreated.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    public AvroZerobusStream RecreateStream(AvroZerobusStream stream)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(stream);
+
+        return new AvroZerobusStream(RecreateStream(stream.InnerStream));
+    }
+
+    /// <summary>
+    /// Recreates an Avro-only stream asynchronously after the original stream has failed or
+    /// closed (Beta). The Avro writer schema is carried over from the original stream.
+    /// </summary>
+    /// <inheritdoc cref="RecreateStream(AvroZerobusStream)" path="/remarks"/>
+    public async Task<AvroZerobusStream> RecreateStreamAsync(AvroZerobusStream stream)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        ArgumentNullException.ThrowIfNull(stream);
+
+        var recreated = await RecreateStreamAsync(stream.InnerStream).ConfigureAwait(false);
+        return new AvroZerobusStream(recreated);
+    }
+
     private static StreamConfigurationOptions NormalizeStreamOptions(
         StreamConfigurationOptions? options,
         RecordType recordType)
@@ -958,6 +1315,35 @@ public sealed class ZerobusSdk : IDisposable
         {
             throw new ArgumentException(
                 "Proto streams require a non-empty DescriptorProto. Use TableProperties(tableName, descriptorProto) or CreateProtoStream(...).",
+                nameof(tableProperties));
+        }
+
+        if (effectiveRecordType == RecordType.Avro)
+        {
+            // Pre-check so the managed error names the .NET factory (the FFI's own
+            // rejection names its C function) and an Avro datum can never be misrouted
+            // through the generic create path.
+            throw new ZerobusException(
+                "Avro record type requires CreateAvroStream, which takes the Avro writer schema; the generic create methods cannot create Avro streams.",
+                isRetryable: false);
+        }
+    }
+
+    private static void ValidateAvroStreamConfiguration(TableProperties tableProperties)
+    {
+        ArgumentNullException.ThrowIfNull(tableProperties);
+
+        if (string.IsNullOrWhiteSpace(tableProperties.AvroSchema))
+        {
+            throw new ArgumentException(
+                "Avro streams require a non-blank TableProperties.AvroSchema with the writer schema. Set it with TableProperties { AvroSchema = schemaJson } or CreateAvroStream(...).",
+                nameof(tableProperties));
+        }
+
+        if (tableProperties.DescriptorProto is not null)
+        {
+            throw new ArgumentException(
+                "Avro streams cannot specify DescriptorProto. Use TableProperties(tableName) { AvroSchema = schemaJson } or CreateAvroStream(...).",
                 nameof(tableProperties));
         }
     }

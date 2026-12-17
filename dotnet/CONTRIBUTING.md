@@ -61,7 +61,7 @@ make lint
 ```
 
 This runs:
-- Rust linting via `cargo clippy --all --features pat-auth -- -D warnings`
+- Rust linting via `cargo clippy --all --features pat-auth,avro -- -D warnings`
 - .NET lint target currently prints a message and does not run standalone analyzers
 
 ## Testing
@@ -73,7 +73,7 @@ make test
 ```
 
 This runs:
-- Rust FFI tests via `cargo test --features pat-auth`
+- Rust FFI tests via `cargo test --features pat-auth,avro`
 - .NET tests via `dotnet test -p:SkipNativeBuild=true`
 
 ### Running Tests Individually
@@ -112,11 +112,13 @@ When making FFI-related changes:
 
 - `dotnet build` automatically invokes `build_native.sh` from MSBuild.
 - `build_native.sh`, the release workflow, and `make lint` / `make test` build the FFI
-  with its `pat-auth` feature, which exports the PAT entry points that
-  `src/Zerobus/Native/` binds. A new cargo invocation for the .NET SDK needs it too.
+  with its `pat-auth` and `avro` features, which export the PAT and Avro entry points
+  that `src/Zerobus/Native/` binds. A new cargo invocation for the .NET SDK needs both
+  (`--features pat-auth,avro`); the `avro` feature needs Rust 1.88 or newer.
 - To skip automatic native build when a prebuilt library is already present, use the
-  command below. PAT factories require the library to be built with `--features pat-auth`;
-  OAuth and custom-headers factories work without it.
+  command below. PAT factories require the library to be built with `--features pat-auth`
+  and the Avro factories with `--features avro`; OAuth and custom-headers factories work
+  without either.
   ```bash
   dotnet build -p:SkipNativeBuild=true
   ```
