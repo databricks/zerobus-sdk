@@ -19,6 +19,9 @@
 
 ### New Features and Improvements
 
+- Build protobuf descriptors from Unity Catalog metadata with
+  `ProtoSchema.FromUnityCatalogJson` or fetch them with `ProtoSchema.FetchAsync`.
+  `EncodeJson` converts rows into protobuf bytes without generated message classes.
 - `ZerobusSdkBuilder.Build` and `ZerobusSdk.GetToken` check the native library's
   ABI version before other native calls. An incompatible library causes a
   non-retryable `ZerobusException` naming the expected and actual version, or

@@ -111,6 +111,9 @@
 - Added synchronous and asynchronous Arrow stream recreation, replaying
   unacknowledged batches. Freeing the source cancels pending asynchronous recreation.
 
+- Added `zerobus_proto_schema_fetch_async` to build a dynamic protobuf
+  schema directly from Unity Catalog with OAuth client credentials.
+
 ### Bug Fixes
 
 - Async close now retains the stream until completion. Closing no longer requires exclusive access to the native handle. Async JSON batch ingestion rejects a null stream even for an empty batch.

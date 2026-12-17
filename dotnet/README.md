@@ -340,6 +340,36 @@ using var stream = sdk.CreateProtoStream(
     options);  // optional, defaults if null
 ```
 
+#### Protobuf from Unity Catalog
+
+Use [`ProtoSchema`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/ProtoDynamic)
+to ingest JSON objects as protobuf without generating C# classes. Fetch the
+schema once when opening a stream. The example assumes an `id BIGINT` column.
+
+```csharp
+using var schema = await ProtoSchema.FetchAsync(workspaceUrl, tableName, clientId, clientSecret);
+await using var stream = await sdk.CreateProtoStreamAsync(
+    tableName, schema.DescriptorProto, StreamAuth.OAuth(clientId, clientSecret));
+
+for (int id = 1; id <= 5; id++)
+    stream.IngestRecord(schema.EncodeJson($$"""{"id":{{id}}}"""));
+await stream.FlushAsync();
+await stream.CloseAsync();
+```
+
+`FetchAsync` requests a separate OAuth token for reading the table metadata.
+The service principal needs `USE CATALOG`, `USE SCHEMA` and `SELECT` in addition
+to ingestion permissions. Each of the two HTTP requests has a 30-second
+timeout and runs once. Cancellation stops waiting and discards any late result.
+If you already have the Unity Catalog Get Table JSON response, use
+`ProtoSchema.FromUnityCatalogJson(tableJson)` to build the schema offline.
+
+`EncodeJson` ignores unknown properties and rejects missing required scalar or
+struct fields. An omitted array or map encodes as empty. Use integer days since
+the Unix epoch for dates and microseconds for timestamps. Encode binary as
+base64, decimals and large integers as strings, and VARIANT as a string
+containing JSON. Fetch a fresh schema and open a new stream after a schema change.
+
 #### `CreateStream`
 
 Creates the untyped stream with the selected authentication.
@@ -910,6 +940,7 @@ dotnet/
 └── examples/
     ├── JsonSingle/                            # Single JSON record ingestion
     ├── JsonBatch/                             # Batch JSON record ingestion
+    ├── ProtoDynamic/                          # Protobuf from Unity Catalog metadata
     ├── ProtoSingle/                           # Single protobuf record ingestion
     ├── JsonAckCallback/                       # Ack callback (Beta)
     ├── JsonPat/                               # JSON ingestion with a personal access token
