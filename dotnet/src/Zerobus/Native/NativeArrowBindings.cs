@@ -19,6 +19,7 @@ internal struct CArrowStreamConfigurationOptions
     public ulong StreamPausedMaxWaitTimeMs;
     public int DictionaryHandling;
     public uint Reserved0;
+    public ulong StatsExporterId;
 }
 
 [StructLayout(LayoutKind.Sequential)]

@@ -269,6 +269,12 @@ impl AckProgress<'_> {
             let mut acked_offsets: Vec<OffsetId> = Vec::new();
             pending.retain(|pending_batch| {
                 if pending_batch.is_fully_acknowledged(effective_acked_records) {
+                    #[cfg(feature = "internal-stream-metrics")]
+                    if let Some(metrics) = self.stream_stats.metrics {
+                        metrics
+                            .acked_bytes
+                            .fetch_add(pending_batch.original_bytes, Ordering::Relaxed);
+                    }
                     let offset_id = pending_batch.offset_id();
                     max_acked_offset =
                         Some(max_acked_offset.map_or(offset_id, |offset| offset.max(offset_id)));

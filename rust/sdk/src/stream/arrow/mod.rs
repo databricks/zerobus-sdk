@@ -622,22 +622,43 @@ impl ZerobusArrowStream {
             .as_ref()
             .map(|_| Arc::new(AtomicU32::new(0)));
 
+        #[cfg(feature = "internal-stream-metrics")]
+        let bytes = self.stream_stats.metrics.map_or(0, |_| {
+            batch
+                .columns()
+                .iter()
+                .map(|column| column.get_buffer_memory_size() as u64)
+                .sum()
+        });
         {
             let mut pending = self.pending_batches.lock().await;
-            pending.push(PendingBatch::new(
+            let entry = PendingBatch::new(
                 batch.clone(),
                 offset_id,
                 start_record,
                 end_record,
                 send_attempts.clone(),
                 permit,
-            ));
+            );
+            #[cfg(feature = "internal-stream-metrics")]
+            let entry = entry.with_original_bytes(bytes);
+            pending.push(entry);
         }
         self.stream_stats.record_admitted(record_count);
+
+        // Count accepted batches once, excluding an admission withdrawn on
+        // send failure. No asynchronous cancellation point follows this call.
+        let accepted = || {
+            #[cfg(feature = "internal-stream-metrics")]
+            if let Some(metrics) = self.stream_stats.metrics {
+                metrics.sent(record_count, bytes);
+            }
+        };
 
         // While paused for a close signal or recovery handoff, retain the batch as
         // pending; successful recovery replays it and terminal recovery finalizes it.
         if self.is_paused.load(Ordering::Relaxed) {
+            accepted();
             return Ok(offset_id);
         }
 
@@ -668,6 +689,7 @@ impl ZerobusArrowStream {
                         offset_id = offset_id,
                         "Send failed but recovery enabled - supervisor will handle recovery"
                     );
+                    accepted();
                     self.request_send_failure.report();
                     return Ok(offset_id);
                 }
@@ -711,6 +733,7 @@ impl ZerobusArrowStream {
         {
             let _pending = self.pending_batches.lock().await;
             self.submitted_records.store(end_record, Ordering::Release);
+            accepted();
             send_permit.send(Ok(OutboundBatch {
                 offset: offset_id,
                 send_attempts,

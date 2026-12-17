@@ -676,6 +676,55 @@ on the same handle concurrently. `zerobus_proto_schema_free` must be called
 exactly once, after all in-flight calls on the handle have returned — it must
 not race any other use of the handle.
 
+## Logs and statistics
+
+By default, native events go to stderr using the `RUST_LOG` filter.
+`zerobus_set_log_callback` replaces this output for the entire native library.
+Pass a minimum level such as `ZEROBUS_LOG_INFO` and a function that copies the
+borrowed target and message bytes into a bounded queue. The callback receives
+only Zerobus events. Pass a null function to restore stderr. Registration
+fails if the host has already installed a different global tracing subscriber.
+
+After ingesting and flushing, inspect a gRPC stream with this snippet.
+
+```c
+CStreamStats stats = {0};
+stats.struct_size = sizeof(stats);
+if (zerobus_stream_stats(stream, &stats)) {
+    printf("Records in flight: %" PRIu64 "\n", stats.records_in_flight);
+    zerobus_free_error_message(stats.last_error_message);
+}
+```
+
+Include `<stdio.h>`, `<inttypes.h>` and `zerobus.h`. For Flight or persistent
+streams use `zerobus_arrow_stream_stats` or `zerobus_persistent_stream_stats`.
+Snapshots never consume records. The last error survives successful recovery.
+The in-flight count is in rows and the acknowledged offset identifies a
+complete batch. An offset of -1 means no complete batch has been acknowledged.
+
+To receive individual Arrow transmissions, acknowledgments and reconnects
+(Beta), call `zerobus_arrow_stats_register`, set `stats_exporter_id` on the
+Arrow options, and call `zerobus_arrow_stats_unregister` after starting the
+creates. Each stream retains the callback through recreation. Use a separate
+registration per stream to distinguish their offsets. A sent event includes
+the attempt number and the bytes and rows in the transmitted portion.
+
+Both APIs transfer context ownership on entry, even on failure. Supply a
+destructor to release it after the final in-flight use. Callbacks can run
+concurrently on I/O workers. Never block, unwind or call the SDK from them.
+For Arrow updates, prefer atomics or a nonblocking enqueue.
+
+To poll aggregate metrics, call `zerobus_enable_stream_metrics()` before
+creating streams. This enables collection for subsequent streams for the
+lifetime of the native library. Read a `ZEROBUS_METRIC_*` value with
+`zerobus_stream_metric` on the collection thread. Counters measure logical
+rows and payload bytes accepted and acknowledged, successful automatic
+reconnects, and last-error updates. Automatic replay does not inflate the
+totals. Manual recreation opens a new stream and counts its replay as new
+input. Flight byte counts estimate Arrow buffer memory, including shared
+buffers. They advance on complete batch acknowledgment. The in-flight row
+gauge updates on partial acknowledgments too.
+
 ## API Reference
 
 See `zerobus.h` for the complete C API documentation.

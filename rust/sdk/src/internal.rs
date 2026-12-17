@@ -86,3 +86,7 @@ pub async fn recreate_arrow_stream_cancellable(
 ) -> Result<crate::ZerobusArrowStream, ArrowRecreateError> {
     sdk.recreate_arrow_stream_cancellable(stream, cancel).await
 }
+
+#[cfg(feature = "internal-stream-metrics")]
+#[doc(hidden)]
+pub use crate::stream_metrics::{enable_stream_metrics, stream_metric};

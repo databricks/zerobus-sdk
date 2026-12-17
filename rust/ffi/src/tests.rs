@@ -794,12 +794,12 @@ fn test_read_arrow_options_exact_size_accepted() {
 }
 
 #[test]
-fn test_arrow_options_sizeof_ends_at_reserved0() {
+fn test_arrow_options_sizeof_ends_at_stats_exporter_id() {
     // No tail padding: a later appended field cannot hide inside the old sizeof.
     assert_eq!(
         std::mem::size_of::<CArrowStreamConfigurationOptions>(),
-        std::mem::offset_of!(CArrowStreamConfigurationOptions, reserved0)
-            + std::mem::size_of::<u32>()
+        std::mem::offset_of!(CArrowStreamConfigurationOptions, stats_exporter_id)
+            + std::mem::size_of::<u64>()
     );
 }
 

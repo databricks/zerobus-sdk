@@ -375,6 +375,12 @@ async fn apply_ack(
     for _offset_to_ack in (*last_acked_offset + 1)..=durability_ack_up_to_offset {
         if let Ok(record) = landing_zone.remove_observed() {
             let logical_offset = record.offset_id;
+            #[cfg(feature = "internal-stream-metrics")]
+            if let Some(metrics) = stream_stats.metrics {
+                metrics
+                    .acked_bytes
+                    .fetch_add(record.payload.total_byte_size() as u64, Ordering::Relaxed);
+            }
             stream_stats.record_acked_records(record.payload.get_record_count() as u64);
             stream_stats.record_acked_offset(logical_offset);
             last_logical_acked_offset = logical_offset;
