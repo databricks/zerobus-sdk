@@ -242,7 +242,11 @@ takes ownership and frees them.
 enablement and is opt-in at build time. The two entry points are exported only
 when the library is built with `--features pat-auth`, and `zerobus.h` declares
 them only when `ZEROBUS_PAT_AUTH` is defined before it is included; the
-prebuilt release libraries do not include them. Create the PAT with the
+prebuilt release libraries do not include them. The `CStreamAuthKind_PAT`
+constant is also declared only under `ZEROBUS_PAT_AUTH`. A library without
+`pat-auth` rejects kind 3 with `ZEROBUS_ERROR_INVALID_ARGUMENT`; check
+`zerobus_ffi_features()` for `ZEROBUS_FEATURE_PAT_AUTH` before using it. Create
+the PAT with the
 `zerobus` API scope in the workspace the Zerobus endpoint belongs to. It is
 sent as a bearer token and cannot be refreshed, so once it expires or is
 revoked, creating or recovering the stream fails with a non-retryable
