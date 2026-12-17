@@ -234,6 +234,11 @@
   `max_inflight_batches` as `uint64_t`; replace the `-1` sentinel with the
   presence flag and value, in that order in mirrored structs; use one of the
   `ZEROBUS_ARROW_COMPRESSION_*` constants; expect ABI version 5.
+- `CStreamAuth` now transfers `user_data` ownership when `struct_size` includes
+  `free_user_data` and is at most 4096, even if a partial later field or a
+  nonzero unknown tail rejects the struct. Migration: do not free `user_data`
+  after such a rejected create; the hook runs exactly once. A null struct or a
+  size below the minimum or above 4096 remains caller-owned.
 
 ### Deprecations
 

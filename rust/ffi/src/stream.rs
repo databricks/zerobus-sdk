@@ -100,18 +100,49 @@ enum StreamCreateAuth {
 // checks the result buffer. Providers take the free hook when constructed.
 struct StreamAuthOwner(CStreamAuth);
 
+fn free_stream_auth_user_data(free: HeadersProviderFreeCallback, user_data: *mut std::ffi::c_void) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| free(user_data))).is_err() {
+        tracing::error!("stream auth free callback panicked; contained at FFI boundary");
+    }
+}
+
 impl Drop for StreamAuthOwner {
     fn drop(&mut self) {
         if let Some(free) = self.0.free_user_data.take() {
-            let user_data = self.0.user_data;
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| free(user_data))).is_err() {
-                tracing::error!("stream auth free callback panicked; contained at FFI boundary");
-            }
+            free_stream_auth_user_data(free, self.0.user_data);
         }
     }
 }
 
 impl StreamAuthOwner {
+    unsafe fn read(auth: *const CStreamAuth) -> Result<Self, &'static str> {
+        match read_stream_auth(auth) {
+            Ok(auth) => Ok(Self(auth)),
+            Err(error) => {
+                if !auth.is_null() {
+                    let struct_size = ptr::addr_of!((*auth).struct_size).read_unaligned();
+                    let min_size = std::mem::offset_of!(CStreamAuth, free_user_data)
+                        + std::mem::size_of::<Option<HeadersProviderFreeCallback>>();
+                    if (min_size..=MAX_STRUCT_SIZE).contains(&struct_size) {
+                        let auth_bytes = auth.cast::<u8>();
+                        let user_data = auth_bytes
+                            .add(std::mem::offset_of!(CStreamAuth, user_data))
+                            .cast::<*mut std::ffi::c_void>()
+                            .read_unaligned();
+                        let free = auth_bytes
+                            .add(std::mem::offset_of!(CStreamAuth, free_user_data))
+                            .cast::<Option<HeadersProviderFreeCallback>>()
+                            .read_unaligned();
+                        if let Some(free) = free {
+                            free_stream_auth_user_data(free, user_data);
+                        }
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+
     unsafe fn into_auth(&mut self) -> Result<StreamCreateAuth, CResult> {
         let invalid = |msg: &str| CResult::error(ZerobusError::InvalidArgument(msg.to_string()));
         let null = |msg: &str| CResult::message(msg, false, ZEROBUS_ERROR_INVALID_POINTER);
@@ -593,7 +624,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth(
     result: *mut CResult,
 ) -> *mut CZerobusStream {
     let auth_is_null = auth.is_null();
-    let auth = unsafe { read_stream_auth(auth) }.map(StreamAuthOwner);
+    let auth = unsafe { StreamAuthOwner::read(auth) };
     ffi_guard(result, ptr::null_mut(), move || {
         let mut auth_owner = match auth {
             Ok(auth) => auth,
@@ -669,7 +700,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
     result: *mut CResult,
 ) -> bool {
     let auth_is_null = auth.is_null();
-    let auth = unsafe { read_stream_auth(auth) }.map(StreamAuthOwner);
+    let auth = unsafe { StreamAuthOwner::read(auth) };
     ffi_guard(result, false, move || {
         let mut auth_owner = match auth {
             Ok(auth) => auth,
