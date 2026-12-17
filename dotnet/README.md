@@ -475,7 +475,7 @@ stream.Close();
 
 ### `IHeadersProvider`
 
-Interface for custom authentication. A `User-Agent` value returned by an `IHeadersProvider` is sent before the SDK value in the same header.
+Interface for custom authentication. A `User-Agent` value returned by an `IHeadersProvider` is sent before the SDK value in the same header. A `User-Agent` from a headers provider must also be ASCII. The SDK cannot check it, and the server drops a non-ASCII `User-Agent`.
 
 ```csharp
 public class CustomHeadersProvider : IHeadersProvider
