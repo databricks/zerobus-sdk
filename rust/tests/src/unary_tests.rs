@@ -147,7 +147,10 @@ struct ProxiedConnection {
 
 #[derive(Default)]
 struct ProxySignals {
-    client_bytes_dropped: tokio::sync::Notify,
+    headers: Mutex<Vec<(usize, u32)>>,
+    headers_seen: tokio::sync::Notify,
+    ping_count: AtomicUsize,
+    closed_count: AtomicUsize,
     client_ping_dropped: tokio::sync::Notify,
     client_probe_acked: tokio::sync::Notify,
     client_closed: tokio::sync::Notify,
@@ -162,7 +165,7 @@ struct ClientFrameObserver {
 }
 
 impl ClientFrameObserver {
-    fn observe(&mut self, bytes: &[u8], dropping: bool, signals: &ProxySignals) {
+    fn observe(&mut self, bytes: &[u8], dropping: bool, connection: usize, signals: &ProxySignals) {
         self.buffer.extend_from_slice(bytes);
         if !self.preface_seen {
             const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
@@ -180,8 +183,19 @@ impl ClientFrameObserver {
             if self.buffer.len() < 9 + len {
                 return;
             }
+            if self.buffer[3] == 1 {
+                let stream_id =
+                    u32::from_be_bytes(self.buffer[5..9].try_into().unwrap()) & 0x7fff_ffff;
+                signals
+                    .headers
+                    .lock()
+                    .unwrap()
+                    .push((connection, stream_id));
+                signals.headers_seen.notify_one();
+            }
             if dropping && self.buffer[3] == 6 && len == 8 {
                 if self.buffer[4] & 1 == 0 {
+                    signals.ping_count.fetch_add(1, Ordering::SeqCst);
                     signals.client_ping_dropped.notify_one();
                 } else if self.buffer[9..17] == PROBE_PING[9..17] {
                     signals.client_probe_acked.notify_one();
@@ -209,7 +223,7 @@ impl FaultProxy {
             let signals = Arc::clone(&signals);
             tokio::spawn(async move {
                 while let Ok((client, _)) = listener.accept().await {
-                    accepted.fetch_add(1, Ordering::SeqCst);
+                    let connection = accepted.fetch_add(1, Ordering::SeqCst);
                     let server = TcpStream::connect(upstream)
                         .await
                         .expect("connect upstream");
@@ -223,6 +237,7 @@ impl FaultProxy {
                             server_write,
                             Arc::clone(&black_hole),
                             Arc::clone(&signals),
+                            connection,
                         )),
                         tokio::spawn(pump_server(
                             server_read,
@@ -261,6 +276,26 @@ impl FaultProxy {
         self.connections.lock().unwrap()[0].probe.send(()).is_ok()
     }
 
+    async fn headers(&self, index: usize) -> (usize, u32) {
+        loop {
+            let seen = self.signals.headers_seen.notified();
+            if let Some(headers) = self.signals.headers.lock().unwrap().get(index).copied() {
+                return headers;
+            }
+            seen.await;
+        }
+    }
+
+    async fn assert_open(&self) {
+        assert_eq!(self.signals.closed_count.load(Ordering::SeqCst), 0);
+        assert!(self.probe(), "original socket closed early");
+        tokio::select! {
+            () = self.signals.client_closed.notified() => panic!("original socket closed early"),
+            () = self.signals.client_probe_acked.notified() => {}
+        }
+        assert_eq!(self.signals.closed_count.load(Ordering::SeqCst), 0);
+    }
+
     fn sever(&self) {
         for connection in self.connections.lock().unwrap().drain(..) {
             for pump in connection.pumps {
@@ -275,6 +310,7 @@ async fn pump_client(
     mut to: OwnedWriteHalf,
     black_hole: Arc<AtomicBool>,
     signals: Arc<ProxySignals>,
+    connection: usize,
 ) {
     let mut frames = ClientFrameObserver::default();
     let mut buf = vec![0u8; 16 * 1024];
@@ -284,15 +320,15 @@ async fn pump_client(
             Ok(n) => n,
         };
         let dropping = black_hole.load(Ordering::SeqCst);
-        frames.observe(&buf[..n], dropping, &signals);
+        frames.observe(&buf[..n], dropping, connection, &signals);
         if dropping {
-            signals.client_bytes_dropped.notify_one();
             continue;
         }
         if to.write_all(&buf[..n]).await.is_err() {
             break;
         }
     }
+    signals.closed_count.fetch_add(1, Ordering::SeqCst);
     signals.client_closed.notify_one();
     let _ = to.shutdown().await;
 }
@@ -1625,7 +1661,7 @@ async fn keepalive_waits_the_timeout_for_the_ping_reply() {
             assert_eq!(proxy.accepted(), 1);
             proxy.black_hole();
             tokio::time::advance(Duration::from_secs(2)).await;
-            let (started, ended) = client.arm_retry_backoff_notifications();
+            let (started, ended, _failure) = client.arm_retry_backoff_notifications();
             let backoff_started = started.notified();
             let backoff_ended = ended.notified();
             tokio::pin!(backoff_started, backoff_ended);
@@ -1654,6 +1690,14 @@ async fn keepalive_waits_the_timeout_for_the_ping_reply() {
             assert_eq!(proxy.accepted(), 1);
             assert_eq!(requests(&server).await.len(), 1);
             tokio::time::advance(Duration::from_millis(2)).await;
+            if proxy.probe() {
+                tokio::select! {
+                    () = proxy.signals.client_probe_acked.notified() => {
+                        panic!("connection outlived its reply timeout");
+                    }
+                    () = &mut closed => {}
+                }
+            }
             tokio::select! {
                 result = &mut call => panic!("call skipped retry: {result:?}"),
                 () = &mut backoff_started => {}
@@ -1694,54 +1738,86 @@ async fn recovers_when_the_attempt_timeout_is_shorter_than_the_keepalive() {
             assert_eq!(proxy.accepted(), 1);
             assert_eq!(requests(&server).await.len(), 1);
             assert_eq!(provider.get_headers_calls(), 1);
-            provider.headers_armed.notified().await;
+            let seed_headers = proxy.headers(0).await;
+            assert_eq!(seed_headers.0, 0);
             proxy.black_hole();
-            let (started, ended) = client.arm_retry_backoff_notifications();
+            let (started, ended, mut first_error) = client.arm_retry_backoff_notifications();
             let first_backoff_started = started.notified();
             let first_backoff_ended = ended.notified();
             tokio::pin!(first_backoff_started, first_backoff_ended);
             let call = client.ingest_records(records(1..2));
             tokio::pin!(call);
-            let first_attempt_sent = async {
-                provider.headers_armed.notified().await;
-                proxy.signals.client_bytes_dropped.notified().await;
-            };
-            tokio::select! {
+            let first_headers = tokio::select! {
                 result = &mut call => panic!("early dropped-call result: {result:?}"),
-                () = first_attempt_sent => {}
-            }
+                headers = proxy.headers(1) => headers
+            };
+            assert_eq!(first_headers.0, seed_headers.0);
+            assert!(first_headers.1 > seed_headers.1);
             tokio::time::advance(Duration::from_millis(599)).await;
+            proxy.assert_open().await;
+            assert_eq!(
+                proxy.signals.ping_count.load(Ordering::SeqCst),
+                0,
+                "keepalive ping preceded the first attempt timeout"
+            );
             assert!(futures::poll!(&mut call).is_pending());
             assert!(futures::poll!(&mut first_backoff_started).is_pending());
             tokio::time::advance(Duration::from_millis(2)).await;
             assert!(futures::poll!(&mut call).is_pending());
-            assert!(
-                futures::poll!(&mut first_backoff_started).is_ready(),
-                "attempt timeout must precede the first keepalive ping"
+            assert!(futures::poll!(&mut first_backoff_started).is_ready());
+            assert_eq!(
+                status_of(first_error.try_recv().unwrap()).code(),
+                GrpcCode::DeadlineExceeded,
+                "first failure must be the attempt deadline"
             );
             assert!(futures::poll!(&mut first_backoff_ended).is_pending());
             tokio::time::advance(Duration::from_millis(201)).await;
             assert!(futures::poll!(&mut call).is_pending());
             assert!(futures::poll!(&mut first_backoff_ended).is_ready());
-            assert_eq!(provider.get_headers_calls(), 3);
-            let (started, ended) = client.arm_retry_backoff_notifications();
+            let (started, ended, mut second_error) = client.arm_retry_backoff_notifications();
             let second_backoff_started = started.notified();
             let second_backoff_ended = ended.notified();
             tokio::pin!(second_backoff_started, second_backoff_ended);
+            tokio::select! {
+                result = &mut call => panic!("early dropped-call result: {result:?}"),
+                headers = proxy.headers(2) => {
+                    assert_eq!(headers.0, first_headers.0);
+                    assert!(headers.1 > first_headers.1);
+                }
+            }
             tokio::time::advance(Duration::from_millis(199)).await;
             tokio::select! {
                 result = &mut call => panic!("early dropped-call result: {result:?}"),
                 () = proxy.signals.client_ping_dropped.notified() => {}
             }
-            assert_eq!(proxy.accepted(), 1);
+            assert_eq!(proxy.signals.ping_count.load(Ordering::SeqCst), 1);
             tokio::time::advance(Duration::from_millis(402)).await;
             assert!(futures::poll!(&mut call).is_pending());
             assert!(futures::poll!(&mut second_backoff_started).is_ready());
+            assert_eq!(
+                status_of(second_error.try_recv().unwrap()).code(),
+                GrpcCode::DeadlineExceeded,
+                "second failure must be the attempt deadline"
+            );
+            proxy.assert_open().await;
             assert!(futures::poll!(&mut second_backoff_ended).is_pending());
+            assert_eq!(proxy.accepted(), 1);
             tokio::time::advance(Duration::from_millis(99)).await;
+            let connection_closed = async {
+                if proxy.probe() {
+                    tokio::select! {
+                        () = proxy.signals.client_probe_acked.notified() => {
+                            panic!("connection outlived its reply timeout");
+                        }
+                        () = proxy.signals.client_closed.notified() => {}
+                    }
+                } else if proxy.signals.closed_count.load(Ordering::SeqCst) == 0 {
+                    proxy.signals.client_closed.notified().await;
+                }
+            };
             tokio::select! {
                 result = &mut call => panic!("early retry result: {result:?}"),
-                () = proxy.signals.client_closed.notified() => {}
+                () = connection_closed => {}
             }
             assert_eq!(proxy.accepted(), 1);
             tokio::time::advance(Duration::from_millis(201)).await;
@@ -1776,23 +1852,22 @@ async fn without_a_keepalive_ping_a_dropped_connection_only_times_out() {
             assert_eq!(proxy.accepted(), 1);
             assert_eq!(requests(&server).await.len(), 1);
             assert_eq!(provider.get_headers_calls(), 1);
-            provider.headers_armed.notified().await;
+            let seed_headers = proxy.headers(0).await;
+            assert_eq!(seed_headers.0, 0);
 
             proxy.black_hole();
-            let (started, ended) = client.arm_retry_backoff_notifications();
+            let (started, ended, _failure) = client.arm_retry_backoff_notifications();
             let backoff_started = started.notified();
             let backoff_ended = ended.notified();
             tokio::pin!(backoff_started, backoff_ended);
             let call = client.ingest_records(records(1..2));
             tokio::pin!(call);
-            let first_attempt_sent = async {
-                provider.headers_armed.notified().await;
-                proxy.signals.client_bytes_dropped.notified().await;
-            };
-            tokio::select! {
+            let first_headers = tokio::select! {
                 result = &mut call => panic!("early dropped-call result: {result:?}"),
-                () = first_attempt_sent => {}
-            }
+                headers = proxy.headers(1) => headers
+            };
+            assert_eq!(first_headers.0, seed_headers.0);
+            assert!(first_headers.1 > seed_headers.1);
             tokio::time::advance(Duration::from_millis(299)).await;
             assert!(futures::poll!(&mut call).is_pending());
             assert!(futures::poll!(&mut backoff_started).is_pending());
@@ -1806,6 +1881,19 @@ async fn without_a_keepalive_ping_a_dropped_connection_only_times_out() {
             assert!(futures::poll!(&mut call).is_pending());
             assert!(futures::poll!(&mut backoff_ended).is_ready());
             assert_eq!(provider.get_headers_calls(), 3);
+            let retry_headers = tokio::select! {
+                biased;
+                headers = proxy.headers(2) => headers,
+                result = &mut call => panic!("retry ended before sending: {result:?}")
+            };
+            assert_eq!(
+                retry_headers.0, first_headers.0,
+                "retry replaced the original socket"
+            );
+            assert!(
+                retry_headers.1 > first_headers.1,
+                "retry reused a cancelled stream ID"
+            );
             tokio::time::advance(Duration::from_millis(299)).await;
             assert!(futures::poll!(&mut call).is_pending());
             tokio::time::advance(Duration::from_millis(2)).await;
@@ -1865,7 +1953,7 @@ async fn every_retry_waits_the_backoff() {
             tokio::pin!(call);
             for (index, gate) in gates.iter().enumerate() {
                 let request_count = index + 1;
-                let (started, ended) = client.arm_retry_backoff_notifications();
+                let (started, ended, _failure) = client.arm_retry_backoff_notifications();
                 let backoff_ended = ended.notified();
                 tokio::pin!(backoff_ended);
                 let drive = async {
@@ -2176,7 +2264,7 @@ async fn a_retrying_client_does_not_delay_another() {
             tokio::pin!(retrying_call);
 
             for (index, gate) in gates.iter().enumerate() {
-                let (started, ended) = retrying.arm_retry_backoff_notifications();
+                let (started, ended, _failure) = retrying.arm_retry_backoff_notifications();
                 let backoff_ended = ended.notified();
                 tokio::pin!(backoff_ended);
                 let arm_backoff = async {
