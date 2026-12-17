@@ -755,8 +755,9 @@ impl CStreamAuthKind {
 /// A null struct, or one with a size below the minimum or above 4096, leaves
 /// `user_data` with the caller. Otherwise, the FFI takes it when
 /// `free_user_data` is set, even if another size or field check rejects the
-/// struct. The hook runs exactly once: at once if creation fails or no callback
-/// owner takes `user_data`, otherwise after the last callback returns. Without
+/// struct. The hook runs exactly once: at once if no callback owner takes
+/// `user_data`; otherwise after the last owner drops and its callbacks return,
+/// which can be after a failed create returns. Without
 /// the hook, the caller must keep `user_data` alive until all callbacks finish.
 /// Callbacks and the free hook may run on internal threads, must be thread-safe,
 /// and must not unwind across the C boundary.

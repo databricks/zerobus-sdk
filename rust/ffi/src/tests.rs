@@ -6284,10 +6284,11 @@ mod stream_auth {
     fn create_with_auth_copies_inputs_before_freeing_user_data() {
         let fixture = Fixture::new();
         for asynchronous in [false, true] {
-            let table_name = CString::new("main.default.events").unwrap();
+            let mut table_name = b"main.default.events\0".to_vec();
+            let table_ptr = table_name.as_mut_ptr();
             let poison = PoisonTableName {
-                bytes: table_name.as_ptr() as *mut u8,
-                len: table_name.as_bytes().len(),
+                bytes: table_ptr,
+                len: table_name.len() - 1,
             };
             let mut auth = base_auth(
                 Kind::OAUTH,
@@ -6295,7 +6296,7 @@ mod stream_auth {
             );
             auth.free_user_data = Some(poison_table_name);
             let mut args = fixture.args(BadArg::Valid);
-            args.table = table_name.as_ptr();
+            args.table = table_ptr.cast_const().cast();
             let mut result = presumed_success_result();
 
             if asynchronous {
@@ -6346,7 +6347,7 @@ mod stream_auth {
                 drain_result(&mut result);
             }
 
-            assert_eq!(table_name.as_bytes(), vec![0xff; poison.len]);
+            assert_eq!(table_name[..poison.len], vec![0xff; poison.len]);
         }
         zerobus_sdk_free(fixture.sdk);
     }
