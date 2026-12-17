@@ -91,17 +91,39 @@ internal sealed class IdpTokenBridge
     /// The native callback. Called from a native blocking thread. It catches
     /// every exception: the native side cannot handle an unwind.
     /// </summary>
-    internal static CIdpToken NativeCallback(IntPtr userData)
+    internal static unsafe void NativeCallback(IntPtr userData, IntPtr output)
     {
+        if (output == IntPtr.Zero) return;
+
         try
         {
-            var bridge = (IdpTokenBridge)GCHandle.FromIntPtr(userData).Target!;
-            return bridge.GetToken();
+            var outToken = (CIdpToken*)output;
+            var size = outToken->StructSize;
+            if (size < (nuint)sizeof(nuint)) return;
+            if (size > (nuint)sizeof(CIdpToken)) size = (nuint)sizeof(CIdpToken);
+            outToken->StructSize = size;
+            // All result fields through IsRetryable are required by the ABI.
+            if (size < (nuint)Marshal.OffsetOf<CIdpToken>(nameof(CIdpToken.IsRetryable)) + 1) return;
+
+            CIdpToken result;
+            try
+            {
+                var bridge = (IdpTokenBridge)GCHandle.FromIntPtr(userData).Target!;
+                result = bridge.GetToken();
+            }
+            catch
+            {
+                result = Error(FallbackErrorMessage, retryable: false);
+            }
+
+            outToken->Token = result.Token;
+            outToken->ErrorMessage = result.ErrorMessage;
+            outToken->IsRetryable = result.IsRetryable;
+            // Reserved bytes are already zeroed by the SDK.
         }
         catch
         {
-            // Both strings null: the FFI reports an invalid-argument error.
-            return default;
+            // Never let an exception unwind across the native boundary.
         }
     }
 
