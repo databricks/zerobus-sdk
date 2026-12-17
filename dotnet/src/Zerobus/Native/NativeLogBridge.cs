@@ -40,7 +40,7 @@ internal static unsafe class NativeLogBridge
     internal const string NativeCategory = "Databricks.Zerobus.Native";
 
     /// <summary>The FFI version that added zerobus_set_log_callback.</summary>
-    internal const string RequiredFfiVersion = "1.10.0";
+    internal const string RequiredFfiVersion = "2.0.0";
 
     private const string CoreTargetPrefix = "databricks_zerobus_ingest_sdk::";
     private const string NativeTargetPrefix = "zerobus_ffi::";
