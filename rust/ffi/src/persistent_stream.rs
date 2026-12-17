@@ -308,6 +308,15 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
                 return ptr::null_mut();
             }
         };
+        // Checked before the fields, so any FEDERATED auth gets this error.
+        if auth_owner.0.kind == CStreamAuthKind::FEDERATED {
+            write_invalid_argument(
+                result,
+                "federated auth is not supported for persistent streams",
+                false,
+            );
+            return ptr::null_mut();
+        }
         let auth = match unsafe { auth_owner.prepare_auth() } {
             Ok(auth) => auth,
             Err(err) => {
