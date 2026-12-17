@@ -254,6 +254,9 @@
 
 ### API Changes
 
+- Added `zerobus_arrow_stream_wait_for_offset_async`,
+  `zerobus_arrow_stream_flush_async`, and `zerobus_arrow_stream_close_async`,
+  using `BoolAsyncCallback`.
 - Added `zerobus_arrow_stream_ingest_batch_async` and
   `zerobus_arrow_stream_ingest_c_data_async`, using `OffsetAsyncCallback`.
 

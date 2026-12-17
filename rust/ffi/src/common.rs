@@ -744,7 +744,9 @@ pub type OffsetAsyncCallback =
 /// Function pointer type for async bool-returning operations.
 ///
 /// `result` points to a `CResult` valid only for the duration of the call; copy
-/// any error text during the callback if you need to retain it.
+/// any error text during the callback if you need to retain it. Callbacks run on an SDK
+/// runtime thread; hand blocking FFI work to another thread. The Arrow stream free
+/// function is permitted from a completion callback under its documented restrictions.
 pub type BoolAsyncCallback =
     extern "C" fn(value: bool, result: *const CResult, user_data: *mut std::ffi::c_void);
 
