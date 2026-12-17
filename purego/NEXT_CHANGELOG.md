@@ -88,8 +88,8 @@
 - Added `WithProducerID`, which sets a producer id: the name of the application
   or component that writes the data. The SDK sends it as a `producer/<id>` token
   in the gRPC user-agent header, after the SDK prefix and before the application
-  name. `New` returns a non-retryable error if the id is longer than 128 bytes
-  after trimming or holds a byte outside ASCII letters, digits and
+  name. `New` trims the id, then returns a non-retryable error if it is longer
+  than 128 bytes or holds a byte outside ASCII letters, digits and
   ``!#$%&'*+-.^_`|~/``. A blank id means no producer id, and the last
   `WithProducerID` wins.
 
