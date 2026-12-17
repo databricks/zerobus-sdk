@@ -990,7 +990,7 @@ pub extern "C" fn zerobus_arrow_stream_flush(
 
 /// Gracefully closes the stream, flushing pending batches first. Only ingests
 /// that have an offset when the call starts are covered. Call close only after
-/// every other call on this handle has returned, and every async ingest after its
+/// every other call on this handle has returned, and every async call after its
 /// callback has run. On failure, unacknowledged batches stay readable with
 /// `zerobus_arrow_stream_get_unacked_batches` until free.
 #[no_mangle]
