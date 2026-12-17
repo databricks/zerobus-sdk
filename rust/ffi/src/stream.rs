@@ -2790,6 +2790,8 @@ pub(crate) fn spawn_arrow_create(
     });
 }
 
+const ARROW_RECREATE_C_DATA_ERROR: &str = "Cannot recreate an Arrow stream that imported C Data";
+
 /// Recreates an Arrow stream and re-sends its unacknowledged batches.
 ///
 /// The source must be closed. An open source fails with non-retryable
@@ -2821,11 +2823,7 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
             }
         };
         if arrow_stream_has_ingested_c_data(stream) {
-            write_invalid_argument(
-                result,
-                "Cannot recreate an Arrow stream that imported C Data",
-                false,
-            );
+            write_invalid_argument(result, ARROW_RECREATE_C_DATA_ERROR, false);
             return ptr::null_mut();
         }
         match RUNTIME.block_on(sdk.recreate_arrow_stream(stream)) {
@@ -2879,17 +2877,20 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
             }
         };
         if arrow_stream_has_ingested_c_data(stream_ref) {
-            write_invalid_argument(
-                result,
-                "Cannot recreate an Arrow stream that imported C Data",
-                false,
-            );
+            write_invalid_argument(result, ARROW_RECREATE_C_DATA_ERROR, false);
             return false;
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
         spawn_arrow_create(
             async move {
+                if arrow_stream_has_ingested_c_data(&stream) {
+                    return Err(CResult::message(
+                        ARROW_RECREATE_C_DATA_ERROR,
+                        false,
+                        ZEROBUS_ERROR_INVALID_ARGUMENT,
+                    ));
+                }
                 let new_stream = sdk
                     .recreate_arrow_stream(&stream)
                     .await
