@@ -71,7 +71,7 @@ type ArrowSupport<T> = T extends { createArrowStream: (...args: infer A) => infe
     : unknown
   : unknown
 type NativeSdkWithoutArrow = Omit<NativeZerobusSdk, 'createArrowStream'>
-declare const SdkBase: new (...args: ConstructorParameters<typeof NativeZerobusSdk>) => Omit<NativeSdkWithoutArrow, 'createStream' | 'createStreamWithPersonalAccessToken' | 'recreateStream'> & ArrowSupport<NativeZerobusSdk>
+declare const SdkBase: new (...args: ConstructorParameters<typeof NativeZerobusSdk>) => Omit<NativeSdkWithoutArrow, 'createStream' | 'createStreamWithPersonalAccessToken' | 'recreateStream' | 'createUnaryClient'> & ArrowSupport<NativeZerobusSdk>
 
 /**
  * Rejection from an SDK call. `isRetryable` is set when the Rust core classified the failure:
