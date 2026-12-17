@@ -67,6 +67,43 @@ foreach (var record in records)
 stream.Flush();
 ```
 
+Use `StreamAuth.HeadersAsync(provider)` for an `IAsyncHeadersProvider`.
+Header and token suppliers may run concurrently across streams. Bound their
+latency and avoid calling the stream from a callback. Throw a retryable
+`ZerobusException` for transient failures. Keep credentials out of exceptions.
+
+### Federated authentication
+
+To exchange an identity provider token for a Databricks token, configure the
+workspace URL on the builder. In [JsonSingle](examples/JsonSingle/Program.cs),
+set `DATABRICKS_OIDC_TOKEN_FILEPATH` to a file your provider refreshes.
+Pass the service principal ID for workload identity federation or omit the ID
+for account-level federation.
+
+```csharp
+var auth = StreamAuth.FederatedAsync(
+    async ct => (await File.ReadAllTextAsync(tokenFile, ct)).Trim(), clientId);
+await using var stream = await sdk.CreateJsonStreamAsync(tableName, auth);
+foreach (var record in records)
+    await stream.IngestRecordAsync(record);
+await stream.FlushAsync();
+```
+
+Use `StreamAuth.Federated` for a synchronous token supplier. The optional
+cancellation token passed to `FederatedAsync` or `HeadersAsync` applies for
+the authentication value's lifetime, including refreshes on every stream
+using it. Use a separate authentication value for each account identity.
+Workload identity federation caches by client ID.
+
+The SDK caches exchanged OAuth and federation tokens by table and identity.
+`TokenCacheEnabled(false)` disables caching. `TokenRefreshBuffer(TimeSpan)`
+sets the refresh window before expiration. It defaults to five minutes.
+Use a non-negative whole number of milliseconds.
+
+`StreamAuth.PersonalAccessToken(token)` requires the native `pat-auth` feature,
+server-side enablement and a token with the `zerobus` scope (Private Preview).
+Arrow Flight does not support personal access tokens.
+
 The separate credential and `WithHeadersProvider` overloads are deprecated and
 will be removed in 1.0.0. Use the corresponding method with a `StreamAuth` value.
 Each create method also has an `Async` variant.
@@ -118,6 +155,8 @@ cause head-of-line blocking across every stream on that connection, reducing
 aggregate throughput. Dedicated connections isolate that loss. For many
 smaller, low-throughput streams, call `ConnectionPerStream(false)`; shared
 multiplexing is recommended there to reduce connection overhead.
+
+String settings reject embedded NUL characters with an `ArgumentException`.
 
 #### User agent
 

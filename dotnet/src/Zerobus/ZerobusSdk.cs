@@ -666,59 +666,12 @@ public sealed class ZerobusSdk : IDisposable
     }
 
     private ZerobusStream CreateStreamWithPersonalAccessTokenCore(
-        TableProperties tableProperties,
-        string token,
-        StreamConfigurationOptions? options)
-    {
-        ValidateStreamConfiguration(tableProperties, options);
-
-        var nativeOpts = NativeInterop.ConvertConfig(options);
-
-        var sdk = AcquireCreate();
-        try
-        {
-            var streamPtr = NativeInterop.SdkCreateStreamWithPersonalAccessToken(
-                sdk,
-                tableProperties.TableName,
-                tableProperties.DescriptorProto ?? [],
-                token,
-                ref nativeOpts);
-
-            return new ZerobusStream(streamPtr);
-        }
-        finally
-        {
-            ReleaseCreate();
-        }
-    }
+        TableProperties tableProperties, string token, StreamConfigurationOptions? options) =>
+        CreateStream(tableProperties, StreamAuth.PersonalAccessToken(token), options);
 
     private async Task<ZerobusStream> CreateStreamWithPersonalAccessTokenCoreAsync(
-        TableProperties tableProperties,
-        string token,
-        StreamConfigurationOptions? options)
-    {
-        ValidateStreamConfiguration(tableProperties, options);
-
-        var nativeOpts = NativeInterop.ConvertConfig(options);
-
-        var sdk = AcquireCreate();
-        try
-        {
-            var createTask = NativeInterop.SdkCreateStreamWithPersonalAccessTokenAsync(
-                    sdk,
-                    tableProperties.TableName,
-                    tableProperties.DescriptorProto ?? [],
-                    token,
-                    ref nativeOpts);
-            var streamPtr = await createTask.ConfigureAwait(false);
-
-            return new ZerobusStream(streamPtr);
-        }
-        finally
-        {
-            ReleaseCreate();
-        }
-    }
+        TableProperties tableProperties, string token, StreamConfigurationOptions? options) =>
+        await CreateStreamAsync(tableProperties, StreamAuth.PersonalAccessToken(token), options).ConfigureAwait(false);
 
     /// <summary>
     /// Recreates a stream from an existing stream.

@@ -210,7 +210,7 @@ internal sealed class HeadersProviderBridge
         }
     }
 
-    private static unsafe IntPtr AllocUtf8String(string s)
+    internal static unsafe IntPtr AllocUtf8String(string s)
     {
         var byteCount = Encoding.UTF8.GetByteCount(s);
         if (byteCount == 0)

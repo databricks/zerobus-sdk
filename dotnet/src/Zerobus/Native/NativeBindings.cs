@@ -224,6 +224,7 @@ internal static class FfiStructKind
     internal const int Header = 5;
     internal const int Headers = 6;
     internal const int Token = 9;
+    internal const int IdpToken = 10;
     internal const int StreamAuth = 11;
 }
 
@@ -368,29 +369,6 @@ internal static partial class NativeMethods
         byte* descriptorProtoBytes, nuint descriptorProtoLen, ref CStreamAuth auth,
         ref CStreamConfigurationOptions options, CreateStreamAsyncCallback callback,
         IntPtr callbackUserData, ref CResult result);
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream_with_pat")]
-    public static extern unsafe IntPtr SdkCreateStreamWithPersonalAccessToken(
-        IntPtr sdk,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
-        byte* descriptorProtoBytes,
-        nuint descriptorProtoLen,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string token,
-        ref CStreamConfigurationOptions options,
-        ref CResult result);
-
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream_with_pat_async")]
-    [return: MarshalAs(UnmanagedType.U1)]
-    public static extern unsafe bool SdkCreateStreamWithPersonalAccessTokenAsync(
-        IntPtr sdk,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
-        byte* descriptorProtoBytes,
-        nuint descriptorProtoLen,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string token,
-        ref CStreamConfigurationOptions options,
-        CreateStreamAsyncCallback callback,
-        IntPtr userData,
-        ref CResult result);
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_stream")]
     public static extern IntPtr SdkRecreateStream(
@@ -663,6 +641,14 @@ internal static partial class NativeMethods
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_free")]
     public static extern void SdkBuilderFree(IntPtr builder);
 
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_builder_token_cache_enabled")]
+    [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    internal static partial void SdkBuilderTokenCacheEnabled(IntPtr builder, [MarshalAs(UnmanagedType.U1)] bool enabled);
+
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_builder_token_refresh_buffer_ms")]
+    [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    internal static partial void SdkBuilderTokenRefreshBufferMs(IntPtr builder, ulong bufferMs);
+
     // --- OAuth token ---
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_get_token")]
@@ -680,6 +666,10 @@ internal static partial class NativeMethods
     public static extern void FreeToken(ref CZerobusToken token);
 
     // --- Library version and ABI ---
+
+    [LibraryImport(LibName, EntryPoint = "zerobus_ffi_features")]
+    [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    internal static partial ulong FfiFeatures();
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_ffi_abi_version")]
     internal static extern uint FfiAbiVersion();

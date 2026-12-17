@@ -22,6 +22,7 @@ public class NativeAbiTests
         AssertSize(FfiStructKind.Header, Marshal.SizeOf<CHeader>());
         AssertSize(FfiStructKind.Headers, Marshal.SizeOf<CHeaders>());
         AssertSize(FfiStructKind.Token, Marshal.SizeOf<CZerobusToken>());
+        AssertSize(FfiStructKind.IdpToken, Marshal.SizeOf<CIdpToken>());
         AssertSize(FfiStructKind.StreamAuth, Marshal.SizeOf<CStreamAuth>());
     }
 

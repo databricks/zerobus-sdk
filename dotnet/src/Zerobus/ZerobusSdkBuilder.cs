@@ -46,6 +46,8 @@ public sealed class ZerobusSdkBuilder : IDisposable
     private string? _applicationName;
     private bool? _connectionPerStream;
     private bool _disableTls;
+    private bool? _tokenCacheEnabled;
+    private ulong? _tokenRefreshBufferMs;
     private int _consumed;  // 0 = live, 1 = consumed/disposed
 
     internal ZerobusSdkBuilder() { }
@@ -56,11 +58,12 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// <param name="endpoint">The Zerobus gRPC endpoint.</param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="endpoint"/> is null.</exception>
+    /// <exception cref="ArgumentException">The value contains an embedded NUL character.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
     public ZerobusSdkBuilder Endpoint(string endpoint)
     {
         ThrowIfConsumed();
-        ArgumentNullException.ThrowIfNull(endpoint);
+        ValidateString(endpoint);
         _endpoint = endpoint;
         return this;
     }
@@ -73,11 +76,12 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// <param name="unityCatalogUrl">The Databricks workspace URL, used for Unity Catalog and OAuth.</param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="unityCatalogUrl"/> is null.</exception>
+    /// <exception cref="ArgumentException">The value contains an embedded NUL character.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
     public ZerobusSdkBuilder UnityCatalogUrl(string unityCatalogUrl)
     {
         ThrowIfConsumed();
-        ArgumentNullException.ThrowIfNull(unityCatalogUrl);
+        ValidateString(unityCatalogUrl);
         _unityCatalogUrl = unityCatalogUrl;
         return this;
     }
@@ -95,11 +99,12 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// <param name="sdkIdentifier">The SDK identifier string.</param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="sdkIdentifier"/> is null.</exception>
+    /// <exception cref="ArgumentException">The value contains an embedded NUL character.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
     public ZerobusSdkBuilder SdkIdentifier(string sdkIdentifier)
     {
         ThrowIfConsumed();
-        ArgumentNullException.ThrowIfNull(sdkIdentifier);
+        ValidateString(sdkIdentifier);
         _sdkIdentifier = sdkIdentifier;
         return this;
     }
@@ -111,11 +116,12 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// <param name="applicationName">The application name.</param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="applicationName"/> is null.</exception>
+    /// <exception cref="ArgumentException">The value contains an embedded NUL character.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the builder has been consumed or disposed.</exception>
     public ZerobusSdkBuilder ApplicationName(string applicationName)
     {
         ThrowIfConsumed();
-        ArgumentNullException.ThrowIfNull(applicationName);
+        ValidateString(applicationName);
         _applicationName = applicationName;
         return this;
     }
@@ -132,6 +138,23 @@ public sealed class ZerobusSdkBuilder : IDisposable
     {
         ThrowIfConsumed();
         _connectionPerStream = enabled;
+        return this;
+    }
+
+    /// <summary>Controls the per-SDK token cache for OAuth and federated credentials. Enabled by default.</summary>
+    public ZerobusSdkBuilder TokenCacheEnabled(bool enabled)
+    {
+        ThrowIfConsumed();
+        _tokenCacheEnabled = enabled;
+        return this;
+    }
+
+    /// <summary>Sets the refresh window before a cached token expires. Defaults to five minutes.</summary>
+    /// <param name="buffer">A non-negative whole number of milliseconds. Zero disables proactive refresh.</param>
+    public ZerobusSdkBuilder TokenRefreshBuffer(TimeSpan buffer)
+    {
+        ThrowIfConsumed();
+        _tokenRefreshBufferMs = TimeoutConverter.ToMilliseconds(buffer, nameof(buffer));
         return this;
     }
 
@@ -179,6 +202,10 @@ public sealed class ZerobusSdkBuilder : IDisposable
                 NativeMethods.SdkBuilderApplicationName(builderPtr, _applicationName);
             if (_connectionPerStream.HasValue)
                 NativeMethods.SdkBuilderConnectionPerStream(builderPtr, _connectionPerStream.Value);
+            if (_tokenCacheEnabled.HasValue)
+                NativeMethods.SdkBuilderTokenCacheEnabled(builderPtr, _tokenCacheEnabled.Value);
+            if (_tokenRefreshBufferMs.HasValue)
+                NativeMethods.SdkBuilderTokenRefreshBufferMs(builderPtr, _tokenRefreshBufferMs.Value);
             if (_disableTls)
                 NativeMethods.SdkBuilderDisableTls(builderPtr);
         }
@@ -191,6 +218,15 @@ public sealed class ZerobusSdkBuilder : IDisposable
         // SdkBuilderBuild consumes the native pointer on both success and failure.
         var sdkPtr = NativeInterop.SdkBuilderBuild(builderPtr);
         return new ZerobusSdk(sdkPtr);
+    }
+
+    // Native setters take NUL-terminated UTF-8 strings.
+    private static void ValidateString(string value,
+        [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(value))] string? parameter = null)
+    {
+        ArgumentNullException.ThrowIfNull(value, parameter);
+        if (value.Contains('\0'))
+            throw new ArgumentException("Value cannot contain a NUL character.", parameter);
     }
 
     private void ThrowIfConsumed()

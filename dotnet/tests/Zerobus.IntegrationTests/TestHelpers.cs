@@ -183,7 +183,7 @@ public sealed class TokenEndpointFixture : IAsyncDisposable
         _app = app;
     }
 
-    public static async Task<TokenEndpointFixture> StartAsync(int statusCode, string body)
+    public static async Task<TokenEndpointFixture> StartAsync(int statusCode, string body, Action<IFormCollection>? onRequest = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
@@ -198,6 +198,7 @@ public sealed class TokenEndpointFixture : IAsyncDisposable
         var app = builder.Build();
         app.MapPost("/oidc/v1/token", async context =>
         {
+            if (onRequest is not null) onRequest(await context.Request.ReadFormAsync());
             context.Response.StatusCode = statusCode;
             context.Response.ContentType = "application/json";
             await context.Response.WriteAsync(body);
