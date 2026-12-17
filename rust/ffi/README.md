@@ -60,12 +60,12 @@ the hook after that callback returns. On failure, the hook runs for the passed
 passed `user_data` before returning. Hooks run on the replacing or clearing
 thread, on the forwarder thread after a callback set, or on the caller's thread
 for a failure. A failed call leaves the old registration unchanged. Queued events
-go to the callback current at delivery. A call from another thread waits for a
-running callback; do not hold a lock that the callback takes while you call this
-function. Registration fails with `ZEROBUS_ERROR_INVALID_ARGUMENT` for an invalid
-level, and with
-`ZEROBUS_ERROR_INVALID_STATE` when a foreign global tracing subscriber is
-installed or the forwarder thread cannot start; both are non-retryable. If the
+go to the callback current at delivery. A successful call from another thread
+waits for a running callback; do not hold a lock that the callback takes while
+you call this function. Registration fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`
+for an invalid level and with `ZEROBUS_ERROR_INVALID_STATE` when a foreign global
+tracing subscriber is installed or the forwarder thread cannot start; both are
+non-retryable. If the
 host owns the `log` logger, registration still succeeds, but those logs stay
 with the host, and the SDK does not change the `log` maximum level.
 

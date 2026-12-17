@@ -2242,8 +2242,8 @@ void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
  * thread for a failure. A failed call leaves the old registration unchanged.
  * Queued events go to the callback current at delivery.
  *
- * A call from another thread waits for a running callback; do not hold a lock
- * that the callback takes while you call this function.
+ * A successful call from another thread waits for a running callback; do not
+ * hold a lock that the callback takes while you call this function.
  *
  * Returns false with a non-retryable error: `ZEROBUS_ERROR_INVALID_ARGUMENT` for an
  * invalid level; `ZEROBUS_ERROR_INVALID_STATE` when another global tracing
