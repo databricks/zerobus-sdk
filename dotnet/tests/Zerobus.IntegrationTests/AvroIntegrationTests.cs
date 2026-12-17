@@ -245,7 +245,7 @@ public class AvroIntegrationTests : IntegrationTestBase
         using var stream = sdk.CreateAvroStream(CreateAvroTableProperties(), StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
         byte[][] records = [AvroTestDatum.Encode(1, "ok"), null!];
         var syncError = Assert.Throws<ArgumentException>(() => stream.IngestRecords(records));
-        var asyncError = Assert.Throws<ArgumentException>(() => stream.IngestRecordsAsync(records));
+        var asyncError = Assert.ThrowsAsync<ArgumentException>(async () => await stream.IngestRecordsAsync(records));
         Assert.That(syncError!.Message, Does.Contain("Records cannot contain null entries."));
         Assert.That(asyncError!.Message, Does.Contain("Records cannot contain null entries."));
         stream.Flush();

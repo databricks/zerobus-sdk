@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using Databricks.Zerobus.Native;
 
@@ -30,14 +29,15 @@ namespace Databricks.Zerobus;
 /// without blocking the calling thread, enabling <c>await using</c> for streams.
 /// </para>
 /// </remarks>
-public sealed class ZerobusStream : IDisposable, IAsyncDisposable
+public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
 {
     private IntPtr _ptr;
     private int _disposed;
-    private readonly ReaderWriterLockSlim _lifetimeLock = new();
+    private readonly object _lifetimeLock = new();
     private readonly SemaphoreSlim _recreateGate = new(1, 1);
-    private int _inflightAsyncOperations;
-    private readonly ManualResetEventSlim _asyncOperationsDrained = new(initialState: true);
+    private int _inflight;
+    private TaskCompletionSource? _drained;
+    private TaskCompletionSource<Exception?>? _close;
 
     internal ZerobusStream(IntPtr ptr)
     {
@@ -50,7 +50,11 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException"></exception>
     public bool IsClosed()
     {
-        return WithReadLock(NativeMethods.StreamIsClosed);
+        lock (_lifetimeLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed != 0 || _ptr == IntPtr.Zero, this);
+            return _close is not null || NativeMethods.StreamIsClosed(_ptr);
+        }
     }
 
     // ── Single-record ingestion ──────────────────────────────────────────
@@ -92,35 +96,39 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     public long IngestRecord(string payload)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        return WithReadLock(ptr => NativeInterop.StreamIngestJsonRecord(ptr, payload));
+        using var operation = BeginOperation(ingest: true);
+        return NativeInterop.StreamIngestJsonRecord(operation.Pointer, payload);
     }
 
     /// <inheritdoc cref="IngestRecord(string)"/>
-    public Task<long> IngestRecordAsync(string payload)
+    public async Task<long> IngestRecordAsync(string payload)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        return WithReadLockAsync(ptr => NativeInterop.StreamIngestJsonRecordAsync(ptr, payload));
+        using var operation = BeginOperation(ingest: true);
+        return await NativeInterop.StreamIngestJsonRecordAsync(operation.Pointer, payload).ConfigureAwait(false);
     }
 
     /// <inheritdoc cref="IngestRecord(string)"/>
     public long IngestRecord(byte[] payload)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        return WithReadLock(ptr => NativeInterop.StreamIngestProtoRecord(ptr, payload));
+        using var operation = BeginOperation(ingest: true);
+        return NativeInterop.StreamIngestProtoRecord(operation.Pointer, payload);
     }
 
     /// <inheritdoc cref="IngestRecord(byte[])"/>
-    public Task<long> IngestRecordAsync(byte[] payload)
+    public async Task<long> IngestRecordAsync(byte[] payload)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        return WithReadLockAsync(ptr => NativeInterop.StreamIngestProtoRecordAsync(ptr, payload));
+        using var operation = BeginOperation(ingest: true);
+        return await NativeInterop.StreamIngestProtoRecordAsync(operation.Pointer, payload).ConfigureAwait(false);
     }
 
     /// <inheritdoc cref="IngestRecord(string)"/>
     public long IngestRecord(ReadOnlySpan<byte> payload)
     {
-        using var handle = WithReadLock();
-        return NativeInterop.StreamIngestProtoRecord(GetNativePointerForCall(), payload);
+        using var operation = BeginOperation(ingest: true);
+        return NativeInterop.StreamIngestProtoRecord(operation.Pointer, payload);
     }
 
     // ── Batch ingestion ──────────────────────────────────────────────────
@@ -150,14 +158,16 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     public long IngestRecords(string[] records)
     {
         ArgumentNullException.ThrowIfNull(records);
-        return WithReadLock(ptr => NativeInterop.StreamIngestJsonRecords(ptr, records));
+        using var operation = BeginOperation(ingest: true);
+        return NativeInterop.StreamIngestJsonRecords(operation.Pointer, records);
     }
 
     /// <inheritdoc cref="IngestRecords(string[])"/>
-    public Task<long> IngestRecordsAsync(string[] records)
+    public async Task<long> IngestRecordsAsync(string[] records)
     {
         ArgumentNullException.ThrowIfNull(records);
-        return WithReadLockAsync(ptr => NativeInterop.StreamIngestJsonRecordsAsync(ptr, records));
+        using var operation = BeginOperation(ingest: true);
+        return await NativeInterop.StreamIngestJsonRecordsAsync(operation.Pointer, records).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -174,14 +184,16 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     public long IngestRecords(byte[][] records)
     {
         ArgumentNullException.ThrowIfNull(records);
-        return WithReadLock(ptr => NativeInterop.StreamIngestProtoRecords(ptr, records));
+        using var operation = BeginOperation(ingest: true);
+        return NativeInterop.StreamIngestProtoRecords(operation.Pointer, records);
     }
 
     /// <inheritdoc cref="IngestRecords(byte[][])"/>
-    public Task<long> IngestRecordsAsync(byte[][] records)
+    public async Task<long> IngestRecordsAsync(byte[][] records)
     {
         ArgumentNullException.ThrowIfNull(records);
-        return WithReadLockAsync(ptr => NativeInterop.StreamIngestProtoRecordsAsync(ptr, records));
+        using var operation = BeginOperation(ingest: true);
+        return await NativeInterop.StreamIngestProtoRecordsAsync(operation.Pointer, records).ConfigureAwait(false);
     }
 
     // ── Avro ingestion (internal; Beta) ──────────────────────────────────
@@ -192,35 +204,39 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     internal long IngestAvroRecord(byte[] payload)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        return WithReadLock(ptr => NativeInterop.StreamIngestAvroRecord(ptr, payload));
+        using var operation = BeginOperation(ingest: true);
+        return NativeInterop.StreamIngestAvroRecord(operation.Pointer, payload);
     }
 
     /// <inheritdoc cref="IngestRecord(byte[])"/>
-    internal Task<long> IngestAvroRecordAsync(byte[] payload)
+    internal async Task<long> IngestAvroRecordAsync(byte[] payload)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        return WithReadLockAsync(ptr => NativeInterop.StreamIngestAvroRecordAsync(ptr, payload));
+        using var operation = BeginOperation(ingest: true);
+        return await NativeInterop.StreamIngestAvroRecordAsync(operation.Pointer, payload).ConfigureAwait(false);
     }
 
     /// <inheritdoc cref="IngestRecord(byte[])"/>
     internal long IngestAvroRecord(ReadOnlySpan<byte> payload)
     {
-        using var handle = WithReadLock();
-        return NativeInterop.StreamIngestAvroRecord(GetNativePointerForCall(), payload);
+        using var operation = BeginOperation(ingest: true);
+        return NativeInterop.StreamIngestAvroRecord(operation.Pointer, payload);
     }
 
     /// <inheritdoc cref="IngestRecords(byte[][])"/>
     internal long IngestAvroRecords(byte[][] records)
     {
         ArgumentNullException.ThrowIfNull(records);
-        return WithReadLock(ptr => NativeInterop.StreamIngestAvroRecords(ptr, records));
+        using var operation = BeginOperation(ingest: true);
+        return NativeInterop.StreamIngestAvroRecords(operation.Pointer, records);
     }
 
     /// <inheritdoc cref="IngestRecords(byte[][])"/>
-    internal Task<long> IngestAvroRecordsAsync(byte[][] records)
+    internal async Task<long> IngestAvroRecordsAsync(byte[][] records)
     {
         ArgumentNullException.ThrowIfNull(records);
-        return WithReadLockAsync(ptr => NativeInterop.StreamIngestAvroRecordsAsync(ptr, records));
+        using var operation = BeginOperation(ingest: true);
+        return await NativeInterop.StreamIngestAvroRecordsAsync(operation.Pointer, records).ConfigureAwait(false);
     }
 
     // ── Acknowledgment / flush ───────────────────────────────────────────
@@ -242,13 +258,15 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
     public void WaitForOffset(long offset)
     {
-        WithReadLock(ptr => NativeInterop.StreamWaitForOffset(ptr, offset));
+        using var operation = BeginOperation();
+        NativeInterop.StreamWaitForOffset(operation.Pointer, offset);
     }
 
     /// <inheritdoc cref="WaitForOffset(long)"/>
-    public Task WaitForOffsetAsync(long offset)
+    public async Task WaitForOffsetAsync(long offset)
     {
-        return WithReadLockAsync(ptr => NativeInterop.StreamWaitForOffsetAsync(ptr, offset));
+        using var operation = BeginOperation();
+        await NativeInterop.StreamWaitForOffsetAsync(operation.Pointer, offset).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -272,13 +290,15 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// </example>
     public void Flush()
     {
-        WithReadLock(NativeInterop.StreamFlush);
+        using var operation = BeginOperation();
+        NativeInterop.StreamFlush(operation.Pointer);
     }
 
     /// <inheritdoc cref="Flush"/>
-    public Task FlushAsync()
+    public async Task FlushAsync()
     {
-        return WithReadLockAsync(NativeInterop.StreamFlushAsync);
+        using var operation = BeginOperation();
+        await NativeInterop.StreamFlushAsync(operation.Pointer).ConfigureAwait(false);
     }
 
     // ── Unacknowledged records ───────────────────────────────────────────
@@ -320,13 +340,15 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// </example>
     public ReadOnlyMemory<byte>[] GetUnackedRecords()
     {
-        return WithReadLock(NativeInterop.StreamGetUnackedRecords);
+        using var operation = BeginOperation();
+        return NativeInterop.StreamGetUnackedRecords(operation.Pointer);
     }
 
     /// <inheritdoc cref="GetUnackedRecords"/>
-    public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync()
+    public async Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync()
     {
-        return WithReadLockAsync(NativeInterop.StreamGetUnackedRecordsAsync);
+        using var operation = BeginOperation();
+        return await NativeInterop.StreamGetUnackedRecordsAsync(operation.Pointer).ConfigureAwait(false);
     }
 
     // ── Close / Dispose ──────────────────────────────────────────────────
@@ -337,122 +359,110 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// readable for recovery paths (for example <see cref="GetUnackedRecords"/>).
     /// </summary>
     /// <remarks>
+    /// Ingests fail immediately when closing starts. Concurrent calls share the close result.
     /// This method does not free native resources. Call <see cref="Dispose()"/>
     /// after you have finished any recovery operations.
     /// </remarks>
     /// <exception cref="ZerobusException">
     /// Thrown if flush or close fails.
     /// </exception>
-    public void Close()
-    {
-        using var handle = WithWriteLock();
-        ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        var ptr = GetNativePointerForCall();
-        if (NativeMethods.StreamIsClosed(ptr)) return;
-
-        NativeInterop.StreamClose(ptr);
-    }
+    public void Close() => CloseCoreAsync(asynchronous: false).GetAwaiter().GetResult();
 
     /// <inheritdoc cref="Close"/>
-    public Task CloseAsync()
+    public Task CloseAsync() => CloseCoreAsync(asynchronous: true);
+
+    private async Task CloseCoreAsync(bool asynchronous, bool disposing = false)
     {
-        return WithWriteLockAsync(
-            ptr =>
-            {
-                if (NativeMethods.StreamIsClosed(ptr))
-                    return Task.CompletedTask;
-                return NativeInterop.StreamCloseAsync(ptr);
-            });
-    }
-
-    /// <inheritdoc />
-    public void Dispose()
-    {
-        Dispose(true);
-        GC.SuppressFinalize(this);
-    }
-
-    /// <inheritdoc />
-    public async ValueTask DisposeAsync()
-    {
-        if (Interlocked.CompareExchange(ref _disposed, 1, 0) != 0)
-            return;
-
-        IntPtr ptr = IntPtr.Zero;
-        var shouldClose = false;
-        Exception? closeError = null;
-
-        using (WithWriteLock())
+        TaskCompletionSource<Exception?> completion;
+        bool owner;
+        Task drained;
+        lock (_lifetimeLock)
         {
-            ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
-            if (ptr == IntPtr.Zero)
-            {
-                return;
-            }
-
-            shouldClose = !NativeMethods.StreamIsClosed(ptr);
+            ObjectDisposedException.ThrowIf((!disposing && _disposed != 0) || _ptr == IntPtr.Zero, this);
+            owner = _close is null;
+            completion = _close ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            drained = WhenDrained();
         }
 
-        if (shouldClose)
+        if (owner)
         {
             try
             {
-                await NativeInterop.StreamCloseAsync(ptr).ConfigureAwait(false);
+                await drained.ConfigureAwait(false);
+                // Even a terminal stream may have unacknowledged data. Let the core
+                // report that failure, including when IsClosed already returns true.
+                if (asynchronous)
+                    await NativeInterop.StreamCloseAsync(_ptr).ConfigureAwait(false);
+                else
+                    NativeInterop.StreamClose(_ptr);
+                completion.SetResult(null);
             }
-            catch (Exception ex)
+            catch (Exception error)
             {
-                closeError = ex;
+                completion.SetResult(error);
             }
         }
 
-        NativeMethods.StreamFree(ptr);
-        GC.SuppressFinalize(this);
-
-        if (closeError is not null)
-            ExceptionDispatchInfo.Capture(closeError).Throw();
-    }
-
-    private void Dispose(bool disposing)
-    {
-        if (Interlocked.CompareExchange(ref _disposed, 1, 0) != 0) return;
-
-        using var handle = WithWriteLock();
-        var ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
-        if (ptr == IntPtr.Zero)
+        var failure = await completion.Task.ConfigureAwait(false);
+        if (failure is not null)
         {
-            return;
+            if (!disposing)
+                ExceptionDispatchInfo.Capture(failure).Throw();
+            else if (owner)
+                StreamDiagnostics.LogDisposeFailure(failure);
         }
-
-        Exception? closeError = null;
-
-        if (disposing && !NativeMethods.StreamIsClosed(ptr))
-        {
-            try
-            {
-                NativeInterop.StreamClose(ptr);
-            }
-            catch (Exception ex)
-            {
-                closeError = ex;
-            }
-        }
-
-        NativeMethods.StreamFree(ptr);
-
-        if (closeError is not null)
-            ExceptionDispatchInfo.Capture(closeError).Throw();
     }
 
     /// <summary>
-    /// Safety-net release of native memory for leaked instances.
-    /// Only frees memory — does NOT call <see cref="NativeInterop.StreamClose"/>,
-    /// which performs blocking gRPC I/O and may trigger managed callbacks on
-    /// Rust-created threads that corrupt the .NET execution context
-    /// (infinite recursion in <c>CultureInfo.CurrentUICulture</c>).
+    /// Stops accepting records and releases the native stream. Close failures are logged.
+    /// Call <see cref="Close"/> first to handle a failure or recover unacknowledged records.
     /// </summary>
+    public void Dispose() => DisposeCoreAsync(asynchronous: false).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// Asynchronously drains pending work, logs close failures and releases the native stream.
+    /// Call <see cref="CloseAsync"/> first to handle a failure or recover unacknowledged records.
+    /// </summary>
+    public ValueTask DisposeAsync() => DisposeCoreAsync(asynchronous: true);
+
+    private async ValueTask DisposeCoreAsync(bool asynchronous)
+    {
+        Task drained;
+        lock (_lifetimeLock)
+        {
+            if (_disposed != 0) return;
+            _disposed = 1;
+            if (_ptr == IntPtr.Zero) return;
+            // Diagnostic reads may have started after an earlier explicit close.
+            drained = WhenDrained();
+        }
+
+        await drained.ConfigureAwait(false);
+        try
+        {
+            await CloseCoreAsync(asynchronous, disposing: true).ConfigureAwait(false);
+        }
+        finally
+        {
+            ReleaseNativeStream();
+        }
+    }
+
+    private void ReleaseNativeStream()
+    {
+        var ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+        if (ptr != IntPtr.Zero)
+            NativeMethods.StreamFree(ptr);
+        GC.SuppressFinalize(this);
+    }
+
+    // Every operation keeps this instance alive through completion. A leaked
+    // wrapper needs no lock, flush or wait on the finalizer thread.
+    /// <summary>Release a leaked native stream without flushing.</summary>
     ~ZerobusStream()
     {
-        Dispose(false);
+        if (_ptr != IntPtr.Zero)
+            NativeMethods.StreamFree(_ptr);
     }
 
     // Only one recreation may replay the source's unacked records.
@@ -461,7 +471,10 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         _recreateGate.Wait();
         try
         {
-            return CompleteRecreate(WithReadLock(create));
+            IntPtr replacement;
+            using (var operation = BeginOperation())
+                replacement = create(operation.Pointer);
+            return CompleteRecreateAsync(replacement).GetAwaiter().GetResult();
         }
         finally
         {
@@ -474,8 +487,10 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         await _recreateGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            var newPtr = await WithReadLockAsync(create).ConfigureAwait(false);
-            return CompleteRecreate(newPtr);
+            IntPtr replacement;
+            using (var operation = BeginOperation())
+                replacement = await create(operation.Pointer).ConfigureAwait(false);
+            return await CompleteRecreateAsync(replacement).ConfigureAwait(false);
         }
         finally
         {
@@ -483,25 +498,24 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         }
     }
 
-    // Takes ownership of newPtr after a guarded native recreation.
-    internal ZerobusStream CompleteRecreate(IntPtr newPtr)
+    internal async ValueTask<ZerobusStream> CompleteRecreateAsync(IntPtr newPtr)
     {
         try
         {
-            var disposed = Interlocked.CompareExchange(ref _disposed, 1, 0);
-            if (disposed != 0)
+            Task drained;
+            Task? close;
+            lock (_lifetimeLock)
             {
-                // Disposal owns the source; a completed replay must still be returned.
-                return new ZerobusStream(newPtr);
+                // Disposal owns the source. The caller still owns the completed replay.
+                if (_disposed != 0) return new ZerobusStream(newPtr);
+                ObjectDisposedException.ThrowIf(_ptr == IntPtr.Zero, this);
+                _disposed = 1;
+                drained = WhenDrained();
+                close = _close?.Task;
             }
-
-            using (WithWriteLock())
-            {
-                var oldPtr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
-                if (oldPtr != IntPtr.Zero)
-                    NativeMethods.StreamFree(oldPtr);
-            }
-
+            await drained.ConfigureAwait(false);
+            if (close is not null) await close.ConfigureAwait(false);
+            ReleaseNativeStream();
             return new ZerobusStream(newPtr);
         }
         catch
@@ -511,153 +525,39 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         }
     }
 
-    private IntPtr GetNativePointerForCall()
+    // Register while holding the same lock that closes admission. No lock or
+    // thread-affine resource is held across an FFI call or await.
+    private Operation BeginOperation(bool ingest = false)
     {
-        ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        var ptr = _ptr;
-        ObjectDisposedException.ThrowIf(ptr == IntPtr.Zero, this);
-        return ptr;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private T WithReadLock<T>(Func<IntPtr, T> call)
-    {
-        using var handle = WithReadLock();
-        return call(GetNativePointerForCall());
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void WithReadLock(Action<IntPtr> call)
-    {
-        using var handle = WithReadLock();
-        call(GetNativePointerForCall());
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call)
-    {
-        return WithAsyncLock(writeLock: false, call);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Task WithReadLockAsync(Func<IntPtr, Task> call)
-    {
-        return WithAsyncLock(writeLock: false, call);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Task WithWriteLockAsync(Func<IntPtr, Task> call)
-    {
-        return WithAsyncLock(writeLock: true, call);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private IDisposable WithReadLock()
-    {
-        _lifetimeLock.EnterReadLock();
-        return new Disposable(() => _lifetimeLock.ExitReadLock());
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private IDisposable WithWriteLock()
-    {
-        _lifetimeLock.EnterWriteLock();
-        _asyncOperationsDrained.Wait();
-        return new Disposable(() => _lifetimeLock.ExitWriteLock());
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Task<T> WithAsyncLock<T>(bool writeLock, Func<IntPtr, Task<T>> call)
-    {
-        var ptr = BeginAsyncOperation(writeLock);
-        try
+        lock (_lifetimeLock)
         {
-            var task = call(ptr);
-            return CompleteAsyncOperation(task);
-        }
-        catch
-        {
-            EndAsyncOperation();
-            throw;
+            ObjectDisposedException.ThrowIf(_disposed != 0 || _ptr == IntPtr.Zero, this);
+            if (_close is not null && (ingest || !_close.Task.IsCompleted))
+                throw new ZerobusException("The stream is closing or closed.", isRetryable: false);
+            _inflight++;
+            return new Operation(this, _ptr);
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Task WithAsyncLock(bool writeLock, Func<IntPtr, Task> call)
+    // Called with _lifetimeLock held after admission has stopped.
+    private Task WhenDrained() => _inflight == 0
+        ? Task.CompletedTask
+        : (_drained ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+    private readonly struct Operation(ZerobusStream owner, IntPtr pointer) : IDisposable
     {
-        var ptr = BeginAsyncOperation(writeLock);
-        try
+        public IntPtr Pointer { get; } = pointer;
+
+        public void Dispose()
         {
-            var task = call(ptr);
-            return CompleteAsyncOperation(task);
-        }
-        catch
-        {
-            EndAsyncOperation();
-            throw;
+            lock (owner._lifetimeLock)
+            {
+                if (--owner._inflight == 0)
+                {
+                    owner._drained?.SetResult();
+                    owner._drained = null;
+                }
+            }
         }
     }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private IntPtr BeginAsyncOperation(bool writeLock)
-    {
-        if (writeLock)
-            _lifetimeLock.EnterWriteLock();
-        else
-            _lifetimeLock.EnterReadLock();
-
-        try
-        {
-            var ptr = GetNativePointerForCall();
-            if (Interlocked.Increment(ref _inflightAsyncOperations) == 1)
-                _asyncOperationsDrained.Reset();
-            return ptr;
-        }
-        finally
-        {
-            if (writeLock)
-                _lifetimeLock.ExitWriteLock();
-            else
-                _lifetimeLock.ExitReadLock();
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void EndAsyncOperation()
-    {
-        if (Interlocked.Decrement(ref _inflightAsyncOperations) == 0)
-            _asyncOperationsDrained.Set();
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private async Task<T> CompleteAsyncOperation<T>(Task<T> task)
-    {
-        try
-        {
-            return await task.ConfigureAwait(false);
-        }
-        finally
-        {
-            EndAsyncOperation();
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private async Task CompleteAsyncOperation(Task task)
-    {
-        try
-        {
-            await task.ConfigureAwait(false);
-        }
-        finally
-        {
-            EndAsyncOperation();
-        }
-    }
-
-    private class Disposable(Action action) : IDisposable
-    {
-        public void Dispose() => action();
-    }
-
 }

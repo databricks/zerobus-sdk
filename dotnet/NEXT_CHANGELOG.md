@@ -2,6 +2,15 @@
 
 ## Release v0.2.0
 
+### Breaking Changes
+
+- In 1.0, `Dispose()` and `DisposeAsync()` log close failures and release the stream.
+  Call `Close()` or `CloseAsync()` explicitly to handle a failed flush or recover
+  records. Concurrent closes share the result, including a failure on a stream
+  that already closed with unacknowledged data.
+- Async ingest methods now return a faulted task on validation failure. Await the
+  call inside the error handler's scope.
+
 ### New Features and Improvements
 
 - `ZerobusSdkBuilder.Build` and `ZerobusSdk.GetToken` check the native library's
@@ -80,6 +89,11 @@
   `ObjectDisposedException`. Empty batches still return -1.
   Migration: ingest on a failed stream can now throw a non-retryable cause such as
   `PermissionDenied`; stop retrying it and recreate the stream instead.
+- Closing rejects new ingestion immediately and waits for all admitted operations.
+  Async disposal drains pending work without blocking the calling thread.
+- JSON and protobuf batches reject null entries with `ArgumentException` and free
+  the completion callback if batch preparation fails.
+
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.
