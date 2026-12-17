@@ -856,7 +856,9 @@ pub type CreateStreamAsyncCallback = extern "C" fn(
 /// Function pointer type for async offset-returning operations.
 ///
 /// `result` points to a `CResult` valid only for the duration of the call; copy
-/// any error text during the callback if you need to retain it.
+/// any error text during the callback if you need to retain it. Callbacks run on an SDK
+/// runtime thread; hand blocking FFI work to another thread. The Arrow stream free
+/// function is permitted from a completion callback under its documented restrictions.
 pub type OffsetAsyncCallback =
     extern "C" fn(offset: i64, result: *const CResult, user_data: *mut std::ffi::c_void);
 

@@ -103,10 +103,9 @@ have fixed layouts and no `struct_size`.
 
 Arrow ingestion also has callback-based asynchronous forms:
 `zerobus_arrow_stream_ingest_batch_async` and `zerobus_arrow_stream_ingest_c_data_async`.
-A successfully scheduled operation invokes its callback once. A validation failure returns
-false without a callback. The IPC bytes are copied, and C Data ownership is transferred,
-before the call returns. Calls run concurrently, so offsets can follow a different order
-than the calls. A callback offset means the batch is queued, not durable.
+A successfully scheduled operation invokes its callback once. An invalid result size or stream, null or empty IPC input, malformed IPC, mismatched schema, empty IPC batch, invalid C Data input, or scheduling panic returns false without a callback. An invalid result size is not written. Later ingest errors arrive in the callback. IPC is copied and decoded, and C Data is imported, before return. Calls run concurrently, so offsets can follow a different order than the calls. A callback offset means the batch is queued, not durable. Callbacks run on SDK runtime threads; hand blocking FFI work, such as flush, close or wait, to another thread. Arrow free is permitted from a completion callback under its documented restrictions.
+
+`max_inflight_batches` bounds admitted batches, not scheduled calls. Each async call copies IPC bytes or imports C Data before the capacity wait and retains the decoded batch or imported data until admission. Bound your scheduling window: for example, wait for callbacks and flush every N batches before scheduling more.
 
 Free does not flush, and it drops unacknowledged batches. To keep the data, wait until
 every ingest callback has run, then call `zerobus_arrow_stream_close`, then free. If close
@@ -116,8 +115,7 @@ call on the handle has returned or called back.
 
 For an IPC-only stream, pending operations still run after free. For a C Data stream, free
 aborts them: pending operations fail, except an ingest that already queued its batch, which
-still reports its offset. Do not race free with a blocking call or with scheduling another
-operation. The header describes the C Data shutdown requirements.
+still reports its offset. Do not call any function on a handle concurrently with free. Already-scheduled work and its completion callbacks may continue. The header describes the C Data shutdown requirements.
 
 ## Cross-compilation
 

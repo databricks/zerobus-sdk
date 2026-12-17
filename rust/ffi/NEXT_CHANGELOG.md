@@ -23,6 +23,10 @@
 
 - Added `zerobus_arrow_stream_ingest_batch_async` and
   `zerobus_arrow_stream_ingest_c_data_async` for callback-based Arrow ingestion.
+  `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call copies
+  and decodes IPC bytes or imports C Data before the capacity wait and retains the batch
+  until admission. Bound the scheduling window, for example by waiting for callbacks
+  and flushing every N batches.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
@@ -286,6 +290,10 @@
   `zerobus_sdk_create_persistent_stream_with_auth` for persistent streams
   (`eos`, under `ZEROBUS_EOS`). Persistent PAT authentication requires the
   `pat-auth` feature and `ZEROBUS_PAT_AUTH`.
+
+- Added `zerobus_arrow_stream_ingest_batch_async` and
+  `zerobus_arrow_stream_ingest_c_data_async`, using `OffsetAsyncCallback`.
+
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 - Added `zerobus_sdk_builder_token_cache_enabled` and
   `zerobus_sdk_builder_token_refresh_buffer_ms`. The `zerobus.h` change is
