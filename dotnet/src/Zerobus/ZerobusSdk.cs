@@ -76,6 +76,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="ZerobusException">
     /// Non-retryable for invalid input or a rejected request.
     /// </exception>
+    /// <exception cref="ArgumentException">An input contains an embedded NUL character.</exception>
     public static OAuthToken GetToken(
         string workspaceUrl,
         string tableName,
@@ -83,11 +84,11 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         string clientSecret,
         string workspaceId)
     {
-        ArgumentNullException.ThrowIfNull(workspaceUrl);
-        ArgumentNullException.ThrowIfNull(tableName);
-        ArgumentNullException.ThrowIfNull(clientId);
-        ArgumentNullException.ThrowIfNull(clientSecret);
-        ArgumentNullException.ThrowIfNull(workspaceId);
+        NativeString.Validate(workspaceUrl);
+        NativeString.Validate(tableName);
+        NativeString.Validate(clientId);
+        NativeString.Validate(clientSecret);
+        NativeString.Validate(workspaceId);
 
         return NativeInterop.GetToken(workspaceUrl, tableName, clientId, clientSecret, workspaceId);
     }
@@ -263,6 +264,17 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
             return bytes.Array;
         return descriptor.ToArray();
     }
+
+    /// <summary>Creates an Avro stream with the supplied table name and JSON writer schema (Beta).</summary>
+    public AvroZerobusStream CreateAvroStream(string tableName, string avroSchema, StreamAuth auth,
+        StreamConfigurationOptions? options = null) =>
+        CreateAvroStream(new TableProperties(tableName) { AvroSchema = avroSchema }, auth, options);
+
+    /// <summary>Creates an Avro stream asynchronously with the supplied table name and JSON writer schema (Beta).</summary>
+    /// <remarks>Cancellation is checked before dispatch. A scheduled create runs to completion.</remarks>
+    public Task<AvroZerobusStream> CreateAvroStreamAsync(string tableName, string avroSchema, StreamAuth auth,
+        StreamConfigurationOptions? options = null, CancellationToken cancellationToken = default) =>
+        CreateAvroStreamAsync(new TableProperties(tableName) { AvroSchema = avroSchema }, auth, options, cancellationToken);
 
     /// <summary>Creates an Avro stream with the given authentication (Beta).</summary>
     /// <remarks>
@@ -926,6 +938,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         StreamConfigurationOptions? options)
     {
         ArgumentNullException.ThrowIfNull(tableProperties);
+        NativeString.Validate(tableProperties.TableName);
 
         var descriptor = tableProperties.DescriptorProto;
         var effectiveRecordType = options?.RecordType switch
@@ -972,6 +985,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     private static void ValidateAvroStreamConfiguration(TableProperties tableProperties)
     {
         ArgumentNullException.ThrowIfNull(tableProperties);
+        NativeString.Validate(tableProperties.TableName);
 
         if (string.IsNullOrWhiteSpace(tableProperties.AvroSchema))
         {
@@ -980,6 +994,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
                 nameof(tableProperties));
         }
 
+        NativeString.Validate(tableProperties.AvroSchema);
         if (tableProperties.DescriptorProto is not null)
         {
             throw new ArgumentException(

@@ -19,7 +19,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Protobuf Include="Protos\zerobus_service.proto" GrpcServices="Server" />
+    <Protobuf Include="../../../rust/sdk/zerobus_service.proto" ProtoRoot="../../../rust/sdk" GrpcServices="Server" />
   </ItemGroup>
 
   <ItemGroup>

@@ -577,6 +577,7 @@ internal static partial class NativeInterop
             {
                 // Encode with null terminator
                 var record = records[i] ?? throw new ArgumentException("Records cannot contain null entries.", nameof(records));
+                NativeString.Validate(record, nameof(records));
                 var byteCount = Encoding.UTF8.GetByteCount(record);
                 var utf8 = new byte[byteCount + 1];
                 Encoding.UTF8.GetBytes(record, utf8);
@@ -640,6 +641,7 @@ internal static partial class NativeInterop
             for (var i = 0; i < records.Length; i++)
             {
                 var record = records[i] ?? throw new ArgumentException("Records cannot contain null entries.", nameof(records));
+                NativeString.Validate(record, nameof(records));
                 var byteCount = Encoding.UTF8.GetByteCount(record);
                 var utf8 = new byte[byteCount + 1];
                 Encoding.UTF8.GetBytes(record, utf8);

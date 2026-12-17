@@ -41,8 +41,8 @@ public class AvroIntegrationTests : IntegrationTestBase
             .UnityCatalogUrl(tokenEndpoint.WorkspaceUrl).DisableTls().Build();
         var auth = oauth ? StreamAuth.OAuth("id", "secret") : StreamAuth.Headers(new TestHeadersProvider());
         await using var stream = asyncCreate
-            ? await sdk.CreateAvroStreamAsync(CreateAvroTableProperties(), auth, CreateDefaultOptions())
-            : sdk.CreateAvroStream(CreateAvroTableProperties(), auth, CreateDefaultOptions());
+            ? await sdk.CreateAvroStreamAsync(TestTableName, TestAvroSchema, auth, CreateDefaultOptions())
+            : sdk.CreateAvroStream(TestTableName, TestAvroSchema, auth, CreateDefaultOptions());
         for (int i = 0; i < 2; i++) stream.IngestRecord(AvroTestDatum.Encode(i, "test"));
         await stream.FlushAsync();
         Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(2));

@@ -104,9 +104,10 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
     /// protoStream.Flush();
     /// </code>
     /// </example>
+    /// <exception cref="ArgumentException">The JSON payload contains an embedded NUL character.</exception>
     public long IngestRecord(string payload)
     {
-        ArgumentNullException.ThrowIfNull(payload);
+        NativeString.Validate(payload);
         using var operation = BeginOperation(ingest: true);
         return NativeInterop.StreamIngestJsonRecord(operation.Pointer, payload);
     }
@@ -118,7 +119,7 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
     public async Task<long> IngestRecordAsync(string payload, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        ArgumentNullException.ThrowIfNull(payload);
+        NativeString.Validate(payload);
         using var operation = BeginOperation(ingest: true);
         return await NativeInterop.StreamIngestJsonRecordAsync(operation.Pointer, payload).ConfigureAwait(false);
     }
@@ -175,6 +176,7 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
     /// stream.Flush();
     /// </code>
     /// </example>
+    /// <exception cref="ArgumentException">A JSON payload contains an embedded NUL character.</exception>
     public long IngestRecords(string[] records)
     {
         ArgumentNullException.ThrowIfNull(records);

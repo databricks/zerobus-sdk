@@ -1,3 +1,5 @@
+using Databricks.Zerobus.Native;
+
 namespace Databricks.Zerobus;
 
 /// <summary>
@@ -17,8 +19,8 @@ public abstract class StreamAuth
     {
         ArgumentException.ThrowIfNullOrEmpty(clientId);
         ArgumentException.ThrowIfNullOrEmpty(clientSecret);
-        RejectNul(clientId, nameof(clientId));
-        RejectNul(clientSecret, nameof(clientSecret));
+        NativeString.Validate(clientId);
+        NativeString.Validate(clientSecret);
         return new OAuthCredentials(clientId, clientSecret);
     }
 
@@ -39,7 +41,7 @@ public abstract class StreamAuth
         ArgumentNullException.ThrowIfNull(token);
         if (string.IsNullOrWhiteSpace(token))
             throw new ZerobusException("personal access token must not be empty", isRetryable: false);
-        RejectNul(token, nameof(token));
+        NativeString.Validate(token);
         return new PatAuth(token);
     }
 
@@ -65,7 +67,7 @@ public abstract class StreamAuth
         if (clientId is not null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
-            RejectNul(clientId, nameof(clientId));
+            NativeString.Validate(clientId);
         }
         return new FederatedAuth(tokenSupplier, clientId);
     }
@@ -86,12 +88,6 @@ public abstract class StreamAuth
     // synchronization context, including when a sync create originates on a UI thread.
     private static T InvokeAsync<T>(Func<CancellationToken, Task<T>> callback, CancellationToken token) =>
         Task.Run(() => callback(token), token).GetAwaiter().GetResult();
-
-    private static void RejectNul(string value, string name)
-    {
-        if (value.Contains('\0'))
-            throw new ArgumentException("Credentials cannot contain a NUL character.", name);
-    }
 
     private sealed class AsyncHeadersAdapter(IAsyncHeadersProvider provider, CancellationToken token) : IHeadersProvider
     {
@@ -119,10 +115,8 @@ public abstract class StreamAuth
     // Keep the deprecated credential overloads compatible with empty strings.
     internal static StreamAuth LegacyOAuth(string clientId, string clientSecret)
     {
-        ArgumentNullException.ThrowIfNull(clientId);
-        ArgumentNullException.ThrowIfNull(clientSecret);
-        RejectNul(clientId, nameof(clientId));
-        RejectNul(clientSecret, nameof(clientSecret));
+        NativeString.Validate(clientId);
+        NativeString.Validate(clientSecret);
         return new OAuthCredentials(clientId, clientSecret);
     }
 

@@ -43,8 +43,7 @@ var options = StreamConfigurationOptions.Default with
 };
 
 // Create Avro stream; the writer schema is validated before any connection opens.
-var tableProperties = new TableProperties(tableName) { AvroSchema = schemaJson };
-using var stream = sdk.CreateAvroStream(tableProperties, StreamAuth.OAuth(clientId, clientSecret), options);
+using var stream = sdk.CreateAvroStream(tableName, schemaJson, StreamAuth.OAuth(clientId, clientSecret), options);
 
 Console.WriteLine("Ingesting batch of Avro records...");
 
