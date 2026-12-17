@@ -148,6 +148,12 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
 
+      # native-ingest.test.ts needs the testing-only noTls mock, so it is kept out of
+      # the shipped-like unit suite above and run here against the testing build.
+      - name: Test native ingest errors (testing build)
+        if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'
+        run: npm run test:native-ingest
+
       - name: Test conformance harness records
         if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'
         working-directory: conformance/harness/typescript

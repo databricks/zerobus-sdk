@@ -10,7 +10,7 @@ set -e
 #
 # Usage:
 #   ./build_native.sh            # Build for the current platform
-#   ./build_native.sh --force    # Rebuild even if up to date
+#   ./build_native.sh --force    # Compatibility alias for a normal build
 #   ./build_native.sh --all      # Build all RIDs for the current OS
 #
 # The script is also invoked automatically by the .NET build (via MSBuild
@@ -22,12 +22,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$SCRIPT_DIR/.."
 FFI_DIR="$REPO_ROOT/rust/ffi"
 RUNTIMES_DIR="$SCRIPT_DIR/src/Zerobus/runtimes"
+# The SDK P/Invokes the PAT entry points, which the FFI exports only with `pat-auth`.
+FFI_FEATURES="pat-auth"
 
-FORCE=0
 BUILD_ALL=0
 for arg in "$@"; do
     case "$arg" in
-        --force) FORCE=1 ;;
+        --force) ;;
         --all)   BUILD_ALL=1 ;;
         *)
             echo "✗ Unknown argument: $arg"
@@ -113,39 +114,7 @@ if ! command -v cargo &>/dev/null; then
     exit 1
 fi
 
-# ── Check if rebuild is needed ───────────────────────────────────────────────
-
-if [[ $FORCE -eq 0 ]]; then
-    ALL_UP_TO_DATE=1
-    for rid in "${RIDS[@]}"; do
-        target_dir="$RUNTIMES_DIR/$rid/native"
-        target_path="$target_dir/$LIB_NAME"
-
-        if [[ ! -f "$target_path" ]]; then
-            ALL_UP_TO_DATE=0
-            break
-        fi
-
-        if [[ "$FFI_DIR/Cargo.toml" -nt "$target_path" ]]; then
-            ALL_UP_TO_DATE=0
-            break
-        fi
-
-        while IFS= read -r -d '' file; do
-            if [[ "$file" -nt "$target_path" ]]; then
-                ALL_UP_TO_DATE=0
-                break 2
-            fi
-        done < <(find "$FFI_DIR/src" -name "*.rs" -print0 2>/dev/null)
-    done
-
-    if [[ $ALL_UP_TO_DATE -eq 1 ]]; then
-        echo ""
-        echo "✓ Native libraries are up to date."
-        echo "  (use --force to rebuild anyway)"
-        exit 0
-    fi
-fi
+# Cargo tracks source and feature changes, including changes outside the FFI crate.
 
 # ── Build ────────────────────────────────────────────────────────────────────
 
@@ -162,7 +131,7 @@ build_target() {
     target_path="$target_dir/$LIB_NAME"
 
     echo "→ Building $rid ($rust_target)"
-    cargo build --release --target "$rust_target"
+    cargo build --release --target "$rust_target" --features "$FFI_FEATURES"
     cargo_out="../target/$rust_target/release/$LIB_NAME"
 
     if [[ ! -f "$cargo_out" ]]; then

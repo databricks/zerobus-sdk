@@ -53,6 +53,10 @@
 - A `FederatedToken` whose `idp_token_supplier` returns an empty or
   whitespace-only string now fails `create_stream` with `NonRetriableException`.
   Before, the SDK sent an empty `subject_token` to the token endpoint.
+- `PersonalAccessToken` and `PersistentStreamBuilder.personal_access_token()` (Private
+  Preview) now raise `ValueError` for a whitespace-only token, as they already did for
+  an empty one. Before, such a token was passed on to stream creation. The SDK still
+  does not strip the token it sends.
 - Behavior change (no API change): `close()`, sync and async, on a stream other than an
   Arrow Flight stream, persistent streams included, now raises the stream's terminal error
   when a stream failure, such as a dropped connection with `recovery=False`, closed the

@@ -6,6 +6,13 @@
 
 ### New Features and Improvements
 
+- Support relocating the entire `com.databricks.zerobus` Java package with Maven Shade. Other
+  shading tools that relocate class references and class-name strings should work. The relocated
+  classes register their native methods at load time and can coexist with unrelocated copies in one
+  JVM. Native loading prefers the library beside `NativeLoader`, then searches classloader resources
+  when it is absent, allowing classes and native resources to live in separate JARs. See the README's
+  Shading section.
+
 ### Bug Fixes
 
 - Behavior change (no API change): `close()` on a stream other than an Arrow Flight
@@ -35,6 +42,11 @@
   `testing` feature), reached only by the conformance harness via the
   package-private `ZerobusSdk.forTestingNoTls`. The native ABI version is now 5;
   release a `jni/v*` build from this source before the next Java release.
+- JNI native methods are registered at library load time for the package containing the Java SDK.
+  The ABI version is now 6; release a matching `jni/v*` build from this source before the next
+  Java release. The bundled library already matches. If you provide `libzerobus_jni` through
+  `java.library.path`, replace it with the matching JNI build, or remove it so the SDK loads the
+  bundled one.
 
 ### Breaking Changes
 

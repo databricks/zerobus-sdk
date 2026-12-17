@@ -674,9 +674,9 @@ await stream.flush(); // wait once for all pending acknowledgments
 await stream.close();
 ```
 
-An empty token is rejected before the SDK connects. The token stays in the native layer,
-never passing through a JavaScript callback, and the SDK leaves it out of its error
-messages.
+An empty or whitespace-only token is rejected before the SDK connects, and the SDK does
+not trim the token. The token stays in the native layer, never passing through a
+JavaScript callback, and the SDK leaves it out of its error messages.
 
 See [`examples/json/pat.ts`](examples/json/pat.ts) for a complete example.
 
@@ -849,6 +849,8 @@ const descriptorBase64 = loadDescriptorProto({
 
 The SDK includes automatic recovery for transient failures (enabled by default with `recovery: true`). `getUnackedBatches()` and `recreateStream()` succeed only after a terminal native-stream failure, which already closes the stream. An enqueue failure leaves the wrapper active, so those calls reject; rethrow the original error. Do not call `stream.close()` before `recreateStream()`, because close releases the native handle.
 
+Thrown errors now carry retryability. A rejected SDK call is a `ZerobusSdkError` (an `Error` with an optional `isRetryable`): `true` for a transient failure, `false` for a terminal one (an authentication or invalid-argument error), and `undefined` for an error the binding raises before the call reaches the core (an argument or payload-shape check). Read it to decide whether recovery is worthwhile: `recreateStream()` can help a transient failure, but a terminal one (`isRetryable: false`) needs a fix, not a retry. A stream that has failed keeps reporting `isRetryable: true` on later ingests, so recover it with `recreateStream()` rather than retrying the same call on that stream.
+
 ```typescript
 let replacement;
 try {
@@ -952,7 +954,7 @@ authenticated with a Databricks personal access token created with the `zerobus`
 `tableProperties` and `options` work as for `createStream()`. The SDK sends the token as a
 bearer token and never refreshes it, so once it expires or is revoked, the SDK does not
 retry the authentication failure: stream creation rejects, or the stream fails during
-recovery. An empty token is rejected before connecting. Not available for Arrow Flight streams. See
+recovery. An empty or whitespace-only token is rejected before connecting. Not available for Arrow Flight streams. See
 [Personal access token](#personal-access-token-private-preview).
 
 Automatically includes these headers:

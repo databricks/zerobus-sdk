@@ -408,10 +408,10 @@ stream.flush()  # wait once for all pending acknowledgments
 stream.close()
 ```
 
-`PersonalAccessToken` raises `ValueError` for an empty token, is immutable, and leaves
-the token out of its `repr()`. The async SDK takes the same `auth=` argument. Persistent
-streams use the builder method `personal_access_token(token)` instead; it takes the token
-string or a `PersonalAccessToken`.
+`PersonalAccessToken` raises `ValueError` for an empty or whitespace-only token, is
+immutable, and leaves the token out of its `repr()`. The async SDK takes the same `auth=`
+argument. Persistent streams use the builder method `personal_access_token(token)`
+instead; it takes the token string or a `PersonalAccessToken`.
 
 See [`examples/sync_example_pat.py`](examples/sync_example_pat.py) for a complete example.
 
