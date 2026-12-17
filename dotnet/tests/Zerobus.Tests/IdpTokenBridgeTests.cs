@@ -58,6 +58,9 @@ public class IdpTokenBridgeTests
     [TestCase("permanent", false, "idp down")]
     [TestCase("ordinary", true, "idp down")]
     [TestCase("nul", true, "The identity-provider token supplier failed.")]
+    [TestCase("nul", false, "The identity-provider token supplier failed.")]
+    [TestCase("empty", true, "The identity-provider token supplier failed.")]
+    [TestCase("empty", false, "The identity-provider token supplier failed.")]
     public void NativeCallback_Exception_ReturnsErrorAndRetryFlag(string kind, bool retryable, string expectedMessage)
     {
         Exception exception = kind switch
@@ -65,7 +68,8 @@ public class IdpTokenBridgeTests
             "retryable" => new ZerobusException("idp down", true),
             "permanent" => new ZerobusException("idp down", false),
             "ordinary" => new InvalidOperationException("idp down"),
-            _ => new ZerobusException("a\0b", true),
+            "nul" => new ZerobusException("a\0b", retryable),
+            _ => new ZerobusException("", retryable),
         };
         var result = InvokeCallback(() => throw exception);
         try
@@ -260,7 +264,34 @@ public class IdpTokenBridgeOwnershipTests
         var unmatched = IdpTokenBridge.UnmatchedFrees;
         var (userData, weak) = AllocBridgeHandle(supplier);
         Assert.That(IdpTokenBridge.LiveHandleCount(supplier), Is.EqualTo(1));
-        IdpTokenBridge.NativeFree(userData);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.That(weak.IsAlive, Is.True);
+        var size = Marshal.SizeOf<CIdpToken>();
+        var output = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.WriteIntPtr(output, (IntPtr)size);
+            IdpTokenBridge.NativeCallback(userData, output);
+            var result = Marshal.PtrToStructure<CIdpToken>(output);
+            try
+            {
+                Assert.That(Marshal.PtrToStringUTF8(result.Token), Is.EqualTo("jwt"));
+                Assert.That(result.ErrorMessage, Is.EqualTo(IntPtr.Zero));
+                Assert.That(result.IsRetryable, Is.Zero);
+            }
+            finally
+            {
+                if (result.Token != IntPtr.Zero) NativeMethods.FreeErrorMessage(result.Token);
+                if (result.ErrorMessage != IntPtr.Zero) NativeMethods.FreeErrorMessage(result.ErrorMessage);
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(output);
+            IdpTokenBridge.NativeFree(userData);
+        }
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();

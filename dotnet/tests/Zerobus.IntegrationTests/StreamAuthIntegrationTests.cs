@@ -345,7 +345,7 @@ public class StreamAuthOwnershipIntegrationTests : IntegrationTestBase
         Assert.That(ex.RawMessage, Does.Contain("unique-auth-create-rejection"));
         Assert.That(() => HeadersProviderBridge.LiveHandleCount(provider), Is.EqualTo(0).After(5000, 10));
         Assert.That(HeadersProviderBridge.UnmatchedFrees, Is.Zero);
-        if (federated) Assert.That(calls, Is.GreaterThanOrEqualTo(1));
+        if (federated) Assert.That(calls, Is.EqualTo(1));
         Assert.That(() => IdpTokenBridge.LiveHandleCount(supplier), Is.EqualTo(0).After(5000, 10));
         Assert.That(IdpTokenBridge.UnmatchedFrees, Is.Zero);
         Assert.That(() => NativeInterop.LiveStreamAuthCompletionHandles, Is.EqualTo(0).After(5000, 10));
