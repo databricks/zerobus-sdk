@@ -1014,7 +1014,8 @@ define_zerobus_sdk_options! {}
 /// const stream = await sdk.createStream(
 ///   { tableName: "catalog.schema.table" },
 ///   "client-id",
-///   "client-secret"
+///   "client-secret",
+///   { recordType: RecordType.Json }
 /// );
 /// ```
 #[napi]
@@ -1133,7 +1134,8 @@ impl ZerobusSdk {
     /// const stream = await sdk.createStream(
     ///   { tableName: "catalog.schema.table" },
     ///   "client-id",
-    ///   "client-secret"
+    ///   "client-secret",
+    ///   { recordType: RecordType.Json }
     /// );
     ///
     /// // Custom authentication with headers provider
@@ -1141,7 +1143,7 @@ impl ZerobusSdk {
     ///   { tableName: "catalog.schema.table" },
     ///   "", // ignored
     ///   "", // ignored
-    ///   undefined,
+    ///   { recordType: RecordType.Json },
     ///   {
     ///     getHeadersCallback: () => [
     ///       ["authorization", `Bearer ${myToken}`],
