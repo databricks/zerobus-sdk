@@ -6,12 +6,55 @@ run-name: "Build .NET SDK ${{ github.ref_name }}"
 
 on:
   workflow_dispatch:
+    inputs:
+      macos-binaries-release:
+        description: "GitHub Release tag holding the macOS dylibs. See dotnet/CONTRIBUTING.md: Release: macOS native libraries."
+        required: true
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  import-macos:
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download macOS dylibs from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.macos-binaries-release }}
+        run: |
+          set -euo pipefail
+          for rid in x64 arm64; do
+            mkdir -p "ffi-osx-$rid/native"
+            gh release download "$REF" \
+              --repo "${{ github.repository }}" \
+              --pattern "libzerobus_ffi-osx-$rid.dylib" \
+              --dir "ffi-osx-$rid/native"
+            test -f "ffi-osx-$rid/native/libzerobus_ffi-osx-$rid.dylib"
+            mv "ffi-osx-$rid/native/libzerobus_ffi-osx-$rid.dylib" \
+               "ffi-osx-$rid/native/libzerobus_ffi.dylib"
+          done
+
+      - name: Upload osx-x64
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ffi-osx-x64
+          path: ffi-osx-x64
+          if-no-files-found: error
+
+      - name: Upload osx-arm64
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ffi-osx-arm64
+          path: ffi-osx-arm64
+          if-no-files-found: error
+
   build-ffi:
     strategy:
       fail-fast: false
@@ -51,9 +94,10 @@ jobs:
             dynamic_lib: zerobus_ffi.dll
             artifact_dir: win-x64
             cross: false
-          # macOS is omitted: the runtime .dylib must be linked against Apple's
-          # Security/CoreFoundation frameworks, which are unavailable when
-          # cross-compiling from Linux. Add macOS once a Mac build host exists.
+          # macOS is not built here: the runtime .dylib must be linked against
+          # Apple's Security/CoreFoundation frameworks, which are unavailable when
+          # cross-compiling from Linux. The macOS libraries come from the
+          # macos-binaries-release input and the import-macos job instead.
 
     name: Build FFI - ${{ matrix.artifact_dir }}
     runs-on: ${{ matrix.runner }}
@@ -136,18 +180,33 @@ jobs:
 
   package:
     name: Pack NuGet package
-    needs: build-ffi
+    needs: [build-ffi, import-macos]
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest
     permissions:
       contents: read
+      id-token: write
     defaults:
       run:
         working-directory: dotnet
 
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Get JFrog OIDC token
+        shell: bash
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/jfrog-oidc-token.sh"
+
+      - name: Configure cargo for JFrog
+        shell: bash
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/configure-cargo.sh"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+
+      - name: Install apple-codesign
+        run: cargo install apple-codesign --locked --version 0.29.0
 
       - name: Set up .NET
         uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
@@ -174,6 +233,10 @@ jobs:
           echo "Consolidated runtimes:"
           find src/Zerobus/runtimes -type f | sort
 
+      # llvm-nm and llvm-objdump read the macOS dylibs; binutils cannot read Mach-O.
+      - name: Install llvm
+        run: sudo apt-get update && sudo apt-get install -y llvm
+
       - name: Assert expected native RID payloads are present
         run: |
           expected=(
@@ -182,6 +245,8 @@ jobs:
             "src/Zerobus/runtimes/linux-musl-x64/native/libzerobus_ffi.so"
             "src/Zerobus/runtimes/linux-musl-arm64/native/libzerobus_ffi.so"
             "src/Zerobus/runtimes/win-x64/native/zerobus_ffi.dll"
+            "src/Zerobus/runtimes/osx-x64/native/libzerobus_ffi.dylib"
+            "src/Zerobus/runtimes/osx-arm64/native/libzerobus_ffi.dylib"
           )
           missing=0
           for f in "${expected[@]}"; do
@@ -194,30 +259,154 @@ jobs:
             echo "RID payload assertion failed; refusing to pack incomplete nupkg."
             exit 1
           fi
+          file -b src/Zerobus/runtimes/osx-x64/native/libzerobus_ffi.dylib | grep -Eq '^Mach-O 64-bit (dynamically linked shared library x86_64|x86_64 dynamically linked shared library)(,|$)' \
+            || { echo "osx-x64 dylib is not an x86_64 Mach-O shared library"; exit 1; }
+          file -b src/Zerobus/runtimes/osx-arm64/native/libzerobus_ffi.dylib | grep -Eq '^Mach-O 64-bit (dynamically linked shared library arm64|arm64 dynamically linked shared library)(,|$)' \
+            || { echo "osx-arm64 dylib is not an arm64 Mach-O shared library"; exit 1; }
+          set -o pipefail
+          for rid in osx-x64 osx-arm64; do
+            lib="src/Zerobus/runtimes/$rid/native/libzerobus_ffi.dylib"
+            id=$(llvm-objdump --macho --dylib-id "$lib" | tail -n 1)
+            if [ "$id" != '@rpath/libzerobus_ffi.dylib' ]; then
+              echo "$lib has invalid install name: $id"
+              exit 1
+            fi
 
-      - name: Verify PAT exports in every native runtime
+            case "$rid" in
+              osx-x64) maximum=10.12 ;;
+              osx-arm64) maximum=11.0 ;;
+            esac
+            headers=$(llvm-objdump --macho --private-headers "$lib")
+            if grep -q 'cmd LC_BUILD_VERSION' <<< "$headers"; then
+              platform=$(awk '
+                $1 == "cmd" { build = $2 == "LC_BUILD_VERSION" }
+                build && $1 == "platform" { print $2; exit }
+              ' <<< "$headers")
+              case "$platform" in
+                macos|1) ;;
+                *)
+                  echo "$lib has non-macOS LC_BUILD_VERSION platform: ${platform:-unknown}"
+                  exit 1
+                  ;;
+              esac
+            fi
+            # Older macOS targets can use LC_VERSION_MIN_MACOSX instead.
+            minos=$(awk '
+              $1 == "cmd" { build = $2 == "LC_BUILD_VERSION"; legacy = $2 == "LC_VERSION_MIN_MACOSX" }
+              build && $1 == "minos" { print $2 }
+              legacy && $1 == "version" { print $2 }
+            ' <<< "$headers")
+            if [[ ! "$minos" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || ! awk -v version="$minos" -v maximum="$maximum" 'BEGIN {
+              split(version, actual, "."); split(maximum, limit, ".")
+              for (i = 1; i <= 3; i++) {
+                if (actual[i] + 0 > limit[i] + 0) exit 1
+                if (actual[i] + 0 < limit[i] + 0) exit 0
+              }
+            }'; then
+              echo "$lib has invalid minimum macOS version: $minos (maximum $maximum)"
+              exit 1
+            fi
+          done
+
+      - name: Verify macOS code signatures
         run: |
+          set -euo pipefail
+          for rid in osx-x64 osx-arm64; do
+            lib="src/Zerobus/runtimes/$rid/native/libzerobus_ffi.dylib"
+            # rcodesign verify rejects ad-hoc signatures because they have no CMS signature.
+            python3 -I - "$lib" <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          lib = sys.argv[1]
+          hashes = {
+              "Sha1": "sha1", "Sha256": "sha256",
+              "Sha256Truncated": "sha256-truncated", "Sha384": "sha384", "Sha512": "sha512",
+          }
+
+          def run(*args):
+              return subprocess.run(["rcodesign", *args], check=True, capture_output=True, text=True).stdout
+
+          def field(pattern, text):
+              matches = re.findall(pattern, text, re.MULTILINE)
+              if len(matches) != 1:
+                  raise ValueError("cannot parse CodeDirectory")
+              return matches[0]
+
+          try:
+              info = run("print-signature-info", lib)
+              if not re.search(r"(?m)^      signature:$", info) or not re.search(r"(?m)^        code_directory:$", info):
+                  raise ValueError("missing signature or CodeDirectory")
+              blobs = run("extract", "blobs", lib)
+              directories = re.findall(
+                  r"(?ms)^    blob: CodeDirectory\(\n        CodeDirectoryBlob \{\n(.*?)^        \},\n    \),$", blobs
+              )
+              if not directories or len(directories) != blobs.count("    blob: CodeDirectory(\n"):
+                  raise ValueError("missing or unrecognized CodeDirectory")
+              for directory in directories:
+                  digest_type = field(r"^            digest_type: (\w+),$", directory)
+                  page_size = field(r"^            page_size: ([1-9][0-9]*),$", directory)
+                  digest_list = field(r"(?s)^            code_digests: \[\n(.*?)^            \],$", directory)
+                  expected = [line.strip().rstrip(",") for line in digest_list.splitlines()]
+                  if digest_type not in hashes or not expected or any(not re.fullmatch(r"[0-9a-f]+", d) for d in expected):
+                      raise ValueError("missing or unsupported code digests")
+                  actual = run("compute-code-hashes", "--hash", hashes[digest_type], "--page-size", page_size, lib).splitlines()
+                  if actual != expected:
+                      raise ValueError("code digest mismatch")
+          except (OSError, subprocess.CalledProcessError, ValueError) as error:
+              print(f"{lib} has an invalid code signature ({error}). Re-sign with `codesign --force --sign -` after `install_name_tool`; see step 2 of \"Release: macOS native libraries\" in dotnet/CONTRIBUTING.md.")
+              sys.exit(1)
+          PY
+          done
+
+      - name: Verify exports in every native runtime
+        run: |
+          set -o pipefail
+          if ! symbols=$(grep -oE 'EntryPoint[[:space:]]*=[[:space:]]*"zerobus_[a-zA-Z0-9_]+"' src/Zerobus/Native/NativeBindings.cs \
+            | sed -E 's/.*"(zerobus_[a-zA-Z0-9_]+)"/\1/' | sort -u); then
+            echo "Cannot extract native entry points"
+            exit 1
+          fi
+          if [ -z "$symbols" ]; then
+            echo "No native entry points found"
+            exit 1
+          fi
           for lib in src/Zerobus/runtimes/*/native/*; do
             case "$lib" in
-              *.so) exports=$(readelf -W --dyn-syms "$lib") ;;
+              *.so)
+                exports=$(readelf -W --dyn-syms "$lib" | awk '
+                  $7 != "UND" && ($5 == "GLOBAL" || $5 == "WEAK") && ($6 == "DEFAULT" || $6 == "PROTECTED") {
+                    sub(/@.*/, "", $8); print $8
+                  }
+                ')
+                ;;
+              *.dylib)
+                # Mach-O prefixes C symbols with '_'; strip it so the names match.
+                exports=$(llvm-nm --extern-only --defined-only "$lib" | awk '{sub(/^_/, "", $NF); print $NF}')
+                ;;
               *.dll)
                 formats=$(objdump -i)
                 if ! grep -Fq 'pei-x86-64' <<< "$formats"; then
                   echo "objdump cannot inspect Windows PE files; cannot verify $lib"
                   exit 1
                 fi
-                exports=$(objdump -p "$lib")
+                exports=$(objdump -p "$lib" | awk '
+                  /^\[Ordinal\/Name Pointer\] Table/ { found = 1; next }
+                  found && /^[[:space:]]*$/ { found = 0 }
+                  found { print $NF }
+                ')
                 ;;
               *.a|*.lib) continue ;;
               *) echo "Cannot verify native exports in $lib"; exit 1 ;;
             esac
-            for symbol in zerobus_sdk_create_stream_with_pat zerobus_sdk_create_stream_with_pat_async; do
-              if ! grep -Fwq "$symbol" <<< "$exports"; then
+            for symbol in $symbols; do
+              if ! grep -Fxq "$symbol" <<< "$exports"; then
                 echo "Missing $symbol in $lib"
                 exit 1
               fi
             done
-            echo "Verified PAT exports in $lib"
+            echo "Verified native exports in $lib"
           done
 
       - name: Package NuGet

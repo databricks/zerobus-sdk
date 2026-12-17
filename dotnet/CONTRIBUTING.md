@@ -111,9 +111,10 @@ When making FFI-related changes:
 ### Native Build Notes
 
 - `dotnet build` automatically invokes `build_native.sh` from MSBuild.
-- `build_native.sh`, the release workflow, and `make lint` / `make test` build the FFI
-  with its `pat-auth` feature, which exports the PAT entry points that
-  `src/Zerobus/Native/` binds. A new cargo invocation for the .NET SDK needs it too.
+- `build_native.sh`, the release workflow's Linux and Windows builds, and
+  `make lint` / `make test` use the FFI's `pat-auth` feature. It exports the PAT
+  entry points that `src/Zerobus/Native/` binds. Build the macOS release libraries
+  with this feature too, as described below.
 - To skip automatic native build when a prebuilt library is already present, use the
   command below. PAT factories require the library to be built with `--features pat-auth`;
   OAuth and custom-headers factories work without it.
@@ -122,6 +123,67 @@ When making FFI-related changes:
   ```
 - The script invokes Cargo on every build so that Cargo can detect changes to any
   dependency and apply the correct features. `--force` remains a compatibility alias.
+
+## Release: macOS native libraries
+
+1. On a Mac, check out the same commit as the release workflow ref. Install the
+   Rust targets, then build both libraries from the repository's `rust/` directory:
+
+   ```bash
+   rustup target add x86_64-apple-darwin aarch64-apple-darwin
+   MACOSX_DEPLOYMENT_TARGET=10.12 cargo build --release -p zerobus-ffi --features pat-auth --target x86_64-apple-darwin
+   MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release -p zerobus-ffi --features pat-auth --target aarch64-apple-darwin
+   ```
+
+2. Set the install name and re-sign each library. Run these commands from `rust/`:
+
+   ```bash
+   for triple in x86_64-apple-darwin aarch64-apple-darwin; do
+     lib="target/$triple/release/libzerobus_ffi.dylib"
+     install_name_tool -id @rpath/libzerobus_ffi.dylib "$lib"
+     codesign --force --sign - "$lib"
+     codesign --verify "$lib"
+   done
+   ```
+
+3. Smoke-test each signed library on a Mac with the matching CPU. Use the same
+   commit on each Mac. Install the .NET 8 and .NET 10 runtimes; the test project
+   targets both. For the arm64 test, use a native arm64 `dotnet` and check that
+   `dotnet --info` shows RID `osx-arm64`. Under Rosetta, the RID is `osx-x64`,
+   so the test does not load the arm64 library. Copy the signed library to the
+   matching `rust/target/<triple>/release/` path on that Mac if necessary.
+
+   From `dotnet/`, set the values for an x64 Mac:
+
+   ```bash
+   rid=osx-x64; triple=x86_64-apple-darwin
+   ```
+
+   Or set the values for an arm64 Mac:
+
+   ```bash
+   rid=osx-arm64; triple=aarch64-apple-darwin
+   ```
+
+   Then run the test:
+
+   ```bash
+   mkdir -p "src/Zerobus/runtimes/$rid/native"
+   cp "../rust/target/$triple/release/libzerobus_ffi.dylib" "src/Zerobus/runtimes/$rid/native/"
+   dotnet test tests/Zerobus.Tests -p:SkipNativeBuild=true
+   ```
+
+   The unit tests load the library. They need no server or credentials.
+
+4. From the build Mac's `rust/` directory, make the release asset names:
+
+   ```bash
+   cp target/x86_64-apple-darwin/release/libzerobus_ffi.dylib libzerobus_ffi-osx-x64.dylib
+   cp target/aarch64-apple-darwin/release/libzerobus_ffi.dylib libzerobus_ffi-osx-arm64.dylib
+   ```
+
+   Upload both files to a GitHub release. Pass its tag as `macos-binaries-release`
+   when you run the .NET release workflow.
 
 ## NuGet lock files
 
