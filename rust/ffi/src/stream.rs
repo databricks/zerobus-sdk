@@ -143,7 +143,7 @@ impl StreamAuthOwner {
         }
     }
 
-    unsafe fn into_auth(&mut self) -> Result<StreamCreateAuth, CResult> {
+    unsafe fn prepare_auth(&mut self) -> Result<StreamCreateAuth, CResult> {
         let invalid = |msg: &str| CResult::error(ZerobusError::InvalidArgument(msg.to_string()));
         let null = |msg: &str| CResult::message(msg, false, ZEROBUS_ERROR_INVALID_POINTER);
         let string = |ptr: *const c_char, null_message: &str| {
@@ -635,7 +635,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth(
                 return ptr::null_mut();
             }
         };
-        let auth = match unsafe { auth_owner.into_auth() } {
+        let auth = match unsafe { auth_owner.prepare_auth() } {
             Ok(auth) => auth,
             Err(err) => {
                 write_result(result, err);
@@ -711,7 +711,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth_async(
                 return false;
             }
         };
-        let auth = match unsafe { auth_owner.into_auth() } {
+        let auth = match unsafe { auth_owner.prepare_auth() } {
             Ok(auth) => auth,
             Err(err) => {
                 write_result(result, err);
