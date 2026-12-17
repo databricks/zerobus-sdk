@@ -344,10 +344,10 @@ impl Wake for ThreadWake {
     }
 }
 
-fn deliver(record: LogRecord) {
+fn deliver(record: LogRecord, ignore_level: bool) {
     let _delivery = DELIVERY.lock().unwrap_or_else(|e| e.into_inner());
     let registration = *REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(registration) = registration.filter(|r| record.level <= r.level) {
+    if let Some(registration) = registration.filter(|r| ignore_level || record.level <= r.level) {
         let target = CString::new(record.target.replace('\0', "\u{fffd}")).expect("NUL replaced");
         let message = CString::new(record.message.replace('\0', "\u{fffd}")).expect("NUL replaced");
         let c_record = CLogRecord {
@@ -384,20 +384,23 @@ fn run_forwarder(mut receiver: mpsc::Receiver<LogRecord>) {
     loop {
         let ready = match receiver.poll_recv(&mut context) {
             Poll::Ready(Some(record)) => {
-                deliver(record);
+                deliver(record, false);
                 true
             }
             Poll::Ready(None) => return,
             Poll::Pending => false,
         };
         if let Some((count, _)) = take_drop_report(&DROPPED, &mut last, Instant::now()) {
-            deliver(LogRecord {
-                level: 2,
-                target: Cow::Borrowed("zerobus_ffi"),
-                message: format!(
-                    "dropped {count} native log events because the forwarding queue was full"
-                ),
-            });
+            deliver(
+                LogRecord {
+                    level: 2,
+                    target: Cow::Borrowed("zerobus_ffi"),
+                    message: format!(
+                        "dropped {count} native log events because the forwarding queue was full"
+                    ),
+                },
+                true,
+            );
         }
         if !ready {
             if DROPPED.load(Ordering::Acquire) == 0 {
