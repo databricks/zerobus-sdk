@@ -60,8 +60,15 @@ pub(crate) fn apply_c_stream_options<'a>(
     }
 }
 
-#[derive(Clone, Copy)]
 pub(crate) struct SendPtr<T>(*mut T);
+
+// Only the pointer is copied. Deriving Copy would also require T: Copy.
+impl<T> Clone for SendPtr<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for SendPtr<T> {}
 
 impl<T> SendPtr<T> {
     pub(crate) const fn new(ptr: *mut T) -> Self {
@@ -271,14 +278,14 @@ impl StreamCreateAuth {
     }
 }
 
-async fn build_stream_from_parts(
-    sdk_ref: &databricks_zerobus_ingest_sdk::ZerobusSdk,
+pub(crate) fn configure_stream_builder<'a>(
+    sdk_ref: &'a ZerobusSdk,
     table_name: String,
     descriptor_proto: Option<prost_types::DescriptorProto>,
     auth: StreamCreateAuth,
-    options: Option<CStreamConfigurationOptions>,
-) -> Result<*mut CZerobusStream, ZerobusError> {
-    let record_type = match options.as_ref() {
+    options: Option<&CStreamConfigurationOptions>,
+) -> ZerobusResult<StreamBuilder<'a>> {
+    let record_type = match options {
         Some(c) => c_record_type(c.record_type)?,
         None => CRecordType::Proto,
     };
@@ -297,10 +304,27 @@ async fn build_stream_from_parts(
         CRecordType::Json => base.json(),
     };
 
-    if let Some(c) = options.as_ref() {
+    if let Some(c) = options {
         builder = apply_c_stream_options(builder, c)?;
     }
 
+    Ok(builder)
+}
+
+async fn build_stream_from_parts(
+    sdk_ref: &databricks_zerobus_ingest_sdk::ZerobusSdk,
+    table_name: String,
+    descriptor_proto: Option<prost_types::DescriptorProto>,
+    auth: StreamCreateAuth,
+    options: Option<CStreamConfigurationOptions>,
+) -> Result<*mut CZerobusStream, ZerobusError> {
+    let builder = configure_stream_builder(
+        sdk_ref,
+        table_name,
+        descriptor_proto,
+        auth,
+        options.as_ref(),
+    )?;
     let stream = builder.build().await?;
     Ok(Arc::into_raw(Arc::new(stream)) as *mut CZerobusStream)
 }
@@ -311,6 +335,7 @@ pub(crate) fn invoke_create_stream_async_callback(
     result: CResult,
     user_data: *mut std::ffi::c_void,
 ) {
+    let _scope = FfiCallbackScope::enter();
     let callback_result = result;
     let callback_result_ptr = &callback_result as *const CResult;
 
@@ -335,6 +360,7 @@ pub(crate) fn invoke_offset_async_callback(
     result: CResult,
     user_data: *mut std::ffi::c_void,
 ) {
+    let _scope = FfiCallbackScope::enter();
     let callback_result = result;
     let callback_result_ptr = &callback_result as *const CResult;
 
@@ -362,6 +388,7 @@ pub(crate) fn invoke_bool_async_callback(
     result: CResult,
     user_data: *mut std::ffi::c_void,
 ) {
+    let _scope = FfiCallbackScope::enter();
     let callback_result = result;
     let callback_result_ptr = &callback_result as *const CResult;
 
@@ -383,12 +410,13 @@ pub(crate) fn invoke_bool_async_callback(
     }
 }
 
-fn invoke_record_array_async_callback(
+pub(crate) fn invoke_record_array_async_callback(
     callback: RecordArrayAsyncCallback,
     records: CRecordArray,
     result: CResult,
     user_data: *mut std::ffi::c_void,
 ) {
+    let _scope = FfiCallbackScope::enter();
     let callback_result = result;
     let callback_result_ptr = &callback_result as *const CResult;
     let callback_records = ManuallyDrop::new(records);
@@ -468,6 +496,9 @@ pub extern "C" fn zerobus_sdk_create_stream(
     result: *mut CResult,
 ) -> *mut CZerobusStream {
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
@@ -659,6 +690,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth(
                 Some(auth) => auth,
                 None => return ptr::null_mut(),
             };
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
@@ -833,6 +867,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
     result: *mut CResult,
 ) -> *mut CZerobusStream {
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
@@ -1070,6 +1107,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
             free_user_data,
         ));
 
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
@@ -1312,6 +1352,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_federated_token(
         // that the supplier's Drop frees it exactly once on every error path below.
         let owner = CallbackIdpTokenSupplier::new(idp_token_callback, user_data, free_user_data);
 
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
@@ -1378,6 +1421,9 @@ pub extern "C" fn zerobus_sdk_recreate_stream(
     result: *mut CResult,
 ) -> *mut CZerobusStream {
     ffi_guard(result, ptr::null_mut(), move || {
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {
@@ -2682,6 +2728,9 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
                 Some(auth) => auth,
                 None => return ptr::null_mut(),
             };
+        if blocking_call_in_ffi_callback(result) {
+            return ptr::null_mut();
+        }
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
             Err(msg) => {

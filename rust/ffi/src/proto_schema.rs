@@ -372,6 +372,7 @@ pub extern "C" fn zerobus_proto_schema_fetch_async(
                     CResult::message("Schema fetch task failed", false, ZEROBUS_ERROR_PANIC),
                 ),
             };
+            let _scope = FfiCallbackScope::enter();
             callback(schema, &result, user_data.get());
             crate::zerobus_free_error_message(result.error_message);
         });

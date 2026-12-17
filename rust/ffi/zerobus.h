@@ -124,7 +124,7 @@ namespace zerobus {
 #define ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK 20
 
 /**
- * Reserved for blocking calls in multiplexed ack callbacks; unused.
+ * A synchronous create or blocking multiplexed call ran inside a callback.
  */
 #define ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK 21
 
@@ -790,6 +790,88 @@ typedef void (*CreateArrowStreamAsyncCallback)(struct CArrowStream *stream,
                                                void *user_data);
 
 /**
+ * Opaque handle for a multiplexed stream (Beta). Created by
+ * `zerobus_sdk_create_multiplexed_stream` or its `_async` variant, and
+ * released by `zerobus_multiplexed_stream_free`.
+ *
+ * Thread safety: every `zerobus_multiplexed_stream_*` call except `_free` may
+ * run concurrently on the same handle from any thread. `_free` must not
+ * overlap any other call on that handle.
+ *
+ * Ack, headers, and async completion callbacks (including async-create
+ * completion callbacks) may run on runtime threads. Sync creates and blocking
+ * mux calls (ingest, wait, flush, close, `get_unacked_records`) made from
+ * these FFI callbacks fail with a fixed, non-retryable error. Use an `_async`
+ * call where one exists, or another thread. Free callbacks, IdP token callbacks,
+ * and Arrow C Data release callbacks are not covered by this check. A free or
+ * Arrow C Data release callback on a runtime thread can still cause a caught
+ * runtime panic. An ack callback may call `_async` functions and
+ * `zerobus_multiplexed_stream_is_closed`, but not `zerobus_multiplexed_stream_free`
+ * or a blocking `zerobus_stream_*` function. A headers callback must not call
+ * `zerobus_multiplexed_stream_*` functions. No callback may block on a thread
+ * inside a blocking call: close waits for callbacks to drain, so that deadlocks.
+ * Ack callbacks fire at most once per ingest call (`on_ack` or
+ * `on_error`, one for a whole batch), in order within each sub-stream.
+ * An empty batch gets none. Records still unacknowledged when close returns
+ * may get none; recover them with `zerobus_multiplexed_stream_get_unacked_records`.
+ */
+typedef struct CZerobusMultiplexedStream {
+  uint8_t _private[0];
+} CZerobusMultiplexedStream;
+
+/**
+ * Completion callback for the async multiplexed create (Beta).
+ *
+ * `mux` is non-null on success, and the caller then owns it; it is null on
+ * failure.
+ *
+ * Every multiplexed `_async` function follows the same contract. It checks
+ * its C arguments and returns at once: false with `result` set if a check
+ * fails, in which case its callback never runs; otherwise true, and every
+ * other error, including a closed mux, reaches the callback. Async ingests
+ * report a close in progress as an error; async wait and flush wait for it,
+ * as the blocking calls do. Unlike the blocking calls, an `_async` call from
+ * an ack or completion callback is accepted.
+ * The callback then runs exactly once, on a runtime thread, possibly before
+ * the call returns: set up everything its `user_data` points to before the
+ * call. The `result` it receives is valid only during the call: do not free
+ * `result->error_message` (the FFI frees it when the callback returns), and
+ * copy it to keep it. The callback must be thread-safe and must not unwind.
+ * It may call the `_async` functions, `zerobus_multiplexed_stream_is_closed`
+ * and `zerobus_multiplexed_stream_free`, but no blocking function: no other
+ * `zerobus_multiplexed_stream_*` call, no sync create, and no blocking
+ * `zerobus_stream_*` call. Call `zerobus_multiplexed_stream_free` from a
+ * callback only after the `_async` call that started it has returned, since
+ * free must not overlap another call on the handle.
+ * For an `_async` ingest, the record's ack callback can run before its
+ * completion callback. Flush and close wait until accepted `_async` ingests
+ * are queued, not for their completion callbacks, and a failed `_async`
+ * ingest is not returned by `zerobus_multiplexed_stream_get_unacked_records`:
+ * keep your copy of a record until its callback reports success.
+ * The callback must not be NULL, and the `user_data` passed with it must
+ * stay valid until it runs.
+ * Callbacks run on a runtime worker thread: one that blocks holds that
+ * thread, delaying other stream work scheduled on it, so return quickly and
+ * hand slow work to your own thread.
+ */
+typedef void (*CreateMultiplexedStreamAsyncCallback)(struct CZerobusMultiplexedStream *mux,
+                                                     const struct CResult *result,
+                                                     void *user_data);
+
+/**
+ * Completion callback for the multiplexed `_async` ingests (Beta).
+ *
+ * `message_id` is what the blocking ingest would return: an opaque message
+ * ID (it can be negative and is not ordered, so do not compare IDs), -2 with
+ * success for an empty batch, or -1 with the error in `result`. Same ABI as
+ * `OffsetAsyncCallback`. Follows the multiplexed `_async` contract described
+ * on `CreateMultiplexedStreamAsyncCallback`.
+ */
+typedef void (*MessageIdAsyncCallback)(int64_t message_id,
+                                       const struct CResult *result,
+                                       void *user_data);
+
+/**
  * Opaque handle to a table's protobuf schema: its serialized descriptor plus a
  * prepared encoder. C code only ever holds a pointer to it; the backing
  * allocation is owned by the SDK and released by zerobus_proto_schema_free.
@@ -961,6 +1043,9 @@ void zerobus_free_headers(struct CHeaders *headers);
  *
  * `schema_ipc_bytes` must point to Arrow IPC stream bytes encoding only the schema
  * (write an empty IPC stream with just the schema message).
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream(struct CZerobusSdk *sdk,
                                                      const char *table_name,
@@ -981,6 +1066,9 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream(struct CZerobusSdk *sdk,
  * `user_data` and invokes `free_user_data` exactly once on every path (on
  * success after any in-flight `get_headers` returns; on failure before
  * returning null). The caller must never free `user_data` itself.
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                            const char *table_name,
@@ -1002,6 +1090,9 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_headers_provider(struc
  * `user_data` / `free_user_data`: once called the FFI owns `user_data` and
  * invokes `free_user_data` exactly once on every path, possibly just after a
  * failed create returns. The caller must never free `user_data` itself.
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
  */
 struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct CZerobusSdk *sdk,
                                                                           const char *table_name,
@@ -2003,6 +2094,467 @@ bool zerobus_sdk_recreate_arrow_stream_async(struct CZerobusSdk *sdk,
                                              struct CResult *result);
 
 /**
+ * Create a multiplexed stream (Beta).
+ *
+ * Opens `stream_count` sub-streams (1 to 64) to the same table and routes
+ * records round-robin across them. Use it when one stream is the throughput
+ * bottleneck and global ordering is not required: order is preserved only
+ * within each sub-stream. Construction is all-or-nothing; if any sub-stream
+ * fails to open, the opened ones are closed and NULL is returned. Sub-stream
+ * opens are staggered by a random delay of up to 1 second each, so creation
+ * takes up to that much longer than a single stream.
+ *
+ * `descriptor_proto_bytes` is a protobuf-encoded DescriptorProto, required
+ * for protobuf streams. Initialize `result` with its `struct_size`, and use
+ * `zerobus_get_default_config` to initialize a sized `options` struct.
+ * `options` may be NULL for defaults, which select
+ * protobuf records; for JSON, pass options with `record_type = 2` and a NULL
+ * descriptor. `max_inflight_requests` in `options` is a budget for the whole
+ * mux: each sub-stream gets `max_inflight_requests / stream_count` (any
+ * remainder is unused), so it must be at least `stream_count`.
+ *
+ * `auth` must point to a valid `CStreamAuth`. Its size and field validation
+ * rules apply to every authentication kind. Invalid inputs are non-retryable.
+ *
+ * With `CStreamAuthKind_OAUTH`, `client_id` and `client_secret` must not be
+ * NULL. The SDK needs the workspace URL to mint a token, which all sub-streams
+ * share. With `CStreamAuthKind_PAT` (Private Preview, `pat-auth` feature),
+ * `token` must be non-NULL and non-empty. No workspace URL is needed.
+ * The FFI copies credentials before releasing the auth context, so they can
+ * live in `user_data`.
+ *
+ * With `CStreamAuthKind_FEDERATED`, use the same supplier, client ID, and
+ * cache identity as for an ordinary stream.
+ *
+ * With `CStreamAuthKind_HEADERS_PROVIDER`, one provider is shared by every
+ * sub-stream; calls into `headers_callback` are serialized, so it need not be
+ * reentrant.
+ * Because sub-streams wait for each other's calls, time spent in the callback
+ * counts against every sub-stream's `recovery_timeout_ms` open deadline. With
+ * many sub-streams, a slow callback can make late ones time out, failing the
+ * whole create, so keep it fast (for example, return a cached token).
+ *
+ * `CStreamAuth` defines ownership of `auth->user_data`. If its
+ * `struct_size` is within the accepted range and `free_user_data` is set,
+ * the FFI takes ownership even when a nonzero unknown field causes rejection.
+ * The hook runs exactly once, after the last provider releases its context
+ * or during this call if no provider took it. It may run after a failed
+ * create returns while sub-streams shut down. Without the hook the caller
+ * must keep the context valid until all callbacks finish. A NULL `auth`
+ * or a size outside the accepted range leaves the auth context with the
+ * caller. The FFI still takes ownership of `ack_user_data`.
+ *
+ * `ack_on_ack` and `ack_on_error` (either may be NULL) receive message IDs,
+ * which are opaque: they can be negative and are not ordered, so do not
+ * compare them. Each sub-stream delivers its callbacks on its own background
+ * task, so callbacks from different sub-streams may run concurrently and in no
+ * global order; `ack_user_data` must tolerate concurrent access.
+ * `error_message` is valid only during the call. `options->ack_on_ack` and
+ * `options->ack_on_error` must be NULL: they carry ordered offsets for
+ * ordinary streams and are rejected here. `options->ack_user_data` is ignored;
+ * pass the `ack_user_data` parameter instead. When close returns, all ack
+ * callbacks have run, unless close waited longer than
+ * `callback_max_wait_time_ms` (default 5 s; see
+ * `zerobus_multiplexed_stream_close`). `_async` completion callbacks can still
+ * run after close returns.
+ *
+ * Once this function is called, the FFI owns `ack_user_data` and invokes
+ * `free_ack_user_data` (when set) exactly once, from any thread, after the
+ * last sub-stream and background task releases the callbacks. That can be
+ * after this function returns, even when it fails (a sub-stream that
+ * started to open is torn down in the background), and after
+ * `zerobus_multiplexed_stream_free` returns. Never free `ack_user_data`
+ * yourself. With a NULL `free_ack_user_data` the caller keeps ownership, and
+ * `ack_user_data` must stay valid for the rest of the process.
+ *
+ * Returns NULL on error; see `result` for details. Free the handle with
+ * `zerobus_multiplexed_stream_free`.
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
+ */
+struct CZerobusMultiplexedStream *zerobus_sdk_create_multiplexed_stream(struct CZerobusSdk *sdk,
+                                                                        const char *table_name,
+                                                                        const uint8_t *descriptor_proto_bytes,
+                                                                        uintptr_t descriptor_proto_len,
+                                                                        const struct CStreamAuth *auth,
+                                                                        uintptr_t stream_count,
+                                                                        const struct CStreamConfigurationOptions *options,
+                                                                        void (*ack_on_ack)(int64_t message_id,
+                                                                                           void *user_data),
+                                                                        void (*ack_on_error)(int64_t message_id,
+                                                                                             const char *error_message,
+                                                                                             void *user_data),
+                                                                        void *ack_user_data,
+                                                                        void (*free_ack_user_data)(void *user_data),
+                                                                        struct CResult *result);
+
+/**
+ * Free a multiplexed stream handle (Beta).
+ *
+ * Call `zerobus_multiplexed_stream_close` first to flush pending records;
+ * freeing an open stream abandons them. Pending `_async` operations keep the
+ * stream alive and still call back exactly once. Must not run concurrently
+ * with any other call on `mux` (it may be called from an `_async` completion
+ * callback, but not from an ack callback), and `mux` must not be used
+ * afterwards.
+ */
+void zerobus_multiplexed_stream_free(struct CZerobusMultiplexedStream *mux);
+
+/**
+ * Ingest a protobuf-encoded record into the next sub-stream (Beta).
+ *
+ * `data` may be NULL only when `data_len` is 0.
+ *
+ * Returns once the record is queued, with a message ID to pass to
+ * `zerobus_multiplexed_stream_wait_for_message_id`. Waits for room (up to 30
+ * seconds) when the chosen sub-stream is at capacity. Returns -1 on error.
+ * Valid message IDs can be negative, so check `result->success` rather than
+ * the sign of the return value.
+ *
+ * A failed call did not queue the record, and it will not be returned by
+ * `zerobus_multiplexed_stream_get_unacked_records`. If
+ * `zerobus_multiplexed_stream_is_closed` is true, send it, together with the
+ * unacknowledged records, on a new stream. Otherwise retry it only when
+ * `result->is_retryable` is set; a non-retryable error on an open mux means
+ * the record itself is invalid (for example, its type does not match the
+ * stream), or that the call was made from inside an ack, headers, or async
+ * completion callback.
+ */
+int64_t zerobus_multiplexed_stream_ingest_proto_record(struct CZerobusMultiplexedStream *mux,
+                                                       const uint8_t *data,
+                                                       uintptr_t data_len,
+                                                       struct CResult *result);
+
+/**
+ * Ingest a JSON record into the next sub-stream (Beta).
+ *
+ * Same return contract as `zerobus_multiplexed_stream_ingest_proto_record`.
+ */
+int64_t zerobus_multiplexed_stream_ingest_json_record(struct CZerobusMultiplexedStream *mux,
+                                                      const char *json_data,
+                                                      struct CResult *result);
+
+/**
+ * Ingest a batch of protobuf-encoded records into a single sub-stream (Beta).
+ *
+ * The whole batch lands on one sub-stream, and the returned message ID covers
+ * all of it. To spread load across sub-streams, send at least `stream_count`
+ * batches rather than one large one.
+ *
+ * The arrays may be NULL only when `num_records` is 0. Returns -1 on error.
+ * For an empty batch it returns -2 with `result->success` set; -2 is not a
+ * message ID, so do not wait on it. On a closed mux, or from inside an ack,
+ * headers, or async completion callback, an empty batch fails with -1, like
+ * any other batch.
+ * Valid message IDs can be negative, so check `result->success` rather than
+ * the sign. Errors follow
+ * `zerobus_multiplexed_stream_ingest_proto_record`: a failed call queued none
+ * of the batch.
+ */
+int64_t zerobus_multiplexed_stream_ingest_proto_records(struct CZerobusMultiplexedStream *mux,
+                                                        const uint8_t *const *records,
+                                                        const uintptr_t *record_lens,
+                                                        uintptr_t num_records,
+                                                        struct CResult *result);
+
+/**
+ * Ingest a batch of JSON records into a single sub-stream (Beta).
+ *
+ * Same return contract as `zerobus_multiplexed_stream_ingest_proto_records`.
+ */
+int64_t zerobus_multiplexed_stream_ingest_json_records(struct CZerobusMultiplexedStream *mux,
+                                                       const char *const *json_records,
+                                                       uintptr_t num_records,
+                                                       struct CResult *result);
+
+/**
+ * Wait until the record or batch behind `message_id` is acknowledged (Beta).
+ *
+ * Returns false with `result` set if the sub-stream that owns `message_id`
+ * fails or the wait exceeds `flush_timeout_ms`. A failure on another
+ * sub-stream does not fail this wait. Pass only IDs returned by a successful
+ * ingest on this same stream; -1, -2, and IDs from another stream are not
+ * valid input and may fail or wait on an unrelated record.
+ *
+ * For high throughput, prefer one `zerobus_multiplexed_stream_flush` after an
+ * ingest loop over waiting on every message ID.
+ *
+ * Fails at once, without closing, when called from inside an ack, headers, or
+ * async completion callback.
+ */
+bool zerobus_multiplexed_stream_wait_for_message_id(struct CZerobusMultiplexedStream *mux,
+                                                    int64_t message_id,
+                                                    struct CResult *result);
+
+/**
+ * Wait until every record queued on every sub-stream is acknowledged (Beta).
+ *
+ * Covers blocking ingests that have returned and every `_async` ingest
+ * accepted before this call: it first waits, up to `flush_timeout_ms`, for
+ * their background tasks to queue them, then waits up to `flush_timeout_ms`
+ * again for the acknowledgments, so a flush can take up to twice
+ * `flush_timeout_ms`. If the first wait times out, the flush still flushes
+ * what is queued, then reports a timeout. A timeout does not mean the
+ * records are lost: some may be acknowledged already, so recover with
+ * `zerobus_multiplexed_stream_get_unacked_records`, which returns only the
+ * ones that are not, instead of re-sending everything. `_async` ingests
+ * submitted during the flush may not be covered; the next flush or close
+ * covers them.
+ *
+ * Returns false with `result` set on a timeout, on a closed mux, or once any
+ * sub-stream has failed, even if the other sub-streams flushed. Check
+ * `zerobus_multiplexed_stream_is_closed` to tell a failed mux from a
+ * timeout. Fails at once, without closing, when called from inside an ack,
+ * headers, or async completion callback.
+ *
+ * A terminal sub-stream failure closes the mux for further ingestion; its
+ * unacknowledged records remain available via
+ * `zerobus_multiplexed_stream_get_unacked_records`.
+ */
+bool zerobus_multiplexed_stream_flush(struct CZerobusMultiplexedStream *mux,
+                                      struct CResult *result);
+
+/**
+ * Flush and close every sub-stream (Beta).
+ *
+ * Waits for in-progress ingest, flush, and wait calls on this mux to return,
+ * and for every accepted `_async` ingest to be queued, then flushes those too.
+ * On error, call `zerobus_multiplexed_stream_get_unacked_records` to recover
+ * unacknowledged records. The handle must still be released with
+ * `zerobus_multiplexed_stream_free`.
+ *
+ * Returns false with `result` set on failure; the mux is closed either way,
+ * except that a close called from an ack, headers, or async completion
+ * callback fails at once without closing. When close returns, all ack callbacks have run, unless close waited
+ * longer than `callback_max_wait_time_ms` (default 5 s). With
+ * `has_callback_max_wait_time_ms` false there is no limit. After it, queued
+ * callbacks are dropped and a running one can outlive close. `_async`
+ * completion callbacks can still run after close returns. Close runs its own
+ * flush, also after a flush that timed out, and a flush can itself take twice
+ * `flush_timeout_ms`, so a flush followed by a close can wait up to three
+ * times `flush_timeout_ms`.
+ */
+bool zerobus_multiplexed_stream_close(struct CZerobusMultiplexedStream *mux,
+                                      struct CResult *result);
+
+/**
+ * Returns whether the mux is closed (Beta): either explicitly or because an
+ * ingest, flush, or wait call on it observed a sub-stream failure. A failure
+ * that no call has observed yet does not set it. Also returns true while a
+ * close is in progress and for a null handle.
+ */
+bool zerobus_multiplexed_stream_is_closed(struct CZerobusMultiplexedStream *mux);
+
+/**
+ * Close the mux and return every record that was not acknowledged (Beta).
+ *
+ * Errors from the implicit close are ignored so recoverable records are still
+ * returned. Free the array with `zerobus_free_record_array`.
+ *
+ * Each record's `data` holds `data_len` bytes with no NUL terminator. Copy a
+ * JSON record (`is_json`) into a NUL-terminated buffer before passing it to
+ * a JSON ingest.
+ *
+ * Every call returns the same records, so re-send them once, from one
+ * caller. Fails at once with an empty array, without closing, when called from
+ * inside an ack, headers, or async completion callback.
+ */
+struct CRecordArray zerobus_multiplexed_stream_get_unacked_records(struct CZerobusMultiplexedStream *mux,
+                                                                   struct CResult *result);
+
+/**
+ * Create a multiplexed stream on a background task (Beta).
+ *
+ * Same arguments, and ownership of `auth->user_data` and `ack_user_data`, as
+ * `zerobus_sdk_create_multiplexed_stream`; `auth`, strings, the descriptor,
+ * and `options` are copied before this returns. The task retains the SDK.
+ * A null `sdk`, a rejected `auth`, invalid strings, an undecodable
+ * descriptor or a set `options->ack_on_ack` or `options->ack_on_error`
+ * returns false. Authentication is validated first. After scheduling,
+ * failures such as a failed connection, out-of-range `stream_count`,
+ * `max_inflight_requests` below `stream_count` or an empty PAT `token`
+ * reach `callback` with a null `mux`.
+ * `auth->free_user_data` and `free_ack_user_data` can run before or after
+ * `callback`, so do not share `callback_user_data` with `auth->user_data` or
+ * `ack_user_data`.
+ *
+ * Follows the multiplexed `_async` contract described on
+ * `CreateMultiplexedStreamAsyncCallback`.
+ */
+bool zerobus_sdk_create_multiplexed_stream_async(struct CZerobusSdk *sdk,
+                                                 const char *table_name,
+                                                 const uint8_t *descriptor_proto_bytes,
+                                                 uintptr_t descriptor_proto_len,
+                                                 const struct CStreamAuth *auth,
+                                                 uintptr_t stream_count,
+                                                 const struct CStreamConfigurationOptions *options,
+                                                 void (*ack_on_ack)(int64_t message_id,
+                                                                    void *user_data),
+                                                 void (*ack_on_error)(int64_t message_id,
+                                                                      const char *error_message,
+                                                                      void *user_data),
+                                                 void *ack_user_data,
+                                                 void (*free_ack_user_data)(void *user_data),
+                                                 CreateMultiplexedStreamAsyncCallback callback,
+                                                 void *callback_user_data,
+                                                 struct CResult *result);
+
+/**
+ * Ingest a protobuf record on a background task and report its message ID
+ * via `callback` (Beta).
+ *
+ * Copies the record before returning. `callback` receives the message ID, or
+ * -1 with the error, exactly as `zerobus_multiplexed_stream_ingest_proto_record`
+ * would return it; a failed ingest queued nothing. Records accepted before a
+ * call to flush, close or `get_unacked_records` (blocking or async) are
+ * queued before it proceeds, so it covers them. A closed or closing mux is
+ * reported through `callback`. `data` may be NULL only when `data_len` is 0.
+ *
+ * `_async` ingests have no back-pressure: each accepted call starts a task,
+ * so limit how many are outstanding. One that waits for capacity longer
+ * than 30 seconds fails in its callback. Tasks can queue records in a
+ * different order than the calls were made.
+ *
+ * Follows the multiplexed `_async` contract described on
+ * `CreateMultiplexedStreamAsyncCallback`.
+ */
+bool zerobus_multiplexed_stream_ingest_proto_record_async(struct CZerobusMultiplexedStream *mux,
+                                                          const uint8_t *data,
+                                                          uintptr_t data_len,
+                                                          MessageIdAsyncCallback callback,
+                                                          void *user_data,
+                                                          struct CResult *result);
+
+/**
+ * Ingest a JSON record on a background task and report its message ID via
+ * `callback` (Beta).
+ *
+ * Same contract as `zerobus_multiplexed_stream_ingest_proto_record_async`.
+ *
+ * Follows the multiplexed `_async` contract described on
+ * `CreateMultiplexedStreamAsyncCallback`.
+ */
+bool zerobus_multiplexed_stream_ingest_json_record_async(struct CZerobusMultiplexedStream *mux,
+                                                         const char *json_data,
+                                                         MessageIdAsyncCallback callback,
+                                                         void *user_data,
+                                                         struct CResult *result);
+
+/**
+ * Ingest a batch of protobuf records on a background task and report its
+ * message ID via `callback` (Beta).
+ *
+ * Copies every record before returning. `callback` receives what
+ * `zerobus_multiplexed_stream_ingest_proto_records` would return: the
+ * batch's message ID, -2 with success for an empty batch (not a message ID),
+ * or -1 with the error. Otherwise as
+ * `zerobus_multiplexed_stream_ingest_proto_record_async`.
+ *
+ * Follows the multiplexed `_async` contract described on
+ * `CreateMultiplexedStreamAsyncCallback`.
+ */
+bool zerobus_multiplexed_stream_ingest_proto_records_async(struct CZerobusMultiplexedStream *mux,
+                                                           const uint8_t *const *records,
+                                                           const uintptr_t *record_lens,
+                                                           uintptr_t num_records,
+                                                           MessageIdAsyncCallback callback,
+                                                           void *user_data,
+                                                           struct CResult *result);
+
+/**
+ * Ingest a batch of JSON records on a background task and report its
+ * message ID via `callback` (Beta).
+ *
+ * Same contract as `zerobus_multiplexed_stream_ingest_proto_records_async`.
+ *
+ * Follows the multiplexed `_async` contract described on
+ * `CreateMultiplexedStreamAsyncCallback`.
+ */
+bool zerobus_multiplexed_stream_ingest_json_records_async(struct CZerobusMultiplexedStream *mux,
+                                                          const char *const *json_records,
+                                                          uintptr_t num_records,
+                                                          MessageIdAsyncCallback callback,
+                                                          void *user_data,
+                                                          struct CResult *result);
+
+/**
+ * Wait for a message ID on a background task and report completion via
+ * `callback` (Beta).
+ *
+ * `callback` receives what `zerobus_multiplexed_stream_wait_for_message_id`
+ * would return. Like it, the wait starts after a close in progress
+ * finishes, and then reports the result on the closed mux. For high
+ * throughput, prefer one flush after an ingest loop over waiting on every
+ * message ID.
+ *
+ * Follows the multiplexed `_async` contract described on
+ * `CreateMultiplexedStreamAsyncCallback`.
+ */
+bool zerobus_multiplexed_stream_wait_for_message_id_async(struct CZerobusMultiplexedStream *mux,
+                                                          int64_t message_id,
+                                                          BoolAsyncCallback callback,
+                                                          void *user_data,
+                                                          struct CResult *result);
+
+/**
+ * Flush on a background task and report completion via `callback` (Beta).
+ *
+ * Covers the same records as `zerobus_multiplexed_stream_flush`: every
+ * blocking and `_async` ingest accepted before this call. Like
+ * the blocking flush, it starts after a close in progress finishes, and then
+ * reports the result on the closed mux.
+ *
+ * Follows the multiplexed `_async` contract described on
+ * `CreateMultiplexedStreamAsyncCallback`.
+ */
+bool zerobus_multiplexed_stream_flush_async(struct CZerobusMultiplexedStream *mux,
+                                            BoolAsyncCallback callback,
+                                            void *user_data,
+                                            struct CResult *result);
+
+/**
+ * Flush and close every sub-stream on a background task and report
+ * completion via `callback` (Beta).
+ *
+ * Behaves like `zerobus_multiplexed_stream_close`, waiting for in-flight calls
+ * and accepted `_async` ingests first. The close starts when its background
+ * task runs, so right after this returns
+ * `zerobus_multiplexed_stream_is_closed` can still be false, and calls made
+ * then are accepted and covered by the close. Once the close has started,
+ * `_async` ingests fail at once, and other calls wait for it and then report
+ * on the closed mux. The handle must still be released with
+ * `zerobus_multiplexed_stream_free`, which may happen before `callback`
+ * runs.
+ *
+ * Follows the multiplexed `_async` contract described on
+ * `CreateMultiplexedStreamAsyncCallback`.
+ */
+bool zerobus_multiplexed_stream_close_async(struct CZerobusMultiplexedStream *mux,
+                                            BoolAsyncCallback callback,
+                                            void *user_data,
+                                            struct CResult *result);
+
+/**
+ * Close the mux on a background task and report every unacknowledged record
+ * via `callback` (Beta).
+ *
+ * Behaves like `zerobus_multiplexed_stream_get_unacked_records`. On success
+ * the callback owns the array and frees it with `zerobus_free_record_array`.
+ * Like `zerobus_multiplexed_stream_close_async`, it starts when its
+ * background task runs: calls made right after it returns can still be
+ * accepted, and once it has started, `_async` ingests fail at once and other
+ * calls wait for it.
+ *
+ * Follows the multiplexed `_async` contract described on
+ * `CreateMultiplexedStreamAsyncCallback`.
+ */
+bool zerobus_multiplexed_stream_get_unacked_records_async(struct CZerobusMultiplexedStream *mux,
+                                                          RecordArrayAsyncCallback callback,
+                                                          void *user_data,
+                                                          struct CResult *result);
+
+/**
  * Build a protobuf schema from Unity Catalog table metadata JSON.
  * Returns NULL on error; free with `zerobus_proto_schema_free`.
  */
@@ -2138,6 +2690,9 @@ struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream_with_auth(
  *
  * Returns NULL on error; see `result`. Free the handle with
  * `zerobus_persistent_stream_free`.
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
  */
 struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream(struct CZerobusSdk *sdk,
                                                                       const char *table_name,
@@ -2161,6 +2716,9 @@ struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream(struct CZe
  * once this function is called, the FFI owns `user_data`. When `free_user_data`
  * is set it runs exactly once, on every path, including failure. The caller
  * must not free `user_data` itself.
+ *
+ * Fails with a non-retryable error when called from inside an ack, headers,
+ * or async completion callback.
  */
 struct CZerobusPersistentStream *zerobus_sdk_create_persistent_stream_with_headers_provider(struct CZerobusSdk *sdk,
                                                                                             const char *table_name,
