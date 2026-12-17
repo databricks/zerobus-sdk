@@ -56,7 +56,12 @@
   blank value means no producer id, and the last call wins. A value longer
   than 128 bytes or with a character outside ASCII letters, digits and
   ``!#$%&'*+-.^_`|~/`` is rejected by `build()` with
-  `ZerobusError::InvalidArgument`. The default `user-agent` is unchanged.
+  `ZerobusError::InvalidArgument`. If a headers provider also sends a
+  `producer/` token, the server uses the provider's token, because the provider
+  value comes first in the header
+  ([#1221](https://github.com/databricks/zerobus-sdk/issues/1221)). `build()`
+  also fails if a producer id is set and the application name is not ASCII. The
+  default `user-agent` is unchanged.
 
 ### Bug Fixes
 
@@ -85,6 +90,13 @@
   non-retryable `ZerobusError::InvalidArgument` when the IdP token supplier
   returns an empty or whitespace-only token. Before, the SDK sent an empty
   `subject_token` to the token endpoint.
+- `personal_access_token(...)` (`pat-auth`, Private Preview) on `StreamBuilder`,
+  `PersistentStreamBuilder` and `UnaryClientBuilder` now rejects a whitespace-only
+  token the way it rejects an empty one: `validate()` and the build methods fail
+  with a non-retryable `ZerobusError::InvalidArgument` ("personal access token must
+  not be empty") before connecting. Before, only an empty token was rejected there.
+  The SDK still does not trim the token it sends. A `PatHeadersProvider` passed to
+  `.headers_provider()` is not checked.
 - `build_arrow()` now rejects a token set with `.personal_access_token(...)`
   (`pat-auth`, Private Preview) with `ZerobusError::InvalidArgument` before
   connecting. PAT authentication is not available for Arrow Flight streams yet;

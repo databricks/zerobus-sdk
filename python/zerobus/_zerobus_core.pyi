@@ -556,7 +556,8 @@ class sync:
             Args:
                 table_properties: Table properties
                 token: Personal access token created with the ``zerobus`` API scope
-                    in the workspace the Zerobus endpoint belongs to; must be non-empty
+                    in the workspace the Zerobus endpoint belongs to; must not be empty or
+                    whitespace-only
                 options: Optional configuration options
 
             Returns:
@@ -841,7 +842,8 @@ class aio:
             Args:
                 table_properties: Table properties
                 token: Personal access token created with the ``zerobus`` API scope
-                    in the workspace the Zerobus endpoint belongs to; must be non-empty
+                    in the workspace the Zerobus endpoint belongs to; must not be empty or
+                    whitespace-only
                 options: Optional configuration options
 
             Returns:

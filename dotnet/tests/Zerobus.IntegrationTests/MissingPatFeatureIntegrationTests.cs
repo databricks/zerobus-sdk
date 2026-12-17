@@ -1,0 +1,108 @@
+using System.Runtime.InteropServices;
+using NUnit.Framework;
+
+namespace Databricks.Zerobus.IntegrationTests;
+
+[TestFixture]
+public class MissingPatFeatureIntegrationTests : IntegrationTestBase
+{
+    private const string MissingFeatureMessage = "The native Zerobus library was built without the 'pat-auth' feature. Rebuild it with --features pat-auth to use personal access token authentication.";
+
+    [SetUp]
+    public void RequireDefaultNativeLibrary()
+    {
+        if (Environment.GetEnvironmentVariable("ZEROBUS_TEST_FFI_NO_PAT") != "1")
+            Assert.Ignore("This test requires a native library built without pat-auth.");
+
+        var fileName = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+            ? "zerobus_ffi.dll"
+            : RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+                ? "libzerobus_ffi.dylib"
+                : "libzerobus_ffi.so";
+        var path = Path.Combine(AppContext.BaseDirectory, "runtimes", RuntimeInformation.RuntimeIdentifier, "native", fileName);
+        var library = NativeLibrary.Load(path);
+        try
+        {
+            Assert.That(NativeLibrary.TryGetExport(library, "zerobus_sdk_create_stream_with_pat", out _), Is.False);
+            Assert.That(NativeLibrary.TryGetExport(library, "zerobus_sdk_create_stream_with_pat_async", out _), Is.False);
+        }
+        finally
+        {
+            NativeLibrary.Free(library);
+        }
+    }
+
+    [Test]
+    public async Task OAuthStream_WorksWithoutPatSymbols()
+    {
+        await using var tokenEndpoint = await TokenEndpointFixture.StartAsync(
+            200,
+            """{"access_token":"oauth-test-token","token_type":"Bearer","expires_in":3600}""");
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("oauth_stream"),
+            MockResponses.RecordAckResponse(0),
+        ]);
+
+        using var sdk = ZerobusSdk.CreateBuilder()
+            .Endpoint(fixture.ServerUrl)
+            .UnityCatalogUrl(tokenEndpoint.WorkspaceUrl)
+            .DisableTls()
+            .Build();
+        using var stream = sdk.CreateJsonStream(TestTableName, "id", "secret", CreateDefaultOptions());
+        stream.IngestRecord("{\"message\":\"oauth\"}");
+        stream.Flush();
+
+        var headers = fixture.MockServer.GetLastRequestHeaders(TestTableName);
+        Assert.That(headers.TryGetValue("authorization", out var authorization), Is.True);
+        Assert.That(authorization, Is.EqualTo("Bearer oauth-test-token"));
+    }
+
+    [Test]
+    public async Task PatFactories_WithoutPatSymbols_ThrowNonRetryableZerobusException()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        using var sdk = CreateDefaultSdk(fixture);
+        var descriptor = TestDescriptor.CreateTestDescriptorProto();
+        var options = CreateDefaultOptions();
+
+        var untyped = Assert.Throws<ZerobusException>(() => sdk.CreateStreamWithPersonalAccessToken(CreateTableProperties(), "pat", options));
+        var json = Assert.Throws<ZerobusException>(() => sdk.CreateJsonStreamWithPersonalAccessToken(TestTableName, "pat", options));
+        var proto = Assert.Throws<ZerobusException>(() => sdk.CreateProtoStreamWithPersonalAccessToken(TestTableName, descriptor, "pat", options));
+
+        foreach (var error in new[] { untyped, json, proto })
+        {
+            Assert.That(error!.IsRetryable, Is.False);
+            Assert.That(error.RawMessage, Is.EqualTo(MissingFeatureMessage));
+        }
+    }
+
+    [Test]
+    public async Task PatFactoriesAsync_WithoutPatSymbols_ThrowNonRetryableZerobusException()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        using var sdk = CreateDefaultSdk(fixture);
+        var descriptor = TestDescriptor.CreateTestDescriptorProto();
+        var options = CreateDefaultOptions();
+
+        var untyped = Assert.ThrowsAsync<ZerobusException>(async () =>
+        {
+            await sdk.CreateStreamWithPersonalAccessTokenAsync(CreateTableProperties(), "pat", options);
+        });
+        var json = Assert.ThrowsAsync<ZerobusException>(async () =>
+        {
+            await sdk.CreateJsonStreamWithPersonalAccessTokenAsync(TestTableName, "pat", options);
+        });
+        var proto = Assert.ThrowsAsync<ZerobusException>(async () =>
+        {
+            await sdk.CreateProtoStreamWithPersonalAccessTokenAsync(TestTableName, descriptor, "pat", options);
+        });
+
+        foreach (var error in new[] { untyped, json, proto })
+        {
+            Assert.That(error!.IsRetryable, Is.False);
+            Assert.That(error.RawMessage, Is.EqualTo(MissingFeatureMessage));
+        }
+    }
+}

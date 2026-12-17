@@ -341,7 +341,15 @@ type IngestRecordRequest struct {
 	// Canonical logical record as a JSON object string; the harness converts it to the SDK's
 	// record type and submits it via the SDK.
 	// Keys are the schema's field names as declared in schema.proto (snake_case), not camelCase.
-	RecordJson    string `protobuf:"bytes,2,opt,name=record_json,json=recordJson,proto3" json:"record_json,omitempty"`
+	RecordJson string `protobuf:"bytes,2,opt,name=record_json,json=recordJson,proto3" json:"record_json,omitempty"`
+	// Pre-encoded record payload (proto wire bytes), supplied instead of record_json for an SDK
+	// whose proto ingest takes only encoded bytes (.NET: Google.Protobuf for C# has no dynamic
+	// message, so the harness cannot build one from a runtime descriptor). The orchestrator owns
+	// the encoding; the harness forwards these bytes to the SDK's byte-based ingest and never
+	// encodes. The stream's format picks the field: record_bytes on a pre-encoded proto stream,
+	// record_json otherwise -- not by checking which one is set, since record_bytes is empty for
+	// an all-default record (proto3 omits an empty bytes field).
+	RecordBytes   []byte `protobuf:"bytes,3,opt,name=record_bytes,json=recordBytes,proto3" json:"record_bytes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -388,6 +396,13 @@ func (x *IngestRecordRequest) GetRecordJson() string {
 		return x.RecordJson
 	}
 	return ""
+}
+
+func (x *IngestRecordRequest) GetRecordBytes() []byte {
+	if x != nil {
+		return x.RecordBytes
+	}
+	return nil
 }
 
 type IngestRecordResponse struct {
@@ -446,7 +461,11 @@ type IngestRecordsRequest struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	StreamId string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"`
 	// Canonical logical records, each a JSON object string (keys = schema field names, snake_case).
-	RecordJson    []string `protobuf:"bytes,2,rep,name=record_json,json=recordJson,proto3" json:"record_json,omitempty"`
+	RecordJson []string `protobuf:"bytes,2,rep,name=record_json,json=recordJson,proto3" json:"record_json,omitempty"`
+	// Pre-encoded record payloads (proto wire bytes), one per record, supplied instead of
+	// record_json for an SDK whose proto ingest takes only encoded bytes (see IngestRecordRequest).
+	// The stream's format picks the field, not a check of which one is set.
+	RecordBytes   [][]byte `protobuf:"bytes,3,rep,name=record_bytes,json=recordBytes,proto3" json:"record_bytes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -491,6 +510,13 @@ func (x *IngestRecordsRequest) GetStreamId() string {
 func (x *IngestRecordsRequest) GetRecordJson() []string {
 	if x != nil {
 		return x.RecordJson
+	}
+	return nil
+}
+
+func (x *IngestRecordsRequest) GetRecordBytes() [][]byte {
+	if x != nil {
+		return x.RecordBytes
 	}
 	return nil
 }
@@ -830,18 +856,20 @@ const file_test_harness_proto_rawDesc = "" +
 	"\x10arrow_schema_ipc\x18\a \x01(\fR\x0earrowSchemaIpc\"p\n" +
 	"\x14CreateStreamResponse\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12;\n" +
-	"\x05error\x18\x02 \x01(\v2%.zerobus.conformance.harness.SdkErrorR\x05error\"S\n" +
+	"\x05error\x18\x02 \x01(\v2%.zerobus.conformance.harness.SdkErrorR\x05error\"v\n" +
 	"\x13IngestRecordRequest\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x1f\n" +
 	"\vrecord_json\x18\x02 \x01(\tR\n" +
-	"recordJson\"k\n" +
+	"recordJson\x12!\n" +
+	"\frecord_bytes\x18\x03 \x01(\fR\vrecordBytes\"k\n" +
 	"\x14IngestRecordResponse\x12\x16\n" +
 	"\x06offset\x18\x01 \x01(\x03R\x06offset\x12;\n" +
-	"\x05error\x18\x02 \x01(\v2%.zerobus.conformance.harness.SdkErrorR\x05error\"T\n" +
+	"\x05error\x18\x02 \x01(\v2%.zerobus.conformance.harness.SdkErrorR\x05error\"w\n" +
 	"\x14IngestRecordsRequest\x12\x1b\n" +
 	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x1f\n" +
 	"\vrecord_json\x18\x02 \x03(\tR\n" +
-	"recordJson\"l\n" +
+	"recordJson\x12!\n" +
+	"\frecord_bytes\x18\x03 \x03(\fR\vrecordBytes\"l\n" +
 	"\x15IngestRecordsResponse\x12\x16\n" +
 	"\x06offset\x18\x01 \x01(\x03R\x06offset\x12;\n" +
 	"\x05error\x18\x02 \x01(\v2%.zerobus.conformance.harness.SdkErrorR\x05error\"C\n" +

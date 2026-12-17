@@ -13,6 +13,7 @@ examples/json/single/json-single
 examples/json/batch/json-batch
 examples/json/persistent/json-persistent
 examples/json/federated/json-federated
+examples/json/pat/json-pat
 examples/proto/single/proto-single
 examples/proto/batch/proto-batch
 examples/arrow/arrow

@@ -237,8 +237,9 @@ impl<'a> StreamBuilder<'a> {
     /// The PAT must be created with the `zerobus` API scope in the workspace that
     /// the Zerobus endpoint belongs to. The SDK sends it as a bearer token and
     /// cannot refresh it: once it expires or is revoked, creating or recovering a
-    /// stream fails with an authentication error. An empty token is rejected by
-    /// [`validate`](Self::validate) and the build methods.
+    /// stream fails with an authentication error. An empty or whitespace-only token
+    /// is rejected by [`validate`](Self::validate) and the build methods. The SDK
+    /// does not trim the token.
     ///
     /// Not available for Arrow Flight streams yet: `build_arrow()` rejects a PAT with
     /// [`ZerobusError::InvalidArgument`] before connecting, so use

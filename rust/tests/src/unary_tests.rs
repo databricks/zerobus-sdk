@@ -411,6 +411,33 @@ async fn sends_the_provider_headers_and_the_user_agent() {
 }
 
 #[tokio::test]
+async fn provider_producer_token_comes_before_producer_id() {
+    setup_tracing();
+    let (server, url) = start_mock_server().await.unwrap();
+    let sdk = sdk_builder(&url)
+        .producer_id("orders")
+        .application_name("unary-test-app")
+        .build()
+        .unwrap();
+    let provider = Arc::new(TestProvider {
+        extra_headers: vec![("user-agent", "producer/legacy".to_string())],
+        ..TestProvider::with(TABLE_NAME, Duration::ZERO, false)
+    });
+    let client = client(&sdk, &provider, |b| b).await;
+
+    client.ingest_records(records(0..1)).await.unwrap();
+
+    let requests = requests(&server).await;
+    let user_agent = header(&requests[0], "user-agent").expect("user-agent");
+    assert!(
+        user_agent.starts_with(&format!(
+            "producer/legacy {DEFAULT_SDK_IDENTIFIER} producer/orders"
+        )),
+        "{user_agent}"
+    );
+}
+
+#[tokio::test]
 async fn invalid_provider_header_fails_the_call_without_sending_or_retrying() {
     setup_tracing();
     let (server, url) = start_mock_server().await.unwrap();

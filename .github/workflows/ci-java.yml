@@ -171,9 +171,9 @@ jobs:
       - name: Build with Maven
         shell: bash
         run: mvn clean compile "-Dprotobuf.version=${{ matrix.protobufVersion }}"
-      - name: Run tests
+      - name: Run tests and relocated SDK integration test
         shell: bash
-        run: mvn test "-Dprotobuf.version=${{ matrix.protobufVersion }}"
+        run: mvn test -Prelocation-test "-Dprotobuf.version=${{ matrix.protobufVersion }}"
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

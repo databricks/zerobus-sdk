@@ -1,5 +1,7 @@
 //! JNI binding for `ZerobusSdk.getToken`.
 
+#![allow(non_snake_case)]
+
 use crate::errors::{guard_or, throw_from_zerobus_error, throw_non_retriable_exception};
 use crate::runtime::block_on;
 use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
@@ -24,7 +26,6 @@ use std::time::UNIX_EPOCH;
 ///     long[] expiresAtOut
 /// ) throws ZerobusException;
 /// ```
-#[no_mangle]
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeGetToken<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,

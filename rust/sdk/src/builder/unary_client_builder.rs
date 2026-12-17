@@ -101,8 +101,9 @@ impl<'a> UnaryClientBuilder<'a> {
     /// The PAT must be created with the `zerobus` API scope in the workspace that
     /// the Zerobus endpoint belongs to. The SDK sends it as a bearer token and
     /// cannot refresh it: once it expires or is revoked, every call fails with an
-    /// authentication error. An empty token is rejected by
-    /// [`validate`](Self::validate) and [`build`](Self::build).
+    /// authentication error. An empty or whitespace-only token is rejected by
+    /// [`validate`](Self::validate) and [`build`](Self::build). The SDK does not
+    /// trim the token.
     ///
     /// Because the token cannot be refreshed, an authentication rejection is not
     /// retried, unlike the one-shot refresh retry OAuth credentials get.
@@ -401,21 +402,27 @@ mod tests {
     #[tokio::test]
     async fn empty_personal_access_token_is_rejected() {
         let sdk = test_sdk();
-        let builder = || {
-            sdk.unary_client_builder()
-                .table("t")
-                .personal_access_token("")
-                .json()
-        };
+        for token in ["", " ", "\t\r\n"] {
+            let builder = || {
+                sdk.unary_client_builder()
+                    .table("t")
+                    .personal_access_token(token)
+                    .json()
+            };
 
-        assert!(matches!(
-            builder().validate(),
-            Err(ZerobusError::InvalidArgument(_))
-        ));
-        assert!(matches!(
-            builder().build().await,
-            Err(ZerobusError::InvalidArgument(_))
-        ));
+            assert_eq!(
+                invalid_argument(builder().validate()),
+                "personal access token must not be empty",
+                "{token:?}"
+            );
+            let error = builder().build().await.unwrap_err();
+            assert!(!error.is_retryable(), "{token:?}");
+            assert_eq!(
+                invalid_argument(Err(error)),
+                "personal access token must not be empty",
+                "{token:?}"
+            );
+        }
     }
 
     #[cfg(feature = "pat-auth")]

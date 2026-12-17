@@ -240,11 +240,14 @@ impl<'a> ClientBuilderCore<'a> {
             return Err(ZerobusError::InvalidArgument(missing_auth_error()));
         }
         #[cfg(feature = "pat-auth")]
-        if matches!(&self.auth, Some(AuthConfig::PersonalAccessToken { token }) if token.is_empty())
-        {
-            return Err(ZerobusError::InvalidArgument(
-                "personal access token must not be empty".into(),
-            ));
+        if let Some(AuthConfig::PersonalAccessToken { token }) = &self.auth {
+            // Whitespace alone can never authenticate, so it fails here like an
+            // empty token. Only this check trims: the token is sent as given.
+            if token.trim().is_empty() {
+                return Err(ZerobusError::InvalidArgument(
+                    "personal access token must not be empty".into(),
+                ));
+            }
         }
         Ok(())
     }
