@@ -225,7 +225,9 @@ the SDK retries it when recovery is enabled. A message from
 `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
 
 External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
-(or the Arrow equivalent). Its token callback fills a zeroed `CIdpToken` output
+(or the Arrow equivalent), or `CStreamAuthKind_FEDERATED` with
+`zerobus_sdk_create_stream_with_auth` or its `_async` variant. Its token callback
+fills a zeroed `CIdpToken` output
 buffer. The SDK sets `struct_size` to the buffer size. Write only complete
 fields that fit, and set `struct_size` to the size written, at most the supplied
 size; leaving it unchanged means the full buffer was written. The minimum is the
@@ -324,8 +326,9 @@ you pass in. In a callback's `CResult`, copy it instead; don't free it.
 
 For callers that do not want to block a thread in the synchronous stream
 creation functions, use `zerobus_sdk_create_stream_async`,
-`zerobus_sdk_create_stream_with_headers_provider_async`, or
-`zerobus_sdk_create_stream_with_pat_async` (`pat-auth` feature). Each
+`zerobus_sdk_create_stream_with_headers_provider_async`,
+`zerobus_sdk_create_stream_with_pat_async` (`pat-auth` feature), or
+`zerobus_sdk_create_stream_with_auth_async`. Each
 validates the request, writes `result`, and queues the work on the Rust
 runtime, which invokes a one-shot `CreateStreamAsyncCallback` with either the
 created `CZerobusStream*` or a null stream plus a failure `CResult`. The
@@ -338,8 +341,11 @@ Read a field only if `struct_size` covers the field's end, and copy
 `error_message` if needed. All string, descriptor, and config inputs are copied
 before the async create call returns. The SDK handle must be valid during each
 create call; do not free it while a call is starting. Free does not cancel
-pending creates, which may still return a stream. Keep callback user data valid
-until the callback runs (`callback_user_data` for headers-provider creates).
+pending creates, which may still return a stream. Keep `callback_user_data` valid
+until the completion callback. `CStreamAuth.user_data` follows the ownership
+rule above: the FFI calls `free_user_data` after the last auth callback, or at
+once when no callback owns the data. Without a free hook, keep it valid until
+the last auth callback returns.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 
