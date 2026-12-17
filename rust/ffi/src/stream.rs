@@ -181,7 +181,7 @@ impl StreamAuthOwner {
                 );
                 federated_auth(owner, auth.client_id, auth.cache_identity)
                     .map(StreamCreateAuth::Federated)
-                    .map_err(|err| CResult::error_with_pointers(err, &[auth.cache_identity]))
+                    .map_err(|err| CResult::input_error(err, auth.cache_identity.is_null()))
             }
             _ => Err(invalid(
                 "CStreamAuth kind is not a CStreamAuthKind this library supports",
@@ -616,23 +616,23 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth(
             }
         };
         let res = RUNTIME.block_on(async {
-            let table_name = unsafe {
-                c_str_to_string(table_name)
-                    .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?
-            };
-            let descriptor = if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0 {
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len)
+            let table_name = unsafe { required_c_str(table_name)? };
+            let descriptor =
+                if !descriptor_proto_bytes.is_null() && descriptor_proto_len > 0 {
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts(descriptor_proto_bytes, descriptor_proto_len)
+                    };
+                    Some(prost_types::DescriptorProto::decode(bytes).map_err(|e| {
+                        CResult::error(ZerobusError::InvalidArgument(e.to_string()))
+                    })?)
+                } else {
+                    None
                 };
-                Some(
-                    prost_types::DescriptorProto::decode(bytes)
-                        .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))?,
-                )
-            } else {
-                None
-            };
-            let options = unsafe { read_stream_configuration_options(options)? };
-            build_stream_from_parts(&sdk_ref, table_name, descriptor, auth, options).await
+            let options =
+                unsafe { read_stream_configuration_options(options) }.map_err(CResult::error)?;
+            build_stream_from_parts(&sdk_ref, table_name, descriptor, auth, options)
+                .await
+                .map_err(CResult::error)
         });
         match res {
             Ok(stream) => {
@@ -640,7 +640,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_auth(
                 stream
             }
             Err(err) => {
-                write_result(result, CResult::error_with_pointers(err, &[table_name]));
+                write_result(result, err);
                 ptr::null_mut()
             }
         }
