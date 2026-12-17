@@ -14,7 +14,7 @@ use utils::{
     TestHeadersProvider,
 };
 use zerobus_test_support::databricks::zerobus::RecordType as WireRecordType;
-use zerobus_test_support::grpc::{self, start_mock_server, MockResponse};
+use zerobus_test_support::grpc::{self, start_mock_server, MockInsertResponse, MockResponse};
 
 const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
 
@@ -2089,6 +2089,62 @@ mod stream_initialization_and_basic_lifecycle_tests {
             invalidations.load(std::sync::atomic::Ordering::SeqCst),
             0,
             "non-auth setup failures must not invalidate credentials"
+        );
+
+        Ok(())
+    }
+
+    /// `FailedPrecondition` says the server is not in the state the operation
+    /// requires. Reconnecting cannot fix that state, so stream creation must
+    /// fail after one attempt instead of draining the retry budget.
+    #[tokio::test]
+    async fn test_failed_precondition_stream_creation_fails_without_retrying(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![MockResponse::Error {
+                    status: tonic::Status::failed_precondition("workspace ingestion blocked"),
+                    delay_ms: 0,
+                }],
+            )
+            .await;
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let build = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(true)
+            .recovery_retries(5)
+            .recovery_backoff_ms(60_000)
+            .build();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(10), build)
+            .await
+            .map_err(|_| "stream creation retried a FailedPrecondition rejection")?
+            .err()
+            .expect("a FailedPrecondition rejection must fail stream creation");
+
+        assert!(
+            matches!(&error, ZerobusError::CreateStreamError(status)
+                if status.code() == GrpcCode::FailedPrecondition
+                    && status.message() == "workspace ingestion blocked"),
+            "expected the server's FailedPrecondition rejection, got {error:?}"
+        );
+        assert!(!error.is_retryable(), "{error:?}");
+        assert_eq!(
+            mock_server.get_create_requests().await.len(),
+            1,
+            "a FailedPrecondition rejection must not be retried"
         );
 
         Ok(())
@@ -5313,6 +5369,159 @@ mod failure_scenarios_tests {
 
             assert_eq!(mock_server.get_write_count().await, 3);
             assert_eq!(mock_server.get_max_offset_sent().await, 2);
+
+            Ok(())
+        }
+
+        /// A mid-stream `FailedPrecondition` is a state a reconnect cannot
+        /// change, so the stream must fail terminally instead of recovering.
+        #[tokio::test]
+        async fn test_failed_precondition_midstream_fails_without_reconnecting(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_server().await?;
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockResponse::CreateStream {
+                            stream_id: "test_stream_blocked".to_string(),
+                            delay_ms: 0,
+                        },
+                        MockResponse::RecordAck {
+                            ack_up_to_offset: 0,
+                            delay_ms: 0,
+                        },
+                        MockResponse::Error {
+                            status: tonic::Status::failed_precondition(
+                                "workspace ingestion blocked",
+                            ),
+                            delay_ms: 0,
+                        },
+                        // Only a reconnect would reach these; its first replayed
+                        // record goes out at wire offset 0.
+                        MockResponse::CreateStream {
+                            stream_id: "test_stream_reconnected".to_string(),
+                            delay_ms: 0,
+                        },
+                        MockResponse::RecordAck {
+                            ack_up_to_offset: 0,
+                            delay_ms: 0,
+                        },
+                    ],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                .recovery(true)
+                .recovery_retries(3)
+                .recovery_backoff_ms(60_000)
+                .build()
+                .await?;
+
+            stream.ingest_record_offset(b"accepted".to_vec()).await?;
+            stream.flush().await?;
+            stream.ingest_record_offset(b"rejected".to_vec()).await?;
+            // Bounded so a regression that reconnects fails the test instead of
+            // waiting out the flush timeout.
+            let error = tokio::time::timeout(std::time::Duration::from_secs(10), stream.flush())
+                .await
+                .map_err(|_| "the stream recovered from a FailedPrecondition")?
+                .expect_err("a mid-stream FailedPrecondition must fail the stream");
+
+            // flush() normalizes the terminal cause to StreamClosedError.
+            assert!(
+                matches!(&error, ZerobusError::StreamClosedError(status)
+                    if status.code() == GrpcCode::FailedPrecondition
+                        && status.message() == "workspace ingestion blocked"),
+                "expected the FailedPrecondition rejection, got {error:?}"
+            );
+            assert!(!error.is_retryable(), "{error:?}");
+            assert!(stream.is_closed());
+            assert_eq!(
+                mock_server.get_create_requests().await.len(),
+                1,
+                "a mid-stream FailedPrecondition must not trigger a reconnect"
+            );
+            let unacked = stream.get_unacked_records().await?.collect::<Vec<_>>();
+            assert!(
+                matches!(unacked.as_slice(),
+                    [databricks_zerobus_ingest_sdk::EncodedRecord::Proto(payload)]
+                        if payload.as_slice() == b"rejected"),
+                "the rejected record must stay retrievable, got {unacked:?}"
+            );
+
+            Ok(())
+        }
+
+        /// The unary InsertRecords retry loop must treat `FailedPrecondition`
+        /// as terminal: one request, then the rejection surfaces.
+        #[tokio::test]
+        async fn test_failed_precondition_unary_call_is_not_retried(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_server().await?;
+            mock_server
+                .inject_insert_responses(vec![MockInsertResponse::Error {
+                    status: tonic::Status::failed_precondition("workspace ingestion blocked"),
+                    delay_ms: 0,
+                }])
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+            let client = sdk
+                .unary_client_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .json()
+                .recovery(true)
+                .recovery_retries(3)
+                .recovery_backoff_ms(60_000)
+                .build()
+                .await?;
+
+            let ingest = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                client.ingest_records(vec![r#"{"id":1}"#.to_string()]),
+            )
+            .await
+            .map_err(|_| "the unary call retried a FailedPrecondition rejection")?;
+            let error = ingest.expect_err("the rejection must fail the call");
+
+            assert!(
+                matches!(&error, ZerobusError::UnaryIngestError(status)
+                    if status.code() == GrpcCode::FailedPrecondition
+                        && status.message() == "workspace ingestion blocked"),
+                "expected the server's FailedPrecondition rejection, got {error:?}"
+            );
+            assert!(!error.is_retryable(), "{error:?}");
+            let requests = mock_server.get_insert_requests().await;
+            assert_eq!(
+                requests.len(),
+                1,
+                "a FailedPrecondition rejection must not be retried"
+            );
+            assert_eq!(requests[0].table_name.as_deref(), Some(TABLE_NAME));
+            assert_eq!(
+                requests[0].records_json.as_deref(),
+                Some(br#"[{"id":1}]"#.as_slice()),
+                "the call must send the records as the request's JSON body"
+            );
 
             Ok(())
         }

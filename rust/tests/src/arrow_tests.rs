@@ -11,7 +11,7 @@ mod arrow_flight_tests {
         import_c_data_record_batch, FFI_ArrowArray, FFI_ArrowSchema,
     };
     use databricks_zerobus_ingest_sdk::{
-        ConnectorFactory, NoTlsConfig, ProxyConnector, TlsSettings, ZerobusError, ZerobusSdk,
+        ConnectorFactory, GrpcCode, NoTlsConfig, ProxyConnector, TlsSettings, ZerobusError, ZerobusSdk,
     };
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
@@ -611,6 +611,136 @@ mod arrow_flight_tests {
                 invalidations.load(std::sync::atomic::Ordering::SeqCst),
                 0,
                 "non-auth setup failures must not invalidate credentials"
+            );
+
+            Ok(())
+        }
+
+        /// `FailedPrecondition` says the server is not in the state the
+        /// operation requires. The Arrow setup must fail after one DoPut
+        /// instead of draining the recovery retries.
+        #[tokio::test]
+        async fn test_failed_precondition_fails_arrow_stream_creation_without_retrying(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::FailSetup {
+                        status: Status::failed_precondition("workspace ingestion blocked"),
+                    }],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+
+            let build = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema)
+                .recovery(true)
+                .recovery_retries(5)
+                .recovery_backoff_ms(60_000)
+                .build_arrow();
+            let error = tokio::time::timeout(std::time::Duration::from_secs(10), build)
+                .await
+                .map_err(|_| "Arrow stream creation retried a FailedPrecondition rejection")?
+                .err()
+                .expect("a FailedPrecondition rejection must fail stream creation");
+
+            assert!(
+                matches!(&error, ZerobusError::CreateStreamError(status)
+                    if status.code() == GrpcCode::FailedPrecondition
+                        && status.message() == "workspace ingestion blocked"),
+                "expected the server's FailedPrecondition rejection, got {error:?}"
+            );
+            assert!(!error.is_retryable(), "{error:?}");
+            assert_eq!(
+                mock_server.connection_count(),
+                1,
+                "a FailedPrecondition rejection must not be retried"
+            );
+
+            Ok(())
+        }
+
+        /// A mid-stream `FailedPrecondition` is a state a reconnect cannot
+        /// change, so the Arrow stream must fail terminally without recovery.
+        #[tokio::test]
+        async fn test_failed_precondition_arrow_midstream_fails_without_reconnecting(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![
+                        MockFlightResponse::BatchAck {
+                            ack_up_to_offset: 0,
+                            delay_ms: 0,
+                            ack_up_to_records: 1,
+                        },
+                        MockFlightResponse::Error {
+                            status: Status::failed_precondition("workspace ingestion blocked"),
+                            delay_ms: 0,
+                        },
+                    ],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+            let stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema.clone())
+                .recovery(true)
+                .recovery_retries(3)
+                .recovery_backoff_ms(60_000)
+                .build_arrow()
+                .await?;
+
+            let batch_a = create_test_record_batch(schema.clone(), vec![1], vec![Some("a")]);
+            let a_offset = stream.ingest_batch(batch_a).await?;
+            stream.wait_for_offset(a_offset).await?;
+            let batch_b = create_test_record_batch(schema.clone(), vec![2], vec![Some("b")]);
+            let b_offset = stream.ingest_batch(batch_b).await?;
+
+            // A retrying SDK would keep the stream alive; the failure must
+            // surface instead.
+            let error = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                stream.wait_for_offset(b_offset),
+            )
+            .await
+            .map_err(|_| "the Arrow stream recovered from a FailedPrecondition")?
+            .expect_err("the un-acked batch must fail with the terminal error");
+
+            assert!(
+                matches!(&error, ZerobusError::StreamClosedError(status)
+                    if status.code() == GrpcCode::FailedPrecondition
+                        && status.message() == "workspace ingestion blocked"),
+                "expected the FailedPrecondition rejection, got {error:?}"
+            );
+            assert!(!error.is_retryable(), "{error:?}");
+            assert_eq!(
+                mock_server.connection_count(),
+                1,
+                "a mid-stream FailedPrecondition must not trigger a reconnect"
             );
 
             Ok(())
