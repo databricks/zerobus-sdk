@@ -6342,8 +6342,8 @@ mod stream_auth {
             (MAX_STRUCT_SIZE + 1, None, 0, "above cap"),
         ];
         for (struct_size, poke, expected_frees, name) in rows {
-            for asynchronous in [false, true] {
-                let what = format!("{name}, async: {asynchronous}");
+            for (entry, entry_name) in all_entries() {
+                let what = format!("{name}, entry: {entry_name}");
                 let (user_data, frees) = counted_user_data();
                 let auth = base_auth(Kind::OAUTH, user_data);
                 let mut bytes = auth_bytes(auth, struct_size, 0);
@@ -6354,7 +6354,7 @@ mod stream_auth {
                 create_fails(
                     fixture.args(BadArg::Valid),
                     bytes.as_ptr().cast(),
-                    asynchronous,
+                    entry,
                     &mut result,
                     &what,
                 );
@@ -6455,6 +6455,54 @@ mod stream_auth {
             }
 
             assert_eq!(table_name[..poison.len], vec![0xff; poison.len]);
+        }
+
+        let schema_bytes = one_field_schema_ipc_bytes();
+        let mut arrow_options = default_arrow_stream_configuration_options();
+        arrow_options.recovery = false;
+        for entry in ["arrow", "persistent"] {
+            #[cfg(not(feature = "eos"))]
+            if entry == "persistent" {
+                continue;
+            }
+            let table_name = CString::new("main.default.events").unwrap();
+            let poison = PoisonTableName {
+                bytes: table_name.as_ptr() as *mut u8,
+                len: table_name.as_bytes().len(),
+            };
+            let mut auth = base_auth(
+                Kind::OAUTH,
+                (&poison as *const PoisonTableName).cast_mut().cast(),
+            );
+            auth.free_user_data = Some(poison_table_name);
+            let mut result = presumed_success_result();
+            if entry == "arrow" {
+                let stream = crate::zerobus_sdk_create_arrow_stream_with_auth(
+                    fixture.sdk,
+                    table_name.as_ptr(),
+                    schema_bytes.as_ptr(),
+                    schema_bytes.len(),
+                    &auth,
+                    &arrow_options,
+                    &mut result,
+                );
+                assert!(stream.is_null(), "{entry}");
+            } else {
+                #[cfg(feature = "eos")]
+                {
+                    let mut args = fixture.args(BadArg::Valid);
+                    args.table = table_name.as_ptr();
+                    create_fails(args, &auth, Entry::Persistent, &mut result, entry);
+                }
+            }
+            assert!(!result.success, "{entry}");
+            assert!(
+                result.error_code != crate::ZEROBUS_ERROR_INVALID_ARGUMENT
+                    && result.error_code != crate::ZEROBUS_ERROR_INVALID_POINTER,
+                "{entry}: the copied table name should reach stream creation"
+            );
+            drain_result(&mut result);
+            assert_eq!(table_name.as_bytes(), vec![0xff; poison.len], "{entry}");
         }
         zerobus_sdk_free(fixture.sdk);
     }
