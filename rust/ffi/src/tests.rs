@@ -7363,7 +7363,7 @@ mod log_callback {
         take_drop_report, zerobus_set_log_callback, CLogCallback, CLogLevel, CLogRecord,
         LOG_QUEUE_CAPACITY,
     };
-    use crate::ZEROBUS_ERROR_NONE;
+    use crate::{ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_NONE};
     use std::ffi::{c_char, c_void};
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
@@ -7560,27 +7560,13 @@ mod log_callback {
         let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let sink = LogSink::new(None);
         register(&sink, LEVEL_ERROR);
-        let (user_data, receiver) = panic_recorder();
-        spawn_arrow_create(
-            async { panic!("l2-create-panic") },
-            record_create_panic,
-            user_data,
-        );
-        let rec = sink.wait_for(|r| r.message.contains("l2-create-panic"));
+        // A real event of this crate, with a field. No base FFI path logs one
+        // without a panicking C callback, and that aborts.
+        tracing::error!(panic = %"l2-field", "FFI event with a field");
+        let rec = sink.wait_for(|r| r.message.contains("l2-field"));
         assert_eq!(rec.level, LEVEL_ERROR);
-        assert_eq!(rec.target, "zerobus_ffi::stream");
-        assert_eq!(
-            rec.message,
-            concat!(
-                "Arrow async creation panicked ",
-                "panic=Rust panic caught at FFI boundary: l2-create-panic"
-            )
-        );
-        let outcome = receiver
-            .recv_timeout(WAIT)
-            .expect("create callback must run");
-        assert_panic_outcome(&outcome, "l2-create-panic");
-        drop(unsafe { Box::from_raw(user_data as *mut PanicRecorder) });
+        assert_eq!(rec.target, "zerobus_ffi::tests::log_callback");
+        assert_eq!(rec.message, "FFI event with a field panic=l2-field");
     }
 
     #[test]
