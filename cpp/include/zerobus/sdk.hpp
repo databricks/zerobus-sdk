@@ -84,8 +84,10 @@ class SdkBuilder {
   /// wins. `build()` throws `ZerobusException` if it is longer than 128 bytes
   /// after trimming or holds a byte other than an ASCII letter, digit or one of
   /// ``!#$%&'*+-.^_`|~/``. `build()` also throws if a producer id is set and
-  /// the application name is not ASCII. A `user-agent` from a
-  /// `HeadersProvider` is sent before the SDK value.
+  /// the application name is not ASCII. A `user-agent` from a headers provider
+  /// must also be ASCII. The SDK cannot check it, and the server drops a
+  /// non-ASCII `user-agent`. A `user-agent` from a `HeadersProvider` is sent
+  /// before the SDK value.
   /// Throws `ZerobusException` on an embedded NUL.
   SdkBuilder& producer_id(const std::string& value);
   /// Give each JSON/protobuf stream a dedicated gRPC connection (default:

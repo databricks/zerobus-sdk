@@ -461,8 +461,10 @@ Surrounding whitespace is trimmed. `build()` throws `ZerobusException` if the id
 is longer than 128 bytes after trimming or holds a byte other than an ASCII
 letter, digit or one of
 ``!#$%&'*+-.^_`|~/``. `build()` also throws if a producer id is set and the
-application name is not ASCII. A blank value means no producer id, and the last
-call wins. `producer_id()` throws `ZerobusException` on an embedded NUL. A
+application name is not ASCII. A `user-agent` from a headers provider must also
+be ASCII. The SDK cannot check it, and the server drops a non-ASCII
+`user-agent`. A blank value means no producer id, and the last call wins.
+`producer_id()` throws `ZerobusException` on an embedded NUL. A
 `user-agent` value returned by a `HeadersProvider` is sent before the SDK value
 in the same header.
 

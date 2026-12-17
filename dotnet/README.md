@@ -130,8 +130,10 @@ the writer, with no version. The SDK sends it as a `producer/<id>` token in the
 name. Surrounding whitespace is trimmed. `Build()` throws a non-retryable
 `ZerobusException` if the id is longer than 128 bytes after trimming or holds a byte other than an ASCII letter, digit or one of
 ``!#$%&'*+-.^_`|~/``. `Build()` also throws it if a producer id is set and the
-application name is not ASCII. A blank value means no producer id, and the last
-call wins. A NUL character throws `ArgumentException`. A `User-Agent` value returned
+application name is not ASCII. A `User-Agent` from a headers provider must also
+be ASCII. The SDK cannot check it, and the server drops a non-ASCII
+`User-Agent`. A blank value means no producer id, and the last call wins. A NUL
+character throws `ArgumentException`. A `User-Agent` value returned
 by an `IHeadersProvider` is sent before the SDK value in the same header.
 
 #### `CreateJsonStream`

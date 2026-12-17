@@ -32,8 +32,9 @@
   before the application name. `build()` throws `ZerobusException` if the id
   is longer than 128 bytes or holds a byte outside ASCII letters, digits
   and ``!#$%&'*+-.^_`|~/``. `build()` also throws if a producer id is set and
-  the application name is not ASCII. A blank value means no producer id, and
-  the last call wins.
+  the application name is not ASCII. A `user-agent` from a headers provider must
+  also be ASCII. The SDK cannot check it, and the server drops a non-ASCII
+  `user-agent`. A blank value means no producer id, and the last call wins.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
