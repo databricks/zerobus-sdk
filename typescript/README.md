@@ -737,7 +737,8 @@ await client.ingestRecords([
 - With retries on (the default), a retried batch can be written more than once if an
   earlier attempt reached the server (at-least-once); set `recovery: false` to never
   write a batch twice
-- All unary clients of one SDK share one connection, which opens on the first call
+- All unary clients of one SDK share one connection, which opens on the first call. It
+  is separate from streams; `connectionPerStream` does not change it
 - No offsets and no client-side buffering; each call is independent
 - With the default options, one call can take up to about 316 s before it rejects: 5
   attempts of up to 60 s each, plus 4 waits of up to 4 s each. A server retry hint makes

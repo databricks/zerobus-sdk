@@ -343,7 +343,12 @@ describe('Descriptor utilities', () => {
                     `const noVariant: UnaryClientAuth = {};\n` +
                     `// @ts-expect-error two variants\n` +
                     `const twoVariants: UnaryClientAuth = { oauth: { clientId: 'id', clientSecret: 'secret' }, personalAccessToken: 'token' };\n` +
-                    `void auths; void noVariant; void twoVariants;\n` +
+                    // OAuth credentials are strings, not the native unknown.
+                    `// @ts-expect-error clientId is a string\n` +
+                    `const numericId: UnaryClientAuth = { oauth: { clientId: 42, clientSecret: 'secret' } };\n` +
+                    `// @ts-expect-error clientSecret is a string\n` +
+                    `const objectSecret: UnaryClientAuth = { oauth: { clientId: 'id', clientSecret: { value: 'secret' } } };\n` +
+                    `void auths; void noVariant; void twoVariants; void numericId; void objectSecret;\n` +
                     // The createUnaryClient declaration takes the same union.
                     `import { ZerobusSdk } from '@databricks/zerobus-ingest-sdk';\n` +
                     `declare const sdk: ZerobusSdk;\n` +
@@ -1878,6 +1883,22 @@ describe('Unary client', () => {
                 newSdk().createUnaryClient(TABLE, { headersProvider: Provider } as unknown as UnaryClientAuth, undefined)
             );
             assert.strictEqual(err.message, 'auth.headersProvider.getHeadersCallback must be a function');
+        });
+
+        // A class as the auth object is a function too; without the guard, the
+        // native layer aborts the process on a throwing callback.
+        it('rejects a throwing headers callback on a class used as the auth object', async () => {
+            class Auth {
+                static headersProvider = {
+                    getHeadersCallback: (): Array<[string, string]> => {
+                        throw new Error('boom');
+                    },
+                };
+            }
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, Auth as unknown as UnaryClientAuth, undefined)
+            );
+            assert.match(err.message, /^Headers callback failed: boom$/);
         });
 
         // TS lets a variable with extra fields pass the auth union; an extra key

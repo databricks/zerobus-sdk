@@ -153,9 +153,10 @@ class ZerobusSdk {
   // property as set. Only a lone headersProvider is resolved here; the native
   // layer rejects any other mix of variants before it builds anything. Extra
   // non-variant keys (a TS variable may carry them) do not count as variants.
+  // A class with static variant fields is a function, so it is copied the same way.
   async createUnaryClient(tableName, auth, options) {
     let nativeAuth = auth;
-    if (auth != null && typeof auth === 'object') {
+    if (auth != null && (typeof auth === 'object' || typeof auth === 'function')) {
       nativeAuth = {};
       for (const [name, value] of Object.entries(auth)) {
         if (value != null) {
