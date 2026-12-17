@@ -732,7 +732,7 @@ const stream = await sdk.createStream(
 - `authorization` - Bearer token or other auth header
 - `x-databricks-zerobus-table-name` - The fully qualified table name
 
-**Note:** The SDK always sends its own `user-agent` value; a `user-agent` returned by the callback is sent before it in the same header.
+**Note:** The SDK always sends its own `user-agent` value; a `user-agent` returned by the callback is sent before it in the same header. A `user-agent` from a headers provider must also be ASCII. The SDK cannot check it, and the server drops a non-ASCII `user-agent`.
 
 ### OAuth Tokens for Other Clients
 
