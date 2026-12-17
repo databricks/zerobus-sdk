@@ -297,6 +297,9 @@
   (`eos`, under `ZEROBUS_EOS`). Persistent PAT authentication requires the
   `pat-auth` feature and `ZEROBUS_PAT_AUTH`.
 
+- Added `zerobus_arrow_stream_wait_for_offset_async`,
+  `zerobus_arrow_stream_flush_async`, and `zerobus_arrow_stream_close_async`,
+  using `BoolAsyncCallback`.
 - Added `zerobus_arrow_stream_ingest_batch_async` and
   `zerobus_arrow_stream_ingest_c_data_async`, using `OffsetAsyncCallback`.
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.

@@ -1400,7 +1400,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
 ///
 /// Returns false without a callback on validation failure. Otherwise the callback runs
 /// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
-/// until the callback returns.
+/// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
     stream: *mut CArrowStream,
@@ -1429,7 +1429,7 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
 ///
 /// Returns false without a callback on validation failure. Otherwise the callback runs
 /// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
-/// until the callback returns.
+/// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
 /// Calls run concurrently. Covers only ingests that already have an offset when this
 /// operation starts; an earlier ingest call may not be included.
 #[no_mangle]
@@ -1455,7 +1455,7 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 ///
 /// Returns false without a callback on validation failure. Otherwise the callback runs
 /// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
-/// until the callback returns.
+/// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
 /// Calls run concurrently. Covers only ingests that already have an offset when this
 /// operation starts; an earlier ingest call may not be included.
 /// Call close only after every other call on this handle has returned or called
