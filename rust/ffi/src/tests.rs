@@ -3705,3 +3705,432 @@ fn record_bytes_accepts_a_null_pointer_for_an_empty_record() {
     let bytes = unsafe { crate::common::record_bytes(data.as_ptr(), data.len()) };
     assert_eq!(bytes, &data);
 }
+
+// ========================================================================
+// Avro record format tests (Beta; run when the FFI is built with `avro`)
+// ========================================================================
+
+// A valid minimal Avro writer schema for the error-path tests.
+#[cfg(feature = "avro")]
+fn avro_schema() -> CString {
+    CString::new(r#"{"type":"record","name":"event","fields":[{"name":"id","type":"long"}]}"#)
+        .unwrap()
+}
+
+#[cfg(feature = "avro")]
+mod avro {
+    use super::*;
+    use crate::{
+        zerobus_sdk_create_avro_stream, zerobus_sdk_create_avro_stream_async,
+        zerobus_stream_ingest_avro_record, zerobus_stream_ingest_avro_record_async,
+        zerobus_stream_ingest_avro_record_nowait, zerobus_stream_ingest_avro_records,
+        zerobus_stream_ingest_avro_records_async, zerobus_stream_ingest_avro_records_nowait,
+    };
+
+    // Avro create options: schema parse happens before the connection opens,
+    // so an unreachable endpoint isolates the connection error.
+    fn avro_stream_config() -> crate::CStreamConfigurationOptions {
+        let mut opts = zerobus_get_default_config();
+        opts.recovery = false;
+        opts.recovery_timeout_ms = 2_000;
+        opts
+    }
+
+    #[test]
+    fn test_create_avro_stream_invalid_schema_is_non_retryable() {
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("main.default.events").unwrap();
+        let schema = CString::new("not avro json").unwrap();
+        let client_id = CString::new("client-id").unwrap();
+        let client_secret = CString::new("client-secret").unwrap();
+        let opts = avro_stream_config();
+
+        let mut create_result = presumed_success_result();
+        let stream = zerobus_sdk_create_avro_stream(
+            sdk,
+            table.as_ptr(),
+            schema.as_ptr(),
+            client_id.as_ptr(),
+            client_secret.as_ptr(),
+            &opts as *const _,
+            &mut create_result as *mut CResult,
+        );
+
+        assert!(
+            stream.is_null(),
+            "a malformed schema must not create a stream"
+        );
+        let (success, retryable, msg) = drain_result(&mut create_result);
+        assert!(!success);
+        assert!(
+            !retryable,
+            "a schema parse failure is a caller error: {msg}"
+        );
+        assert!(
+            msg.contains("Failed to parse Avro schema"),
+            "unexpected error message: {msg}"
+        );
+        zerobus_sdk_free(sdk);
+    }
+
+    #[test]
+    fn test_create_avro_stream_null_schema_is_non_retryable() {
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("main.default.events").unwrap();
+        let client_id = CString::new("client-id").unwrap();
+        let client_secret = CString::new("client-secret").unwrap();
+        let opts = avro_stream_config();
+
+        let mut create_result = presumed_success_result();
+        let stream = zerobus_sdk_create_avro_stream(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            client_id.as_ptr(),
+            client_secret.as_ptr(),
+            &opts as *const _,
+            &mut create_result as *mut CResult,
+        );
+
+        assert!(stream.is_null());
+        let (success, retryable, msg) = drain_result(&mut create_result);
+        assert!(!success);
+        assert!(!retryable);
+        assert!(
+            msg.contains("Null pointer passed"),
+            "unexpected error message: {msg}"
+        );
+        zerobus_sdk_free(sdk);
+    }
+
+    #[test]
+    fn test_create_avro_stream_valid_schema_reaches_the_network() {
+        // The schema parses before any connection opens, so with a valid
+        // schema the failure on an unreachable endpoint is the retryable
+        // connection error, not a schema error.
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("main.default.events").unwrap();
+        let schema = avro_schema();
+        let client_id = CString::new("client-id").unwrap();
+        let client_secret = CString::new("client-secret").unwrap();
+        let opts = avro_stream_config();
+
+        let mut create_result = presumed_success_result();
+        let stream = zerobus_sdk_create_avro_stream(
+            sdk,
+            table.as_ptr(),
+            schema.as_ptr(),
+            client_id.as_ptr(),
+            client_secret.as_ptr(),
+            &opts as *const _,
+            &mut create_result as *mut CResult,
+        );
+
+        assert!(stream.is_null());
+        let (success, retryable, msg) = drain_result(&mut create_result);
+        assert!(!success);
+        assert!(retryable, "a connection failure must stay retryable: {msg}");
+        assert!(
+            !msg.contains("Failed to parse Avro schema"),
+            "the valid schema must parse: {msg}"
+        );
+        zerobus_sdk_free(sdk);
+    }
+
+    #[test]
+    fn test_create_avro_stream_async_invalid_schema_reports_non_retryable() {
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("main.default.events").unwrap();
+        let schema = CString::new("{not json").unwrap();
+        let client_id = CString::new("client-id").unwrap();
+        let client_secret = CString::new("client-secret").unwrap();
+        let opts = avro_stream_config();
+
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
+        let started = zerobus_sdk_create_avro_stream_async(
+            sdk,
+            table.as_ptr(),
+            schema.as_ptr(),
+            client_id.as_ptr(),
+            client_secret.as_ptr(),
+            &opts as *const _,
+            send_create_stream_outcome,
+            user_data,
+            &mut create_result as *mut CResult,
+        );
+        assert_create_stream_scheduled(
+            started,
+            user_data,
+            &create_result,
+            "create_avro_stream_async",
+        );
+
+        let (stream_is_null, success, retryable, msg) = receiver
+            .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+            .expect("callback should be invoked");
+        assert!(stream_is_null);
+        assert!(!success);
+        assert!(!retryable, "schema errors must not be retryable: {msg}");
+        assert!(
+            msg.contains("Failed to parse Avro schema"),
+            "unexpected error message: {msg}"
+        );
+        zerobus_sdk_free(sdk);
+    }
+
+    // A live stream is needed to reach the core's record-type check, so this
+    // runs against the mock server; see avro_ffi_tests.rs in the workspace
+    // `tests` crate for the native ingest paths.
+
+    #[test]
+    fn test_ingest_avro_record_rejects_null_data_pointer() {
+        let mut r = presumed_success_result();
+        let offset = zerobus_stream_ingest_avro_record(ptr::null_mut(), ptr::null(), 0, &mut r);
+        assert_eq!(offset, -1);
+        let (success, retryable, msg) = drain_result(&mut r);
+        assert!(!success);
+        assert!(!retryable);
+        assert_eq!(msg, "Invalid data pointer");
+    }
+
+    #[test]
+    fn test_ingest_avro_record_async_rejects_null_data_pointer() {
+        extern "C" fn offset_cb(
+            _offset: i64,
+            _result: *const CResult,
+            _user_data: *mut std::ffi::c_void,
+        ) {
+        }
+        let mut r = presumed_success_result();
+        let started = zerobus_stream_ingest_avro_record_async(
+            ptr::null_mut(),
+            ptr::null(),
+            0,
+            offset_cb,
+            ptr::null_mut(),
+            &mut r as *mut CResult,
+        );
+        assert!(
+            !started,
+            "a null data pointer must be rejected synchronously"
+        );
+        let (success, retryable, msg) = drain_result(&mut r);
+        assert!(!success);
+        assert!(!retryable);
+        assert_eq!(msg, "Invalid data pointer");
+    }
+
+    #[test]
+    fn test_ingest_avro_record_nowait_rejects_null_data_pointer() {
+        let mut r = presumed_success_result();
+        zerobus_stream_ingest_avro_record_nowait(ptr::null_mut(), ptr::null(), 0, &mut r);
+        let (success, retryable, msg) = drain_result(&mut r);
+        assert!(!success);
+        assert!(!retryable);
+        assert_eq!(msg, "Invalid data pointer");
+    }
+
+    #[test]
+    fn test_ingest_avro_records_rejects_null_array_pointers() {
+        let data = [1u8];
+        let lens = [data.len()];
+
+        for (records, lens, label) in [
+            (ptr::null(), lens.as_ptr(), "records"),
+            (
+                data.as_ptr() as *const *const u8,
+                ptr::null(),
+                "record_lens",
+            ),
+        ] {
+            let mut r = presumed_success_result();
+            let offset =
+                zerobus_stream_ingest_avro_records(ptr::null_mut(), records, lens, 1, &mut r);
+            assert_eq!(offset, -1, "{label}");
+            let (success, retryable, msg) = drain_result(&mut r);
+            assert!(!success, "{label}");
+            assert!(!retryable, "{label}");
+            assert_eq!(msg, "Invalid records pointer", "{label}");
+        }
+    }
+
+    #[test]
+    fn test_ingest_avro_records_empty_batch_returns_minus_two() {
+        // num_records == 0 is answered before the stream pointer is
+        // validated, as the proto batch does.
+        let data = [1u8];
+        let records = [data.as_ptr()];
+        let lens = [data.len()];
+        let mut r = presumed_success_result();
+        let offset = zerobus_stream_ingest_avro_records(
+            ptr::null_mut(),
+            records.as_ptr(),
+            lens.as_ptr(),
+            0,
+            &mut r,
+        );
+        assert_eq!(offset, -2);
+        assert!(r.success);
+
+        // Same for the async variant: the callback reports offset -2. The
+        // boxed sender is owned by the callback, so a failing assert cannot
+        // leave the task pointing at stack memory.
+        extern "C" fn offset_cb(
+            offset: i64,
+            result: *const CResult,
+            user_data: *mut std::ffi::c_void,
+        ) {
+            let sender = unsafe { Box::from_raw(user_data as *mut mpsc::Sender<(i64, bool)>) };
+            let success = unsafe { (*result).success };
+            let _ = sender.send((offset, success));
+        }
+        let (sender, receiver) = mpsc::channel::<(i64, bool)>();
+        let user_data = Box::into_raw(Box::new(sender)) as *mut std::ffi::c_void;
+        let mut r = presumed_success_result();
+        let started = zerobus_stream_ingest_avro_records_async(
+            ptr::null_mut(),
+            records.as_ptr(),
+            lens.as_ptr(),
+            0,
+            offset_cb,
+            user_data,
+            &mut r as *mut CResult,
+        );
+        assert!(started);
+        assert!(r.success);
+        let (offset, success) = receiver
+            .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+            .expect("callback should run");
+        assert_eq!(offset, -2);
+        assert!(success);
+    }
+
+    #[test]
+    fn test_ingest_avro_records_nowait_rejects_null_array_pointers() {
+        let mut r = presumed_success_result();
+        zerobus_stream_ingest_avro_records_nowait(
+            ptr::null_mut(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            &mut r,
+        );
+        let (success, retryable, msg) = drain_result(&mut r);
+        assert!(!success);
+        assert!(!retryable);
+        assert_eq!(msg, "Invalid records pointer");
+    }
+
+    #[test]
+    fn test_encoded_records_to_c_array_maps_avro_datum() {
+        // An Avro datum is raw bytes like proto: is_json is false and the
+        // bytes pass through unchanged, so a wrapper can replay them.
+        let datum = vec![0x02u8, 0xAC, 0x02];
+        let array = crate::encoded_records_to_c_array(vec![EncodedRecord::Avro(datum)])
+            .expect("avro datums must map to CRecordArray");
+        assert_eq!(array.len, 1);
+        let record = unsafe { &*array.records };
+        assert!(!record.is_json, "an Avro datum is binary, not JSON");
+        assert_eq!(record.data_len, 3);
+        let bytes = unsafe { std::slice::from_raw_parts(record.data, record.data_len) };
+        assert_eq!(bytes, &[0x02, 0xAC, 0x02]);
+        crate::zerobus_free_record_array(array);
+    }
+
+    // A null stream handle is rejected like the proto and JSON ingest calls.
+    #[test]
+    fn test_ingest_avro_record_rejects_null_stream() {
+        let data = [1u8];
+        let mut r = presumed_success_result();
+        let offset =
+            zerobus_stream_ingest_avro_record(ptr::null_mut(), data.as_ptr(), data.len(), &mut r);
+        assert_eq!(offset, -1);
+        let (success, retryable, msg) = drain_result(&mut r);
+        assert!(!success);
+        assert!(!retryable);
+        assert_eq!(msg, "Stream pointer is null");
+    }
+}
+
+#[cfg(not(feature = "avro"))]
+mod avro_without_feature {
+    use super::*;
+
+    // Without the feature the generic create must say the library was built
+    // without it, and still point at the dedicated create function.
+    #[test]
+    fn test_create_stream_with_avro_record_type_names_the_missing_feature() {
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("main.default.events").unwrap();
+        let client_id = CString::new("client-id").unwrap();
+        let client_secret = CString::new("client-secret").unwrap();
+
+        let mut opts = zerobus_get_default_config();
+        opts.record_type = 4; // CRecordType::Avro
+        opts.recovery = false;
+
+        let mut create_result = presumed_success_result();
+        let stream = zerobus_sdk_create_stream(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            client_id.as_ptr(),
+            client_secret.as_ptr(),
+            &opts as *const _,
+            &mut create_result as *mut CResult,
+        );
+
+        assert!(stream.is_null());
+        let (success, retryable, msg) = drain_result(&mut create_result);
+        assert!(!success);
+        assert!(!retryable);
+        assert!(
+            msg.contains("built without the avro feature"),
+            "unexpected error message: {msg}"
+        );
+        assert!(
+            msg.contains("zerobus_sdk_create_avro_stream"),
+            "unexpected error message: {msg}"
+        );
+        zerobus_sdk_free(sdk);
+    }
+}
+
+// With the feature, the generic create must point at the dedicated Avro
+// create function instead of silently opening a schema-less stream.
+#[cfg(feature = "avro")]
+#[test]
+fn test_create_stream_with_avro_record_type_directs_to_the_avro_create() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let client_id = CString::new("client-id").unwrap();
+    let client_secret = CString::new("client-secret").unwrap();
+
+    let mut opts = zerobus_get_default_config();
+    opts.record_type = 4; // CRecordType::Avro
+    opts.recovery = false;
+
+    let mut create_result = presumed_success_result();
+    let stream = zerobus_sdk_create_stream(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        client_id.as_ptr(),
+        client_secret.as_ptr(),
+        &opts as *const _,
+        &mut create_result as *mut CResult,
+    );
+
+    assert!(stream.is_null());
+    let (success, retryable, msg) = drain_result(&mut create_result);
+    assert!(!success);
+    assert!(!retryable);
+    assert!(
+        msg.contains("zerobus_sdk_create_avro_stream"),
+        "unexpected error message: {msg}"
+    );
+    zerobus_sdk_free(sdk);
+}

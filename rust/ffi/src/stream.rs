@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 // Builder option application helpers
 
-fn apply_c_stream_options<'a>(
+pub(crate) fn apply_c_stream_options<'a>(
     builder: StreamBuilder<'a>,
     c: &CStreamConfigurationOptions,
 ) -> StreamBuilder<'a> {
@@ -53,14 +53,14 @@ fn apply_c_stream_options<'a>(
 }
 
 #[derive(Clone, Copy)]
-struct SendPtr<T>(*mut T);
+pub(crate) struct SendPtr<T>(*mut T);
 
 impl<T> SendPtr<T> {
-    const fn new(ptr: *mut T) -> Self {
+    pub(crate) const fn new(ptr: *mut T) -> Self {
         Self(ptr)
     }
 
-    const fn get(self) -> *mut T {
+    pub(crate) const fn get(self) -> *mut T {
         self.0
     }
 }
@@ -69,7 +69,10 @@ impl<T> SendPtr<T> {
 // The pointee's lifetime and synchronization remain the caller's contract.
 unsafe impl<T> Send for SendPtr<T> {}
 
-enum StreamCreateAuth {
+// Shared by the ephemeral create entry points (`stream`, `avro`); each variant
+// is fully constructed before any fallible work so `Drop` frees callback
+// ownership on every error path (see the headers-provider invariant below).
+pub(crate) enum StreamCreateAuth {
     OAuth {
         client_id: String,
         client_secret: String,
@@ -92,19 +95,14 @@ enum StreamCreateAuth {
     Federated(FederatedAuth),
 }
 
-async fn build_stream_from_parts(
-    sdk_ref: &databricks_zerobus_ingest_sdk::ZerobusSdk,
+/// Maps the auth choice onto a fresh stream builder with the table set. Shared
+/// by every ephemeral create path; the format is selected by the caller.
+pub(crate) fn base_stream_builder<'a>(
+    sdk_ref: &'a databricks_zerobus_ingest_sdk::ZerobusSdk,
     table_name: String,
-    descriptor_proto: Option<prost_types::DescriptorProto>,
     auth: StreamCreateAuth,
-    options: Option<CStreamConfigurationOptions>,
-) -> Result<*mut CZerobusStream, ZerobusError> {
-    let record_type = options
-        .as_ref()
-        .map(|c| c_record_type(c.record_type))
-        .unwrap_or(CRecordType::Proto);
-
-    let base = match auth {
+) -> StreamBuilder<'a> {
+    match auth {
         StreamCreateAuth::OAuth {
             client_id,
             client_secret,
@@ -128,7 +126,22 @@ async fn build_stream_from_parts(
             .stream_builder()
             .table(table_name)
             .federated_auth(idp_token_supplier, client_id),
-    };
+    }
+}
+
+async fn build_stream_from_parts(
+    sdk_ref: &databricks_zerobus_ingest_sdk::ZerobusSdk,
+    table_name: String,
+    descriptor_proto: Option<prost_types::DescriptorProto>,
+    auth: StreamCreateAuth,
+    options: Option<CStreamConfigurationOptions>,
+) -> Result<*mut CZerobusStream, ZerobusError> {
+    let record_type = options
+        .as_ref()
+        .map(|c| c_record_type(c.record_type))
+        .unwrap_or(CRecordType::Proto);
+
+    let base = base_stream_builder(sdk_ref, table_name, auth);
 
     let mut builder = match record_type {
         CRecordType::Proto => {
@@ -140,9 +153,24 @@ async fn build_stream_from_parts(
             base.compiled_proto(desc)
         }
         CRecordType::Json => base.json(),
+        // The generic create functions carry no schema, so they cannot open an
+        // Avro stream even with the feature: the dedicated create functions do.
+        #[cfg(feature = "avro")]
         CRecordType::Avro => {
             return Err(ZerobusError::InvalidArgument(
-                "Avro record type is not supported".to_string(),
+                "Avro record type requires zerobus_sdk_create_avro_stream, which \
+                 takes the writer schema; the generic create functions cannot \
+                 create Avro streams"
+                    .to_string(),
+            ))
+        }
+        #[cfg(not(feature = "avro"))]
+        CRecordType::Avro => {
+            return Err(ZerobusError::InvalidArgument(
+                "Avro record type is not supported: the library was built without \
+                 the avro feature; use zerobus_sdk_create_avro_stream from a build \
+                 with --features avro"
+                    .to_string(),
             ))
         }
         CRecordType::Unspecified => {
@@ -160,7 +188,7 @@ async fn build_stream_from_parts(
     Ok(Arc::into_raw(Arc::new(stream)) as *mut CZerobusStream)
 }
 
-fn invoke_create_stream_async_callback(
+pub(crate) fn invoke_create_stream_async_callback(
     callback: CreateStreamAsyncCallback,
     stream: *mut CZerobusStream,
     result: CResult,
@@ -184,7 +212,7 @@ fn invoke_create_stream_async_callback(
     }
 }
 
-fn invoke_offset_async_callback(
+pub(crate) fn invoke_offset_async_callback(
     callback: OffsetAsyncCallback,
     offset: i64,
     result: CResult,
@@ -278,6 +306,10 @@ pub(crate) fn encoded_records_to_c_array(
         .map(|record| match record {
             EncodedRecord::Proto(data) => Ok((false, data)),
             EncodedRecord::Json(json_str) => Ok((true, json_str.into_bytes())),
+            // An Avro datum is raw bytes like proto; the wrapper tells them
+            // apart by the stream it created, so `is_json` stays false.
+            #[cfg(feature = "avro")]
+            EncodedRecord::Avro(data) => Ok((false, data)),
             _ => Err(ZerobusError::InvalidStateError(
                 "unacknowledged records include a record type the C API does not support"
                     .to_string(),

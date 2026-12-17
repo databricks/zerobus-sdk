@@ -1425,6 +1425,295 @@ bool zerobus_persistent_stream_resume_watermark(struct CZerobusPersistentStream 
 void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 #endif
 
+#if defined(ZEROBUS_AVRO)
+/**
+ * Create an Avro stream with OAuth authentication (Beta).
+ *
+ * `avro_schema_json` is the Avro writer schema as a JSON string. It is
+ * validated before any connection opens: a null, non-UTF-8, or malformed
+ * schema fails with a non-retryable error. The schema is copied before this
+ * function returns and set once at creation; `zerobus_sdk_recreate_stream`
+ * carries it over. Ingest with `zerobus_stream_ingest_avro_record[_records]`;
+ * the proto and JSON ingest functions fail on an Avro stream.
+ *
+ * Exported only when the library is built with the `avro` Cargo feature;
+ * define `ZEROBUS_AVRO` before including `zerobus.h` to declare it.
+ *
+ * # Safety
+ * `sdk` must be a valid, unfreed SDK handle. `table_name`,
+ * `avro_schema_json`, `client_id`, and `client_secret` must be NUL-terminated
+ * UTF-8 strings (null is rejected with an error). When non-null, `options`
+ * must point to a valid `CStreamConfigurationOptions`, and `result` to a
+ * writable `CResult` whose `error_message` is NULL (for example
+ * `CResult r = {0};`).
+ */
+struct CZerobusStream *zerobus_sdk_create_avro_stream(struct CZerobusSdk *sdk,
+                                                      const char *table_name,
+                                                      const char *avro_schema_json,
+                                                      const char *client_id,
+                                                      const char *client_secret,
+                                                      const struct CStreamConfigurationOptions *options,
+                                                      struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_AVRO)
+/**
+ * Create an Avro stream with OAuth authentication on a background task (Beta).
+ *
+ * Returns `true` once the request has been validated and scheduled. The
+ * callback is invoked exactly once with either a non-null stream pointer and a
+ * success result, or a null stream pointer and a failure result. The SDK
+ * handle must be valid during this call; free must not race its start. Free
+ * does not cancel pending creates, which may still return a stream. The caller
+ * must keep callback `user_data` valid until the callback runs.
+ *
+ * The schema follows `zerobus_sdk_create_avro_stream`.
+ *
+ * Exported only when the library is built with the `avro` Cargo feature;
+ * define `ZEROBUS_AVRO` before including `zerobus.h` to declare it.
+ *
+ * # Safety
+ * `sdk` must be a valid, unfreed SDK handle during this call. `table_name`,
+ * `avro_schema_json`, `client_id`, and `client_secret` must be NUL-terminated
+ * UTF-8 strings (null is rejected with an error). When non-null, `options`
+ * must point to a valid `CStreamConfigurationOptions`, and `result` to a
+ * writable `CResult` whose `error_message` is NULL. `user_data` is passed to
+ * `callback` unchanged; keeping it valid is the caller's responsibility.
+ */
+bool zerobus_sdk_create_avro_stream_async(struct CZerobusSdk *sdk,
+                                          const char *table_name,
+                                          const char *avro_schema_json,
+                                          const char *client_id,
+                                          const char *client_secret,
+                                          const struct CStreamConfigurationOptions *options,
+                                          CreateStreamAsyncCallback callback,
+                                          void *user_data,
+                                          struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_AVRO)
+/**
+ * Create an Avro stream with a custom headers provider callback (Beta).
+ *
+ * Ownership of `user_data` follows
+ * `zerobus_sdk_create_stream_with_headers_provider`: once this function is
+ * called the FFI owns `user_data`, and when `free_user_data` is set it runs
+ * exactly once on every path (success or failure). Never free `user_data`
+ * yourself. The schema follows `zerobus_sdk_create_avro_stream`.
+ *
+ * Exported only when the library is built with the `avro` Cargo feature;
+ * define `ZEROBUS_AVRO` before including `zerobus.h` to declare it.
+ *
+ * # Safety
+ * `sdk` must be a valid, unfreed SDK handle. `table_name` and
+ * `avro_schema_json` must be NUL-terminated UTF-8 strings (null is rejected
+ * with an error). When non-null, `options` must point to a valid
+ * `CStreamConfigurationOptions`, and `result` to a writable `CResult` whose
+ * `error_message` is NULL. `headers_callback` and `free_user_data` must not
+ * unwind across the FFI boundary.
+ */
+struct CZerobusStream *zerobus_sdk_create_avro_stream_with_headers_provider(struct CZerobusSdk *sdk,
+                                                                            const char *table_name,
+                                                                            const char *avro_schema_json,
+                                                                            HeadersProviderCallback headers_callback,
+                                                                            void *user_data,
+                                                                            void (*free_user_data)(void *user_data),
+                                                                            const struct CStreamConfigurationOptions *options,
+                                                                            struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_AVRO)
+/**
+ * Create an Avro stream with a custom headers provider callback on a
+ * background task (Beta).
+ *
+ * Returns `true` once the request has been validated and scheduled. The
+ * callback is invoked exactly once with either a non-null stream pointer and a
+ * success result, or a null stream pointer and a failure result. The SDK
+ * handle must be valid during this call; free must not race its start. Free
+ * does not cancel pending creates, which may still return a stream. The caller
+ * must keep `callback_user_data` valid until the callback runs.
+ *
+ * Ownership of `user_data` follows the synchronous
+ * `zerobus_sdk_create_avro_stream_with_headers_provider`: the FFI owns it and
+ * `free_user_data` runs exactly once on every path, including a synchronous
+ * scheduling failure and an asynchronous creation failure. Never free
+ * `user_data` yourself. The schema follows `zerobus_sdk_create_avro_stream`.
+ *
+ * Exported only when the library is built with the `avro` Cargo feature;
+ * define `ZEROBUS_AVRO` before including `zerobus.h` to declare it.
+ *
+ * # Safety
+ * `sdk` must be a valid, unfreed SDK handle during this call. `table_name` and
+ * `avro_schema_json` must be NUL-terminated UTF-8 strings (null is rejected
+ * with an error). When non-null, `options` must point to a valid
+ * `CStreamConfigurationOptions`, and `result` to a writable `CResult` whose
+ * `error_message` is NULL. `headers_callback` and `free_user_data` must not
+ * unwind across the FFI boundary. `callback_user_data` is passed to `callback`
+ * unchanged; keeping it valid is the caller's responsibility.
+ */
+bool zerobus_sdk_create_avro_stream_with_headers_provider_async(struct CZerobusSdk *sdk,
+                                                                const char *table_name,
+                                                                const char *avro_schema_json,
+                                                                HeadersProviderCallback headers_callback,
+                                                                void *user_data,
+                                                                void (*free_user_data)(void *user_data),
+                                                                const struct CStreamConfigurationOptions *options,
+                                                                CreateStreamAsyncCallback callback,
+                                                                void *callback_user_data,
+                                                                struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_AVRO)
+/**
+ * Ingest a pre-encoded Avro datum (Beta).
+ * Returns the offset directly. Returns -1 on error.
+ *
+ * `data` is one binary datum the caller encoded against the stream's writer
+ * schema; it is copied before this function returns. Ingesting into a stream
+ * of another record format fails with a non-retryable error and sends
+ * nothing.
+ *
+ * Once this call has taken its stream reference, `zerobus_stream_free` drops
+ * only the caller's reference and this call finishes normally. The caller must
+ * not free the handle while this call is starting.
+ *
+ * Exported only when the library is built with the `avro` Cargo feature;
+ * define `ZEROBUS_AVRO` before including `zerobus.h` to declare it.
+ *
+ * # Safety
+ * `stream` must be a valid, unfreed stream handle. A null `data` is rejected
+ * with an error; otherwise `data` must point to `data_len` readable bytes.
+ * `result` must point to a writable `CResult` whose `error_message` is NULL.
+ */
+int64_t zerobus_stream_ingest_avro_record(struct CZerobusStream *stream,
+                                          const uint8_t *data,
+                                          uintptr_t data_len,
+                                          struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_AVRO)
+/**
+ * Ingest a pre-encoded Avro datum on a background task and report the assigned
+ * offset via callback (Beta).
+ *
+ * Exported only when the library is built with the `avro` Cargo feature;
+ * define `ZEROBUS_AVRO` before including `zerobus.h` to declare it.
+ *
+ * # Safety
+ * `stream` must be a valid, unfreed stream handle. A null `data` is rejected
+ * with an error; otherwise `data` must point to `data_len` readable bytes.
+ * `result` must point to a writable `CResult` whose `error_message` is NULL.
+ * `user_data` is passed to `callback` unchanged; keeping it valid is the
+ * caller's responsibility.
+ */
+bool zerobus_stream_ingest_avro_record_async(struct CZerobusStream *stream,
+                                             const uint8_t *data,
+                                             uintptr_t data_len,
+                                             OffsetAsyncCallback callback,
+                                             void *user_data,
+                                             struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_AVRO)
+/**
+ * Ingest a batch of pre-encoded Avro datums (Beta).
+ * Returns the logical offset of the batch submission, or -1 on error.
+ * The core assigns one offset to the entire batch, not one per record.
+ * Returns -2 if batch is empty
+ *
+ * Each record is one binary datum encoded against the stream's writer schema;
+ * they are copied before this function returns. A NULL entry pointer with a
+ * length of 0 is an empty datum. Ingesting into a stream of another record
+ * format fails with a non-retryable error and sends nothing.
+ *
+ * Once this call has taken its stream reference, `zerobus_stream_free` drops
+ * only the caller's reference and this call finishes normally. The caller must
+ * not free the handle while this call is starting.
+ *
+ * Exported only when the library is built with the `avro` Cargo feature;
+ * define `ZEROBUS_AVRO` before including `zerobus.h` to declare it.
+ *
+ * # Safety
+ * `stream` must be a valid, unfreed stream handle. `records` and `record_lens`
+ * must point to `num_records` elements each, where every `records[i]` with
+ * `record_lens[i] > 0` points to that many readable bytes. `result` must point
+ * to a writable `CResult` whose `error_message` is NULL.
+ */
+int64_t zerobus_stream_ingest_avro_records(struct CZerobusStream *stream,
+                                           const uint8_t *const *records,
+                                           const uintptr_t *record_lens,
+                                           uintptr_t num_records,
+                                           struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_AVRO)
+/**
+ * Ingest a batch of pre-encoded Avro datums on a background task and report
+ * the batch submission offset via callback (Beta).
+ *
+ * Exported only when the library is built with the `avro` Cargo feature;
+ * define `ZEROBUS_AVRO` before including `zerobus.h` to declare it.
+ *
+ * # Safety
+ * `stream` must be a valid, unfreed stream handle. `records` and `record_lens`
+ * must point to `num_records` elements each, where every `records[i]` with
+ * `record_lens[i] > 0` points to that many readable bytes. `result` must point
+ * to a writable `CResult` whose `error_message` is NULL. `user_data` is passed
+ * to `callback` unchanged; keeping it valid is the caller's responsibility.
+ */
+bool zerobus_stream_ingest_avro_records_async(struct CZerobusStream *stream,
+                                              const uint8_t *const *records,
+                                              const uintptr_t *record_lens,
+                                              uintptr_t num_records,
+                                              OffsetAsyncCallback callback,
+                                              void *user_data,
+                                              struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_AVRO)
+/**
+ * Ingest a pre-encoded Avro datum without waiting (fire-and-forget; Beta).
+ *
+ * Spawns a background task to queue the record and returns immediately.
+ * The result only reflects argument validation errors; ingestion errors are silently ignored.
+ *
+ * Exported only when the library is built with the `avro` Cargo feature;
+ * define `ZEROBUS_AVRO` before including `zerobus.h` to declare it.
+ *
+ * # Safety
+ * The stream must remain valid until all background tasks spawned by this function complete.
+ */
+void zerobus_stream_ingest_avro_record_nowait(struct CZerobusStream *stream,
+                                              const uint8_t *data,
+                                              uintptr_t data_len,
+                                              struct CResult *result);
+#endif
+
+#if defined(ZEROBUS_AVRO)
+/**
+ * Ingest a batch of pre-encoded Avro datums without waiting
+ * (fire-and-forget; Beta).
+ *
+ * Copies all record data before spawning the background task, so the caller's
+ * memory is safe to release immediately after this function returns.
+ *
+ * Exported only when the library is built with the `avro` Cargo feature;
+ * define `ZEROBUS_AVRO` before including `zerobus.h` to declare it.
+ *
+ * # Safety
+ * The stream must remain valid until all background tasks spawned by this
+ * function complete. `records` and `record_lens` must point to `num_records`
+ * elements each, where every `records[i]` with `record_lens[i] > 0` points to
+ * that many readable bytes.
+ */
+void zerobus_stream_ingest_avro_records_nowait(struct CZerobusStream *stream,
+                                               const uint8_t *const *records,
+                                               const uintptr_t *record_lens,
+                                               uintptr_t num_records,
+                                               struct CResult *result);
+#endif
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus
