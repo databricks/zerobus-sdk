@@ -541,17 +541,10 @@ impl ZerobusStream {
         let mut map = oneshot_map.lock().await;
 
         let _ = terminal_error.set(error.clone());
+        // Preserve the selected cause before closed ingests can observe it.
+        server_error_tx.record(recorded.unwrap_or(error));
         is_closed.store(true, Ordering::Release);
-        match recorded {
-            // Overwrites any teardown error a losing task recorded meanwhile.
-            Some(recorded) => {
-                server_error_tx.record(recorded);
-                let _ = server_error_tx.send_unrecorded(Some(error.clone()));
-            }
-            None => {
-                let _ = server_error_tx.send(Some(error.clone()));
-            }
-        }
+        let _ = server_error_tx.send_unrecorded(Some(error.clone()));
         terminal_token.cancel();
         Self::drain_pending_records(landing_zone, &mut map, &mut failed, error, callback_tx);
     }
@@ -610,6 +603,49 @@ mod tests {
 
     impl Wake for NoopWake {
         fn wake(self: Arc<Self>) {}
+    }
+
+    #[tokio::test]
+    async fn terminal_failure_records_selected_cause_and_publishes_mapped_error() {
+        let sync_mutex = tokio::sync::Mutex::new(());
+        let is_closed = AtomicBool::new(false);
+        let terminal_token = CancellationToken::new();
+        let terminal_error = OnceLock::new();
+        let stats = Arc::new(StreamStatsState::default());
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        let sender = ServerErrorSender::new(tx, Arc::clone(&stats));
+        sender.record(&ZerobusError::StreamClosedError(GrpcStatus::unavailable(
+            "losing teardown error",
+        )));
+        let original = ZerobusError::StreamClosedError(GrpcStatus::invalid_argument("bad record"));
+        let mapped = ZerobusError::InvalidArgument("bad record".into());
+
+        ZerobusStream::fail_stream(
+            &sync_mutex,
+            &is_closed,
+            &terminal_token,
+            &terminal_error,
+            &sender,
+            Arc::new(LandingZone::new(1)),
+            Arc::new(tokio::sync::Mutex::new(OneshotMap::new())),
+            Arc::new(RwLock::new(Vec::new())),
+            &mapped,
+            &None,
+            Some(&original),
+        )
+        .await;
+
+        assert!(is_closed.load(Ordering::Acquire));
+        assert!(
+            matches!(terminal_error.get(), Some(ZerobusError::InvalidArgument(message)) if message == "bad record")
+        );
+        assert!(
+            matches!(&*rx.borrow(), Some(ZerobusError::InvalidArgument(message)) if message == "bad record")
+        );
+        let last = stats.snapshot().last_error.unwrap();
+        assert!(
+            matches!(last.error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::InvalidArgument && status.message() == "bad record")
+        );
     }
 
     #[tokio::test]

@@ -76,12 +76,17 @@ impl CloseCoordinator {
     }
 
     #[allow(clippy::result_large_err)]
-    fn publish_outcome(&self, mut outcome: ZerobusResult<()>) -> ZerobusResult<()> {
+    fn publish_outcome(
+        &self,
+        mut outcome: ZerobusResult<()>,
+        on_first: impl FnOnce(&ZerobusResult<()>),
+    ) -> ZerobusResult<()> {
         self.outcome_tx.send_if_modified(|stored| {
             if let Some(existing) = stored {
                 outcome = existing.clone();
                 false
             } else {
+                on_first(&outcome);
                 *stored = Some(outcome.clone());
                 true
             }
@@ -214,19 +219,6 @@ impl CloseFinalizer {
         }
     }
 
-    /// `record` is true only for the first publication, so `finish` records its outcome once.
-    fn publish_outcome(&self, outcome: &ZerobusResult<()>, record: bool, close_requested: bool) {
-        let error = outcome.as_ref().err().cloned();
-        // A rotation that ends the stream without a caller close is a failure, so it is recorded.
-        let routine =
-            close_requested && error.as_ref().is_some_and(AckProcessor::is_rotation_error);
-        if routine || !record {
-            let _ = self.server_error_tx.send_unrecorded(error);
-        } else {
-            let _ = self.server_error_tx.send(error);
-        }
-    }
-
     pub(super) async fn finish(&self, outcome: ZerobusResult<()>) -> ZerobusResult<()> {
         let close_requested;
         {
@@ -242,8 +234,15 @@ impl CloseFinalizer {
             *self.batch_tx.lock().await = None;
         }
 
-        let outcome = self.close.publish_outcome(outcome);
-        self.publish_outcome(&outcome, true, close_requested);
+        let outcome = self.close.publish_outcome(outcome, |selected| {
+            if let Err(error) = selected {
+                if !close_requested || !AckProcessor::is_rotation_error(error) {
+                    self.server_error_tx.record(error);
+                }
+            }
+        });
+        self.server_error_tx
+            .send_replace_unrecorded(outcome.as_ref().err().cloned());
 
         #[cfg(feature = "test-hooks")]
         {
@@ -263,7 +262,8 @@ impl CloseFinalizer {
         )
         .await;
         self.close.publish_finalized(outcome.clone());
-        self.publish_outcome(&outcome, false, close_requested);
+        self.server_error_tx
+            .send_replace_unrecorded(outcome.as_ref().err().cloned());
         outcome
     }
 
@@ -299,6 +299,8 @@ impl CloseFinalizer {
 mod tests {
     use super::{CloseCoordinator, CloseRequest, CloseState};
     use crate::errors::ZerobusError;
+    use crate::stream_stats::{ServerErrorSender, StreamStatsState};
+    use std::sync::Arc;
     use tokio::time::{Duration, Instant};
 
     fn request(target_offset: Option<i64>) -> CloseRequest {
@@ -322,19 +324,46 @@ mod tests {
     fn first_terminal_outcome_is_sticky() {
         let close = CloseCoordinator::new();
         let mut rx = close.subscribe_outcome();
-        let first = close.publish_outcome(Err(ZerobusError::InvalidArgument("first".into())));
+        let first =
+            close.publish_outcome(Err(ZerobusError::InvalidArgument("first".into())), |_| {});
         assert!(matches!(first, Err(ZerobusError::InvalidArgument(message)) if message == "first"));
         assert!(rx.has_changed().unwrap());
         assert!(
             matches!(&*rx.borrow_and_update(), Some(Err(ZerobusError::InvalidArgument(message))) if message == "first")
         );
-        let second = close.publish_outcome(Err(ZerobusError::InvalidStateError("second".into())));
+        let second = close.publish_outcome(
+            Err(ZerobusError::InvalidStateError("second".into())),
+            |_| panic!("a later outcome must not be recorded"),
+        );
         assert!(
             matches!(second, Err(ZerobusError::InvalidArgument(message)) if message == "first")
         );
         assert!(!rx.has_changed().unwrap());
         assert!(
             matches!(&*rx.borrow(), Some(Err(ZerobusError::InvalidArgument(message))) if message == "first")
+        );
+    }
+
+    #[test]
+    fn terminal_outcome_is_recorded_before_watch_notification() {
+        let close = CloseCoordinator::new();
+        let rx = close.subscribe_outcome();
+        let stats = Arc::new(StreamStatsState::default());
+        let (tx, _rx) = tokio::sync::watch::channel(None);
+        let sender = ServerErrorSender::new(tx, Arc::clone(&stats));
+
+        let outcome = close.publish_outcome(
+            Err(ZerobusError::InvalidArgument("first".into())),
+            |selected| {
+                sender.record(selected.as_ref().unwrap_err());
+                assert!(!rx.has_changed().unwrap());
+            },
+        );
+        assert!(outcome.is_err());
+        assert!(rx.has_changed().unwrap());
+        let error = stats.snapshot().last_error.unwrap();
+        assert!(
+            matches!(error.error, ZerobusError::InvalidArgument(message) if message == "first")
         );
     }
 

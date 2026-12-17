@@ -53,8 +53,7 @@ pub struct LastStreamError {
     pub timestamp: SystemTime,
     /// The typed error the stream recorded. For a server `InvalidArgument` that ends a gRPC
     /// stream this is the original `StreamClosedError`, while the terminal error that `flush` and
-    /// `wait_for_offset` return is `ZerobusError::InvalidArgument`. A waiter that wakes before
-    /// the terminal error is published can still see the original variant.
+    /// `wait_for_offset` return is `ZerobusError::InvalidArgument`.
     pub error: ZerobusError,
 }
 
@@ -225,6 +224,11 @@ impl ServerErrorSender {
     ) -> Result<(), watch::error::SendError<Option<ZerobusError>>> {
         self.tx.send(value)
     }
+
+    #[cfg(feature = "arrow-flight")]
+    pub(crate) fn send_replace_unrecorded(&self, value: Option<ZerobusError>) {
+        self.tx.send_replace(value);
+    }
 }
 
 #[cfg(test)]
@@ -353,6 +357,20 @@ mod tests {
         // Clearing the watch value keeps the recorded error.
         assert!(stats.snapshot().last_error.is_some());
     }
+    #[cfg(feature = "arrow-flight")]
+    #[test]
+    fn unrecorded_replace_retains_the_watch_value_without_receivers() {
+        let stats = Arc::new(StreamStatsState::default());
+        let (tx, rx) = watch::channel(None);
+        let sender = ServerErrorSender::new(tx, Arc::clone(&stats));
+        drop(rx);
+
+        sender.send_replace_unrecorded(Some(retryable()));
+        let rx = sender.tx.subscribe();
+        assert!(rx.borrow().is_some());
+        assert!(stats.snapshot().last_error.is_none());
+    }
+
     fn last_error_of(error: &ZerobusError) -> LastStreamError {
         let state = StreamStatsState::default();
         state.record_error(error);

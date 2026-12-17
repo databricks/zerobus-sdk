@@ -806,6 +806,14 @@ mod grpc_stream_stats {
             "flush got {flush_error:?}"
         );
 
+        let ingest_error = stream
+            .ingest_record_offset(b"rejected".to_vec())
+            .await
+            .expect_err("closed stream must reject ingestion");
+        assert!(
+            matches!(&ingest_error, ZerobusError::InvalidArgument(message) if message == "bad record"),
+            "ingest got {ingest_error:?}"
+        );
         let last = stream
             .stats()
             .last_error
@@ -1203,6 +1211,11 @@ mod arrow_stream_stats {
         assert_eq!(stats.last_acked_offset, None);
         let error = stats.last_error.expect("terminal failure must be recorded");
         assert!(error.message.contains("terminal failure by test"));
+        let ingest_error = stream
+            .ingest_batch(create_test_record_batch(schema, ids_ten(), names_ten()))
+            .await
+            .expect_err("closed stream must reject ingestion");
+        assert_eq!(ingest_error.to_string(), error.message);
         Ok(())
     }
 
