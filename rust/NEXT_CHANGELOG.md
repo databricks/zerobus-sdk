@@ -110,6 +110,13 @@
   value. It used to give a retryable `FailedToEstablishTlsConnectionError` with
   no reason, or a retryable `ChannelCreationError` when the settings also loaded
   files, so stream creation retried it until the recovery retries ran out.
+- TLS certificate files are read on a blocking thread, so a slow certificate
+  volume no longer stalls other tasks on the async runtime or the streams that
+  share a gRPC channel.
+- A rotated TLS setting no longer replaces a working gRPC channel before the new
+  one reaches the server. The replaced channel is kept as a fallback until the
+  new one gets a response, for streams and unary calls alike; see the TLS
+  Configuration section of the Rust README.
 
 - Fix gRPC streams built with `recovery_retries(u32::MAX)` (or the new
   `create_retries(u32::MAX)`) in debug builds. Logging the attempt limit overflowed
