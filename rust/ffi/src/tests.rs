@@ -2035,6 +2035,60 @@ fn build_unreachable_sdk() -> *mut crate::CZerobusSdk {
     sdk
 }
 
+pub(crate) type ArrowCreateOutcome = (bool, bool, bool, i32, i32);
+
+pub(crate) struct ArrowCreateCompletions {
+    calls: std::sync::atomic::AtomicUsize,
+    sender: mpsc::Sender<ArrowCreateOutcome>,
+}
+
+impl ArrowCreateCompletions {
+    pub(crate) fn new() -> (Box<Self>, mpsc::Receiver<ArrowCreateOutcome>) {
+        let (sender, receiver) = mpsc::channel();
+        (
+            Box::new(Self {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+                sender,
+            }),
+            receiver,
+        )
+    }
+
+    pub(crate) fn user_data(&self) -> *mut std::ffi::c_void {
+        (self as *const Self).cast_mut().cast()
+    }
+
+    pub(crate) fn assert_no_more(
+        &self,
+        receiver: &mpsc::Receiver<ArrowCreateOutcome>,
+        expected: usize,
+    ) {
+        assert!(receiver.recv_timeout(Duration::from_millis(100)).is_err());
+        assert_eq!(
+            self.calls.load(std::sync::atomic::Ordering::SeqCst),
+            expected
+        );
+    }
+}
+
+pub(crate) extern "C" fn record_arrow_create(
+    stream: *mut crate::CArrowStream,
+    result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    use std::sync::atomic::Ordering;
+    let completions = unsafe { &*(user_data as *const ArrowCreateCompletions) };
+    let result = unsafe { &*result };
+    completions.calls.fetch_add(1, Ordering::SeqCst);
+    let _ = completions.sender.send((
+        stream.is_null(),
+        result.success,
+        result.is_retryable,
+        result.error_code,
+        result.grpc_code,
+    ));
+}
+
 // (stream_is_null, success, is_retryable, error_message, (struct_size, error_code, grpc_code))
 // as the create callback saw them.
 type CreateStreamOutcome = (bool, bool, bool, String, (usize, i32, i32));
@@ -6164,6 +6218,38 @@ fn bad_result_size_still_releases_callback_user_data() {
         assert_eq!(FREED.swap(0, Ordering::SeqCst), 1, "entry {entry}");
         assert_eq!(result.struct_size, 0, "entry {entry}");
     }
+}
+
+#[test]
+fn arrow_recreate_rejects_null_pointers_before_scheduling() {
+    let sdk = build_unreachable_sdk();
+    let (completions, receiver) = ArrowCreateCompletions::new();
+    for sdk in [ptr::null_mut(), sdk] {
+        let mut result = unwritten_result();
+        assert!(
+            crate::zerobus_sdk_recreate_arrow_stream(sdk, ptr::null_mut(), &mut result).is_null()
+        );
+        assert_eq!(
+            (result.success, result.is_retryable, result.error_code),
+            (false, false, crate::ZEROBUS_ERROR_INVALID_POINTER)
+        );
+        zerobus_free_error_message(result.error_message);
+        let mut result = unwritten_result();
+        assert!(!crate::zerobus_sdk_recreate_arrow_stream_async(
+            sdk,
+            ptr::null_mut(),
+            record_arrow_create,
+            completions.user_data(),
+            &mut result,
+        ));
+        assert_eq!(
+            (result.success, result.is_retryable, result.error_code),
+            (false, false, crate::ZEROBUS_ERROR_INVALID_POINTER)
+        );
+        zerobus_free_error_message(result.error_message);
+    }
+    completions.assert_no_more(&receiver, 0);
+    zerobus_sdk_free(sdk);
 }
 
 mod stream_auth {
