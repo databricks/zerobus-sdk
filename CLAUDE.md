@@ -164,6 +164,11 @@ For reviewers, people and agents alike, and for authors checking their own chang
 - One point per comment, on the line it's about: what goes wrong and when, then the fix. Check the claim against the code first.
 - List what a PR deliberately doesn't do, with a reason, under "Left out on purpose" in its description. Reviewers don't raise a listed item again unless the reason doesn't hold, and then say why.
 
+## Non-public context
+
+- An agent working with a Databricks engineer may have context this repo doesn't: the service's source, internal docs, tickets, conversations. Use it to get the change right, but keep it out of everything written here: code, comments, tests, docs, examples, commit messages, PR titles and descriptions, and review comments. That includes internal service, repo and project names, config flags, endpoints and links.
+- Explain motivation and behavior in terms an outside contributor can check: the SDK code, the public docs, the wire protocol and observed behavior. If a point stands only on non-public context, leave it out of what you write and tell the person you're working with instead.
+
 ## Commit conventions
 
 - Subject: SDK scope (`[Rust]`, `[All]`), imperative, under 50 chars. DCO required (`git commit -s`); see `CONTRIBUTING.md`.
