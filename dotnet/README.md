@@ -335,6 +335,8 @@ The [JSON example](examples/JsonSingle) accepts an optional `ZEROBUS_CA_FILE`.
 Use `GetBinaryHeaders()` or `GetBinaryHeadersAsync` to return raw bytes under
 lowercase keys ending in `-bin`. Existing providers can still return standard
 base64 text from `GetHeaders()` for these keys. Supply each key only once.
+Header names and text values cannot contain NUL characters. Raw binary
+values can contain zero bytes.
 
 ## Arrow Flight ingestion
 

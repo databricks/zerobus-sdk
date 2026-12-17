@@ -26,8 +26,7 @@ internal static partial class NativeInterop
             handle.Free();
             throw;
         }
-        _ = tcs.Task.ContinueWith(_ => handle.Free(), CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        ReleaseCallbackAfterCompletion(tcs.Task, handle);
         return tcs.Task;
     }
 

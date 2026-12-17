@@ -330,10 +330,7 @@ internal static partial class NativeInterop
             tcs.TrySetException(ToException(ref scheduleResult)
                 ?? new ZerobusException($"Failed to schedule {what}", isRetryable: false));
         }
-        // TaskScheduler.Default, so a stopped custom scheduler cannot keep the
-        // completion delegate rooted.
-        _ = tcs.Task.ContinueWith(
-            _ => handle.Free(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        ReleaseCallbackAfterCompletion(tcs.Task, handle);
         return tcs.Task;
     }
 

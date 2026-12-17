@@ -187,6 +187,37 @@ public class HeadersProviderBridgeTests
 
     // --- Error paths ---
 
+    private sealed class InvalidHeaderProvider(string field) : IHeadersProvider
+    {
+        public IDictionary<string, string> GetHeaders() => new Dictionary<string, string>
+        {
+            [field == "text key" ? "x\0-name" : "x-name"] = field == "text value" ? "va\0lue" : "value",
+        };
+
+        public IReadOnlyDictionary<string, ReadOnlyMemory<byte>>? GetBinaryHeaders() =>
+            field == "binary key"
+                ? new Dictionary<string, ReadOnlyMemory<byte>> { ["x\0-bin"] = new byte[] { 0, 255 } }
+                : null;
+    }
+
+    [TestCase("text key")]
+    [TestCase("text value")]
+    [TestCase("binary key")]
+    public void NativeCallback_ReportsInteriorNulInHeader(string field)
+    {
+        var result = InvokeCallback(new HeadersProviderBridge(new InvalidHeaderProvider(field)));
+        try
+        {
+            Assert.That(result.Headers, Is.EqualTo(IntPtr.Zero));
+            Assert.That(result.Count, Is.EqualTo((nuint)0));
+            Assert.That(Marshal.PtrToStringUTF8(result.ErrorMessage), Does.Contain("NUL character"));
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(ref result);
+        }
+    }
+
     // A retryable ZerobusException must reach the core as a temporary error: the
     // bridge builds the message with zerobus_alloc_retryable_error_message, which
     // prefixes a private marker the core strips and reports as retryable. Any
