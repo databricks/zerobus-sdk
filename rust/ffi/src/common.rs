@@ -781,7 +781,10 @@ pub struct CStreamAuth {
     pub idp_token_callback: Option<
         extern "C" fn(user_data: *mut std::ffi::c_void, out: *mut crate::federated::CIdpToken),
     >,
-    /// Stable, non-empty federation cache identity.
+    /// A stable, non-empty id for one logical federated identity. For account-level
+    /// federation, streams with the same id share one exchanged token and two ids
+    /// never share one. Workload identity federation caches by `client_id` instead.
+    /// Never derive it from a pointer, which can be reused.
     pub cache_identity: *const c_char,
 }
 
