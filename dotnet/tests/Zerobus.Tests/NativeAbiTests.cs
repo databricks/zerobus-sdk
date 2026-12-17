@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Databricks.Zerobus.Native;
 using NUnit.Framework;
@@ -15,16 +16,16 @@ public class NativeAbiTests
     [Test]
     public void MirrorStructSizes_MatchNativeReportedSizes()
     {
-        AssertSize(FfiStructKind.Result, Marshal.SizeOf<CResult>());
-        AssertSize(FfiStructKind.StreamConfigurationOptions, Marshal.SizeOf<CStreamConfigurationOptions>());
-        AssertSize(FfiStructKind.Record, Marshal.SizeOf<CRecord>());
-        AssertSize(FfiStructKind.RecordArray, Marshal.SizeOf<CRecordArray>());
-        AssertSize(FfiStructKind.Header, Marshal.SizeOf<CHeader>());
-        AssertSize(FfiStructKind.Headers, Marshal.SizeOf<CHeaders>());
-        AssertSize(FfiStructKind.Token, Marshal.SizeOf<CZerobusToken>());
-        AssertSize(FfiStructKind.IdpToken, Marshal.SizeOf<CIdpToken>());
-        AssertSize(FfiStructKind.StreamAuth, Marshal.SizeOf<CStreamAuth>());
-        AssertSize(FfiStructKind.StreamStats, Marshal.SizeOf<CStreamStats>());
+        AssertSize<CResult>(FfiStructKind.Result);
+        AssertSize<CStreamConfigurationOptions>(FfiStructKind.StreamConfigurationOptions);
+        AssertSize<CRecord>(FfiStructKind.Record);
+        AssertSize<CRecordArray>(FfiStructKind.RecordArray);
+        AssertSize<CHeader>(FfiStructKind.Header);
+        AssertSize<CHeaders>(FfiStructKind.Headers);
+        AssertSize<CZerobusToken>(FfiStructKind.Token);
+        AssertSize<CIdpToken>(FfiStructKind.IdpToken);
+        AssertSize<CStreamAuth>(FfiStructKind.StreamAuth);
+        AssertSize<CStreamStats>(FfiStructKind.StreamStats);
     }
 
     [Test]
@@ -113,8 +114,10 @@ public class NativeAbiTests
         Assert.That(calls, Is.EqualTo(3));
     }
 
-    private static void AssertSize(int kind, int mirrorSize)
+    private static void AssertSize<T>(int kind) where T : unmanaged
     {
+        var mirrorSize = Unsafe.SizeOf<T>();
+        Assert.That(Marshal.SizeOf<T>(), Is.EqualTo(mirrorSize), typeof(T).Name);
         var nativeSize = (ulong)NativeMethods.FfiStructSize(kind);
         Assert.That(nativeSize, Is.EqualTo((ulong)mirrorSize),
             $"mirror struct for kind {kind} has size {mirrorSize}, native reports {nativeSize}");
