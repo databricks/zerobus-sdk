@@ -87,6 +87,22 @@ describe('ZerobusSdk', () => {
             );
         });
 
+        it('should reject producerId with a non-ASCII applicationName', () => {
+            assert.throws(
+                () =>
+                    new ZerobusSdk(
+                        'https://1234567890.zerobus.us-west-2.cloud.databricks.com',
+                        'https://test-workspace.cloud.databricks.com',
+                        { applicationName: 'café/1.0', producerId: 'orders-writer' }
+                    ),
+                {
+                    code: 'GenericFailure',
+                    message:
+                        'Failed to create SDK: Invalid argument: application_name contains the non-ASCII byte 0xc3; it must be ASCII when producer_id is set, because the server drops a non-ASCII user-agent.',
+                }
+            );
+        });
+
         it('should accept shared connection mode', () => {
             const sdk = new ZerobusSdk(
                 'https://1234567890.zerobus.us-west-2.cloud.databricks.com',
