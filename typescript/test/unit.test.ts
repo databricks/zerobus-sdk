@@ -1930,6 +1930,51 @@ describe('Unary client', () => {
             assert.match(err.message, /^Headers callback failed: no token$/);
         });
 
+        // The wrapper reads the variants by name, so auth built as a class or
+        // from a prototype keeps its variant; other getters are not read.
+        it('accepts oauth from a getter on a class instance', async () => {
+            let labelReads = 0;
+            class EnvAuth {
+                get oauth() {
+                    return oauth.oauth;
+                }
+                get label() {
+                    labelReads += 1;
+                    return 'prod';
+                }
+            }
+            const client = await newSdk().createUnaryClient(TABLE, new EnvAuth() as UnaryClientAuth, undefined);
+            assert.ok(client instanceof UnaryClient);
+            assert.strictEqual(labelReads, 0);
+        });
+
+        it('rejects an empty oauth clientId from a getter', async () => {
+            class EnvAuth {
+                get oauth() {
+                    return { clientId: '', clientSecret: 's' };
+                }
+            }
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, new EnvAuth() as UnaryClientAuth, undefined)
+            );
+            assert.match(err.message, /^auth\.oauth\.clientId must be a non-empty string$/);
+        });
+
+        it('resolves a headersProvider inherited from a prototype', async () => {
+            let calls = 0;
+            const auth = Object.create({
+                headersProvider: {
+                    getHeadersCallback: () => {
+                        calls += 1;
+                        return validHeaders();
+                    },
+                },
+            });
+            const client = await newSdk().createUnaryClient(TABLE, auth as UnaryClientAuth, undefined);
+            assert.ok(client instanceof UnaryClient);
+            assert.strictEqual(calls, 1);
+        });
+
         for (const [kind, result] of [
             ['a non-array', { authorization: 'Bearer t' }],
             ['a pair with a non-string name', [[42, 'Bearer t']]],

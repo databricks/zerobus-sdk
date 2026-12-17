@@ -14,6 +14,9 @@ const { makeEncoder } = require('./avro.js');
 // sync with src/lib.rs. Errors without the marker are left untouched.
 const RETRYABLE_MARKER = /^ZBRETRYABLE:([01]) ([\s\S]*)$/;
 
+// The auth variants of createUnaryClient; keep in sync with UnaryClientAuth in wrapper.d.ts.
+const UNARY_AUTH_VARIANTS = ['oauth', 'headersProvider', 'personalAccessToken'];
+
 function normalizeSdkError(err) {
   if (err instanceof Error && typeof err.message === 'string') {
     const match = RETRYABLE_MARKER.exec(err.message);
@@ -148,17 +151,19 @@ class ZerobusSdk {
       throw normalizeSdkError(err);
     }
   }
-  // Unary clients take only JSON records, so no Avro encoding is needed. Only the
-  // non-null auth variants are copied: the native layer counts a present null
-  // property as set. Only a lone headersProvider is resolved here; the native
-  // layer rejects any other mix of variants before it builds anything. Extra
-  // non-variant keys (a TS variable may carry them) do not count as variants.
-  // A class with static variant fields is a function, so it is copied the same way.
+  // Unary clients take only JSON records, so no Avro encoding is needed. The three
+  // auth variants are read by name, so a getter or an inherited variant is kept.
+  // Only the non-null ones are copied: the native layer counts a present null
+  // property as set. Extra non-variant keys (a TS variable may carry them) are not
+  // copied. Only a lone headersProvider is resolved here; the native layer rejects
+  // any other mix of variants before it builds anything. A class with static
+  // variant fields is a function, so it is read the same way.
   async createUnaryClient(tableName, auth, options) {
     let nativeAuth = auth;
     if (auth != null && (typeof auth === 'object' || typeof auth === 'function')) {
       nativeAuth = {};
-      for (const [name, value] of Object.entries(auth)) {
+      for (const name of UNARY_AUTH_VARIANTS) {
+        const value = auth[name];
         if (value != null) {
           nativeAuth[name] = value;
         }
