@@ -480,11 +480,10 @@ a non-retryable `ZerobusError`. `NewZerobusSdk` still takes a workspace URL argu
 PAT authentication does not use it.
 
 Stream creation also fails with a non-retryable `ZerobusError`, before the token is
-sent, for an empty token, a token that contains a NUL byte or is not valid UTF-8,
-and a token that contains a control character other than tab (such as CR or LF) or
-DEL, which an HTTP header value cannot carry. The SDK sends any other token exactly
-as given and does not trim it, so a whitespace-only token reaches the server, which
-rejects it.
+sent, for an empty or whitespace-only token, a token that contains a NUL byte or is
+not valid UTF-8, and a token that contains a control character other than tab (such
+as CR or LF) or DEL, which an HTTP header value cannot carry. The SDK sends any other
+token exactly as given and does not trim it.
 
 PAT authentication works with JSON and Protocol Buffer streams only. Arrow Flight
 streams do not support it yet; use `CreateArrowStream` (OAuth),
