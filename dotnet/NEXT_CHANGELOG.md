@@ -4,6 +4,11 @@
 
 ### New Features and Improvements
 
+- `ZerobusSdkBuilder.Build` and `ZerobusSdk.GetToken` check the native library's
+  ABI version before other native calls. An incompatible library causes a
+  non-retryable `ZerobusException` naming the expected and actual version, or
+  explaining that the library has no ABI version. Failed checks are retried on
+  later calls.
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.

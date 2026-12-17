@@ -1155,6 +1155,7 @@ internal static class NativeInterop
     /// </summary>
     public static IntPtr SdkBuilderNew()
     {
+        NativeMethods.EnsureFfiAbi();
         var ptr = NativeMethods.SdkBuilderNew();
         if (ptr == IntPtr.Zero)
             throw new ZerobusException("Failed to allocate SDK builder", isRetryable: false);
@@ -1186,6 +1187,7 @@ internal static class NativeInterop
         string clientSecret,
         string workspaceId)
     {
+        NativeMethods.EnsureFfiAbi();
         var token = new CZerobusToken();
         var result = new CResult();
         var success = NativeMethods.GetToken(

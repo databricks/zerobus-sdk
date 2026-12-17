@@ -17,6 +17,10 @@
   the archives bundled with this release include it, and in a source checkout
   `go generate` rebuilds archives that lack it. See `examples/json/pat/`
   (`go run -tags zerobus_pat .`).
+- Creating an SDK or calling `NewProtoSchemaFromUCJSON` now checks the native
+  library's ABI version once per process and fails with an error naming the
+  expected and the actual version when the linked `libzerobus_ffi` is
+  incompatible.
 
 ### Deprecations
 
