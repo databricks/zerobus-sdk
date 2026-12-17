@@ -163,6 +163,7 @@ For reviewers, people and agents alike, and for authors checking their own chang
 - Blocking means it must change before merge: data loss or duplication, a hot-path slowdown the PR doesn't justify, a bug, a security problem, a breaking change outside a major, or a user-facing change with no changelog entry. A should-fix can land in a follow-up if the author says so. Start a nit with `nit:`.
 - One point per comment, on the line it's about: what goes wrong and when, then the fix. Check the claim against the code first.
 - List what a PR deliberately doesn't do, with a reason, under "Left out on purpose" in its description. Reviewers don't raise a listed item again unless the reason doesn't hold, and then say why.
+- Team members get an automated review by commenting `/review` on a line of its own; see "Automated review" in `CONTRIBUTING.md`.
 
 ## Commit conventions
 
