@@ -177,7 +177,7 @@ For Protocol Buffers, declare fields `optional` when the Delta column is nullabl
 | STRUCT\<fields\> | nested struct | nested message |
 | VARIANT | struct of `metadata` and `value`, both non-null `LargeBinary` | `string` (JSON) |
 
-DECIMAL is encoded as text on both paths today (`LargeUtf8` / `string`). STRING maps to Arrow `LargeUtf8`, not `Utf8`.
+DECIMAL is encoded as text on both paths today (`LargeUtf8` / `string`). STRING maps to Arrow `LargeUtf8`; the server also accepts `Utf8` for STRING and `Binary` for BINARY and converts them.
 
 ### Acknowledgments and throughput
 

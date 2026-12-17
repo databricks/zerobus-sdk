@@ -2,7 +2,7 @@ use super::*;
 use databricks_zerobus_ingest_sdk::{EncodedRecord, NoTlsConfig, ZerobusSdk};
 use prost_types::{field_descriptor_proto, DescriptorProto, FieldDescriptorProto};
 
-use zerobus_test_support::mock_grpc::{start_mock_server, MockResponse};
+use zerobus_test_support::grpc::{start_mock_server, MockResponse};
 
 #[tokio::test]
 async fn close_keeps_unacked_proto_records_available_for_java_recovery(

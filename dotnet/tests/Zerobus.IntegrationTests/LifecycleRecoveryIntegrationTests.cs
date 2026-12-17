@@ -158,7 +158,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         stream.Close();
 
         Assert.That(() => stream.IngestRecord("test record data"u8.ToArray()),
-            Throws.InstanceOf<ZerobusException>());
+            Throws.InstanceOf<ZerobusException>().With.Property("IsRetryable").False);
     }
 
     [Test]
@@ -178,10 +178,11 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         var stream = await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options);
         await stream.CloseAsync();
 
-        Assert.ThrowsAsync<ZerobusException>(async () =>
+        var ex = Assert.ThrowsAsync<ZerobusException>(async () =>
         {
             await stream.IngestRecordAsync("test record data"u8.ToArray());
         });
+        Assert.That(ex!.IsRetryable, Is.False);
     }
 
     [Test]

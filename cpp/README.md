@@ -16,6 +16,9 @@ every other Zerobus SDK.
 - **Async ack callback** — register an `AckCallback` to be notified of durable
   acks and terminal errors on a background task, without blocking in
   `wait_for_offset()` / `flush()`.
+- **Personal access token auth** *(Private Preview)* — JSON/proto streams,
+  opt-in at build time with `-DZEROBUS_PAT_AUTH=ON`; see
+  [Personal access token](#personal-access-token-private-preview).
 
 > Status: `0.1.1` — initial development. The API may change before `1.0.0`.
 
@@ -73,15 +76,28 @@ By default CMake builds the FFI static library from local Rust source
 (`cargo build --release` in `rust/ffi`). To link a prebuilt library instead, use
 the `-DZEROBUS_FFI_LIBRARY=` / `-DZEROBUS_FFI_HEADER_DIR=` flags shown above.
 
+[Personal access token](#personal-access-token-private-preview) authentication
+(Private Preview) is off by default; turn it on with `-DZEROBUS_PAT_AUTH=ON`
+(`make build PAT_AUTH=ON`). Builds without the option are unchanged. With it,
+CMake builds the FFI from source with its `pat-auth` Cargo feature, into its
+own target directory (`rust/target/pat-auth`). A prebuilt library must then be
+built with `pat-auth` too: the archive in a C++ release bundle is, but the C FFI
+release libraries are not. CMake checks a prebuilt library with `nm` and stops
+at configure time, naming the fix, when it lacks
+`zerobus_sdk_create_stream_with_pat`. Where it cannot check (for example with
+MSVC), linking fails with an undefined reference to that symbol instead.
+
 ### Running the tests
 
 > The test suite ships only in a source checkout, not in a release bundle.
 
-`make test` runs the full suite (`ctest`). Every test is a dependency-free,
-network-free executable — the suite is hermetic and safe to run anywhere.
+`make test` runs the full suite (`ctest`). Every test is a dependency-free
+executable with no network access beyond a refused loopback connection — the
+suite is hermetic and safe to run anywhere.
 
 ```bash
 make test                        # full suite
+make test PAT_AUTH=ON            # with personal access token auth on (Private Preview)
 make test SANITIZE=address       # under AddressSanitizer (use-after-free, double-free)
 make test SANITIZE=thread        # under ThreadSanitizer (data races, e.g. shared ProtoSchema)
 ```
@@ -253,6 +269,46 @@ stream.close();
 
 Arrow IPC payloads are compressed with ZSTD by default. To use LZ4 or send uncompressed payloads, set `ArrowStreamOptions::ipc_compression`.
 
+### Personal access token (Private Preview)
+
+> **Private Preview.** PAT authentication for Zerobus requires server-side
+> enablement. It is also off by default at build time: configure the SDK with
+> `-DZEROBUS_PAT_AUTH=ON` (`make build PAT_AUTH=ON` from `cpp/`). When you link
+> a prebuilt FFI library, it must be built with the FFI's `pat-auth` feature, as
+> the C++ release bundle's archive is (see [Building](#building)). Without the
+> option the API below still compiles, but `create_stream()` throws a
+> non-retryable `ZerobusException` that names the option.
+
+To authenticate a JSON or protobuf stream with a Databricks personal access
+token (PAT), pass a `zerobus::PersonalAccessToken` to `create_stream()`. Create
+the PAT with the `zerobus` API scope in the workspace that the Zerobus endpoint
+belongs to. The SDK sends it as a bearer token when it creates or recovers the
+stream. It does not exchange, cache, or refresh the token, so
+`unity_catalog_url()` is optional on the builder. Once the token expires or is
+revoked, creating or recovering the stream fails with a non-retryable
+`ZerobusException`; an empty token is rejected the same way. The SDK never logs
+the token or puts it in an error message.
+
+```cpp
+// token = a PAT with the `zerobus` API scope, e.g. read from DATABRICKS_TOKEN
+// (not the OAuth token from the examples' curl setup).
+zerobus::Sdk sdk = zerobus::Sdk::builder().endpoint(server_endpoint).build();
+
+zerobus::StreamOptions options;
+options.record_type = zerobus::RecordType::Json;
+
+zerobus::Stream stream =
+    sdk.create_stream(table, zerobus::PersonalAccessToken{token}, options);
+stream.ingest_json_records(batch);   // queue the batch — no per-record wait
+stream.flush();                      // wait once for all acks
+stream.close();
+```
+
+PATs are not yet available for Arrow Flight streams: `create_arrow_stream()` has
+no PAT overload, so use OAuth client credentials or a `HeadersProvider` that
+supplies an OAuth token there. For a runnable program, see
+[`examples/json/pat.cpp`](examples/json/pat.cpp).
+
 ### Custom authentication
 
 ```cpp
@@ -268,14 +324,65 @@ auto provider = std::make_shared<MyProvider>();
 zerobus::Stream stream = sdk.create_stream(table, provider, options);
 ```
 
+An exception from `get_headers()` is permanent by default and fails the stream.
+To report a temporary failure, throw `ZerobusException` with `is_retryable` set
+to true. The SDK retries it when `recovery` is enabled and retry attempts remain
+(`recovery_retries`). When recovery is off or retries are spent, the caller
+gets the retryable error `Token fetch failed: Headers provider error: <msg>`,
+not `Invalid argument: Headers provider error: <msg>.`.
+
+### OAuth tokens for other clients
+
+`zerobus::get_token()` mints the same table-scoped OAuth token the SDK uses for
+its streams and returns a `zerobus::OAuthToken` with `access_token` and
+`expires_at` (empty if the server reported no lifetime). Use it to authenticate
+clients of Zerobus' other
+[API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols),
+such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints
+a new token, so call it from the client's refresh hook.
+
+For example, a librdkafka producer writing to Zerobus'
+[Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka)
+(configured with `security.protocol=SASL_SSL` and `sasl.mechanisms=OAUTHBEARER`)
+can refresh its token like this:
+
+```cpp
+// Members hold the get_token arguments. Register with
+// conf->set("oauthbearer_token_refresh_cb", &refresh_cb, errstr).
+class ZerobusTokenRefresh : public RdKafka::OAuthBearerTokenRefreshCb {
+ public:
+  void oauthbearer_token_refresh_cb(RdKafka::Handle* handle, const std::string&) override {
+    std::string errstr;
+    try {
+      auto token = zerobus::get_token(workspace_url, table_name, client_id, client_secret, workspace_id);
+      auto lifetime = token.expires_at.value().time_since_epoch();
+      auto lifetime_ms = std::chrono::duration_cast<std::chrono::milliseconds>(lifetime).count();
+      if (handle->oauthbearer_set_token(token.access_token, lifetime_ms, client_id, {}, errstr) ==
+          RdKafka::ERR_NO_ERROR) {
+        return;
+      }
+    } catch (const std::exception& e) {
+      errstr = e.what();
+    }
+    handle->oauthbearer_set_token_failure(errstr);
+  }
+};
+```
+
+See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for the workspace URL and workspace ID, and the Zerobus Kafka documentation
+linked above for the rest of the producer setup.
+
 ### Error handling
 
 ```cpp
 try {
   stream.ingest_json_record(record);
 } catch (const zerobus::ZerobusException& e) {
-  if (e.is_retryable()) { /* transient: back off and retry */ }
-  else { /* permanent failure: log and drop */ }
+  // Once the stream has failed, every later ingest throws its stored cause,
+  // retryable or not, so this record may not be at fault. get_unacked_records()
+  // throws while the stream is active; if it succeeds, re-ingest those records
+  // and this one on a new stream instead of retrying or dropping here.
 }
 ```
 
@@ -314,10 +421,12 @@ canonical version):
   owning `Stream`** (that is concurrent use of a non-thread-safe object).
 - `StreamOptions::callback_wait_policy` controls how long `close()` drains the
   callback task — `CallbackWaitPolicy::use_default()` (finite FFI budget),
-  `duration(ms)`, or `forever()`. Only `forever()` guarantees no callback is
-  still running once `close()` returns; a callback that outruns a finite budget
-  can outlive `close()` and touch a freed `Stream`, so keep callbacks well under
-  the budget or keep them alive past the `Stream`.
+  `duration(ms)`, or `forever()`. Only `forever()` makes sure every queued
+  callback is delivered; at a finite budget the rest are dropped. With any
+  policy, no callback runs after a successful `close()` returns or after the
+  `Stream` is destroyed: both wait for a running callback with no time limit.
+  So a callback must return, and must not wait for something the closing or
+  destroying thread holds.
 
 ## API overview
 
@@ -328,6 +437,8 @@ canonical version):
 | `zerobus::ArrowStream` | Arrow Flight ingestion stream |
 | `zerobus::ProtoSchema` | UC table metadata → descriptor + JSON encoder |
 | `zerobus::HeadersProvider` | Custom authentication headers |
+| `zerobus::get_token` / `zerobus::OAuthToken` | Table-scoped OAuth token for other clients |
+| `zerobus::PersonalAccessToken` | Personal access token for `create_stream()` (Private Preview) |
 | `zerobus::AckCallback` | Async ack/error notifications (`AckCallback::from` adapts lambdas) |
 | `zerobus::StreamOptions` / `zerobus::ArrowStreamOptions` | Stream configuration |
 | `zerobus::ZerobusException` | Thrown on any failure; `is_retryable()` |
@@ -372,13 +483,13 @@ the FFI defaults.
 | `max_inflight_requests` | `std::size_t` | 1,000,000 | Maximum unacknowledged requests in flight |
 | `recovery` | `bool` | `true` | Enable automatic stream recovery on failure |
 | `recovery_timeout_ms` | `std::uint64_t` | 15,000 | Total time budget for a recovery attempt (ms) |
-| `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Backoff between recovery retries (ms) |
+| `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `recovery_retries` | `std::uint32_t` | 4 | Number of recovery retries before giving up |
 | `server_lack_of_ack_timeout_ms` | `std::uint64_t` | 60,000 | How long to wait for a server ack before the stream is considered stalled (ms) |
 | `flush_timeout_ms` | `std::uint64_t` | 300,000 | Time budget for `flush()` / `close()` (ms) |
 | `record_type` | `RecordType` | `RecordType::Proto` | Wire format; must match the stream's table (`Proto` or `Json`) |
 | `stream_paused_max_wait_time_ms` | `std::optional<std::uint64_t>` | `nullopt` | Max wait during a server-initiated pause before recovering (`nullopt` = full server duration, `0` = recover immediately, `>0` = min(this, server duration)) |
-| `callback_wait_policy` | `CallbackWaitPolicy` | `use_default()` | How long `close()` drains the async ack-callback task: `use_default()` (finite FFI budget), `duration(ms)`, or `forever()` (block until callbacks finish). See [Async ack callback](#async-ack-callback) |
+| `callback_wait_policy` | `CallbackWaitPolicy` | `use_default()` | How long `close()` drains the async ack-callback task: `use_default()` (finite FFI budget), `duration(ms)`, or `forever()` (deliver every queued callback). See [Async ack callback](#async-ack-callback) |
 | `ack_callback` | `std::shared_ptr<AckCallback>` | `nullptr` | Optional async ack/error callback; `nullptr` = none. See [Async ack callback](#async-ack-callback) |
 
 ### `ArrowStreamOptions` (Arrow Flight streams)
@@ -388,7 +499,7 @@ the FFI defaults.
 | `max_inflight_batches` | `std::size_t` | 1,000 | Maximum unacknowledged batches in flight |
 | `recovery` | `bool` | `true` | Enable automatic stream recovery on failure |
 | `recovery_timeout_ms` | `std::uint64_t` | 15,000 | Total time budget for a recovery attempt (ms) |
-| `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Backoff between recovery retries (ms) |
+| `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; a server-initiated rotation waits 0.5 to 1.5 times this value |
 | `recovery_retries` | `std::uint32_t` | 4 | Number of recovery retries before giving up |
 | `server_lack_of_ack_timeout_ms` | `std::uint64_t` | 60,000 | How long to wait for a server ack before the stream is considered stalled (ms) |
 | `flush_timeout_ms` | `std::uint64_t` | 300,000 | Time budget for `flush()` / `close()` (ms) |
@@ -400,27 +511,34 @@ the FFI defaults.
 
 Runnable examples live under [`examples/`](examples/README.md), covering all
 three record formats — JSON and protobuf (dynamic schema from Unity Catalog),
-each with a single-record and a batch variant, plus Arrow Flight. Every
-example reads its connection settings from the environment
+each with a single-record and a batch variant, plus Arrow Flight. The OAuth
+examples read their connection settings from the environment
 (`ZEROBUS_SERVER_ENDPOINT`, `DATABRICKS_WORKSPACE_URL`, `ZEROBUS_TABLE_NAME`,
-`DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET`). They build as part of the
+`DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET`). The personal access token
+example (`json_pat`, Private Preview) reads `ZEROBUS_SERVER_ENDPOINT`,
+`ZEROBUS_TABLE_NAME` and `DATABRICKS_TOKEN` instead. They build as part of the
 top-level CMake build (`ZEROBUS_BUILD_EXAMPLES`, on by default) into
 `build/examples/`. See the [examples README](examples/README.md) for setup and
 per-format guides.
 
 ## A note on credentials
 
-Two different credentials appear in these flows; conflating them causes most
+Three different credentials appear in these flows; conflating them causes most
 setup confusion:
 
 - **OAuth client id/secret** — a service principal's credentials. The SDK uses
   them to mint short-lived, table-scoped Unity Catalog tokens for the stream. It
-  is the only credential the SDK itself needs.
-- **A workspace token (PAT)** — a user token for the Unity Catalog REST API. It
-  is *not* required by the SDK. It only appears in the dynamic-proto example when
-  the table metadata is fetched with a raw `curl`. That same fetch can instead be
-  authorized by doing the OAuth client-credentials exchange first (which is what
-  the schema-generation tooling does), needing no PAT.
+  is the only credential the OAuth examples need.
+- **A Unity Catalog PAT** — a user token for the Unity Catalog REST API (not the
+  `zerobus`-scoped PAT below). The SDK never uses it, and the dynamic-proto
+  example does not need one
+  either: its raw `curl` fetch of the table metadata is authorized with an OAuth
+  access token from the client-credentials exchange (which is what the
+  schema-generation tooling does too). A PAT is only an alternative for that
+  fetch.
+- **A Zerobus personal access token (Private Preview)** — a PAT created with the
+  `zerobus` API scope, passed as `PersonalAccessToken` to `create_stream()`; see
+  the [Personal access token](#personal-access-token-private-preview) section.
 
 ## Generating a `.proto` for the static path
 
@@ -463,10 +581,11 @@ calling `close()` explicitly** rather than relying on the destructor:
   a `Stream` fall out of scope drags that blocking close into the destructor at
   an unpredictable point, so close at a controlled point in your code.
 - If an [ack callback](#async-ack-callback) is registered, `close()` then drains
-  its task per `callback_wait_policy`. `CallbackWaitPolicy::forever()` makes that
-  drain unbounded — including during exception unwinding, where a wedged callback
-  can deadlock the unwind — which is another reason to `close()` explicitly
-  rather than in the destructor.
+  its task per `callback_wait_policy`. With any policy, a successful `close()`
+  and the destructor wait for a running callback with no time limit;
+  `CallbackWaitPolicy::forever()` also waits for every queued callback. A wedged
+  callback can block them, also during exception unwinding, which is another
+  reason to `close()` explicitly rather than in the destructor.
 
 ## Thread safety
 

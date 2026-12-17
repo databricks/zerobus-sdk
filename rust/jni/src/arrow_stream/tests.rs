@@ -3,11 +3,9 @@ use arrow_array::{Int64Array, RecordBatch, StringArray};
 use arrow_schema::{DataType, Field, Schema};
 use databricks_zerobus_ingest_sdk::{NoTlsConfig, ZerobusSdk};
 
-#[allow(dead_code, clippy::single_component_path_imports)]
-#[path = "../../../tests/src/mock_arrow_flight.rs"]
-mod mock_arrow_flight;
+use zerobus_test_support::flight::scripted;
 
-use mock_arrow_flight::{start_mock_flight_server, MockFlightResponse};
+use scripted::{start_mock_flight_server, MockFlightResponse};
 
 #[tokio::test]
 async fn close_keeps_unacked_batches_available_for_java_recovery(

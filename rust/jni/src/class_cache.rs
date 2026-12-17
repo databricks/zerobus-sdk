@@ -9,15 +9,18 @@
 //! (which runs on a Java thread with the correct classloader), then reuses them
 //! from async/daemon threads.
 
-use jni::objects::{GlobalRef, JClass, JObject};
+use jni::objects::{GlobalRef, JClass, JObject, JValue};
+use jni::sys::JNI_FALSE;
 use jni::JNIEnv;
 use std::sync::OnceLock;
 
 /// Cached JNI class references, populated during `JNI_OnLoad`.
 pub struct CachedClasses {
-    /// `com.databricks.zerobus.ZerobusException`
+    /// Internal package path for this library instance, with `/` separators.
+    pub java_package: String,
+    /// The SDK's `ZerobusException` class.
     pub zerobus_exception_class: GlobalRef,
-    /// `com.databricks.zerobus.NonRetriableException`
+    /// The SDK's `NonRetriableException` class.
     pub non_retriable_exception_class: GlobalRef,
     /// `java.lang.Error`
     pub error_class: GlobalRef,
@@ -29,38 +32,99 @@ pub struct CachedClasses {
     pub completable_future_class: GlobalRef,
     /// `java.util.ArrayList`
     pub array_list_class: GlobalRef,
-    /// `com.databricks.zerobus.EncodedBatch`
+    /// The SDK's `EncodedBatch` class.
     pub encoded_batch_class: GlobalRef,
-    /// `com.databricks.zerobus.CallbackExceptionLogger`
+    /// The SDK's `CallbackExceptionLogger` class.
     pub callback_exception_logger_class: GlobalRef,
 }
 
 static CLASS_CACHE: OnceLock<CachedClasses> = OnceLock::new();
 
-/// Initialize the class cache. Must be called during `JNI_OnLoad` while the
-/// correct classloader is active.
-pub fn init_class_cache(env: &mut JNIEnv) -> Result<(), String> {
-    let cache = CachedClasses {
-        zerobus_exception_class: find_and_cache(env, "com/databricks/zerobus/ZerobusException")?,
-        non_retriable_exception_class: find_and_cache(
-            env,
-            "com/databricks/zerobus/NonRetriableException",
-        )?,
-        error_class: find_and_cache(env, "java/lang/Error")?,
-        illegal_state_exception_class: find_and_cache(env, "java/lang/IllegalStateException")?,
-        long_class: find_and_cache(env, "java/lang/Long")?,
-        completable_future_class: find_and_cache(env, "java/util/concurrent/CompletableFuture")?,
-        array_list_class: find_and_cache(env, "java/util/ArrayList")?,
-        encoded_batch_class: find_and_cache(env, "com/databricks/zerobus/EncodedBatch")?,
-        callback_exception_logger_class: find_and_cache(
-            env,
-            "com/databricks/zerobus/CallbackExceptionLogger",
-        )?,
-    };
+/// Get the classloader belonging to the `NativeLoader` that initiated this load.
+pub(crate) fn native_loader_class_loader(
+    env: &mut JNIEnv,
+    package_name: &str,
+) -> Result<GlobalRef, String> {
+    let class_name = format!("{}/NativeLoader", package_name);
+    env.with_local_frame(8, |env| {
+        let class = env.find_class(&class_name)?;
+        let class_loader = env
+            .call_method(&class, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+            .l()?;
+        env.new_global_ref(class_loader)
+    })
+    .map_err(|error| format!("Failed to get classloader for {}: {}", class_name, error))
+}
 
+/// Resolve a class without initializing it, using the loader that loaded `NativeLoader`.
+pub(crate) fn load_class_without_initializing(
+    env: &mut JNIEnv,
+    class_loader: &GlobalRef,
+    class_name: &str,
+) -> Result<GlobalRef, String> {
+    env.with_local_frame(8, |env| {
+        let binary_name = class_name.replace('/', ".");
+        let name = env.new_string(&binary_name)?;
+        let class = env
+            .call_static_method(
+                "java/lang/Class",
+                "forName",
+                "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
+                &[
+                    JValue::Object(&name),
+                    JValue::Bool(JNI_FALSE),
+                    JValue::Object(class_loader.as_obj()),
+                ],
+            )?
+            .l()?;
+        env.new_global_ref(class)
+    })
+    .map_err(|error| {
+        format!(
+            "Failed to resolve class {} without initialization: {}",
+            class_name, error
+        )
+    })
+}
+
+/// Prepare cached classes while the correct classloader is active.
+pub(crate) fn create_class_cache(
+    env: &mut JNIEnv,
+    class_loader: &GlobalRef,
+    package_name: &str,
+) -> Result<CachedClasses, String> {
+    let sdk_class = |name: &str| format!("{}/{}", package_name, name);
+    let mut load = |name: &str| load_class_without_initializing(env, class_loader, name);
+
+    Ok(CachedClasses {
+        java_package: package_name.to_string(),
+        zerobus_exception_class: load(&sdk_class("ZerobusException"))?,
+        non_retriable_exception_class: load(&sdk_class("NonRetriableException"))?,
+        error_class: load("java/lang/Error")?,
+        illegal_state_exception_class: load("java/lang/IllegalStateException")?,
+        long_class: load("java/lang/Long")?,
+        completable_future_class: load("java/util/concurrent/CompletableFuture")?,
+        array_list_class: load("java/util/ArrayList")?,
+        encoded_batch_class: load(&sdk_class("EncodedBatch"))?,
+        callback_exception_logger_class: load(&sdk_class("CallbackExceptionLogger"))?,
+    })
+}
+
+/// Install cached classes after native methods have been registered successfully.
+pub(crate) fn install_class_cache(cache: CachedClasses) -> Result<(), String> {
     CLASS_CACHE
         .set(cache)
         .map_err(|_| "Class cache already initialized".to_string())
+}
+
+/// Leave a detailed load failure pending for the JVM to report from `System.load`.
+pub(crate) fn throw_load_error(env: &mut JNIEnv, message: &str) {
+    if env.exception_check().unwrap_or(false) {
+        return;
+    }
+    if let Err(error) = env.throw_new("java/lang/UnsatisfiedLinkError", message) {
+        tracing::error!("Failed to throw JNI load error: {}", error);
+    }
 }
 
 /// Get the cached class references.
@@ -83,19 +147,11 @@ pub fn get_class_cache() -> &'static CachedClasses {
 /// # Safety
 ///
 /// This is safe because:
-/// - The `GlobalRef` was created from `env.find_class()` in `init_class_cache`
+/// - The `GlobalRef` was created from `Class.forName(..., false, loader)`
 /// - The `GlobalRef` prevents garbage collection of the underlying object
 /// - The raw pointer remains valid for the lifetime of the `GlobalRef`
 pub fn as_jclass<'a>(global: &'a GlobalRef) -> JClass<'a> {
     unsafe { JClass::from(JObject::from_raw(global.as_obj().as_raw())) }
-}
-
-fn find_and_cache(env: &mut JNIEnv, class_name: &str) -> Result<GlobalRef, String> {
-    let class = env
-        .find_class(class_name)
-        .map_err(|e| format!("Failed to find class {}: {}", class_name, e))?;
-    env.new_global_ref(class)
-        .map_err(|e| format!("Failed to create global ref for {}: {}", class_name, e))
 }
 
 #[cfg(test)]
@@ -103,12 +159,11 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    /// Files that are allowed to call find_class / throw_new (the cache itself and test code).
-    const LINT_EXCLUDED: &[&str] = &["class_cache.rs", "test_helper.rs"];
+    /// Files that resolve classes outside the runtime class cache.
+    const LINT_EXCLUDED: &[&str] = &["class_cache.rs", "registration.rs", "test_helper.rs"];
 
-    /// Any new `find_class` call must go through the cache. If you're adding a new
-    /// class lookup, add it to `CachedClasses` in class_cache.rs and use
-    /// `as_jclass(&get_class_cache().your_field)` instead of `env.find_class(...)`.
+    /// Runtime class lookups must go through the cache. Registration resolves classes
+    /// without initialization while the library is loading.
     #[test]
     fn no_find_class_outside_cache() {
         let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -138,8 +193,8 @@ mod tests {
 
         assert!(
             violations.is_empty(),
-            "\nFound find_class() outside class_cache.rs / test_helper.rs.\n\
-             Add the class to CachedClasses and use as_jclass(&get_class_cache().field) instead.\n\n{}\n",
+            "\nFound find_class() outside the class cache, JNI registration, or test helper.\n\
+             Add runtime classes to CachedClasses and use as_jclass(&get_class_cache().field).\n\n{}\n",
             violations.join("\n")
         );
     }

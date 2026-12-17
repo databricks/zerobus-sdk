@@ -13,9 +13,9 @@ PROTO_HEX = "0801120568656c6c6f"  # independent reference encoding of {"id":1,"m
 PLAN = Plan("rust", "grpc", "proto", Classification(None))
 
 
-def _run(body, harness, mock, fmt="proto", transport="grpc"):
+def _run(body, harness, mock, fmt="proto", transport="grpc", sdk="rust"):
     sc = Scenario("t", body, None)
-    ex = Executor(harness=harness, mock=mock, transport=transport, fmt=fmt, server_endpoint="127.0.0.1:1")
+    ex = Executor(harness=harness, mock=mock, sdk=sdk, transport=transport, fmt=fmt, server_endpoint="127.0.0.1:1")
     return asyncio.run(ex.run(sc.steps))
 
 
@@ -76,6 +76,33 @@ def test_offset_refs_resolve_to_harness_returned_offsets():
     checks = _run(body, FakeHarness(), m)
     assert len(checks) == 1 and checks[0].passed
     assert ("captured_record_bytes", {"stream_id": "", "offset": 0}) in m.calls
+
+
+def test_dotnet_proto_sends_preencoded_bytes_not_json():
+    # .NET proto is a PREENCODED tuple: the orchestrator encodes the record and the harness
+    # forwards the bytes. The fake records the raw bytes, which must equal the reference encoding.
+    def body(s):
+        st = s.sdk.create_stream(schema="simple_record")
+        s.sdk.ingest(st, {"id": 1, "message": "hello"})
+        s.sdk.ingest_many(st, [{"id": 2, "message": "a"}, {"id": 3, "message": "b"}])
+
+    h = FakeHarness()
+    _run(body, h, FakeMock(), sdk="dotnet")
+    assert [c[0] for c in h.calls] == ["create_stream", "ingest_record", "ingest_records", "close_stream"]
+    assert h.calls[1] == ("ingest_record", "stream-A", bytes.fromhex(PROTO_HEX))
+    # Batch carries one pre-encoded byte string per record.
+    assert h.calls[2][2] == [b"\x08\x02\x12\x01a", b"\x08\x03\x12\x01b"]
+
+
+def test_non_preencoded_proto_still_sends_json():
+    # A proto SDK that is not PREENCODED (e.g. rust) keeps the JSON path; the fake decodes it.
+    def body(s):
+        st = s.sdk.create_stream(schema="simple_record")
+        s.sdk.ingest(st, {"id": 1, "message": "hello"})
+
+    h = FakeHarness()
+    _run(body, h, FakeMock(), sdk="rust")
+    assert h.calls[1] == ("ingest_record", "stream-A", {"id": 1, "message": "hello"})
 
 
 def test_sdk_error_through_await_is_one_fail_not_two():

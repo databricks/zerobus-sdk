@@ -105,4 +105,7 @@ public class NativeTestHelper {
    * @return {@code "OK"} on success, otherwise an error description
    */
   public static native String nativeTestFederatedProviderSupplierError(IdpTokenSupplier supplier);
+
+  /** Returns the native methods this library instance successfully registered. */
+  public static native String[] nativeTestRegisteredMethods();
 }

@@ -408,10 +408,10 @@ stream.flush()  # wait once for all pending acknowledgments
 stream.close()
 ```
 
-`PersonalAccessToken` raises `ValueError` for an empty token, is immutable, and leaves
-the token out of its `repr()`. The async SDK takes the same `auth=` argument. Persistent
-streams use the builder method `personal_access_token(token)` instead; it takes the token
-string or a `PersonalAccessToken`.
+`PersonalAccessToken` raises `ValueError` for an empty or whitespace-only token, is
+immutable, and leaves the token out of its `repr()`. The async SDK takes the same `auth=`
+argument. Persistent streams use the builder method `personal_access_token(token)`
+instead; it takes the token string or a `PersonalAccessToken`.
 
 See [`examples/sync_example_pat.py`](examples/sync_example_pat.py) for a complete example.
 
@@ -419,6 +419,59 @@ See [`examples/sync_example_pat.py`](examples/sync_example_pat.py) for a complet
 
 For advanced cases you can supply your own `HeadersProvider` via
 `headers_provider=`; see the [`HeadersProvider`](#headersprovider) reference.
+
+### OAuth tokens for other clients
+
+`get_token()` mints the same table-scoped OAuth token the SDK uses for its
+streams and returns it as an `OAuthToken` with `access_token` and `expires_at`
+(a UTC `datetime`, or `None` if the server reported no lifetime). Use it to
+authenticate clients of Zerobus' other
+[API protocols](https://docs.databricks.com/aws/en/ingestion/zerobus-api-protocols),
+such as REST, OpenTelemetry, MQTT, or Kafka. It doesn't cache: every call mints
+a new token, so call it from the client's refresh hook. The async SDK has the
+same function as `zerobus.sdk.aio.get_token()`.
+
+For example, a [kafka-python](https://github.com/dpkp/kafka-python) producer
+writing to Zerobus' [Kafka-compatible endpoint](https://docs.databricks.com/aws/en/ingestion/zerobus-kafka)
+can authenticate with SASL/OAUTHBEARER. kafka-python asks for a token on every
+broker connection, so the provider reuses one until a minute before it expires:
+
+```python
+import threading
+from datetime import datetime, timedelta, timezone
+
+from kafka import KafkaProducer
+from kafka.sasl.oauth import AbstractTokenProvider
+from zerobus import get_token
+
+
+class ZerobusTokenProvider(AbstractTokenProvider):
+    def __init__(self):
+        super().__init__()
+        self._lock = threading.Lock()
+        self._token = None
+
+    def token(self):
+        with self._lock:
+            refresh_at = datetime.now(timezone.utc) + timedelta(minutes=1)
+            if self._token is None or self._token.expires_at is None or self._token.expires_at <= refresh_at:
+                self._token = get_token(workspace_url, table_name, client_id, client_secret, workspace_id)
+            return self._token.access_token
+
+
+producer = KafkaProducer(
+    bootstrap_servers=bootstrap_servers,
+    security_protocol="SASL_SSL",
+    sasl_mechanism="OAUTHBEARER",
+    sasl_oauth_token_provider=ZerobusTokenProvider(),
+)
+```
+
+Clients that need the token's lifetime, such as confluent-kafka's `oauth_cb`,
+can return `(token.access_token, token.expires_at.timestamp())`. See the
+[connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id)
+for the workspace URL and workspace ID, and the Zerobus Kafka documentation
+linked above for the rest of the producer setup.
 
 ## Persistent Streams
 
@@ -469,8 +522,16 @@ In the async SDK, `build()` and `resume()` are coroutines, and the stream method
 Save the `stream_id` as soon as `build()` returns, before you ingest any record. If the
 process stops before you save it, you cannot resume the stream.
 
-A persistent stream has no `get_unacked_records()` and no `recreate_stream()`. To recover,
-follow these steps:
+A retry of `build()` is not idempotent: if the server creates the stream but the response
+is lost, the retry creates a second stream, and the first one is never returned. By default
+`build()` is retried up to `recovery_retries` times while `recovery` is enabled. A retry of
+`resume()` reuses the stream ID and is safe. Call `create_retries(0)` on the builder to keep
+`build()` to one attempt. It also makes `resume()` on that builder a single attempt, so call
+`resume()` on a builder without it; reconnects of an open stream keep their retries.
+
+A persistent stream has no `get_unacked_records()` and no `recreate_stream()`. If the stream
+failed while records were unacknowledged, `close()` raises that failure, so you know to resume
+and replay. To recover, follow these steps:
 
 1. Call `resume(stream_id)` with the same table and record format.
 2. Read `resume_watermark`. This is the last offset the server committed, or `None` if it
@@ -486,7 +547,7 @@ resumed the same stream.
 
 The builder has these setters: `table`, `oauth`, `headers_provider`,
 `personal_access_token`, `json`, `compiled_proto`, `recovery`, `recovery_timeout_ms`,
-`recovery_backoff_ms`, `recovery_retries`, `server_lack_of_ack_timeout_ms`,
+`recovery_backoff_ms`, `recovery_retries`, `create_retries`, `server_lack_of_ack_timeout_ms`,
 `flush_timeout_ms`, `max_inflight_requests`, `max_ingest_payload_bytes`, `ack_callback`,
 and `callback_max_wait_time_ms`. Unset values use the SDK defaults. Of `oauth`,
 `headers_provider`, and `personal_access_token`, the last call wins.
@@ -532,15 +593,21 @@ select the format but must match the inferred one, otherwise stream creation rai
 | -------------------------------- | --------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------- |
 | `record_type`                    | `RecordType`    | `RecordType.UNSPECIFIED` | Optional; when not `UNSPECIFIED` it must match the format inferred from `TableProperties`                       |
 | `max_inflight_records`           | `int`           | `1000000`          | Maximum number of unacknowledged records                                                                             |
-| `recovery`                       | `bool`          | `True`             | Enable automatic stream recovery                                                                                     |
+| `recovery`                       | `bool`          | `True`             | Enable automatic stream recovery (reconnects after an established stream is lost); with `recovery=False` and `create_retries` unset, a refused first open is not retried |
 | `recovery_timeout_ms`            | `int`           | `15000`            | Timeout for recovery operations (ms)                                                                                 |
-| `recovery_backoff_ms`            | `int`           | `2000`             | Delay between recovery attempts (ms)                                                                                 |
-| `recovery_retries`               | `int`           | `4`                | Maximum number of recovery attempts                                                                                  |
+| `recovery_backoff_ms`            | `int`           | `2000`             | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
+| `recovery_retries`               | `int`           | `4`                | Maximum number of reconnect attempts after an established stream is lost; while `create_retries` is `None`, also bounds first-open retries when `recovery=True` |
+| `create_retries`                 | `Optional[int]` | `None`             | Maximum retries for a first open, `0` to `4294967295`. `None` = follow `recovery_retries` (retried when `recovery=True`, not when `False`). An integer `n` retries the first open up to `n` times whether or not `recovery` is enabled; other non-retryable errors are not retried. While the first open has at least one retry, one auth rejection is retried once after the credential is refreshed (not with a personal access token, which can't be refreshed), and that retry uses one of the retries; with `0` an auth rejection is not retried. A non-integer value (including `bool`) raises `TypeError`, an integer outside the range raises `ValueError`. Reconnects still follow `recovery` and `recovery_retries`. |
 | `flush_timeout_ms`               | `int`           | `300000`           | Timeout for flush operations (ms)                                                                                    |
 | `server_lack_of_ack_timeout_ms`  | `int`           | `60000`            | Server acknowledgment timeout (ms)                                                                                   |
 | `stream_paused_max_wait_time_ms` | `Optional[int]` | `None`             | Max wait during graceful stream close. `None` = full server duration, `0` = immediate, `x` = min(x, server_duration) |
 | `callback_max_wait_time_ms`      | `Optional[int]` | `5000`             | Max wait for callbacks after `close()`. `None` = wait forever                                                        |
 | `ack_callback`                   | `AckCallback`   | `None`             | Callback invoked once per successfully queued ingest submission that later acknowledges or fails                     |
+
+A first open includes `create_stream()`, persistent builder `build()` and `resume()`,
+`create_arrow_stream()`, and recreation through `recreate_stream()` or
+`recreate_arrow_stream()`. Each uses its corresponding configuration or builder's
+`create_retries`. In particular, `resume()` is a first open, not an automatic reconnect.
 
 ## Error Handling
 
@@ -564,7 +631,10 @@ except NonRetriableException as e:
     # Fatal: do not retry; fix the cause (credentials, table, schema)
     raise
 except ZerobusException as e:
-    # Transient: retry with backoff
+    # Transient. The SDK recovers while recovery is enabled and has retries left.
+    # Once it stops, every ingest raises this same error and get_unacked_records()
+    # succeeds: recreate with sdk.recreate_stream(stream) (see Handling Stream
+    # Failures) and retry there.
     ...
 ```
 
@@ -799,7 +869,7 @@ budget expires.
 
 ### `HeadersProvider`
 
-For custom authentication (e.g. custom token providers), implement `HeadersProvider` and pass it to `create_stream()`. Must include both `authorization` and `x-databricks-zerobus-table-name` headers. You may also override the optional `invalidate(self)` hook to drop cached auth state after the server rejects a token; the SDK calls it so a fresh token is fetched on the next `get_headers()`. See [`examples/`](examples/) for implementation details.
+For custom authentication (e.g. custom token providers), implement `HeadersProvider` and pass it to the SDK. JSON, Protobuf, and Avro streams (gRPC) take the provider via `create_stream()`; the SDK uses the returned headers and adds no `authorization` header of its own, so return the headers your endpoint needs to authenticate the request, usually `authorization`. The SDK also does not add `x-databricks-zerobus-table-name` on gRPC streams, so include it when the endpoint needs it, as the built-in providers do for the Databricks endpoint. Arrow Flight streams take the provider via `create_arrow_stream_with_headers_provider()`; the SDK sets the table-name header itself there and ignores the provider's value. Headers must be valid gRPC metadata; a `-bin` name is decoded from its standard base64 value and sent as binary metadata. You may also override the optional `invalidate(self)` hook to drop cached auth state after the server rejects a token; the SDK calls it so a fresh token is fetched on the next `get_headers()`. See [`examples/`](examples/) for implementation details.
 
 ### `RecordAcknowledgment` (Sync only, deprecated)
 
