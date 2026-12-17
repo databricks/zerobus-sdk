@@ -9,6 +9,9 @@
 
 ### New Features and Improvements
 
+- Parse dynamic protobuf schema and record JSON directly from the caller’s
+  UTF-8 input during the call, avoiding a copy of each record.
+
 - Added gRPC TLS settings for custom trust roots, mutual TLS and server name
   overrides. Use `zerobus_alloc_binary_header_value` for raw binary metadata.
 
@@ -147,6 +150,12 @@
   schema directly from Unity Catalog with OAuth client credentials.
 
 ### Bug Fixes
+
+- Fixed a crash when a protobuf batch contained a NULL record pointer with a
+  nonzero length ([#1434](https://github.com/databricks/zerobus-sdk/issues/1434)).
+  Blocking, async, nowait and persistent ingests now reject the whole batch
+  with `ZEROBUS_ERROR_INVALID_POINTER`. A NULL pointer with length zero still
+  represents an empty protobuf record.
 
 - Async close now retains the stream until completion. Closing no longer requires exclusive access to the native handle. JSON, protobuf and Avro batch ingestion reject a null stream even for an empty batch.
 - Async gRPC and schema calls write the scheduling result before a completion callback can run.

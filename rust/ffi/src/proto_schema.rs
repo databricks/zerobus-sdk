@@ -93,7 +93,8 @@ pub extern "C" fn zerobus_proto_schema_from_uc_json(
     result: *mut CResult,
 ) -> *mut CZerobusProtoSchema {
     ffi_guard(result, ptr::null_mut(), move || {
-        let json = match unsafe { c_str_to_string(uc_table_json) } {
+        // SAFETY: the caller lends the input for this call. Parsing finishes before return.
+        let json = match unsafe { borrow_c_str(uc_table_json) } {
             Ok(s) => s,
             Err(e) => {
                 write_error_code(result, e, false, input_error_code(uc_table_json.is_null()));
@@ -101,7 +102,7 @@ pub extern "C" fn zerobus_proto_schema_from_uc_json(
             }
         };
 
-        match build_proto_schema(&json) {
+        match build_proto_schema(json) {
             Ok(schema) => {
                 write_success_result(result);
                 // Hand ownership of the allocation to C as a raw pointer; it is
@@ -209,7 +210,8 @@ pub extern "C" fn zerobus_proto_schema_encode_json(
                 return false;
             }
         };
-        let json = match unsafe { c_str_to_string(record_json) } {
+        // SAFETY: the caller lends the input for this call. Parsing finishes before return.
+        let json = match unsafe { borrow_c_str(record_json) } {
             Ok(s) => s,
             Err(e) => {
                 write_error_code(result, e, false, input_error_code(record_json.is_null()));
@@ -217,7 +219,7 @@ pub extern "C" fn zerobus_proto_schema_encode_json(
             }
         };
 
-        let mut deserializer = serde_json::Deserializer::from_str(&json);
+        let mut deserializer = serde_json::Deserializer::from_str(json);
         // Records carry extra non-column fields; ignore them rather than erroring.
         let options = DeserializeOptions::new().deny_unknown_fields(false);
         let message = match DynamicMessage::deserialize_with_options(

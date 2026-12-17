@@ -449,6 +449,12 @@ connection overhead.
 Pass a valid stream and non-null array pointers even for an empty batch.
 An empty batch returns offset `-2` without enqueueing a record.
 
+In a protobuf batch, `records[i]` may be NULL only if `record_lens[i]` is zero.
+A NULL entry with a nonzero length rejects the entire batch with
+`ZEROBUS_ERROR_INVALID_POINTER` before any record is queued. This also applies
+to persistent streams and the `_nowait` and `_async` entry points. On rejection,
+`_async` returns false without invoking the completion callback.
+
 Keep the stream handle valid while an operation starts. Once a blocking ingest,
 wait, flush, unacked-record read, or recreate call has taken its stream reference,
 `zerobus_stream_free` drops only the caller's reference. The call can finish.

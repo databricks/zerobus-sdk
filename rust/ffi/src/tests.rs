@@ -4728,6 +4728,45 @@ fn test_proto_schema_encode_null_schema_errors() {
 }
 
 #[test]
+fn test_proto_schema_encode_rejects_null_and_invalid_utf8() {
+    let json = sample_uc_table_json();
+    let mut result = unwritten_result();
+    let schema = zerobus_proto_schema_from_uc_json(json.as_ptr(), &mut result);
+    assert!(!schema.is_null());
+    let invalid = CString::new([0xff]).unwrap();
+    for (input, code, message) in [
+        (
+            ptr::null(),
+            crate::ZEROBUS_ERROR_INVALID_POINTER,
+            "Null pointer passed",
+        ),
+        (
+            invalid.as_ptr(),
+            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            "Invalid UTF-8 string",
+        ),
+    ] {
+        let mut out = ptr::dangling_mut();
+        let mut len = 1;
+        assert!(!zerobus_proto_schema_encode_json(
+            schema,
+            input,
+            &mut out,
+            &mut len,
+            &mut result
+        ));
+        assert!(out.is_null());
+        assert_eq!(len, 0);
+        assert_eq!(result.error_code, code);
+        assert_eq!(
+            drain_result(&mut result),
+            (false, false, message.to_string())
+        );
+    }
+    zerobus_proto_schema_free(schema);
+}
+
+#[test]
 fn test_proto_schema_encode_malformed_record_errors() {
     let json = sample_uc_table_json();
     let mut build = unwritten_result();
@@ -5546,12 +5585,14 @@ fn test_proto_schema_encode_missing_required_field_deeply_nested_errors() {
 }
 
 #[test]
-fn record_bytes_accepts_a_null_pointer_for_an_empty_record() {
-    let empty = unsafe { crate::common::record_bytes(std::ptr::null(), 0) };
+fn copy_bytes_accepts_a_null_pointer_only_for_an_empty_record() {
+    let empty = unsafe { crate::common::copy_bytes(std::ptr::null(), 0) }.unwrap();
     assert!(empty.is_empty());
     let data = [1u8, 2, 3];
-    let bytes = unsafe { crate::common::record_bytes(data.as_ptr(), data.len()) };
-    assert_eq!(bytes, &data);
+    let bytes = unsafe { crate::common::copy_bytes(data.as_ptr(), data.len()) }.unwrap();
+    assert_eq!(bytes, data);
+    let (_, code) = unsafe { crate::common::copy_bytes(std::ptr::null(), 1) }.unwrap_err();
+    assert_eq!(code, crate::ZEROBUS_ERROR_INVALID_POINTER);
 }
 
 // ========================================================================

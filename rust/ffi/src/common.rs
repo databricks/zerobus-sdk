@@ -3,7 +3,8 @@
 pub(crate) use crate::logging::init_logging;
 use async_trait::async_trait;
 use databricks_zerobus_ingest_sdk::{
-    AckCallback, GrpcCode, HeadersProvider, OffsetId, ZerobusError, ZerobusResult, ZerobusStream,
+    AckCallback, EncodedRecord, GrpcCode, HeadersProvider, OffsetId, ZerobusError, ZerobusResult,
+    ZerobusStream,
 };
 use once_cell::sync::Lazy;
 use std::any::Any;
@@ -358,15 +359,24 @@ const _: () = assert!(
         == STREAM_CONFIGURATION_OPTIONS_MIN_SIZE
 );
 
-// Helper to convert C string to Rust String
-pub(crate) unsafe fn c_str_to_string(c_str: *const c_char) -> Result<String, &'static str> {
-    if c_str.is_null() {
+/// Borrow a UTF-8 input for synchronous parsing.
+///
+/// # Safety
+/// A non-null pointer must address an immutable, NUL-terminated string
+/// that remains readable for the entire returned lifetime.
+pub(crate) unsafe fn borrow_c_str<'a>(value: *const c_char) -> Result<&'a str, &'static str> {
+    if value.is_null() {
         return Err("Null pointer passed");
     }
-    CStr::from_ptr(c_str)
+    // SAFETY: the caller keeps the non-null string alive for the borrow.
+    unsafe { CStr::from_ptr(value) }
         .to_str()
-        .map(|s| s.to_string())
         .map_err(|_| "Invalid UTF-8 string")
+}
+
+pub(crate) unsafe fn c_str_to_string(c_str: *const c_char) -> Result<String, &'static str> {
+    // SAFETY: this function requires the input to be valid until the copy completes.
+    unsafe { borrow_c_str(c_str) }.map(str::to_owned)
 }
 
 /// Read a required C string. A failure carries its own error code:
@@ -1543,21 +1553,55 @@ pub(crate) fn validate_sdk_ptr(sdk: *mut CZerobusSdk) -> Result<(), &'static str
     Ok(())
 }
 
-/// Borrows the bytes of one record in a batch.
-///
-/// A caller can pass a NULL pointer for an empty record (Go does this for an
-/// empty `[]byte`). `slice::from_raw_parts` needs a non-null pointer even for
-/// length 0, so an empty record returns an empty slice without reading `ptr`.
+/// Copies a record, accepting a null pointer only for an empty record.
 ///
 /// # Safety
-///
-/// If `len > 0`, `ptr` must point to `len` readable bytes that stay valid for `'a`.
-pub(crate) unsafe fn record_bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+/// A non-null `data` must point to `len` readable bytes for the duration of
+/// the call when the length is representable as a slice.
+pub(crate) unsafe fn copy_bytes(
+    data: *const u8,
+    len: usize,
+) -> Result<Vec<u8>, (&'static str, i32)> {
     if len == 0 {
-        &[]
+        Ok(Vec::new())
+    } else if data.is_null() {
+        Err(("Invalid data pointer", ZEROBUS_ERROR_INVALID_POINTER))
+    } else if len > isize::MAX as usize {
+        Err(("Invalid data length", ZEROBUS_ERROR_INVALID_ARGUMENT))
     } else {
-        std::slice::from_raw_parts(ptr, len)
+        Ok(std::slice::from_raw_parts(data, len).to_vec())
     }
+}
+
+/// The largest record count whose pointer or length array is a valid slice:
+/// `slice::from_raw_parts` needs it to span at most `isize::MAX` bytes.
+pub(crate) const MAX_RECORDS: usize = isize::MAX as usize / std::mem::size_of::<*const u8>();
+
+/// Copies a C array of protobuf payloads so the caller may free them on return.
+/// The entire batch is copied or rejected before submitting any record.
+///
+/// # Safety
+/// For a count in `1..=MAX_RECORDS`, the two arrays must each contain
+/// `num_records` readable entries. Each pair must meet the safety
+/// requirements of `copy_bytes`.
+pub(crate) unsafe fn copy_proto_records(
+    records: *const *const u8,
+    record_lens: *const usize,
+    num_records: usize,
+) -> Result<Vec<EncodedRecord>, (&'static str, i32)> {
+    if num_records == 0 {
+        return Ok(Vec::new());
+    }
+    if num_records > MAX_RECORDS {
+        return Err(("Invalid record count", ZEROBUS_ERROR_INVALID_ARGUMENT));
+    }
+    let ptrs = std::slice::from_raw_parts(records, num_records);
+    let lens = std::slice::from_raw_parts(record_lens, num_records);
+    let mut payloads = Vec::with_capacity(num_records);
+    for (&data, &len) in ptrs.iter().zip(lens) {
+        payloads.push(EncodedRecord::Proto(copy_bytes(data, len)?));
+    }
+    Ok(payloads)
 }
 
 /// Safe wrapper to validate stream pointer
