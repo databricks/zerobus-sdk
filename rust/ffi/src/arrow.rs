@@ -774,6 +774,7 @@ fn with_imported_c_data<R: Copy>(
     schema: *mut CArrowSchema,
     result: *mut CResult,
     failure: R,
+    stream_owner: Option<&ZerobusArrowStream>,
     ingest: impl FnOnce(&ZerobusArrowStream, RecordBatch) -> R,
 ) -> R {
     if !result_size_valid(result) {
@@ -805,12 +806,15 @@ fn with_imported_c_data<R: Copy>(
             );
             return failure;
         }
-        let stream = match validate_arrow_stream_ptr(stream) {
-            Ok(stream) => stream,
-            Err(message) => {
-                write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return failure;
-            }
+        let stream = match stream_owner {
+            Some(stream) => stream,
+            None => match validate_arrow_stream_ptr(stream) {
+                Ok(stream) => stream,
+                Err(message) => {
+                    write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
+                    return failure;
+                }
+            },
         };
         let batch = match unsafe { import_c_data_record_batch(array, schema) } {
             Ok(batch) => batch,
@@ -858,6 +862,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data(
             schema,
             result,
             -1,
+            None,
             |stream, batch| match RUNTIME.block_on(stream.ingest_batch(batch)) {
                 Ok(offset) => {
                     write_success_result(result);
@@ -1240,23 +1245,25 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
             );
             return false;
         }
-        let stream_ref = match validate_arrow_stream_ptr(stream) {
-            Ok(stream) => stream,
-            Err(message) => {
-                write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
-                return false;
-            }
-        };
+        if stream.is_null() {
+            write_error_code(
+                result,
+                "Arrow stream pointer is null",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
+            return false;
+        }
+        let stream = unsafe { clone_arrow_stream_arc(stream) };
         let bytes =
             Bytes::copy_from_slice(unsafe { std::slice::from_raw_parts(ipc_bytes, ipc_len) });
-        let batch = match prepare_arrow_ipc_batch(stream_ref, &bytes) {
+        let batch = match prepare_arrow_ipc_batch(stream.as_ref(), &bytes) {
             Ok(batch) => batch,
             Err(error) => {
                 write_result(result, CResult::error(error));
                 return false;
             }
         };
-        let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
         spawn_arrow_offset(
             async move { stream.ingest_batch(batch).await },
@@ -1292,15 +1299,41 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(ptr::null_mut(), false, move || {
-        with_imported_c_data(stream, array, schema, result, false, |_, batch| {
-            let stream = unsafe { clone_arrow_stream_arc(stream) };
-            write_success_result(result);
-            spawn_arrow_offset(
-                async move { stream.ingest_batch(batch).await },
-                callback,
-                user_data,
-            );
-            true
-        })
+        // Keep the C Data import borrow backed until it returns, before scheduling.
+        let stream_owner = if result_size_valid(result)
+            && !array.is_null()
+            && !schema.is_null()
+            && !stream.is_null()
+        {
+            Some(unsafe { clone_arrow_stream_arc(stream) })
+        } else {
+            None
+        };
+        let mut batch = None;
+        let scheduled = with_imported_c_data(
+            stream,
+            array,
+            schema,
+            result,
+            false,
+            stream_owner.as_deref(),
+            |_, imported_batch| {
+                batch = Some(imported_batch);
+                true
+            },
+        );
+        if !scheduled {
+            return false;
+        }
+
+        let batch = batch.expect("successful C Data import returns a batch");
+        let stream = stream_owner.expect("successful C Data import has a stream owner");
+        write_success_result(result);
+        spawn_arrow_offset(
+            async move { stream.ingest_batch(batch).await },
+            callback,
+            user_data,
+        );
+        true
     })
 }
