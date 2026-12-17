@@ -31,13 +31,21 @@ public abstract class StreamAuth
     /// <paramref name="clientId"/> or <paramref name="clientSecret"/> is null.
     /// </exception>
     /// <exception cref="ArgumentException">
-    /// <paramref name="clientId"/> or <paramref name="clientSecret"/> is empty.
+    /// <paramref name="clientId"/> or <paramref name="clientSecret"/> is empty or contains a NUL character.
     /// </exception>
     public static StreamAuth OAuth(string clientId, string clientSecret)
     {
         ArgumentException.ThrowIfNullOrEmpty(clientId);
         ArgumentException.ThrowIfNullOrEmpty(clientSecret);
+        RejectNul(clientId, nameof(clientId));
+        RejectNul(clientSecret, nameof(clientSecret));
         return new OAuthCredentials(clientId, clientSecret);
+    }
+
+    private static void RejectNul(string value, string parameter)
+    {
+        if (value.Contains('\0'))
+            throw new ArgumentException("Value must not contain a NUL character.", parameter);
     }
 
     /// <summary>
@@ -62,10 +70,13 @@ public abstract class StreamAuth
     /// </summary>
     /// <param name="token">The personal access token.</param>
     /// <exception cref="ArgumentNullException"><paramref name="token"/> is null.</exception>
-    /// <exception cref="ArgumentException"><paramref name="token"/> is empty.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="token"/> is empty, only white space, or contains a NUL character.
+    /// </exception>
     public static StreamAuth PersonalAccessToken(string token)
     {
-        ArgumentException.ThrowIfNullOrEmpty(token);
+        ArgumentException.ThrowIfNullOrWhiteSpace(token);
+        RejectNul(token, nameof(token));
         return new PersonalAccessTokenAuth(token);
     }
 
@@ -114,12 +125,13 @@ public abstract class StreamAuth
     /// <paramref name="idpTokenSupplier"/> or <paramref name="clientId"/> is null.
     /// </exception>
     /// <exception cref="ArgumentException">
-    /// <paramref name="clientId"/> is empty or only white space.
+    /// <paramref name="clientId"/> is empty, only white space, or contains a NUL character.
     /// </exception>
     public static StreamAuth Federated(Func<string> idpTokenSupplier, string clientId)
     {
         ArgumentNullException.ThrowIfNull(idpTokenSupplier);
         ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
+        RejectNul(clientId, nameof(clientId));
         return new FederatedAuth(idpTokenSupplier, clientId);
     }
 

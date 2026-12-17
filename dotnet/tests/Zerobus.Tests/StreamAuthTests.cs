@@ -13,22 +13,31 @@ public class StreamAuthTests
     [TestCase("id", null, "clientSecret", true)]
     [TestCase("", "secret", "clientId", false)]
     [TestCase("id", "", "clientSecret", false)]
+    [TestCase("a\0b", "secret", "clientId", false)]
+    [TestCase("id", "a\0b", "clientSecret", false)]
     public void OAuth_InvalidArgument_ThrowsWithParameterName(string? id, string? secret, string parameter, bool isNull)
     {
         var ex = isNull
             ? Assert.Throws<ArgumentNullException>(() => StreamAuth.OAuth(id!, secret!))
             : Assert.Throws<ArgumentException>(() => StreamAuth.OAuth(id!, secret!));
         Assert.That(ex!.ParamName, Is.EqualTo(parameter));
+        if ((id?.Contains('\0') ?? false) || (secret?.Contains('\0') ?? false))
+            Assert.That(ex.Message, Is.EqualTo($"Value must not contain a NUL character. (Parameter '{parameter}')"));
     }
 
     [TestCase(null, true)]
     [TestCase("", false)]
+    [TestCase(" ", false)]
+    [TestCase("\t\r\n", false)]
+    [TestCase("a\0b", false)]
     public void PersonalAccessToken_InvalidArgument_ThrowsWithParameterName(string? token, bool isNull)
     {
         var ex = isNull
             ? Assert.Throws<ArgumentNullException>(() => StreamAuth.PersonalAccessToken(token!))
             : Assert.Throws<ArgumentException>(() => StreamAuth.PersonalAccessToken(token!));
         Assert.That(ex!.ParamName, Is.EqualTo("token"));
+        if (token?.Contains('\0') == true)
+            Assert.That(ex.Message, Is.EqualTo("Value must not contain a NUL character. (Parameter 'token')"));
     }
 
     [TestCase(false)]
@@ -45,12 +54,17 @@ public class StreamAuthTests
 
     [TestCase(null, true)]
     [TestCase("", false)]
+    [TestCase(" ", false)]
+    [TestCase("\t\r\n", false)]
+    [TestCase("a\0b", false)]
     public void Federated_InvalidClientId_ThrowsWithParameterName(string? clientId, bool isNull)
     {
         var ex = isNull
             ? Assert.Throws<ArgumentNullException>(() => StreamAuth.Federated(() => "jwt", clientId!))
             : Assert.Throws<ArgumentException>(() => StreamAuth.Federated(() => "jwt", clientId!));
         Assert.That(ex!.ParamName, Is.EqualTo("clientId"));
+        if (clientId?.Contains('\0') == true)
+            Assert.That(ex.Message, Is.EqualTo("Value must not contain a NUL character. (Parameter 'clientId')"));
     }
 
     [Test]
