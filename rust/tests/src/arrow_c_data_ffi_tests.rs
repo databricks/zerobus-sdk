@@ -1983,17 +1983,30 @@ mod ffi_async_tests {
 
     struct OffsetFreeInCallbackState {
         stream: usize,
-        completed: tokio::sync::mpsc::UnboundedSender<i64>,
+        calls: Arc<AtomicUsize>,
+        completed: tokio::sync::mpsc::UnboundedSender<ArrowAsyncOutcome>,
     }
 
     extern "C" fn free_stream_in_offset_callback(
         offset: i64,
-        _result: *const CResult,
+        result: *const CResult,
         user_data: *mut c_void,
     ) {
         let state = unsafe { Box::from_raw(user_data as *mut OffsetFreeInCallbackState) };
-        zerobus_arrow_stream_free(state.stream as *mut CArrowStream);
-        let _ = state.completed.send(offset);
+        state.calls.fetch_add(1, Ordering::SeqCst);
+        let stream = state.stream;
+        let completed = state.completed.clone();
+        let result = unsafe { &*result };
+        let outcome = ArrowAsyncOutcome {
+            value: ArrowAsyncValue::Offset(offset),
+            success: result.success,
+            error_code: result.error_code,
+            is_retryable: result.is_retryable,
+        };
+        zerobus_arrow_stream_free(stream as *mut CArrowStream);
+        // Return the callback state to the test for its final drop.
+        std::mem::forget(state);
+        let _ = completed.send(outcome);
     }
 
     /// A completion callback may free its stream without deadlock.
@@ -2010,8 +2023,10 @@ mod ffi_async_tests {
             );
             let ipc = batch_ipc_bytes(&record_batch);
             let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel();
+            let calls = Arc::new(AtomicUsize::new(0));
             let user_data = Box::into_raw(Box::new(OffsetFreeInCallbackState {
                 stream,
+                calls: Arc::clone(&calls),
                 completed: completed_tx,
             }))
             .cast::<c_void>();
@@ -2037,15 +2052,21 @@ mod ffi_async_tests {
             };
             assert!(scheduled);
             assert!(result.success);
-            let offset = tokio::time::timeout(Duration::from_secs(2), completed_rx.recv())
+            let outcome = tokio::time::timeout(Duration::from_secs(2), completed_rx.recv())
                 .await
                 .expect("the ingest callback must free its own stream without deadlock")
                 .expect("callback signal");
-            assert_eq!(offset, 0);
+            assert_eq!(outcome.value, ArrowAsyncValue::Offset(0));
+            assert!(outcome.success);
+            assert_eq!(outcome.error_code, ZEROBUS_ERROR_NONE);
+            assert!(!outcome.is_retryable);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert!(completed_rx.try_recv().is_err());
             if c_data {
                 batch.assert_releases(1, 1);
             }
             free_sdk(sdk).await;
+            drop(unsafe { Box::from_raw(user_data as *mut OffsetFreeInCallbackState) });
         }
         Ok(())
     }
