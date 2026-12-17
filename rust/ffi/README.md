@@ -105,8 +105,14 @@ have fixed layouts and no `struct_size`.
 re-send the unacknowledged batches of a closed Arrow stream. An open source fails
 with a non-retryable `ZEROBUS_ERROR_INVALID_STATE`. They reject a source
 that imported C Data with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not
-race recreation with source ingestion or free. The caller must still free the source.
-A failed recreation can have re-sent batches already; a retry can send them twice.
+race recreation with source ingestion or free. The source must remain valid during a
+synchronous call. After the async call returns, the caller may free the source at any
+time, including in the callback; the pending recreate keeps its own reference.
+The caller must still free the source. The new stream uses the source's table, options,
+and auth callback with its `user_data`; `free_user_data` runs after the last of these
+streams is freed. After success, recover from the new stream; recreating from the same
+source again re-sends its batches. A failed recreation can have re-sent batches already;
+a retry can send them twice.
 
 Arrow stream operations also have callback-based asynchronous forms:
 `zerobus_arrow_stream_ingest_batch_async`, `zerobus_arrow_stream_ingest_c_data_async`,
