@@ -17,6 +17,9 @@
   IPC bytes or imports C Data before the capacity wait and retains the batch
   until admission. Bound the scheduling window, for example by waiting for callbacks
   and flushing every N batches.
+- Added `zerobus_sdk_recreate_arrow_stream` and `zerobus_sdk_recreate_arrow_stream_async`
+  to recreate closed Arrow streams. Recreation rejects sources that imported C Data.
+  ([#1133](https://github.com/databricks/zerobus-sdk/issues/1133))
 
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed

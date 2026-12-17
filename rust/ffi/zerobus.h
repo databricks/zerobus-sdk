@@ -626,6 +626,16 @@ typedef void (*RecordArrayAsyncCallback)(struct CRecordArray records,
                                          void *user_data);
 
 /**
+ * Callback for asynchronous Arrow stream creation and recreation.
+ *
+ * `stream` is null on failure. `result` and its error message are valid only
+ * during the callback. The callback runs on an SDK thread and must not unwind.
+ */
+typedef void (*CreateArrowStreamAsyncCallback)(struct CArrowStream *stream,
+                                               const struct CResult *result,
+                                               void *user_data);
+
+/**
  * Opaque handle to a table's protobuf schema: its serialized descriptor plus a
  * prepared encoder. C code only ever holds a pointer to it; the backing
  * allocation is owned by the SDK and released by zerobus_proto_schema_free.
@@ -1643,6 +1653,37 @@ void zerobus_free_error_message(char *message);
  * Safe to call from any thread.
  */
 bool zerobus_get_default_config(struct CStreamConfigurationOptions *out);
+
+/**
+ * Recreates an Arrow stream and re-sends its unacknowledged batches.
+ *
+ * The source must be closed. A source that imported C Data is rejected with
+ * non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not race this call with
+ * source ingestion or free. The source stays valid and the caller must free it.
+ * A failed recreate may already have re-sent batches; retrying can send them twice.
+ */
+struct CArrowStream *zerobus_sdk_recreate_arrow_stream(struct CZerobusSdk *sdk,
+                                                       struct CArrowStream *stream,
+                                                       struct CResult *result);
+
+/**
+ * Schedules Arrow stream recreation and re-sends unacknowledged batches.
+ *
+ * The source must be closed. A source that imported C Data is rejected with
+ * non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not race scheduling with
+ * source ingestion or free. The source stays valid and the caller must free it.
+ * A failed recreate may already have re-sent batches; retrying can send them twice.
+ * Returns false without a callback on validation failure. Otherwise the callback
+ * runs once on an SDK thread, possibly before return. The SDK handle must be
+ * valid during this call; free must not race its start. Free does not cancel a
+ * pending recreate. The callback and its user data must remain valid until the
+ * callback runs.
+ */
+bool zerobus_sdk_recreate_arrow_stream_async(struct CZerobusSdk *sdk,
+                                             struct CArrowStream *stream,
+                                             CreateArrowStreamAsyncCallback callback,
+                                             void *user_data,
+                                             struct CResult *result);
 
 /**
  * Build a protobuf schema from Unity Catalog table metadata JSON.

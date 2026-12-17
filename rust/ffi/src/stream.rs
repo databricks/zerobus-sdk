@@ -1,17 +1,22 @@
 //! Stream creation and record ingestion FFI surface.
 
+use crate::arrow::{clone_arrow_stream_arc, validate_arrow_stream_ptr, CArrowStream};
 use crate::common::*;
 use crate::federated::{
     federated_auth, CallbackIdpTokenSupplier, FederatedAuth, IdpTokenSupplierCallback,
 };
+use databricks_zerobus_ingest_sdk::internal::arrow_stream_has_ingested_c_data;
 use databricks_zerobus_ingest_sdk::{
-    EncodedRecord, HeadersProvider, StreamBuilder, ZerobusError, ZerobusResult, ZerobusSdk,
-    ZerobusStream,
+    EncodedRecord, HeadersProvider, StreamBuilder, ZerobusArrowStream, ZerobusError, ZerobusResult,
+    ZerobusSdk, ZerobusStream,
 };
+use futures::FutureExt;
 use prost::Message;
 use std::ffi::CString;
+use std::future::Future;
 use std::mem::ManuallyDrop;
-use std::os::raw::c_char;
+use std::os::raw::{c_char, c_void};
+use std::panic::AssertUnwindSafe;
 use std::ptr;
 use std::sync::Arc;
 
@@ -154,9 +159,9 @@ async fn build_stream_from_parts(
     Ok(Arc::into_raw(Arc::new(stream)) as *mut CZerobusStream)
 }
 
-fn invoke_create_stream_async_callback(
-    callback: CreateStreamAsyncCallback,
-    stream: *mut CZerobusStream,
+fn invoke_create_stream_async_callback<T>(
+    callback: extern "C" fn(*mut T, *const CResult, *mut c_void),
+    stream: *mut T,
     result: CResult,
     user_data: *mut std::ffi::c_void,
 ) {
@@ -2350,4 +2355,144 @@ pub extern "C" fn zerobus_get_default_config(out: *mut CStreamConfigurationOptio
             &default_stream_configuration_options(),
         )
     }
+}
+
+/// Callback for asynchronous Arrow stream creation and recreation.
+///
+/// `stream` is null on failure. `result` and its error message are valid only
+/// during the callback. The callback runs on an SDK thread and must not unwind.
+pub type CreateArrowStreamAsyncCallback =
+    extern "C" fn(stream: *mut CArrowStream, result: *const CResult, user_data: *mut c_void);
+
+fn spawn_arrow_create(
+    future: impl Future<Output = Result<Arc<ZerobusArrowStream>, CResult>> + Send + 'static,
+    callback: CreateArrowStreamAsyncCallback,
+    user_data: *mut c_void,
+) {
+    let user_data = SendPtr::new(user_data);
+    RUNTIME.spawn(async move {
+        let (stream, result) = match AssertUnwindSafe(future).catch_unwind().await {
+            Ok(Ok(stream)) => (
+                Arc::into_raw(stream) as *mut CArrowStream,
+                CResult::success(),
+            ),
+            Ok(Err(error)) => (ptr::null_mut(), error),
+            Err(payload) => {
+                let message = panic_message(payload.as_ref());
+                tracing::error!(panic = %message, "Arrow async creation panicked");
+                (
+                    ptr::null_mut(),
+                    CResult::message(&message, false, ZEROBUS_ERROR_PANIC),
+                )
+            }
+        };
+        invoke_create_stream_async_callback(callback, stream, result, user_data.get());
+    });
+}
+
+/// Recreates an Arrow stream and re-sends its unacknowledged batches.
+///
+/// The source must be closed. A source that imported C Data is rejected with
+/// non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not race this call with
+/// source ingestion or free. The source stays valid and the caller must free it.
+/// A failed recreate may already have re-sent batches; retrying can send them twice.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
+    sdk: *mut CZerobusSdk,
+    stream: *mut CArrowStream,
+    result: *mut CResult,
+) -> *mut CArrowStream {
+    ffi_guard(result, ptr::null_mut(), move || {
+        let sdk = match validate_sdk_ptr(sdk) {
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return ptr::null_mut();
+            }
+        };
+        let stream = match validate_arrow_stream_ptr(stream) {
+            Ok(stream) => stream,
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return ptr::null_mut();
+            }
+        };
+        if arrow_stream_has_ingested_c_data(stream) {
+            write_invalid_argument(
+                result,
+                "Cannot recreate an Arrow stream that imported C Data",
+                false,
+            );
+            return ptr::null_mut();
+        }
+        match RUNTIME.block_on(sdk.recreate_arrow_stream(stream)) {
+            Ok(stream) => {
+                write_success_result(result);
+                Arc::into_raw(Arc::new(stream)) as *mut CArrowStream
+            }
+            Err(err) => {
+                write_result(result, CResult::error(err));
+                ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Schedules Arrow stream recreation and re-sends unacknowledged batches.
+///
+/// The source must be closed. A source that imported C Data is rejected with
+/// non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not race scheduling with
+/// source ingestion or free. The source stays valid and the caller must free it.
+/// A failed recreate may already have re-sent batches; retrying can send them twice.
+/// Returns false without a callback on validation failure. Otherwise the callback
+/// runs once on an SDK thread, possibly before return. The SDK handle must be
+/// valid during this call; free must not race its start. Free does not cancel a
+/// pending recreate. The callback and its user data must remain valid until the
+/// callback runs.
+#[no_mangle]
+pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
+    sdk: *mut CZerobusSdk,
+    stream: *mut CArrowStream,
+    callback: CreateArrowStreamAsyncCallback,
+    user_data: *mut c_void,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        let sdk = match validate_sdk_ptr(sdk) {
+            Ok(()) => unsafe { clone_sdk_arc(sdk) },
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
+        let stream_ref = match validate_arrow_stream_ptr(stream) {
+            Ok(stream) => stream,
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
+        if arrow_stream_has_ingested_c_data(stream_ref) {
+            write_invalid_argument(
+                result,
+                "Cannot recreate an Arrow stream that imported C Data",
+                false,
+            );
+            return false;
+        }
+        let stream = unsafe { clone_arrow_stream_arc(stream) };
+        write_success_result(result);
+        spawn_arrow_create(
+            async move {
+                let new_stream = sdk
+                    .recreate_arrow_stream(&stream)
+                    .await
+                    .map_err(CResult::error)?;
+                Ok(Arc::new(new_stream))
+            },
+            callback,
+            user_data,
+        );
+        true
+    })
 }
