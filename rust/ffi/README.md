@@ -170,6 +170,81 @@ and federated auth. PAT is not supported for Arrow streams. With `eos`,
 `zerobus_sdk_create_persistent_stream_with_auth` accepts headers provider,
 OAuth, and PAT (with `pat-auth`), but not federated auth.
 
+For OAuth, pass a schema-only Arrow IPC stream and batches encoded as Arrow IPC
+streams with one record batch each. The schema must match the target table.
+This function reads the connection and credential environment variables, ingests
+all supplied batches, then flushes and closes the stream:
+
+```c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "zerobus.h"
+
+int ingest_arrow_batches(const uint8_t *schema_ipc, uintptr_t schema_len,
+                         const uint8_t *const *batches,
+                         const uintptr_t *batch_lens, uintptr_t batch_count) {
+    const char *endpoint = getenv("ZEROBUS_SERVER_ENDPOINT");
+    const char *workspace_url = getenv("DATABRICKS_WORKSPACE_URL");
+    const char *table_name = getenv("ZEROBUS_TABLE_NAME");
+    const char *client_id = getenv("DATABRICKS_CLIENT_ID");
+    const char *client_secret = getenv("DATABRICKS_CLIENT_SECRET");
+    if (!endpoint || !workspace_url || !table_name || !client_id || !client_secret) {
+        fprintf(stderr, "Set the Zerobus connection and credential environment variables.\n");
+        return 1;
+    }
+
+    CResult r = { .struct_size = sizeof(CResult) };
+    CZerobusSdk *sdk = zerobus_sdk_new(endpoint, workspace_url, &r);
+    if (!sdk) {
+        fprintf(stderr, "SDK creation failed: %s\n", r.error_message ? r.error_message : "unknown error");
+        zerobus_free_error_message(r.error_message);
+        return 1;
+    }
+
+    CStreamAuth auth = {0};
+    auth.struct_size = sizeof(auth);
+    auth.kind = CStreamAuthKind_OAUTH;
+    auth.client_id = client_id;
+    auth.client_secret = client_secret;
+    r = (CResult){ .struct_size = sizeof(CResult) };
+    CArrowStream *stream = zerobus_sdk_create_arrow_stream_with_auth(
+        sdk, table_name, schema_ipc, schema_len, &auth, NULL, &r);
+    if (!stream) {
+        fprintf(stderr, "Stream creation failed: %s\n", r.error_message ? r.error_message : "unknown error");
+        zerobus_free_error_message(r.error_message);
+        zerobus_sdk_free(sdk);
+        return 1;
+    }
+
+    int failed = 0;
+    for (uintptr_t i = 0; i < batch_count; i++) {
+        r = (CResult){ .struct_size = sizeof(CResult) };
+        if (zerobus_arrow_stream_ingest_batch(stream, batches[i], batch_lens[i], &r) < 0) {
+            fprintf(stderr, "Ingest failed: %s\n", r.error_message ? r.error_message : "unknown error");
+            zerobus_free_error_message(r.error_message);
+            failed = 1;
+            break;
+        }
+    }
+    r = (CResult){ .struct_size = sizeof(CResult) };
+    if (!zerobus_arrow_stream_flush(stream, &r)) {
+        fprintf(stderr, "Flush failed: %s\n", r.error_message ? r.error_message : "unknown error");
+        zerobus_free_error_message(r.error_message);
+        failed = 1;
+    }
+    r = (CResult){ .struct_size = sizeof(CResult) };
+    if (!zerobus_arrow_stream_close(stream, &r)) {
+        fprintf(stderr, "Close failed: %s\n", r.error_message ? r.error_message : "unknown error");
+        zerobus_free_error_message(r.error_message);
+        failed = 1;
+    }
+    zerobus_arrow_stream_free(stream);
+    zerobus_sdk_free(sdk);
+    return failed;
+}
+```
+
 A null federated `client_id` selects account federation. `cache_identity` is a
 stable, non-empty id for one logical federated identity. For account-level
 federation, streams on the same SDK that write the same table with the same id
