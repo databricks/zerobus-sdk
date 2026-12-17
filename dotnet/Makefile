@@ -87,4 +87,5 @@ examples: build
 	dotnet build examples/ProtoSingle -p:SkipNativeBuild=true
 	dotnet build examples/JsonPat -p:SkipNativeBuild=true
 	dotnet build examples/AvroBatch -p:SkipNativeBuild=true
+	dotnet build examples/JsonMultiplexed -p:SkipNativeBuild=true
 	@echo "✓ Examples built successfully"

@@ -47,6 +47,6 @@ public enum ZerobusErrorCode
     NativePanic = 19,
     /// <summary>The same headers provider was invoked concurrently.</summary>
     ConcurrentHeadersCallback = 20,
-    /// <summary>An acknowledgment callback called a blocking operation.</summary>
+    /// <summary>An SDK callback called a blocking operation.</summary>
     BlockingInAckCallback = 21,
 }
