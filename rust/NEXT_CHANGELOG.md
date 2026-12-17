@@ -60,8 +60,10 @@
   `producer/` token, the server uses the provider's token, because the provider
   value comes first in the header
   ([#1221](https://github.com/databricks/zerobus-sdk/issues/1221)). `build()`
-  also fails if a producer id is set and the application name is not ASCII. The
-  default `user-agent` is unchanged.
+  also fails if a producer id is set and the application name is not ASCII. A
+  `user-agent` from a headers provider must also be ASCII. The SDK cannot check
+  it, and the server drops a non-ASCII `user-agent`. The default `user-agent`
+  is unchanged.
 
 ### Bug Fixes
 

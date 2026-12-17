@@ -174,6 +174,8 @@ impl ZerobusSdkBuilder {
     /// [`ZerobusError::InvalidArgument`](crate::ZerobusError::InvalidArgument).
     /// `build` also fails if a producer id is set and the application name is
     /// not ASCII, because the server drops a non-ASCII `user-agent`.
+    /// A `user-agent` from a headers provider must also be ASCII. The SDK
+    /// cannot check it, and the server drops a non-ASCII `user-agent`.
     ///
     /// # Arguments
     ///
@@ -211,6 +213,8 @@ impl ZerobusSdkBuilder {
     /// `producer/` token, the server uses the provider's token, because the
     /// provider value comes first in the header
     /// ([#1221](https://github.com/databricks/zerobus-sdk/issues/1221)).
+    /// A `user-agent` from a headers provider must also be ASCII. The SDK
+    /// cannot check it, and the server drops a non-ASCII `user-agent`.
     ///
     /// # Arguments
     ///
@@ -231,6 +235,8 @@ impl ZerobusSdkBuilder {
     /// `<sdk_identifier>[ producer/<id>][ <application_name>]`.
     /// [`build`](Self::build) fails if a producer id is set and this value is
     /// not ASCII, because the server drops a non-ASCII `user-agent`.
+    /// A `user-agent` from a headers provider must also be ASCII. The SDK
+    /// cannot check it, and the server drops a non-ASCII `user-agent`.
     ///
     /// # Arguments
     ///
