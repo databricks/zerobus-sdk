@@ -3,7 +3,7 @@
 use crate::arrow_c_data::{CArrowArray, CArrowSchema};
 use crate::common::*;
 use crate::federated::{federated_auth, CallbackIdpTokenSupplier, IdpTokenSupplierCallback};
-use crate::stream::clone_sdk_arc;
+use crate::stream::{clone_sdk_arc, StreamCreateAuth};
 use arrow_ipc::{reader::StreamReader, writer::StreamWriter};
 use bytes::Bytes;
 use databricks_zerobus_ingest_sdk::internal::arrow_c_data::{
@@ -14,8 +14,8 @@ use databricks_zerobus_ingest_sdk::internal::{
     mark_arrow_stream_c_data_ingested,
 };
 use databricks_zerobus_ingest_sdk::{
-    ArrowCompression, ArrowDictionaryHandling, HeadersProvider, RecordBatch, StreamBuilder,
-    ZerobusArrowStream, ZerobusError, ZerobusResult,
+    ArrowCompression, ArrowDictionaryHandling, ArrowSchema, HeadersProvider, RecordBatch,
+    StreamBuilder, ZerobusArrowStream, ZerobusError, ZerobusResult, ZerobusSdk,
 };
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -316,6 +316,22 @@ pub(crate) fn apply_c_arrow_stream_options<'a>(
         .compression(c_to_compression(c.ipc_compression)?)
         .dictionary_handling(c_to_dictionary_handling(c.dictionary_handling)?)
         .stream_paused_max_wait_time_ms(c_to_stream_paused_ms(c)))
+}
+
+pub(crate) async fn build_arrow_stream_from_parts(
+    sdk_ref: &ZerobusSdk,
+    table_name: String,
+    schema: Arc<ArrowSchema>,
+    auth: StreamCreateAuth,
+    options: Option<&CArrowStreamConfigurationOptions>,
+) -> ZerobusResult<ZerobusArrowStream> {
+    let mut builder = auth
+        .apply_to_builder(sdk_ref.stream_builder().table(table_name))
+        .arrow(schema);
+    if let Some(options) = options {
+        builder = apply_c_arrow_stream_options(builder, options)?;
+    }
+    builder.build_arrow().await
 }
 
 // ---- Arrow FFI functions ----

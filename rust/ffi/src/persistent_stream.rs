@@ -14,7 +14,7 @@
 //! `ZEROBUS_EOS` before including `zerobus.h` to declare these items.
 
 use crate::common::*;
-use crate::stream::{clone_sdk_arc, StreamAuthOwner, StreamCreateAuth};
+use crate::stream::{begin_stream_auth, clone_sdk_arc, StreamAuthOwner, StreamCreateAuth};
 use databricks_zerobus_ingest_sdk::{
     EncodedRecord, HeadersProvider, OffsetId, PersistentStream, PersistentStreamBuilder,
     ZerobusError, ZerobusResult, ZerobusSdk,
@@ -301,28 +301,13 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
     let auth_is_null = auth.is_null();
     let auth = unsafe { StreamAuthOwner::read(auth) };
     ffi_guard(result, ptr::null_mut(), move || {
-        let mut auth_owner = match auth {
-            Ok(auth) => auth,
-            Err(msg) => {
-                write_error_code(result, msg, false, input_error_code(auth_is_null));
-                return ptr::null_mut();
-            }
-        };
-        // Checked before the fields, so any FEDERATED auth gets this error.
-        if auth_owner.0.kind == CStreamAuthKind::FEDERATED {
-            write_invalid_argument(
-                result,
-                "federated auth is not supported for persistent streams",
-                false,
-            );
+        let Some((auth_owner, auth)) = (unsafe {
+            begin_stream_auth(auth, auth_is_null, result, |auth| {
+                (auth.kind == CStreamAuthKind::FEDERATED)
+                    .then_some("federated auth is not supported for persistent streams")
+            })
+        }) else {
             return ptr::null_mut();
-        }
-        let auth = match unsafe { auth_owner.prepare_auth() } {
-            Ok(auth) => auth,
-            Err(err) => {
-                write_result(result, err);
-                return ptr::null_mut();
-            }
         };
         let auth = match auth {
             StreamCreateAuth::OAuth {

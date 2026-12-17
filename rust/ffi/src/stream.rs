@@ -1,7 +1,7 @@
 //! Stream creation and record ingestion FFI surface.
 
 use crate::arrow::{
-    apply_c_arrow_stream_options, ipc_bytes_to_schema, read_arrow_stream_configuration_options,
+    build_arrow_stream_from_parts, ipc_bytes_to_schema, read_arrow_stream_configuration_options,
     CArrowStream, CArrowStreamConfigurationOptions,
 };
 use crate::common::*;
@@ -2681,28 +2681,17 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
     let auth_is_null = auth.is_null();
     let auth = unsafe { StreamAuthOwner::read(auth) };
     ffi_guard(result, ptr::null_mut(), move || {
-        let mut auth_owner = match auth {
-            Ok(auth) => auth,
-            Err(msg) => {
-                write_error_code(result, msg, false, input_error_code(auth_is_null));
-                return ptr::null_mut();
-            }
-        };
-        #[cfg(feature = "pat-auth")]
-        if auth_owner.0.kind == CStreamAuthKind::PAT {
-            write_invalid_argument(
-                result,
-                "CStreamAuthKind_PAT is not supported for Arrow streams",
-                false,
-            );
+        let Some((auth_owner, auth)) = (unsafe {
+            begin_stream_auth(auth, auth_is_null, result, |auth| {
+                #[cfg(feature = "pat-auth")]
+                if auth.kind == CStreamAuthKind::PAT {
+                    return Some("CStreamAuthKind_PAT is not supported for Arrow streams");
+                }
+                let _ = auth;
+                None
+            })
+        }) else {
             return ptr::null_mut();
-        }
-        let auth = match unsafe { auth_owner.prepare_auth() } {
-            Ok(auth) => auth,
-            Err(err) => {
-                write_result(result, err);
-                return ptr::null_mut();
-            }
         };
         let sdk_ref = match validate_sdk_ptr(sdk) {
             Ok(()) => unsafe { clone_sdk_arc(sdk) },
@@ -2730,13 +2719,15 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_auth(
                 unsafe { std::slice::from_raw_parts(schema_ipc_bytes, schema_ipc_len) };
             let schema = ipc_bytes_to_schema(schema_bytes).map_err(CResult::error)?;
             drop(auth_owner);
-            let mut builder = auth
-                .apply_to_builder(sdk_ref.stream_builder().table(table_name))
-                .arrow(schema);
-            if let Some(options) = arrow_options.as_ref() {
-                builder = apply_c_arrow_stream_options(builder, options).map_err(CResult::error)?;
-            }
-            let stream = builder.build_arrow().await.map_err(CResult::error)?;
+            let stream = build_arrow_stream_from_parts(
+                &sdk_ref,
+                table_name,
+                schema,
+                auth,
+                arrow_options.as_ref(),
+            )
+            .await
+            .map_err(CResult::error)?;
             Ok::<*mut CArrowStream, CResult>(Box::into_raw(Box::new(stream)) as *mut CArrowStream)
         });
         match res {
