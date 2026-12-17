@@ -1,6 +1,6 @@
 # NEXT CHANGELOG
 
-## Release v3.4.0
+## Release v4.0.0
 
 ### Major Changes
 
@@ -174,6 +174,30 @@
   part of the public API.
 
 ### Breaking Changes
+
+- Ingest after the caller starts `close()` returns the non-retryable
+  `InvalidStateError`, not a retryable closed-stream error. Create a new stream instead
+  of retrying on the closed one.
+- Ingest after a background terminal failure returns the recorded cause with its gRPC
+  status, through the same terminal error that `flush()` and `wait_for_offset()` report
+  (usually `StreamClosedError` with the gRPC status), instead of a synthetic retryable
+  closed-stream error. Causes such as `PermissionDenied`, `InvalidArgument`, and
+  `InvalidSchema` are non-retryable, so code relying on `is_retryable()` may now stop
+  retrying. Address the cause and recreate the stream when appropriate; the error
+  describes the stream, not the rejected input.
+- Stream closed by a retryable transport or server failure: once `is_closed()` is true,
+  the SDK has stopped recovering, and every ingest returns the stored cause. Recreate
+  the stream (for example with `recreate_stream`) and retry there. For a
+  `PersistentStream`, `resume()` its saved `stream_id` instead and replay only the
+  records above the resumed stream's `resume_watermark()`.
+- On a closed or failed gRPC stream, `ingest_records_offset(vec![])` now returns an
+  error rather than `Ok(None)`. Handle the error even for an empty batch. Also, a
+  closed-stream error now takes precedence over payload type or size errors; validate
+  the payload separately if those errors are needed after closure.
+- A gRPC capacity wait interrupted by terminal shutdown now returns the terminal
+  cause rather than a detailed synthetic message. The table, `max_inflight_requests`,
+  and cause remain in the warning log. Move any message-parsing diagnostics to logs
+  and handle the returned typed error instead.
 
 ### Deprecations
 

@@ -49,10 +49,10 @@ export async function ingestWithRecovery(
                 await current.flush(); // resolves only once every record is durable
                 return;
             } catch (error) {
-                // A failed stream reports a later ingest as a generic retryable error;
-                // flush() surfaces the real cause. Only unmask a retryable ingest error — a
-                // terminal one must not go through flush(), or a flush timeout would relabel
-                // it retryable.
+                // On a failed stream a later ingest rejects with the stream's stored cause,
+                // the same error flush() returns. flush() stays only as a fallback that
+                // confirms a retryable ingest error; a terminal one must not go through
+                // flush(), or a flush timeout would relabel it retryable.
                 const cause =
                     (error as ZerobusSdkError).isRetryable && i < records.length
                         ? await current.flush().then(() => error, (flushError) => flushError)

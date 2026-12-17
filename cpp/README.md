@@ -379,8 +379,10 @@ linked above for the rest of the producer setup.
 try {
   stream.ingest_json_record(record);
 } catch (const zerobus::ZerobusException& e) {
-  if (e.is_retryable()) { /* transient: back off and retry */ }
-  else { /* permanent failure: log and drop */ }
+  // Once the stream has failed, every later ingest throws its stored cause,
+  // retryable or not, so this record may not be at fault. get_unacked_records()
+  // throws while the stream is active; if it succeeds, re-ingest those records
+  // and this one on a new stream instead of retrying or dropping here.
 }
 ```
 

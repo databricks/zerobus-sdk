@@ -77,7 +77,15 @@
   `zerobus_sdk_recreate_stream[_async]` now returns the replacement stream's real error
   instead of a generic retryable "Stream closed" error, so a terminal cause has
   `CResult.is_retryable == false`.
-
+- Ingest on a closed stream now reports the core's classification: ingest after the
+  caller's close is non-retryable, while a stream closed by a transport or terminal
+  failure reports the real cause with the retryability of that cause's gRPC status
+  (the same error flush and wait-for-offset return). Previously ingest returned a
+  synthetic retryable closed-stream error in both cases. Empty batches never reach
+  the core — the FFI short-circuits them — so the core's empty-batch closed-stream
+  change does not apply. No ABI change.
+  Migration: ingest on a failed stream can now report a non-retryable cause such as
+  `PermissionDenied`; stop retrying it and recreate the stream instead.
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.

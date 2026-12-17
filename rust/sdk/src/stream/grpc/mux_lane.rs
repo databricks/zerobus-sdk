@@ -25,14 +25,14 @@ impl MuxLane for ZerobusStream {
     }
 
     fn signal_shutdown(&self) {
-        self.is_closed.store(true, Ordering::Relaxed);
+        self.is_closed.store(true, Ordering::Release);
         self.terminal_token.cancel();
         self.cancellation_token.cancel();
     }
 
     async fn terminal_cause(&self) -> Option<ZerobusError> {
         self.terminal_token.cancelled().await;
-        self.server_error_rx.borrow().clone()
+        self.terminal_error.get().cloned()
     }
 
     async fn reserve_slot(&self) -> ZerobusResult<Self::Reservation> {
@@ -69,17 +69,11 @@ impl MuxLane for ZerobusStream {
             return result.as_ref().err().cloned();
         }
         let task_error = ZerobusStream::shutdown_supervisor(self).await;
-        // The supervisor publishes the final error before cancelling this
-        // token. A clean shutdown's transient watch error must not be promoted
-        // to a terminal cause.
-        let lane_error = if self.terminal_token.is_cancelled() {
-            self.server_error_rx.borrow().clone()
-        } else {
-            None
-        };
+        // Only the write-once terminal error survives a clean shutdown.
+        let lane_error = self.terminal_error.get().cloned();
         let result = lane_error.or(task_error).map_or(Ok(()), Err);
         self.supervisor_shutdown_result = Some(result.clone());
-        self.is_closed.store(true, Ordering::Relaxed);
+        self.is_closed.store(true, Ordering::Release);
         self.terminal_token.cancel();
         result.err()
     }

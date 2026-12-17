@@ -45,7 +45,15 @@
 - Behavior change (no API change): `flush()` and `wait_for_offset()` on a failing stream now
   return the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause has `is_retryable() == false`.
-
+- Ingest on a stream already failed by a terminal error now throws the real cause with
+  the correct `is_retryable()`, the same `ZerobusException` `flush()`/`wait_for_offset()`
+  throw, instead of a synthetic retryable "Stream is closed" error. Ingest after a
+  *failed* `close()`, which keeps the handle for recovery, now throws a non-retryable
+  `ZerobusException` instead of a retryable one; after a successful `close()` or a
+  move, ingest still throws the non-retryable `ZerobusException("Stream has been
+  closed")` before reaching the core. Empty batches are still a no-op returning -1.
+  Migration: ingest on a failed stream can now throw a non-retryable cause such as
+  `PermissionDenied`; stop retrying it and recreate the stream instead.
 - Behavior change (no API change): `Stream::close()` now throws `ZerobusException` with
   the stream's terminal error when a stream failure, such as a dropped connection with
   `recovery = false`, closed the stream while records were still unacknowledged. It

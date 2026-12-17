@@ -188,9 +188,9 @@ describe('ingestWithRecovery against a mock gRPC server', () => {
         }
     });
 
-    it('unmasks a terminal cause behind a generic retryable error', { timeout: 15_000 }, async () => {
-        // Fail the stream terminally first, so the helper's first ingest hits check_open's
-        // generic retryable error and must flush() to recover the real terminal cause.
+    it('a later ingest on a failed stream rejects with its terminal cause', { timeout: 15_000 }, async () => {
+        // Fail the stream terminally first. The helper's first ingest then rejects with the
+        // stored terminal cause (non-retryable) and throws without reaching flush().
         const mock = await startMock(() => () => ({ fail: '3' }));
         try {
             const { sdk, stream } = await newStream(mock);

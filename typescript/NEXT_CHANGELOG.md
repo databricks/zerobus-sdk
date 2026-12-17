@@ -27,9 +27,10 @@
   `isRetryable` is `true` for a transient failure and `false` for a terminal one, such as an
   authentication or invalid-argument error. It is `undefined` only for errors the binding raises
   before the call reaches the core (argument and payload-shape checks, or a stream that `close()`
-  already released). Once a stream has failed, a later ingest on it also rejects with
-  `isRetryable: true`, so recover with `recreateStream()` rather than repeating the call on that
-  stream. A flush timeout can also leave the stream active; do not treat records as confirmed,
+  already released). Once a stream has failed, a later ingest on it rejects with that
+  failure's error and its `isRetryable`, so don't repeat the call on that stream: after a
+  transient failure, recover with `recreateStream()`; after a terminal one, fix the cause
+  first. A flush timeout can also leave the stream active; do not treat records as confirmed,
   and see the README for recovery. Behavior change: cold-method errors from direct native
   `index.js` imports now carry a `ZBRETRYABLE:<0|1> ` prefix. Import from the package entry point
   for clean messages and `isRetryable`, or accept the marker in direct imports.
@@ -103,6 +104,15 @@
   rejected. If your code calls `close()` after handling the stream's failure, expect
   `close()` to reject with that failure once, and make sure other cleanup still runs when
   it rejects ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
+- `ingestRecordsOffset([])` and `ingestRecords([])` on a stream the SDK has closed or
+  that failed in the background now reject, like non-empty batches do. They previously
+  resolved to `null` for an empty batch even on such a stream. On an open stream an
+  empty batch still resolves to `null`.
+  Migration: handle the rejection even for an empty batch; on a closed stream, recreate
+  the stream and retry there.
+- Once a stream has failed, a later ingest on it rejects with that failure's own error,
+  such as `PermissionDenied`, instead of a generic closed-stream error. Recover a
+  transient failure with `recreateStream()`; fix the cause of a terminal one first.
 
 ### Documentation
 

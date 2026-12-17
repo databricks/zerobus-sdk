@@ -23,7 +23,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
@@ -135,12 +135,18 @@ pub struct ZerobusStream {
     failed_records: Arc<RwLock<Vec<crate::EncodedBatch>>>,
     /// Flag indicating if the stream has been closed.
     is_closed: Arc<AtomicBool>,
+    /// Set when the caller starts closing the stream.
+    user_closed: AtomicBool,
+    /// Wakes capacity waiters when user close starts.
+    user_close_token: CancellationToken,
     /// Sync mutex to ensure that offset generation and record ingestion happen atomically.
     sync_mutex: Arc<tokio::sync::Mutex<()>>,
     /// Persistent signal that wakes capacity waiters when the stream becomes terminal.
     terminal_token: CancellationToken,
     /// Watch channel for last error received from the server.
     server_error_rx: tokio::sync::watch::Receiver<Option<ZerobusError>>,
+    /// Final supervisor error, protected from later transient watch updates.
+    terminal_error: Arc<OnceLock<ZerobusError>>,
     /// Cancellation token to signal receiver and sender tasks to abort. It is sent either when stream is closed or dropped.
     cancellation_token: CancellationToken,
     /// Callback handler task that executes callbacks in a separate thread.
@@ -276,6 +282,7 @@ impl ZerobusStream {
         let logical_offset_id_generator = OffsetIdGenerator::default();
 
         let (server_error_tx, server_error_rx) = tokio::sync::watch::channel(None);
+        let terminal_error = Arc::new(OnceLock::new());
         let cancellation_token = CancellationToken::new();
         let terminal_token = CancellationToken::new();
         let callback_cancellation_token = CancellationToken::new();
@@ -304,6 +311,7 @@ impl ZerobusStream {
             Arc::clone(&is_closed),
             Arc::clone(&sync_mutex),
             terminal_token.clone(),
+            Arc::clone(&terminal_error),
             Arc::clone(&failed_records),
             stream_init_result_tx,
             server_error_tx,
@@ -363,9 +371,12 @@ impl ZerobusStream {
             _logical_last_received_offset_id_rx,
             failed_records,
             is_closed,
+            user_closed: AtomicBool::new(false),
+            user_close_token: CancellationToken::new(),
             sync_mutex,
             terminal_token,
             server_error_rx,
+            terminal_error,
             cancellation_token,
             callback_handler_task,
             callback_cancellation_token,
@@ -402,7 +413,7 @@ impl ZerobusStream {
 
 impl Drop for ZerobusStream {
     fn drop(&mut self) {
-        self.is_closed.store(true, Ordering::Relaxed);
+        self.is_closed.store(true, Ordering::Release);
         self.terminal_token.cancel();
         self.cancellation_token.cancel();
         self.supervisor_task.abort();

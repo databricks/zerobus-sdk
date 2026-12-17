@@ -88,7 +88,9 @@ pub enum ZerobusError {
     /// Returned when the specified Unity Catalog token is invalid.
     #[error("Specified UC token is in invalid format: {0}.")]
     InvalidUCTokenError(String),
-    /// Returned when the stream is closed.
+    /// Returned when the stream is closed, usually by a transport or server
+    /// failure; retryability follows the carried gRPC status. Ingest after the
+    /// caller's `close()` returns [`ZerobusError::InvalidStateError`] instead.
     #[error("Stream is closed: {0}")]
     StreamClosedError(GrpcStatus),
     /// Returned when the client provided an invalid argument.
@@ -375,6 +377,17 @@ pub(crate) fn should_retry_initial_connection(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn closed_stream_retryability_depends_on_cause() {
+        let user_close = ZerobusError::InvalidStateError("Stream is closed".into());
+        assert!(!user_close.is_retryable());
+        assert!(ZerobusError::StreamClosedError(GrpcStatus::unavailable("lost")).is_retryable());
+        assert!(
+            !ZerobusError::StreamClosedError(GrpcStatus::permission_denied("denied"))
+                .is_retryable()
+        );
+    }
 
     #[test]
     fn initial_connection_auth_retry_is_one_shot() {

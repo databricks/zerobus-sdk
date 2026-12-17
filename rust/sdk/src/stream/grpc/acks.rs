@@ -16,9 +16,8 @@ use crate::{EncodedBatch, EncodedRecord, OffsetId, ZerobusError, ZerobusResult};
 impl ZerobusStream {
     /// Once a stream has opened, a later stream-creation failure belongs to a
     /// recovery attempt. Preserve its status while presenting it through the
-    /// established stream-operation error variant. The raw terminal cause stays
-    /// in `server_error_rx` for mux poisoning and internal diagnostics.
-    fn normalize_wait_error(error: ZerobusError) -> ZerobusError {
+    /// established stream-operation error variant.
+    pub(super) fn normalize_wait_error(error: ZerobusError) -> ZerobusError {
         match error {
             ZerobusError::CreateStreamError(status) => ZerobusError::StreamClosedError(status),
             error => error,
@@ -26,9 +25,9 @@ impl ZerobusStream {
     }
 
     /// The terminal cause the supervisor published once this stream has failed, or `None`
-    /// while it is still open. `recreate_stream` uses this to surface the replacement's real
-    /// failure when a replay enqueue is masked by the generic retryable `StreamClosedError`
-    /// that `check_open` returns on a closed stream.
+    /// while it is still open. `recreate_stream` prefers this over a replay enqueue's own
+    /// error, as a guard so the caller sees the replacement's true (possibly terminal)
+    /// verdict when the enqueue races the replacement's failure.
     ///
     /// `is_closed` becomes visible before the cause is published, so this waits for
     /// `terminal_token` (which every path cancels immediately after setting `is_closed`, with
