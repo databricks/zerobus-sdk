@@ -64,12 +64,12 @@
   the application or component that writes the data. The SDK sends it as a
   `producer/<id>` token in the `user-agent` header, after the SDK prefix and
   before the application name. `zerobus_sdk_builder_build` fails if the id is
-  longer than 128 bytes, holds a byte outside ASCII letters, digits and
-  ``!#$%&'*+-.^_`|~/``, or is not valid UTF-8. It also fails if a producer id is
-  set and the application name is not ASCII. A `user-agent` from a headers
-  provider must also be ASCII. The SDK cannot check it, and the server drops a
-  non-ASCII `user-agent`. A blank value means no producer id, and the last call
-  wins. A null value is a no-op and keeps the earlier id.
+  not valid UTF-8, or if after trimming it is longer than 128 bytes or holds a
+  byte outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. It also fails if
+  a producer id is set and the application name is not ASCII. A `user-agent`
+  from a headers provider must also be ASCII. The SDK cannot check it, and the
+  server drops a non-ASCII `user-agent`. A blank value means no producer id, and
+  the last call wins. A null value is a no-op and keeps the earlier id.
 
 ### Bug Fixes
 
