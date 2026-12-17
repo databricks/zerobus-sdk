@@ -103,6 +103,13 @@
   is additive and byte-identical with or without the feature. Building with
   the feature raises the toolchain floor to Rust 1.88 (apache-avro). Query
   `ZEROBUS_FEATURE_AVRO` via `zerobus_ffi_features` to detect availability.
+- Added asynchronous Arrow stream creation with `CStreamAuth`, IPC and C Data
+  ingestion, offset waits, flush, close, and unacknowledged-batch snapshots.
+  Sequential Arrow ingests, flushes and closes are admitted in call order across
+  the synchronous and asynchronous APIs.
+
+- Added synchronous and asynchronous Arrow stream recreation, replaying
+  unacknowledged batches. Freeing the source cancels pending asynchronous recreation.
 
 ### Bug Fixes
 
@@ -188,6 +195,8 @@
   SDK's record enums are now `#[non_exhaustive]`
   ([#909](https://github.com/databricks/zerobus-sdk/issues/909)). No record type
   reaches this path today. No ABI change; `zerobus.h` is unchanged.
+
+- Arrow calls retain their stream for the duration of each operation.
 
 ### Behavior Changes
 

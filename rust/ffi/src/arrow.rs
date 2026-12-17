@@ -3,15 +3,18 @@
 use crate::arrow_c_data::{CArrowArray, CArrowSchema};
 use crate::common::*;
 use crate::federated::{federated_auth, CallbackIdpTokenSupplier, IdpTokenSupplierCallback};
-use crate::stream::{clone_sdk_arc, StreamCreateAuth};
+use crate::stream::{
+    clone_sdk_arc, invoke_bool_async_callback, invoke_offset_async_callback, SendPtr,
+    StreamCreateAuth,
+};
 use arrow_ipc::{reader::StreamReader, writer::StreamWriter};
 use bytes::Bytes;
 use databricks_zerobus_ingest_sdk::internal::arrow_c_data::{
     import_c_data_record_batch, FFI_ArrowArray, FFI_ArrowSchema,
 };
 use databricks_zerobus_ingest_sdk::internal::{
-    abort_arrow_stream_and_wait, arrow_stream_has_ingested_c_data,
-    mark_arrow_stream_c_data_ingested,
+    abort_arrow_stream_and_wait, arrow_stream_has_ingested_c_data, close_arrow_stream_ordered,
+    flush_arrow_stream_ordered, mark_arrow_stream_c_data_ingested,
 };
 use databricks_zerobus_ingest_sdk::{
     ArrowCompression, ArrowDictionaryHandling, ArrowSchema, HeadersProvider, RecordBatch,
@@ -20,9 +23,11 @@ use databricks_zerobus_ingest_sdk::{
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::thread;
 use std::time::Duration;
+use tokio::sync::Notify;
 use tracing::{error, warn};
 
 // ============================================================================
@@ -33,8 +38,7 @@ const ARROW_STREAM_SHUTDOWN_WARNING_AFTER: Duration = Duration::from_secs(30);
 
 /// Opaque handle for an Arrow Flight stream.
 ///
-/// FFI pointers are `Box<ZerobusArrowStream>` addresses cast to this type.
-/// Creation, validation, test-hook casts, and `Box::from_raw` must stay coupled.
+/// FFI pointers hold one strong reference to an internal Arrow stream handle.
 #[repr(C)]
 pub struct CArrowStream {
     _private: [u8; 0],
@@ -249,24 +253,177 @@ pub struct CArrowBatchArray {
     pub count: usize,
 }
 
+/// One-shot callback for an asynchronously created Arrow stream.
+/// `result` is valid only during the callback. The recipient owns a successful stream.
+/// Runs on an SDK runtime thread; it must not unwind or call blocking FFI operations,
+/// except `zerobus_arrow_stream_free` as documented.
+pub type CreateArrowStreamAsyncCallback = extern "C" fn(
+    stream: *mut CArrowStream,
+    result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+);
+
+/// One-shot callback for an unacknowledged batch snapshot.
+/// The recipient owns `batches` and must free it with `zerobus_arrow_free_batch_array`.
+/// `result` is valid only during the callback. Runs on an SDK runtime thread;
+/// it must not unwind or call blocking FFI operations other than stream free.
+pub type ArrowBatchArrayAsyncCallback = extern "C" fn(
+    batches: CArrowBatchArray,
+    result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+);
+
 // ---- Arrow pointer validation helpers ----
 
-fn validate_arrow_stream_ptr<'a>(
-    stream: *mut CArrowStream,
-) -> Result<&'a ZerobusArrowStream, &'static str> {
-    if stream.is_null() {
-        return Err("Arrow stream pointer is null");
-    }
-    unsafe { Ok(&*(stream as *const ZerobusArrowStream)) }
+// The core stream is first so test hooks can inspect it through the opaque pointer.
+#[repr(C)]
+pub(crate) struct FfiArrowStream {
+    stream: ZerobusArrowStream,
+    async_state: Arc<ArrowAsyncData>,
 }
 
-fn validate_arrow_stream_ptr_mut<'a>(
+impl std::ops::Deref for FfiArrowStream {
+    type Target = ZerobusArrowStream;
+    fn deref(&self) -> &Self::Target {
+        &self.stream
+    }
+}
+
+pub(crate) fn arrow_stream_into_raw(stream: ZerobusArrowStream) -> *mut CArrowStream {
+    Arc::into_raw(Arc::new(FfiArrowStream {
+        stream,
+        async_state: Arc::new(ArrowAsyncData::default()),
+    })) as *mut CArrowStream
+}
+
+/// The handle must remain valid while this function acquires its reference.
+pub(crate) fn validate_arrow_stream_ptr(
     stream: *mut CArrowStream,
-) -> Result<&'a mut ZerobusArrowStream, &'static str> {
+) -> Result<Arc<FfiArrowStream>, &'static str> {
     if stream.is_null() {
         return Err("Arrow stream pointer is null");
     }
-    unsafe { Ok(&mut *(stream as *mut ZerobusArrowStream)) }
+    let stream = stream as *const FfiArrowStream;
+    // SAFETY: this is a live Arc handle, synchronized against free by the caller.
+    unsafe {
+        Arc::increment_strong_count(stream);
+        Ok(Arc::from_raw(stream))
+    }
+}
+
+#[derive(Default)]
+struct ArrowAsyncData {
+    count: AtomicUsize,
+    idle: Notify,
+    cancel: tokio::sync::watch::Sender<bool>,
+    recreate_cancel: tokio::sync::watch::Sender<bool>,
+    next_ticket: AtomicU64,
+    serving_ticket: AtomicU64,
+    stopped: AtomicBool,
+    admission: Notify,
+}
+
+struct AdmissionTicket {
+    state: Arc<ArrowAsyncData>,
+    number: u64,
+    acquired: bool,
+    done: bool,
+}
+
+impl AdmissionTicket {
+    fn new(stream: &FfiArrowStream) -> Self {
+        let state = Arc::clone(&stream.async_state);
+        let number = state.next_ticket.fetch_add(1, Ordering::Relaxed);
+        Self {
+            state,
+            number,
+            acquired: false,
+            done: false,
+        }
+    }
+
+    async fn wait(&mut self) -> bool {
+        loop {
+            let notified = self.state.admission.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.state.stopped.load(Ordering::Acquire) {
+                self.done = true;
+                return false;
+            }
+            if self.state.serving_ticket.load(Ordering::Acquire) == self.number {
+                self.acquired = true;
+                return true;
+            }
+            notified.await;
+        }
+    }
+}
+
+impl Drop for AdmissionTicket {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        if self.acquired {
+            self.state.serving_ticket.fetch_add(1, Ordering::Release);
+        } else {
+            // A task that disappears before admission cannot strand later tickets.
+            self.state.stopped.store(true, Ordering::Release);
+        }
+        self.state.admission.notify_waiters();
+    }
+}
+
+fn cancelled_arrow_result() -> CResult {
+    CResult::message("Arrow stream was freed", false, ZEROBUS_ERROR_STREAM_CLOSED)
+}
+
+async fn wait_for_cancellation(state: &ArrowAsyncData) {
+    let mut cancel = state.cancel.subscribe();
+    if !*cancel.borrow_and_update() {
+        let _ = cancel.changed().await;
+    }
+}
+
+pub(crate) struct ArrowAsyncDataGuard(Arc<ArrowAsyncData>);
+
+impl Drop for ArrowAsyncDataGuard {
+    fn drop(&mut self) {
+        if self.0.count.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.idle.notify_waiters();
+        }
+    }
+}
+
+pub(crate) fn recreate_cancellation(stream: &FfiArrowStream) -> tokio::sync::watch::Receiver<bool> {
+    stream.async_state.recreate_cancel.subscribe()
+}
+
+pub(crate) fn track_async_data(stream: &Arc<FfiArrowStream>) -> ArrowAsyncDataGuard {
+    let state = Arc::clone(&stream.async_state);
+    state.count.fetch_add(1, Ordering::Relaxed);
+    ArrowAsyncDataGuard(state)
+}
+
+async fn wait_for_async_data(data: &ArrowAsyncData) {
+    loop {
+        let notified = data.idle.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if data.count.load(Ordering::Acquire) == 0 {
+            break;
+        }
+        if tokio::time::timeout(ARROW_STREAM_SHUTDOWN_WARNING_AFTER, notified)
+            .await
+            .is_err()
+        {
+            warn!(
+                threshold_seconds = ARROW_STREAM_SHUTDOWN_WARNING_AFTER.as_secs(),
+                "Arrow stream async buffer shutdown is still running; continuing to wait"
+            );
+        }
+    }
 }
 
 // ---- Arrow IPC helpers ----
@@ -401,8 +558,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream(
 
             let stream = builder.build_arrow().await.map_err(CResult::error)?;
 
-            let boxed = Box::new(stream);
-            Ok::<*mut CArrowStream, CResult>(Box::into_raw(boxed) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, CResult>(arrow_stream_into_raw(stream))
         });
 
         match res {
@@ -498,8 +654,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_headers_provider(
 
             let stream = builder.build_arrow().await.map_err(CResult::error)?;
 
-            let boxed = Box::new(stream);
-            Ok::<*mut CArrowStream, CResult>(Box::into_raw(boxed) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, CResult>(arrow_stream_into_raw(stream))
         });
 
         match res {
@@ -588,7 +743,7 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
 
             // Keep the typed error so a transient IdP failure stays retryable.
             let stream = builder.build_arrow().await.map_err(CResult::error)?;
-            Ok::<*mut CArrowStream, CResult>(Box::into_raw(Box::new(stream)) as *mut CArrowStream)
+            Ok::<*mut CArrowStream, CResult>(arrow_stream_into_raw(stream))
         });
 
         match res {
@@ -604,12 +759,13 @@ pub extern "C" fn zerobus_sdk_create_arrow_stream_with_federated_token(
     })
 }
 
-fn abort_and_drop_arrow_stream(stream: Box<ZerobusArrowStream>) {
+fn abort_and_drop_arrow_stream(stream: Arc<FfiArrowStream>) {
     let mut stream = Some(stream);
     let shutdown = catch_unwind(AssertUnwindSafe(|| {
         let stream_ref = stream
             .as_ref()
             .expect("Arrow stream must remain owned during shutdown");
+        RUNTIME.block_on(wait_for_async_data(&stream_ref.async_state));
         RUNTIME.block_on(async {
             let shutdown = abort_arrow_stream_and_wait(stream_ref);
             tokio::pin!(shutdown);
@@ -623,6 +779,9 @@ fn abort_and_drop_arrow_stream(stream: Box<ZerobusArrowStream>) {
                 );
             }
         });
+        RUNTIME.block_on(wait_for_async_data(&stream_ref.async_state));
+        // An ingest admitted before cancellation may have raced the first drain.
+        RUNTIME.block_on(abort_arrow_stream_and_wait(stream_ref));
         drop(
             stream
                 .take()
@@ -636,7 +795,7 @@ fn abort_and_drop_arrow_stream(stream: Box<ZerobusArrowStream>) {
     }
 }
 
-fn abort_and_drop_arrow_stream_on_thread(stream: Box<ZerobusArrowStream>) {
+fn abort_and_drop_arrow_stream_on_thread(stream: Arc<FfiArrowStream>) {
     let stream_slot = Arc::new(StdMutex::new(Some(stream)));
     let worker_slot = Arc::clone(&stream_slot);
     let worker = thread::Builder::new()
@@ -673,13 +832,13 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Box<ZerobusArrowStream>) {
 ///
 /// IPC-only streams preserve best-effort, nonblocking destruction. Once a stream accepts an
 /// Arrow C Data batch, this call instead blocks until background shutdown completes, every Flight
-/// request body reaches EOF or is dropped, and all retained foreign owners are released. If that
-/// shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while continuing to
-/// wait; it does not return on a timeout.
-/// When the calling restrictions below are respected, no Arrow C Data release callback for that
-/// stream can run after this function returns. During required C Data shutdown, an internal
-/// shutdown panic, a required helper-thread spawn failure, or a helper-thread panic terminates the
-/// process rather than returning without that guarantee.
+/// request body reaches EOF or is dropped, and this stream releases its retained foreign owners.
+/// If shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while continuing
+/// to wait; it does not return on a timeout. When the restrictions below are respected, no C Data
+/// release callback for that stream runs after this function returns, except for batches shared
+/// with a recreated stream. During required C Data shutdown, an internal shutdown panic, a required
+/// helper-thread spawn failure, or a helper-thread panic terminates the process instead of returning
+/// without that guarantee.
 ///
 /// Do not call this function from the only thread, event loop, or runtime lock that a release
 /// callback needs in order to complete. For example, a caller must not hold the Python GIL if a
@@ -687,21 +846,26 @@ fn abort_and_drop_arrow_stream_on_thread(stream: Box<ZerobusArrowStream>) {
 /// callback. Offload this synchronous function to a blocking or OS thread, release any required
 /// runtime locks, and continue servicing the event loop until the call completes.
 ///
-/// Do not race this function with another operation on the same stream handle. After C Data import,
-/// freeing this same stream reentrantly from one of its SDK callbacks is unsupported because
-/// complete shutdown would wait for the callback making the call. IPC-only concurrent or reentrant
-/// free remains invalid because the opaque handle has single ownership. Freeing a different stream
-/// from a callback remains supported.
+/// Do not race this function with a synchronous call or an async scheduling call on the same
+/// handle. After an async scheduling call returns, pending operations may outlive the handle;
+/// for C Data streams, free waits until they no longer own foreign buffers. An async completion
+/// callback may free its stream. Freeing the same stream reentrantly from a C Data release or
+/// headers-provider callback is unsupported because shutdown can wait for that callback.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_free(stream: *mut CArrowStream) {
     ffi_guard(ptr::null_mut(), (), move || {
         if !stream.is_null() {
             unsafe {
-                let stream = Box::from_raw(stream as *mut ZerobusArrowStream);
+                // SAFETY: this consumes the handle's one Arc reference exactly once.
+                let stream = Arc::from_raw(stream as *const FfiArrowStream);
+                stream.async_state.stopped.store(true, Ordering::Release);
+                stream.async_state.admission.notify_waiters();
+                stream.async_state.recreate_cancel.send_replace(true);
                 if !arrow_stream_has_ingested_c_data(&stream) {
                     drop(stream);
                     return;
                 }
+                stream.async_state.cancel.send_replace(true);
                 match tokio::runtime::Handle::try_current() {
                     Ok(handle)
                         if handle.runtime_flavor()
@@ -750,10 +914,15 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch(
 
         let bytes = unsafe { std::slice::from_raw_parts(ipc_bytes, ipc_len) };
 
+        let mut ticket = AdmissionTicket::new(&stream_ref);
         let offset_res = RUNTIME.block_on(async {
+            if !ticket.wait().await {
+                return Err(cancelled_arrow_result());
+            }
             stream_ref
                 .ingest_ipc_batch(Bytes::copy_from_slice(bytes))
                 .await
+                .map_err(CResult::error)
         });
 
         match offset_res {
@@ -762,7 +931,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch(
                 offset
             }
             Err(err) => {
-                write_result(result, CResult::error(err));
+                write_result(result, err);
                 -1
             }
         }
@@ -844,15 +1013,22 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data(
                 return -1;
             }
         };
-        mark_arrow_stream_c_data_ingested(stream_ref);
+        mark_arrow_stream_c_data_ingested(&stream_ref);
 
-        match RUNTIME.block_on(stream_ref.ingest_batch(batch)) {
+        let mut ticket = AdmissionTicket::new(&stream_ref);
+        let result_value = RUNTIME.block_on(async {
+            if !ticket.wait().await {
+                return Err(cancelled_arrow_result());
+            }
+            stream_ref.ingest_batch(batch).await.map_err(CResult::error)
+        });
+        match result_value {
             Ok(offset) => {
                 write_success_result(result);
                 offset
             }
             Err(error) => {
-                write_result(result, CResult::error(error));
+                write_result(result, error);
                 -1
             }
         }
@@ -893,10 +1069,15 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_via_record_batch(
 
         let bytes = unsafe { std::slice::from_raw_parts(ipc_bytes, ipc_len) };
 
+        let mut ticket = AdmissionTicket::new(&stream_ref);
         let offset_res = RUNTIME.block_on(async {
+            if !ticket.wait().await {
+                return Err(cancelled_arrow_result());
+            }
             stream_ref
                 .ingest_ipc_batch(bytes::Bytes::copy_from_slice(bytes))
                 .await
+                .map_err(CResult::error)
         });
 
         match offset_res {
@@ -905,7 +1086,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_via_record_batch(
                 offset
             }
             Err(err) => {
-                write_result(result, CResult::error(err));
+                write_result(result, err);
                 -1
             }
         }
@@ -958,7 +1139,15 @@ pub extern "C" fn zerobus_arrow_stream_flush(
             }
         };
 
-        let res = RUNTIME.block_on(async { stream_ref.flush().await });
+        let mut ticket = AdmissionTicket::new(&stream_ref);
+        let res = RUNTIME.block_on(async {
+            if !ticket.wait().await {
+                return Err(cancelled_arrow_result());
+            }
+            flush_arrow_stream_ordered(&stream_ref, move || drop(ticket))
+                .await
+                .map_err(CResult::error)
+        });
 
         match res {
             Ok(()) => {
@@ -966,7 +1155,7 @@ pub extern "C" fn zerobus_arrow_stream_flush(
                 true
             }
             Err(err) => {
-                write_result(result, CResult::error(err));
+                write_result(result, err);
                 false
             }
         }
@@ -980,7 +1169,7 @@ pub extern "C" fn zerobus_arrow_stream_close(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
-        let stream_ref = match validate_arrow_stream_ptr_mut(stream) {
+        let stream_ref = match validate_arrow_stream_ptr(stream) {
             Ok(s) => s,
             Err(msg) => {
                 write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
@@ -988,7 +1177,15 @@ pub extern "C" fn zerobus_arrow_stream_close(
             }
         };
 
-        let res = RUNTIME.block_on(async { stream_ref.close().await });
+        let mut ticket = AdmissionTicket::new(&stream_ref);
+        let res = RUNTIME.block_on(async {
+            if !ticket.wait().await {
+                return Err(cancelled_arrow_result());
+            }
+            close_arrow_stream_ordered(&stream_ref, move || drop(ticket))
+                .await
+                .map_err(CResult::error)
+        });
 
         match res {
             Ok(()) => {
@@ -996,7 +1193,7 @@ pub extern "C" fn zerobus_arrow_stream_close(
                 true
             }
             Err(err) => {
-                write_result(result, CResult::error(err));
+                write_result(result, err);
                 false
             }
         }
@@ -1037,56 +1234,16 @@ pub extern "C" fn zerobus_arrow_stream_get_unacked_batches(
             let batches_res = RUNTIME.block_on(async { stream_ref.get_unacked_batches().await });
 
             match batches_res {
-                Ok(batches) => {
-                    if batches.is_empty() {
+                Ok(batches) => match arrow_batches_to_c_array(batches) {
+                    Ok(array) => {
                         write_success_result(result);
-                        return empty;
+                        array
                     }
-
-                    let count = batches.len();
-
-                    // Convert to owning boxes first. If `record_batch_to_ipc_bytes`
-                    // returns an error — or panics and `ffi_guard` unwinds — every
-                    // already-converted batch is freed automatically when `owned`
-                    // drops. (A `Vec<*mut u8>` of raw pointers would not: dropping it
-                    // leaks the slices those pointers own.)
-                    let mut owned: Vec<Box<[u8]>> = Vec::with_capacity(count);
-                    for batch in &batches {
-                        match record_batch_to_ipc_bytes(batch) {
-                            Ok(bytes) => owned.push(bytes.into_boxed_slice()),
-                            Err(e) => {
-                                // `owned` drops here, freeing already-converted batches.
-                                write_result(result, CResult::error(e));
-                                return empty;
-                            }
-                        }
+                    Err(err) => {
+                        write_result(result, CResult::error(err));
+                        empty
                     }
-
-                    // The fallible/panic-prone work is done. Everything below is
-                    // infallible — pre-sized pushes, `Box::into_raw`, and
-                    // `into_boxed_slice` on len==capacity vecs never panic — so no
-                    // batch can leak between taking raw ownership and returning.
-                    let mut batch_ptrs: Vec<*mut u8> = Vec::with_capacity(count);
-                    let mut batch_lens: Vec<usize> = Vec::with_capacity(count);
-                    for bytes in owned {
-                        batch_lens.push(bytes.len());
-                        batch_ptrs.push(Box::into_raw(bytes) as *mut u8);
-                    }
-
-                    // into_boxed_slice() shrinks to fit, guaranteeing capacity == len
-                    // so the corresponding Box::from_raw in free_batch_array is sound.
-                    let ptrs_box = batch_ptrs.into_boxed_slice();
-                    let lens_box = batch_lens.into_boxed_slice();
-                    let ptrs_ptr = Box::into_raw(ptrs_box) as *mut *mut u8;
-                    let lens_ptr = Box::into_raw(lens_box) as *mut usize;
-
-                    write_success_result(result);
-                    CArrowBatchArray {
-                        batches: ptrs_ptr,
-                        lengths: lens_ptr,
-                        count,
-                    }
-                }
+                },
                 Err(err) => {
                     write_result(result, CResult::error(err));
                     empty
@@ -1096,7 +1253,44 @@ pub extern "C" fn zerobus_arrow_stream_get_unacked_batches(
     )
 }
 
-/// Frees a `CArrowBatchArray` returned by `zerobus_arrow_stream_get_unacked_batches`.
+#[allow(clippy::result_large_err)]
+fn arrow_batches_to_bytes(batches: Vec<RecordBatch>) -> ZerobusResult<Vec<Vec<u8>>> {
+    batches.iter().map(record_batch_to_ipc_bytes).collect()
+}
+
+fn arrow_bytes_to_c_array(batches: Vec<Vec<u8>>) -> CArrowBatchArray {
+    let mut owned = Vec::with_capacity(batches.len());
+    for batch in batches {
+        owned.push(batch.into_boxed_slice());
+    }
+    let count = owned.len();
+    if count == 0 {
+        return CArrowBatchArray {
+            batches: ptr::null_mut(),
+            lengths: ptr::null_mut(),
+            count: 0,
+        };
+    }
+    let mut pointers = Vec::with_capacity(count);
+    let mut lengths = Vec::with_capacity(count);
+    for bytes in owned {
+        lengths.push(bytes.len());
+        pointers.push(Box::into_raw(bytes) as *mut u8);
+    }
+    CArrowBatchArray {
+        batches: Box::into_raw(pointers.into_boxed_slice()) as *mut *mut u8,
+        lengths: Box::into_raw(lengths.into_boxed_slice()) as *mut usize,
+        count,
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn arrow_batches_to_c_array(batches: Vec<RecordBatch>) -> ZerobusResult<CArrowBatchArray> {
+    arrow_batches_to_bytes(batches).map(arrow_bytes_to_c_array)
+}
+
+/// Frees a `CArrowBatchArray` returned by `zerobus_arrow_stream_get_unacked_batches`
+/// or transferred to an `ArrowBatchArrayAsyncCallback`.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_free_batch_array(array: CArrowBatchArray) {
     ffi_guard(ptr::null_mut(), (), move || {
@@ -1166,4 +1360,338 @@ pub extern "C" fn zerobus_arrow_get_default_config(
             &default_arrow_stream_configuration_options(),
         )
     }
+}
+
+/// Queues an IPC batch and reports its offset through `callback`.
+/// Input bytes are copied before return. A true return means the callback is scheduled;
+/// a false return means validation failed and no callback will run. Sequential ingest,
+/// flush and close calls are admitted in call order, including across sync and async APIs.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
+    stream: *mut CArrowStream,
+    ipc_bytes: *const u8,
+    ipc_len: usize,
+    callback: OffsetAsyncCallback,
+    user_data: *mut std::ffi::c_void,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        if ipc_bytes.is_null() || ipc_len == 0 {
+            write_error_code(
+                result,
+                "IPC bytes are required",
+                false,
+                input_error_code(ipc_bytes.is_null()),
+            );
+            return false;
+        }
+        let stream = match validate_arrow_stream_ptr(stream) {
+            Ok(stream) => stream,
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
+        // SAFETY: the caller supplies ipc_len readable bytes for the duration of this call.
+        let data =
+            Bytes::copy_from_slice(unsafe { std::slice::from_raw_parts(ipc_bytes, ipc_len) });
+        let mut ticket = AdmissionTicket::new(&stream);
+        let user_data = SendPtr::new(user_data);
+        write_success_result(result);
+        RUNTIME.spawn(async move {
+            let (offset, result) = if !ticket.wait().await {
+                (-1, cancelled_arrow_result())
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = wait_for_cancellation(&stream.async_state) => (-1, cancelled_arrow_result()),
+                    result = stream.ingest_ipc_batch(data) => match result {
+                        Ok(offset) => (offset, CResult::success()),
+                        Err(error) => (-1, CResult::error(error)),
+                    }
+                }
+            };
+            drop(ticket);
+            invoke_offset_async_callback(callback, offset, result, user_data.get());
+            drop(stream);
+        });
+        true
+    })
+}
+
+/// Queues an Arrow C Data batch and reports its offset through `callback`.
+/// When both inputs are non-null, ownership transfers even on failure. A pending
+/// operation gives up its foreign buffers before its callback runs.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
+    stream: *mut CArrowStream,
+    array: *mut CArrowArray,
+    schema: *mut CArrowSchema,
+    callback: OffsetAsyncCallback,
+    user_data: *mut std::ffi::c_void,
+    result: *mut CResult,
+) -> bool {
+    let result_valid = result_size_valid(result);
+    if array.is_null() || schema.is_null() {
+        if result_valid {
+            write_error_code(
+                result,
+                "ArrowArray and ArrowSchema pointers are required",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
+        }
+        return false;
+    }
+    // SAFETY: both pointers identify valid canonical C Data and ownership transfers together.
+    let array = unsafe { FFI_ArrowArray::from_raw(array.cast()) };
+    // SAFETY: both pointers identify valid canonical C Data and ownership transfers together.
+    let schema = unsafe { FFI_ArrowSchema::from_raw(schema.cast()) };
+    if !result_valid {
+        return false;
+    }
+    ffi_guard(result, false, move || {
+        if array.is_released() || schema.release().is_none() {
+            write_invalid_argument(
+                result,
+                "Arrow C Data input has already been released",
+                false,
+            );
+            return false;
+        }
+        let stream = match validate_arrow_stream_ptr(stream) {
+            Ok(stream) => stream,
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
+        // SAFETY: the producer supplied valid C Data and transferred its ownership above.
+        let batch = match unsafe { import_c_data_record_batch(array, schema) } {
+            Ok(batch) => batch,
+            Err(error) => {
+                write_result(result, CResult::error(error));
+                return false;
+            }
+        };
+        mark_arrow_stream_c_data_ingested(&stream);
+        let data_guard = track_async_data(&stream);
+        let mut ticket = AdmissionTicket::new(&stream);
+        let user_data = SendPtr::new(user_data);
+        write_success_result(result);
+        RUNTIME.spawn(async move {
+            let mut batch = Some(batch);
+            let (offset, result) = if !ticket.wait().await {
+                drop(batch.take());
+                (-1, cancelled_arrow_result())
+            } else {
+                // A pending ingest has no assigned offset when cancellation wins.
+                tokio::select! {
+                    biased;
+                    _ = wait_for_cancellation(&stream.async_state) => (-1, cancelled_arrow_result()),
+                    result = stream.ingest_batch(batch.take().expect("batch is owned once")) => match result {
+                        Ok(offset) => (offset, CResult::success()),
+                        Err(error) => (-1, CResult::error(error)),
+                    }
+                }
+            };
+            drop(ticket);
+            drop(data_guard);
+            invoke_offset_async_callback(callback, offset, result, user_data.get());
+            drop(stream);
+        });
+        true
+    })
+}
+
+/// Waits for an Arrow offset on a background task.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
+    stream: *mut CArrowStream,
+    offset: i64,
+    callback: BoolAsyncCallback,
+    user_data: *mut std::ffi::c_void,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        let stream = match validate_arrow_stream_ptr(stream) {
+            Ok(stream) => stream,
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
+        let user_data = SendPtr::new(user_data);
+        write_success_result(result);
+        RUNTIME.spawn(async move {
+            let (value, result) = tokio::select! {
+                biased;
+                _ = wait_for_cancellation(&stream.async_state) => (false, cancelled_arrow_result()),
+                result = stream.wait_for_offset(offset) => match result {
+                    Ok(()) => (true, CResult::success()),
+                    Err(error) => (false, CResult::error(error)),
+                }
+            };
+            invoke_bool_async_callback(callback, value, result, user_data.get());
+            drop(stream);
+        });
+        true
+    })
+}
+
+/// Flushes an Arrow stream on a background task.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_flush_async(
+    stream: *mut CArrowStream,
+    callback: BoolAsyncCallback,
+    user_data: *mut std::ffi::c_void,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        let stream = match validate_arrow_stream_ptr(stream) {
+            Ok(stream) => stream,
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
+        let mut ticket = AdmissionTicket::new(&stream);
+        let user_data = SendPtr::new(user_data);
+        write_success_result(result);
+        RUNTIME.spawn(async move {
+            let (value, result) = if !ticket.wait().await {
+                (false, cancelled_arrow_result())
+            } else {
+                let operation = flush_arrow_stream_ordered(&stream, move || drop(ticket));
+                tokio::select! {
+                    biased;
+                    _ = wait_for_cancellation(&stream.async_state) => (false, cancelled_arrow_result()),
+                    result = operation => match result {
+                        Ok(()) => (true, CResult::success()),
+                        Err(error) => (false, CResult::error(error)),
+                    }
+                }
+            };
+            invoke_bool_async_callback(callback, value, result, user_data.get());
+            drop(stream);
+        });
+        true
+    })
+}
+
+/// Closes an Arrow stream on a background task.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_close_async(
+    stream: *mut CArrowStream,
+    callback: BoolAsyncCallback,
+    user_data: *mut std::ffi::c_void,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        let stream = match validate_arrow_stream_ptr(stream) {
+            Ok(stream) => stream,
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
+        let mut ticket = AdmissionTicket::new(&stream);
+        let user_data = SendPtr::new(user_data);
+        write_success_result(result);
+        RUNTIME.spawn(async move {
+            let (value, result) = if !ticket.wait().await {
+                (false, cancelled_arrow_result())
+            } else {
+                let operation = close_arrow_stream_ordered(&stream, move || drop(ticket));
+                tokio::select! {
+                    biased;
+                    _ = wait_for_cancellation(&stream.async_state) => (false, cancelled_arrow_result()),
+                    result = operation => match result {
+                        Ok(()) => (true, CResult::success()),
+                        Err(error) => (false, CResult::error(error)),
+                    }
+                }
+            };
+            invoke_bool_async_callback(callback, value, result, user_data.get());
+            drop(stream);
+        });
+        true
+    })
+}
+
+pub(crate) fn invoke_create_arrow_stream_async_callback(
+    callback: CreateArrowStreamAsyncCallback,
+    stream: *mut CArrowStream,
+    result: CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    if catch_unwind(AssertUnwindSafe(|| callback(stream, &result, user_data))).is_err() {
+        error!("async Arrow create callback panicked");
+    }
+    if !result.error_message.is_null() {
+        // SAFETY: CResult owns this error string until the callback returns.
+        unsafe { drop(std::ffi::CString::from_raw(result.error_message)) };
+    }
+}
+
+/// Retrieves unacknowledged batches on a background task.
+/// The callback owns the returned array and must free it with
+/// `zerobus_arrow_free_batch_array`.
+#[no_mangle]
+pub extern "C" fn zerobus_arrow_stream_get_unacked_batches_async(
+    stream: *mut CArrowStream,
+    callback: ArrowBatchArrayAsyncCallback,
+    user_data: *mut std::ffi::c_void,
+    result: *mut CResult,
+) -> bool {
+    ffi_guard(result, false, move || {
+        let stream = match validate_arrow_stream_ptr(stream) {
+            Ok(stream) => stream,
+            Err(msg) => {
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+                return false;
+            }
+        };
+        let data_guard = track_async_data(&stream);
+        let user_data = SendPtr::new(user_data);
+        write_success_result(result);
+        RUNTIME.spawn(async move {
+            let result = match stream.get_unacked_batches().await {
+                Ok(batches) => {
+                    match tokio::task::spawn_blocking(move || arrow_batches_to_bytes(batches)).await
+                    {
+                        Ok(Ok(bytes)) => Ok(bytes),
+                        Ok(Err(error)) => Err(CResult::error(error)),
+                        Err(error) => Err(CResult::message(
+                            &format!("Arrow batch serialization failed: {error}"),
+                            false,
+                            ZEROBUS_ERROR_PANIC,
+                        )),
+                    }
+                }
+                Err(error) => Err(CResult::error(error)),
+            };
+            drop(data_guard);
+            let (batches, result) = match result {
+                Ok(bytes) => (arrow_bytes_to_c_array(bytes), CResult::success()),
+                Err(error) => (arrow_bytes_to_c_array(Vec::new()), error),
+            };
+            let batches = std::mem::ManuallyDrop::new(batches);
+            // SAFETY: the copy transfers ownership of the array to the callback.
+            let panicked = catch_unwind(AssertUnwindSafe(|| {
+                callback(unsafe { ptr::read(&*batches) }, &result, user_data.get())
+            }))
+            .is_err();
+            if panicked {
+                error!("async Arrow batch callback panicked");
+                // The callback already owns the array, even when it panics.
+            }
+            if !result.error_message.is_null() {
+                // SAFETY: CResult owns this error string until the callback returns.
+                unsafe { drop(std::ffi::CString::from_raw(result.error_message)) };
+            }
+            drop(stream);
+        });
+        true
+    })
 }

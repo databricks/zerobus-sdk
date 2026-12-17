@@ -4,6 +4,7 @@
 //! contract and may change without deprecation.
 
 /// Arrow C Data conversion used by Zerobus native bindings.
+#[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]
 pub mod arrow_c_data {
     pub use crate::stream::arrow_c_data::{
@@ -30,4 +31,58 @@ pub fn mark_arrow_stream_c_data_ingested(stream: &crate::ZerobusArrowStream) {
 #[doc(hidden)]
 pub fn arrow_stream_has_ingested_c_data(stream: &crate::ZerobusArrowStream) -> bool {
     stream.has_ingested_c_data()
+}
+
+/// Closes an Arrow stream through a shared reference for native bindings.
+#[cfg(feature = "internal-arrow-shared-close")]
+#[doc(hidden)]
+pub async fn close_arrow_stream_shared(
+    stream: &crate::ZerobusArrowStream,
+) -> crate::ZerobusResult<()> {
+    stream.close_internal().await
+}
+
+/// Flushes after notifying a binding when its target snapshot is captured.
+#[cfg(feature = "internal-arrow-shared-close")]
+#[doc(hidden)]
+pub async fn flush_arrow_stream_ordered<F: FnOnce()>(
+    stream: &crate::ZerobusArrowStream,
+    admitted: F,
+) -> crate::ZerobusResult<()> {
+    stream.flush_with_admission(admitted).await
+}
+
+/// Closes after notifying a binding when close has been requested.
+#[cfg(feature = "internal-arrow-shared-close")]
+#[doc(hidden)]
+pub async fn close_arrow_stream_ordered<F: FnOnce()>(
+    stream: &crate::ZerobusArrowStream,
+    admitted: F,
+) -> crate::ZerobusResult<()> {
+    stream.close_with_admission(admitted).await
+}
+
+/// Outcome of a wrapper-only cancellable Arrow recreation.
+#[cfg(all(
+    feature = "internal-arrow-shared-close",
+    feature = "internal-arrow-c-data"
+))]
+#[doc(hidden)]
+pub enum ArrowRecreateError {
+    Cancelled,
+    Failed(crate::ZerobusError),
+}
+
+/// Recreates an Arrow stream, abandoning setup and cleaning up replay on cancellation.
+#[cfg(all(
+    feature = "internal-arrow-shared-close",
+    feature = "internal-arrow-c-data"
+))]
+#[doc(hidden)]
+pub async fn recreate_arrow_stream_cancellable(
+    sdk: &crate::ZerobusSdk,
+    stream: &crate::ZerobusArrowStream,
+    cancel: tokio::sync::watch::Receiver<bool>,
+) -> Result<crate::ZerobusArrowStream, ArrowRecreateError> {
+    sdk.recreate_arrow_stream_cancellable(stream, cancel).await
 }

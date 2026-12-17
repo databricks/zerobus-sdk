@@ -140,7 +140,10 @@ pub use unary_client::{UnaryClient, UnaryIngestResult};
 #[cfg(feature = "zeroparser")]
 pub mod zeroparser;
 
-#[cfg(feature = "internal-arrow-c-data")]
+#[cfg(any(
+    feature = "internal-arrow-c-data",
+    feature = "internal-arrow-shared-close"
+))]
 #[doc(hidden)]
 pub mod internal;
 

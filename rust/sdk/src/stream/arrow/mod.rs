@@ -116,6 +116,8 @@ struct TestHooks {
     failed_enqueue: TestBarrierGate,
     ingest_admission: TestBarrierGate,
     close_validation: TestBarrierGate,
+    recreate_ingest_admission: TestBarrierGate,
+    fail_replay_after_first: AtomicBool,
     close_finalize: TestBarrierGate,
     request_body_before_batch_poll: TestBarrierGate,
     request_body_shutdown: TestBarrierGate,
@@ -885,12 +887,17 @@ impl ZerobusArrowStream {
     /// ```
     #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub async fn flush(&self) -> ZerobusResult<()> {
+        self.flush_with_admission(|| {}).await
+    }
+
+    pub(crate) async fn flush_with_admission<F: FnOnce()>(&self, admitted: F) -> ZerobusResult<()> {
         // Serialize the snapshot with enqueue assignment and rollback so a concurrent
         // failed enqueue cannot leave this flush waiting on its withdrawn offset.
         let target_offset = {
             let _guard = self.ingest_mutex.lock().await;
             self.offset_generator.last()
         };
+        admitted();
         let target_offset = match target_offset {
             Some(offset) => offset,
             None => {
@@ -1002,7 +1009,12 @@ impl ZerobusArrowStream {
         self.close_internal().await
     }
 
-    async fn close_internal(&self) -> ZerobusResult<()> {
+    pub(crate) async fn close_internal(&self) -> ZerobusResult<()> {
+        self.close_with_admission(|| {}).await
+    }
+
+    pub(crate) async fn close_with_admission<F: FnOnce()>(&self, admitted: F) -> ZerobusResult<()> {
+        let mut admitted = Some(admitted);
         info!(
             table_name = %self.table_properties.table_name,
             "Closing Arrow Flight stream"
@@ -1051,20 +1063,33 @@ impl ZerobusArrowStream {
                                 deadline,
                             };
                             self.close.publish(request);
+                            if let Some(admitted) = admitted.take() {
+                                admitted();
+                            }
                         }
                         CloseState::Open => {
                             // A failed enqueue or terminal finalization owns admission; both
                             // complete by publishing one shared terminal result.
                             drop(guard);
+                            if let Some(admitted) = admitted.take() {
+                                admitted();
+                            }
                             if close_rx.changed().await.is_err() {
                                 return Err(Self::close_coordinator_stopped_error());
                             }
                         }
-                        CloseState::Requested(_) => {}
+                        CloseState::Requested(_) => {
+                            if let Some(admitted) = admitted.take() {
+                                admitted();
+                            }
+                        }
                         CloseState::Finalized(result) => return result,
                     }
                 }
                 CloseState::Requested(_) => {
+                    if let Some(admitted) = admitted.take() {
+                        admitted();
+                    }
                     if close_rx.changed().await.is_err() {
                         return Err(Self::close_coordinator_stopped_error());
                     }
@@ -1252,6 +1277,48 @@ impl ZerobusArrowStream {
     #[doc(hidden)]
     pub async fn arm_ingest_admission_barrier(&self) -> (Arc<Notify>, Arc<Notify>) {
         Self::arm_test_barrier(&self.test_hooks.ingest_admission).await
+    }
+
+    /// Test-only: pauses the first ingest on a recreated stream.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub async fn arm_recreate_ingest_barrier(&self) -> (Arc<Notify>, Arc<Notify>) {
+        Self::arm_test_barrier(&self.test_hooks.recreate_ingest_admission).await
+    }
+
+    #[cfg(all(
+        feature = "test-hooks",
+        feature = "internal-arrow-shared-close",
+        feature = "internal-arrow-c-data"
+    ))]
+    pub(crate) async fn transfer_recreate_ingest_barrier(&self, target: &Self) {
+        let barrier = self
+            .test_hooks
+            .recreate_ingest_admission
+            .lock()
+            .await
+            .take();
+        *target.test_hooks.ingest_admission.lock().await = barrier;
+    }
+
+    /// Test-only: fails the next recreation after replaying its first batch.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn fail_replay_after_first_for_test(&self) {
+        self.test_hooks
+            .fail_replay_after_first
+            .store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(all(
+        feature = "test-hooks",
+        feature = "internal-arrow-shared-close",
+        feature = "internal-arrow-c-data"
+    ))]
+    pub(crate) fn take_replay_failure_for_test(&self) -> bool {
+        self.test_hooks
+            .fail_replay_after_first
+            .swap(false, Ordering::SeqCst)
     }
 
     /// Test-only: parks a recovery-disabled failed enqueue after it claims terminal

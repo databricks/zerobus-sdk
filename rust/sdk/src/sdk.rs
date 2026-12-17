@@ -18,6 +18,97 @@ use crate::{StreamBuilder, TlsConfig, ZerobusResult, ZerobusSdkBuilder};
 #[cfg(feature = "arrow-flight")]
 use crate::stream::ZerobusArrowStream;
 
+#[cfg(all(
+    feature = "internal-arrow-shared-close",
+    feature = "internal-arrow-c-data"
+))]
+thread_local! {
+    static IN_RECREATE_HEADERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(all(
+    feature = "internal-arrow-shared-close",
+    feature = "internal-arrow-c-data"
+))]
+struct RecreateHeadersScope;
+
+#[cfg(all(
+    feature = "internal-arrow-shared-close",
+    feature = "internal-arrow-c-data"
+))]
+impl RecreateHeadersScope {
+    fn enter() -> Self {
+        IN_RECREATE_HEADERS.with(|flag| flag.set(true));
+        Self
+    }
+}
+
+#[cfg(all(
+    feature = "internal-arrow-shared-close",
+    feature = "internal-arrow-c-data"
+))]
+impl Drop for RecreateHeadersScope {
+    fn drop(&mut self) {
+        IN_RECREATE_HEADERS.with(|flag| flag.set(false));
+    }
+}
+
+// A foreign headers callback can block; its owner must outlive a cancelled create.
+#[cfg(all(
+    feature = "internal-arrow-shared-close",
+    feature = "internal-arrow-c-data"
+))]
+struct RecreateHeadersProvider(Arc<dyn crate::HeadersProvider>);
+
+#[cfg(all(
+    feature = "internal-arrow-shared-close",
+    feature = "internal-arrow-c-data"
+))]
+#[async_trait::async_trait]
+impl crate::HeadersProvider for RecreateHeadersProvider {
+    async fn get_headers(&self) -> ZerobusResult<std::collections::HashMap<&'static str, String>> {
+        if IN_RECREATE_HEADERS.with(std::cell::Cell::get) {
+            return self.0.get_headers().await;
+        }
+        let provider = Arc::clone(&self.0);
+        tokio::task::spawn_blocking(move || {
+            let _scope = RecreateHeadersScope::enter();
+            tokio::runtime::Handle::current().block_on(provider.get_headers())
+        })
+        .await
+        .map_err(|error| {
+            crate::ZerobusError::InvalidArgument(format!("Headers provider task failed: {error}"))
+        })?
+    }
+
+    async fn invalidate(&self) {
+        if IN_RECREATE_HEADERS.with(std::cell::Cell::get) {
+            self.0.invalidate().await;
+            return;
+        }
+        let provider = Arc::clone(&self.0);
+        let _ = tokio::task::spawn_blocking(move || {
+            let _scope = RecreateHeadersScope::enter();
+            tokio::runtime::Handle::current().block_on(provider.invalidate())
+        })
+        .await;
+    }
+
+    fn can_refresh(&self) -> bool {
+        self.0.can_refresh()
+    }
+}
+
+#[cfg(all(
+    feature = "internal-arrow-shared-close",
+    feature = "internal-arrow-c-data"
+))]
+async fn wait_for_recreate_cancel(cancel: &mut tokio::sync::watch::Receiver<bool>) {
+    if !*cancel.borrow_and_update() {
+        let _ = cancel.changed().await;
+    }
+}
+
 /// Default identifier the SDK sends as the HTTP `user-agent` header on every
 /// request. Use [`ZerobusSdkBuilder::application_name`] to append an
 /// application suffix.
@@ -385,12 +476,19 @@ impl ZerobusSdk {
                     "Successfully recreated Arrow Flight stream"
                 );
 
+                #[cfg(feature = "internal-arrow-c-data")]
+                if stream.has_ingested_c_data() {
+                    new_stream.mark_c_data_ingested();
+                }
                 for batch in batches {
                     if let Err(enqueue_error) = new_stream.ingest_batch(batch).await {
-                        // Same guard as the gRPC path: a replay that races the replacement's
-                        // failure fails with its own enqueue error, so terminal_error()
-                        // surfaces the real (possibly terminal) cause instead.
-                        return Err(new_stream.terminal_error().await.unwrap_or(enqueue_error));
+                        // Capture the terminal cause before teardown releases the C Data owners.
+                        let error = new_stream.terminal_error().await.unwrap_or(enqueue_error);
+                        #[cfg(feature = "internal-arrow-c-data")]
+                        if new_stream.has_ingested_c_data() {
+                            new_stream.abort_and_wait().await;
+                        }
+                        return Err(error);
                     }
                 }
 
@@ -401,6 +499,89 @@ impl ZerobusSdk {
                 Err(e)
             }
         }
+    }
+
+    #[cfg(all(
+        feature = "internal-arrow-shared-close",
+        feature = "internal-arrow-c-data"
+    ))]
+    pub(crate) async fn recreate_arrow_stream_cancellable(
+        &self,
+        stream: &ZerobusArrowStream,
+        mut cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<ZerobusArrowStream, crate::internal::ArrowRecreateError> {
+        use crate::internal::ArrowRecreateError::{Cancelled, Failed};
+        if *cancel.borrow() {
+            return Err(Cancelled);
+        }
+        if !stream.is_closed() {
+            return Err(Failed(crate::ZerobusError::InvalidStateError(
+                "Cannot get unacked batches from an active stream. Stream must be closed first."
+                    .to_string(),
+            )));
+        }
+        let provider: Arc<dyn crate::HeadersProvider> =
+            Arc::new(RecreateHeadersProvider(stream.headers_provider()));
+        let create = ZerobusArrowStream::new(
+            &self.zerobus_endpoint,
+            Arc::clone(&self.tls_config),
+            self.connector_factory.clone(),
+            stream.table_properties.clone(),
+            provider,
+            stream.options().clone(),
+            Arc::clone(&self.sdk_identifier),
+            stream.stats_exporter(),
+        );
+        let new_stream = tokio::select! {
+            biased;
+            _ = wait_for_recreate_cancel(&mut cancel) => return Err(Cancelled),
+            result = create => result.map_err(Failed)?,
+        };
+        if stream.has_ingested_c_data() {
+            new_stream.mark_c_data_ingested();
+        }
+        #[cfg(feature = "test-hooks")]
+        stream.transfer_recreate_ingest_barrier(&new_stream).await;
+        let batches = tokio::select! {
+            biased;
+            _ = wait_for_recreate_cancel(&mut cancel) => {
+                new_stream.abort_and_wait().await;
+                return Err(Cancelled);
+            },
+            result = stream.get_unacked_batches() => match result {
+                Ok(batches) => batches,
+                Err(error) => {
+                    new_stream.abort_and_wait().await;
+                    return Err(Failed(error));
+                }
+            },
+        };
+        let mut batches = batches.into_iter();
+        while let Some(batch) = batches.next() {
+            let outcome = tokio::select! {
+                biased;
+                _ = wait_for_recreate_cancel(&mut cancel) => Err(Cancelled),
+                result = new_stream.ingest_batch(batch) => result.map(|_| ()).map_err(Failed),
+            };
+            if let Err(error) = outcome {
+                drop(batches);
+                let error = match error {
+                    Failed(cause) => Failed(new_stream.terminal_error().await.unwrap_or(cause)),
+                    Cancelled => Cancelled,
+                };
+                new_stream.abort_and_wait().await;
+                return Err(error);
+            }
+            #[cfg(feature = "test-hooks")]
+            if stream.take_replay_failure_for_test() {
+                new_stream.replace_batch_sender_with_closed_channel().await;
+            }
+        }
+        if *cancel.borrow() {
+            new_stream.abort_and_wait().await;
+            return Err(Cancelled);
+        }
+        Ok(new_stream)
     }
 
     /// Returns a dedicated channel source or the SDK's shared one, according to

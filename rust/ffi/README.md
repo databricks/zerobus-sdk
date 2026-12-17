@@ -500,6 +500,51 @@ rule above: the FFI calls `free_user_data` after the last auth callback, or at
 once when no callback owns the data. Without a free hook, keep it valid until
 the last auth callback returns.
 
+### Asynchronous Arrow streams
+
+`zerobus_sdk_create_arrow_stream_with_auth_async` creates an Arrow stream with
+any supported `CStreamAuth`. IPC and C Data ingest, wait, flush, close and
+unacknowledged-batch snapshots also have `_async` entry points. A true return
+means the callback is scheduled; false means validation failed and no callback
+will run. Input schema, IPC bytes, options and auth strings are copied before
+return. `CStreamAuth` callback ownership transfers exactly as in the synchronous
+create. The task retains the SDK until the callback returns.
+
+Callbacks run on SDK runtime threads and may run before the scheduling call
+returns. Their `CResult*` and error message are valid only during the callback;
+copy the message if needed. Do not unwind or call blocking FFI functions from a
+callback (stream free is permitted from an Arrow completion callback). The
+callback recipient must free any returned batch array with
+`zerobus_arrow_free_batch_array`.
+
+Sequential ingest, flush and close calls are admitted in call order, across the
+synchronous and asynchronous APIs. A flush or close includes all earlier ingests,
+without waiting for their callbacks. Overlapping calls are ordered by admission.
+
+Do not free a handle while a synchronous operation or async scheduling call is
+starting. Once scheduling returns, the async operation retains the stream
+until its callback returns. For streams that have ingested C Data, free cancels
+pending C Data ingests and waits for foreign buffers held by async operations
+as well as background transport shutdown. Async callbacks can still run after
+free returns. A recreate callback can own a replacement stream that shares C Data
+buffers; other callbacks do not retain those buffers. C Data release and headers
+provider callbacks must not free the same stream reentrantly.
+
+### Recreating an Arrow stream
+
+After a stream has failed or closed, `zerobus_sdk_recreate_arrow_stream` and
+`zerobus_sdk_recreate_arrow_stream_async` create a replacement and re-ingest
+its unacknowledged batches. Do not enqueue those batches again; flush the new
+stream to wait for acknowledgments. Recreation of an open stream fails. The task
+retains the SDK and the source through the callback. Freeing the source
+requests cancellation of a pending recreation.
+
+Batches carried over by recreate are shared by the old and the new stream.
+Their C Data release callbacks have run by the time the second of the two
+`zerobus_arrow_stream_free` calls returns, in either order. Later recreations
+may add more sharing streams, all of which must be freed. Neither free waits
+for the other stream to be freed.
+
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 
 Build a protobuf descriptor and encode records straight from Unity Catalog
