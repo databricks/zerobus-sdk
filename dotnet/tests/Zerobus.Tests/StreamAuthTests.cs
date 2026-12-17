@@ -338,6 +338,7 @@ public class StreamAuthOwnershipTests
     [TestCase("json", true, 0ul)]
     [TestCase("proto", false, 0ul)]
     [TestCase("proto", true, 0ul)]
+    // 2 = ZEROBUS_FEATURE_EOS (1 << 1); FfiFeature has no EOS constant.
     [TestCase("generic", false, 2ul)]
     public void CreateStream_PatFeatureOff_RejectsBeforeNativeEntry(string format, bool useAsync, ulong features)
     {

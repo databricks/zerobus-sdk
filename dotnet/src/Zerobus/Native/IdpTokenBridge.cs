@@ -88,8 +88,9 @@ internal sealed class IdpTokenBridge
     }
 
     /// <summary>
-    /// The native callback. Called from a native blocking thread. It catches
-    /// every exception: the native side cannot handle an unwind.
+    /// The native callback. Fills the SDK-owned buffer by the CIdpToken size
+    /// contract. Called from a native blocking thread. It catches every
+    /// exception: the native side cannot handle an unwind.
     /// </summary>
     internal static unsafe void NativeCallback(IntPtr userData, IntPtr output)
     {
@@ -99,11 +100,10 @@ internal sealed class IdpTokenBridge
         {
             var outToken = (CIdpToken*)output;
             var size = outToken->StructSize;
-            if (size < (nuint)sizeof(nuint)) return;
+            // A buffer below the end of IsRetryable cannot hold a result: leave it as is.
+            if (size < (nuint)Marshal.OffsetOf<CIdpToken>(nameof(CIdpToken.IsRetryable)) + 1) return;
             if (size > (nuint)sizeof(CIdpToken)) size = (nuint)sizeof(CIdpToken);
             outToken->StructSize = size;
-            // All result fields through IsRetryable are required by the ABI.
-            if (size < (nuint)Marshal.OffsetOf<CIdpToken>(nameof(CIdpToken.IsRetryable)) + 1) return;
 
             CIdpToken result;
             try

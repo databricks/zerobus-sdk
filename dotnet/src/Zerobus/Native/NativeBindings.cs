@@ -177,9 +177,11 @@ internal static class CStreamAuthKind
 }
 
 /// <summary>
-/// An identity-provider token result. Matches CIdpToken in zerobus.h. Both
-/// strings come from zerobus_alloc_cstring; the FFI frees them. An error
-/// message wins over a token.
+/// An identity-provider token result. Matches CIdpToken in zerobus.h. The SDK
+/// zeroes the buffer and sets StructSize to its capacity; the callback writes
+/// StructSize back, at most that capacity. The minimum is the end of
+/// IsRetryable, and Reserved0 stays 0. Both strings come from
+/// zerobus_alloc_cstring; the FFI frees them. An error message wins over a token.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct CIdpToken
