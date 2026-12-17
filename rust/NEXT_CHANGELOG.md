@@ -172,6 +172,10 @@
 - Added a hidden `AckCallback::as_any` method with a default implementation, so
   a binding can find its own callback type in a stream's options. It is not
   part of the public API.
+- High-volume per-record, per-batch, per-request and per-acknowledgment events and ingest/flush
+  spans are now TRACE instead of DEBUG. To retain these diagnostics, enable TRACE for
+  `databricks_zerobus_ingest_sdk::stream`, `databricks_zerobus_ingest_sdk::unary_client`, and
+  `databricks_zerobus_ingest_sdk::token_cache` in your tracing subscriber.
 
 ### Breaking Changes
 
