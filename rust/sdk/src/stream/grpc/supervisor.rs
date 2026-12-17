@@ -172,34 +172,46 @@ impl ZerobusStream {
                     // open, and lets recovery pick up rotated TLS certificates.
                     let result = match channel_source.client().await {
                         Err(e) => Err(e),
-                        Ok(channel) if is_initial => {
-                            Self::create_initial_stream_connection(
-                                channel,
-                                &table_properties,
-                                &headers_provider,
-                                record_type,
-                                kind,
-                                options.recovery_timeout_ms,
-                            )
-                            .await
+                        Ok(lease) => {
+                            let channel = lease.client.clone();
+                            let result = if is_initial {
+                                Self::create_initial_stream_connection(
+                                    channel,
+                                    &table_properties,
+                                    &headers_provider,
+                                    record_type,
+                                    kind,
+                                    options.recovery_timeout_ms,
+                                )
+                                .await
+                            } else {
+                                tokio::time::timeout(
+                                    Duration::from_millis(options.recovery_timeout_ms),
+                                    Self::create_stream_connection(
+                                        channel,
+                                        &table_properties,
+                                        &headers_provider,
+                                        record_type,
+                                        kind,
+                                    ),
+                                )
+                                .await
+                                .map_err(|_| {
+                                    ZerobusError::CreateStreamError(GrpcStatus::deadline_exceeded(
+                                        "Stream creation timed out",
+                                    ))
+                                })
+                                .and_then(|res| res)
+                            };
+                            // A connection that stopped answering without closing never
+                            // errors, so every later attempt on it would time out too.
+                            if matches!(&result, Err(ZerobusError::CreateStreamError(status))
+                                if status.code() == GrpcCode::DeadlineExceeded)
+                            {
+                                channel_source.discard(&lease).await;
+                            }
+                            result
                         }
-                        Ok(channel) => tokio::time::timeout(
-                            Duration::from_millis(options.recovery_timeout_ms),
-                            Self::create_stream_connection(
-                                channel,
-                                &table_properties,
-                                &headers_provider,
-                                record_type,
-                                kind,
-                            ),
-                        )
-                        .await
-                        .map_err(|_| {
-                            ZerobusError::CreateStreamError(GrpcStatus::deadline_exceeded(
-                                "Stream creation timed out",
-                            ))
-                        })
-                        .and_then(|res| res),
                     };
                     if let Err(ref e) = result {
                         warn!(

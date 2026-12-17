@@ -50,6 +50,10 @@
 - `flush()` and `waitForOffset()` no longer reject with a retryable timeout error for
   an offset that the server acknowledged just before the timeout, so a retry does not
   write the record twice.
+- A stream creation or recovery attempt that times out now opens a new connection
+  for the next attempt. Previously every retry reused the same connection, so when a
+  connection stopped responding without closing, each attempt waited its full
+  `recoveryTimeoutMs` and stream creation failed after all retries.
 
 - A `maxInflightRequests` value whose memory cannot be reserved now makes stream creation
   reject with a non-retryable error. On 32-bit targets, so do `maxInflightRequests` above

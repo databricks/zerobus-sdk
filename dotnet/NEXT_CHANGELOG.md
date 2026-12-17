@@ -282,6 +282,10 @@
   `ZerobusException`. A value below the maximum whose memory cannot be
   reserved also makes stream creation throw a non-retryable `ZerobusException`; on
   Linux, the OS can still kill the process later if it overcommits memory.
+- A stream creation or recovery attempt that times out now opens a new connection
+  for the next attempt. Previously every retry reused the same connection, so when a
+  connection stopped responding without closing, each attempt waited its full
+  `RecoveryTimeout` and stream creation failed after all retries.
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   throw the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause has `IsRetryable == false`.
