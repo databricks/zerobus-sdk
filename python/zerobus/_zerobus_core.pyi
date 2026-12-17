@@ -248,7 +248,8 @@ class HeadersProvider:
     Base class for custom authentication headers (subclassable from Python).
 
     A user-agent value returned by a HeadersProvider is sent before the SDK value
-    in the same header.
+    in the same header. A user-agent from a headers provider must also be ASCII.
+    The SDK cannot check it, and the server drops a non-ASCII user-agent.
 
     For custom authentication, subclass this and implement get_headers().
     For standard OAuth 2.0, use the client_id/client_secret parameters
