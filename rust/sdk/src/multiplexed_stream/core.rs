@@ -3,6 +3,7 @@ use super::lane::{CapacityContext, MuxLane};
 use super::{MessageId, STREAM_BITS};
 use crate::{ZerobusError, ZerobusResult};
 use futures::future::join_all;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -231,6 +232,13 @@ impl<S: MuxLane> MuxCore<S> {
     }
 
     pub(super) async fn flush(&self) -> ZerobusResult<()> {
+        self.flush_with(MuxLane::flush_lane).await
+    }
+
+    pub(super) async fn flush_with<'a, F: Future<Output = ZerobusResult<()>>>(
+        &'a self,
+        flush_lane: impl Fn(&'a S) -> F,
+    ) -> ZerobusResult<()> {
         if self.is_closed_fast() && self.failure.get().is_none() {
             return Err(self.closed_error());
         }
@@ -249,7 +257,7 @@ impl<S: MuxLane> MuxCore<S> {
             }
         }
 
-        let results = join_all(self.streams.iter().map(MuxLane::flush_lane)).await;
+        let results = join_all(self.streams.iter().map(flush_lane)).await;
         let mut first_error: Option<ZerobusError> = None;
         let mut first_terminal: Option<(usize, ZerobusError)> = None;
         for (i, result) in results.into_iter().enumerate() {

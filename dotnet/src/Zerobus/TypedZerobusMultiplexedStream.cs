@@ -89,13 +89,14 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable, IAsyncDisposa
     /// Cancels the wait, not the native operation. Cancellation completes the task
     /// as canceled (<see cref="OperationCanceledException"/>).
     /// </param>
-    public async Task WaitForMessageIdAsync(long messageId, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        await _inner.WaitForMessageIdAsync(messageId).WaitAsync(cancellationToken).ConfigureAwait(false);
-    }
+    public Task WaitForMessageIdAsync(long messageId, CancellationToken cancellationToken = default) =>
+        _inner.WaitForMessageIdAsync(messageId, cancellationToken);
 
-    /// <summary>Waits until every record queued on every sub-stream is acknowledged.</summary>
+    /// <summary>
+    /// Waits for earlier async ingests to queue and for acknowledgments on
+    /// all sub-streams. Both waits share one <see cref="StreamConfigurationOptions.FlushTimeout"/>.
+    /// A later flush or close gets a fresh timeout.
+    /// </summary>
     /// <exception cref="ZerobusException">
     /// The flush timed out, the stream is closed, or a sub-stream failed; check
     /// <see cref="IsClosed"/> to tell a failed stream from a timeout, and recover
@@ -108,11 +109,8 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable, IAsyncDisposa
     /// Cancels the wait, not the native operation. Cancellation completes the task
     /// as canceled (<see cref="OperationCanceledException"/>).
     /// </param>
-    public async Task FlushAsync(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        await _inner.FlushAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-    }
+    public Task FlushAsync(CancellationToken cancellationToken = default) =>
+        _inner.FlushAsync(cancellationToken);
 
     /// <summary>
     /// Flushes and closes every sub-stream, after calls in progress. Always
@@ -135,11 +133,8 @@ public abstract class TypedZerobusMultiplexedStream : IDisposable, IAsyncDisposa
     /// Cancels before submission. After submission the task reports the close outcome.
     /// </param>
     /// <exception cref="ZerobusException">The flush or close failed; the stream is closed either way.</exception>
-    public async Task CloseAsync(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        await _inner.CloseAsync().ConfigureAwait(false);
-    }
+    public Task CloseAsync(CancellationToken cancellationToken = default) =>
+        cancellationToken.IsCancellationRequested ? Task.FromCanceled(cancellationToken) : _inner.CloseAsync();
 
     /// <summary>
     /// Closes the stream and frees it, after it waits for pending async calls.
@@ -200,11 +195,13 @@ public sealed class JsonZerobusMultiplexedStream : TypedZerobusMultiplexedStream
     /// <param name="cancellationToken">
     /// Cancels before submission. After submission the task reports the ingest outcome.
     /// </param>
-    public async Task<long> IngestRecordAsync(string record, CancellationToken cancellationToken = default)
+    public Task<long> IngestRecordAsync(string record, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        ArgumentNullException.ThrowIfNull(record);
-        return await Inner.IngestJsonRecordAsync(record).ConfigureAwait(false);
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<long>(cancellationToken);
+        if (record is null)
+            return Task.FromException<long>(new ArgumentNullException(nameof(record)));
+        return Inner.IngestJsonRecordAsync(record);
     }
 
     /// <summary>
@@ -223,11 +220,13 @@ public sealed class JsonZerobusMultiplexedStream : TypedZerobusMultiplexedStream
     /// <param name="cancellationToken">
     /// Cancels before submission. After submission the task reports the ingest outcome.
     /// </param>
-    public async Task<long?> IngestRecordsAsync(string[] records, CancellationToken cancellationToken = default)
+    public Task<long?> IngestRecordsAsync(string[] records, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        ArgumentNullException.ThrowIfNull(records);
-        return await Inner.IngestJsonRecordsAsync(records).ConfigureAwait(false);
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<long?>(cancellationToken);
+        if (records is null)
+            return Task.FromException<long?>(new ArgumentNullException(nameof(records)));
+        return Inner.IngestJsonRecordsAsync(records);
     }
 
     /// <summary>
@@ -242,11 +241,8 @@ public sealed class JsonZerobusMultiplexedStream : TypedZerobusMultiplexedStream
     /// Cancels the wait, not the native operation. Cancellation completes the task
     /// as canceled (<see cref="OperationCanceledException"/>).
     /// </param>
-    public async Task<string[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return await Inner.GetUnackedJsonRecordsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-    }
+    public Task<string[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default) =>
+        Inner.GetUnackedJsonRecordsAsync(cancellationToken);
 }
 
 /// <summary>A multiplexed Protocol Buffer stream (Beta). See <see cref="TypedZerobusMultiplexedStream"/>.</summary>
@@ -280,21 +276,20 @@ public sealed class ProtoZerobusMultiplexedStream : TypedZerobusMultiplexedStrea
     /// <param name="cancellationToken">
     /// Cancels before submission. After submission the task reports the ingest outcome.
     /// </param>
-    public async Task<long> IngestRecordAsync(byte[] record, CancellationToken cancellationToken = default)
+    public Task<long> IngestRecordAsync(byte[] record, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        ArgumentNullException.ThrowIfNull(record);
-        return await Inner.IngestProtoRecordAsync(record).ConfigureAwait(false);
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<long>(cancellationToken);
+        if (record is null)
+            return Task.FromException<long>(new ArgumentNullException(nameof(record)));
+        return Inner.IngestProtoRecordAsync(record);
     }
 
     /// <summary>Queues a protobuf record, copying the selected memory before returning.</summary>
     /// <param name="record">The encoded protobuf record.</param>
     /// <param name="cancellationToken">Cancels before submission.</param>
-    public async Task<long> IngestRecordAsync(ReadOnlyMemory<byte> record, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return await Inner.IngestProtoRecordAsync(record).ConfigureAwait(false);
-    }
+    public Task<long> IngestRecordAsync(ReadOnlyMemory<byte> record, CancellationToken cancellationToken = default) =>
+        cancellationToken.IsCancellationRequested ? Task.FromCanceled<long>(cancellationToken) : Inner.IngestProtoRecordAsync(record);
 
     /// <inheritdoc cref="JsonZerobusMultiplexedStream.IngestRecords"/>
     public long? IngestRecords(byte[][] records)
@@ -308,11 +303,13 @@ public sealed class ProtoZerobusMultiplexedStream : TypedZerobusMultiplexedStrea
     /// <param name="cancellationToken">
     /// Cancels before submission. After submission the task reports the ingest outcome.
     /// </param>
-    public async Task<long?> IngestRecordsAsync(byte[][] records, CancellationToken cancellationToken = default)
+    public Task<long?> IngestRecordsAsync(byte[][] records, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        ArgumentNullException.ThrowIfNull(records);
-        return await Inner.IngestProtoRecordsAsync(records).ConfigureAwait(false);
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<long?>(cancellationToken);
+        if (records is null)
+            return Task.FromException<long?>(new ArgumentNullException(nameof(records)));
+        return Inner.IngestProtoRecordsAsync(records);
     }
 
     /// <inheritdoc cref="JsonZerobusMultiplexedStream.GetUnackedRecords"/>
@@ -323,9 +320,6 @@ public sealed class ProtoZerobusMultiplexedStream : TypedZerobusMultiplexedStrea
     /// Cancels the wait, not the native operation. Cancellation completes the task
     /// as canceled (<see cref="OperationCanceledException"/>).
     /// </param>
-    public async Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return await Inner.GetUnackedRecordsAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
-    }
+    public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default) =>
+        Inner.GetUnackedRecordsAsync(cancellationToken);
 }

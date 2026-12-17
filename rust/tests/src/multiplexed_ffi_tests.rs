@@ -1049,6 +1049,8 @@ struct Completion {
     value: i64,
     success: bool,
     retryable: bool,
+    error_code: i32,
+    grpc_code: i32,
     message: String,
     /// JSON payloads of a `get_unacked_records_async` result, sorted.
     payloads: Vec<String>,
@@ -1127,6 +1129,8 @@ impl AsyncSink {
         sink.completions.lock().unwrap().push(Completion {
             success: result.success,
             retryable: result.is_retryable,
+            error_code: result.error_code,
+            grpc_code: result.grpc_code,
             message,
             ..completion
         });
@@ -2874,19 +2878,13 @@ fn async_errors_are_reported_per_call() {
     free_both(sdk, mux);
 }
 
-/// A terminal lane failure that arrives after the async drain used most of
-/// flush_timeout_ms: the flush still reports the lane's own non-retryable
-/// error, not a timeout, because the core flush gets its own budget after the
-/// drain; and the mux is closed afterwards. Both the blocking flush and
-/// `flush_async`.
+/// With a 2 s flush timeout, r0 frees capacity after 1.5 s and r1 then
+/// fails 1 s later. The first flush times out. The next gets its own timeout
+/// and reports the terminal failure, including its original gRPC code.
 #[test]
-fn flush_reports_terminal_failure_during_async_drain() {
+fn flush_shares_one_timeout_with_async_drain() {
     for use_async in [false, true] {
         let what = if use_async { "flush_async" } else { "flush" };
-        // Timeline from the flush's start (flush_timeout_ms = 2,000): r0's ack
-        // at about 1.5 s ends the drain (r1 is then sent); r1's request gets
-        // the lane error 1 s later, at about 2.5 s. A drain and core flush
-        // sharing one 2 s budget would report a timeout instead.
         let responses = vec![
             lane_open(),
             MockResponse::RecordAck {
@@ -2916,29 +2914,41 @@ fn flush_reports_terminal_failure_during_async_drain() {
         let ingest_sink = AsyncSink::leaked();
         Ingest::Json(r1.as_ptr()).start(f.mux, ingest_sink);
 
-        let (returned, retryable, message) = if use_async {
-            let sink = AsyncSink::leaked();
-            expect_returned_true(async_op("flush_async", f.mux, sink), what);
-            let done = sink.one_within(Duration::from_secs(5), what);
-            (done.success, done.retryable, done.message)
-        } else {
-            call_within(
-                Duration::from_secs(5),
-                f.mux,
-                zerobus_multiplexed_stream_flush,
-                what,
-            )
+        let flush = || {
+            let bound = Duration::from_secs(5);
+            if use_async {
+                let sink = AsyncSink::leaked();
+                expect_returned_true(async_op("flush_async", f.mux, sink), what);
+                sink.one_within(bound, what)
+            } else {
+                let addr = f.mux as usize;
+                within(bound, what, move || {
+                    let mut result = new_result();
+                    let success = zerobus_multiplexed_stream_flush(addr as Mux, &mut result);
+                    assert_eq!(success, result.success);
+                    Completion {
+                        success,
+                        retryable: result.is_retryable,
+                        error_code: result.error_code,
+                        grpc_code: result.grpc_code,
+                        message: take_message(&mut result),
+                        ..Default::default()
+                    }
+                })
+            }
         };
-        assert!(!returned && !retryable, "{what}: {message}");
-        assert!(message.contains("lane denied"), "{what}: {message}");
-        assert!(
-            !message.contains("timed out"),
-            "{what}: a timeout instead of the lane's error: {message}"
-        );
-        assert!(
-            zerobus_multiplexed_stream_is_closed(f.mux),
-            "{what}: the mux must be closed after a terminal failure"
-        );
+
+        let first = flush();
+        assert!(!first.success && first.retryable, "{what}: {first:?}");
+        assert_eq!(first.error_code, zerobus_ffi::ZEROBUS_ERROR_STREAM_CLOSED);
+        assert_eq!(first.grpc_code, tonic::Code::DeadlineExceeded as i32);
+        assert!(!zerobus_multiplexed_stream_is_closed(f.mux));
+        let next = flush();
+        assert!(!next.success && !next.retryable, "{what}: {next:?}");
+        assert_eq!(next.error_code, zerobus_ffi::ZEROBUS_ERROR_STREAM_CLOSED);
+        assert_eq!(next.grpc_code, tonic::Code::PermissionDenied as i32);
+        assert!(next.message.contains("lane denied"), "{what}: {next:?}");
+        assert!(zerobus_multiplexed_stream_is_closed(f.mux));
         ingest_sink.one("r1 async ingest");
         f.free();
     }
@@ -3070,9 +3080,8 @@ fn flush_covers_async_ingests_accepted_before_it() {
     sink.wait_for(accepted.len(), "every accepted async ingest calls back");
     f.free();
 
-    // flush_timeout_ms bounds the wait for a pending async ingest, then the
-    // core flush times out on its own, so the flush ends within twice the
-    // timeout: r0 is never acked and r1 waits for capacity.
+    // r0 is never acked and r1 waits for capacity. The pending ingest
+    // consumes the entire flush timeout.
     let options = with(json_options(), |o| {
         o.max_inflight_requests = 1;
         o.flush_timeout_ms = 300;

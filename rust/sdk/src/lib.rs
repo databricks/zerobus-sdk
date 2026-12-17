@@ -147,7 +147,8 @@ pub mod zeroparser;
 #[cfg(any(
     feature = "internal-arrow-c-data",
     feature = "internal-arrow-shared-close",
-    feature = "internal-stream-metrics"
+    feature = "internal-stream-metrics",
+    feature = "internal-multiplexed-flush"
 ))]
 #[doc(hidden)]
 pub mod internal;

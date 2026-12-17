@@ -103,9 +103,10 @@
   (`CreateMultiplexedStreamAsyncCallback` for the create,
   `MessageIdAsyncCallback` for the ingests). The `zerobus_multiplexed_stream_*`
   functions ingest proto/JSON records (single and batch), wait for message IDs,
-  flush, close, and recover unacknowledged records. Blocking multiplexed calls
-  made from inside an ack, headers, or async completion callback fail with a
-  non-retryable error; use the `_async` calls.
+  flush, close, and recover unacknowledged records. Each flush uses one
+  `flush_timeout_ms` for pending ingests and all sub-stream acknowledgments.
+  Blocking multiplexed calls made from inside an ack, headers, or async
+  completion callback fail with a non-retryable error. Use the `_async` calls.
 
 - Synchronous stream creates now return a fixed non-retryable error inside an
   ack, headers, or async completion callback instead of a caught runtime panic.

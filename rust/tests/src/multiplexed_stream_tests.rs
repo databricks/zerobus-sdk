@@ -1114,6 +1114,92 @@ mod failure_tests {
     }
 
     #[tokio::test]
+    async fn binding_flush_waits_for_healthy_lanes_with_independent_deadlines(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use databricks_zerobus_ingest_sdk::internal::flush_multiplexed_stream_after;
+        use tokio::time::{advance, pause, sleep};
+
+        let (server, url) = start_mock_server().await?;
+        let ack = Arc::new(MockResponseGate::new());
+        for (table, response) in [
+            (
+                TABLE_OK,
+                MockResponse::GatedRecordAck {
+                    ack_up_to_offset: 0,
+                    gate: Arc::clone(&ack),
+                },
+            ),
+            (
+                TABLE_FAIL,
+                MockResponse::Error {
+                    status: tonic::Status::permission_denied("lane denied"),
+                    delay_ms: 0,
+                },
+            ),
+        ] {
+            server
+                .inject_responses(
+                    table,
+                    vec![
+                        MockResponse::CreateStream {
+                            stream_id: table.into(),
+                            delay_ms: 0,
+                        },
+                        response,
+                    ],
+                )
+                .await;
+        }
+        let sdk = create_test_sdk(&url).await?;
+        let options = TestOpts {
+            flush_timeout_ms: Some(2_000),
+            ..default_options()
+        };
+        let healthy = create_test_stream(&sdk, TABLE_OK, options.clone()).await?;
+        let failed = create_test_stream(&sdk, TABLE_FAIL, options).await?;
+        let mux = MultiplexedStream::new(vec![healthy, failed]);
+        mux.ingest_record(b"healthy".to_vec()).await?;
+        let id = mux.ingest_record(b"failed".to_vec()).await?;
+        let terminal = mux.wait_for_message_id(id).await.unwrap_err();
+        assert_eq!(
+            terminal.grpc_status().unwrap().code(),
+            GrpcCode::PermissionDenied
+        );
+
+        // The first flush spends 1.5 s on pending ingests. Both must still
+        // wait for the healthy lane, whose acknowledgment remains gated.
+        pause();
+        let mut first = Box::pin(flush_multiplexed_stream_after(
+            &mux,
+            sleep(Duration::from_millis(1_500)),
+        ));
+        assert!(poll!(&mut first).is_pending());
+        advance(Duration::from_millis(1_550)).await;
+        assert!(poll!(&mut first).is_pending());
+        let mut second = Box::pin(flush_multiplexed_stream_after(&mux, std::future::ready(())));
+        assert!(poll!(&mut second).is_pending());
+        advance(Duration::from_millis(500)).await;
+        let Poll::Ready(Err(error)) = poll!(&mut first) else {
+            panic!("first flush must finish at its original deadline");
+        };
+        assert_eq!(
+            error.grpc_status().unwrap().code(),
+            GrpcCode::PermissionDenied
+        );
+        assert!(poll!(&mut second).is_pending());
+        advance(Duration::from_millis(1_550)).await;
+        let Poll::Ready(Err(error)) = poll!(&mut second) else {
+            panic!("second flush must have its own deadline");
+        };
+        assert_eq!(
+            error.grpc_status().unwrap().code(),
+            GrpcCode::PermissionDenied
+        );
+        ack.release();
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_wait_timeout_does_not_poison_mux() -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
         info!("Starting test_wait_timeout_does_not_poison_mux");
