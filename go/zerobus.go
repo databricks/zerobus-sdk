@@ -115,7 +115,9 @@
 //	if err != nil {
 //	    if zbErr, ok := err.(*zerobus.ZerobusError); ok {
 //	        if zbErr.Retryable() {
-//	            // Transient error, SDK will auto-recover
+//	            // Transient. The SDK recovers while Recovery is enabled and has
+//	            // retries left; once it stops, every ingest returns the stored
+//	            // cause, so read GetUnackedRecords(), Close(), and retry on a new stream.
 //	        } else {
 //	            // Fatal error, manual intervention needed
 //	        }

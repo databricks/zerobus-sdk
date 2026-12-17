@@ -288,10 +288,10 @@ impl ZerobusSdk {
                             tokio::spawn(ack);
                         }
                         Err(enqueue_error) => {
-                            // A replay enqueue can race the replacement's own failure: once its
-                            // supervisor marks it closed, `check_open` returns a generic retryable
-                            // `StreamClosedError` that masks the real (possibly terminal) cause.
-                            // Prefer the published cause so the caller sees the true verdict.
+                            // A replay enqueue can race the replacement's own failure: the enqueue
+                            // then fails with its own error rather than the stream's terminal cause.
+                            // Prefer the published cause as a guard, so the caller sees the true
+                            // (possibly terminal) verdict.
                             return Err(new_stream
                                 .published_error()
                                 .await
@@ -387,9 +387,9 @@ impl ZerobusSdk {
 
                 for batch in batches {
                     if let Err(enqueue_error) = new_stream.ingest_batch(batch).await {
-                        // Same masking as the gRPC path: a replay that fails after the
-                        // replacement closed gets a generic retryable error. terminal_error()
-                        // surfaces the real (possibly terminal) cause.
+                        // Same guard as the gRPC path: a replay that races the replacement's
+                        // failure fails with its own enqueue error, so terminal_error()
+                        // surfaces the real (possibly terminal) cause instead.
                         return Err(new_stream.terminal_error().await.unwrap_or(enqueue_error));
                     }
                 }

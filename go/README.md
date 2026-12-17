@@ -480,11 +480,10 @@ a non-retryable `ZerobusError`. `NewZerobusSdk` still takes a workspace URL argu
 PAT authentication does not use it.
 
 Stream creation also fails with a non-retryable `ZerobusError`, before the token is
-sent, for an empty token, a token that contains a NUL byte or is not valid UTF-8,
-and a token that contains a control character other than tab (such as CR or LF) or
-DEL, which an HTTP header value cannot carry. The SDK sends any other token exactly
-as given and does not trim it, so a whitespace-only token reaches the server, which
-rejects it.
+sent, for an empty or whitespace-only token, a token that contains a NUL byte or is
+not valid UTF-8, and a token that contains a control character other than tab (such
+as CR or LF) or DEL, which an HTTP header value cannot carry. The SDK sends any other
+token exactly as given and does not trim it.
 
 PAT authentication works with JSON and Protocol Buffer streams only. Arrow Flight
 streams do not support it yet; use `CreateArrowStream` (OAuth),
@@ -996,7 +995,10 @@ if err != nil {
     // Check if error is retryable
     if zerobusErr, ok := err.(*zerobus.ZerobusError); ok {
         if zerobusErr.Retryable() {
-            // Transient error, SDK will auto-recover if Recovery is enabled
+            // Transient error. The SDK recovers while Recovery is enabled and
+            // has retries left; once they run out (or Recovery is off), every
+            // ingest returns the same cause on a stream nothing will reopen.
+            // Read GetUnackedRecords(), Close() the stream, and retry on a new one.
             log.Printf("Retryable error: %v", err)
         } else {
             // Fatal error, requires manual intervention
@@ -1070,7 +1072,7 @@ Auto-recovered if `Recovery` is enabled:
 - Network failures
 - Connection timeouts
 - Temporary server errors
-- Stream closed by server
+- Stream closed by a retryable transport or server failure. The SDK recovers only while `Recovery` is enabled and has retries left; once it stops, every ingest returns the stored cause — read `GetUnackedRecords()`, `Close()` the stream, and retry on a new one. For a `ZerobusPersistentStream`, `Close()` it, call `ResumePersistentStream` with the saved ID, and replay only the records above the resumed stream's `ResumeWatermark()`.
 
 ### Non-Retryable Errors
 Require manual intervention:
@@ -1087,7 +1089,10 @@ offset, err := stream.IngestRecordOffset(data)
 if err != nil {
     if zerobusErr, ok := err.(*zerobus.ZerobusError); ok {
         if zerobusErr.Retryable() {
-            log.Printf("Retryable error, SDK will auto-recover: %v", err)
+            // The SDK recovers while Recovery is enabled and has retries left.
+            // Once they run out (or Recovery is off), recreate the stream:
+            // read GetUnackedRecords(), Close() this one, and retry on a new one.
+            log.Printf("Retryable error: %v", err)
             // Optionally implement custom retry logic
         } else {
             log.Fatalf("Fatal error, manual intervention needed: %v", err)

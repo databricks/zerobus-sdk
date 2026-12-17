@@ -134,17 +134,21 @@ if (typeof native.ZerobusSdk.prototype.createStreamWithPersonalAccessToken === '
   };
 }
 
-function serializeArrowSchema(schema) {
+function requireArrow(action) {
   let arrowPath;
   try {
     arrowPath = require.resolve('apache-arrow');
   } catch (error) {
     if (error.code === 'MODULE_NOT_FOUND') {
-      throw new Error('Using arrowSchema requires the optional apache-arrow package; install apache-arrow');
+      throw new Error(`${action} requires the optional apache-arrow package; install apache-arrow`);
     }
     throw error;
   }
-  const arrow = require(arrowPath);
+  return require(arrowPath);
+}
+
+function serializeArrowSchema(schema) {
+  const arrow = requireArrow('Using arrowSchema');
   if (!schema || !Array.isArray(schema.fields)) {
     throw new TypeError('arrowSchema must be an apache-arrow Schema');
   }
@@ -183,6 +187,73 @@ function serializeArrowSchema(schema) {
   const writer = new arrow.RecordBatchStreamWriter();
   writer.reset(undefined, localSchema);
   return Buffer.from(writer.finish().toUint8Array(true));
+}
+
+// Forward VARIANT helpers only when the native binding was built with the variant
+// feature, so feature detection on the wrapper matches the native surface.
+if (typeof native.encodeVariantJson === 'function') {
+  // A Delta VARIANT is Struct<metadata: Binary, value: Binary>, children non-nullable
+  // and in this order; the server rejects any other layout.
+  const variantStructFields = (arrow) => [
+    new arrow.Field('metadata', new arrow.Binary(), false),
+    new arrow.Field('value', new arrow.Binary(), false),
+  ];
+
+  function requireArrowModule(arrowModule) {
+    const required = ['Field', 'Binary', 'Struct', 'Vector', 'makeData'];
+    if (arrowModule && required.every((name) => typeof arrowModule[name] === 'function')) {
+      return arrowModule;
+    }
+    throw new TypeError(
+      'arrowModule must be an apache-arrow module: pass `import * as arrow from "apache-arrow"`'
+    );
+  }
+
+  function variantStructType(arrowModule) {
+    const arrow = requireArrowModule(arrowModule);
+    return new arrow.Struct(variantStructFields(arrow));
+  }
+
+  function checkJsonRows(jsons, name) {
+    if (!Array.isArray(jsons)) {
+      throw new TypeError(`${name} expects an array of JSON texts, got ${typeof jsons}`);
+    }
+    for (let i = 0; i < jsons.length; i++) {
+      const json = jsons[i];
+      if (json !== null && json !== undefined && typeof json !== 'string') {
+        throw new TypeError(
+          `${name} expects JSON text (use JSON.stringify) or null at row ${i}, got ${typeof json}`
+        );
+      }
+    }
+  }
+
+  function encodeVariantJson(jsons) {
+    checkJsonRows(jsons, 'encodeVariantJson');
+    return native.encodeVariantJson(jsons);
+  }
+
+  function buildVariantColumn(jsons, arrowModule) {
+    checkJsonRows(jsons, 'buildVariantColumn');
+    const arrow = requireArrowModule(arrowModule);
+    const encoding = native.encodeVariantJson(jsons);
+    const length = encoding.metadataOffsets.length - 1;
+    const data = arrow.makeData({
+      type: new arrow.Struct(variantStructFields(arrow)),
+      length,
+      nullCount: encoding.nullCount,
+      nullBitmap: encoding.validity,
+      children: [
+        arrow.makeData({ type: new arrow.Binary(), length, valueOffsets: encoding.metadataOffsets, data: encoding.metadata }),
+        arrow.makeData({ type: new arrow.Binary(), length, valueOffsets: encoding.valueOffsets, data: encoding.value }),
+      ],
+    });
+    return new arrow.Vector([data]);
+  }
+
+  module.exports.encodeVariantJson = encodeVariantJson;
+  module.exports.variantStructType = variantStructType;
+  module.exports.buildVariantColumn = buildVariantColumn;
 }
 
 // Forward Arrow Flight only when the native binding was built with it, so feature

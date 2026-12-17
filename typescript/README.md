@@ -47,7 +47,7 @@ The Databricks Zerobus Ingest SDK for TypeScript provides a high-performance cli
 
 ### Source Build Requirements
 
-- **Rust toolchain**: 1.70 or higher - [Install Rust](https://rustup.rs/)
+- **Rust toolchain**: 1.70 or higher (1.88 or higher for the Avro and VARIANT features) - [Install Rust](https://rustup.rs/)
 - **Cargo**: Included with Rust
 - Platform C/C++ build tools
 
@@ -564,8 +564,46 @@ each Delta type. For compatibility with the target table:
 
 A Delta `VARIANT` has the Arrow shape `Struct<metadata: Binary, value: Binary>` in that
 order, with non-nullable children. The enclosing field can be nullable when the table
-allows it. Both byte arrays must already contain encoded variant metadata and value bytes;
-the SDK does not encode them, and the server can reject malformed variant bytes.
+allows it. `buildVariantColumn` encodes an array of JSON texts into that column in one
+native call, and `variantStructType` returns the exact `Struct` type for the schema field:
+
+```typescript
+import * as arrow from 'apache-arrow';
+import { buildVariantColumn, variantStructType } from '@databricks/zerobus-ingest-sdk';
+
+const device = arrow.vectorFromArray(['s1', 's2', 's3'], new arrow.Utf8());
+const schema = new arrow.Schema([
+  new arrow.Field('device', new arrow.Utf8(), true),
+  // Cast to your apache-arrow types; the SDK's declarations cannot name them for you.
+  new arrow.Field('event', variantStructType(arrow) as unknown as arrow.Struct, true),
+]);
+
+// Pass your apache-arrow module so the column combines with your own makeData/RecordBatch.
+const event = buildVariantColumn(['{"order":{"id":42,"total":4.5}}', null, 'null'], arrow);
+const data = arrow.makeData({
+  type: new arrow.Struct(schema.fields),
+  length: 3,
+  children: [device.data[0], event.data[0] as unknown as arrow.Data],
+});
+```
+
+Each entry is JSON text (as produced by `JSON.stringify`) or null/undefined for a SQL
+NULL; a variant null is the JSON text `null` (the JS string `'null'`). Invalid JSON throws an error naming the
+row index. Numbers follow parquet-variant: integers take the narrowest of i8/i16/i32/i64
+that fits, any fraction or exponent becomes a double — never a decimal, unlike Databricks
+SQL `parse_json` — integers outside the signed 64-bit range become doubles, and duplicate
+JSON object keys are last-wins.
+
+The call runs synchronously on the JS thread: roughly 2.4 µs per row for small objects
+and 49 µs per row for 2.5 KB objects. Both helpers require your apache-arrow module as
+`arrowModule`: the column must come from the same module copy as the `makeData` and
+`RecordBatch` it goes into. A column from a different copy (an ESM import is separate from
+a CommonJS `require`) produces a malformed batch IPC, which the server reports as arrow-rs
+"refers to node not found in schema".
+
+These helpers are built with the `variant` Cargo feature. Published binaries and
+`npm run build:all` include it; enable it in a source build with `npm run build:variant`.
+See the [variant example](examples/arrow/variant.ts).
 
 ## Usage Examples
 
@@ -890,7 +928,7 @@ const descriptorBase64 = loadDescriptorProto({
 
 The SDK includes automatic recovery for transient failures (enabled by default with `recovery: true`). `getUnackedBatches()` and `recreateStream()` succeed only after a terminal native-stream failure, which already closes the stream. An enqueue failure leaves the wrapper active, so those calls reject; rethrow the original error. Do not call `stream.close()` before `recreateStream()`, because close releases the native handle.
 
-Thrown errors now carry retryability. A rejected SDK call is a `ZerobusSdkError` (an `Error` with an optional `isRetryable`): `true` for a transient failure, `false` for a terminal one (an authentication or invalid-argument error), and `undefined` for an error the binding raises before the call reaches the core (an argument or payload-shape check). Read it to decide whether recovery is worthwhile: `recreateStream()` can help a transient failure, but a terminal one (`isRetryable: false`) needs a fix, not a retry. A stream that has failed keeps reporting `isRetryable: true` on later ingests, so recover it with `recreateStream()` rather than retrying the same call on that stream.
+Thrown errors now carry retryability. A rejected SDK call is a `ZerobusSdkError` (an `Error` with an optional `isRetryable`): `true` for a transient failure, `false` for a terminal one (an authentication or invalid-argument error), and `undefined` for an error the binding raises before the call reaches the core (an argument or payload-shape check). Read it to decide whether recovery is worthwhile: `recreateStream()` can help a transient failure, but a terminal one (`isRetryable: false`) needs a fix, not a retry. A stream that has failed rejects later ingests with that failure's own `isRetryable`, so don't repeat the call on it: recover a transient failure with `recreateStream()`, and fix the cause of a terminal one (`isRetryable: false`) first.
 
 ```typescript
 let replacement;

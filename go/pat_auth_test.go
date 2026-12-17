@@ -39,6 +39,14 @@ func TestCreateStreamWithPersonalAccessTokenErrors(t *testing.T) {
 			wantNonRetryable: true,
 		},
 		{
+			// The core rejects it with the empty-token error.
+			name:             "whitespace-only token is rejected before connecting",
+			endpoint:         "http://127.0.0.1:1",
+			token:            " \t",
+			wantMessage:      "personal access token must not be empty",
+			wantNonRetryable: true,
+		},
+		{
 			name:             "token with a NUL byte is rejected before connecting",
 			endpoint:         "http://127.0.0.1:1",
 			token:            "dapi-go\x00-unit-test-pat",

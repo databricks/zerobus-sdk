@@ -134,6 +134,15 @@ jobs:
       - name: Type-check without optional features
         run: node test/wrapper-types.cjs featureless
 
+      - name: Test variant feature-off path
+        run: node test/variant-feature-off.test.js
+
+      - name: Build with Arrow Flight only
+        run: npm run build:debug:arrow
+
+      - name: Type-check VARIANT gating with Arrow only
+        run: node test/wrapper-types.cjs arrow-only
+
       - name: Build
         run: npm run build:debug:all
 
@@ -142,7 +151,7 @@ jobs:
 
       - name: Test Rust binding
         if: matrix.os == 'linux-ubuntu-latest' && matrix.node == '20'
-        run: cargo test --features arrow-flight
+        run: cargo test --features variant
 
       # Type-check the conformance harness (one Linux entry). It uses the testing-only
       # noTls/noAuth options, so regenerate index.d.ts with the `testing` feature first

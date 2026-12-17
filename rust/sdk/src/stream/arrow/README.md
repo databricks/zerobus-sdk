@@ -163,12 +163,14 @@ observe an offset while a failed enqueue is rolling that offset back.
 
 ## Admission, pause, and closure
 
-Three flags represent different lifecycle facts:
+Four flags represent different lifecycle facts:
 
 - `is_paused` is a reversible transport gate. New batches are accepted and
   buffered, but not sent. Successful reconnect clears it.
 - `admission_closed` is a one-way API gate. New batches are permanently rejected
   once terminal finalization or an unrecoverable enqueue failure owns admission.
+- `user_closed` is set when the caller starts closing the stream; new ingests
+  return `InvalidStateError` from that point.
 - `is_closed` indicates that terminal failed-batch retrieval is available.
 
 `CloseState` separately publishes the explicit-close protocol:
@@ -312,7 +314,9 @@ inspect `get_unacked_batches()` after an error; the returned set may be empty.
 `CloseFinalizer`:
 
 1. Closes admission and detaches the sender under `ingest_mutex`.
-2. Publishes the selected terminal error for waiters.
+2. Publishes the selected terminal error for waiters. The first published
+   outcome wins: later publications (for example a reaper racing a close) are
+   ignored, so the outcome is sticky.
 3. Moves unacknowledged pending suffixes into `failed_batches`.
 4. Publishes the sticky `CloseState::Finalized` result.
 

@@ -55,8 +55,12 @@ impl MultiplexedArrowStream {
     /// * `ConnectionTimeout` if the selected lane has no capacity after 30 seconds.
     ///   The moved batch was not queued; clone it before this call if you may retry
     ///   (`RecordBatch::clone()` is cheap).
-    /// * `InvalidStateError` if the mux is closed, or its stored terminal lane
-    ///   error if a lane has poisoned the mux.
+    /// * `InvalidStateError` if the caller started closing the mux; otherwise the
+    ///   stored terminal lane error if a lane has poisoned the mux.
+    ///
+    /// A recorded terminal lane error (such as `InvalidSchema`) describes the failed
+    /// stream, not this input. Don't discard it on that basis; address the cause and
+    /// recreate the mux as appropriate.
     pub async fn ingest_batch(&self, batch: RecordBatch) -> ZerobusResult<MessageId> {
         self.core
             .ingest(|stream| {
@@ -75,8 +79,12 @@ impl MultiplexedArrowStream {
     /// * `ConnectionTimeout` if the selected lane has no capacity after 30 seconds.
     ///   The decoded batch was not queued; clone `ipc_bytes` before this call if
     ///   you may retry (`Bytes::clone()` is cheap).
-    /// * `InvalidStateError` if the mux is closed, or its stored terminal lane
-    ///   error if a lane has poisoned the mux.
+    /// * `InvalidStateError` if the caller started closing the mux; otherwise the
+    ///   stored terminal lane error if a lane has poisoned the mux.
+    ///
+    /// A recorded terminal lane error (such as `InvalidSchema`) describes the failed
+    /// stream, not this input. Don't discard it on that basis; address the cause and
+    /// recreate the mux as appropriate.
     pub async fn ingest_ipc_batch(&self, ipc_bytes: Bytes) -> ZerobusResult<MessageId> {
         self.core
             .ingest(|stream| stream.prepare_ipc_batch(&ipc_bytes))
@@ -98,9 +106,9 @@ impl MultiplexedArrowStream {
     /// Closes every lane concurrently through its Arrow close supervisor.
     ///
     /// Each lane keeps its original close deadline and interrupts active recovery.
-    /// Retrying a cancelled close resumes teardown. A recorded mux failure takes
-    /// precedence; otherwise the first observed lane-close error is returned and
-    /// additional errors are logged. All lanes are closed even when one fails.
+    /// After cancellation, ingests return `InvalidStateError`; retry `close()` to resume
+    /// teardown. A recorded mux failure takes precedence; otherwise the first lane-close
+    /// error is returned and additional errors are logged. All lanes are closed even when one fails.
     pub async fn close(&mut self) -> ZerobusResult<()> {
         self.core.close().await
     }

@@ -1492,7 +1492,7 @@ Auto-recovered if `recovery` is enabled:
 - Network failures
 - Connection timeouts
 - Temporary server errors
-- Stream closed by server
+- Stream closed by a retryable transport or server failure. Once `is_closed()` is true, the SDK has stopped recovering: every ingest returns the stored cause, so recreate the stream (for example with `recreate_stream`) and retry there. For a `PersistentStream`, `resume()` its saved `stream_id` instead and replay only the records above the resumed stream's `resume_watermark()`.
 - `ChannelCreationError` - The SDK couldn't open a channel, for example while TLS certificate files are being replaced
 - `TokenTemporarilyUnavailable` - The OAuth token endpoint returned a 408 or 429. The SDK honors the response's `Retry-After` header, capped at 60 s. A retry waits between the larger of the hint and `recovery_backoff_ms` and twice that value (60 to 120 s at the cap with the default 2 s backoff). Without a usable hint, the normal backoff applies. With the defaults, four retries of a first stream open or unary call can add up to 8 minutes of backoff, excluding attempt time. A lost gRPC stream can also wait once before its first reconnect. Lower `create_retries` for a first open or `recovery_retries` for recovery and unary calls to fail sooner.
 
@@ -1502,6 +1502,7 @@ Require manual intervention:
 - `InvalidTableName` - Table doesn't exist or invalid format
 - `InvalidZerobusEndpointError` - The Zerobus endpoint isn't a valid URI
 - `InvalidArgument` - Invalid parameters, schema mismatch, or payload too large (see [Payload Size Limit](#payload-size-limit))
+- `InvalidStateError` - Ingest attempted after the caller started closing the stream
 - `InvalidSchema` (Arrow Flight) - The client's Arrow schema does not match the target Delta table (see [Schema Mismatch](#schema-mismatch-arrow-flight))
 - `Code::Unauthenticated` - Authentication failure
 - `Code::PermissionDenied` - Insufficient table permissions
@@ -1608,7 +1609,10 @@ match stream.ingest_record_offset(payload).await {
         stream.wait_for_offset(offset).await?;
     }
     Err(e) if e.is_retryable() => {
-        eprintln!("Retryable error, SDK will auto-recover: {}", e);
+        // The SDK retries while recovery is enabled and has retries left. Once
+        // the stream is closed (`is_closed()`) it has stopped: recreate the
+        // stream (for example with `recreate_stream`) and retry there.
+        eprintln!("Retryable error: {}", e);
     }
     Err(e) => {
         eprintln!("Fatal error, manual intervention needed: {}", e);
