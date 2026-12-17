@@ -165,8 +165,9 @@ and select one kind:
 
 A null federated `client_id` selects account federation. `cache_identity` is a
 stable, non-empty id for one logical federated identity. For account-level
-federation, streams with the same id share one exchanged token and two ids
-never share one. Workload identity federation caches by `client_id` instead.
+federation, streams on the same SDK that write the same table with the same id
+share one exchanged token, and two ids never share one. Workload identity
+federation caches by `client_id` instead.
 Never derive it from a pointer, which can be reused. Any kind may supply
 `user_data` and `free_user_data`. If `free_user_data` is set and its
 struct size is between `sizeof(CStreamAuth)` and 4096 inclusive, the FFI calls
