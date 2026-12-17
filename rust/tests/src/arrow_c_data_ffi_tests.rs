@@ -1775,6 +1775,44 @@ mod ffi_async_tests {
     }
 
     #[tokio::test]
+    async fn ffi_async_wait_respects_nonzero_offset() -> Result<(), Box<dyn std::error::Error>> {
+        let (_mock_server, sdk, stream, schema) = async_ipc_stream().await?;
+        let first = batch_ipc_bytes(&create_test_record_batch(
+            Arc::clone(&schema),
+            vec![1],
+            vec![Some("a")],
+        ));
+        let second = batch_ipc_bytes(&create_test_record_batch(schema, vec![2], vec![Some("b")]));
+        let mut first_gate = ingest_and_hold(stream, first).await?;
+        assert_eq!(ingest_ffi_ipc_batch(stream, second).await?, 1);
+        let mut wait_zero = schedule_wait_recorded(stream, 0);
+        let mut wait_one = schedule_wait_recorded(stream, 1);
+
+        let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
+        let (reached, proceed) = stream_ref
+            .arm_request_body_before_batch_poll_barrier()
+            .await;
+        let mut second_gate = TestBarrierGuard(Some(proceed));
+        first_gate.release();
+        tokio::time::timeout(Duration::from_secs(5), reached.notified())
+            .await
+            .expect("request body must park before the second batch");
+        expect_bool_ok(&mut wait_zero.receiver, true).await;
+        assert_eq!(wait_zero.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(wait_one.calls.load(Ordering::SeqCst), 0);
+        assert!(wait_one.receiver.try_recv().is_err());
+
+        second_gate.release();
+        expect_bool_ok(&mut wait_one.receiver, true).await;
+        free_ffi_handles(sdk, stream).await;
+        assert_eq!(wait_zero.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(wait_one.calls.load(Ordering::SeqCst), 1);
+        assert!(wait_zero.receiver.try_recv().is_err());
+        assert!(wait_one.receiver.try_recv().is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn ffi_async_close_drains_held_batch_then_closed_ingest_fails(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (_mock_server, sdk, stream, schema) = async_ipc_stream().await?;
@@ -2128,6 +2166,37 @@ mod ffi_async_tests {
     }
 
     #[tokio::test]
+    async fn ffi_async_ipc_operations_keep_stream_alive_after_free(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for op in ["wait", "flush", "close"] {
+            let (_mock_server, sdk, stream, schema) = async_ipc_stream().await?;
+            let ipc = batch_ipc_bytes(&create_test_record_batch(schema, vec![1], vec![Some("a")]));
+            let mut gate = ingest_and_hold(stream, ipc).await?;
+            let mut completion = match op {
+                "wait" => schedule_wait_recorded(stream, 0),
+                "flush" => schedule_flush_recorded(stream),
+                "close" => schedule_close_recorded(stream),
+                _ => unreachable!(),
+            };
+            assert_eq!(completion.calls.load(Ordering::SeqCst), 0, "{op}");
+            let mut free_done = free_stream_on_thread(stream);
+            wait_free(
+                &mut free_done,
+                Duration::from_secs(2),
+                "IPC-only free must return while the operation is pending",
+            )
+            .await;
+            assert_eq!(completion.calls.load(Ordering::SeqCst), 0, "{op}");
+            gate.release();
+            expect_bool_ok(&mut completion.receiver, true).await;
+            free_sdk(sdk).await;
+            assert_eq!(completion.calls.load(Ordering::SeqCst), 1, "{op}");
+            assert!(completion.receiver.try_recv().is_err(), "{op}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn ffi_async_c_data_free_waits_for_gated_release_then_fences_pending_ops(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (_mock_server, server_url) = start_mock_flight_server().await?;
@@ -2213,14 +2282,20 @@ mod ffi_async_tests {
         // returns once every release has run; the callbacks may still follow.
         first.assert_releases(1, 1);
         second.assert_releases(1, 1);
-        // The flush fails with the stream's terminal error, whose code depends
-        // on whether the abort's finalizer already published (INVALID_STATE) or
-        // the close path won (STREAM_CLOSED); only the failure is pinned.
+        // Abort finalization and close can publish different terminal errors.
         let flush_outcome = next_outcome(&mut flush.receiver).await;
         assert_eq!(flush_outcome.value, ArrowAsyncValue::Bool(false));
         assert!(
             !flush_outcome.success,
             "the pending flush must fail after free"
+        );
+        assert!(
+            matches!(
+                flush_outcome.error_code,
+                ZEROBUS_ERROR_INVALID_STATE | ZEROBUS_ERROR_STREAM_CLOSED
+            ),
+            "unexpected flush error code: {}",
+            flush_outcome.error_code
         );
         assert_eq!(flush.calls.load(Ordering::SeqCst), 1);
         expect_offset_err(&mut second_ingest.receiver, ZEROBUS_ERROR_INVALID_STATE).await;
