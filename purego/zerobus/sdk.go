@@ -36,8 +36,9 @@ const userAgentPrefix = "zerobus-sdk-go-purego/" + version
 
 // HeadersProvider supplies the gRPC authentication metadata for a stream or a
 // unary call. Implement it to plug in custom authentication with
-// CreateStreamWithProvider or NewUnaryClientWithProvider; the built-in OAuth
-// path (CreateStream, NewUnaryClient) provides one for you.
+// CreateStreamWithProvider or NewUnaryClientWithProvider, or with Headers for a
+// multiplexed stream; the built-in OAuth path (CreateStream, NewUnaryClient, or
+// OAuth for a multiplexed stream) provides one for you.
 //
 // GetHeaders may block on token minting, but it must return when ctx is done:
 // the SDK waits for it. A unary client calls it before every attempt, so cache
@@ -181,12 +182,13 @@ func New(zerobusEndpoint, ucEndpoint string, opts ...Option) (*SDK, error) {
 	return sdk, nil
 }
 
-// Close terminates open streams and releases their connections, including the
-// one shared by unary clients.
-// It is idempotent. After Close, CreateStream, NewUnaryClient and IngestRecords
-// with a non-empty batch fail, and an IngestRecords call in flight returns
-// without a retry. Close does not wait for such a call, so its headers
-// provider can still run briefly after Close returns.
+// Close terminates open streams, including the lanes of multiplexed streams,
+// and releases their connections, including the one shared by unary clients.
+// It is idempotent. After Close, CreateStream, CreateMultiplexedStream,
+// NewUnaryClient and IngestRecords with a non-empty batch fail, and an
+// IngestRecords call in flight returns without a retry. Close does not wait for
+// such a call, so its headers provider can still run briefly after Close
+// returns.
 func (s *SDK) Close() error {
 	s.mu.Lock()
 	if s.closed {
@@ -235,6 +237,16 @@ func (s *SDK) CreateStream(
 	tableName, clientID, clientSecret string,
 	opts ...StreamOption,
 ) (*Stream, error) {
+	provider, err := s.newOAuthProvider(clientID, clientSecret)
+	if err != nil {
+		return nil, &Error{Op: "CreateStream", cause: err, retryable: false}
+	}
+	return s.createStream(ctx, "CreateStream", tableName, provider, opts...)
+}
+
+// newOAuthProvider builds an OAuth headers provider that shares the SDK's
+// token cache.
+func (s *SDK) newOAuthProvider(clientID, clientSecret string) (HeadersProvider, error) {
 	authOpts := []auth.OAuthOption{auth.WithSharedTokenCache(s.tokenCache)}
 	if s.httpClient != nil {
 		authOpts = append(authOpts, auth.WithHTTPClient(s.httpClient))
@@ -244,9 +256,9 @@ func (s *SDK) CreateStream(
 		authOpts...,
 	)
 	if err != nil {
-		return nil, &Error{Op: "CreateStream", cause: err, retryable: false}
+		return nil, err
 	}
-	return s.createStream(ctx, "CreateStream", tableName, provider, opts...)
+	return provider, nil
 }
 
 // CreateStreamWithProvider opens a stream with a custom HeadersProvider.
@@ -312,7 +324,15 @@ func (s *SDK) createStream(
 	provider HeadersProvider,
 	opts ...StreamOption,
 ) (*Stream, error) {
-	return s.createStreamConfigured(ctx, op, tableName, provider, streamConfigFromOptions(opts))
+	sc := streamConfigFromOptions(opts)
+	if sc.muxCallback != nil {
+		return nil, &Error{
+			Op:        op,
+			cause:     fmt.Errorf("WithMultiplexedAckCallback is only valid with CreateMultiplexedStream"),
+			retryable: false,
+		}
+	}
+	return s.createStreamConfigured(ctx, op, tableName, provider, sc)
 }
 
 func streamConfigFromOptions(opts []StreamOption) streamConfig {

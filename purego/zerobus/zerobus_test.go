@@ -248,6 +248,10 @@ type echoServer struct {
 	rejectCode codes.Code
 	// createCount counts create-stream requests received, including rejected ones.
 	createCount atomic.Int64
+
+	// readyStreams, with noReady, lets the first readyStreams creates finish.
+	readyStreams int
+	readied      atomic.Int32
 }
 
 func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamServer) error {
@@ -280,7 +284,7 @@ func (s *echoServer) EphemeralStream(stream zerobuspb.Zerobus_EphemeralStreamSer
 	if s.creates != nil {
 		s.creates <- proto.Clone(req.GetCreateStream()).(*zerobuspb.CreateIngestStreamRequest)
 	}
-	if s.noReady {
+	if s.noReady && int(s.readied.Add(1)) > s.readyStreams {
 		<-stream.Context().Done()
 		return stream.Context().Err()
 	}
@@ -344,7 +348,7 @@ func TestConnectionPerStreamModes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			server := &echoServer{streamID: "connection-mode-test", peers: make(chan string, 4)}
+			server := &echoServer{streamID: "connection-mode-test", peers: make(chan string, 8)}
 			gsrv := grpc.NewServer()
 			zerobuspb.RegisterZerobusServer(gsrv, server)
 			done := make(chan struct{})
@@ -402,6 +406,29 @@ func TestConnectionPerStreamModes(t *testing.T) {
 			}
 			if err := streams[1].Flush(); err != nil {
 				t.Fatalf("flush surviving stream: %v", err)
+			}
+
+			// A multiplexed stream follows the same mode for each lane.
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			mux, err := sdk.CreateMultiplexedStream(ctx, "main.sales.orders", zerobus.Headers(provider), 4,
+				zerobus.WithJSON(), noMuxJitter)
+			cancel()
+			if err != nil {
+				t.Fatalf("CreateMultiplexedStream: %v", err)
+			}
+			lanePeers := make(map[string]struct{})
+			for i := range 4 {
+				addr := <-server.peers
+				lanePeers[addr] = struct{}{}
+				if tc.wantConnections == 1 && addr != peers[0] {
+					t.Errorf("lane %d used %q, want shared peer %q", i, addr, peers[0])
+				}
+			}
+			if len(lanePeers) != tc.wantConnections {
+				t.Errorf("lanes used %d TCP connections, want %d", len(lanePeers), tc.wantConnections)
+			}
+			if err := mux.Close(); err != nil {
+				t.Fatalf("close multiplexed stream: %v", err)
 			}
 			if err := sdk.Close(); err != nil {
 				t.Fatalf("SDK.Close: %v", err)
@@ -626,6 +653,15 @@ func TestCreateStreamRejectsInvalidArguments(t *testing.T) {
 			table: "main.sales.orders",
 			opts:  []zerobus.StreamOption{zerobus.WithProto(nil)},
 		},
+		{
+			name:  "multiplexed ack callback set after nil",
+			table: "main.sales.orders",
+			opts: []zerobus.StreamOption{
+				zerobus.WithJSON(),
+				zerobus.WithMultiplexedAckCallback(nil),
+				zerobus.WithMultiplexedAckCallback(&recordingMuxCallback{}),
+			},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -639,6 +675,12 @@ func TestCreateStreamRejectsInvalidArguments(t *testing.T) {
 			}
 		})
 	}
+	st, err := sdk.CreateStream(context.Background(), "main.sales.orders", "", "client-secret", zerobus.WithJSON())
+	if err == nil {
+		_ = st.Close()
+		t.Fatal("CreateStream with an empty client ID succeeded")
+	}
+	assertPermanentError(t, err, "zerobus: CreateStream: auth: oauth: clientID is required")
 	if n := sdk.OpenStreamCount(); n != 0 {
 		t.Errorf("SDK tracks %d streams, want 0 after rejected creates", n)
 	}

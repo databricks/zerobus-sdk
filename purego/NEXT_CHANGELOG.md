@@ -84,6 +84,12 @@
   non-retryable error wraps a `*ValidationError` that names the failed check
   (`ValidationKind`) and the index of the bad record, so callers can match it
   with `errors.As` instead of the message text.
+- Added multiplexed streams (Beta). `SDK.CreateMultiplexedStream` opens up to
+  `MaxMultiplexedStreams` lanes, with `OAuth` or `Headers` auth, which send in
+  parallel on their own gRPC streams. `WithMaxInflight` is the budget for the
+  whole multiplexed stream, and the lanes split it. `WithAckCallback` is
+  rejected, and `WithWaitForReady` is always on; every other option applies to
+  each lane.
 
 ### Bug Fixes
 
@@ -99,6 +105,8 @@
   table-scoped token failed with `parse token response: unexpected EOF` and the
   SDK could not authenticate. A JSON response that the limit cuts off now
   fails with an error that names the limit.
+- Log a panic recovered from an `AckCallback` with the standard `log` package
+  instead of discarding it. Later callbacks still run.
 
 ### Documentation
 
@@ -176,3 +184,9 @@
   `ValidationNotJSONObject`, for input that `UnaryClient` rejects before
   sending. For a size error, `RecordIndex` is the first record that takes the
   body over the limit.
+- Added `SDK.CreateMultiplexedStream`, `Auth`, `OAuth`, `Headers`,
+  `MultiplexedStream`, `MessageID`, `MaxMultiplexedStreams`,
+  `MultiplexedAckCallback`, and `WithMultiplexedAckCallback` (Beta).
+  `CreateStream`, `CreateStreamWithProvider`, and
+  `CreateStreamWithPersonalAccessToken` reject `WithMultiplexedAckCallback`
+  with a non-retryable error.
