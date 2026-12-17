@@ -56,6 +56,10 @@ path = "src/persistent_ffi_tests.rs"
 name = "log_callback_ffi_tests"
 path = "src/log_callback_ffi_tests.rs"
 
+[[test]]
+name = "log_callback_invalid_state_ffi_tests"
+path = "src/log_callback_invalid_state_ffi_tests.rs"
+
 [dependencies]
 async-trait.workspace = true
 prost.workspace = true

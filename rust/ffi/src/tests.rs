@@ -5882,8 +5882,8 @@ mod log_callback {
     // failed test cannot hang.
     #[derive(Default)]
     struct Gate {
-        // (entered, open)
-        state: Mutex<(bool, bool)>,
+        // (entered, open, timed_out)
+        state: Mutex<(bool, bool, bool)>,
         changed: Condvar,
     }
 
@@ -5892,10 +5892,11 @@ mod log_callback {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.0 = true;
             self.changed.notify_all();
-            let _ = self
+            let (mut state, timeout) = self
                 .changed
                 .wait_timeout_while(state, WAIT, |s| !s.1)
                 .unwrap_or_else(|e| e.into_inner());
+            state.2 = timeout.timed_out();
         }
         fn wait_entered(&self) {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -5911,6 +5912,9 @@ mod log_callback {
         fn open(&self) {
             self.state.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
             self.changed.notify_all();
+        }
+        fn timed_out(&self) -> bool {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).2
         }
     }
 
@@ -6098,10 +6102,10 @@ mod log_callback {
     }
 
     // Counts forwarded flood events and the dropped events in drop reports.
-    fn flood_totals(recs: &[LogRec]) -> (u64, u64) {
+    fn flood_totals(recs: &[LogRec], prefix: &str) -> (u64, u64) {
         let mut totals = (0, 0);
         for rec in recs {
-            if rec.message.starts_with("l9-flood-") {
+            if rec.message.starts_with(prefix) {
                 totals.0 += 1;
             } else if rec.target == "zerobus_ffi" && rec.level == LEVEL_WARN {
                 totals.1 += rec
@@ -6115,37 +6119,59 @@ mod log_callback {
         totals
     }
 
-    #[test]
-    fn log_callback_full_queue_drops_without_blocking_and_reports_count() {
-        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fn run_log_flood(level: i32, tag: &str) {
         const FLOOD: u64 = LOG_QUEUE_CAPACITY as u64 + 100;
         let gate = Arc::new(Gate::default());
+        let gate_message = format!("{tag}-gate");
         let hook: Hook = {
             let gate = gate.clone();
             Box::new(move |message: &str| {
-                if message == "l9-gate" {
+                if message == gate_message {
                     gate.pass();
                 }
             })
         };
         let a = LogSink::new(Some(hook));
-        register(&a, LEVEL_WARN);
-        tracing::warn!(target: "zerobus_ffi::test", "l9-gate");
+        register(&a, level);
+        if level == LEVEL_ERROR {
+            tracing::error!(target: "zerobus_ffi::test", "{tag}-gate");
+        } else {
+            tracing::warn!(target: "zerobus_ffi::test", "{tag}-gate");
+        }
         gate.wait_entered();
         // The forwarder is blocked, so the queue fills and the rest is dropped.
         for i in 0..FLOOD {
-            tracing::warn!(target: "zerobus_ffi::test", "l9-flood-{i}");
+            if level == LEVEL_ERROR {
+                tracing::error!(target: "zerobus_ffi::test", "{tag}-flood-{i}");
+            } else {
+                tracing::warn!(target: "zerobus_ffi::test", "{tag}-flood-{i}");
+            }
         }
+        assert!(
+            !gate.timed_out(),
+            "the flood loop blocked until the callback gate timed out"
+        );
         gate.open();
+        let prefix = format!("{tag}-flood-");
         let recs = a.wait_until(|recs| {
-            let (delivered, dropped) = flood_totals(recs);
+            let (delivered, dropped) = flood_totals(recs, &prefix);
             dropped >= 100 && delivered + dropped >= FLOOD
         });
+        let (delivered, dropped) = flood_totals(&recs, &prefix);
+        assert!(dropped >= 100, "expected a drop report, got {dropped}");
+        assert!(delivered + dropped >= FLOOD);
         // The drop report comes from the forwarder, not from the flooding thread.
         assert!(recs
             .iter()
             .filter(|r| r.message.starts_with("dropped "))
             .all(|r| r.thread == "zerobus-ffi-log"));
+    }
+
+    #[test]
+    fn log_callback_full_queue_drops_without_blocking_and_reports_count() {
+        let _lock = LOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        run_log_flood(LEVEL_WARN, "l9-warn");
+        run_log_flood(LEVEL_ERROR, "l9-error");
     }
 
     #[test]
