@@ -38,3 +38,14 @@ pub fn mark_arrow_stream_c_data_ingested(stream: &crate::ZerobusArrowStream) {
 pub fn arrow_stream_has_ingested_c_data(stream: &crate::ZerobusArrowStream) -> bool {
     stream.has_ingested_c_data()
 }
+
+/// Validates and decodes an IPC batch for a native binding.
+#[cfg(feature = "internal-arrow-c-data")]
+#[doc(hidden)]
+#[allow(clippy::result_large_err)]
+pub fn prepare_arrow_ipc_batch(
+    stream: &crate::ZerobusArrowStream,
+    bytes: &bytes::Bytes,
+) -> crate::ZerobusResult<crate::RecordBatch> {
+    stream.prepare_ipc_batch(bytes)
+}
