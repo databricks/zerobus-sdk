@@ -23,8 +23,9 @@
   id, and the last call wins. A value longer than 128 bytes after trimming or
   with a character outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/`` makes
   `build()` throw `NonRetriableException`. `build()` also throws it if a
-  producer id is set and the application name is not ASCII. The default
-  `user-agent` is unchanged.
+  producer id is set and the application name is not ASCII. A `user-agent` from
+  a headers provider must also be ASCII. The SDK cannot check it, and the server
+  drops a non-ASCII `user-agent`. The default `user-agent` is unchanged.
 
 ### Bug Fixes
 
