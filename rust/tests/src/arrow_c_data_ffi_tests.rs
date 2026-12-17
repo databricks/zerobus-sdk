@@ -1781,12 +1781,15 @@ mod ffi_async_tests {
             .arm_request_body_before_batch_poll_barrier()
             .await;
         let mut body_gate = TestBarrierGuard(Some(body_proceed));
+        let (shutdown_reached, shutdown_proceed) =
+            stream_ref.arm_free_shutdown_complete_barrier().await;
+        let mut shutdown_gate = TestBarrierGuard(Some(shutdown_proceed));
         let mut ingest = schedule_ingest_c_data_recorded(stream, &mut first);
         tokio::time::timeout(Duration::from_secs(5), body_reached.notified())
             .await
             .expect("request body must wait before the first batch");
         expect_offset_ok(&mut ingest.receiver, 0).await;
-        assert_callback_count(&ingest.calls, 1, "ingest").await;
+        assert_eq!(ingest.calls.load(Ordering::SeqCst), 1);
 
         // With one inflight permit taken, a second C-Data ingest waits in
         // reserve_capacity. Its array release is gated, so the abort during
@@ -1803,7 +1806,7 @@ mod ffi_async_tests {
             entered_tx,
         );
         let mut second_ingest = schedule_ingest_c_data_recorded(stream, &mut second);
-        assert_callback_count(&second_ingest.calls, 0, "second ingest").await;
+        assert_eq!(second_ingest.calls.load(Ordering::SeqCst), 0);
         // The import already released the schema; the array stays pending in
         // reserve_capacity.
         second.assert_releases(0, 1);
@@ -1819,6 +1822,11 @@ mod ffi_async_tests {
         );
         body_gate.release();
         drop(gate_tx);
+        tokio::time::timeout(Duration::from_secs(5), shutdown_reached.notified())
+            .await
+            .expect("shutdown must reach its completion barrier");
+        assert!(free_done.try_recv().is_err());
+        shutdown_gate.release();
         wait_free(
             &mut free_done,
             Duration::from_secs(20),
@@ -1833,7 +1841,7 @@ mod ffi_async_tests {
         // The second ingest waits in reserve_capacity, so its failure is the
         // deterministic closed-stream error.
         expect_offset_err(&mut second_ingest.receiver, ZEROBUS_ERROR_STREAM_CLOSED).await;
-        assert_callback_count(&second_ingest.calls, 1, "second ingest").await;
+        assert_eq!(second_ingest.calls.load(Ordering::SeqCst), 1);
 
         // No release callback may run after free returns.
         free_sdk(sdk).await;
