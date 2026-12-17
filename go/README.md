@@ -1396,7 +1396,9 @@ Creates a new SDK instance.
 - `WithProducerID` - Adds a `producer/<id>` token to the user-agent, right after
   the SDK prefix and before the application name; a blank id means no
   producer id. A `user-agent` value returned by a `HeadersProvider` is sent
-  before the SDK value in the same header
+  before the SDK value in the same header. A `user-agent` from a headers
+  provider must also be ASCII. The SDK cannot check it, and the server drops a
+  non-ASCII `user-agent`
 - `WithConnectionPerStream` - Controls whether each JSON/protobuf stream gets a
   dedicated gRPC connection. The default is `true`; pass `false` to share one
   HTTP/2 connection
