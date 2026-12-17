@@ -217,7 +217,7 @@ async fn open_persistent_stream(
     NativePersistentStream::into_raw(stream, ack_gate)
 }
 
-/// Parses the table, descriptor, resume ID, and options shared by both create entry points.
+/// Parses inputs shared by the persistent create entry points.
 unsafe fn parse_open_request(
     table_name: *const c_char,
     descriptor_proto_bytes: *const u8,
