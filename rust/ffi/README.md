@@ -313,6 +313,11 @@ has only a synchronous one; for async federated auth, use
 | Personal access token (Private Preview, `pat-auth` feature) | `zerobus_sdk_create_stream_with_pat`, `zerobus_sdk_create_stream_with_pat_async` |
 | Federated token | `zerobus_sdk_create_stream_with_federated_token` |
 
+A headers provider runs synchronously on an SDK thread. While it runs, the
+multithreaded runtime can schedule unrelated streams on other workers.
+Bound the time spent fetching credentials and avoid reentering the stream
+from the callback. A blocked callback can outlive the stream.
+
 A headers provider callback receives a pointer to a zeroed `CHeaders` whose
 `struct_size` is the available buffer size. Write only complete fields within
 that size. Set `struct_size` to the size written, at most the supplied size;
@@ -386,6 +391,14 @@ passed as `zerobus_sdk_new`'s `unity_catalog_url`). PATs are not available for
 Arrow Flight streams yet: use `zerobus_sdk_create_arrow_stream` (OAuth),
 `zerobus_sdk_create_arrow_stream_with_headers_provider`, or
 `zerobus_sdk_create_arrow_stream_with_auth` with another kind for those.
+
+Token caching applies to the built-in OAuth and federated authentication paths
+only; a PAT is sent as-is and is never cached. Configure it on the SDK builder
+before `zerobus_sdk_builder_build`:
+`zerobus_sdk_builder_token_cache_enabled` turns the per-table token cache on
+(default) or off, and `zerobus_sdk_builder_token_refresh_buffer_ms` sets how
+long before a cached token's expiry it is refreshed (default 300000 ms). The
+actual lead time is capped at half the cached token's lifetime.
 
 ### Go (CGO with static library)
 

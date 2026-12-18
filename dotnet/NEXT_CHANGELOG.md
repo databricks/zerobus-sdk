@@ -18,6 +18,12 @@
   non-retryable `ZerobusException` naming the expected and actual version, or
   explaining that the library has no ABI version. Failed checks are retried on
   later calls.
+- Added reusable `StreamAuth.PersonalAccessToken` (Private Preview),
+  `StreamAuth.Federated`, `StreamAuth.FederatedAsync`, and
+  `StreamAuth.HeadersAsync` with `IAsyncHeadersProvider`. Configure the token
+  cache using `TokenCacheEnabled` and `TokenRefreshBuffer` on the SDK builder.
+  Credentials containing NUL now fail validation before marshalling.
+
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
@@ -89,6 +95,8 @@
   `ObjectDisposedException`. Empty batches still return -1.
   Migration: ingest on a failed stream can now throw a non-retryable cause such as
   `PermissionDenied`; stop retrying it and recreate the stream instead.
+- Builder string setters reject embedded NUL characters before passing values to the native library.
+
 - Closing rejects new ingestion immediately and waits for all admitted operations.
   Async disposal drains pending work without blocking the calling thread.
 - JSON and protobuf batches reject null entries with `ArgumentException` and free

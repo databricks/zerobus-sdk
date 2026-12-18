@@ -1278,6 +1278,8 @@ fn test_builder_setters_on_null_are_safe() {
     zerobus_sdk_builder_application_name(ptr::null_mut(), s.as_ptr());
     zerobus_sdk_builder_connection_per_stream(ptr::null_mut(), false);
     zerobus_sdk_builder_disable_tls(ptr::null_mut());
+    crate::zerobus_sdk_builder_token_cache_enabled(ptr::null_mut(), false);
+    crate::zerobus_sdk_builder_token_refresh_buffer_ms(ptr::null_mut(), 0);
 }
 
 #[test]
@@ -2741,6 +2743,36 @@ fn test_zerobus_free_error_message_valid() {
 // ========================================================================
 // Thread Safety Tests
 // ========================================================================
+
+#[test]
+fn blocking_headers_provider_does_not_stall_other_streams() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static ADVANCED: AtomicBool = AtomicBool::new(false);
+    extern "C" fn callback(_: *mut std::ffi::c_void, _: *mut CHeaders) {
+        let (sender, receiver) = mpsc::channel();
+        tokio::spawn(async move {
+            let _ = sender.send(());
+        });
+        let advanced = receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .is_ok();
+        ADVANCED.store(advanced, Ordering::Release);
+    }
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let provider = CallbackHeadersProvider::new(callback, ptr::null_mut(), None);
+    runtime.block_on(async {
+        tokio::spawn(async move { provider.get_headers().await })
+            .await
+            .unwrap()
+            .unwrap();
+    });
+    assert!(ADVANCED.load(Ordering::Acquire));
+}
 
 #[test]
 fn test_callback_headers_provider_sequential() {

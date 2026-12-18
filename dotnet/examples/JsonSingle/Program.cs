@@ -7,8 +7,13 @@ var workspaceUrl = Environment.GetEnvironmentVariable("DATABRICKS_WORKSPACE_URL"
     ?? throw new InvalidOperationException("DATABRICKS_WORKSPACE_URL not set");
 var clientId = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_ID")
     ?? throw new InvalidOperationException("DATABRICKS_CLIENT_ID not set");
-var clientSecret = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_SECRET")
-    ?? throw new InvalidOperationException("DATABRICKS_CLIENT_SECRET not set");
+// With workload identity federation, read a fresh token from a file managed
+// by the identity provider whenever the SDK needs to exchange credentials.
+var tokenFile = Environment.GetEnvironmentVariable("DATABRICKS_OIDC_TOKEN_FILEPATH");
+var auth = string.IsNullOrWhiteSpace(tokenFile)
+    ? StreamAuth.OAuth(clientId, Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_SECRET")
+        ?? throw new InvalidOperationException("DATABRICKS_CLIENT_SECRET not set"))
+    : StreamAuth.FederatedAsync(async ct => (await File.ReadAllTextAsync(tokenFile, ct)).Trim(), clientId);
 var tableName = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")
     ?? throw new InvalidOperationException("ZEROBUS_TABLE_NAME not set");
 
@@ -27,7 +32,7 @@ var options = StreamConfigurationOptions.Default with
 // Create JSON stream.
 using var stream = sdk.CreateJsonStream(
     tableName,
-    StreamAuth.OAuth(clientId, clientSecret),
+    auth,
     options);
 
 Console.WriteLine("Ingesting records...");

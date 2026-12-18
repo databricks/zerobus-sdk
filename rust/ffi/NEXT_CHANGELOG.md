@@ -79,6 +79,13 @@
   stores the returned message in `CHeaders.error_message` to report a
   temporary failure that the SDK retries when recovery is enabled; a message
   from `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
+- Added `zerobus_sdk_builder_token_cache_enabled` and
+  `zerobus_sdk_builder_token_refresh_buffer_ms` to configure token caching on
+  the SDK builder. They apply to the built-in OAuth and federated
+  authentication paths, not to personal access tokens, which are sent as-is.
+  The refresh buffer defaults to 300000 ms; the actual refresh lead time is
+  capped at half the cached token's lifetime. The `zerobus.h` change is
+  additive.
 
 - Added the Avro record format (Beta) behind the off-by-default `avro` Cargo
   feature (`cargo build -p zerobus-ffi --features avro`); `zerobus.h` declares
@@ -123,6 +130,10 @@
   change does not apply. No ABI change.
   Migration: ingest on a failed stream can now report a non-retryable cause such as
   `PermissionDenied`; stop retrying it and recreate the stream instead.
+
+- Slow headers providers no longer hold up unrelated work on the native runtime.
+  The callback still completes synchronously before the SDK reads its result.
+
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.

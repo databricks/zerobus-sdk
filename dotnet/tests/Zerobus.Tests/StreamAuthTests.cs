@@ -25,6 +25,48 @@ public class StreamAuthTests
     }
 
     [Test]
+    public void AdditionalAuthenticationModesValidateAndRedactCredentials()
+    {
+        Assert.Throws<ArgumentNullException>(() => StreamAuth.HeadersAsync(null!));
+        Assert.Throws<ArgumentNullException>(() => StreamAuth.PersonalAccessToken(null!));
+        Assert.Throws<ArgumentNullException>(() => StreamAuth.Federated(null!));
+        Assert.Throws<ArgumentException>(() => StreamAuth.Federated(() => "external", " "));
+        Assert.Throws<ArgumentException>(() => StreamAuth.Federated(() => "external", "client\0id"));
+        Assert.Throws<ArgumentException>(() => StreamAuth.OAuth("id", "prefix\0suffix"));
+        Assert.Throws<ArgumentException>(() => StreamAuth.PersonalAccessToken("prefix\0suffix"));
+        var blank = Assert.Throws<ZerobusException>(() => StreamAuth.PersonalAccessToken("   "));
+        Assert.That(blank!.IsRetryable, Is.False);
+        Assert.That(blank.RawMessage, Is.EqualTo("personal access token must not be empty"));
+        Assert.That(StreamAuth.PersonalAccessToken("secret").ToString(), Does.Not.Contain("secret"));
+        Assert.That(StreamAuth.Federated(() => "secret").ToString(), Does.Not.Contain("secret"));
+    }
+
+    [Test]
+    public void AccountFederationKeepsAnIdentityPerAuthValue()
+    {
+        var auth = StreamAuth.Federated(() => "external");
+        using var first = NativeStreamAuth.Create(auth);
+        using var second = NativeStreamAuth.Create(auth);
+        using var separate = NativeStreamAuth.Create(StreamAuth.Federated(() => "external"));
+        var identity = System.Runtime.InteropServices.Marshal.PtrToStringUTF8(first.Value.CacheIdentity);
+        Assert.That(identity, Is.Not.Null.And.Not.Empty);
+        Assert.That(System.Runtime.InteropServices.Marshal.PtrToStringUTF8(second.Value.CacheIdentity), Is.EqualTo(identity));
+        Assert.That(System.Runtime.InteropServices.Marshal.PtrToStringUTF8(separate.Value.CacheIdentity), Is.Not.EqualTo(identity));
+        Assert.That(first.Value.ClientId, Is.EqualTo(IntPtr.Zero));
+    }
+
+    [Test]
+    public void TokenRefreshBufferRequiresNonnegativeWholeMilliseconds()
+    {
+        using var builder = ZerobusSdk.CreateBuilder();
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.TokenRefreshBuffer(TimeSpan.FromTicks(1)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => builder.TokenRefreshBuffer(TimeSpan.FromSeconds(-1)));
+        builder.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => builder.TokenCacheEnabled(true));
+        Assert.Throws<ObjectDisposedException>(() => builder.TokenRefreshBuffer(TimeSpan.Zero));
+    }
+
+    [Test]
     public void NativeMirrorInitializesOnlyFieldsForSelectedKind()
     {
         using var oauth = NativeStreamAuth.Create(StreamAuth.OAuth("id", "secret"));

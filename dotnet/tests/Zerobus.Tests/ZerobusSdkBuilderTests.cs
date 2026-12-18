@@ -6,6 +6,18 @@ namespace Databricks.Zerobus.Tests;
 [TestFixture]
 public class ZerobusSdkBuilderTests
 {
+    [TestCase("\0prefix")]
+    [TestCase("app\0suffix")]
+    [TestCase("value\0")]
+    public void StringSetters_RejectNulBeforeMarshalling(string value)
+    {
+        using var builder = ZerobusSdk.CreateBuilder();
+        Assert.That(Assert.Throws<ArgumentException>(() => builder.Endpoint(value))!.ParamName, Is.EqualTo("endpoint"));
+        Assert.That(Assert.Throws<ArgumentException>(() => builder.UnityCatalogUrl(value))!.ParamName, Is.EqualTo("unityCatalogUrl"));
+        Assert.That(Assert.Throws<ArgumentException>(() => builder.SdkIdentifier(value))!.ParamName, Is.EqualTo("sdkIdentifier"));
+        Assert.That(Assert.Throws<ArgumentException>(() => builder.ApplicationName(value))!.ParamName, Is.EqualTo("applicationName"));
+    }
+
     // -------------------------------------------------------------------------
     // CreateBuilder / factory
     // -------------------------------------------------------------------------
