@@ -246,6 +246,11 @@ namespace zerobus {
 #define ZEROBUS_STRUCT_IDP_TOKEN 10
 
 /**
+ * `CStreamAuth`.
+ */
+#define ZEROBUS_STRUCT_STREAM_AUTH 11
+
+/**
  * A single header key-value pair for C FFI.
  *
  * Its layout is fixed forever; a new field means a new struct and new functions.
@@ -574,6 +579,93 @@ typedef struct CStreamConfigurationOptions {
 typedef void (*CreateStreamAsyncCallback)(struct CZerobusStream *stream,
                                           const struct CResult *result,
                                           void *user_data);
+
+/**
+ * Authentication kind for `CStreamAuth`. Zero is not a valid kind.
+ */
+typedef uint32_t CStreamAuthKind;
+/**
+ * Authenticate with a headers callback.
+ */
+#define CStreamAuthKind_HEADERS_PROVIDER 1
+/**
+ * Authenticate with OAuth client credentials.
+ */
+#define CStreamAuthKind_OAUTH 2
+#if defined(ZEROBUS_PAT_AUTH)
+/**
+ * Authenticate with a personal access token (Private Preview).
+ */
+#define CStreamAuthKind_PAT 3
+#endif
+/**
+ * Authenticate with an external IdP token.
+ */
+#define CStreamAuthKind_FEDERATED 4
+
+/**
+ * Stream authentication. Zero the struct, including padding, and set
+ * `struct_size` to `sizeof(CStreamAuth)` before setting the kind and fields.
+ * The minimum accepted size is the end of `cache_identity` (80 bytes on
+ * 64-bit targets). Sizes below that minimum or above 4096 are rejected.
+ * Unknown trailing bytes must be zero.
+ *
+ * HEADERS_PROVIDER uses `headers_callback`; OAUTH uses `client_id` and
+ * `client_secret`. Both ignore other kinds' fields. PAT uses `token` and
+ * rejects `headers_callback`, `client_id`, `client_secret`,
+ * `idp_token_callback`, and `cache_identity`. FEDERATED uses
+ * `idp_token_callback`, `cache_identity`, and optional `client_id`; a null
+ * `client_id` selects account federation. It rejects `headers_callback`,
+ * `client_secret`, and `token`. PAT requires the `pat-auth` feature.
+ * A null `CStreamAuth` pointer or a null required field fails with
+ * `ZEROBUS_ERROR_INVALID_POINTER`; a bad size, an unknown kind or a rejected
+ * field fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+ *
+ * A null struct, or one with a size below the minimum or above 4096, leaves
+ * `user_data` with the caller. Otherwise, the FFI takes it when
+ * `free_user_data` is set, even if another size or field check rejects the
+ * struct. The hook runs exactly once: at once if no callback owner takes
+ * `user_data`; otherwise after the last owner drops and its callbacks return,
+ * which can be after a failed create returns. Without
+ * the hook, the caller must keep `user_data` alive until all callbacks finish.
+ * Callbacks and the free hook may run on internal threads, must be thread-safe,
+ * and must not unwind across the C boundary.
+ * Strings and the struct need only remain valid until the create call returns.
+ */
+typedef struct CStreamAuth {
+  uintptr_t struct_size;
+  CStreamAuthKind kind;
+  /**
+   * Required for HEADERS_PROVIDER; follows `HeadersProviderCallback`.
+   */
+  void (*headers_callback)(void *user_data, struct CHeaders *out);
+  void *user_data;
+  void (*free_user_data)(void *user_data);
+  /**
+   * Required for OAUTH; optional federation client ID for FEDERATED.
+   */
+  const char *client_id;
+  /**
+   * Required for OAUTH.
+   */
+  const char *client_secret;
+  /**
+   * Required for PAT.
+   */
+  const char *token;
+  /**
+   * Required for FEDERATED; follows `IdpTokenSupplierCallback`.
+   */
+  void (*idp_token_callback)(void *user_data, struct CIdpToken *out);
+  /**
+   * A stable, non-empty id for one logical federated identity. For account-level
+   * federation, streams on the same SDK that write the same table with the same id
+   * share one exchanged token, and two ids never share one. Workload identity
+   * federation caches by `client_id` instead.
+   * Never derive it from a pointer, which can be reused.
+   */
+  const char *cache_identity;
+} CStreamAuth;
 
 /**
  * Function pointer type for async offset-returning operations.
@@ -1019,6 +1111,39 @@ bool zerobus_sdk_create_stream_async(struct CZerobusSdk *sdk,
                                      void *user_data,
                                      struct CResult *result);
 
+/**
+ * Creates a JSON or protobuf stream using `auth`. For JSON, select JSON in
+ * `options` and pass a null descriptor. See `CStreamAuth` for ownership.
+ * The SDK handle must be valid during this call; free must not race it.
+ * Non-null input pointers must be valid.
+ */
+struct CZerobusStream *zerobus_sdk_create_stream_with_auth(struct CZerobusSdk *sdk,
+                                                           const char *table_name,
+                                                           const uint8_t *descriptor_proto_bytes,
+                                                           uintptr_t descriptor_proto_len,
+                                                           const struct CStreamAuth *auth,
+                                                           const struct CStreamConfigurationOptions *options,
+                                                           struct CResult *result);
+
+/**
+ * Schedules stream creation using `auth`. Returns `true` once the request has
+ * been validated and scheduled; then calls `callback` exactly once on an
+ * internal thread. The SDK handle must be valid during this call; free must
+ * not race its start. Free does not cancel pending creates, which may still
+ * return a stream. Non-null input pointers must be valid until this call
+ * returns. The callback and its user data must remain valid until invoked.
+ * See `CStreamAuth` for ownership.
+ */
+bool zerobus_sdk_create_stream_with_auth_async(struct CZerobusSdk *sdk,
+                                               const char *table_name,
+                                               const uint8_t *descriptor_proto_bytes,
+                                               uintptr_t descriptor_proto_len,
+                                               const struct CStreamAuth *auth,
+                                               const struct CStreamConfigurationOptions *options,
+                                               CreateStreamAsyncCallback callback,
+                                               void *callback_user_data,
+                                               struct CResult *result);
+
 #if defined(ZEROBUS_PAT_AUTH)
 /**
  * Create a stream with personal access token (PAT) authentication
@@ -1195,10 +1320,10 @@ bool zerobus_sdk_create_stream_with_headers_provider_async(struct CZerobusSdk *s
  * - `client_id`: the Databricks service principal for workload identity
  *   federation, or null for account-level federation.
  * - `cache_identity`: a stable, non-empty id for one logical federated
- *   identity. For account-level federation, streams with the same id share one
- *   exchanged token and two ids never share one. Workload identity federation
- *   caches by `client_id` instead. Never derive it from a pointer, which can be
- *   reused.
+ *   identity. For account-level federation, streams on the same SDK that
+ *   write the same table with the same id share one exchanged token, and two
+ *   ids never share one. Workload identity federation caches by `client_id`
+ *   instead. Never derive it from a pointer, which can be reused.
  *
  * Ownership: once this function is called the FFI owns `user_data` and invokes
  * `free_user_data` exactly once on every path, never while an

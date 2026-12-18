@@ -150,16 +150,48 @@ Pass NULL as `resume_stream_id` to create a stream, or a saved stream ID to
 resume it. A resumed stream numbers its offsets from the resume watermark plus
 one. Only JSON and compiled protobuf records are supported.
 
+### Choosing an auth mode
+
+Use `zerobus_sdk_create_stream_with_auth` or its `_async` variant for JSON and
+protobuf streams. Zero-initialize `CStreamAuth`, set `struct_size` to
+`sizeof(CStreamAuth)`, and select one kind. The minimum accepted size is the end
+of `cache_identity` (80 bytes on 64-bit targets). This minimum does not change
+when fields are appended.
+
+| Kind | Fields used | Fields rejected |
+|------|-------------|-----------------|
+| `CStreamAuthKind_HEADERS_PROVIDER` | `headers_callback`, `user_data`, `free_user_data` | None; other fields are ignored. |
+| `CStreamAuthKind_OAUTH` | `client_id`, `client_secret` | None; other fields are ignored. |
+| `CStreamAuthKind_PAT` (Private Preview, `pat-auth`) | `token` | `headers_callback`, `client_id`, `client_secret`, `idp_token_callback`, `cache_identity` |
+| `CStreamAuthKind_FEDERATED` | `idp_token_callback`, `cache_identity`, optional `client_id`, `user_data`, `free_user_data` | `headers_callback`, `client_secret`, `token` |
+
+A null federated `client_id` selects account federation. `cache_identity` is a
+stable, non-empty id for one logical federated identity. For account-level
+federation, streams on the same SDK that write the same table with the same id
+share one exchanged token, and two ids never share one. Workload identity
+federation caches by `client_id` instead.
+Never derive it from a pointer, which can be reused. Any kind may supply
+`user_data` and `free_user_data`. If `free_user_data` is set and its
+struct size is at least the minimum and at most 4096, the FFI calls it exactly
+once, even when a tail or field check rejects the struct. A null struct, or one
+with a size below the minimum or above 4096, leaves `user_data` with the caller.
+Without a free hook, the caller keeps `user_data`
+valid until its callbacks finish. See `CStreamAuth` in the header for sizes,
+callback lifetime, and threading rules.
+The existing per-auth create functions remain available.
+
 ### Authentication
 
-JSON and protobuf streams authenticate in one of three ways, each with a
-synchronous and an asynchronous entry point:
+JSON and protobuf streams have per-auth create entry points. Federated auth
+has only a synchronous one; for async federated auth, use
+`zerobus_sdk_create_stream_with_auth_async` with `CStreamAuthKind_FEDERATED`:
 
 | Authentication | Entry points |
 |----------------|--------------|
 | OAuth (service principal client ID and secret) | `zerobus_sdk_create_stream`, `zerobus_sdk_create_stream_async` |
 | Custom headers provider callback | `zerobus_sdk_create_stream_with_headers_provider`, `zerobus_sdk_create_stream_with_headers_provider_async` |
 | Personal access token (Private Preview, `pat-auth` feature) | `zerobus_sdk_create_stream_with_pat`, `zerobus_sdk_create_stream_with_pat_async` |
+| Federated token | `zerobus_sdk_create_stream_with_federated_token` |
 
 A headers provider callback receives a pointer to a zeroed `CHeaders` whose
 `struct_size` is the available buffer size. Write only complete fields within
@@ -200,7 +232,9 @@ the SDK retries it when recovery is enabled. A message from
 `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
 
 External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
-(or the Arrow equivalent). Its token callback fills a zeroed `CIdpToken` output
+(or the Arrow equivalent), or `CStreamAuthKind_FEDERATED` with
+`zerobus_sdk_create_stream_with_auth` or its `_async` variant. Its token callback
+fills a zeroed `CIdpToken` output
 buffer. The SDK sets `struct_size` to the buffer size. Write only complete
 fields that fit, and set `struct_size` to the size written, at most the supplied
 size; leaving it unchanged means the full buffer was written. The minimum is the
@@ -215,7 +249,11 @@ takes ownership and frees them.
 enablement and is opt-in at build time. The two entry points are exported only
 when the library is built with `--features pat-auth`, and `zerobus.h` declares
 them only when `ZEROBUS_PAT_AUTH` is defined before it is included; the
-prebuilt release libraries do not include them. Create the PAT with the
+prebuilt release libraries do not include them. The `CStreamAuthKind_PAT`
+constant is also declared only under `ZEROBUS_PAT_AUTH`. A library without
+`pat-auth` rejects kind 3 with `ZEROBUS_ERROR_INVALID_ARGUMENT`; check
+`zerobus_ffi_features()` for `ZEROBUS_FEATURE_PAT_AUTH` before using it. Create
+the PAT with the
 `zerobus` API scope in the workspace the Zerobus endpoint belongs to. It is
 sent as a bearer token and cannot be refreshed, so once it expires or is
 revoked, creating or recovering the stream fails with a non-retryable
@@ -299,8 +337,9 @@ you pass in. In a callback's `CResult`, copy it instead; don't free it.
 
 For callers that do not want to block a thread in the synchronous stream
 creation functions, use `zerobus_sdk_create_stream_async`,
-`zerobus_sdk_create_stream_with_headers_provider_async`, or
-`zerobus_sdk_create_stream_with_pat_async` (`pat-auth` feature). Each
+`zerobus_sdk_create_stream_with_headers_provider_async`,
+`zerobus_sdk_create_stream_with_pat_async` (`pat-auth` feature), or
+`zerobus_sdk_create_stream_with_auth_async`. Each
 validates the request, writes `result`, and queues the work on the Rust
 runtime, which invokes a one-shot `CreateStreamAsyncCallback` with either the
 created `CZerobusStream*` or a null stream plus a failure `CResult`. The
@@ -313,8 +352,11 @@ Read a field only if `struct_size` covers the field's end, and copy
 `error_message` if needed. All string, descriptor, and config inputs are copied
 before the async create call returns. The SDK handle must be valid during each
 create call; do not free it while a call is starting. Free does not cancel
-pending creates, which may still return a stream. Keep callback user data valid
-until the callback runs (`callback_user_data` for headers-provider creates).
+pending creates, which may still return a stream. Keep `callback_user_data` valid
+until the completion callback. `CStreamAuth.user_data` follows the ownership
+rule above: the FFI calls `free_user_data` after the last auth callback, or at
+once when no callback owns the data. Without a free hook, keep it valid until
+the last auth callback returns.
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 

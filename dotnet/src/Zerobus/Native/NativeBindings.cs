@@ -201,6 +201,7 @@ internal static class FfiStructKind
     internal const int Header = 5;
     internal const int Headers = 6;
     internal const int Token = 9;
+    internal const int StreamAuth = 11;
 }
 
 /// <summary>

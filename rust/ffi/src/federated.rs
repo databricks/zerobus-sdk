@@ -199,7 +199,8 @@ pub(crate) struct FederatedAuth {
 /// `cache_identity` is the wrapper's stable id for one logical federated
 /// identity (for example a random id fixed when a Go `FederatedToken` is
 /// built). For account-level federation it partitions the token cache: streams
-/// with the same id share one exchanged token, and two ids never share one.
+/// on the same SDK that write the same table with the same id share one
+/// exchanged token, and two ids never share one.
 /// Workload identity federation caches by `client_id` instead. It must never be
 /// derived from a pointer, which the allocator can reuse.
 ///
@@ -304,7 +305,8 @@ mod tests {
         zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
         zerobus_sdk_builder_unity_catalog_url,
         zerobus_sdk_create_arrow_stream_with_federated_token,
-        zerobus_sdk_create_stream_with_federated_token, zerobus_sdk_free, CResult, CZerobusSdk,
+        zerobus_sdk_create_stream_with_auth_async, zerobus_sdk_create_stream_with_federated_token,
+        zerobus_sdk_free, CResult, CStreamAuth, CStreamAuthKind, CZerobusSdk, CZerobusStream,
     };
     use std::collections::VecDeque;
     use std::ptr;
@@ -682,6 +684,79 @@ mod tests {
                 "free_user_data must run exactly once"
             );
         }
+        zerobus_sdk_free(sdk);
+    }
+
+    /// Per completion: (stream_is_null, success, is_retryable, error_code).
+    #[derive(Default)]
+    struct AuthCompletions(Mutex<Vec<(bool, bool, bool, i32)>>);
+
+    extern "C" fn record_auth_completion(
+        stream: *mut CZerobusStream,
+        result: *const CResult,
+        user_data: *mut c_void,
+    ) {
+        let completions = unsafe { &*(user_data as *const AuthCompletions) };
+        let result = unsafe { &*result };
+        completions.0.lock().unwrap().push((
+            stream.is_null(),
+            result.success,
+            result.is_retryable,
+            result.error_code,
+        ));
+    }
+
+    fn wait_until(done: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn create_stream_with_auth_async_surfaces_supplier_error_once() {
+        let table = CString::new("catalog.schema.table").unwrap();
+        let sdk = sdk("http://127.0.0.1:9");
+        let mut options = default_config();
+        options.recovery = false;
+        options.record_type = 2; // JSON
+
+        let (user_data, state, frees) = hand_over(vec![Reply::Error("idp unavailable", false)]);
+        let mut auth: CStreamAuth = unsafe { std::mem::zeroed() };
+        auth.struct_size = std::mem::size_of::<CStreamAuth>();
+        auth.kind = CStreamAuthKind::FEDERATED;
+        auth.idp_token_callback = Some(scripted);
+        auth.user_data = user_data;
+        auth.free_user_data = Some(free_state);
+        auth.cache_identity = c"go:abc".as_ptr();
+
+        // Leaked: a late callback after a failed assert must not touch freed memory.
+        let completions: &AuthCompletions = Box::leak(Box::default());
+        let mut res = result();
+        res.success = false;
+        let scheduled = zerobus_sdk_create_stream_with_auth_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            &auth,
+            &options,
+            record_auth_completion,
+            completions as *const AuthCompletions as *mut c_void,
+            &mut res,
+        );
+        assert!(scheduled, "the async create should schedule");
+        assert!(res.success, "scheduling should succeed");
+
+        wait_until(|| !completions.0.lock().unwrap().is_empty());
+        assert_eq!(state.calls.load(Ordering::SeqCst), 1, "one supplier call");
+        wait_until(|| frees.load(Ordering::SeqCst) > 0);
+        assert_eq!(frees.load(Ordering::SeqCst), 1, "free_user_data");
+        // Checked after the free, so a late second completion also fails.
+        assert_eq!(
+            *completions.0.lock().unwrap(),
+            vec![(true, false, false, crate::ZEROBUS_ERROR_INVALID_ARGUMENT)]
+        );
         zerobus_sdk_free(sdk);
     }
 }
