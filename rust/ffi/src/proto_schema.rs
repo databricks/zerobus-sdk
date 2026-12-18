@@ -86,7 +86,7 @@ pub extern "C" fn zerobus_proto_schema_from_uc_json(
         let json = match unsafe { c_str_to_string(uc_table_json) } {
             Ok(s) => s,
             Err(e) => {
-                write_error_result(result, e, false);
+                write_error_code(result, e, false, input_error_code(uc_table_json.is_null()));
                 return ptr::null_mut();
             }
         };
@@ -99,7 +99,7 @@ pub extern "C" fn zerobus_proto_schema_from_uc_json(
                 Box::into_raw(Box::new(schema)) as *mut CZerobusProtoSchema
             }
             Err(err) => {
-                write_error_result(result, &err, false);
+                write_invalid_argument(result, &err, false);
                 ptr::null_mut()
             }
         }
@@ -168,17 +168,26 @@ pub extern "C" fn zerobus_proto_schema_encode_json(
     out_len: *mut usize,
     result: *mut CResult,
 ) -> bool {
+    // Initialize outputs before ffi_guard, which returns early on a too-small
+    // `result`, so every failure path leaves them null/0: a caller that frees on
+    // failure then hits a no-op rather than a stale or uninitialized pointer.
+    unsafe {
+        if !out_data.is_null() {
+            *out_data = ptr::null_mut();
+        }
+        if !out_len.is_null() {
+            *out_len = 0;
+        }
+    }
     ffi_guard(result, false, move || {
         if out_data.is_null() || out_len.is_null() {
-            write_error_result(result, "Output pointers are null", false);
+            write_error_code(
+                result,
+                "Output pointers are null",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
             return false;
-        }
-        // Initialize outputs up front so every failure path leaves them null/0 — a
-        // caller that frees on failure then hits a no-op rather than a stale or
-        // uninitialized pointer.
-        unsafe {
-            *out_data = ptr::null_mut();
-            *out_len = 0;
         }
 
         // SAFETY: caller upholds the handle contract — a valid handle not freed for
@@ -186,14 +195,14 @@ pub extern "C" fn zerobus_proto_schema_encode_json(
         let schema_ref = match unsafe { proto_schema_ref(schema) } {
             Ok(s) => s,
             Err(msg) => {
-                write_error_result(result, msg, false);
+                write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
                 return false;
             }
         };
         let json = match unsafe { c_str_to_string(record_json) } {
             Ok(s) => s,
             Err(e) => {
-                write_error_result(result, e, false);
+                write_error_code(result, e, false, input_error_code(record_json.is_null()));
                 return false;
             }
         };
@@ -208,12 +217,12 @@ pub extern "C" fn zerobus_proto_schema_encode_json(
         ) {
             Ok(m) => m,
             Err(e) => {
-                write_error_result(result, &format!("failed to encode record: {e}"), false);
+                write_invalid_argument(result, &format!("failed to encode record: {e}"), false);
                 return false;
             }
         };
         if let Err(e) = deserializer.end() {
-            write_error_result(
+            write_invalid_argument(
                 result,
                 &format!("unexpected trailing content in record JSON: {e}"),
                 false,
@@ -225,7 +234,7 @@ pub extern "C" fn zerobus_proto_schema_encode_json(
         // reject a record missing one here rather than emit bytes the server rejects.
         let missing = databricks_zerobus_ingest_sdk::missing_required_fields(&message);
         if !missing.is_empty() {
-            write_error_result(
+            write_invalid_argument(
                 result,
                 &format!("record missing required field(s): {}", missing.join(", ")),
                 false,

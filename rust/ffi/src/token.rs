@@ -34,13 +34,22 @@ pub extern "C" fn zerobus_get_token(
     out_token: *mut CZerobusToken,
     result: *mut CResult,
 ) -> bool {
-    ffi_guard(result, false, move || {
-        if out_token.is_null() {
-            write_error_result(result, "out_token is null", false);
-            return false;
-        }
+    // Zero the token before ffi_guard, which returns early on a too-small
+    // `result`, so every failure leaves it zeroed.
+    if !out_token.is_null() {
         unsafe {
             *out_token = CZerobusToken::empty();
+        }
+    }
+    ffi_guard(result, false, move || {
+        if out_token.is_null() {
+            write_error_code(
+                result,
+                "out_token is null",
+                false,
+                ZEROBUS_ERROR_INVALID_POINTER,
+            );
+            return false;
         }
 
         match unsafe {
@@ -60,11 +69,7 @@ pub extern "C" fn zerobus_get_token(
                 true
             }
             Err(err) => {
-                if !result.is_null() {
-                    unsafe {
-                        *result = CResult::error(err);
-                    }
-                }
+                write_result(result, err);
                 false
             }
         }
@@ -77,9 +82,14 @@ unsafe fn get_token(
     client_id: *const c_char,
     client_secret: *const c_char,
     workspace_id: *const c_char,
-) -> ZerobusResult<CZerobusToken> {
+) -> Result<CZerobusToken, CResult> {
     let arg = |value: *const c_char, name: &str| {
-        c_str_to_string(value).map_err(|e| ZerobusError::InvalidArgument(format!("{name}: {e}")))
+        c_str_to_string(value).map_err(|e| {
+            CResult::input_error(
+                ZerobusError::InvalidArgument(format!("{name}: {e}")),
+                value.is_null(),
+            )
+        })
     };
     let workspace_url = arg(workspace_url, "workspace_url")?;
     let table_name = arg(table_name, "table_name")?;
@@ -94,10 +104,13 @@ unsafe fn get_token(
         &client_secret,
         &workspace_id,
         &SchemaFetchOptions::default(),
-    ))?;
+    ))
+    .map_err(CResult::error)?;
 
     let access_token = CString::new(token.access_token).map_err(|_| {
-        ZerobusError::InvalidUCTokenError("access token contains a NUL byte".to_string())
+        CResult::error(ZerobusError::InvalidUCTokenError(
+            "access token contains a NUL byte".to_string(),
+        ))
     })?;
     let expires_at_unix_ms = token
         .expires_at
@@ -167,7 +180,7 @@ pub extern "C" fn zerobus_free_token(token: *mut CZerobusToken) {
 }
 
 #[cfg(test)]
-mod token_tests {
+pub(crate) mod token_tests {
     use super::*;
     use crate::zerobus_free_error_message;
     use std::ffi::CStr;
@@ -175,7 +188,7 @@ mod token_tests {
     use std::net::TcpListener;
     use std::time::{Duration, SystemTime};
 
-    fn serve_once(status: &str, body: &'static str) -> String {
+    pub(crate) fn serve_once(status: &str, body: &'static str) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let response = format!(
@@ -284,6 +297,66 @@ mod token_tests {
         assert!(message.contains("401"));
         assert!(token.access_token.is_null());
         assert_eq!(token.expires_at_unix_ms, 0);
+        zerobus_free_error_message(result.error_message);
+    }
+
+    #[test]
+    fn classifies_the_failed_input() {
+        let c = |s: &str| CString::new(s).unwrap();
+        let bad_url = CString::from_vec_with_nul(b"\xff\0".to_vec()).unwrap();
+        let (table, id, secret, ws) = (c("c.s.t"), c("id"), c("secret"), c("ws"));
+
+        // The workspace URL fails first. The NULL secret must not change its code.
+        let cases = [
+            (
+                ptr::null(),
+                secret.as_ptr(),
+                crate::ZEROBUS_ERROR_INVALID_POINTER,
+                "Invalid argument: workspace_url: Null pointer passed.",
+            ),
+            (
+                bad_url.as_ptr(),
+                ptr::null(),
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+                "Invalid argument: workspace_url: Invalid UTF-8 string.",
+            ),
+        ];
+        for (workspace_url, client_secret, code, message) in cases {
+            let mut token = CZerobusToken::empty();
+            let mut result = CResult::success();
+            let ok = zerobus_get_token(
+                workspace_url,
+                table.as_ptr(),
+                id.as_ptr(),
+                client_secret,
+                ws.as_ptr(),
+                &mut token,
+                &mut result,
+            );
+
+            assert!(!ok && !result.success && !result.is_retryable);
+            assert_eq!(result.error_code, code);
+            assert_eq!(
+                unsafe { CStr::from_ptr(result.error_message) }.to_str(),
+                Ok(message)
+            );
+            assert!(token.access_token.is_null());
+            zerobus_free_error_message(result.error_message);
+        }
+    }
+
+    #[test]
+    fn throttled_request_is_retryable_token_unavailable() {
+        let url = serve_once("429 Too Many Requests", "{}");
+        let (ok, token, result) = get_token(&url);
+
+        assert!(!ok && !result.success && result.is_retryable);
+        assert_eq!(
+            result.error_code,
+            crate::ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE
+        );
+        assert_eq!(result.grpc_code, -1);
+        assert!(token.access_token.is_null());
         zerobus_free_error_message(result.error_message);
     }
 }

@@ -37,17 +37,19 @@ pub(super) struct StreamInitInfo {
     pub(super) last_committed_offset: Option<OffsetId>,
 }
 
-/// Test-only. A test arms this to pause `fail_stream` between storing `is_closed`
-/// and publishing the watch error.
+/// Test-only. A test arms this to pause a code path at a chosen point: the paused
+/// task notifies `reached`, then waits for `proceed`. Used to pin orderings, such as
+/// `fail_stream` between storing `is_closed` and publishing the watch error, or
+/// `apply_ack` between publishing the watermark and releasing `oneshot_map`.
 #[cfg(feature = "test-hooks")]
-pub(crate) struct FailPublishBarrier {
+pub(crate) struct PauseBarrier {
     pub(crate) reached: Arc<tokio::sync::Notify>,
     pub(crate) proceed: Arc<tokio::sync::Notify>,
 }
 
-/// Arms [`FailPublishBarrier`]. `None` is a no-op.
+/// Arms a [`PauseBarrier`]. `None` is a no-op.
 #[cfg(feature = "test-hooks")]
-pub(crate) type FailPublishGate = Arc<tokio::sync::Mutex<Option<FailPublishBarrier>>>;
+pub(crate) type PauseGate = Arc<tokio::sync::Mutex<Option<PauseBarrier>>>;
 
 impl ZerobusStream {
     /// Supervisor task is responsible for managing the stream lifecycle.
@@ -533,7 +535,7 @@ impl ZerobusStream {
         failed_records: Arc<RwLock<Vec<EncodedBatch>>>,
         error: &ZerobusError,
         callback_tx: &Option<tokio::sync::mpsc::UnboundedSender<CallbackMessage>>,
-        #[cfg(feature = "test-hooks")] fail_publish_barrier: Option<&FailPublishGate>,
+        #[cfg(feature = "test-hooks")] fail_publish_barrier: Option<&PauseGate>,
     ) {
         // Acquire every async lock before publishing the terminal state. This
         // prevents `get_unacked_batches` from observing `is_closed` and

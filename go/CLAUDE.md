@@ -66,8 +66,8 @@ compiled file calls, so an untagged build must never call a `pat-auth`-only symb
 OAuth-only programs stop linking against an archive built without `pat-auth`. Keep such
 calls in `//go:build zerobus_pat` files; CI fails if an untagged file names
 `zerobus_sdk_create_stream_with_pat`. cgo preambles are per file, so `pat.go` declares
-the extern with `void*` for the SDK handle, options, and result, and uses the `cResult`
-alias from `ffi.go`, instead of redeclaring `ffi.go`'s structs. Builds with the tag need
+the extern with `void*` for the SDK handle, options, and result, and gets its result
+from `newCResult()` in `ffi.go`, instead of redeclaring `ffi.go`'s structs. Builds with the tag need
 an archive built with `pat-auth` (`go generate` or `make build-rust`).
 
 ## FFI boundary: cgo + static linking

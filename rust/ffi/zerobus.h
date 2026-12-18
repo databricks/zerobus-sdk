@@ -19,6 +19,121 @@ namespace zerobus {
 #endif  // __cplusplus
 
 /**
+ * No error.
+ */
+#define ZEROBUS_ERROR_NONE 0
+
+/**
+ * Channel creation failed.
+ */
+#define ZEROBUS_ERROR_CHANNEL_CREATION 1
+
+/**
+ * Stream creation failed.
+ */
+#define ZEROBUS_ERROR_CREATE_STREAM 2
+
+/**
+ * TLS connection failed.
+ */
+#define ZEROBUS_ERROR_TLS_CONNECTION 3
+
+/**
+ * The Zerobus endpoint is invalid.
+ */
+#define ZEROBUS_ERROR_INVALID_ZEROBUS_ENDPOINT 4
+
+/**
+ * The table name is invalid.
+ */
+#define ZEROBUS_ERROR_INVALID_TABLE_NAME 5
+
+/**
+ * The workspace URL is invalid.
+ */
+#define ZEROBUS_ERROR_INVALID_UC_ENDPOINT 6
+
+/**
+ * The workspace token is invalid.
+ */
+#define ZEROBUS_ERROR_INVALID_UC_TOKEN 7
+
+/**
+ * The stream is closed.
+ */
+#define ZEROBUS_ERROR_STREAM_CLOSED 8
+
+/**
+ * An argument is invalid.
+ */
+#define ZEROBUS_ERROR_INVALID_ARGUMENT 9
+
+/**
+ * The schema is invalid.
+ */
+#define ZEROBUS_ERROR_INVALID_SCHEMA 10
+
+/**
+ * The server response was unexpected.
+ */
+#define ZEROBUS_ERROR_UNEXPECTED_STREAM_RESPONSE 11
+
+/**
+ * The stream state is invalid.
+ */
+#define ZEROBUS_ERROR_INVALID_STATE 12
+
+/**
+ * A connection timed out.
+ */
+#define ZEROBUS_ERROR_CONNECTION_TIMEOUT 13
+
+/**
+ * Token fetch failed.
+ */
+#define ZEROBUS_ERROR_TOKEN_FETCH 14
+
+/**
+ * The token endpoint is temporarily unavailable.
+ */
+#define ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE 15
+
+/**
+ * Schema fetch failed.
+ */
+#define ZEROBUS_ERROR_SCHEMA_FETCH 16
+
+/**
+ * Unary ingest failed.
+ */
+#define ZEROBUS_ERROR_UNARY_INGEST 17
+
+/**
+ * A required pointer or handle is invalid.
+ */
+#define ZEROBUS_ERROR_INVALID_POINTER 18
+
+/**
+ * The FFI caught a panic.
+ */
+#define ZEROBUS_ERROR_PANIC 19
+
+/**
+ * Reserved for concurrent headers callbacks; currently returned as INVALID_ARGUMENT.
+ */
+#define ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK 20
+
+/**
+ * Reserved for blocking calls in multiplexed ack callbacks; unused.
+ */
+#define ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK 21
+
+/**
+ * An error kind with no code in this library.
+ */
+#define ZEROBUS_ERROR_UNKNOWN 22
+
+/**
  * `record_type` value for compiled protobuf records.
  */
 #define ZEROBUS_RECORD_TYPE_PROTO 1
@@ -29,10 +144,25 @@ namespace zerobus {
 #define ZEROBUS_RECORD_TYPE_JSON 2
 
 /**
+ * No IPC compression.
+ */
+#define ZEROBUS_ARROW_COMPRESSION_NONE -1
+
+/**
+ * LZ4 frame IPC compression.
+ */
+#define ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME 0
+
+/**
+ * Zstandard IPC compression.
+ */
+#define ZEROBUS_ARROW_COMPRESSION_ZSTD 1
+
+/**
  * ABI version of the C API. Bumped only on a breaking change to a struct
  * layout or a function signature; additive changes keep the value.
  */
-#define ZEROBUS_FFI_ABI_VERSION 2
+#define ZEROBUS_FFI_ABI_VERSION 4
 
 /**
  * Feature bit for the personal access token entry points (the `pat-auth`
@@ -142,10 +272,17 @@ typedef struct CZerobusSdk {
 /**
  * Configuration options for Arrow Flight streams.
  *
- * `ipc_compression`: -1 = None, 0 = LZ4_FRAME, 1 = ZSTD
+ * Zero-initialize the struct (`= {0}`), set `struct_size` to
+ * `sizeof(CArrowStreamConfigurationOptions)`, then call
+ * `zerobus_arrow_get_default_config` before changing fields. New fields are
+ * only appended. A `struct_size` smaller than the end of
+ * `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), above 4096
+ * bytes, or a larger struct with non-zero unknown bytes, fails stream creation
+ * with a non-retryable error. Every `bool` field must hold 0 or 1.
  */
 typedef struct CArrowStreamConfigurationOptions {
-  uintptr_t max_inflight_batches;
+  uintptr_t struct_size;
+  uint64_t max_inflight_batches;
   bool recovery;
   uint64_t recovery_timeout_ms;
   uint64_t recovery_backoff_ms;
@@ -154,22 +291,45 @@ typedef struct CArrowStreamConfigurationOptions {
   uint64_t flush_timeout_ms;
   uint64_t connection_timeout_ms;
   /**
-   * -1 = None, 0 = LZ4_FRAME, 1 = ZSTD
+   * One of the `ZEROBUS_ARROW_COMPRESSION_*` values. Other values are rejected.
    */
   int32_t ipc_compression;
   /**
-   * Maximum acknowledgment wait in milliseconds during graceful stream close.
-   * -1 = use the available server grace period, 0 = no ACK wait, >0 = capped ACK wait.
-   * Bounded transport cleanup still runs with 0; very short server grace periods get a
-   * best-effort local cleanup window even if the server may already have hard-closed.
+   * When false, use the available server pause grace period for acknowledgments.
    */
-  int64_t stream_paused_max_wait_time_ms;
+  bool has_stream_paused_max_wait_time_ms;
+  /**
+   * Maximum acknowledgment wait in milliseconds during server-initiated rotation.
+   * 0 skips the ACK wait; a positive value caps it within the server grace period.
+   * Bounded transport cleanup still runs when the value is 0.
+   */
+  uint64_t stream_paused_max_wait_time_ms;
 } CArrowStreamConfigurationOptions;
 
+/**
+ * Result of an FFI call. Zero-initialize it and set `struct_size` to
+ * `sizeof(CResult)` before the call. The minimum is the end of `grpc_code`
+ * and the maximum is 4096 bytes. Larger sizes up to the maximum are accepted;
+ * fields are written and remaining bytes zeroed. A size outside that range
+ * fails without writing; owned callback data is still freed.
+ * Async callbacks receive the end of the last field the library writes in
+ * `struct_size`; read a field only if `struct_size` covers its end.
+ */
 typedef struct CResult {
+  uintptr_t struct_size;
   bool success;
   char *error_message;
   bool is_retryable;
+  /**
+   * Stable `ZEROBUS_ERROR_*` value; values may be added and are never reused.
+   * Treat unrecognized values as `ZEROBUS_ERROR_UNKNOWN`.
+   */
+  int32_t error_code;
+  /**
+   * Standard gRPC status (0-16) for CREATE_STREAM, STREAM_CLOSED, or
+   * UNARY_INGEST; -1 for other errors or when no status is available.
+   */
+  int32_t grpc_code;
 } CResult;
 
 /**
@@ -237,6 +397,8 @@ typedef struct CArrowSchema {
 /**
  * An array of Arrow IPC-encoded batches, returned by `zerobus_arrow_stream_get_unacked_batches`.
  * Must be freed with `zerobus_arrow_free_batch_array`.
+ *
+ * Its layout is fixed forever; a new field means a new struct and new functions.
  */
 typedef struct CArrowBatchArray {
   /**
@@ -646,9 +808,17 @@ void zerobus_arrow_free_batch_array(struct CArrowBatchArray array);
 bool zerobus_arrow_stream_is_closed(struct CArrowStream *stream);
 
 /**
- * Returns the default Arrow stream configuration options.
+ * Fills `out` with the default Arrow stream configuration options.
+ *
+ * Zero-initialize the struct (`= {0}`) and set `out->struct_size =
+ * sizeof(CArrowStreamConfigurationOptions)` first. `out` must point to at least
+ * `out->struct_size` writable bytes. Writes only those bytes, zeroes any part
+ * this library does not know, and leaves `struct_size` as set. Returns false
+ * and writes nothing when `out` is NULL or `struct_size` is smaller than the
+ * end of `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets) or
+ * above 4096 bytes. Safe to call from any thread.
  */
-struct CArrowStreamConfigurationOptions zerobus_arrow_get_default_config(void);
+bool zerobus_arrow_get_default_config(struct CArrowStreamConfigurationOptions *out);
 
 /**
  * Allocates a new SDK builder. Must be terminated by exactly one of
@@ -799,7 +969,7 @@ bool zerobus_sdk_create_stream_async(struct CZerobusSdk *sdk,
  * `descriptor_proto_bytes` must point to `descriptor_proto_len` readable bytes,
  * `options` to a valid `CStreamConfigurationOptions`, and `result` to a
  * writable `CResult` whose `error_message` is NULL (for example
- * `CResult r = {0};`).
+ * `CResult r = { .struct_size = sizeof(CResult) };`).
  */
 struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sdk,
                                                           const char *table_name,
@@ -848,9 +1018,9 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sd
  * rejected with an error). When non-null, `descriptor_proto_bytes` must point
  * to `descriptor_proto_len` readable bytes, `options` to a valid
  * `CStreamConfigurationOptions`, and `result` to a writable `CResult` whose
- * `error_message` is NULL (for example `CResult r = {0};`). `user_data` is
- * passed to `callback` unchanged; keeping it valid is the caller's
- * responsibility.
+ * `error_message` is NULL (for example
+ * `CResult r = { .struct_size = sizeof(CResult) };`). `user_data` is passed to
+ * `callback` unchanged; keeping it valid is the caller's responsibility.
  */
 bool zerobus_sdk_create_stream_with_pat_async(struct CZerobusSdk *sdk,
                                               const char *table_name,

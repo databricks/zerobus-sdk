@@ -72,7 +72,18 @@ smaller than the end of `ack_user_data` (128 bytes on 64-bit targets) or above
 rejected. These errors are non-retryable, and `zerobus_get_default_config`
 returns false for a `struct_size` outside the accepted range.
 A `bool` field that holds a byte other than 0 or 1 fails stream creation with
-a non-retryable error. `CRecord` and `CRecordArray` have fixed layouts and no `struct_size`.
+a non-retryable error.
+
+Zero-initialize `CArrowStreamConfigurationOptions`, set `struct_size`, then use
+`zerobus_arrow_get_default_config` to fill its defaults. The struct follows the
+same size and `bool` rules; its minimum `struct_size` is the end of
+`stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets). Its
+`stream_paused_max_wait_time_ms` value is present only when
+`has_stream_paused_max_wait_time_ms` is true. `ipc_compression` accepts
+`ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`, and
+`ZEROBUS_ARROW_COMPRESSION_ZSTD`; other values fail stream creation with a
+non-retryable error. Passing NULL options uses the defaults. `CRecord`,
+`CRecordArray`, and `CArrowBatchArray` have fixed layouts and no `struct_size`.
 
 ## Cross-compilation
 
@@ -213,6 +224,16 @@ Do not call `zerobus_stream_free`, or any other function on this handle,
 during a synchronous close or before an asynchronous close callback.
 This does not apply to Arrow or persistent stream handles.
 
+### Results
+
+Initialize `CResult` to zero and set `struct_size = sizeof(CResult)` before each
+call. A `struct_size` below the end of `grpc_code` or above 4096 bytes fails
+without writing. `error_code` uses `ZEROBUS_ERROR_*` in `zerobus.h`; treat
+unknown values as `ZEROBUS_ERROR_UNKNOWN`. Concurrent-headers and
+blocking-in-ack codes are reserved. `grpc_code` is -1 when no gRPC status is
+available. Free `error_message` with `zerobus_free_error_message` in a result
+you pass in. In a callback's `CResult`, copy it instead; don't free it.
+
 ### Async stream creation callback
 
 For callers that do not want to block a thread in the synchronous stream
@@ -226,12 +247,13 @@ callback runs on a runtime thread and can run before the scheduling call
 returns; `result` is already written by then.
 
 The callback receives a `const CResult*` that is valid only for the duration of
-the call, so copy `error_message` if you need to keep it. All string,
-descriptor, and config inputs are copied before the async create call returns.
-The SDK handle must be valid during each create call; do not free it while a
-call is starting. Free does not cancel pending creates, which may still return
-a stream. Keep callback user data valid until the callback runs (`callback_user_data`
-for headers-provider creates).
+the call; its `struct_size` is the end of the last field the library writes.
+Read a field only if `struct_size` covers the field's end, and copy
+`error_message` if needed. All string, descriptor, and config inputs are copied
+before the async create call returns. The SDK handle must be valid during each
+create call; do not free it while a call is starting. Free does not cancel
+pending creates, which may still return a stream. Keep callback user data valid
+until the callback runs (`callback_user_data` for headers-provider creates).
 
 ### Dynamic protobuf from a Unity Catalog schema (pure C)
 
@@ -239,7 +261,7 @@ Build a protobuf descriptor and encode records straight from Unity Catalog
 table metadata — no pre-generated `.proto` file and no second Rust crate:
 
 ```c
-CResult r = {0};
+CResult r = { .struct_size = sizeof(CResult) };
 
 /* init: fetch GET /api/2.1/unity-catalog/tables/{name} and pass its JSON body */
 CZerobusProtoSchema *schema = zerobus_proto_schema_from_uc_json(uc_table_json, &r);
@@ -255,7 +277,7 @@ if (desc == NULL) {
     return;
 }
 
-r = (CResult){0};
+r = (CResult){ .struct_size = sizeof(CResult) };
 CZerobusStream *stream = zerobus_sdk_create_stream(
     sdk, table_name, desc, dlen, client_id, client_secret, &opts, &r);
 if (stream == NULL) {
@@ -266,7 +288,7 @@ if (stream == NULL) {
 
 uint8_t *buf = NULL;
 uintptr_t len = 0;
-r = (CResult){0};
+r = (CResult){ .struct_size = sizeof(CResult) };
 if (!zerobus_proto_schema_encode_json(schema, record_json, &buf, &len, &r)) {
     zerobus_free_error_message(r.error_message);
     zerobus_stream_free(stream);
@@ -276,7 +298,7 @@ if (!zerobus_proto_schema_encode_json(schema, record_json, &buf, &len, &r)) {
 
 const uint8_t *records[] = { buf };
 const uintptr_t record_lens[] = { len };
-r = (CResult){0};
+r = (CResult){ .struct_size = sizeof(CResult) };
 if (zerobus_stream_ingest_proto_records(stream, records, record_lens, 1, &r) < 0) {
     zerobus_free_error_message(r.error_message);
     zerobus_free_proto_bytes(buf, len);
@@ -287,12 +309,12 @@ if (zerobus_stream_ingest_proto_records(stream, records, record_lens, 1, &r) < 0
 zerobus_free_proto_bytes(buf, len);
 
 int failed = 0;
-r = (CResult){0};
+r = (CResult){ .struct_size = sizeof(CResult) };
 if (!zerobus_stream_flush(stream, &r)) {
     zerobus_free_error_message(r.error_message);
     failed = 1;
 }
-r = (CResult){0};
+r = (CResult){ .struct_size = sizeof(CResult) };
 if (!zerobus_stream_close(stream, &r)) {
     zerobus_free_error_message(r.error_message);
     failed = 1;

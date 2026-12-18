@@ -25,6 +25,15 @@ UC = "https://workspace.cloud.databricks.com"
 # Connection refused without hanging on recovery retries.
 LOCAL_REFUSED = "http://127.0.0.1:1"
 NO_RECOVERY = StreamConfigurationOptions(recovery=False)
+# A lone surrogate is decoded as U+FFFD (bytes EF BF BD), which the core rejects.
+SURROGATE_PRODUCER_ID_MESSAGE = (
+    "Invalid argument: producer_id contains the byte 0xef; "
+    "only ASCII letters, digits and !#$%&'*+-.^_`|~/ are allowed."
+)
+NON_ASCII_APPLICATION_NAME_MESSAGE = (
+    "Invalid argument: application_name contains the non-ASCII byte 0xc3; it must be ASCII "
+    "when producer_id is set, because the server drops a non-ASCII user-agent."
+)
 
 
 def _sync_sdk():
@@ -54,12 +63,41 @@ class TestNonRetriableMapping(unittest.TestCase):
         with self.assertRaises(NonRetriableException) as ctx:
             fn()
         self.assertIsInstance(ctx.exception, ZerobusException)
+        return ctx.exception
 
     def test_invalid_application_name_sync(self):
         self._assert_non_retriable(lambda: SyncSdk(HOST, UC, application_name="bad\nname"))
 
     def test_invalid_application_name_async(self):
         self._assert_non_retriable(lambda: AsyncSdk(HOST, UC, application_name="bad\nname"))
+
+    def test_invalid_producer_id_sync(self):
+        exc = self._assert_non_retriable(lambda: SyncSdk(HOST, UC, producer_id="team a"))
+        self.assertIn("producer_id", str(exc))
+
+    def test_invalid_producer_id_async(self):
+        exc = self._assert_non_retriable(lambda: AsyncSdk(HOST, UC, producer_id="team a"))
+        self.assertIn("producer_id", str(exc))
+
+    def test_producer_id_with_non_ascii_application_name_sync(self):
+        exc = self._assert_non_retriable(
+            lambda: SyncSdk(HOST, UC, application_name="café/1.0", producer_id="orders-writer")
+        )
+        self.assertEqual(str(exc), NON_ASCII_APPLICATION_NAME_MESSAGE)
+
+    def test_producer_id_with_non_ascii_application_name_async(self):
+        exc = self._assert_non_retriable(
+            lambda: AsyncSdk(HOST, UC, application_name="café/1.0", producer_id="orders-writer")
+        )
+        self.assertEqual(str(exc), NON_ASCII_APPLICATION_NAME_MESSAGE)
+
+    def test_producer_id_with_lone_surrogate_sync(self):
+        exc = self._assert_non_retriable(lambda: SyncSdk(HOST, UC, producer_id="team\udcff"))
+        self.assertEqual(str(exc), SURROGATE_PRODUCER_ID_MESSAGE)
+
+    def test_producer_id_with_lone_surrogate_async(self):
+        exc = self._assert_non_retriable(lambda: AsyncSdk(HOST, UC, producer_id="team\udcff"))
+        self.assertEqual(str(exc), SURROGATE_PRODUCER_ID_MESSAGE)
 
     def test_empty_table_name_on_create_stream(self):
         sdk = _sync_sdk()

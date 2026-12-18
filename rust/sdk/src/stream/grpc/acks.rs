@@ -24,25 +24,41 @@ impl ZerobusStream {
         }
     }
 
-    /// The terminal cause the supervisor published once this stream has failed, or `None`
-    /// while it is still open. `recreate_stream` prefers this over a replay enqueue's own
-    /// error, as a guard so the caller sees the replacement's true (possibly terminal)
-    /// verdict when the enqueue races the replacement's failure.
+    /// The failed stream's terminal cause, normalized for wait-path callers.
     ///
-    /// `is_closed` becomes visible before the cause is published, so this waits for
-    /// `terminal_token` (which every path cancels immediately after setting `is_closed`, with
-    /// no await in between) before reading — the same hand-off `mux_lane::terminal_cause` uses.
-    /// It cannot hang: a set `is_closed` guarantees the token is already cancelled or about to
-    /// be, and a still-open stream returns `None` without awaiting.
-    pub(crate) async fn published_error(&self) -> Option<ZerobusError> {
+    /// Prefers the stored `terminal_error`; the watch can take a late retryable write after
+    /// the cause is published, which would disagree with the ingest path (`check_open`). The
+    /// wait-path readers (`published_error` and both `wait_for_offset_internal` branches) go
+    /// through here so they can't drift apart; `check_open` and the mux lane read
+    /// `terminal_error` alone, without the watch fallback. The caller is responsible for
+    /// ordering: read only after `terminal_token` is cancelled (or `is_closed` is set), or
+    /// this may be `None`.
+    pub(super) fn stored_or_published_cause(&self) -> Option<ZerobusError> {
+        self.terminal_error
+            .get()
+            .cloned()
+            .or_else(|| self.server_error_rx.borrow().clone())
+            .map(Self::normalize_wait_error)
+    }
+
+    /// Internal: the terminal cause the stream published once it failed on its own, or `None`
+    /// while it is still open. Not part of the supported public API. `recreate_stream` prefers
+    /// it over a replay enqueue's own error, so the caller sees the replacement's true (possibly
+    /// terminal) verdict when the enqueue races the failure; the language bindings use it to
+    /// report a failed stream's real cause.
+    ///
+    /// Waits for `terminal_token` before reading, so the cause is visible (every path cancels
+    /// the token right after setting `is_closed`, so this returns promptly and never hangs; a
+    /// still-open stream returns `None` without awaiting). It may return a lingering transient
+    /// error if called after a clean `close()` during recovery, so callers use it only on a
+    /// stream already known to have failed.
+    #[doc(hidden)]
+    pub async fn published_error(&self) -> Option<ZerobusError> {
         if !self.is_closed.load(Ordering::Relaxed) {
             return None;
         }
         self.terminal_token.cancelled().await;
-        self.server_error_rx
-            .borrow()
-            .clone()
-            .map(Self::normalize_wait_error)
+        self.stored_or_published_cause()
     }
 
     /// Internal method to wait for a specific offset to be acknowledged.
@@ -99,8 +115,17 @@ impl ZerobusStream {
                     // then read, rather than returning a stale or synthetic error early. The
                     // wait returns at once once the token is cancelled.
                     self.terminal_token.cancelled().await;
-                    if let Some(server_error) = error_rx.borrow().clone() {
-                        return Err(Self::normalize_wait_error(server_error));
+                    // The ack path publishes the watermark while holding oneshot_map, and
+                    // fail_stream cancels the token only after taking that lock. So an ack
+                    // that landed before the failure is visible here — re-check before
+                    // failing, or we would fail an acked offset and a resend would duplicate.
+                    if (*offset_receiver.borrow_and_update())
+                        .is_some_and(|offset| offset >= offset_to_wait)
+                    {
+                        return Ok(());
+                    }
+                    if let Some(server_error) = self.stored_or_published_cause() {
+                        return Err(server_error);
                     }
                     return Err(ZerobusError::StreamClosedError(GrpcStatus::internal(
                         format!("Stream closed during {}", operation_name.to_lowercase()),
@@ -124,9 +149,9 @@ impl ZerobusStream {
                 }
             }
 
-            if let Some(server_error) = error_rx.borrow().clone() {
-                if self.is_closed.load(Ordering::Relaxed) {
-                    return Err(Self::normalize_wait_error(server_error));
+            if self.is_closed.load(Ordering::Relaxed) {
+                if let Some(server_error) = self.stored_or_published_cause() {
+                    return Err(server_error);
                 }
             }
 
@@ -168,6 +193,7 @@ impl ZerobusStream {
     ///
     /// # Errors
     ///
+    /// * The stream's terminal cause (for example `InvalidArgument`) if it failed before the records were acknowledged
     /// * `StreamClosedError` - If the stream is closed or times out
     ///
     /// # Examples
@@ -211,6 +237,7 @@ impl ZerobusStream {
     ///
     /// # Errors
     ///
+    /// * The stream's terminal cause (for example `InvalidArgument`) if it failed before the offset was acknowledged
     /// * `StreamClosedError` - If the stream is closed or times out while waiting
     ///
     /// # Examples

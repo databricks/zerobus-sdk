@@ -1,6 +1,9 @@
 package zerobus
 
-import "testing"
+import (
+	"testing"
+	"unsafe"
+)
 
 func TestArrowConfigIPCCompressionDefaultsToZstd(t *testing.T) {
 	cases := []struct {
@@ -17,9 +20,28 @@ func TestArrowConfigIPCCompressionDefaultsToZstd(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := int32(convertArrowConfigToC(tc.opts).ipc_compression); got != tc.want {
+			c := convertArrowConfigToC(tc.opts)
+			if got := int32(c.ipc_compression); got != tc.want {
 				t.Errorf("ipc_compression = %d, want %d", got, tc.want)
 			}
+			if got, want := uintptr(c.struct_size), unsafe.Sizeof(c); got != want {
+				t.Errorf("struct_size = %d, want %d", got, want)
+			}
 		})
+	}
+}
+
+func TestArrowConfigPauseWaitPresenceMapsToC(t *testing.T) {
+	unset := convertArrowConfigToC(&ArrowStreamConfigurationOptions{})
+	if unset.has_stream_paused_max_wait_time_ms {
+		t.Fatal("unset stream paused wait has its presence flag set")
+	}
+
+	wait := uint64(42)
+	set := convertArrowConfigToC(&ArrowStreamConfigurationOptions{
+		StreamPausedMaxWaitTimeMs: &wait,
+	})
+	if !set.has_stream_paused_max_wait_time_ms || uint64(set.stream_paused_max_wait_time_ms) != wait {
+		t.Fatalf("set stream paused wait mapped to has=%t value=%d", set.has_stream_paused_max_wait_time_ms, set.stream_paused_max_wait_time_ms)
 	}
 }
