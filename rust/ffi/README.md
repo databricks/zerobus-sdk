@@ -290,6 +290,11 @@ Records admitted earlier are included in the close flush. The return from
 Concurrent close calls are serialized. A call after a completed close succeeds
 without flushing again.
 
+A `*_nowait` ingest runs in a background task. If close starts before that task
+is admitted, the task drops its record with no error, and close still returns
+success. To include those records, do not start close while a nowait task may
+still run.
+
 ### Results
 
 Initialize `CResult` to zero and set `struct_size = sizeof(CResult)` before each

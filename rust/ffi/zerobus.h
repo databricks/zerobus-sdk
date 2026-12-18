@@ -1487,8 +1487,11 @@ void zerobus_free_record_array(struct CRecordArray array);
  *
  * May overlap other stream calls. Once close starts in the runtime, ingests
  * that have not been admitted fail with `ZEROBUS_ERROR_INVALID_STATE`.
- * Ingests admitted earlier are included in the flush. Concurrent close calls
- * are serialized; a call after a completed close succeeds without flushing again.
+ * Ingests admitted earlier are included in the flush. A `*_nowait` ingest whose
+ * background task has not been admitted when close starts is dropped with no
+ * error, and close still returns success. To include those records, do not
+ * start close while a nowait task may still run. Concurrent close calls are
+ * serialized; a call after a completed close succeeds without flushing again.
  * Do not race free with the start of this call. Once this call has taken its
  * stream reference, free releases only the caller's reference.
  */
@@ -1497,8 +1500,9 @@ bool zerobus_stream_close(struct CZerobusStream *stream, struct CResult *result)
 /**
  * Closes the stream gracefully on a background task.
  *
- * Has the same overlap and ingest rules as `zerobus_stream_close`. Returning
- * true means the task owns a stream reference: the handle may then be freed
+ * Has the same overlap and ingest rules as `zerobus_stream_close`, including
+ * the `*_nowait` rule: a nowait ingest not yet admitted when close starts is
+ * dropped with no error. Returning true means the task owns a stream reference: the handle may then be freed
  * before the callback runs. The callback still runs once on a runtime thread;
  * keep `user_data` valid until it returns. Returning false means no task was
  * started and no callback runs. Do not race free with the start of this call.

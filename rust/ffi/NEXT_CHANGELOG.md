@@ -77,11 +77,10 @@
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
   the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
-  Freeing the handle while a call is starting, or during close, is still not
-  safe. Other calls on the handle during close are not safe either: start close
-  only after every other call on the handle has returned. A `*_nowait` ingest
-  counts as running until its background task ends, and nothing signals that,
-  so do not close while one may still run.
+  Freeing the handle while a call is starting is still not safe. A `*_nowait`
+  ingest whose background task has not been admitted when close starts is
+  dropped with no error, and close still returns success. To include those
+  records, do not start close while a nowait task may still run.
 - Behavior change (no API change): `zerobus_stream_flush` and `zerobus_stream_wait_for_offset`
   on a failing stream now return the stream's real error instead of a generic retryable
   `StreamClosedError`, so a terminal cause has `CResult.is_retryable == false`.
