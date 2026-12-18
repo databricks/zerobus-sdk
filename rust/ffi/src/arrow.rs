@@ -5,13 +5,13 @@ use crate::common::*;
 use crate::federated::{federated_auth, CallbackIdpTokenSupplier, IdpTokenSupplierCallback};
 use crate::stream::{clone_sdk_arc, invoke_offset_async_callback, SendPtr, StreamCreateAuth};
 use arrow_ipc::{reader::StreamReader, writer::StreamWriter};
-use bytes::Bytes;
 use databricks_zerobus_ingest_sdk::internal::arrow_c_data::{
     import_c_data_record_batch, FFI_ArrowArray, FFI_ArrowSchema,
 };
 use databricks_zerobus_ingest_sdk::internal::{
     abort_arrow_stream_and_wait, arrow_stream_has_ingested_c_data, close_arrow_stream,
-    mark_arrow_stream_c_data_ingested, prepare_arrow_ipc_batch,
+    enqueue_validated_arrow_batch, ingest_arrow_ipc_batch_slice, mark_arrow_stream_c_data_ingested,
+    prepare_arrow_ipc_batch,
 };
 use databricks_zerobus_ingest_sdk::{
     ArrowCompression, ArrowDictionaryHandling, ArrowSchema, HeadersProvider, RecordBatch,
@@ -765,11 +765,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch(
 
         let bytes = unsafe { std::slice::from_raw_parts(ipc_bytes, ipc_len) };
 
-        let offset_res = RUNTIME.block_on(async {
-            stream_ref
-                .ingest_ipc_batch(Bytes::copy_from_slice(bytes))
-                .await
-        });
+        let offset_res = RUNTIME.block_on(ingest_arrow_ipc_batch_slice(stream_ref, bytes));
 
         match offset_res {
             Ok(offset) => {
@@ -927,11 +923,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_via_record_batch(
 
         let bytes = unsafe { std::slice::from_raw_parts(ipc_bytes, ipc_len) };
 
-        let offset_res = RUNTIME.block_on(async {
-            stream_ref
-                .ingest_ipc_batch(bytes::Bytes::copy_from_slice(bytes))
-                .await
-        });
+        let offset_res = RUNTIME.block_on(ingest_arrow_ipc_batch_slice(stream_ref, bytes));
 
         match offset_res {
             Ok(offset) => {
@@ -1231,11 +1223,13 @@ pub(crate) fn spawn_arrow_offset(
 
 /// Schedules ingestion of an Arrow IPC stream containing one record batch.
 ///
-/// Copies and decodes `ipc_bytes` before returning. Invalid result size, null stream or
-/// bytes, empty bytes, malformed IPC, schema mismatch, empty batch, or a scheduling panic
-/// returns false without a callback. An invalid result size is not written. Later ingest
-/// errors arrive in the callback. On success, the callback runs once on an SDK runtime
-/// thread, possibly before return. `user_data` must remain valid until the callback returns.
+/// Decodes `ipc_bytes` before returning; the decoded batch owns its buffers, so
+/// the caller's bytes can be released once the call returns. Invalid result size,
+/// null stream or bytes, empty bytes, malformed IPC, schema mismatch, empty batch,
+/// or a scheduling panic returns false without a callback. An invalid result size
+/// is not written. Later ingest errors arrive in the callback. On success, the
+/// callback runs once on an SDK runtime thread, possibly before return. `user_data`
+/// must remain valid until the callback returns.
 /// `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
 /// the decoded batch while waiting for capacity. Bound the scheduling window, for example
 /// by waiting for callbacks and flushing every N batches.
@@ -1271,9 +1265,8 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
             return false;
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };
-        let bytes =
-            Bytes::copy_from_slice(unsafe { std::slice::from_raw_parts(ipc_bytes, ipc_len) });
-        let batch = match prepare_arrow_ipc_batch(stream.as_ref(), &bytes) {
+        let bytes = unsafe { std::slice::from_raw_parts(ipc_bytes, ipc_len) };
+        let batch = match prepare_arrow_ipc_batch(stream.as_ref(), bytes) {
             Ok(batch) => batch,
             Err(error) => {
                 write_result(result, CResult::error(error));
@@ -1282,7 +1275,7 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
         };
         write_success_result(result);
         spawn_arrow_offset(
-            async move { stream.ingest_batch(batch).await },
+            async move { enqueue_validated_arrow_batch(stream.as_ref(), batch).await },
             callback,
             user_data,
         );
@@ -1295,10 +1288,10 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
 /// The pair is imported before return and follows the ownership and release rules of
 /// `zerobus_arrow_stream_ingest_c_data`, including on validation failure. On success,
 /// the callback runs once on an SDK runtime thread, possibly before this function
-/// returns. Invalid result size, null pointers, released or invalid C Data, or a scheduling
+/// returns. /// Invalid result size, null pointers, released or invalid C Data, or a scheduling
 /// panic returns false without a callback. An invalid result size is not written. Later
 /// ingest errors, including a schema mismatch and an empty batch, arrive in the callback.
-/// `user_data` must remain valid until it returns.
+/// `user_data` must remain valid until the callback returns.
 /// `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
 /// imported C Data while waiting for capacity. Bound the scheduling window, for example
 /// by waiting for callbacks and flushing every N batches.

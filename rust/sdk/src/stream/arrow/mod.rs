@@ -739,18 +739,39 @@ impl ZerobusArrowStream {
     /// basis; address the cause and recreate the stream as appropriate.
     #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub async fn ingest_ipc_batch(&self, ipc_bytes: Bytes) -> ZerobusResult<OffsetId> {
+        self.ingest_ipc_batch_slice(&ipc_bytes).await
+    }
+
+    /// Slice-based ingest used by the native bindings, which hold the caller's
+    /// bytes only for the duration of the call. Skips the full-batch copy the
+    /// `Bytes` variant would otherwise need.
+    #[allow(clippy::result_large_err)]
+    pub(crate) async fn ingest_ipc_batch_slice(&self, ipc_bytes: &[u8]) -> ZerobusResult<OffsetId> {
         if self.is_ingest_admission_closed() {
             return Err(self.ingest_closed_error().await);
         }
 
-        let batch = self.prepare_ipc_batch(&ipc_bytes)?;
+        let batch = self.prepare_ipc_batch(ipc_bytes)?;
+        let permit = self.reserve_capacity().await?;
+        self.enqueue_reserved_admitted(batch, permit, || Ok(()))
+            .await
+    }
+
+    /// Queues a batch the caller has already validated against this stream's
+    /// schema. Still checks admission and reserves capacity, like
+    /// `ingest_batch`, but skips the duplicate schema and row validation.
+    #[allow(clippy::result_large_err)]
+    pub(crate) async fn enqueue_validated_batch(
+        &self,
+        batch: RecordBatch,
+    ) -> ZerobusResult<OffsetId> {
         let permit = self.reserve_capacity().await?;
         self.enqueue_reserved_admitted(batch, permit, || Ok(()))
             .await
     }
 
     #[allow(clippy::result_large_err)]
-    pub(crate) fn prepare_ipc_batch(&self, ipc_bytes: &Bytes) -> ZerobusResult<RecordBatch> {
+    pub(crate) fn prepare_ipc_batch(&self, ipc_bytes: &[u8]) -> ZerobusResult<RecordBatch> {
         let batch = materialize_ipc(ipc_bytes)
             .map_err(|e| ZerobusError::InvalidArgument(format!("Invalid Arrow IPC bytes: {e}")))?;
         if batch.schema() != self.table_properties.schema {

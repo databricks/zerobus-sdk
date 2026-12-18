@@ -108,13 +108,13 @@ or stream, or a scheduling panic, returns false without a callback; an invalid r
 size is not written. The IPC form also returns false for null, empty or malformed IPC,
 a schema mismatch, or an empty batch. The C Data form returns false for invalid C Data;
 its schema mismatch and empty batch arrive in the callback, like later ingest errors.
-IPC is copied and decoded, and C Data is imported, before return. Calls run concurrently,
+IPC is decoded, and C Data is imported, before return; the decoded batch owns its buffers, so the caller's IPC bytes can be released once the call returns. Calls run concurrently,
 so offsets can follow a different order than the calls. A callback offset means the batch
 is queued, not durable. Callbacks run on SDK runtime threads; hand blocking FFI work, such
 as flush, close or wait, to another thread. Arrow free is permitted from a completion
 callback under its documented restrictions.
 
-`max_inflight_batches` bounds admitted batches, not scheduled calls. Each async call copies IPC bytes or imports C Data before the capacity wait and retains the decoded batch or imported data until admission. Bound your scheduling window: for example, wait for callbacks and flush every N batches before scheduling more.
+`max_inflight_batches` bounds admitted batches, not scheduled calls. Each async call decodes IPC bytes or imports C Data before the capacity wait and retains the decoded batch or imported data until admission. Bound your scheduling window: for example, wait for callbacks and flush every N batches before scheduling more.
 
 Free does not flush, and it drops unacknowledged batches. To keep the data, wait until
 every ingest callback has run, then call `zerobus_arrow_stream_close`, then free. If close
