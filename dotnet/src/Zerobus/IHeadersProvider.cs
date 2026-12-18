@@ -6,6 +6,8 @@ namespace Databricks.Zerobus;
 /// (e.g. fetching tokens from a vault, using managed identity, etc.).
 /// </summary>
 /// <remarks>
+/// Header names and text values cannot contain NUL characters. Binary values may contain zero bytes.
+/// <para>
 /// Lifetime: the SDK owns the provider for the stream's lifetime and releases it
 /// only after any in-flight <see cref="GetHeaders"/> call (including one during
 /// connection recovery) has returned, so you do not need to keep your own
@@ -16,6 +18,7 @@ namespace Databricks.Zerobus;
 /// of an ordinary stream it serves, or close or dispose it: that can deadlock.
 /// A synchronous stream create or blocking multiplexed call from <see cref="GetHeaders"/>
 /// fails at once with the FFI's fixed, non-retryable error.
+/// </para>
 /// <para>
 /// Errors: an exception from <see cref="GetHeaders"/> is permanent by default and
 /// fails the stream. To report a temporary failure, throw a

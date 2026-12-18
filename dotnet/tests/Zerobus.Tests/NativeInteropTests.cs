@@ -8,6 +8,32 @@ namespace Databricks.Zerobus.Tests;
 [TestFixture]
 public class NativeInteropTests
 {
+    private sealed class CountingScheduler : TaskScheduler
+    {
+        public int Queued { get; private set; }
+        protected override IEnumerable<Task>? GetScheduledTasks() => null;
+
+        protected override void QueueTask(Task task)
+        {
+            Queued++;
+            TryExecuteTask(task);
+        }
+
+        protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
+    }
+
+    [Test]
+    public void NativeCallbackCleanup_IsIndependentOfCallerScheduler()
+    {
+        // A null stream fails scheduling synchronously, so any continuation
+        // targeting the caller's scheduler is queued before StartNew returns.
+        var scheduler = new CountingScheduler();
+        var flush = Task.Factory.StartNew(() => NativeInterop.StreamFlushAsync(IntPtr.Zero),
+            CancellationToken.None, TaskCreationOptions.None, scheduler).Unwrap();
+        Assert.ThrowsAsync<ZerobusException>(async () => await flush);
+        Assert.That(scheduler.Queued, Is.EqualTo(1));
+    }
+
     [TestCase(0UL)]
     [TestCase(ulong.MaxValue)]
     public void ConvertConfig_RejectsInvalidInflightLimit(ulong limit)

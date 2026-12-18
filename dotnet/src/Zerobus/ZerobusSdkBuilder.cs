@@ -204,10 +204,11 @@ public sealed partial class ZerobusSdkBuilder : IDisposable
         if (Interlocked.CompareExchange(ref _consumed, 1, 0) != 0)
             throw new ObjectDisposedException(nameof(ZerobusSdkBuilder));
 
-        NativeMethods.EnsureFfiAbi();
-        var logger = _loggerFactory is null ? null : NativeLogger.Register(_loggerFactory);
+        NativeLogger? logger = null;
         try
         {
+            NativeMethods.EnsureFfiAbi();
+            if (_loggerFactory is not null) logger = NativeLogger.Register(_loggerFactory);
             return new ZerobusSdk(BuildNative(), logger);
         }
         catch

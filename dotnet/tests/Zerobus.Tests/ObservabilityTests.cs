@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Databricks.Zerobus.Native;
 using Microsoft.Extensions.Logging;
 using NUnit.Framework;
@@ -36,6 +37,32 @@ public class ObservabilityTests
         Assert.Throws<ZerobusException>(() => builder.LoggerFactory(factory).Build());
         Assert.Throws<ObjectDisposedException>(() => builder.LoggerFactory(factory));
         using var replacement = Build(other);
+    }
+
+    [Test]
+    public void BuilderReleasesTlsIdentityWhenLoggerRegistrationFails()
+    {
+        using var factory = new TestLogger();
+        using var other = new TestLogger();
+        using var active = Build(factory);
+        using var builder = ZerobusSdk.CreateBuilder().Endpoint("https://localhost:1234").LoggerFactory(other);
+        var key = FailBuildWithIdentity(builder);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.That(key.IsAlive, Is.False);
+        GC.KeepAlive(builder);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference FailBuildWithIdentity(ZerobusSdkBuilder builder)
+    {
+        // Avoid an interned string or a local on the caller's stack keeping the key alive.
+        var key = new string('x', 256);
+        builder.TlsClientIdentityPem("certificate", key);
+        Assert.Throws<InvalidOperationException>(() => builder.Build());
+        return new WeakReference(key);
     }
 
     private static ZerobusSdk Build(ILoggerFactory factory) =>
