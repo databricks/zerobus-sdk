@@ -312,13 +312,20 @@ public class CancellationTests : IntegrationTestBase
         var recreate = sdk.RecreateStreamAsync(source, cts.Token);
         Assert.That(recreate.IsCompleted, Is.False, "recreate must wait for close");
 
-        if (disposeSdk) sdk.Dispose();
-        else cts.Cancel();
-        await close.WaitAsync(TimeSpan.FromSeconds(10));
         if (disposeSdk)
+        {
+            sdk.Dispose();
+            await close.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.ThrowsAsync<ObjectDisposedException>(async () => await recreate.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
         else
+        {
+            cts.Cancel();
+            // The canceled recreate must not wait for the source close to end.
             Assert.CatchAsync<OperationCanceledException>(async () => await recreate.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.That(close.IsCompleted, Is.False, "the recreate must stop before the source close ends");
+            await close.WaitAsync(TimeSpan.FromSeconds(10));
+        }
         Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));
         await WaitForActiveStreamsAsync(fixture.MockServer, 0, "no replacement must be created");
     }

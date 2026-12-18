@@ -1423,7 +1423,7 @@ public sealed class ZerobusSdk : IDisposable
     /// </remarks>
     /// <returns>A new <see cref="ZerobusStream"/> ready for record ingestion.</returns>
     /// <exception cref="ZerobusException">Thrown if the stream cannot be recreated.</exception>
-    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed, or the source is disposed before handoff. A replacement closed after a failed handoff may already have written the source's unacknowledged records, so do not re-send them without checking.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     public ZerobusStream RecreateStream(ZerobusStream stream)
     {
@@ -1452,12 +1452,13 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="stream">The existing stream to recreate from.</param>
     /// <param name="cancellationToken">Cancels only before the native recreate is scheduled.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. The task reports this if the source is disposed before handoff or the SDK is disposed before native scheduling.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. The task reports this if the source is disposed before handoff or the SDK is disposed before native scheduling. A replacement closed after a failed handoff may already have written the source's unacknowledged records, so do not re-send them without checking.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
-    /// Cancellation before native scheduling starts no recreate, so retrying is safe.
-    /// Once scheduled, cancellation is ignored and the task reports the result.
+    /// Cancellation before native scheduling, including while the recreate waits for the
+    /// source to close, starts no recreate, so retrying is safe. Once scheduled,
+    /// cancellation is ignored and the task reports the result.
     /// </exception>
     public Task<ZerobusStream> RecreateStreamAsync(ZerobusStream stream, CancellationToken cancellationToken = default)
     {
@@ -1482,7 +1483,7 @@ public sealed class ZerobusSdk : IDisposable
                 return NativeInterop.SdkRecreateStreamAsync(sdk, source);
             }
             finally { ExitRecreate(); }
-        });
+        }, cancellationToken);
         GC.KeepAlive(this);
         var ptr = await createTask.ConfigureAwait(false);
         try { return stream.Recreate(ptr); }
@@ -1511,12 +1512,13 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="stream">The failed or closed JSON stream to recreate.</param>
     /// <param name="cancellationToken">Cancels only before the native recreate is scheduled.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. The task reports this if the source is disposed before handoff or the SDK is disposed before native scheduling.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. The task reports this if the source is disposed before handoff or the SDK is disposed before native scheduling. A replacement closed after a failed handoff may already have written the source's unacknowledged records, so do not re-send them without checking.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
-    /// Cancellation before native scheduling starts no recreate, so retrying is safe.
-    /// Once scheduled, cancellation is ignored and the task reports the result.
+    /// Cancellation before native scheduling, including while the recreate waits for the
+    /// source to close, starts no recreate, so retrying is safe. Once scheduled,
+    /// cancellation is ignored and the task reports the result.
     /// </exception>
     public Task<JsonZerobusStream> RecreateStreamAsync(
         JsonZerobusStream stream,
@@ -1546,12 +1548,13 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="stream">The failed or closed protobuf stream to recreate.</param>
     /// <param name="cancellationToken">Cancels only before the native recreate is scheduled.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. The task reports this if the source is disposed before handoff or the SDK is disposed before native scheduling.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. The task reports this if the source is disposed before handoff or the SDK is disposed before native scheduling. A replacement closed after a failed handoff may already have written the source's unacknowledged records, so do not re-send them without checking.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
-    /// Cancellation before native scheduling starts no recreate, so retrying is safe.
-    /// Once scheduled, cancellation is ignored and the task reports the result.
+    /// Cancellation before native scheduling, including while the recreate waits for the
+    /// source to close, starts no recreate, so retrying is safe. Once scheduled,
+    /// cancellation is ignored and the task reports the result.
     /// </exception>
     public Task<ProtoZerobusStream> RecreateStreamAsync(ProtoZerobusStream stream, CancellationToken cancellationToken = default)
     {
