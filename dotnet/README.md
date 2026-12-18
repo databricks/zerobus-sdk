@@ -657,27 +657,39 @@ the untyped `CreateStream` with `StreamAuth` or the
 
 ### Error Handling
 
-Errors throw `ZerobusException` with an `IsRetryable` property:
+Operational errors throw `ZerobusException`. Use `IsRetryable` to check whether
+an error may succeed on retry, and `ErrorCode` to identify its kind. Always include
+a default switch arm: new error codes may be added in any release.
 
 ```csharp
 try
 {
-    long offset = stream.IngestRecord(data);
-}
-catch (ZerobusException ex) when (ex.IsRetryable)
-{
-    // Transient error. The SDK recovers while Recovery is enabled and has
-    // retries left; once they run out (or Recovery is off), every ingest
-    // returns the same cause. Call sdk.RecreateStream(stream), which re-queues
-    // the unacknowledged records, and retry this record on the new stream.
-    Console.WriteLine($"Retryable error: {ex.RawMessage}");
+    foreach (var data in records)
+    {
+        stream.IngestRecord(data);
+    }
+    stream.Flush();
 }
 catch (ZerobusException ex)
 {
-    // Fatal error — manual intervention needed.
-    Console.WriteLine($"Fatal error: {ex.RawMessage}");
+    var kind = ex.ErrorCode switch
+    {
+        ZerobusErrorCode.StreamClosed => "Stream closed",
+        ZerobusErrorCode.InvalidSchema => "Invalid schema",
+        _ => "Other or unknown error",
+    };
+    Console.WriteLine($"{kind}: {ex.RawMessage} (retryable: {ex.IsRetryable})");
 }
 ```
+
+With recovery enabled, the SDK retries transient errors while retries remain.
+After retries are exhausted, or when recovery is disabled, a failed stream
+continues to return its cause. Call `sdk.RecreateStream(stream)` to re-queue
+unacknowledged records before continuing.
+
+`GrpcCode` is the gRPC status code (0–16), or -1 when no gRPC status is
+available. Exceptions created by application code with the public constructor
+have `ErrorCode = Unknown` and `GrpcCode = -1`.
 
 Async methods throw argument errors and `ObjectDisposedException` at the call, before
 returning a task. If the source stream is disposed while a recreate runs, the task reports

@@ -37,6 +37,9 @@
 
 ### New Features and Improvements
 
+- `ZerobusException` now exposes `ErrorCode` and `GrpcCode` for the error
+  kind and gRPC status. Unknown native error codes map to `Unknown`; a gRPC
+  status of -1 means unavailable. New error codes may be added in any release.
 - `ZerobusSdkBuilder.Build` and `ZerobusSdk.GetToken` check the native library's
   ABI version before other native calls. An incompatible library causes a
   non-retryable `ZerobusException` naming the expected and actual version, or
@@ -213,6 +216,8 @@
 
 ### API Changes
 
+- Added `ZerobusErrorCode`, `ZerobusException.ErrorCode`, and
+  `ZerobusException.GrpcCode`.
 - Added `StreamAuth`, with `OAuth(clientId, clientSecret)` and
   `Headers(provider)`, and the `ZerobusSdk.CreateStream`, `CreateJsonStream`,
   and `CreateProtoStream` overloads and their `Async` versions that take it.
