@@ -325,6 +325,13 @@ typedef struct CZerobusSdk {
  */
 typedef struct CArrowStreamConfigurationOptions {
   uintptr_t struct_size;
+  /**
+   * Maximum number of batches that can be in-flight (sent but not
+   * acknowledged). Default 1,000.
+   *
+   * Maximum 1,000,000,000: a larger value fails with a non-retryable error
+   * before any connection is opened.
+   */
   uint64_t max_inflight_batches;
   /**
    * Enable reconnects. When create retries are unset, disabling recovery also
@@ -573,6 +580,13 @@ typedef struct CZerobusStream {
  */
 typedef struct CStreamConfigurationOptions {
   uintptr_t struct_size;
+  /**
+   * Maximum number of requests that can be sending or pending
+   * acknowledgement at any given time. Default 1,000,000.
+   *
+   * Maximum 10,000,000: a larger value fails with a non-retryable error
+   * before any connection is opened.
+   */
   uint64_t max_inflight_requests;
   /**
    * Enable reconnects. When create retries are unset, disabling recovery also
@@ -1410,7 +1424,9 @@ struct CZerobusStream *zerobus_sdk_create_stream(struct CZerobusSdk *sdk,
  *
  * Returns `true` once the request has been validated and scheduled. The
  * callback is invoked exactly once with either a non-null stream pointer and a
- * success result, or a null stream pointer and a failure result. The SDK
+ * success result, or a null stream pointer and a failure result — including
+ * when the create task panics, which surfaces as a non-retryable
+ * `ZEROBUS_ERROR_PANIC` failure. The SDK
  * handle must be valid during this call; free must not race its start. Free
  * does not cancel pending creates, which may still return a stream. The caller
  * must keep callback `user_data` valid until the callback runs.
@@ -1514,7 +1530,9 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sd
  *
  * Returns `true` once the request has been validated and scheduled. The
  * callback is invoked exactly once with either a non-null stream pointer and a
- * success result, or a null stream pointer and a failure result. The SDK
+ * success result, or a null stream pointer and a failure result — including
+ * when the create task panics, which surfaces as a non-retryable
+ * `ZEROBUS_ERROR_PANIC` failure. The SDK
  * handle must be valid during this call; free must not race its start. Free
  * does not cancel pending creates, which may still return a stream. The caller
  * must keep callback `user_data` valid until the callback runs.
@@ -1598,7 +1616,9 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_headers_provider(struct CZ
  *
  * Returns `true` once the request has been validated and scheduled. The
  * callback is invoked exactly once with either a non-null stream pointer and a
- * success result, or a null stream pointer and a failure result. The SDK
+ * success result, or a null stream pointer and a failure result — including
+ * when the create task panics, which surfaces as a non-retryable
+ * `ZEROBUS_ERROR_PANIC` failure. The SDK
  * handle must be valid during this call; free must not race its start. Free
  * does not cancel pending creates, which may still return a stream. The caller
  * must keep `callback_user_data` valid until the callback runs.
@@ -1691,6 +1711,8 @@ struct CZerobusStream *zerobus_sdk_recreate_stream(struct CZerobusSdk *sdk,
 
 /**
  * Recreate a stream from an existing stream on a background task.
+ * The callback is invoked exactly once — including when the recreate task
+ * panics, which surfaces as a non-retryable `ZEROBUS_ERROR_PANIC` failure.
  * The SDK handle must be valid during this call; free must not race its start.
  * Free does not cancel pending creates, which may still return a stream. The
  * caller must keep callback `user_data` valid until the callback runs.

@@ -285,6 +285,11 @@ pub const ZEROBUS_RECORD_TYPE_JSON: i32 = 2;
 #[derive(Clone, Copy)]
 pub struct CStreamConfigurationOptions {
     pub struct_size: usize,
+    /// Maximum number of requests that can be sending or pending
+    /// acknowledgement at any given time. Default 1,000,000.
+    ///
+    /// Maximum 10,000,000: a larger value fails with a non-retryable error
+    /// before any connection is opened.
     pub max_inflight_requests: u64,
     /// Enable reconnects. When create retries are unset, disabling recovery also
     /// disables retries on the first open. An explicit create retry count still
@@ -484,8 +489,19 @@ impl CStreamConfigurationOptions {
         self.has_offset_id_seed.then_some(self.offset_id_seed)
     }
 
-    /// Returns `max_inflight_requests` as the core's `usize`.
+    /// Returns `max_inflight_requests` as the core's `usize`, bounded by the
+    /// core maximum: the landing zone preallocates 32 bytes per slot, and a
+    /// huge value panics `VecDeque::with_capacity` or `Semaphore::new`.
     pub(crate) fn max_inflight_requests_usize(&self) -> ZerobusResult<usize> {
+        let limit =
+            databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT
+                as u64;
+        if self.max_inflight_requests > limit {
+            return Err(ZerobusError::InvalidArgument(format!(
+                "max_inflight_requests {} exceeds the maximum {limit}",
+                self.max_inflight_requests
+            )));
+        }
         usize::try_from(self.max_inflight_requests).map_err(|_| {
             ZerobusError::InvalidArgument(format!(
                 "max_inflight_requests {} exceeds the maximum {}",
