@@ -335,36 +335,6 @@ mod ffi_c_data_lifetime_tests {
             }
         }
 
-        /// Like `new`, but the struct array carries a null top-level row, which
-        /// the importer must reject. Mirrors the core's
-        /// `import_rejects_nullable_top_level_rows` test setup.
-        pub(crate) fn unimportable(
-            schema: Arc<Schema>,
-            array_releases: Arc<AtomicUsize>,
-            schema_releases: Arc<AtomicUsize>,
-        ) -> Self {
-            let mut nulls = arrow_array::builder::NullBufferBuilder::new(1);
-            nulls.append_null();
-            let struct_array = StructArray::new(
-                schema.fields().clone(),
-                vec![
-                    Arc::new(arrow_array::Int64Array::from(vec![1])),
-                    Arc::new(arrow_array::StringArray::from(vec![Option::<String>::None])),
-                ],
-                nulls.finish(),
-            );
-            let mut array = FFI_ArrowArray::new(&struct_array.to_data());
-            wrap_counting_array(&mut array, Arc::clone(&array_releases));
-            let mut schema = FFI_ArrowSchema::try_from(schema.as_ref()).unwrap();
-            wrap_counting_schema(&mut schema, Arc::clone(&schema_releases));
-            Self {
-                array,
-                schema,
-                array_releases,
-                schema_releases,
-            }
-        }
-
         /// Holds the array release until the test opens the gate.
         pub(crate) fn with_gated_array_release(
             batch: RecordBatch,
@@ -1219,13 +1189,11 @@ mod ffi_async_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use databricks_zerobus_ingest_sdk::internal::arrow_stream_has_ingested_c_data;
     use databricks_zerobus_ingest_sdk::ZerobusArrowStream;
     use zerobus_ffi::{
         zerobus_arrow_stream_free, zerobus_arrow_stream_ingest_batch_async,
-        zerobus_arrow_stream_ingest_c_data_async, zerobus_free_error_message, zerobus_sdk_free,
-        CArrowStream, CResult, ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_POINTER,
-        ZEROBUS_ERROR_NONE, ZEROBUS_ERROR_STREAM_CLOSED,
+        zerobus_arrow_stream_ingest_c_data_async, zerobus_sdk_free, CArrowStream, CResult,
+        ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_NONE, ZEROBUS_ERROR_STREAM_CLOSED,
     };
 
     use super::ffi_c_data_lifetime_tests::{
