@@ -841,6 +841,12 @@ public sealed class ZerobusSdk : IDisposable
     /// using var recreated = sdk.RecreateStream(stream);
     /// </code>
     /// </para>
+    /// <para>
+    /// Disposing the original wrapper while recreation is in flight is safe.
+    /// Recreation waits for the native call to finish, and if the wrapper was
+    /// disposed by then, the created stream is freed and this method throws
+    /// <see cref="ObjectDisposedException"/>.
+    /// </para>
     /// </remarks>
     /// <returns>A new <see cref="ZerobusStream"/> ready for record ingestion.</returns>
     /// <exception cref="ZerobusException">Thrown if the stream cannot be recreated.</exception>
@@ -850,9 +856,16 @@ public sealed class ZerobusSdk : IDisposable
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(stream);
 
-        var ptr = NativeInterop.SdkRecreateStream(_ptr, stream.NativePointer);
-        GC.KeepAlive(this);
-        return stream.Recreate(ptr);
+        // Hold the old stream's lifetime read lock across the native call.
+        // Dispose takes the write lock, so it cannot free the old stream while
+        // the native recreate still reads it.
+        var newPtr = stream.WithReadLock(oldPtr =>
+        {
+            var ptr = NativeInterop.SdkRecreateStream(_ptr, oldPtr);
+            GC.KeepAlive(this);
+            return ptr;
+        });
+        return stream.Recreate(newPtr);
     }
 
     /// <summary>
@@ -864,8 +877,16 @@ public sealed class ZerobusSdk : IDisposable
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(stream);
 
-        var createTask = NativeInterop.SdkRecreateStreamAsync(_ptr, stream.NativePointer);
-        GC.KeepAlive(this);
+        // The scheduling call is synchronous and takes the native reference to
+        // the old stream (the FFI clones it before the background task starts),
+        // so the lifetime read lock only has to cover that call. It must not
+        // span the await: read locks are thread-affine.
+        var createTask = stream.WithReadLock(oldPtr =>
+        {
+            var task = NativeInterop.SdkRecreateStreamAsync(_ptr, oldPtr);
+            GC.KeepAlive(this);
+            return task;
+        });
         var ptr = await createTask.ConfigureAwait(false);
         return stream.Recreate(ptr);
     }
