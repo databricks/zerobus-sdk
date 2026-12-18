@@ -638,7 +638,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     // Keep the source alive through the native call, and exclude a native close.
     internal T WithNativeOperation<T>(Func<IntPtr, T> call) => WithReadLock(call);
 
-    internal Task<T> WithNativeOperationAsync<T>(Func<IntPtr, Task<T>> call) => WithReadLockAsync(call);
+    // The token cancels only the wait for a pending close, before the call starts.
+    internal Task<T> WithNativeOperationAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken = default) =>
+        WithReadLockAsync(call, cancellationToken);
 
     internal void ValidateNotDisposed() => ThrowIfDisposed();
 
@@ -745,7 +747,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call)
+    private Task<T> WithReadLockAsync<T>(Func<IntPtr, Task<T>> call, CancellationToken cancellationToken = default)
     {
         _lifetimeLock.EnterReadLock();
         try
@@ -753,7 +755,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
             var ptr = GetNativePointerForCall();
             var pending = Volatile.Read(ref _pendingClose);
             if (pending is not null && !pending.IsCompleted)
-                return AfterCloseAsync(pending, call);
+                return AfterCloseAsync(pending, call, cancellationToken);
             BeginAsyncOperation();
             try { return CompleteAsyncOperation(call(ptr)); }
             catch (ZerobusException ex) { EndAsyncOperation(); return Task.FromException<T>(ex); }
@@ -780,10 +782,12 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         finally { _lifetimeLock.ExitReadLock(); }
     }
 
-    private async Task<T> AfterCloseAsync<T>(Task pending, Func<IntPtr, Task<T>> call)
+    private async Task<T> AfterCloseAsync<T>(Task pending, Func<IntPtr, Task<T>> call, CancellationToken cancellationToken)
     {
-        try { await pending.ConfigureAwait(ConfigureAwaitOptions.ForceYielding); } catch { /* run against the closed stream */ }
-        return await WithReadLockAsync(call).ConfigureAwait(false);
+        try { await pending.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch { /* run against the closed stream */ }
+        return await WithReadLockAsync(call, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task AfterCloseAsync(Task pending, Func<IntPtr, Task> call)

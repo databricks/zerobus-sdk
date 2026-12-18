@@ -58,8 +58,8 @@
   Except for recreate, cancellation after scheduling stops the wait only. A
   canceled ingest may still become durable; do not retry it or it may be written
   twice. A create canceled after scheduling disposes any stream delivered later.
-  Recreate honors cancellation only before native scheduling; after that it
-  returns a stream or an exception. Disposal waits for canceled native operations
+  Recreate honors cancellation only before native scheduling, including while it
+  waits for the source to close; after that it returns a stream or an exception. Disposal waits for canceled native operations
   and reports a close failure if all close waits were canceled. Passing no token
   adds no extra task or registration. See the README "Cancellation" section.
 - `ZerobusException` now exposes `ErrorCode` and `GrpcCode` for the error

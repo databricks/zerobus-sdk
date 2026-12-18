@@ -432,8 +432,11 @@ Recreates a stream for recovery after the original stream has failed or closed.
 Important: `RecreateStream(stream)` transfers ownership from `stream` to the returned
 stream. On successful recreation, the input `stream` is disposed and must not be used
 again. A later `Dispose()` on that wrapper is a no-op. An async recreate honors
-cancellation only before the native recreate is scheduled. After that, await the
-result and use the returned stream or handle the exception.
+cancellation only before the native recreate is scheduled, including while it waits
+for the source to close. After that, await the result and use the returned stream or
+handle the exception. If the source is disposed before the handoff, the recreate closes
+the replacement and reports `ObjectDisposedException`. That close may already have
+written the source's unacknowledged records, so do not re-send them without checking.
 
 #### `GetToken`
 
