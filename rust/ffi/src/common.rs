@@ -340,7 +340,9 @@ pub struct CStreamConfigurationOptions {
     /// it completes. Because free can block while
     /// a callback runs, a callback must not wait for something the freeing
     /// thread holds (deadlock). A free called from inside the callback does
-    /// not wait for that callback.
+    /// not wait for that callback. A callback must not wait for a close,
+    /// unacked-record read, or recreate of its own stream: close waits for
+    /// queued callbacks, so that wait can deadlock.
     /// error_message is valid only during the call (copy to keep). Callbacks must
     /// not unwind across the C boundary (panics are contained and logged).
     // Signatures are written inline rather than via the AckOn*Callback aliases

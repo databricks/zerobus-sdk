@@ -283,17 +283,22 @@ then free the handle before its completion callback runs. The callback still
 runs once on a runtime thread. Keep its `user_data` valid until it returns.
 Free still disables ack callbacks, as described in `zerobus.h`.
 
-Blocking and async close may overlap other stream calls. Once close starts in
-the runtime, ingests not yet admitted fail with `ZEROBUS_ERROR_INVALID_STATE`.
-Records admitted earlier are included in the close flush. The return from
+Blocking and async close may overlap other stream calls. Every ingest that
+returns an offset (an async ingest: whose callback gets an offset) is included
+in the close flush. Once close starts in the runtime, new ingests fail with
+`ZEROBUS_ERROR_INVALID_STATE` and their records are not sent. The return from
 `zerobus_stream_close_async` means close was scheduled, not that it has started.
-Concurrent close calls are serialized. A call after a completed close succeeds
-without flushing again.
+An unacked-record read or recreate that overlaps close waits for close to
+return. Concurrent close calls run one at a time. A call that waited for a
+running close returns that close's result. A call after a close has returned
+succeeds without flushing again.
 
-A `*_nowait` ingest runs in a background task. If close starts before that task
-is admitted, the task drops its record with no error, and close still returns
-success. To include those records, do not start close while a nowait task may
-still run.
+Do not start close while a `*_nowait` task may still run; such records may be
+lost.
+
+An ack callback must not wait for a close, unacked-record read, or recreate of
+its own stream. Close holds the stream while it waits for queued callbacks, so
+that wait can deadlock.
 
 ### Results
 

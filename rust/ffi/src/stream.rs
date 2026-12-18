@@ -1765,8 +1765,9 @@ pub(crate) unsafe fn clone_stream_arc(stream: *mut CZerobusStream) -> Arc<Zerobu
 /// Ingest a protobuf record without waiting for the record to be queued (fire-and-forget).
 ///
 /// Spawns a background task to queue the record and returns immediately.
-/// The result only reflects argument validation errors; ingestion errors, including
-/// records dropped because close has started, are silently ignored.
+/// The result only reflects argument validation errors; ingestion errors are silently
+/// ignored. Do not start close while a `*_nowait` task may still run; such records may
+/// be lost.
 ///
 /// # Safety
 /// The stream pointer must be valid for the duration of this call. The background
@@ -1811,8 +1812,9 @@ pub extern "C" fn zerobus_stream_ingest_proto_record_nowait(
 /// Ingest a JSON record without waiting for the record to be queued (fire-and-forget).
 ///
 /// Spawns a background task to queue the record and returns immediately.
-/// The result only reflects argument validation errors; ingestion errors, including
-/// records dropped because close has started, are silently ignored.
+/// The result only reflects argument validation errors; ingestion errors are silently
+/// ignored. Do not start close while a `*_nowait` task may still run; such records may
+/// be lost.
 ///
 /// # Safety
 /// The stream pointer must be valid for the duration of this call. The background
@@ -1853,6 +1855,8 @@ pub extern "C" fn zerobus_stream_ingest_json_record_nowait(
 ///
 /// Copies all record data before spawning the background task, so the caller's
 /// memory is safe to release immediately after this function returns.
+/// Ingestion errors are silently ignored. Do not start close while a `*_nowait` task
+/// may still run; such records may be lost.
 ///
 /// # Safety
 /// The stream pointer must be valid for the duration of this call. The background
@@ -1913,6 +1917,8 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_nowait(
 ///
 /// Copies all strings before spawning the background task, so the caller's
 /// memory is safe to release immediately after this function returns.
+/// Ingestion errors are silently ignored. Do not start close while a `*_nowait` task
+/// may still run; such records may be lost.
 ///
 /// # Safety
 /// The stream pointer must be valid for the duration of this call. The background
@@ -2224,13 +2230,17 @@ pub extern "C" fn zerobus_free_record_array(array: CRecordArray) {
 
 /// Closes the stream gracefully, flushing pending records first.
 ///
-/// May overlap other stream calls. Once close starts in the runtime, ingests
-/// that have not been admitted fail with `ZEROBUS_ERROR_INVALID_STATE`.
-/// Ingests admitted earlier are included in the flush. A `*_nowait` ingest whose
-/// background task has not been admitted when close starts is dropped with no
-/// error, and close still returns success. To include those records, do not
-/// start close while a nowait task may still run. Concurrent close calls are
-/// serialized; a call after a completed close succeeds without flushing again.
+/// May overlap other stream calls. Every ingest that returns an offset (an
+/// async ingest: whose callback gets an offset) is included in the close flush.
+/// Once close starts in the runtime, new ingests fail with
+/// `ZEROBUS_ERROR_INVALID_STATE` and their records are not sent. Do not start
+/// close while a `*_nowait` task may still run; such records may be lost.
+/// An unacked-record read or recreate that overlaps close waits for close to
+/// return. Concurrent close calls run one at a time: a call that waited for a
+/// running close returns that close's result, and a call after a close has
+/// returned succeeds without flushing again. An ack callback must not wait for
+/// a close, unacked-record read, or recreate of its own stream: close holds
+/// the stream while it waits for queued callbacks, so that wait can deadlock.
 /// Do not race free with the start of this call. Once this call has taken its
 /// stream reference, free releases only the caller's reference.
 #[no_mangle]
@@ -2256,13 +2266,14 @@ pub extern "C" fn zerobus_stream_close(stream: *mut CZerobusStream, result: *mut
 
 /// Closes the stream gracefully on a background task.
 ///
-/// Has the same overlap and ingest rules as `zerobus_stream_close`, including
-/// the `*_nowait` rule: a nowait ingest not yet admitted when close starts is
-/// dropped with no error. Returning true means the task owns a stream
-/// reference: the handle may then be freed before the callback runs. The
-/// callback still runs once on a runtime thread; keep `user_data` valid until
-/// it returns. Returning false means no task was started and no callback runs.
-/// Do not race free with the start of this call.
+/// Has the same overlap, ingest, and ack callback rules as
+/// `zerobus_stream_close`. Do not start close while a `*_nowait` task may still
+/// run; such records may be lost. Returning true means close was scheduled, not
+/// that it has started, and the task owns a stream reference: the handle may
+/// then be freed before the callback runs. The callback still runs once on a
+/// runtime thread; keep `user_data` valid until it returns. Returning false
+/// means no task was started and no callback runs. Do not race free with the
+/// start of this call.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_close_async(
     stream: *mut CZerobusStream,
