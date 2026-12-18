@@ -104,6 +104,19 @@ internal sealed class HeadersProviderBridge
                 }
             }
 
+            if (_provider.GetBinaryHeaders() is { } binary)
+            {
+                foreach (var (key, value) in binary)
+                {
+                    if (!key.EndsWith("-bin", StringComparison.Ordinal) || key.Any(char.IsUpper))
+                        throw new ArgumentException("Binary header keys must be lowercase and end in -bin.");
+                    if (headers.Any(h => string.Equals(h.Key, key, StringComparison.OrdinalIgnoreCase)))
+                        throw new ArgumentException("A header cannot be supplied as both text and binary.");
+                    // The core accepts standard base64 for gRPC binary metadata.
+                    headers.Add(new(key, Convert.ToBase64String(value.Span)));
+                }
+            }
+
             if (headers.Count == 0)
             {
                 result.Headers = IntPtr.Zero;

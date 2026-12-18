@@ -676,6 +676,23 @@ on the same handle concurrently. `zerobus_proto_schema_free` must be called
 exactly once, after all in-flight calls on the handle have returned — it must
 not race any other use of the handle.
 
+## TLS and binary metadata
+
+Use `zerobus_sdk_builder_tls_ca_certificate_pem` or
+`zerobus_sdk_builder_tls_ca_certificate_file` to trust additional issuers.
+For mutual TLS, use `zerobus_sdk_builder_tls_client_identity_pem` or
+`zerobus_sdk_builder_tls_client_identity_files` with the chain and private key.
+Use `zerobus_sdk_builder_tls_domain_name` for a server name override and
+`zerobus_sdk_builder_tls_without_native_roots` to trust only explicit issuers.
+The core rechecks file changes before connecting. Check the boolean return
+and `CResult` for each call. Combining these options with disabled TLS fails at build.
+
+For a lowercase metadata key ending in `-bin`, assign the result of
+`zerobus_alloc_binary_header_value(bytes, length)` to `CHeader.value`. The
+helper accepts embedded zeros and converts the bytes to the standard base64
+text expected by the existing header ABI. If you have already encoded the data,
+use `zerobus_alloc_cstring` instead. Both values use the usual header cleanup.
+
 ## Logs and statistics
 
 By default, native events go to stderr using the `RUST_LOG` filter.

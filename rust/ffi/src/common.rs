@@ -643,9 +643,9 @@ pub(crate) fn c_record_type(value: i32) -> ZerobusResult<CRecordType> {
 /// A single header key-value pair for C FFI.
 ///
 /// Its layout is fixed forever; a new field means a new struct and new functions.
-/// `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
+/// Allocate text with `zerobus_alloc_cstring`. The SDK frees both strings.
 /// Values for keys ending in `-bin` must be standard base64 text, padded or
-/// unpadded. The SDK decodes them; raw binary values are not supported.
+/// unpadded. Use `zerobus_alloc_binary_header_value` for raw bytes.
 #[repr(C)]
 pub struct CHeader {
     pub key: *mut c_char,
@@ -1078,6 +1078,25 @@ pub extern "C" fn zerobus_alloc_cstring(data: *const u8, len: usize) -> *mut c_c
         Ok(s) => s.into_raw(),
         Err(_) => ptr::null_mut(),
     }
+}
+
+/// Copies arbitrary bytes into a base64 value for a `-bin` header. Assign the
+/// result to CHeader.value and release via zerobus_free_headers. Zero length
+/// permits NULL. Otherwise data must point to len readable bytes.
+#[no_mangle]
+pub extern "C" fn zerobus_alloc_binary_header_value(data: *const u8, len: usize) -> *mut c_char {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    ffi_guard(ptr::null_mut(), ptr::null_mut(), || {
+        let bytes = if len == 0 {
+            &[][..]
+        } else if data.is_null() || len > isize::MAX as usize {
+            return ptr::null_mut();
+        } else {
+            // SAFETY: the caller lends len bytes for this call only.
+            unsafe { std::slice::from_raw_parts(data, len) }
+        };
+        CString::new(STANDARD.encode(bytes)).map_or(ptr::null_mut(), CString::into_raw)
+    })
 }
 
 /// Prefix marking a headers-callback error message as retryable. Written by

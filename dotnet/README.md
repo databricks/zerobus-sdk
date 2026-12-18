@@ -238,6 +238,20 @@ Await each async call to observe errors, including validation failures. Use
 `await using` to dispose streams and the SDK. SDK disposal waits for active
 creates and leaves existing streams usable.
 
+## TLS and binary metadata
+
+TLS uses the operating system's trusted roots by default. Add a private CA
+with `TlsCaCertificateFile(path)` or `TlsCaCertificatePem(pem)`.
+For mutual TLS, use `TlsClientIdentityFiles(chainPath, keyPath)` or
+`TlsClientIdentityPem(chain, key)`. The core rechecks files on reconnect.
+Use `TlsDomainName(name)` for a server name override and `WithoutNativeRoots()`
+to trust only explicit CAs. These gRPC settings are incompatible with `DisableTls()`.
+The [JSON example](examples/JsonSingle) accepts an optional `ZEROBUS_CA_FILE`.
+
+Use `GetBinaryHeaders()` or `GetBinaryHeadersAsync` to return raw bytes under
+lowercase keys ending in `-bin`. Existing providers can still return standard
+base64 text from `GetHeaders()` for these keys. Supply each key only once.
+
 ## Arrow Flight ingestion
 
 Arrow Flight streams accept Apache Arrow `RecordBatch` values. The schema
