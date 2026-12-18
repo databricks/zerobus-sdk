@@ -10,6 +10,7 @@ namespace Databricks.Zerobus;
 /// var options = StreamConfigurationOptions.Default with
 /// {
 ///     MaxInflightRequests = 50_000,
+///     MaxIngestPayloadBytes = 4 * 1024 * 1024,
 ///     RecoveryRetries = 8,
 /// };
 /// </code>
@@ -22,6 +23,20 @@ public sealed record StreamConfigurationOptions
     /// Use a value from 1 to 2,147,483,647. Default: 1,000,000.
     /// </summary>
     public ulong? MaxInflightRequests { get; init; }
+
+    /// <summary>
+    /// Maximum total encoded bytes in one record or batch. Counts UTF-8 bytes for JSON
+    /// and the supplied binary bytes for protobuf and pre-encoded Avro. Applies to
+    /// multiplexed streams too. Arrow Flight uses separate options.
+    /// </summary>
+    /// <remarks>
+    /// Use a positive value that fits in a native unsigned integer. <c>null</c> uses
+    /// the native default of 10,420,224 bytes (10 MiB minus 64 KiB for overhead).
+    /// Raising the limit does not raise the server's 10 MiB request limit.
+    /// An oversized call queues no records and throws a non-retryable
+    /// <see cref="ZerobusException"/> with <see cref="ZerobusErrorCode.InvalidArgument"/>.
+    /// </remarks>
+    public ulong? MaxIngestPayloadBytes { get; init; }
 
     /// <summary>
     /// Enable automatic stream recovery on retryable failures.

@@ -1207,6 +1207,14 @@ internal static partial class NativeInterop
             throw new ArgumentOutOfRangeException(nameof(options.MaxInflightRequests),
                 "MaxInflightRequests must be between 1 and 2147483647.");
         config.MaxInflightRequests = options.MaxInflightRequests ?? config.MaxInflightRequests;
+        if (options.MaxIngestPayloadBytes is { } limit)
+        {
+            if (limit == 0 || limit > nuint.MaxValue)
+                throw new ArgumentOutOfRangeException(nameof(options.MaxIngestPayloadBytes),
+                    $"MaxIngestPayloadBytes must be between 1 and {nuint.MaxValue}.");
+            config.HasMaxIngestPayloadBytes = true;
+            config.MaxIngestPayloadBytes = limit;
+        }
         config.Recovery = options.Recovery;
         config.RecoveryTimeoutMs = options.RecoveryTimeoutMs ?? config.RecoveryTimeoutMs;
         config.RecoveryBackoffMs = options.RecoveryBackoffMs ?? config.RecoveryBackoffMs;

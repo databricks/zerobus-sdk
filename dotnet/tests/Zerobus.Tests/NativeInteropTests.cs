@@ -34,6 +34,39 @@ public class NativeInteropTests
         Assert.That(scheduler.Queued, Is.EqualTo(1));
     }
 
+    [Test]
+    public void ConvertConfig_PreservesNativePayloadLimitWhenUnset()
+    {
+        var options = StreamConfigurationOptions.Default;
+        Assert.That(options.MaxIngestPayloadBytes, Is.Null);
+        var native = NativeInterop.ConvertConfig(options);
+        Assert.That(native.HasMaxIngestPayloadBytes, Is.False);
+        Assert.That(native.MaxIngestPayloadBytes, Is.EqualTo(10_420_224UL));
+    }
+
+    [TestCase(1UL)]
+    [TestCase(10_420_224UL)]
+    [TestCase(10_485_761UL)]
+    public void ConvertConfig_SetsExplicitPayloadLimit(ulong limit)
+    {
+        var native = NativeInterop.ConvertConfig(new StreamConfigurationOptions { MaxIngestPayloadBytes = limit });
+        Assert.That(native.HasMaxIngestPayloadBytes, Is.True);
+        Assert.That(native.MaxIngestPayloadBytes, Is.EqualTo(limit));
+    }
+
+    [Test]
+    public void ConvertConfig_ValidatesPayloadLimitAgainstNativeIntegerSize()
+    {
+        CStreamConfigurationOptions ConvertLimit(ulong limit) =>
+            NativeInterop.ConvertConfig(new StreamConfigurationOptions { MaxIngestPayloadBytes = limit });
+
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() => ConvertLimit(0));
+        Assert.That(error!.ParamName, Is.EqualTo(nameof(StreamConfigurationOptions.MaxIngestPayloadBytes)));
+        Assert.That(ConvertLimit(nuint.MaxValue).MaxIngestPayloadBytes, Is.EqualTo((ulong)nuint.MaxValue));
+        if (IntPtr.Size == 4)
+            Assert.Throws<ArgumentOutOfRangeException>(() => ConvertLimit((ulong)uint.MaxValue + 1));
+    }
+
     [TestCase(0UL)]
     [TestCase(ulong.MaxValue)]
     public void ConvertConfig_RejectsInvalidInflightLimit(ulong limit)
