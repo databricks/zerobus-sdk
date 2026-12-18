@@ -66,10 +66,12 @@
   old functions will be removed in 1.0.0. The `[Obsolete]` attribute raises compiler
   warning CS0618. Builds that treat warnings as errors must migrate or suppress the
   warning for these calls.
-  Migration: Keep the same create call and options. Replace `clientId, clientSecret`
-  with `StreamAuth.OAuth(clientId, clientSecret)`, or `provider` with
-  `StreamAuth.Headers(provider)`. For example, with an existing `sdk`, `options`,
-  and collection of JSON `records`:
+  Migration: Keep the same stream type and options. For OAuth, keep the create
+  call and replace `clientId, clientSecret` with `StreamAuth.OAuth(clientId, clientSecret)`.
+  For headers, use the matching create without `WithHeadersProvider` and replace
+  `provider` with `StreamAuth.Headers(provider)`. Keep the `Async` suffix for async
+  calls. For example, with an existing `sdk`, `options`, credentials, and collection
+  of JSON `records`:
 
   ```csharp
   using var stream = sdk.CreateJsonStream(
