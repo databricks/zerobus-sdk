@@ -399,7 +399,7 @@ internal static class NativeInterop
     public static unsafe Task<IntPtr> SdkCreateStreamWithHeadersProviderAsync(
         IntPtr sdkPtr,
         string tableName,
-        byte[] descriptorProto,
+        ReadOnlySpan<byte> descriptorProto,
         HeadersProviderCallback headersCallback,
         IntPtr userData,
         HeadersProviderFreeCallback? freeUserData,
@@ -1526,8 +1526,10 @@ internal static class NativeInterop
         config.RecoveryRetries = options.RecoveryRetries ?? config.RecoveryRetries;
         config.ServerLackOfAckTimeoutMs = ToMilliseconds(options.ServerLackOfAckTimeout) ?? config.ServerLackOfAckTimeoutMs;
         config.FlushTimeoutMs = ToMilliseconds(options.FlushTimeout) ?? config.FlushTimeoutMs;
+#pragma warning disable CS0618 // Preserve the record type for legacy untyped creates.
         if (options.RecordType != RecordType.Unspecified)
             config.RecordType = (int)options.RecordType;
+#pragma warning restore CS0618
 
         if (options.StreamPausedMaxWaitTime.HasValue)
         {

@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // Exercise legacy untyped stream APIs.
 using System.Runtime.InteropServices;
 using NUnit.Framework;
 
@@ -52,11 +53,9 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
             .UnityCatalogUrl(tokenEndpoint.WorkspaceUrl)
             .DisableTls()
             .Build();
-#pragma warning disable CS0618
         using var stream = useDeprecatedCreate
             ? sdk.CreateJsonStream(TestTableName, "id", "secret", CreateDefaultOptions())
-            : sdk.CreateJsonStream(TestTableName, StreamAuth.OAuth("id", "secret"), CreateDefaultOptions());
-#pragma warning restore CS0618
+            : sdk.CreateJsonStream(new TableProperties(TestTableName), StreamAuth.OAuth("id", "secret"), CreateDefaultOptions());
         stream.IngestRecord("{\"message\":\"oauth\"}");
         stream.Flush();
 
@@ -74,8 +73,8 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
         var options = CreateDefaultOptions();
 
         var untyped = Assert.Throws<ZerobusException>(() => sdk.CreateStreamWithPersonalAccessToken(CreateTableProperties(), "pat", options));
-        var json = Assert.Throws<ZerobusException>(() => sdk.CreateJsonStreamWithPersonalAccessToken(TestTableName, "pat", options));
-        var proto = Assert.Throws<ZerobusException>(() => sdk.CreateProtoStreamWithPersonalAccessToken(TestTableName, descriptor, "pat", options));
+        var json = Assert.Throws<ZerobusException>(() => sdk.CreateJsonStreamWithPersonalAccessToken(new TableProperties(TestTableName), "pat", options));
+        var proto = Assert.Throws<ZerobusException>(() => sdk.CreateProtoStreamWithPersonalAccessToken(new TableProperties(TestTableName, descriptor), "pat", options));
 
         foreach (var error in new[] { untyped, json, proto })
         {
@@ -117,11 +116,11 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
         });
         var json = Assert.ThrowsAsync<ZerobusException>(async () =>
         {
-            await sdk.CreateJsonStreamWithPersonalAccessTokenAsync(TestTableName, "pat", options);
+            await sdk.CreateJsonStreamWithPersonalAccessTokenAsync(new TableProperties(TestTableName), "pat", options);
         });
         var proto = Assert.ThrowsAsync<ZerobusException>(async () =>
         {
-            await sdk.CreateProtoStreamWithPersonalAccessTokenAsync(TestTableName, descriptor, "pat", options);
+            await sdk.CreateProtoStreamWithPersonalAccessTokenAsync(new TableProperties(TestTableName, descriptor), "pat", options);
         });
 
         foreach (var error in new[] { untyped, json, proto })
@@ -133,3 +132,5 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
         }
     }
 }
+
+#pragma warning restore CS0618

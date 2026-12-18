@@ -58,14 +58,18 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
             // message's DescriptorProto. JSON: the SDK ingests the record string directly, no
             // descriptor. Only these two are wired (see EnsureSupported).
             var recordType = request.Format == RecordFormat.Proto ? RecordType.Proto : RecordType.Json;
-            var descriptor = request.Format == RecordFormat.Proto
-                ? ExtractRecordDescriptor(request.FileDescriptorProtoBytes)
+            ReadOnlyMemory<byte>? descriptor = request.Format == RecordFormat.Proto
+                ? new ReadOnlyMemory<byte>(ExtractRecordDescriptor(request.FileDescriptorProtoBytes))
                 : null;
+#pragma warning disable CS0618 // The harness exercises the untyped stream for both formats.
             var options = StreamConfigurationOptions.Default with { RecordType = recordType };
+#pragma warning restore CS0618
             var tableProperties = new TableProperties(request.TablePath, descriptor);
 
+#pragma warning disable CS0618 // The harness exercises the untyped stream for both formats.
             var stream = await sdk.CreateStreamAsync(
                 tableProperties, StreamAuth.Headers(NoAuthHeadersProvider.Instance), options);
+#pragma warning restore CS0618
 
             var streamId = $"stream-{Interlocked.Increment(ref _nextStreamId) - 1}";
             _streams[streamId] = new StreamEntry(sdk, stream, request.Format);
@@ -299,6 +303,7 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
         _ => new RpcException(new Status(StatusCode.Internal, e.Message)),
     };
 
+    #pragma warning disable CS0618 // The entry stores the untyped stream.
     private sealed class StreamEntry(ZerobusSdk sdk, ZerobusStream stream, RecordFormat format)
     {
         /// <summary>The SDK is kept alive for as long as the stream it created.</summary>
@@ -311,4 +316,5 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
         /// <summary>Set once the stream and its SDK have been disposed.</summary>
         public bool Disposed { get; set; }
     }
+    #pragma warning restore CS0618
 }

@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // Exercise legacy untyped stream APIs.
 using System.Text;
 using Databricks.Zerobus.Native;
 using Grpc.Core;
@@ -40,8 +41,8 @@ public class StreamAuthIntegrationTests : IntegrationTestBase
                 break;
             case "json":
                 using (var stream = useAsync
-                    ? await sdk.CreateJsonStreamAsync(TestTableName, auth, options)
-                    : sdk.CreateJsonStream(TestTableName, auth, options))
+                    ? await sdk.CreateJsonStreamAsync(new TableProperties(TestTableName), auth, options)
+                    : sdk.CreateJsonStream(new TableProperties(TestTableName), auth, options))
                 {
                     stream.IngestRecord("{\"message\":\"json\"}");
                     stream.Flush();
@@ -49,8 +50,8 @@ public class StreamAuthIntegrationTests : IntegrationTestBase
                 break;
             case "proto":
                 using (var stream = useAsync
-                    ? await sdk.CreateProtoStreamAsync(TestTableName, TestDescriptor.CreateTestDescriptorProto(), auth, options)
-                    : sdk.CreateProtoStream(TestTableName, TestDescriptor.CreateTestDescriptorProto(), auth, options))
+                    ? await sdk.CreateProtoStreamAsync(new TableProperties(TestTableName, TestDescriptor.CreateTestDescriptorProto()), auth, options)
+                    : sdk.CreateProtoStream(new TableProperties(TestTableName, TestDescriptor.CreateTestDescriptorProto()), auth, options))
                 {
                     stream.IngestRecord("proto-payload"u8.ToArray());
                     stream.Flush();
@@ -66,7 +67,7 @@ public class StreamAuthIntegrationTests : IntegrationTestBase
 
     [TestCase(false)]
     [TestCase(true)]
-    public async Task CreateProtoStream_JsonOptions_UsesProtoWithoutChangingOptions(bool useAsync)
+    public async Task CreateProtoStream_DescriptorSlice_UsesProtoWithoutChangingOptions(bool useAsync)
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
@@ -77,9 +78,14 @@ public class StreamAuthIntegrationTests : IntegrationTestBase
         using var sdk = CreateDefaultSdk(fixture);
         var options = CreateDefaultOptions() with { RecordType = RecordType.Json };
         var auth = StreamAuth.Headers(new CountingHeadersProvider(new Dictionary<string, string>()));
+        var descriptor = TestDescriptor.CreateTestDescriptorProto();
+        var buffer = new byte[descriptor.Length + 2];
+        buffer[0] = buffer[^1] = 0xff;
+        descriptor.CopyTo(buffer, 1);
+        var table = new TableProperties(TestTableName, new ReadOnlyMemory<byte>(buffer, 1, descriptor.Length));
         using var stream = useAsync
-            ? await sdk.CreateProtoStreamAsync(TestTableName, TestDescriptor.CreateTestDescriptorProto(), auth, options)
-            : sdk.CreateProtoStream(TestTableName, TestDescriptor.CreateTestDescriptorProto(), auth, options);
+            ? await sdk.CreateProtoStreamAsync(table, auth, options)
+            : sdk.CreateProtoStream(table, auth, options);
         foreach (var record in new[] { "payload"u8.ToArray() })
             stream.IngestRecord(record);
         stream.Flush();
@@ -297,11 +303,11 @@ public class StreamAuthOwnershipIntegrationTests : IntegrationTestBase
         ZerobusException? ex;
         if (useAsync)
         {
-            var task = sdk.CreateProtoStreamAsync(TestTableName, descriptor, auth, CreateDefaultOptions());
+            var task = sdk.CreateProtoStreamAsync(new TableProperties(TestTableName, descriptor), auth, CreateDefaultOptions());
             ex = Assert.ThrowsAsync<ZerobusException>(async () => await task.WaitAsync(TimeSpan.FromSeconds(5)));
         }
         else
-            ex = Assert.Throws<ZerobusException>(() => sdk.CreateProtoStream(TestTableName, descriptor, auth, CreateDefaultOptions()));
+            ex = Assert.Throws<ZerobusException>(() => sdk.CreateProtoStream(new TableProperties(TestTableName, descriptor), auth, CreateDefaultOptions()));
         Assert.Multiple(() =>
         {
             Assert.That(ex!.IsRetryable, Is.False);
@@ -352,3 +358,5 @@ public class StreamAuthOwnershipIntegrationTests : IntegrationTestBase
     }
 }
 #endif
+
+#pragma warning restore CS0618

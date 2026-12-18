@@ -1,8 +1,27 @@
+#pragma warning disable CS0618 // Internal implementation uses the deprecated untyped stream.
 namespace Databricks.Zerobus;
 
 /// <summary>
 /// Common lifecycle and acknowledgment APIs shared by type-safe stream wrappers.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Streams are thread-safe. You may ingest records from multiple threads concurrently.
+/// Ingest queues each record; the SDK tracks its acknowledgment in the background.
+/// </para>
+/// <para>
+/// <see cref="Close()"/> performs a graceful close (flush + close) but keeps the
+/// native stream alive. You can inspect unacknowledged records or recover with
+/// <see cref="ZerobusSdk.RecreateStream(JsonZerobusStream)"/> or
+/// <see cref="ZerobusSdk.RecreateStream(ProtoZerobusStream)"/>.
+/// Call <see cref="Dispose()"/> when finished to free native resources.
+/// </para>
+/// <para>
+/// A successful recreate disposes the original stream and returns a replacement.
+/// <see cref="DisposeAsync()"/> asynchronously waits for canceled async native work
+/// and performs a graceful close, enabling <c>await using</c> for streams.
+/// </para>
+/// </remarks>
 public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
 {
     private readonly ZerobusStream _innerStream;
@@ -78,3 +97,4 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
         return _innerStream.DisposeAsync();
     }
 }
+#pragma warning restore CS0618
