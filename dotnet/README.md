@@ -622,7 +622,7 @@ public class AsyncHeadersProvider : IHeadersProvider
 
     // Not called by the SDK when GetHeadersAsync is overridden.
     public IDictionary<string, string> GetHeaders() =>
-        GetHeadersAsync().GetAwaiter().GetResult();
+        GetHeadersAsync().AsTask().GetAwaiter().GetResult();
 
     public async ValueTask<IDictionary<string, string>> GetHeadersAsync(
         CancellationToken cancellationToken = default)
