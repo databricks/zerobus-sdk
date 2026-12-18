@@ -8324,51 +8324,53 @@ mod stream_builder_tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
 
-        let limit =
-            databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
+        // Mirrors the core cap (`stream_options::MAX_INFLIGHT_REQUESTS_LIMIT`).
+        let limit: usize = 10_000_000;
         let sdk = ZerobusSdk::builder()
             .endpoint("http://127.0.0.1:1")
             .unity_catalog_url("https://mock-uc.com")
             .tls_config(Arc::new(NoTlsConfig))
             .build()?;
 
-        // Rejected before any connection attempt.
-        let error = match sdk
-            .stream_builder()
-            .table(TABLE_NAME)
-            .headers_provider(Arc::new(TestHeadersProvider::default()))
-            .json()
-            .max_inflight_requests(limit + 1)
-            .build()
-            .await
-        {
-            Ok(_) => panic!("a value above the maximum must be rejected"),
-            Err(error) => error,
-        };
+        for value in [limit + 1, usize::MAX] {
+            // Rejected before any connection attempt.
+            let error = match sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .json()
+                .max_inflight_requests(value)
+                .build()
+                .await
+            {
+                Ok(_) => panic!("a value above the maximum must be rejected"),
+                Err(error) => error,
+            };
 
-        assert!(!error.is_retryable(), "{error:?}");
-        assert!(
-            matches!(&error, ZerobusError::InvalidArgument(message)
-            if message == &format!(
-                "max_inflight_requests {} exceeds the maximum {limit}",
-                limit + 1
-            )),
-            "{error:?}"
-        );
+            assert!(!error.is_retryable(), "{error:?}");
+            assert!(
+                matches!(&error, ZerobusError::InvalidArgument(message)
+                if message == &format!(
+                    "max_inflight_requests {} exceeds the maximum {limit}",
+                    value
+                )),
+                "{error:?}"
+            );
+        }
 
         Ok(())
     }
 
     /// The maximum itself is accepted by the guard. The stream allocates the
     /// 320 MiB landing zone once and then fails to reach the unreachable
-    /// endpoint without opening a live stream; the failure must not be the
-    /// limit's InvalidArgument.
+    /// endpoint; the failure must be that endpoint's connection error, not
+    /// the limit's InvalidArgument.
     #[tokio::test]
     async fn test_max_inflight_requests_limit_accepted() -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
 
-        let limit =
-            databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
+        // Mirrors the core cap (`stream_options::MAX_INFLIGHT_REQUESTS_LIMIT`).
+        let limit: usize = 10_000_000;
         let sdk = ZerobusSdk::builder()
             .endpoint("http://127.0.0.1:1")
             .unity_catalog_url("https://mock-uc.com")
@@ -8390,9 +8392,10 @@ mod stream_builder_tests {
         };
 
         assert!(
-            !matches!(&error, ZerobusError::InvalidArgument(message)
-                if message.contains("exceeds the maximum")),
-            "the maximum must pass the guard, got {error:?}"
+            matches!(&error, ZerobusError::CreateStreamError(status)
+                if status.code() == GrpcCode::Unavailable),
+            "the maximum must pass the guard; expected the closed endpoint's \
+             connection error, got {error:?}"
         );
 
         Ok(())

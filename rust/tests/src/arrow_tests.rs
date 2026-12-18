@@ -3591,32 +3591,34 @@ mod arrow_flight_tests {
                 .unity_catalog_url("https://mock-uc.com")
                 .tls_config(Arc::new(NoTlsConfig))
                 .build()?;
-            let limit =
-                databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_BATCHES_LIMIT;
+            // Mirrors the core cap (`stream_options::MAX_INFLIGHT_BATCHES_LIMIT`).
+            let limit: usize = 1_000_000_000;
 
-            // Rejected before any connection attempt.
-            let result = sdk
-                .stream_builder()
-                .table(TABLE_NAME)
-                .headers_provider(Arc::new(TestHeadersProvider::default()))
-                .arrow(schema)
-                .max_inflight_batches(limit + 1)
-                .build_arrow()
-                .await;
+            for value in [limit + 1, usize::MAX] {
+                // Rejected before any connection attempt.
+                let result = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .arrow(schema.clone())
+                    .max_inflight_batches(value)
+                    .build_arrow()
+                    .await;
 
-            let error = match result {
-                Ok(_) => panic!("a value above the maximum must be rejected"),
-                Err(error) => error,
-            };
-            assert!(!error.is_retryable(), "{error:?}");
-            assert!(
-                matches!(&error, databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(message)
-                if message == &format!(
-                    "max_inflight_batches {} exceeds the maximum {limit}",
-                    limit + 1
-                )),
-                "{error:?}"
-            );
+                let error = match result {
+                    Ok(_) => panic!("a value above the maximum must be rejected"),
+                    Err(error) => error,
+                };
+                assert!(!error.is_retryable(), "{error:?}");
+                assert!(
+                    matches!(&error, databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(message)
+                    if message == &format!(
+                        "max_inflight_batches {} exceeds the maximum {limit}",
+                        value
+                    )),
+                    "{error:?}"
+                );
+            }
 
             Ok(())
         }
@@ -3637,8 +3639,8 @@ mod arrow_flight_tests {
                 .unity_catalog_url("https://mock-uc.com")
                 .tls_config(Arc::new(NoTlsConfig))
                 .build()?;
-            let limit =
-                databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_BATCHES_LIMIT;
+            // Mirrors the core cap (`stream_options::MAX_INFLIGHT_BATCHES_LIMIT`).
+            let limit: usize = 1_000_000_000;
 
             let result = sdk
                 .stream_builder()
@@ -3653,9 +3655,10 @@ mod arrow_flight_tests {
             match result {
                 Ok(_) => panic!("the unreachable endpoint must fail the open"),
                 Err(error) => assert!(
-                    !matches!(&error, databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(message)
-                        if message.contains("exceeds the maximum")),
-                    "the maximum must pass the guard, got {error:?}"
+                    matches!(&error, databricks_zerobus_ingest_sdk::ZerobusError::CreateStreamError(status)
+                        if status.code() == databricks_zerobus_ingest_sdk::GrpcCode::Unavailable),
+                    "the maximum must pass the guard; expected the closed endpoint's \
+                     connection error, got {error:?}"
                 ),
             }
 

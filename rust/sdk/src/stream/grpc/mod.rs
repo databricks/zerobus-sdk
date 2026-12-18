@@ -31,7 +31,6 @@ use tracing::instrument;
 
 use crate::grpc_channel::GrpcChannelSource;
 use crate::landing_zone::LandingZone;
-use crate::stream_options::defaults;
 use crate::{
     DynamicRecord, HeadersProvider, MessageDescriptor, OffsetId, OffsetIdGenerator,
     StreamConfigurationOptions, StreamType, TableProperties, ZerobusError, ZerobusResult,
@@ -271,13 +270,7 @@ impl ZerobusStream {
         // huge value panics `VecDeque::with_capacity` or `Semaphore::new`.
         // Reject before allocating, on every path that builds a landing zone
         // (builder, multiplexed lanes, persistent streams, recreate).
-        if options.max_inflight_requests > defaults::MAX_INFLIGHT_REQUESTS_LIMIT {
-            return Err(ZerobusError::InvalidArgument(format!(
-                "max_inflight_requests {} exceeds the maximum {}",
-                options.max_inflight_requests,
-                defaults::MAX_INFLIGHT_REQUESTS_LIMIT
-            )));
-        }
+        crate::stream_options::check_max_inflight_requests(options.max_inflight_requests as u64)?;
 
         let (stream_init_result_tx, stream_init_result_rx) =
             tokio::sync::oneshot::channel::<ZerobusResult<supervisor::StreamInitInfo>>();

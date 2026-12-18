@@ -606,6 +606,20 @@ impl<'a> StreamBuilder<'a> {
                 "record format is required: call .json(), .compiled_proto(), .dynamic_proto(), .avro(), or .arrow()".into(),
             ));
         }
+        // gRPC streams preallocate the landing zone from `max_inflight_requests`
+        // at build; reject a value above the maximum in validate(), before any
+        // setup work. Arrow streams use `max_inflight_batches` instead, checked
+        // in `validate_arrow`.
+        #[cfg(not(feature = "arrow-flight"))]
+        crate::stream_options::check_max_inflight_requests(
+            self.settings.max_inflight_requests as u64,
+        )?;
+        #[cfg(feature = "arrow-flight")]
+        if !matches!(self.core.format, Some(FormatConfig::Arrow(_))) {
+            crate::stream_options::check_max_inflight_requests(
+                self.settings.max_inflight_requests as u64,
+            )?;
+        }
         #[cfg(feature = "arrow-flight")]
         if self.stats_exporter.is_some()
             && !matches!(self.core.format, Some(FormatConfig::Arrow(_)))
@@ -741,15 +755,9 @@ impl<'a> StreamBuilder<'a> {
                 "max_inflight_batches must be greater than 0".into(),
             ));
         }
-        if self.settings.max_inflight_batches
-            > crate::stream_options::defaults::MAX_INFLIGHT_BATCHES_LIMIT
-        {
-            return Err(ZerobusError::InvalidArgument(format!(
-                "max_inflight_batches {} exceeds the maximum {}",
-                self.settings.max_inflight_batches,
-                crate::stream_options::defaults::MAX_INFLIGHT_BATCHES_LIMIT
-            )));
-        }
+        crate::stream_options::check_max_inflight_batches(
+            self.settings.max_inflight_batches as u64,
+        )?;
 
         Ok(schema)
     }

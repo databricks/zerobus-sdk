@@ -537,11 +537,12 @@ fn test_create_stream_options_struct_size_zero_rejected() {
 // entry points with a non-retryable INVALID_ARGUMENT before any connection:
 // the landing zone preallocates 32 bytes per slot, and a huge value panics
 // the core (`VecDeque::with_capacity` / `Semaphore::new`). The async entry
-// point reports the same error through its callback.
+// point reports the same error through its callback. The limit mirrors the
+// core cap (`stream_options::MAX_INFLIGHT_REQUESTS_LIMIT`, reached through
+// the internal check helper).
 #[test]
 fn test_create_stream_rejects_max_inflight_requests_above_limit() {
-    let limit =
-        databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
+    let limit: usize = 10_000_000;
     let sdk = build_unreachable_sdk();
     let table = CString::new("main.default.events").unwrap();
     let id = CString::new("client-id").unwrap();
@@ -1238,13 +1239,17 @@ fn test_arrow_pause_wait_presence_uses_default_or_value() {
 fn test_max_inflight_requests_conversion_is_checked() {
     // The reader accepts the documented maximum and rejects anything above it:
     // the landing zone preallocates 32 bytes per slot, and a huge value panics
-    // `VecDeque::with_capacity` or `Semaphore::new` in the core.
-    let limit =
-        databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
+    // `VecDeque::with_capacity` or `Semaphore::new` in the core. The maximum
+    // mirrors the core cap (`stream_options::MAX_INFLIGHT_REQUESTS_LIMIT`,
+    // reached here through the internal check helper).
+    let limit: u64 = 10_000_000;
     let mut options = default_config();
-    options.max_inflight_requests = limit as u64;
-    assert_eq!(options.max_inflight_requests_usize().unwrap(), limit);
-    options.max_inflight_requests = limit as u64 + 1;
+    options.max_inflight_requests = limit;
+    assert_eq!(
+        options.max_inflight_requests_usize().unwrap(),
+        limit as usize
+    );
+    options.max_inflight_requests = limit + 1;
     assert!(matches!(
         options.max_inflight_requests_usize(),
         Err(ZerobusError::InvalidArgument(message))
@@ -1253,17 +1258,33 @@ fn test_max_inflight_requests_conversion_is_checked() {
                 limit + 1
             )
     ));
+    // A value that cannot narrow to `usize` on this target is still above the
+    // maximum, so the check rejects it before the cast.
+    options.max_inflight_requests = u64::MAX;
+    assert!(matches!(
+        options.max_inflight_requests_usize(),
+        Err(ZerobusError::InvalidArgument(message))
+            if message == format!(
+                "max_inflight_requests {} exceeds the maximum {limit}",
+                u64::MAX
+            )
+    ));
 }
 
 #[test]
 fn test_arrow_max_inflight_batches_conversion_is_checked() {
     // The reader accepts the documented maximum and rejects anything above it:
     // a huge bound panics the bounded channel and the semaphore in the core.
-    let limit = databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_BATCHES_LIMIT;
+    // The maximum mirrors the core cap (`stream_options::MAX_INFLIGHT_BATCHES_LIMIT`;
+    // on 32-bit targets the core helper bounds it by `Semaphore::MAX_PERMITS`).
+    let limit: u64 = 1_000_000_000;
     let mut options = default_arrow_config();
-    options.max_inflight_batches = limit as u64;
-    assert_eq!(options.max_inflight_batches_usize().unwrap(), limit);
-    options.max_inflight_batches = limit as u64 + 1;
+    options.max_inflight_batches = limit;
+    assert_eq!(
+        options.max_inflight_batches_usize().unwrap(),
+        limit as usize
+    );
+    options.max_inflight_batches = limit + 1;
     assert!(matches!(
         options.max_inflight_batches_usize(),
         Err(ZerobusError::InvalidArgument(message))
@@ -1272,14 +1293,29 @@ fn test_arrow_max_inflight_batches_conversion_is_checked() {
                 limit + 1
             )
     ));
+    // On 32-bit targets the effective maximum is `Semaphore::MAX_PERMITS`
+    // (536,870,911), so a value between it and the documented maximum is
+    // rejected too. On 64-bit targets only the documented maximum applies.
     #[cfg(target_pointer_width = "32")]
     {
-        options.max_inflight_batches = u64::MAX;
+        options.max_inflight_batches = 600_000_000;
         assert!(matches!(
             options.max_inflight_batches_usize(),
-            Err(ZerobusError::InvalidArgument(_))
+            Err(ZerobusError::InvalidArgument(message))
+                if message == "max_inflight_batches 600000000 exceeds the maximum 536870911"
         ));
     }
+    // A value that cannot narrow to `usize` on this target is still above the
+    // maximum, so the check rejects it before the cast.
+    options.max_inflight_batches = u64::MAX;
+    assert!(matches!(
+        options.max_inflight_batches_usize(),
+        Err(ZerobusError::InvalidArgument(message))
+            if message == format!(
+                "max_inflight_batches {} exceeds the maximum {limit}",
+                u64::MAX
+            )
+    ));
 }
 
 // ========================================================================
