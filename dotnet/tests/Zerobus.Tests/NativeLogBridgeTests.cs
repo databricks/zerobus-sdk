@@ -87,6 +87,17 @@ public class NativeLogBridgeTests
         Assert.That(disabled.Entries.Any(e => e.Category == Core + ".t4"), Is.False);
     });
 
+    [Test]
+    public void Callback_PassesNativeTextAsArgumentNotTemplate() => WithCleanup(() =>
+    {
+        var factory = new StubLoggerFactory();
+        ZerobusSdk.SetLoggerFactory(factory);
+        Invoke(CLogLevel.Info, "template", "value {x} and {{y}}");
+        Assert.That(factory.Entries, Does.Contain((Core + ".template", LogLevel.Information, "value {x} and {{y}}")));
+        Assert.That(factory.OriginalFormats, Does.Contain("{Message}"));
+        Assert.That(factory.OriginalFormats, Has.All.EqualTo("{Message}"));
+    });
+
     [TestCase("CreateLogger")]
     [TestCase("IsEnabled")]
     [TestCase("Log")]
@@ -303,6 +314,7 @@ public class NativeLogBridgeTests
         private readonly Func<string, LogLevel, bool>? _enabled = enabled;
         public ConcurrentQueue<(string Category, LogLevel Level, string Message)> Entries { get; } = new();
         public ConcurrentDictionary<string, int> Created { get; } = new();
+        public ConcurrentQueue<string?> OriginalFormats { get; } = new();
         public string? ThrowCategory { get; set; }
         public string? ThrowStage { get; set; }
         public Action<string>? OnLog { get; set; }
@@ -334,6 +346,8 @@ public class NativeLogBridgeTests
             {
                 factory.MaybeThrow(category, "Log");
                 factory.OnLog?.Invoke(category);
+                if (state is IReadOnlyList<KeyValuePair<string, object?>> values)
+                    factory.OriginalFormats.Enqueue(values.FirstOrDefault(v => v.Key == "{OriginalFormat}").Value as string);
                 factory.Entries.Enqueue((category, level, formatter(state, exception)));
             }
         }
