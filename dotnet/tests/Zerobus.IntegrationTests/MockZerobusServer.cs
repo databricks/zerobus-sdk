@@ -48,6 +48,14 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
     private int _streamCounter;
     private long _maxOffsetSent = -1;
     private ulong _writeCount;
+    private int _activeEphemeralStreams;
+
+    /// <summary>
+    /// Returns the number of <c>EphemeralStream</c> gRPC calls that are open right now.
+    /// A native stream closes its call when the client closes or disposes the stream,
+    /// so the count returning to zero shows the client released its streams.
+    /// </summary>
+    public int GetActiveEphemeralStreamCount() => Volatile.Read(ref _activeEphemeralStreams);
 
     /// <summary>
     /// Configures responses for a specific table.
@@ -117,6 +125,22 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
     /// Implements the bidirectional streaming EphemeralStream RPC.
     /// </summary>
     public override async Task EphemeralStream(
+        IAsyncStreamReader<EphemeralStreamRequest> requestStream,
+        IServerStreamWriter<EphemeralStreamResponse> responseStream,
+        ServerCallContext context)
+    {
+        Interlocked.Increment(ref _activeEphemeralStreams);
+        try
+        {
+            await EphemeralStreamCore(requestStream, responseStream, context);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeEphemeralStreams);
+        }
+    }
+
+    private async Task EphemeralStreamCore(
         IAsyncStreamReader<EphemeralStreamRequest> requestStream,
         IServerStreamWriter<EphemeralStreamResponse> responseStream,
         ServerCallContext context)

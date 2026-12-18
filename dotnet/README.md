@@ -83,6 +83,8 @@ To use PAT authentication with a pre-built library, build it with the FFI's
 ### `ZerobusSdk`
 
 The main entry point. Manages the connection to Zerobus and Unity Catalog.
+Do not dispose the SDK while its calls are running. A recreate waiting for its
+source stream to close is still running until its task completes.
 
 ```csharp
 using var sdk = ZerobusSdk.CreateBuilder()
@@ -406,9 +408,13 @@ Find the endpoint and workspace URL formats in the
 Recreates a stream for recovery after the original stream has failed or closed.
 
 Important: `RecreateStream(stream)` transfers ownership from `stream` to the returned
-stream. The input `stream` is disposed during recreation and must not be used afterward.
-A later `Dispose()` on the original wrapper (for example at the end of a `using` scope)
-is a no-op.
+stream. On successful recreation, the input `stream` is disposed and must not be used
+again. A later `Dispose()` on that wrapper is a no-op. An async recreate honors
+cancellation only before the native recreate is scheduled, including while it waits
+for the source to close. After that, await the result and use the returned stream or
+handle the exception. If the source is disposed before the handoff, the recreate closes
+the replacement and reports `ObjectDisposedException`. That close may already have
+written the source's unacknowledged records, so do not re-send them without checking.
 
 #### `GetToken`
 
@@ -551,7 +557,8 @@ catch (ZerobusException)
 #### `Close` / `Dispose` / `DisposeAsync`
 
 `Close()` gracefully closes the stream (flushes first) but keeps the stream
-readable for recovery (`GetUnackedRecords`, `RecreateStream`).
+readable for recovery (`GetUnackedRecords`, `RecreateStream`). Later close calls
+report the first close's failure, and other stream calls wait for a pending close.
 If you call `RecreateStream(stream)`, the original stream object is disposed and
 no longer usable.
 `Dispose()` frees native resources and should be called when recovery work is done.
@@ -696,9 +703,43 @@ code with the public constructor have `ErrorCode = Unknown` and `GrpcCode = -1`.
 SDK errors without native detail also use `Unknown` and `-1`.
 
 Async methods throw argument errors and `ObjectDisposedException` at the call, before
-returning a task. If the source stream is disposed while a recreate runs, the task reports
-`ObjectDisposedException`. Operational `ZerobusException` errors are reported by the returned
-task (or value task for `DisposeAsync`).
+returning a task. If the source stream is disposed before a recreate hands off the
+replacement, the task reports `ObjectDisposedException`. If closing the replacement
+also fails, the task reports both errors in an `AggregateException`. Operational
+`ZerobusException` errors are reported by the returned task (or value task for
+`DisposeAsync`).
+
+### Cancellation
+
+Every async method except `DisposeAsync` takes an optional `CancellationToken`.
+An already-canceled token starts no native work, so it is safe to retry. Except for
+recreate, cancellation after scheduling stops the wait only. The native operation
+continues. A canceled ingest may still become durable. Do not retry it, or you may
+write the record twice. An ingest blocked by the inflight limit may not yet be
+queued, so a concurrent flush may not include it. A later wait or flush can confirm
+a canceled wait or flush.
+After a canceled close, use another `CloseAsync` to join it, or use `Dispose`.
+A later close reports the same failure if close fails.
+
+```csharp
+foreach (var record in records)
+    await stream.IngestRecordAsync(record);
+using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+await stream.FlushAsync(cts.Token); // Cancels the wait if flush takes over 30 seconds.
+```
+
+`Dispose` and `DisposeAsync` wait for canceled native operations before freeing the
+stream. A canceled flush can still take up to `FlushTimeout`, and disposal closes
+with another flush. Together these can take about twice `FlushTimeout` (about ten
+minutes with the default timeout), plus close overhead. `DisposeAsync` waits without
+blocking the caller thread on those operations. If every wait for a close was
+canceled and that close fails, disposal frees the stream and then reports the failure.
+
+A create canceled after scheduling disposes any stream delivered later.
+A recreate honors cancellation until native scheduling, including while it waits
+for the source to close. After scheduling, it ignores cancellation and returns the
+replacement stream or an exception. Await the result to learn the outcome.
+Passing no token (or `CancellationToken.None`) adds no extra task or registration.
 
 ## OAuth tokens for other clients
 
