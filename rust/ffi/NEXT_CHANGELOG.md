@@ -147,15 +147,12 @@
   `zerobus_persistent_stream_flush` and `zerobus_persistent_stream_wait_for_offset`
   no longer return a retryable timeout error for an offset that the server acknowledged
   just before the timeout, so a retry does not write the record twice.
-- A `max_inflight_requests` above 10,000,000 now fails stream creation with a
-  non-retryable error before any connection, and `max_inflight_batches` above
-  1,000,000,000 fails Arrow stream creation the same way. A huge value used to
-  panic the core when it preallocated the landing zone, and in the async
-  creates (`zerobus_sdk_create_stream_async` and the other gRPC `*_async`
-  creates) that panic killed the background task silently, so the completion
-  callback never ran and the caller waited forever. The async creates now also
-  catch a panic in their task and report it once as a non-retryable
-  `ZEROBUS_ERROR_PANIC` failure, so the callback always runs exactly once.
+- `zerobus_sdk_create_stream_async`, `zerobus_sdk_create_stream_with_pat_async`,
+  `zerobus_sdk_create_stream_with_headers_provider_async`, and
+  `zerobus_sdk_recreate_stream_async` now catch a panic in their background task
+  and report it once as a non-retryable `ZEROBUS_ERROR_PANIC` failure, so the
+  completion callback always runs exactly once instead of leaving the caller
+  waiting forever.
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
   the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).

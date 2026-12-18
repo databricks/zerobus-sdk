@@ -73,6 +73,7 @@
   Before, such values were accepted and either preallocated a very large queue or
   crashed.
   Migration: set a value at or below the limit; the defaults are far below it.
+
 ### Deprecations
 
 ### API Changes

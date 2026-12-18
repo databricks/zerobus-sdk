@@ -57,12 +57,6 @@
   offset that the server acknowledged just before the timeout, so a retry does not
   write the record twice. Both re-read the ACK watermark before they report the
   timeout.
-- A `max_inflight_requests` above 10,000,000 is now rejected with a
-  non-retryable `ZerobusError::InvalidArgument` when a gRPC stream is built,
-  and a `max_inflight_batches` above 1,000,000,000 is rejected when an Arrow
-  Flight stream is built. A huge value used to panic the core when it
-  preallocated the landing zone (32 bytes per slot), or tried to allocate
-  memory the process does not have.
 
 ### Documentation
 
@@ -97,6 +91,7 @@
   Before, such values were accepted and either preallocated a very large queue or
   panicked.
   Migration: set a value at or below the limit; the defaults are far below it.
+
 ### Deprecations
 
 ### API Changes
