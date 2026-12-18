@@ -38,8 +38,9 @@
 ### New Features and Improvements
 
 - `ZerobusException` now exposes `ErrorCode` and `GrpcCode` for the error
-  kind and gRPC status. Unknown native error codes map to `Unknown`; a gRPC
-  status of -1 means unavailable. New error codes may be added in any release.
+  kind and gRPC status. Unknown native error codes map to `Unknown`. `GrpcCode`
+  is -1 when the error has no gRPC status. New error codes may be added in any
+  release.
 - `ZerobusSdkBuilder.Build` and `ZerobusSdk.GetToken` check the native library's
   ABI version before other native calls. An incompatible library causes a
   non-retryable `ZerobusException` naming the expected and actual version, or
