@@ -1153,7 +1153,13 @@ fn oauth_credential_from_js(value: Unknown, field: &str) -> Result<String> {
 /// JavaScript headers provider callback wrapper.
 ///
 /// Allows TypeScript code to provide custom authentication headers
-/// by implementing a getHeadersCallback() function.
+/// by implementing a getHeadersCallback() function. A `user-agent` value
+/// returned by a `JsHeadersProvider` is sent before the SDK value in the
+/// same header.
+/// A `user-agent` from a headers provider must be ASCII: the SDK does not
+/// check it, and the server drops a non-ASCII `user-agent`. If it holds a
+/// `producer/` token, the server uses that token, not the one set with
+/// `producerId`.
 #[napi(object)]
 pub struct JsHeadersProvider {
     /// JavaScript function: () => Array<[string, string]>
@@ -1336,6 +1342,22 @@ macro_rules! define_zerobus_sdk_options {
         pub struct ZerobusSdkOptions {
             /// Identifier appended to the `user-agent` header
             pub application_name: Option<String>,
+            /// Name of the application or component that writes the data.
+            /// Unlike `applicationName`, which names the client software and
+            /// its version (for example `my-app/1.0`), the producer id is a
+            /// stable name for the writer, with no version. The SDK sends it
+            /// as a `producer/<id>` token in the `user-agent` header, after
+            /// the SDK prefix and before the application name. A blank value
+            /// means no producer id. After trimming, it must be at most 128
+            /// bytes of ASCII letters, digits and ``!#$%&'*+-.^_`|~/``;
+            /// otherwise the constructor throws. It also throws if a producer
+            /// id is set and the application name is not ASCII. A `user-agent`
+            /// from a headers provider must be ASCII: the SDK does not check
+            /// it, and the server drops a non-ASCII `user-agent`. If it holds a
+            /// `producer/` token, the server uses that token, not the one set
+            /// with `producerId`. A `user-agent` value returned by a headers
+            /// provider is sent before the SDK value in the same header.
+            pub producer_id: Option<String>,
             /// Whether every JSON/protobuf stream gets a dedicated gRPC connection.
             /// Defaults to true.
             pub connection_per_stream: Option<bool>,
@@ -1365,13 +1387,14 @@ define_zerobus_sdk_options! {}
 /// const sdk = new ZerobusSdk(
 ///   process.env.ZEROBUS_SERVER_ENDPOINT!,
 ///   process.env.DATABRICKS_WORKSPACE_URL!,
-///   { applicationName: "my-app/1.0" }
+///   { applicationName: "my-app/1.0", producerId: "orders-writer" }
 /// );
 ///
 /// const stream = await sdk.createStream(
 ///   { tableName: "catalog.schema.table" },
 ///   "client-id",
-///   "client-secret"
+///   "client-secret",
+///   { recordType: RecordType.Json }
 /// );
 /// ```
 #[napi]
@@ -1393,13 +1416,16 @@ impl ZerobusSdk {
     ///   [connection URL table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
     /// * `unity_catalog_url` - The Databricks workspace URL used for Unity Catalog.
     /// * `options` - Optional SDK configuration (see `ZerobusSdkOptions`),
-    ///   including `applicationName` for server-side attribution and
+    ///   including `applicationName` for server-side attribution,
+    ///   `producerId` to name the component that writes the data, and
     ///   `connectionPerStream` for connection ownership.
     ///
     /// # Errors
     ///
     /// - Invalid endpoint URLs
     /// - Failed to extract workspace ID from the endpoint
+    /// - Invalid `producerId`
+    /// - A `producerId` with a non-ASCII `applicationName`
     #[napi(constructor)]
     pub fn new(
         zerobus_endpoint: String,
@@ -1429,6 +1455,10 @@ impl ZerobusSdk {
         };
         let builder = match options.application_name {
             Some(name) => builder.application_name(name),
+            None => builder,
+        };
+        let builder = match options.producer_id {
+            Some(id) => builder.producer_id(id),
             None => builder,
         };
         // TESTING ONLY: see ZerobusSdkOptions::no_tls.
@@ -1483,7 +1513,8 @@ impl ZerobusSdk {
     /// const stream = await sdk.createStream(
     ///   { tableName: "catalog.schema.table" },
     ///   "client-id",
-    ///   "client-secret"
+    ///   "client-secret",
+    ///   { recordType: RecordType.Json }
     /// );
     ///
     /// // Custom authentication with headers provider
@@ -1491,7 +1522,7 @@ impl ZerobusSdk {
     ///   { tableName: "catalog.schema.table" },
     ///   "", // ignored
     ///   "", // ignored
-    ///   undefined,
+    ///   { recordType: RecordType.Json },
     ///   {
     ///     getHeadersCallback: () => [
     ///       ["authorization", `Bearer ${myToken}`],
