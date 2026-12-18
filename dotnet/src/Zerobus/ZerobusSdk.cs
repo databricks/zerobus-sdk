@@ -109,8 +109,8 @@ public sealed class ZerobusSdk : IDisposable
     ///     StreamConfigurationOptions.Default with { RecordType = RecordType.Json });
     /// </code>
     /// </example>
-    /// <remarks>Deprecated; removed in 1.0.0. Use <see cref="CreateStream(TableProperties, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
-    [Obsolete("Use CreateStream(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 1.0.0.")]
+    /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateStream(TableProperties, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
+    [Obsolete("Use CreateStream(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.")]
     public ZerobusStream CreateStream(
         TableProperties tableProperties,
         string clientId,
@@ -128,8 +128,8 @@ public sealed class ZerobusSdk : IDisposable
     /// <summary>
     /// Creates a new JSON or Protocol Buffer stream asynchronously.
     /// </summary>
-    /// <remarks>Deprecated; removed in 1.0.0. Use <see cref="CreateStreamAsync(TableProperties, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
-    [Obsolete("Use CreateStreamAsync(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 1.0.0.")]
+    /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateStreamAsync(TableProperties, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
+    [Obsolete("Use CreateStreamAsync(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.")]
     public Task<ZerobusStream> CreateStreamAsync(
         TableProperties tableProperties,
         string clientId,
@@ -155,8 +155,8 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="clientSecret">OAuth 2.0 client secret.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <returns>A new <see cref="JsonZerobusStream"/> ready for JSON ingestion.</returns>
-    /// <remarks>Deprecated; removed in 1.0.0. Use <see cref="CreateJsonStream(string, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
-    [Obsolete("Use CreateJsonStream(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 1.0.0.")]
+    /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateJsonStream(string, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
+    [Obsolete("Use CreateJsonStream(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.")]
     public JsonZerobusStream CreateJsonStream(
         string tableName,
         string clientId,
@@ -179,8 +179,8 @@ public sealed class ZerobusSdk : IDisposable
     /// <summary>
     /// Creates a JSON-only stream asynchronously.
     /// </summary>
-    /// <remarks>Deprecated; removed in 1.0.0. Use <see cref="CreateJsonStreamAsync(string, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
-    [Obsolete("Use CreateJsonStreamAsync(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 1.0.0.")]
+    /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateJsonStreamAsync(string, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
+    [Obsolete("Use CreateJsonStreamAsync(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.")]
     public async Task<JsonZerobusStream> CreateJsonStreamAsync(
         string tableName,
         string clientId,
@@ -213,8 +213,8 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="clientSecret">OAuth 2.0 client secret.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <returns>A new <see cref="ProtoZerobusStream"/> ready for protobuf ingestion.</returns>
-    /// <remarks>Deprecated; removed in 1.0.0. Use <see cref="CreateProtoStream(string, byte[], StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
-    [Obsolete("Use CreateProtoStream(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 1.0.0.")]
+    /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateProtoStream(string, byte[], StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
+    [Obsolete("Use CreateProtoStream(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.")]
     public ProtoZerobusStream CreateProtoStream(
         string tableName,
         byte[] descriptorProto,
@@ -239,8 +239,8 @@ public sealed class ZerobusSdk : IDisposable
     /// <summary>
     /// Creates a protobuf-only stream asynchronously.
     /// </summary>
-    /// <remarks>Deprecated; removed in 1.0.0. Use <see cref="CreateProtoStreamAsync(string, byte[], StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
-    [Obsolete("Use CreateProtoStreamAsync(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 1.0.0.")]
+    /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateProtoStreamAsync(string, byte[], StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
+    [Obsolete("Use CreateProtoStreamAsync(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.")]
     public async Task<ProtoZerobusStream> CreateProtoStreamAsync(
         string tableName,
         byte[] descriptorProto,
@@ -332,8 +332,8 @@ public sealed class ZerobusSdk : IDisposable
     ///     StreamConfigurationOptions.Default with { RecordType = RecordType.Json });
     /// </code>
     /// </example>
-    /// <remarks>Deprecated; removed in 1.0.0. Use <see cref="CreateStream(TableProperties, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
-    [Obsolete("Use CreateStream(..., StreamAuth.Headers(provider)). This method will be removed in 1.0.0.")]
+    /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateStream(TableProperties, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
+    [Obsolete("Use CreateStream(..., StreamAuth.Headers(provider)). This method will be removed in 2.0.0.")]
     public ZerobusStream CreateStreamWithHeadersProvider(
         TableProperties tableProperties,
         IHeadersProvider headersProvider,
@@ -349,8 +349,8 @@ public sealed class ZerobusSdk : IDisposable
     /// <summary>
     /// Creates a new JSON or Protocol Buffer stream using a custom headers provider asynchronously.
     /// </summary>
-    /// <remarks>Deprecated; removed in 1.0.0. Use <see cref="CreateStreamAsync(TableProperties, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
-    [Obsolete("Use CreateStreamAsync(..., StreamAuth.Headers(provider)). This method will be removed in 1.0.0.")]
+    /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateStreamAsync(TableProperties, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
+    [Obsolete("Use CreateStreamAsync(..., StreamAuth.Headers(provider)). This method will be removed in 2.0.0.")]
     public Task<ZerobusStream> CreateStreamWithHeadersProviderAsync(
         TableProperties tableProperties,
         IHeadersProvider headersProvider,
@@ -370,8 +370,8 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="headersProvider">Custom authentication headers provider.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <returns>A new <see cref="JsonZerobusStream"/> ready for JSON ingestion.</returns>
-    /// <remarks>Deprecated; removed in 1.0.0. Use <see cref="CreateJsonStream(string, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
-    [Obsolete("Use CreateJsonStream(..., StreamAuth.Headers(provider)). This method will be removed in 1.0.0.")]
+    /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateJsonStream(string, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
+    [Obsolete("Use CreateJsonStream(..., StreamAuth.Headers(provider)). This method will be removed in 2.0.0.")]
     public JsonZerobusStream CreateJsonStreamWithHeadersProvider(
         string tableName,
         IHeadersProvider headersProvider,
@@ -391,8 +391,8 @@ public sealed class ZerobusSdk : IDisposable
     /// <summary>
     /// Creates a JSON-only stream using a custom headers provider asynchronously.
     /// </summary>
-    /// <remarks>Deprecated; removed in 1.0.0. Use <see cref="CreateJsonStreamAsync(string, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
-    [Obsolete("Use CreateJsonStreamAsync(..., StreamAuth.Headers(provider)). This method will be removed in 1.0.0.")]
+    /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateJsonStreamAsync(string, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
+    [Obsolete("Use CreateJsonStreamAsync(..., StreamAuth.Headers(provider)). This method will be removed in 2.0.0.")]
     public async Task<JsonZerobusStream> CreateJsonStreamWithHeadersProviderAsync(
         string tableName,
         IHeadersProvider headersProvider,
@@ -418,8 +418,8 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="headersProvider">Custom authentication headers provider.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <returns>A new <see cref="ProtoZerobusStream"/> ready for protobuf ingestion.</returns>
-    /// <remarks>Deprecated; removed in 1.0.0. Use <see cref="CreateProtoStream(string, byte[], StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
-    [Obsolete("Use CreateProtoStream(..., StreamAuth.Headers(provider)). This method will be removed in 1.0.0.")]
+    /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateProtoStream(string, byte[], StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
+    [Obsolete("Use CreateProtoStream(..., StreamAuth.Headers(provider)). This method will be removed in 2.0.0.")]
     public ProtoZerobusStream CreateProtoStreamWithHeadersProvider(
         string tableName,
         byte[] descriptorProto,
@@ -441,8 +441,8 @@ public sealed class ZerobusSdk : IDisposable
     /// <summary>
     /// Creates a protobuf-only stream using a custom headers provider asynchronously.
     /// </summary>
-    /// <remarks>Deprecated; removed in 1.0.0. Use <see cref="CreateProtoStreamAsync(string, byte[], StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
-    [Obsolete("Use CreateProtoStreamAsync(..., StreamAuth.Headers(provider)). This method will be removed in 1.0.0.")]
+    /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateProtoStreamAsync(string, byte[], StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
+    [Obsolete("Use CreateProtoStreamAsync(..., StreamAuth.Headers(provider)). This method will be removed in 2.0.0.")]
     public async Task<ProtoZerobusStream> CreateProtoStreamWithHeadersProviderAsync(
         string tableName,
         byte[] descriptorProto,

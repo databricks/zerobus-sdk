@@ -76,7 +76,7 @@ public class StreamAuthTests
                     Assert.That(attribute!.IsError, Is.False);
                     Assert.That(attribute.Message, Does.StartWith($"Use {replacementName}("));
                     Assert.That(attribute.Message, Does.Contain(authHint));
-                    Assert.That(attribute.Message, Does.Contain("1.0.0"));
+                    Assert.That(attribute.Message, Does.Contain("2.0.0"));
                     obsoleteMethods.Add(method);
                 }
                 Assert.That(auth!.GetCustomAttribute<ObsoleteAttribute>(), Is.Null);
