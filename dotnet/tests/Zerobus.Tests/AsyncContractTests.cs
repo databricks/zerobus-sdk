@@ -219,4 +219,179 @@ public class AsyncContractTests
         Assert.Throws<ObjectDisposedException>(() => _ = proto.GetUnackedRecordsAsync());
     }
 
+    [TestCase("auth", "untyped")]
+    [TestCase("auth", "json")]
+    [TestCase("auth", "proto")]
+    [TestCase("oauth", "untyped")]
+    [TestCase("oauth", "json")]
+    [TestCase("oauth", "proto")]
+    [TestCase("headers", "untyped")]
+    [TestCase("headers", "json")]
+    [TestCase("headers", "proto")]
+    [TestCase("pat", "untyped")]
+    [TestCase("pat", "json")]
+    [TestCase("pat", "proto")]
+    public void CreateAsync_PreCanceledToken_ValidationStillThrowsAtCall(string kind, string format)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var auth = StreamAuth.OAuth("id", "secret");
+        var provider = new Provider();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+#pragma warning disable CS0618
+        Task Call() => (kind, format) switch
+        {
+            ("auth", "untyped") => sdk.CreateStreamAsync(null!, auth, null, cts.Token),
+            ("auth", "json") => sdk.CreateJsonStreamAsync(null!, auth, null, cts.Token),
+            ("auth", "proto") => sdk.CreateProtoStreamAsync(null!, [1], auth, null, cts.Token),
+            ("oauth", "untyped") => sdk.CreateStreamAsync(null!, "id", "secret", null, cts.Token),
+            ("oauth", "json") => sdk.CreateJsonStreamAsync(null!, "id", "secret", null, cts.Token),
+            ("oauth", "proto") => sdk.CreateProtoStreamAsync(null!, [1], "id", "secret", null, cts.Token),
+            ("headers", "untyped") => sdk.CreateStreamWithHeadersProviderAsync(null!, provider, null, cts.Token),
+            ("headers", "json") => sdk.CreateJsonStreamWithHeadersProviderAsync(null!, provider, null, cts.Token),
+            ("headers", "proto") => sdk.CreateProtoStreamWithHeadersProviderAsync(null!, [1], provider, null, cts.Token),
+            ("pat", "untyped") => sdk.CreateStreamWithPersonalAccessTokenAsync(null!, "token", null, cts.Token),
+            ("pat", "json") => sdk.CreateJsonStreamWithPersonalAccessTokenAsync(null!, "token", null, cts.Token),
+            ("pat", "proto") => sdk.CreateProtoStreamWithPersonalAccessTokenAsync(null!, [1], "token", null, cts.Token),
+            _ => throw new InvalidOperationException(),
+        };
+#pragma warning restore CS0618
+        var parameter = format == "untyped" ? "tableProperties" : "tableName";
+        var ex = Assert.Throws<ArgumentNullException>(() => _ = Call());
+        Assert.That(ex!.Message, Is.EqualTo($"Value cannot be null. (Parameter '{parameter}')"));
+    }
+
+    [TestCase("auth")]
+    [TestCase("oauth")]
+    [TestCase("headers")]
+    [TestCase("pat")]
+    public void CreateAsync_PreCanceledToken_DescriptorValidationStillThrowsAtCall(string kind)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var tableProperties = new TableProperties("table", [1]);
+        var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+#pragma warning disable CS0618
+        Task Call() => kind switch
+        {
+            "auth" => sdk.CreateStreamAsync(tableProperties, StreamAuth.OAuth("id", "secret"), options, cts.Token),
+            "oauth" => sdk.CreateStreamAsync(tableProperties, "id", "secret", options, cts.Token),
+            "headers" => sdk.CreateStreamWithHeadersProviderAsync(tableProperties, new Provider(), options, cts.Token),
+            "pat" => sdk.CreateStreamWithPersonalAccessTokenAsync(tableProperties, "token", options, cts.Token),
+            _ => throw new InvalidOperationException(),
+        };
+#pragma warning restore CS0618
+        var ex = Assert.Throws<ArgumentException>(() => _ = Call());
+        Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
+    }
+
+    [TestCase("auth")]
+    [TestCase("oauth")]
+    [TestCase("headers")]
+    [TestCase("pat")]
+    public void CreateAsync_PreCanceledToken_ValidArgs_CancelsWithoutNativeWork(string kind)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var tableProperties = new TableProperties("table", [1]);
+        var auth = StreamAuth.OAuth("id", "secret");
+        var provider = new Provider();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+#pragma warning disable CS0618
+        Task Call() => kind switch
+        {
+            "auth" => sdk.CreateStreamAsync(tableProperties, auth, null, cts.Token),
+            "oauth" => sdk.CreateStreamAsync(tableProperties, "id", "secret", null, cts.Token),
+            "headers" => sdk.CreateStreamWithHeadersProviderAsync(tableProperties, provider, null, cts.Token),
+            "pat" => sdk.CreateStreamWithPersonalAccessTokenAsync(tableProperties, "token", null, cts.Token),
+            _ => throw new InvalidOperationException(),
+        };
+#pragma warning restore CS0618
+        var task = Call();
+        Assert.That(task.IsCanceled, Is.True);
+    }
+
+    [TestCase("untyped")]
+    [TestCase("json")]
+    [TestCase("proto")]
+    public void RecreateAsync_PreCanceledToken_ValidationStillThrowsAtCall(string format)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var disposed = new ZerobusStream(IntPtr.Zero);
+        disposed.Dispose();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        Task Call() => format switch
+        {
+            "untyped" => sdk.RecreateStreamAsync((ZerobusStream)null!, cts.Token),
+            "json" => sdk.RecreateStreamAsync((JsonZerobusStream)null!, cts.Token),
+            "proto" => sdk.RecreateStreamAsync((ProtoZerobusStream)null!, cts.Token),
+            _ => throw new InvalidOperationException(),
+        };
+        var ex = Assert.Throws<ArgumentNullException>(() => _ = Call());
+        Assert.That(ex!.Message, Is.EqualTo("Value cannot be null. (Parameter 'stream')"));
+
+        Task CallDisposed() => format switch
+        {
+            "untyped" => sdk.RecreateStreamAsync(disposed, cts.Token),
+            "json" => sdk.RecreateStreamAsync(new JsonZerobusStream(disposed), cts.Token),
+            "proto" => sdk.RecreateStreamAsync(new ProtoZerobusStream(disposed), cts.Token),
+            _ => throw new InvalidOperationException(),
+        };
+        Assert.Throws<ObjectDisposedException>(() => _ = CallDisposed());
+    }
+
+    [Test]
+    public void StreamAsync_PreCanceledToken_NullInputs_ThrowAtCall()
+    {
+        using var stream = new ZerobusStream(IntPtr.Zero);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var ex = Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordAsync((string)null!, cts.Token));
+        Assert.That(ex!.Message, Is.EqualTo("Value cannot be null. (Parameter 'payload')"));
+        Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordAsync((byte[])null!, cts.Token));
+        Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordsAsync((string[])null!, cts.Token));
+        Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordsAsync((byte[][])null!, cts.Token));
+    }
+
+    [Test]
+    public void StreamAsync_PreCanceledToken_ValidArgs_CancelsWithoutNativeWork()
+    {
+        using var stream = new ZerobusStream(IntPtr.Zero);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        Assert.That(stream.IngestRecordAsync("{}", cts.Token).IsCanceled, Is.True);
+        Assert.That(stream.IngestRecordAsync(Array.Empty<byte>(), cts.Token).IsCanceled, Is.True);
+        Assert.That(stream.IngestRecordsAsync(Array.Empty<string>(), cts.Token).IsCanceled, Is.True);
+        Assert.That(stream.IngestRecordsAsync(Array.Empty<byte[]>(), cts.Token).IsCanceled, Is.True);
+        Assert.That(stream.WaitForOffsetAsync(0, cts.Token).IsCanceled, Is.True);
+        Assert.That(stream.FlushAsync(cts.Token).IsCanceled, Is.True);
+        Assert.That(stream.CloseAsync(cts.Token).IsCanceled, Is.True);
+        Assert.That(stream.GetUnackedRecordsAsync(cts.Token).IsCanceled, Is.True);
+    }
+
+    [Test]
+    public void StreamAsync_DisposedWithCanceledToken_ThrowsDisposedAtCall()
+    {
+        var stream = new ZerobusStream(IntPtr.Zero);
+        var json = new JsonZerobusStream(stream);
+        var proto = new ProtoZerobusStream(stream);
+        stream.Dispose();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.IngestRecordAsync("{}", cts.Token));
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.IngestRecordAsync(Array.Empty<byte>(), cts.Token));
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.IngestRecordsAsync(Array.Empty<string>(), cts.Token));
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.IngestRecordsAsync(Array.Empty<byte[]>(), cts.Token));
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.WaitForOffsetAsync(0, cts.Token));
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.FlushAsync(cts.Token));
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.CloseAsync(cts.Token));
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.GetUnackedRecordsAsync(cts.Token));
+        Assert.Throws<ObjectDisposedException>(() => _ = json.GetUnackedRecordsAsync(cts.Token));
+        Assert.Throws<ObjectDisposedException>(() => _ = proto.GetUnackedRecordsAsync(cts.Token));
+    }
+
 }
