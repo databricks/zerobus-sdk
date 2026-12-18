@@ -1748,6 +1748,50 @@ mod ffi_stream_auth_tests {
         }
     }
 
+    #[test]
+    fn ffi_close_async_retains_stream_after_free() {
+        use std::sync::mpsc::{channel, Sender};
+        extern "C" fn closed(ok: bool, result: *const CResult, data: *mut std::ffi::c_void) {
+            // SAFETY: the one-shot callback takes ownership of the boxed sender.
+            let sender = unsafe { Box::from_raw(data.cast::<Sender<bool>>()) };
+            let _ = sender.send(ok && unsafe { (*result).success });
+        }
+        let env = FfiEnv::new();
+        env.set_token_responses(vec![MockTokenResponse::ok("token-1")]);
+        let table = CString::new(TABLE_NAME).unwrap();
+        let client_id = CString::new(CLIENT_ID).unwrap();
+        let client_secret = CString::new(CLIENT_SECRET).unwrap();
+        let mut options = crate::utils::ffi_default_config();
+        options.record_type = ZEROBUS_RECORD_TYPE_JSON;
+        options.recovery = false;
+        let mut result = new_result();
+        let stream = zerobus_ffi::zerobus_sdk_create_stream(
+            env.sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            client_id.as_ptr(),
+            client_secret.as_ptr(),
+            &options,
+            &mut result,
+        );
+        assert!(
+            result.success && !stream.is_null(),
+            "{:?}",
+            take_error(&mut result)
+        );
+        let (tx, rx) = channel::<bool>();
+        assert!(zerobus_ffi::zerobus_stream_close_async(
+            stream,
+            closed,
+            Box::into_raw(Box::new(tx)).cast(),
+            &mut result,
+        ));
+        zerobus_stream_free(stream);
+        zerobus_sdk_free(env.sdk);
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap());
+    }
+
     const PAT_TOKEN: &str = "dapi-test-token";
     const IDP_TOKEN: &str = "idp-jwt-token";
     const EXCHANGED_TOKEN: &str = "dbx-exchanged-token";
