@@ -99,6 +99,8 @@
 - Keep SDK and stream handles alive during creation, close and recreation.
   Serialize competing ordinary-stream recreations to avoid replaying the same
   records twice. Drain admitted operations during disposal.
+- Source builds now copy the library from the same target directory Cargo
+  builds into, including when `CARGO_TARGET_DIR` is set.
 - Retain header providers through recovery and any callbacks already running.
   Snapshot mutable headers before allocation. Release partially allocated
   headers, callback handles and TLS builder state on errors. Completion cleanup
