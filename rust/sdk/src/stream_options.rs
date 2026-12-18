@@ -26,14 +26,15 @@ pub mod defaults {
     /// Default: max ingest payload, slightly below the 10 MiB server limit to leave envelope headroom
     pub const MAX_INGEST_PAYLOAD_BYTES: usize = 10 * 1024 * 1024 - 64 * 1024;
     /// Maximum accepted `max_inflight_requests`. Well above the default
-    /// (1,000,000) and far below the `tokio::sync::Semaphore` permit limit,
-    /// whose `new()` and `VecDeque::with_capacity` panic beyond it; the
-    /// landing zone preallocates 32 bytes per slot, so the maximum bounds that
-    /// allocation at 320 MiB.
+    /// (1,000,000) and far below the `tokio::sync::Semaphore` permit limit on
+    /// 64-bit targets, whose `new()` and `VecDeque::with_capacity` panic beyond
+    /// it; the landing zone preallocates 32 bytes per slot, so the maximum
+    /// bounds that allocation at 320 MiB.
     pub const MAX_INFLIGHT_REQUESTS_LIMIT: usize = 10_000_000;
     /// Maximum accepted `max_inflight_batches`. Well above the default
-    /// (1,000) and far below the `tokio::sync::Semaphore` permit limit; a
-    /// bounded channel and a semaphore only count this many permits, so they
-    /// allocate nothing up front.
+    /// (1,000) and far below the `tokio::sync::Semaphore` permit limit on
+    /// 64-bit targets (on 32-bit targets `Semaphore::MAX_PERMITS` is
+    /// 536,870,911); a bounded channel and a semaphore only count this many
+    /// permits, so they allocate nothing up front.
     pub const MAX_INFLIGHT_BATCHES_LIMIT: usize = 1_000_000_000;
 }
