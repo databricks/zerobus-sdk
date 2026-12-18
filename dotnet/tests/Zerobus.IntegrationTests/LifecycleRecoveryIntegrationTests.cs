@@ -711,175 +711,86 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         Assert.That(ex!.Message, Does.Contain("active stream"));
     }
 
-    [Test]
-    public async Task RecreateStream_DisposedStream_ThrowsObjectDisposedException()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task RecreateStream_DisposedStream_ThrowsObjectDisposedException(bool useAsync)
     {
         await using var fixture = await MockServerFixture.StartAsync();
 
+        var streamId = useAsync
+            ? "test_stream_recreate_disposed_async_1"
+            : "test_stream_recreate_disposed_1";
         fixture.MockServer.InjectResponses(TestTableName,
         [
-            MockResponses.CreateStreamResponse("test_stream_recreate_disposed_1"),
+            MockResponses.CreateStreamResponse(streamId),
         ]);
 
         using var sdk = CreateDefaultSdk(fixture);
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
-        stream.Close();
-        stream.Dispose();
-
-        Assert.That(() => sdk.RecreateStream(stream),
-            Throws.InstanceOf<ObjectDisposedException>());
-    }
-
-    [Test]
-    public async Task RecreateStream_DisposedStream_ThrowsObjectDisposedException_AsyncApi()
-    {
-        await using var fixture = await MockServerFixture.StartAsync();
-
-        fixture.MockServer.InjectResponses(TestTableName,
-        [
-            MockResponses.CreateStreamResponse("test_stream_recreate_disposed_async_1"),
-        ]);
-
-        using var sdk = CreateDefaultSdk(fixture);
-        var tableProps = CreateTableProperties();
-        var options = CreateDefaultOptions();
-
-        var stream = await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options);
-        await stream.CloseAsync();
-        await stream.DisposeAsync();
-
-        Assert.ThrowsAsync<ObjectDisposedException>(
-            async () => await sdk.RecreateStreamAsync(stream));
-    }
-
-    [Test]
-    public async Task RecreateStream_RacingDispose_NoUnexpectedExceptions()
-    {
-        await using var fixture = await MockServerFixture.StartAsync();
-
-        const int iterations = 16;
-
-        var responses = new List<MockResponse>();
-        for (var i = 0; i <= iterations; i++)
-        {
-            responses.Add(MockResponses.CreateStreamResponse($"test_stream_recreate_dispose_race_{i}_a"));
-            responses.Add(MockResponses.CreateStreamResponse($"test_stream_recreate_dispose_race_{i}_b"));
-        }
-
-        fixture.MockServer.InjectResponses(TestTableName, responses);
-
-        using var sdk = CreateDefaultSdk(fixture);
-        var tableProps = CreateTableProperties();
-        var options = CreateDefaultOptions();
-
-        var unexpected = new ConcurrentBag<Exception>();
-        var recreatedStreams = new ConcurrentBag<ZerobusStream>();
-        var recreateWins = 0;
-        var disposeWins = 0;
-
-        for (var i = 0; i < iterations; i++)
-        {
-            var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
-            stream.Close();
-
-            var startGate = new ManualResetEventSlim(false);
-
-            var recreateTask = Task.Run(() =>
-            {
-                startGate.Wait();
-
-                try
-                {
-                    return sdk.RecreateStream(stream);
-                }
-                catch (ObjectDisposedException)
-                {
-                    // Dispose won the race; the recreate must not leak the
-                    // native stream it created.
-                    return null;
-                }
-                catch (Exception ex)
-                {
-                    unexpected.Add(ex);
-                    return null;
-                }
-            });
-
-            var disposeTask = Task.Run(async () =>
-            {
-                startGate.Wait();
-                await Task.Delay(1);
-
-                try
-                {
-                    stream.Dispose();
-                }
-                catch (ZerobusException)
-                {
-                    // Dispose may surface a close failure when it races recreate.
-                }
-                catch (Exception ex)
-                {
-                    unexpected.Add(ex);
-                }
-            });
-
-            startGate.Set();
-            await disposeTask;
-            var recreated = await recreateTask;
-
-            if (recreated is not null)
-            {
-                Interlocked.Increment(ref recreateWins);
-                recreatedStreams.Add(recreated);
-            }
-            else
-            {
-                Interlocked.Increment(ref disposeWins);
-            }
-        }
-
-        Assert.That(unexpected, Is.Empty);
-        Assert.That(recreateWins + disposeWins, Is.EqualTo(iterations));
-
-        foreach (var recreated in recreatedStreams)
-        {
-            Assert.DoesNotThrow(() => recreated.Dispose());
-        }
-    }
-
-    [Test]
-    public async Task RecreateStream_RacingDispose_NoUnexpectedExceptions_AsyncApi()
-    {
-        await using var fixture = await MockServerFixture.StartAsync();
-
-        const int iterations = 16;
-
-        var responses = new List<MockResponse>();
-        for (var i = 0; i <= iterations; i++)
-        {
-            responses.Add(MockResponses.CreateStreamResponse($"test_stream_recreate_dispose_race_async_{i}_a"));
-            responses.Add(MockResponses.CreateStreamResponse($"test_stream_recreate_dispose_race_async_{i}_b"));
-        }
-
-        fixture.MockServer.InjectResponses(TestTableName, responses);
-
-        using var sdk = CreateDefaultSdk(fixture);
-        var tableProps = CreateTableProperties();
-        var options = CreateDefaultOptions();
-
-        var unexpected = new ConcurrentBag<Exception>();
-        var recreatedStreams = new ConcurrentBag<ZerobusStream>();
-        var recreateWins = 0;
-        var disposeWins = 0;
-
-        for (var i = 0; i < iterations; i++)
+        if (useAsync)
         {
             var stream = await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options);
             await stream.CloseAsync();
+            await stream.DisposeAsync();
+
+            Assert.ThrowsAsync<ObjectDisposedException>(
+                async () => await sdk.RecreateStreamAsync(stream));
+        }
+        else
+        {
+            var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+            stream.Close();
+            stream.Dispose();
+
+            Assert.That(() => sdk.RecreateStream(stream),
+                Throws.InstanceOf<ObjectDisposedException>());
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task RecreateStream_RacingDispose_NoUnexpectedExceptions(bool useAsync)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+
+        const int iterations = 16;
+        var streamIdPrefix = useAsync
+            ? "test_stream_recreate_dispose_race_async"
+            : "test_stream_recreate_dispose_race";
+
+        var responses = new List<MockResponse>();
+        for (var i = 0; i <= iterations; i++)
+        {
+            responses.Add(MockResponses.CreateStreamResponse($"{streamIdPrefix}_{i}_a"));
+            responses.Add(MockResponses.CreateStreamResponse($"{streamIdPrefix}_{i}_b"));
+        }
+
+        fixture.MockServer.InjectResponses(TestTableName, responses);
+
+        using var sdk = CreateDefaultSdk(fixture);
+        var tableProps = CreateTableProperties();
+        var options = CreateDefaultOptions();
+
+        var unexpected = new ConcurrentBag<Exception>();
+        var recreatedStreams = new ConcurrentBag<ZerobusStream>();
+        var recreateWins = 0;
+        var disposeWins = 0;
+
+        for (var i = 0; i < iterations; i++)
+        {
+            var stream = useAsync
+                ? await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options)
+                : sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+            if (useAsync)
+            {
+                await stream.CloseAsync();
+            }
+            else
+            {
+                stream.Close();
+            }
 
             var startGate = new ManualResetEventSlim(false);
 
@@ -889,7 +800,9 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
 
                 try
                 {
-                    return await sdk.RecreateStreamAsync(stream);
+                    return useAsync
+                        ? await sdk.RecreateStreamAsync(stream)
+                        : sdk.RecreateStream(stream);
                 }
                 catch (ObjectDisposedException)
                 {
@@ -911,7 +824,14 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
 
                 try
                 {
-                    await stream.DisposeAsync();
+                    if (useAsync)
+                    {
+                        await stream.DisposeAsync();
+                    }
+                    else
+                    {
+                        stream.Dispose();
+                    }
                 }
                 catch (ZerobusException)
                 {
@@ -943,7 +863,14 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
 
         foreach (var recreated in recreatedStreams)
         {
-            await recreated.DisposeAsync();
+            if (useAsync)
+            {
+                await recreated.DisposeAsync();
+            }
+            else
+            {
+                Assert.DoesNotThrow(() => recreated.Dispose());
+            }
         }
     }
 }

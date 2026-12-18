@@ -842,15 +842,17 @@ public sealed class ZerobusSdk : IDisposable
     /// </code>
     /// </para>
     /// <para>
-    /// Disposing the original wrapper while recreation is in flight is safe.
-    /// Recreation waits for the native call to finish, and if the wrapper was
-    /// disposed by then, the created stream is freed and this method throws
-    /// <see cref="ObjectDisposedException"/>.
+    /// Calling <see cref="IDisposable.Dispose"/> on the original stream from another thread
+    /// while recreation is in flight is safe, but that <c>Dispose</c> call blocks until the
+    /// synchronous native recreate returns. If the wrapper was disposed by then, the created
+    /// stream is freed and this method throws <see cref="ObjectDisposedException"/>.
     /// </para>
     /// </remarks>
     /// <returns>A new <see cref="ZerobusStream"/> ready for record ingestion.</returns>
     /// <exception cref="ZerobusException">Thrown if the stream cannot be recreated.</exception>
-    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown if the SDK has been disposed, or if the stream is disposed before or during recreation.
+    /// </exception>
     public ZerobusStream RecreateStream(ZerobusStream stream)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
@@ -871,6 +873,17 @@ public sealed class ZerobusSdk : IDisposable
     /// <summary>
     /// Recreates a JSON or Protocol Buffer stream asynchronously from an existing stream.
     /// </summary>
+    /// <param name="stream">The existing stream to recreate from. Ownership transfers as in <see cref="RecreateStream(ZerobusStream)"/>.</param>
+    /// <returns>
+    /// A task that returns a new <see cref="ZerobusStream"/> ready for record ingestion.
+    /// </returns>
+    /// <exception cref="ZerobusException">
+    /// The returned task faults with this exception if the stream cannot be recreated.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// The returned task faults with this exception if the SDK has been disposed, or if the
+    /// stream is disposed before or during recreation.
+    /// </exception>
     public async Task<ZerobusStream> RecreateStreamAsync(
         ZerobusStream stream)
     {
