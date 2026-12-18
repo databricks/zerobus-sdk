@@ -13,7 +13,8 @@ public class SdkDisposeIntegrationTests : IntegrationTestBase
         await using var fixture = await MockServerFixture.StartAsync();
         var sdk = CreateDefaultSdk(fixture);
         var properties = CreateTableProperties();
-        var descriptor = properties.DescriptorProto!;
+        var descriptor = properties.DescriptorProto!.Value.ToArray();
+        var jsonProperties = new TableProperties(TestTableName);
         var options = CreateDefaultOptions();
         var provider = new TestHeadersProvider();
         var oauth = StreamAuth.OAuth("client-id", "client-secret");
@@ -23,7 +24,6 @@ public class SdkDisposeIntegrationTests : IntegrationTestBase
 
         await sdk.DisposeAsync();
 
-#pragma warning disable ZEROBUS0001
         Action[] createCalls =
         [
             () => sdk.CreateStream(properties, "client-id", "client-secret", options),
@@ -39,28 +39,27 @@ public class SdkDisposeIntegrationTests : IntegrationTestBase
             () => sdk.CreateProtoStreamWithHeadersProvider(tableName, descriptor, provider, options),
             () => _ = sdk.CreateProtoStreamWithHeadersProviderAsync(tableName, descriptor, provider, options),
         ];
-#pragma warning restore ZEROBUS0001
         createCalls =
         [
             .. createCalls,
             () => sdk.CreateStream(properties, oauth, options),
             () => _ = sdk.CreateStreamAsync(properties, oauth, options),
-            () => sdk.CreateJsonStream(tableName, oauth, options),
-            () => _ = sdk.CreateJsonStreamAsync(tableName, oauth, options),
-            () => sdk.CreateProtoStream(tableName, descriptor, oauth, options),
-            () => _ = sdk.CreateProtoStreamAsync(tableName, descriptor, oauth, options),
+            () => sdk.CreateJsonStream(jsonProperties, oauth, options),
+            () => _ = sdk.CreateJsonStreamAsync(jsonProperties, oauth, options),
+            () => sdk.CreateProtoStream(properties, oauth, options),
+            () => _ = sdk.CreateProtoStreamAsync(properties, oauth, options),
             () => sdk.CreateStream(properties, headers, options),
             () => _ = sdk.CreateStreamAsync(properties, headers, options),
-            () => sdk.CreateJsonStream(tableName, headers, options),
-            () => _ = sdk.CreateJsonStreamAsync(tableName, headers, options),
-            () => sdk.CreateProtoStream(tableName, descriptor, headers, options),
-            () => _ = sdk.CreateProtoStreamAsync(tableName, descriptor, headers, options),
+            () => sdk.CreateJsonStream(jsonProperties, headers, options),
+            () => _ = sdk.CreateJsonStreamAsync(jsonProperties, headers, options),
+            () => sdk.CreateProtoStream(properties, headers, options),
+            () => _ = sdk.CreateProtoStreamAsync(properties, headers, options),
             () => sdk.CreateStreamWithPersonalAccessToken(properties, token, options),
             () => _ = sdk.CreateStreamWithPersonalAccessTokenAsync(properties, token, options),
-            () => sdk.CreateJsonStreamWithPersonalAccessToken(tableName, token, options),
-            () => _ = sdk.CreateJsonStreamWithPersonalAccessTokenAsync(tableName, token, options),
-            () => sdk.CreateProtoStreamWithPersonalAccessToken(tableName, descriptor, token, options),
-            () => _ = sdk.CreateProtoStreamWithPersonalAccessTokenAsync(tableName, descriptor, token, options),
+            () => sdk.CreateJsonStreamWithPersonalAccessToken(jsonProperties, token, options),
+            () => _ = sdk.CreateJsonStreamWithPersonalAccessTokenAsync(jsonProperties, token, options),
+            () => sdk.CreateProtoStreamWithPersonalAccessToken(properties, token, options),
+            () => _ = sdk.CreateProtoStreamWithPersonalAccessTokenAsync(properties, token, options),
         ];
 
         foreach (var create in createCalls)
