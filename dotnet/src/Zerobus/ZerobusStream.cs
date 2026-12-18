@@ -413,15 +413,17 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         ThrowIfDisposed();
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled(cancellationToken);
-        return WithWriteLockAsync(
-            ptr =>
-            {
-                if (NativeMethods.StreamIsClosed(ptr))
-                    return Task.CompletedTask;
-                return WithCancellation(
-                    NativeInterop.StreamCloseAsync(ptr),
-                    cancellationToken);
-            });
+        // Wrap outside the lock helper: the in-flight count must end when the
+        // native close ends, not when the wait is canceled, so Dispose waits.
+        return WithCancellation(
+            WithWriteLockAsync(
+                ptr =>
+                {
+                    if (NativeMethods.StreamIsClosed(ptr))
+                        return Task.CompletedTask;
+                    return NativeInterop.StreamCloseAsync(ptr);
+                }),
+            cancellationToken);
     }
 
     /// <inheritdoc />
