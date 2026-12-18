@@ -47,7 +47,7 @@ Small patches and bug fixes don't need prior communication.
    - Provide a clear description of changes
    - Reference any related issues
    - Ensure all CI checks pass
-   - CI doesn't run on draft pull requests. Mark the pull request ready for review to run it.
+   - For a pull request from a branch in this repository, CI doesn't run while it's a draft. Mark it ready for review to run CI. Pull requests from forks get CI as described below.
 
 ### CI for pull requests from forks
 
