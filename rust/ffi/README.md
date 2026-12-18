@@ -70,20 +70,36 @@ non-retryable error. Passing NULL options uses the defaults. A `struct_size`
 smaller than the end of `ack_user_data` (128 bytes on 64-bit targets) or above
 4096 bytes is rejected. A larger struct whose extra bytes are not zero is also
 rejected. These errors are non-retryable, and `zerobus_get_default_config`
-returns false for a `struct_size` outside the accepted range.
-A `bool` field that holds a byte other than 0 or 1 fails stream creation with
-a non-retryable error.
+returns false for a `struct_size` outside the accepted range. A struct from an
+older header (at least the minimum) gets defaults for the fields it does not
+cover. A `bool` field that holds a byte other than 0 or 1 fails stream creation
+with a non-retryable error.
+
+`max_ingest_payload_bytes` applies only when `has_max_ingest_payload_bytes` is
+true. It is the largest total encoded record size, in bytes, per ingest call
+for JSON and proto records. Zero is rejected with a non-retryable error. A
+larger ingest call fails with a non-retryable error before any send; the
+`_nowait` calls drop such a record without reporting it. When the flag is
+false, the core default of 10,420,224 bytes applies. A value above the default
+passes this check, but the server rejects a request above 10 MiB.
 
 Zero-initialize `CArrowStreamConfigurationOptions`, set `struct_size`, then use
 `zerobus_arrow_get_default_config` to fill its defaults. The struct follows the
 same size and `bool` rules; its minimum `struct_size` is the end of
-`stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets). Its
-`stream_paused_max_wait_time_ms` value is present only when
+`stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), and an older
+header (at least the minimum) gets defaults for the fields it does not cover.
+Its `stream_paused_max_wait_time_ms` value is present only when
 `has_stream_paused_max_wait_time_ms` is true. `ipc_compression` accepts
-`ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`, and
-`ZEROBUS_ARROW_COMPRESSION_ZSTD`; other values fail stream creation with a
-non-retryable error. Passing NULL options uses the defaults. `CRecord`,
-`CRecordArray`, and `CArrowBatchArray` have fixed layouts and no `struct_size`.
+`ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`,
+`ZEROBUS_ARROW_COMPRESSION_ZSTD`, and `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD`;
+other values fail stream creation with a non-retryable error. `reserved0` must
+be 0; another value fails stream creation with a non-retryable error.
+`dictionary_handling` accepts `ZEROBUS_ARROW_DICTIONARY_HYDRATE` (the default),
+`ZEROBUS_ARROW_DICTIONARY_RESEND`, and `ZEROBUS_ARROW_DICTIONARY_DELTA`. Zerobus
+does not support Arrow dictionaries yet; Resend or Delta with dictionary-encoded
+columns fails stream creation with `ZEROBUS_ERROR_INVALID_SCHEMA`. Passing NULL
+options uses the defaults. `CRecord`, `CRecordArray`, and `CArrowBatchArray`
+have fixed layouts and no `struct_size`.
 
 ## Cross-compilation
 

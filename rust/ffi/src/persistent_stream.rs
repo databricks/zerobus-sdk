@@ -118,6 +118,10 @@ fn apply_persistent_options<'a>(
         } else {
             None
         });
+    let builder = match c.max_ingest_payload_bytes_usize()? {
+        Some(bytes) => builder.max_ingest_payload_bytes(bytes),
+        None => builder,
+    };
 
     if c.ack_on_ack.is_some() || c.ack_on_error.is_some() {
         let callback = CallbackAckCallback::new(c.ack_on_ack, c.ack_on_error, c.ack_user_data);

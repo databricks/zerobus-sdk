@@ -296,12 +296,14 @@ pub const ZEROBUS_RECORD_TYPE_JSON: i32 = 2;
 ///
 /// Zero-initialize the struct (`= {0}`), set `struct_size` to
 /// `sizeof(CStreamConfigurationOptions)`, then call `zerobus_get_default_config`
-/// before changing fields. New fields are only appended. A library reads the
-/// first `struct_size` bytes. A `struct_size` smaller than the end of
+/// before changing fields. New fields are only appended. An appended field
+/// must start at or after the previous `sizeof`. A library reads the first
+/// `struct_size` bytes. A `struct_size` smaller than the end of
 /// `ack_user_data` (128 bytes on 64-bit targets), above 4096 bytes, or a larger
 /// struct with non-zero bytes this library does not know, makes stream
-/// creation fail with a non-retryable error. Every `bool` field must hold 0
-/// or 1.
+/// creation fail with a non-retryable error. A struct from an older header (at
+/// least the minimum) gets defaults for the fields it does not cover. Every
+/// `bool` field must hold 0 or 1.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CStreamConfigurationOptions {
@@ -352,11 +354,26 @@ pub struct CStreamConfigurationOptions {
         ),
     >,
     pub ack_user_data: *mut std::ffi::c_void,
+    /// When false, the core default `max_ingest_payload_bytes` applies (10,420,224 bytes).
+    pub has_max_ingest_payload_bytes: bool,
+    /// Maximum total encoded record bytes per ingest call, for JSON and proto
+    /// records. Must be at least 1 when `has_max_ingest_payload_bytes` is true.
+    /// A larger ingest call fails with a non-retryable error before any send;
+    /// the `_nowait` calls drop such a record without reporting it. A value
+    /// above the default passes this check, but the server rejects a request
+    /// above 10 MiB.
+    pub max_ingest_payload_bytes: u64,
 }
 
 // Safety: this POD struct only carries scalars, function pointers, and an
 // opaque user_data pointer whose synchronization remains the caller's contract.
 unsafe impl Send for CStreamConfigurationOptions {}
+
+// The new bool must sit right after the original layout, not in its tail padding.
+const _: () = assert!(
+    std::mem::offset_of!(CStreamConfigurationOptions, has_max_ingest_payload_bytes)
+        == STREAM_CONFIGURATION_OPTIONS_MIN_SIZE
+);
 
 // Helper to convert C string to Rust String
 pub(crate) unsafe fn c_str_to_string(c_str: *const c_char) -> Result<String, &'static str> {
@@ -391,14 +408,22 @@ pub(crate) const STREAM_CONFIGURATION_OPTIONS_MIN_SIZE: usize =
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(STREAM_CONFIGURATION_OPTIONS_MIN_SIZE == 128);
 
-/// End of the last `CStreamConfigurationOptions` field this library writes;
-/// today the same value as the minimum. When appending a field, raise this
-/// (not the minimum), give the new field a default in
-/// `default_stream_configuration_options`, which fills fields a smaller
-/// caller struct does not cover, and add a new `bool` field to the
-/// `bool_fields` list in `read_stream_configuration_options`.
+/// End of the last `CStreamConfigurationOptions` field this library writes.
+/// When appending a field, raise this to its end (not the minimum). Give the
+/// new field a default in `default_stream_configuration_options`, which fills
+/// fields a smaller caller struct does not cover. A new `bool` field also goes
+/// in the `bool_fields` list in `read_stream_configuration_options`. An
+/// appended field must start at or after the previous `sizeof`, and the struct
+/// must not end in tail padding (add an explicit reserved field instead), so
+/// `struct_size` tells the layouts apart.
 pub(crate) const STREAM_CONFIGURATION_OPTIONS_FIELDS_END: usize =
-    STREAM_CONFIGURATION_OPTIONS_MIN_SIZE;
+    std::mem::offset_of!(CStreamConfigurationOptions, max_ingest_payload_bytes)
+        + std::mem::size_of::<u64>();
+
+// The struct ends at its last field, with no tail padding.
+const _: () = assert!(
+    std::mem::size_of::<CStreamConfigurationOptions>() == STREAM_CONFIGURATION_OPTIONS_FIELDS_END
+);
 
 /// Returns the default stream options that `zerobus_get_default_config` writes.
 pub(crate) fn default_stream_configuration_options() -> CStreamConfigurationOptions {
@@ -420,6 +445,8 @@ pub(crate) fn default_stream_configuration_options() -> CStreamConfigurationOpti
         ack_on_ack: None,
         ack_on_error: None,
         ack_user_data: ptr::null_mut(),
+        has_max_ingest_payload_bytes: false,
+        max_ingest_payload_bytes: defaults::MAX_INGEST_PAYLOAD_BYTES as u64,
     }
 }
 
@@ -433,6 +460,28 @@ impl CStreamConfigurationOptions {
                 usize::MAX
             ))
         })
+    }
+
+    /// Returns `max_ingest_payload_bytes` as the core's `usize` when set, or
+    /// `None` to keep the core default.
+    pub(crate) fn max_ingest_payload_bytes_usize(&self) -> ZerobusResult<Option<usize>> {
+        if !self.has_max_ingest_payload_bytes {
+            return Ok(None);
+        }
+        if self.max_ingest_payload_bytes == 0 {
+            return Err(ZerobusError::InvalidArgument(
+                "max_ingest_payload_bytes must be at least 1".to_string(),
+            ));
+        }
+        usize::try_from(self.max_ingest_payload_bytes)
+            .map(Some)
+            .map_err(|_| {
+                ZerobusError::InvalidArgument(format!(
+                    "max_ingest_payload_bytes {} exceeds the maximum {}",
+                    self.max_ingest_payload_bytes,
+                    usize::MAX
+                ))
+            })
     }
 }
 
@@ -467,6 +516,10 @@ pub(crate) unsafe fn read_stream_configuration_options(
             (
                 offset_of!(CStreamConfigurationOptions, has_callback_max_wait_time_ms),
                 "has_callback_max_wait_time_ms",
+            ),
+            (
+                offset_of!(CStreamConfigurationOptions, has_max_ingest_payload_bytes),
+                "has_max_ingest_payload_bytes",
             ),
         ],
     )

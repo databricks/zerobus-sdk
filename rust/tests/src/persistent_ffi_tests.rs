@@ -21,6 +21,7 @@ use zerobus_ffi::{
     zerobus_sdk_create_persistent_stream,
     zerobus_sdk_create_persistent_stream_with_headers_provider, zerobus_sdk_free, CHeaders,
     CResult, CStreamConfigurationOptions, CZerobusPersistentStream, CZerobusSdk,
+    ZEROBUS_ERROR_INVALID_ARGUMENT,
 };
 use zerobus_test_support::grpc::{start_mock_server, MockZerobusServer};
 
@@ -263,6 +264,50 @@ fn resume_keeps_id_and_continues_at_watermark_plus_one() {
     flush(resumed);
     close_and_free(resumed);
     assert_eq!(env.committed_offset(&stream_id), Some(1));
+}
+
+#[test]
+fn max_ingest_payload_bytes_limits_ingest() {
+    let env = Env::new();
+    let mut opts = options(RECORD_TYPE_JSON);
+    opts.has_max_ingest_payload_bytes = true;
+    opts.max_ingest_payload_bytes = 16;
+    let mut result = new_result();
+    let stream = env.create(&opts, None, ptr::null(), &mut result);
+    assert!(!stream.is_null(), "create: {:?}", take_error(&mut result));
+    let stream_id = env.stream_id(stream);
+
+    let too_large = CString::new(r#"{"id":1234567890}"#).unwrap();
+    assert_eq!(too_large.as_bytes().len(), 17);
+    let mut ingest_result = new_result();
+    let offset = zerobus_persistent_stream_ingest_json_record(
+        stream,
+        too_large.as_ptr(),
+        &mut ingest_result,
+    );
+    let (success, retryable, code) = (
+        ingest_result.success,
+        ingest_result.is_retryable,
+        ingest_result.error_code,
+    );
+    let message = take_error(&mut ingest_result).unwrap_or_default();
+    assert_eq!(offset, -1);
+    assert_eq!(
+        (success, retryable, code),
+        (false, false, ZEROBUS_ERROR_INVALID_ARGUMENT)
+    );
+    assert!(
+        message.contains(
+            "Ingest payload too large: 17 bytes exceeds the configured limit of 16 bytes"
+        ),
+        "{message}"
+    );
+
+    // The rejected call queued nothing, so the 16-byte record gets offset 0.
+    assert_eq!(ingest_json(stream, r#"{"id":123456789}"#), 0);
+    flush(stream);
+    close_and_free(stream);
+    assert_eq!(env.committed_offset(&stream_id), Some(0));
 }
 
 #[test]

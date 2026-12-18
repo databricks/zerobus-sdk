@@ -189,24 +189,24 @@
   `int32_t error_code;` and `int32_t grpc_code;` after `is_retryable`; async
   callback results use the new layout.
 
-- `CStreamConfigurationOptions` starts with a new `uintptr_t struct_size`
-  field, so a newer header can append fields without breaking an older
-  library. A `struct_size` smaller than the end of `ack_user_data` (128 bytes
-  on 64-bit targets) or above 4096 bytes, or a larger struct whose bytes past
-  the current layout are not zero, fails stream creation with a non-retryable
-  error. `zerobus_get_default_config` now takes a
-  `CStreamConfigurationOptions*`, writes only the first `struct_size` bytes,
-  and returns `false` without writing for NULL or a `struct_size` outside the
-  accepted range. `max_inflight_requests` is
-  now `uint64_t`. A `bool` field holding a byte other than 0 or 1 fails
-  stream creation. An unknown `record_type` still fails stream creation;
-  the error now names the value and the accepted
-  `ZEROBUS_RECORD_TYPE_PROTO` and `ZEROBUS_RECORD_TYPE_JSON` constants.
-  Migration: zero-initialize the struct (`= {0}`), set
+- `CStreamConfigurationOptions` starts with a new `uintptr_t struct_size` field,
+  so a newer header can append fields without breaking an older library. A
+  `struct_size` smaller than the end of `ack_user_data` (128 bytes on 64-bit
+  targets) or above 4096 bytes, or a larger struct whose bytes past the known
+  layout are not zero, fails stream creation with a non-retryable error. A
+  struct from an older header (at least the minimum) gets defaults for the
+  fields it does not cover. `zerobus_get_default_config` now takes a
+  `CStreamConfigurationOptions*`, writes only the first `struct_size` bytes, and
+  returns `false` without writing for NULL or a `struct_size` outside the
+  accepted range. `max_inflight_requests` is now `uint64_t`. A `bool` field
+  holding a byte other than 0 or 1 fails stream creation. An unknown
+  `record_type` still fails stream creation; the error now names the value and
+  the accepted `ZEROBUS_RECORD_TYPE_PROTO` and `ZEROBUS_RECORD_TYPE_JSON`
+  constants. Migration: zero-initialize the struct (`= {0}`), set
   `options.struct_size = sizeof(options)`, and call
-  `zerobus_get_default_config(&options)` instead of assigning its return
-  value; declare `max_inflight_requests` as `uint64_t` in mirrored structs;
-  pass a `ZEROBUS_RECORD_TYPE_*` value.
+  `zerobus_get_default_config(&options)` instead of assigning its return value;
+  declare `max_inflight_requests` as `uint64_t` in mirrored structs; pass a
+  `ZEROBUS_RECORD_TYPE_*` value.
 - `CArrowStreamConfigurationOptions` starts with a new `uintptr_t struct_size`
   field. A `struct_size` smaller than the end of
   `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), above 4096
@@ -218,8 +218,7 @@
   bytes, and returns `false` for NULL or a `struct_size` smaller than that
   minimum or above 4096 bytes.
   `max_inflight_batches` is now `uint64_t`; `ipc_compression` accepts only
-  `ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`,
-  or `ZEROBUS_ARROW_COMPRESSION_ZSTD`. Unknown compression values are rejected
+  the `ZEROBUS_ARROW_COMPRESSION_*` values. Unknown compression values are rejected
   instead of falling back to uncompressed. The `-1` sentinel for
   `stream_paused_max_wait_time_ms` is replaced by
   `has_stream_paused_max_wait_time_ms` and a `uint64_t` value. Migration:
@@ -263,3 +262,22 @@
 - Added `ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`
   and `ZEROBUS_ARROW_COMPRESSION_ZSTD`, the accepted values of
   `CArrowStreamConfigurationOptions.ipc_compression`.
+- Added the payload limit to `CStreamConfigurationOptions`: the new
+  `has_max_ingest_payload_bytes` flag and `max_ingest_payload_bytes` value, appended
+  at the end. The value is the largest total encoded record size per ingest call, in
+  bytes, for JSON and proto records. It applies only when the flag is true; zero is
+  rejected with a non-retryable error. A larger ingest call fails with a
+  non-retryable error before any send; the `_nowait` calls drop such a record
+  without reporting it. When the flag is false, the core default of 10,420,224
+  bytes applies. A value above the default passes this check, but the server
+  rejects a request above 10 MiB.
+- Added `ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD` (2), which compresses each whole gRPC
+  request message with zstd. It is accepted by `ipc_compression`.
+- Added `dictionary_handling` to `CArrowStreamConfigurationOptions` with
+  `ZEROBUS_ARROW_DICTIONARY_HYDRATE`, `ZEROBUS_ARROW_DICTIONARY_RESEND`, and
+  `ZEROBUS_ARROW_DICTIONARY_DELTA`. The default is Hydrate. Zerobus does not
+  support Arrow dictionaries yet; Resend or Delta with dictionary-encoded
+  columns fails stream creation with `ZEROBUS_ERROR_INVALID_SCHEMA`. The
+  `uint32_t reserved0` field after it must be 0; another value fails stream
+  creation with a non-retryable error. The struct ends at `reserved0`, with no
+  tail padding.
