@@ -154,9 +154,15 @@ pub struct ZerobusStream {
     dynamic_message_descriptor: Option<MessageDescriptor>,
 }
 
+/// Task handles and the cached shutdown outcome, guarded by a close-only mutex.
+/// Close takes this lock; ingest does not.
 struct CloseTasks {
+    /// Supervisor task that manages the stream lifecycle such as stream creation, recovery, etc.
+    /// It orchestrates the receiver and sender tasks.
     supervisor_task: tokio::task::JoinHandle<ZerobusResult<()>>,
+    /// Cached outcome of the bounded supervisor shutdown attempt.
     supervisor_shutdown_result: Option<ZerobusResult<()>>,
+    /// Callback handler task that executes callbacks in a separate thread.
     callback_handler_task: Option<tokio::task::JoinHandle<()>>,
 }
 
