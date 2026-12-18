@@ -1680,11 +1680,12 @@ struct CArrowStream *zerobus_sdk_recreate_arrow_stream(struct CZerobusSdk *sdk,
  *
  * The source must be closed. An open source fails in the callback with
  * non-retryable `ZEROBUS_ERROR_INVALID_STATE`. A source that imported C Data is
- * rejected with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not race
- * scheduling with source ingestion or free. After this call returns, the caller
- * may free the source at any time, including in the callback; the pending
- * recreate keeps its own reference. On success the caller owns the new stream
- * and frees it with `zerobus_arrow_stream_free`.
+ * rejected with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not ingest
+ * into the source until the callback runs. Do not race scheduling with source
+ * free. After this call returns, the caller may free the source at any time,
+ * including in the callback; the pending recreate keeps its own reference. On
+ * success the caller owns the new stream and frees it with
+ * `zerobus_arrow_stream_free`.
  * The new stream uses the source's table, options, and auth callback with its
  * `user_data`; `free_user_data` runs after the last of these streams is freed.
  * After success, recover from the new stream; recreating from the same source
