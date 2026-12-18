@@ -678,6 +678,9 @@ non-negative and are truncated to whole milliseconds. A positive value below
 one millisecond becomes zero. Zero gives creation, recovery, ack, or flush no
 time to wait. An operation that completes without waiting can still succeed.
 
+Stream creation throws `ArgumentOutOfRangeException` at the call for a negative
+value, and on a 32-bit process for `MaxInflightRequests` above 4,294,967,295.
+
 Typed factories set `RecordType` automatically. You only need to set it manually when using
 the untyped `CreateStream` with `StreamAuth` or the
 `CreateStreamWithPersonalAccessToken` API.

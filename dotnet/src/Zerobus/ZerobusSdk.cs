@@ -102,6 +102,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <exception cref="ArgumentNullException">A required argument or the table name is null.</exception>
     /// <exception cref="ArgumentException">The table properties or descriptor are invalid.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range.</exception>
     /// <example>
     /// Replacement:
     /// <code>
@@ -135,6 +136,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     [Obsolete("Use CreateStreamAsync(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public Task<ZerobusStream> CreateStreamAsync(
         TableProperties tableProperties,
@@ -163,6 +165,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="clientSecret">OAuth 2.0 client secret.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <returns>A new <see cref="JsonZerobusStream"/> ready for JSON ingestion.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range.</exception>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateJsonStream(string, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
     /// <exception cref="ZerobusException">The stream cannot be created.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
@@ -195,6 +198,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     [Obsolete("Use CreateJsonStreamAsync(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public Task<JsonZerobusStream> CreateJsonStreamAsync(
         string tableName,
@@ -229,6 +233,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="clientSecret">OAuth 2.0 client secret.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <returns>A new <see cref="ProtoZerobusStream"/> ready for protobuf ingestion.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range.</exception>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateProtoStream(string, byte[], StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
     /// <exception cref="ZerobusException">The stream cannot be created.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
@@ -265,6 +270,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     [Obsolete("Use CreateProtoStreamAsync(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public Task<ProtoZerobusStream> CreateProtoStreamAsync(
         string tableName,
@@ -348,6 +354,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <exception cref="ArgumentNullException">A required argument or the table name is null.</exception>
     /// <exception cref="ArgumentException">The table properties or descriptor are invalid.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range.</exception>
     /// <example>
     /// Replacement:
     /// <code>
@@ -380,6 +387,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     [Obsolete("Use CreateStreamAsync(..., StreamAuth.Headers(provider)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public Task<ZerobusStream> CreateStreamWithHeadersProviderAsync(
         TableProperties tableProperties,
@@ -402,6 +410,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="headersProvider">Custom authentication headers provider.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <returns>A new <see cref="JsonZerobusStream"/> ready for JSON ingestion.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range.</exception>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateJsonStream(string, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
     /// <exception cref="ZerobusException">The stream cannot be created.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
@@ -431,6 +440,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     [Obsolete("Use CreateJsonStreamAsync(..., StreamAuth.Headers(provider)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public Task<JsonZerobusStream> CreateJsonStreamWithHeadersProviderAsync(
         string tableName,
@@ -458,6 +468,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="headersProvider">Custom authentication headers provider.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <returns>A new <see cref="ProtoZerobusStream"/> ready for protobuf ingestion.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range.</exception>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateProtoStream(string, byte[], StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
     /// <exception cref="ZerobusException">The stream cannot be created.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
@@ -491,6 +502,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     [Obsolete("Use CreateProtoStreamAsync(..., StreamAuth.Headers(provider)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public Task<ProtoZerobusStream> CreateProtoStreamWithHeadersProviderAsync(
         string tableName,
@@ -626,6 +638,9 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ZerobusException">
     /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
     /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A value in <paramref name="options"/> is out of range.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <example>
     /// <code>
@@ -674,6 +689,10 @@ public sealed class ZerobusSdk : IDisposable
     /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
     /// The returned task reports this error.
     /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A value in <paramref name="options"/> is out of range.
+    /// Thrown at the call.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
     public Task<ZerobusStream> CreateStreamWithPersonalAccessTokenAsync(
         TableProperties tableProperties,
@@ -705,6 +724,9 @@ public sealed class ZerobusSdk : IDisposable
     /// </exception>
     /// <exception cref="ZerobusException">
     /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A value in <paramref name="options"/> is out of range.
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <example>
@@ -748,6 +770,10 @@ public sealed class ZerobusSdk : IDisposable
     /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
     /// The returned task reports this error.
     /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A value in <paramref name="options"/> is out of range.
+    /// Thrown at the call.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
     public Task<JsonZerobusStream> CreateJsonStreamWithPersonalAccessTokenAsync(
         string tableName,
@@ -788,6 +814,9 @@ public sealed class ZerobusSdk : IDisposable
     /// </exception>
     /// <exception cref="ZerobusException">
     /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A value in <paramref name="options"/> is out of range.
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <example>
@@ -839,6 +868,10 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ZerobusException">
     /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
     /// The returned task reports this error.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A value in <paramref name="options"/> is out of range.
+    /// Thrown at the call.
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
     public Task<ProtoZerobusStream> CreateProtoStreamWithPersonalAccessTokenAsync(
@@ -920,6 +953,9 @@ public sealed class ZerobusSdk : IDisposable
     /// A JSON stream has a descriptor, or a protobuf stream has no descriptor or an empty one.
     /// The default record type is protobuf.
     /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A value in <paramref name="options"/> is out of range.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <example>
     /// <code>
@@ -975,6 +1011,10 @@ public sealed class ZerobusSdk : IDisposable
     /// The default record type is protobuf.
     /// Thrown at the call.
     /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A value in <paramref name="options"/> is out of range.
+    /// Thrown at the call.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
     public Task<ZerobusStream> CreateStreamAsync(
         TableProperties tableProperties,
@@ -1003,6 +1043,9 @@ public sealed class ZerobusSdk : IDisposable
     /// </exception>
     /// <exception cref="ArgumentNullException">
     /// <paramref name="tableName"/> or <paramref name="auth"/> is null.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A value in <paramref name="options"/> is out of range.
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     public JsonZerobusStream CreateJsonStream(
@@ -1038,6 +1081,10 @@ public sealed class ZerobusSdk : IDisposable
     /// </exception>
     /// <exception cref="ArgumentNullException">
     /// <paramref name="tableName"/> or <paramref name="auth"/> is null.
+    /// Thrown at the call.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A value in <paramref name="options"/> is out of range.
     /// Thrown at the call.
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
@@ -1077,6 +1124,9 @@ public sealed class ZerobusSdk : IDisposable
     /// <paramref name="auth"/> is null.
     /// </exception>
     /// <exception cref="ArgumentException">The descriptor is empty.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A value in <paramref name="options"/> is out of range.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     public ProtoZerobusStream CreateProtoStream(
         string tableName,
@@ -1118,6 +1168,10 @@ public sealed class ZerobusSdk : IDisposable
     /// Thrown at the call.
     /// </exception>
     /// <exception cref="ArgumentException">The descriptor is empty. Thrown at the call.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// A value in <paramref name="options"/> is out of range.
+    /// Thrown at the call.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
     public Task<ProtoZerobusStream> CreateProtoStreamAsync(
         string tableName,
