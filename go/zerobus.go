@@ -170,6 +170,11 @@ type ZerobusStream struct {
 // false once Close has started; then the caller must not use the pointer and
 // must not call leave. Otherwise the caller must call leave (defer it).
 func (st *ZerobusStream) enter() (ptr unsafe.Pointer, ok bool) {
+	// Fail fast once Close has started: a call must not wait in RLock behind
+	// Close's pending write lock. Check again under the lock.
+	if st.closed.Load() {
+		return nil, false
+	}
 	st.mu.RLock()
 	if st.closed.Load() {
 		st.mu.RUnlock()
