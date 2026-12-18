@@ -538,10 +538,10 @@ internal static class NativeInterop
         // Pin all record buffers and collect pointers.
         // Use stackalloc for small batches, heap array for large ones.
         var handles = new GCHandle[records.Length];
-        var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc IntPtr[records.Length]
             : new IntPtr[records.Length];
-        var lens = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var lens = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc nuint[records.Length]
             : new nuint[records.Length];
 
@@ -549,9 +549,10 @@ internal static class NativeInterop
         {
             for (var i = 0; i < records.Length; i++)
             {
-                handles[i] = GCHandle.Alloc(records[i], GCHandleType.Pinned);
+                var record = records[i] ?? throw new ArgumentException("Records cannot contain null entries.", nameof(records));
+                handles[i] = GCHandle.Alloc(record, GCHandleType.Pinned);
                 ptrs[i] = handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)records[i].Length;
+                lens[i] = (nuint)record.Length;
             }
 
             fixed (IntPtr* pointers = ptrs)
@@ -602,22 +603,23 @@ internal static class NativeInterop
         {
             unsafe { ApplyResult(tcs, (CResult*)result, offset == -2 ? -1 : offset); }
         });
-        var callbackHandle = GCHandle.Alloc(callback);
 
-        var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc IntPtr[records.Length]
             : new IntPtr[records.Length];
-        var lens = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var lens = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc nuint[records.Length]
             : new nuint[records.Length];
 
+        var callbackHandle = GCHandle.Alloc(callback);
         try
         {
             for (var i = 0; i < records.Length; i++)
             {
-                handles[i] = GCHandle.Alloc(records[i], GCHandleType.Pinned);
+                var record = records[i] ?? throw new ArgumentException("Records cannot contain null entries.", nameof(records));
+                handles[i] = GCHandle.Alloc(record, GCHandleType.Pinned);
                 ptrs[i] = handles[i].AddrOfPinnedObject();
-                lens[i] = (nuint)records[i].Length;
+                lens[i] = (nuint)record.Length;
             }
 
             unsafe
@@ -641,6 +643,11 @@ internal static class NativeInterop
                     }
                 }
             }
+        }
+        catch
+        {
+            callbackHandle.Free();
+            throw;
         }
         finally
         {
@@ -676,7 +683,7 @@ internal static class NativeInterop
         // Encode each string as null-terminated UTF-8 and pin.
         // Use stackalloc for small batches, heap array for large ones.
         var handles = new GCHandle[records.Length];
-        var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc IntPtr[records.Length]
             : new IntPtr[records.Length];
 
@@ -685,9 +692,10 @@ internal static class NativeInterop
             for (var i = 0; i < records.Length; i++)
             {
                 // Encode with null terminator
-                var byteCount = Encoding.UTF8.GetByteCount(records[i]);
+                var record = records[i] ?? throw new ArgumentException("Records cannot contain null entries.", nameof(records));
+                var byteCount = Encoding.UTF8.GetByteCount(record);
                 var utf8 = new byte[byteCount + 1];
-                Encoding.UTF8.GetBytes(records[i], utf8);
+                Encoding.UTF8.GetBytes(record, utf8);
                 handles[i] = GCHandle.Alloc(utf8, GCHandleType.Pinned);
                 ptrs[i] = handles[i].AddrOfPinnedObject();
             }
@@ -738,19 +746,20 @@ internal static class NativeInterop
         {
             unsafe { ApplyResult(tcs, (CResult*)result, offset == -2 ? -1 : offset); }
         });
-        var callbackHandle = GCHandle.Alloc(callback);
 
-        var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc IntPtr[records.Length]
             : new IntPtr[records.Length];
 
+        var callbackHandle = GCHandle.Alloc(callback);
         try
         {
             for (var i = 0; i < records.Length; i++)
             {
-                var byteCount = Encoding.UTF8.GetByteCount(records[i]);
+                var record = records[i] ?? throw new ArgumentException("Records cannot contain null entries.", nameof(records));
+                var byteCount = Encoding.UTF8.GetByteCount(record);
                 var utf8 = new byte[byteCount + 1];
-                Encoding.UTF8.GetBytes(records[i], utf8);
+                Encoding.UTF8.GetBytes(record, utf8);
                 handles[i] = GCHandle.Alloc(utf8, GCHandleType.Pinned);
                 ptrs[i] = handles[i].AddrOfPinnedObject();
             }
@@ -774,6 +783,11 @@ internal static class NativeInterop
                     }
                 }
             }
+        }
+        catch
+        {
+            callbackHandle.Free();
+            throw;
         }
         finally
         {
@@ -907,10 +921,10 @@ internal static class NativeInterop
         // Pin all record buffers and collect pointers.
         // Use stackalloc for small batches, heap array for large ones.
         var handles = new GCHandle[records.Length];
-        var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc IntPtr[records.Length]
             : new IntPtr[records.Length];
-        var lens = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var lens = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc nuint[records.Length]
             : new nuint[records.Length];
 
@@ -974,10 +988,10 @@ internal static class NativeInterop
             unsafe { ApplyResult(tcs, (CResult*)result, offset == -2 ? -1 : offset); }
         });
 
-        var ptrs = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var ptrs = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc IntPtr[records.Length]
             : new IntPtr[records.Length];
-        var lens = records.Length * IntPtr.Size <= StackAllocThresholdBytes
+        var lens = records.Length <= StackAllocThresholdBytes / IntPtr.Size
             ? stackalloc nuint[records.Length]
             : new nuint[records.Length];
         var callbackHandle = GCHandle.Alloc(callback);

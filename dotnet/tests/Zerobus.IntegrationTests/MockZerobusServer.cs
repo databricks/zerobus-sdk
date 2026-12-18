@@ -389,6 +389,9 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
                         await Task.Delay(TimeSpan.FromMilliseconds(mockResp.DelayMs));
                     }
 
+                    if (mockResp.WaitForSignal is not null)
+                        await mockResp.WaitForSignal;
+
                     await responseStream.WriteAsync(new EphemeralStreamResponse
                     {
                         IngestRecordResponse = new IngestRecordResponse

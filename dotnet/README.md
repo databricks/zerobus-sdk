@@ -467,7 +467,14 @@ catch (ZerobusException)
 readable for recovery (`GetUnackedRecords`, `RecreateStream`).
 If you call `RecreateStream(stream)`, the original stream object is disposed and
 no longer usable.
-`Dispose()` frees native resources and should be called when recovery work is done.
+Closing stops new ingests immediately. Operations already in progress finish before
+the native close begins. Concurrent callers of `Close()` and `CloseAsync()` share
+the result, including a flush error if the stream failed with records pending.
+
+In 1.0, `Dispose()` and `DisposeAsync()` log close failures and free native
+resources. They preserve exceptions from inside a `using` block. If your application
+needs to detect failure or recover records, call `Close()` or `CloseAsync()`
+explicitly before leaving the block.
 `using` calls `Dispose()` automatically.
 
 ```csharp

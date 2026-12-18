@@ -329,14 +329,7 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
             startGate.Wait();
             await Task.Delay(20);
 
-            try
-            {
-                stream.Dispose();
-            }
-            catch (ZerobusException)
-            {
-                // Dispose may surface close failure when racing with active ingesters.
-            }
+            stream.Dispose();
         });
 
         startGate.Set();

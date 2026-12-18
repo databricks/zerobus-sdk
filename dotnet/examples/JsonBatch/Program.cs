@@ -46,4 +46,6 @@ Console.WriteLine($"Queued batch of {batchRecords.Length} records");
 
 // Wait once for the entire batch to be acknowledged.
 stream.Flush();
+// Explicit close reports errors before the using declaration frees the stream.
+stream.Close();
 Console.WriteLine("Batch successfully acknowledged!");

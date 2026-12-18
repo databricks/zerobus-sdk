@@ -171,11 +171,8 @@ public class RecreateLifetimeIntegrationTests : IntegrationTestBase
             GC.Collect();
             Assert.That(provider.IsAlive, Is.True, "The native candidate must own its provider before transfer");
             using var source = new ZerobusStream(IntPtr.Zero);
-            var lifetimeLock = (ReaderWriterLockSlim)typeof(ZerobusStream).GetField(
-                "_lifetimeLock", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(source)!;
-            lifetimeLock.Dispose();
             transferred = true;
-            Assert.Throws<ObjectDisposedException>(() => source.CompleteRecreate(candidate));
+            Assert.ThrowsAsync<ObjectDisposedException>(async () => await source.CompleteRecreateAsync(candidate));
         }
         finally
         {
