@@ -39,10 +39,7 @@ pub fn arrow_stream_has_ingested_c_data(stream: &crate::ZerobusArrowStream) -> b
     stream.has_ingested_c_data()
 }
 
-/// Validates and decodes an IPC batch for a native binding.
-///
-/// The decoded batch owns its buffers; the caller's slice is only read during
-/// this call and can be released afterwards.
+/// Validates and decodes an IPC batch; the decoded batch owns its buffers.
 #[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]
 #[allow(clippy::result_large_err)]
@@ -64,8 +61,8 @@ pub async fn ingest_arrow_ipc_batch_slice(
     stream.ingest_ipc_batch_slice(bytes).await
 }
 
-/// Queues a batch the caller already validated against the stream's schema.
-/// Still checks admission and reserves capacity before queueing.
+/// Queues a batch already validated against the stream's schema; still checks
+/// admission and reserves capacity.
 #[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]
 #[allow(clippy::result_large_err)]

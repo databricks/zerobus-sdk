@@ -1208,12 +1208,11 @@ pub(crate) fn spawn_arrow_offset(
 /// Schedules ingestion of an Arrow IPC stream containing one record batch.
 ///
 /// Decodes `ipc_bytes` before returning; the decoded batch owns its buffers, so
-/// the caller's bytes can be released once the call returns. Invalid result size,
-/// null stream or bytes, empty bytes, malformed IPC, schema mismatch, empty batch,
+/// the caller can release its bytes after the call. Invalid result size, null
+/// stream or bytes, empty bytes, malformed IPC, schema mismatch, empty batch,
 /// or a scheduling panic returns false without a callback. An invalid result size
 /// is not written. Later ingest errors arrive in the callback. On success, the
-/// callback runs once on an SDK runtime thread, possibly before return. The callback
-/// must be non-NULL; a null callback is caller undefined behavior. `user_data`
+/// callback runs once on an SDK runtime thread, possibly before return. `user_data`
 /// must remain valid until the callback returns.
 /// `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
 /// the decoded batch while waiting for capacity. Bound the scheduling window, for example

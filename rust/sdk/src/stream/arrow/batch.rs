@@ -225,10 +225,8 @@ pub(super) fn rebuild_pending_for_replay(
     (replay, cumulative_records)
 }
 
-/// Deserialises Arrow IPC stream bytes into a [`RecordBatch`].
-///
-/// The decoded batch owns its buffers; it never borrows `bytes`, so the input
-/// can be released as soon as this returns.
+/// Deserialises Arrow IPC stream bytes into a [`RecordBatch`]; the decoded batch
+/// owns its buffers.
 #[allow(clippy::result_large_err)]
 pub(super) fn materialize_ipc(bytes: &[u8]) -> ZerobusResult<RecordBatch> {
     let mut reader = StreamReader::try_new(Cursor::new(bytes), None).map_err(|e| {
