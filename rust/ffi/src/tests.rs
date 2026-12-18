@@ -5762,8 +5762,8 @@ fn bad_result_size_still_releases_callback_user_data() {
 mod stream_auth {
     use super::*;
     use crate::common::{
-        read_stream_auth, MAX_STRUCT_SIZE, NULL_STREAM_AUTH, STREAM_AUTH_TOO_LARGE,
-        STREAM_AUTH_TOO_SMALL, STREAM_AUTH_UNKNOWN_FIELDS,
+        read_stream_auth, C_STREAM_AUTH_MIN_SIZE, MAX_STRUCT_SIZE, NULL_STREAM_AUTH,
+        STREAM_AUTH_TOO_LARGE, STREAM_AUTH_TOO_SMALL, STREAM_AUTH_UNKNOWN_FIELDS,
     };
     use crate::{
         zerobus_sdk_create_stream_with_auth, zerobus_sdk_create_stream_with_auth_async,
@@ -5803,6 +5803,7 @@ mod stream_auth {
         let auth = full_auth();
         let known = std::mem::size_of::<CStreamAuth>();
         let rows = [
+            (C_STREAM_AUTH_MIN_SIZE, "the minimum accepted size"),
             (known, "the current size"),
             (known + 16, "the current size plus a zero tail"),
             (4096, "the maximum size"),
@@ -5833,7 +5834,11 @@ mod stream_auth {
                     read.idp_token_callback.is_some(),
                     end_of!(idp_token_callback),
                 ),
-                ("cache_identity", !read.cache_identity.is_null(), known),
+                (
+                    "cache_identity",
+                    !read.cache_identity.is_null(),
+                    end_of!(cache_identity),
+                ),
             ];
             for (field, kept, first_size) in later_fields {
                 assert_eq!(kept, struct_size >= first_size, "{name}: {field}");
@@ -5869,7 +5874,7 @@ mod stream_auth {
             (end_of!(free_user_data), None, STREAM_AUTH_TOO_SMALL),
             (end_of!(client_secret), None, STREAM_AUTH_TOO_SMALL),
             (end_of!(token), None, STREAM_AUTH_TOO_SMALL),
-            (known - 1, None, STREAM_AUTH_TOO_SMALL),
+            (C_STREAM_AUTH_MIN_SIZE - 1, None, STREAM_AUTH_TOO_SMALL),
             (4097, None, STREAM_AUTH_TOO_LARGE),
             (known + 16, Some((known + 9, 1)), STREAM_AUTH_UNKNOWN_FIELDS),
             (4096, Some((4095, 1)), STREAM_AUTH_UNKNOWN_FIELDS),
@@ -6264,8 +6269,13 @@ mod stream_auth {
         let fixture = Fixture::new();
         let known_size = std::mem::size_of::<CStreamAuth>();
         let rows = [
-            (end_of!(free_user_data), None, 0, "old minimum"),
-            (known_size - 1, None, 0, "below minimum"),
+            (end_of!(free_user_data), None, 0, "before user_data"),
+            (
+                C_STREAM_AUTH_MIN_SIZE - 1,
+                None,
+                0,
+                "one byte below minimum",
+            ),
             (known_size + 16, Some(known_size + 9), 1, "nonzero tail"),
             (MAX_STRUCT_SIZE + 1, None, 0, "above cap"),
         ];
@@ -6291,8 +6301,11 @@ mod stream_auth {
                     crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
                     "{what}"
                 );
-                let (success, retryable, _) = drain_result(&mut result);
+                let (success, retryable, message) = drain_result(&mut result);
                 assert_eq!((success, retryable), (false, false), "{what}");
+                if struct_size == C_STREAM_AUTH_MIN_SIZE - 1 {
+                    assert_eq!(message, STREAM_AUTH_TOO_SMALL, "{what}");
+                }
                 assert_eq!(frees.load(Ordering::SeqCst), expected_frees, "{what}");
                 if expected_frees == 0 {
                     drop(unsafe { Arc::from_raw(user_data as *const AtomicUsize) });

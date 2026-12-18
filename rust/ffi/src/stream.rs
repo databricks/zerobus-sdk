@@ -121,8 +121,7 @@ impl StreamAuthOwner {
             Err(error) => {
                 if !auth.is_null() {
                     let struct_size = ptr::addr_of!((*auth).struct_size).read_unaligned();
-                    if (std::mem::size_of::<CStreamAuth>()..=MAX_STRUCT_SIZE).contains(&struct_size)
-                    {
+                    if (C_STREAM_AUTH_MIN_SIZE..=MAX_STRUCT_SIZE).contains(&struct_size) {
                         let auth_bytes = auth.cast::<u8>();
                         let user_data = auth_bytes
                             .add(std::mem::offset_of!(CStreamAuth, user_data))

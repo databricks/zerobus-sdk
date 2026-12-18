@@ -153,8 +153,10 @@ one. Only JSON and compiled protobuf records are supported.
 ### Choosing an auth mode
 
 Use `zerobus_sdk_create_stream_with_auth` or its `_async` variant for JSON and
-protobuf streams. Zero-initialize `CStreamAuth`, set `struct_size` to its size,
-and select one kind:
+protobuf streams. Zero-initialize `CStreamAuth`, set `struct_size` to
+`sizeof(CStreamAuth)`, and select one kind. The minimum accepted size is the end
+of `cache_identity` (80 bytes on 64-bit targets). This minimum does not change
+when fields are appended.
 
 | Kind | Fields used | Fields rejected |
 |------|-------------|-----------------|
@@ -170,10 +172,10 @@ share one exchanged token, and two ids never share one. Workload identity
 federation caches by `client_id` instead.
 Never derive it from a pointer, which can be reused. Any kind may supply
 `user_data` and `free_user_data`. If `free_user_data` is set and its
-struct size is between `sizeof(CStreamAuth)` and 4096 inclusive, the FFI calls
-it exactly once, even when a tail or field check rejects the struct.
-A null struct, or one with a size below `sizeof(CStreamAuth)` or above 4096, leaves
-`user_data` with the caller. Without a free hook, the caller keeps `user_data`
+struct size is at least the minimum and at most 4096, the FFI calls it exactly
+once, even when a tail or field check rejects the struct. A null struct, or one
+with a size below the minimum or above 4096, leaves `user_data` with the caller.
+Without a free hook, the caller keeps `user_data`
 valid until its callbacks finish. See `CStreamAuth` in the header for sizes,
 callback lifetime, and threading rules.
 The existing per-auth create functions remain available.
