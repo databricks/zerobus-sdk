@@ -31,3 +31,17 @@ pub fn mark_arrow_stream_c_data_ingested(stream: &crate::ZerobusArrowStream) {
 pub fn arrow_stream_has_ingested_c_data(stream: &crate::ZerobusArrowStream) -> bool {
     stream.has_ingested_c_data()
 }
+
+/// Closes a gRPC stream through a shared reference with the public close semantics.
+/// Overlapping calls run one at a time; a call that waited for a running close returns
+/// that close's result.
+#[doc(hidden)]
+pub async fn close_stream(stream: &crate::ZerobusStream) -> crate::ZerobusResult<()> {
+    stream.close_shared().await
+}
+
+/// Closes an Arrow stream through a shared reference with the public close semantics.
+#[doc(hidden)]
+pub async fn close_arrow_stream(stream: &crate::ZerobusArrowStream) -> crate::ZerobusResult<()> {
+    stream.close_internal().await
+}

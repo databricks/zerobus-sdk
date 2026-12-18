@@ -10,7 +10,7 @@ use databricks_zerobus_ingest_sdk::internal::arrow_c_data::{
     import_c_data_record_batch, FFI_ArrowArray, FFI_ArrowSchema,
 };
 use databricks_zerobus_ingest_sdk::internal::{
-    abort_arrow_stream_and_wait, arrow_stream_has_ingested_c_data,
+    abort_arrow_stream_and_wait, arrow_stream_has_ingested_c_data, close_arrow_stream,
     mark_arrow_stream_c_data_ingested,
 };
 use databricks_zerobus_ingest_sdk::{
@@ -258,15 +258,6 @@ fn validate_arrow_stream_ptr<'a>(
         return Err("Arrow stream pointer is null");
     }
     unsafe { Ok(&*(stream as *const ZerobusArrowStream)) }
-}
-
-fn validate_arrow_stream_ptr_mut<'a>(
-    stream: *mut CArrowStream,
-) -> Result<&'a mut ZerobusArrowStream, &'static str> {
-    if stream.is_null() {
-        return Err("Arrow stream pointer is null");
-    }
-    unsafe { Ok(&mut *(stream as *mut ZerobusArrowStream)) }
 }
 
 // ---- Arrow IPC helpers ----
@@ -964,7 +955,7 @@ pub extern "C" fn zerobus_arrow_stream_close(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
-        let stream_ref = match validate_arrow_stream_ptr_mut(stream) {
+        let stream_ref = match validate_arrow_stream_ptr(stream) {
             Ok(s) => s,
             Err(msg) => {
                 write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
@@ -972,7 +963,8 @@ pub extern "C" fn zerobus_arrow_stream_close(
             }
         };
 
-        let res = RUNTIME.block_on(async { stream_ref.close().await });
+        // A shared reference: other calls on the handle may alias it during close.
+        let res = RUNTIME.block_on(close_arrow_stream(stream_ref));
 
         match res {
             Ok(()) => {

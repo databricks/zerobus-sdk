@@ -22,10 +22,10 @@
 //! | `supervisor.rs`       | Create → spawn → recover loop                      | gRPC-specific      |
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use tracing::instrument;
 
@@ -120,11 +120,11 @@ pub struct ZerobusStream {
     landing_zone: RecordLandingZone,
     /// Map of logical offset to oneshot sender.
     oneshot_map: Arc<tokio::sync::Mutex<OneshotMap>>,
-    /// Supervisor task that manages the stream lifecycle such as stream creation, recovery, etc.
-    /// It orchestrates the receiver and sender tasks.
-    supervisor_task: tokio::task::JoinHandle<Result<(), ZerobusError>>,
-    /// Cached outcome of the bounded supervisor shutdown attempt.
-    supervisor_shutdown_result: Option<ZerobusResult<()>>,
+    /// Serializes close attempts without locking the ingestion path.
+    close_tasks: Mutex<CloseTasks>,
+    /// Counts closes that recorded a result in `CloseTasks::close_result`. Changed only
+    /// under `close_tasks`; a close reads it before locking to tell that it waited.
+    completed_closes: AtomicU64,
     /// The generator of logical offset IDs. Used to generate monotonically increasing offset IDs, even if the stream recovers.
     logical_offset_id_generator: OffsetIdGenerator,
     /// Signal that the stream is caught up to the given offset.
@@ -149,14 +149,26 @@ pub struct ZerobusStream {
     terminal_error: Arc<OnceLock<ZerobusError>>,
     /// Cancellation token to signal receiver and sender tasks to abort. It is sent either when stream is closed or dropped.
     cancellation_token: CancellationToken,
-    /// Callback handler task that executes callbacks in a separate thread.
-    callback_handler_task: Option<tokio::task::JoinHandle<()>>,
     /// Stops the callback handler task. Close cancels it only after the supervisor has shut
     /// down, so acks applied during that shutdown still reach the callback.
     callback_cancellation_token: CancellationToken,
     /// Resolved message descriptor for building dynamic-proto records, supplied by
     /// the builder. `None` for JSON and compiled-proto streams.
     dynamic_message_descriptor: Option<MessageDescriptor>,
+}
+
+/// Task handles and the cached shutdown outcome, guarded by a close-only mutex.
+/// Close takes this lock; ingest does not.
+struct CloseTasks {
+    /// Supervisor task that manages the stream lifecycle such as stream creation, recovery, etc.
+    /// It orchestrates the receiver and sender tasks.
+    supervisor_task: tokio::task::JoinHandle<ZerobusResult<()>>,
+    /// Cached outcome of the bounded supervisor shutdown attempt.
+    supervisor_shutdown_result: Option<ZerobusResult<()>>,
+    /// Callback handler task that executes callbacks in a separate thread.
+    callback_handler_task: Option<tokio::task::JoinHandle<()>>,
+    /// Result of the last close that flushed, returned to closes that waited for it.
+    close_result: Option<ZerobusResult<()>>,
 }
 
 /// Owns tasks spawned while a stream is opening. If the constructor future is
@@ -364,8 +376,13 @@ impl ZerobusStream {
             last_committed_offset: init_info.last_committed_offset,
             landing_zone,
             oneshot_map,
-            supervisor_task,
-            supervisor_shutdown_result: None,
+            close_tasks: Mutex::new(CloseTasks {
+                supervisor_task,
+                supervisor_shutdown_result: None,
+                callback_handler_task,
+                close_result: None,
+            }),
+            completed_closes: AtomicU64::new(0),
             logical_offset_id_generator,
             logical_last_received_offset_id_tx,
             _logical_last_received_offset_id_rx,
@@ -378,7 +395,6 @@ impl ZerobusStream {
             server_error_rx,
             terminal_error,
             cancellation_token,
-            callback_handler_task,
             callback_cancellation_token,
             dynamic_message_descriptor,
         };
@@ -416,8 +432,9 @@ impl Drop for ZerobusStream {
         self.is_closed.store(true, Ordering::Release);
         self.terminal_token.cancel();
         self.cancellation_token.cancel();
-        self.supervisor_task.abort();
-        if let Some(callback_handler_task) = self.callback_handler_task.take() {
+        let tasks = self.close_tasks.get_mut();
+        tasks.supervisor_task.abort();
+        if let Some(callback_handler_task) = tasks.callback_handler_task.take() {
             callback_handler_task.abort();
         }
     }

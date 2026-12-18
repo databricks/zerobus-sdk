@@ -1002,7 +1002,7 @@ impl ZerobusArrowStream {
         self.close_internal().await
     }
 
-    async fn close_internal(&self) -> ZerobusResult<()> {
+    pub(crate) async fn close_internal(&self) -> ZerobusResult<()> {
         info!(
             table_name = %self.table_properties.table_name,
             "Closing Arrow Flight stream"

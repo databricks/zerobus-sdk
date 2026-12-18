@@ -1469,6 +1469,122 @@ mod stream_initialization_and_basic_lifecycle_tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn test_ffi_close_async_keeps_stream_alive_after_free() {
+        use std::ffi::{c_void, CString};
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use zerobus_ffi::{
+            zerobus_sdk_create_stream_with_headers_provider, zerobus_sdk_free,
+            zerobus_stream_close_async, zerobus_stream_free, zerobus_stream_ingest_json_record,
+            CResult,
+        };
+
+        extern "C" fn closed(value: bool, result: *const CResult, user_data: *mut c_void) {
+            let sender =
+                unsafe { Box::from_raw(user_data.cast::<mpsc::Sender<(bool, bool, i32)>>()) };
+            let result = unsafe { &*result };
+            let _ = sender.send((value, result.success, result.error_code));
+        }
+
+        let (mock_server, server_url) = start_mock_server().await.unwrap();
+        let ack_gate = Arc::new(grpc::MockResponseGate::new());
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_close_free".into(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::GatedRecordAck {
+                        ack_up_to_offset: 2,
+                        gate: Arc::clone(&ack_gate),
+                    },
+                ],
+            )
+            .await;
+        tokio::task::spawn_blocking(move || {
+            let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
+                success: false,
+                error_message: std::ptr::null_mut(),
+                is_retryable: false,
+            };
+            let sdk = build_ffi_sdk(&server_url, &mut result).unwrap();
+            let table = CString::new(TABLE_NAME).unwrap();
+            let mut options = crate::utils::ffi_default_config();
+            options.record_type = 2;
+            options.recovery = false;
+            options.flush_timeout_ms = 10_000;
+            let stream = zerobus_sdk_create_stream_with_headers_provider(
+                sdk,
+                table.as_ptr(),
+                std::ptr::null(),
+                0,
+                no_headers,
+                std::ptr::null_mut(),
+                None,
+                &options,
+                &mut result,
+            );
+            assert!(
+                !stream.is_null(),
+                "{:?}",
+                take_ffi_result_error(&mut result)
+            );
+            for index in 0..3 {
+                let record = CString::new(format!(r#"{{"id":{index}}}"#)).unwrap();
+                assert_eq!(
+                    zerobus_stream_ingest_json_record(stream, record.as_ptr(), &mut result),
+                    index
+                );
+            }
+
+            // Inspect ownership without adding a reference that could hide the bug.
+            let handle_view = std::mem::ManuallyDrop::new(unsafe {
+                Arc::from_raw(stream.cast::<databricks_zerobus_ingest_sdk::ZerobusStream>())
+            });
+            let alive = Arc::downgrade(&handle_view);
+            let (sender, receiver) = mpsc::channel::<(bool, bool, i32)>();
+            let user_data = Box::into_raw(Box::new(sender)).cast();
+            assert!(zerobus_stream_close_async(
+                stream,
+                closed,
+                user_data,
+                &mut result
+            ));
+            assert!(result.success);
+            assert_eq!(
+                Arc::strong_count(&handle_view),
+                2,
+                "close must own a reference"
+            );
+            zerobus_stream_free(stream);
+            assert_eq!(
+                alive.strong_count(),
+                1,
+                "only the close task keeps the stream alive"
+            );
+            assert_eq!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty));
+            ack_gate.release();
+            assert_eq!(
+                receiver.recv_timeout(Duration::from_secs(10)).unwrap(),
+                (true, true, 0)
+            );
+            assert_eq!(
+                receiver.recv_timeout(Duration::from_secs(10)),
+                Err(mpsc::RecvTimeoutError::Disconnected),
+                "the callback runs once and releases its sender"
+            );
+            zerobus_sdk_free(sdk);
+        })
+        .await
+        .unwrap();
+    }
+
     // Creates a stream and ingests 3 records; the mock holds the ack behind
     // `ack_gate`. A second thread enters the blocking call, and the caller frees
     // the stream once the call holds its own reference. The gate opens only after
@@ -1645,6 +1761,38 @@ mod stream_initialization_and_basic_lifecycle_tests {
         tokio::task::spawn_blocking(move || {
             run_blocking_call_then_free(&server_url, ack_gate, |stream, result| {
                 zerobus_stream_wait_for_offset(stream, 2, result)
+            });
+        })
+        .await
+        .unwrap();
+    }
+
+    // Same free-during-the-call race for blocking close: the call keeps its own
+    // stream reference, so the late ack still completes the close flush.
+    #[tokio::test]
+    async fn test_ffi_close_succeeds_when_stream_is_freed_during_the_close() {
+        use zerobus_ffi::zerobus_stream_close;
+
+        let (mock_server, server_url) = start_mock_server().await.unwrap();
+        let ack_gate = Arc::new(grpc::MockResponseGate::new());
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_blocking_close_free".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::GatedRecordAck {
+                        ack_up_to_offset: 2,
+                        gate: Arc::clone(&ack_gate),
+                    },
+                ],
+            )
+            .await;
+        tokio::task::spawn_blocking(move || {
+            run_blocking_call_then_free(&server_url, ack_gate, |stream, result| {
+                zerobus_stream_close(stream, result)
             });
         })
         .await

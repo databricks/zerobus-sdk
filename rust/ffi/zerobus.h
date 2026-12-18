@@ -539,7 +539,9 @@ typedef struct CStreamConfigurationOptions {
    * it completes. Because free can block while
    * a callback runs, a callback must not wait for something the freeing
    * thread holds (deadlock). A free called from inside the callback does
-   * not wait for that callback.
+   * not wait for that callback. A callback must not wait for a close,
+   * unacked-record read, or recreate of its own stream: close waits for
+   * queued callbacks, so that wait can deadlock.
    * error_message is valid only during the call (copy to keep). Callbacks must
    * not unwind across the C boundary (panics are contained and logged).
    */
@@ -1257,9 +1259,11 @@ bool zerobus_sdk_recreate_stream_async(struct CZerobusSdk *sdk,
  * recreate has completed). A free called from inside the ack callback does
  * not wait for that callback.
  *
- * Do not free the handle while `zerobus_stream_close` or
- * `zerobus_stream_close_async` is running. Do not race free with the start of
- * any stream operation.
+ * Do not race free with the start of any stream operation. After an async
+ * stream call returns true, its task holds its own stream reference. Free may
+ * then release the caller's handle before the completion callback runs. The
+ * completion callback still runs on a runtime thread; keep its `user_data`
+ * valid until it returns. This does not keep ack callbacks enabled after free.
  */
 void zerobus_stream_free(struct CZerobusStream *stream);
 
@@ -1367,10 +1371,14 @@ bool zerobus_stream_ingest_json_records_async(struct CZerobusStream *stream,
  * Ingest a protobuf record without waiting for the record to be queued (fire-and-forget).
  *
  * Spawns a background task to queue the record and returns immediately.
- * The result only reflects argument validation errors; ingestion errors are silently ignored.
+ * The result only reflects argument validation errors; ingestion errors are silently
+ * ignored. Do not start close while a `*_nowait` task may still run; such records may
+ * be lost.
  *
  * # Safety
- * The stream must remain valid until all background tasks spawned by this function complete.
+ * The stream pointer must be valid for the duration of this call. The background
+ * task keeps its own stream reference, so the caller may free the handle after
+ * this function returns.
  */
 void zerobus_stream_ingest_proto_record_nowait(struct CZerobusStream *stream,
                                                const uint8_t *data,
@@ -1381,10 +1389,14 @@ void zerobus_stream_ingest_proto_record_nowait(struct CZerobusStream *stream,
  * Ingest a JSON record without waiting for the record to be queued (fire-and-forget).
  *
  * Spawns a background task to queue the record and returns immediately.
- * The result only reflects argument validation errors; ingestion errors are silently ignored.
+ * The result only reflects argument validation errors; ingestion errors are silently
+ * ignored. Do not start close while a `*_nowait` task may still run; such records may
+ * be lost.
  *
  * # Safety
- * The stream must remain valid until all background tasks spawned by this function complete.
+ * The stream pointer must be valid for the duration of this call. The background
+ * task keeps its own stream reference, so the caller may free the handle after
+ * this function returns.
  */
 void zerobus_stream_ingest_json_record_nowait(struct CZerobusStream *stream,
                                               const char *json_data,
@@ -1395,9 +1407,13 @@ void zerobus_stream_ingest_json_record_nowait(struct CZerobusStream *stream,
  *
  * Copies all record data before spawning the background task, so the caller's
  * memory is safe to release immediately after this function returns.
+ * Ingestion errors are silently ignored. Do not start close while a `*_nowait` task
+ * may still run; such records may be lost.
  *
  * # Safety
- * The stream must remain valid until all background tasks spawned by this function complete.
+ * The stream pointer must be valid for the duration of this call. The background
+ * task keeps its own stream reference, so the caller may free the handle after
+ * this function returns.
  */
 void zerobus_stream_ingest_proto_records_nowait(struct CZerobusStream *stream,
                                                 const uint8_t *const *records,
@@ -1410,9 +1426,13 @@ void zerobus_stream_ingest_proto_records_nowait(struct CZerobusStream *stream,
  *
  * Copies all strings before spawning the background task, so the caller's
  * memory is safe to release immediately after this function returns.
+ * Ingestion errors are silently ignored. Do not start close while a `*_nowait` task
+ * may still run; such records may be lost.
  *
  * # Safety
- * The stream must remain valid until all background tasks spawned by this function complete.
+ * The stream pointer must be valid for the duration of this call. The background
+ * task keeps its own stream reference, so the caller may free the handle after
+ * this function returns.
  */
 void zerobus_stream_ingest_json_records_nowait(struct CZerobusStream *stream,
                                                const char *const *json_records,
@@ -1481,28 +1501,36 @@ bool zerobus_stream_get_unacked_records_async(struct CZerobusStream *stream,
 void zerobus_free_record_array(struct CRecordArray array);
 
 /**
- * Close the stream gracefully
+ * Closes the stream gracefully, flushing pending records first.
  *
- * Call close only after every other call on this handle has returned (an
- * async call: after its callback fires). A `*_nowait` ingest keeps using the
- * stream in a background task after it returns, and nothing signals when that
- * task ends: do not call close while such a task may still run. These rules
- * should go away with https://github.com/databricks/zerobus-sdk/issues/1129.
- * Do not call `zerobus_stream_free`, or any other function on this handle,
- * while close is running.
+ * May overlap other stream calls. Every ingest that has returned its offset
+ * (for an async ingest: whose callback has received it) is included in the
+ * close flush.
+ * Once close starts in the runtime, new ingests fail with
+ * `ZEROBUS_ERROR_INVALID_STATE` and their records are not sent. Do not start
+ * close while a `*_nowait` task may still run; such records may be lost.
+ * An unacked-record read or recreate that overlaps close waits for close to
+ * return. Concurrent close calls run one at a time: a call that waited for a
+ * running close returns that close's result, and a call after a close has
+ * returned succeeds without flushing again. An ack callback must not wait for
+ * a close, unacked-record read, or recreate of its own stream: close holds
+ * the stream while it waits for queued callbacks, so that wait can deadlock.
+ * Do not race free with the start of this call. Once this call has taken its
+ * stream reference, free releases only the caller's reference.
  */
 bool zerobus_stream_close(struct CZerobusStream *stream, struct CResult *result);
 
 /**
- * Close the stream gracefully on a background task.
+ * Closes the stream gracefully on a background task.
  *
- * Call close only after every other call on this handle has returned (an
- * async call: after its callback fires). A `*_nowait` ingest keeps using the
- * stream in a background task after it returns, and nothing signals when that
- * task ends: do not call close while such a task may still run. These rules
- * should go away with https://github.com/databricks/zerobus-sdk/issues/1129.
- * Do not call `zerobus_stream_free`, or any other function on this handle,
- * while close is running. The close is running until its callback fires.
+ * Has the same overlap, ingest, and ack callback rules as
+ * `zerobus_stream_close`. Do not start close while a `*_nowait` task may still
+ * run; such records may be lost. Returning true means close was scheduled, not
+ * that it has started, and the task owns a stream reference: the handle may
+ * then be freed before the callback runs. The callback still runs once on a
+ * runtime thread; keep `user_data` valid until it returns. Returning false
+ * means no task was started and no callback runs. Do not race free with the
+ * start of this call.
  */
 bool zerobus_stream_close_async(struct CZerobusStream *stream,
                                 BoolAsyncCallback callback,

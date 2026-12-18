@@ -70,14 +70,20 @@
 
 ### Bug Fixes
 
+- Keep the stream alive during `zerobus_stream_close_async`. Freeing its handle
+  after the call returns is safe, even before its completion callback runs.
+  Blocking and async close no longer require exclusive access to the stream
+  ([#1129](https://github.com/databricks/zerobus-sdk/issues/1129)). Once close
+  starts, new ingests fail with `ZEROBUS_ERROR_INVALID_STATE`. An unacked-record
+  read or recreate that overlaps close waits for close to return. A close that
+  waited for a running close returns that close's result. An ack callback must
+  not wait for a close, an unacked-record read or a recreate of its own stream.
+
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
   the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
-  Freeing the handle while a call is starting, or during close, is still not
-  safe. Other calls on the handle during close are not safe either: start close
-  only after every other call on the handle has returned. A `*_nowait` ingest
-  counts as running until its background task ends, and nothing signals that,
-  so do not close while one may still run.
+  Freeing the handle while a call is starting is still not safe. Do not start
+  close while a `*_nowait` task may still run; such records may be lost.
 - Behavior change (no API change): `zerobus_stream_flush` and `zerobus_stream_wait_for_offset`
   on a failing stream now return the stream's real error instead of a generic retryable
   `StreamClosedError`, so a terminal cause has `CResult.is_retryable == false`.

@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use tokio::time::Duration;
 use tracing::{debug, error, info, warn};
 
-use super::ZerobusStream;
+use super::{CloseTasks, ZerobusStream};
 use crate::{ZerobusError, ZerobusResult};
 
 /// Maximum time to wait for the supervisor task to finish during stream
@@ -70,11 +70,29 @@ impl ZerobusStream {
     /// # }
     /// ```
     pub async fn close(&mut self) -> ZerobusResult<()> {
+        self.close_shared().await
+    }
+
+    /// `close()` through a shared reference, for bindings whose callers may overlap closes.
+    /// Overlapping calls run one at a time; a call that waited for a running close returns
+    /// that close's result.
+    pub(crate) async fn close_shared(&self) -> ZerobusResult<()> {
         self.user_closed.store(true, Ordering::Release);
         self.user_close_token.cancel();
+        let seen_closes = self.completed_closes.load(Ordering::Acquire);
+        let mut tasks = self.close_tasks.lock().await;
+        if self.completed_closes.load(Ordering::Acquire) != seen_closes {
+            // A close finished while this call waited for the lock: report its result, so a
+            // failed flush is not hidden from this caller.
+            if let Some(result) = &tasks.close_result {
+                return result.clone();
+            }
+        }
+        // Finish any enqueue that passed check_open before taking the flush snapshot.
+        drop(self.sync_mutex.lock().await);
         if self.is_closed.load(Ordering::Relaxed) {
             // An earlier close() already shut the supervisor down: report nothing again.
-            if self.supervisor_shutdown_result.is_some() {
+            if tasks.supervisor_shutdown_result.is_some() {
                 return Ok(());
             }
             // A stream failure closed the stream, or an earlier close() was cancelled before
@@ -83,8 +101,8 @@ impl ZerobusStream {
             self.terminal_token.cancelled().await;
             let result = self.flush().await;
             // Marks this close as done, so a repeated close() returns Ok(()).
-            let _ = self.shutdown_supervisor().await;
-            return result;
+            let _ = self.shutdown_supervisor(&mut tasks).await;
+            return self.record_close_result(&mut tasks, result);
         }
         if let Some(stream_id) = self.stream_id.as_deref() {
             info!(stream_id = %stream_id, "Closing stream");
@@ -94,32 +112,43 @@ impl ZerobusStream {
         let flush_result = self.flush().await;
         self.is_closed.store(true, Ordering::Release);
         self.terminal_token.cancel();
-        let _ = self.shutdown_supervisor().await;
-        self.shutdown_callbacks().await;
-        flush_result
+        let _ = self.shutdown_supervisor(&mut tasks).await;
+        self.shutdown_callbacks(&mut tasks).await;
+        self.record_close_result(&mut tasks, flush_result)
+    }
+
+    /// Caches a finished close's result for the closes waiting on `close_tasks`.
+    fn record_close_result(
+        &self,
+        tasks: &mut CloseTasks,
+        result: ZerobusResult<()>,
+    ) -> ZerobusResult<()> {
+        tasks.close_result = Some(result.clone());
+        self.completed_closes.fetch_add(1, Ordering::Release);
+        result
     }
 
     /// Waits up to one second for cooperative shutdown, then at most 100ms
     /// after abort. Synchronous user code may outlive that budget; the retained
     /// handle is aborted and the timeout outcome is cached for retries.
-    pub(super) async fn shutdown_supervisor(&mut self) -> Option<ZerobusError> {
-        if let Some(result) = &self.supervisor_shutdown_result {
+    pub(super) async fn shutdown_supervisor(&self, tasks: &mut CloseTasks) -> Option<ZerobusError> {
+        if let Some(result) = &tasks.supervisor_shutdown_result {
             return result.as_ref().err().cloned();
         }
         self.cancellation_token.cancel();
         let joined = match tokio::time::timeout(
             Duration::from_secs(SHUTDOWN_TIMEOUT_SECS),
-            &mut self.supervisor_task,
+            &mut tasks.supervisor_task,
         )
         .await
         {
             Ok(result) => Some(result),
             Err(_) => {
                 warn!("Supervisor task did not exit within timeout, aborting");
-                self.supervisor_task.abort();
+                tasks.supervisor_task.abort();
                 tokio::time::timeout(
                     Duration::from_millis(ABORT_WAIT_TIMEOUT_MS),
-                    &mut self.supervisor_task,
+                    &mut tasks.supervisor_task,
                 )
                 .await
                 .ok()
@@ -135,17 +164,17 @@ impl ZerobusStream {
                 "Supervisor task did not stop after abort".into(),
             )),
         };
-        self.supervisor_shutdown_result = Some(result.clone());
+        tasks.supervisor_shutdown_result = Some(result.clone());
         result.err()
     }
 
     /// Retain the handle while awaiting callbacks so cancellation can be resumed.
-    pub(crate) async fn shutdown_callbacks(&mut self) {
+    pub(super) async fn shutdown_callbacks(&self, tasks: &mut CloseTasks) {
         // The supervisor has shut down, so no more callbacks are produced. Queued ones run first.
         self.callback_cancellation_token.cancel();
-        if let Some(task) = self.callback_handler_task.as_mut() {
+        if let Some(task) = tasks.callback_handler_task.as_mut() {
             Self::shutdown_callback_task(task, self.options.callback_max_wait_time_ms).await;
-            self.callback_handler_task.take();
+            tasks.callback_handler_task.take();
         }
     }
 
@@ -220,8 +249,13 @@ mod tests {
             },
             landing_zone: Arc::new(LandingZone::new(1)),
             oneshot_map: Arc::new(Mutex::new(Default::default())),
-            supervisor_task: supervisor,
-            supervisor_shutdown_result: None,
+            close_tasks: Mutex::new(CloseTasks {
+                supervisor_task: supervisor,
+                supervisor_shutdown_result: None,
+                callback_handler_task: callback,
+                close_result: None,
+            }),
+            completed_closes: Default::default(),
             logical_offset_id_generator: Default::default(),
             logical_last_received_offset_id_tx: ack_tx,
             _logical_last_received_offset_id_rx: ack_rx,
@@ -234,11 +268,161 @@ mod tests {
             server_error_rx: error_rx,
             terminal_error: Arc::new(std::sync::OnceLock::new()),
             cancellation_token: CancellationToken::new(),
-            callback_handler_task: callback,
             callback_cancellation_token: CancellationToken::new(),
             dynamic_message_descriptor: None,
         };
         (stream, error_tx)
+    }
+
+    #[tokio::test]
+    async fn shared_close_serializes_repeats_and_rejects_concurrent_ingest() {
+        let (release, supervisor_gate) = oneshot::channel();
+        let supervisor = tokio::spawn(async move {
+            supervisor_gate.await.unwrap();
+            Ok(())
+        });
+        let (stream, _error_tx) = test_stream(supervisor, None);
+        let stream = Arc::new(stream);
+        let admission = stream.sync_mutex.lock().await;
+        let first_stream = Arc::clone(&stream);
+        let first_close = tokio::spawn(async move { first_stream.close_shared().await });
+        stream.user_close_token.cancelled().await;
+        assert!(!stream.is_closed(), "close must wait for admitted enqueues");
+
+        // Hold shutdown open while a different thread calls ingest on the same stream.
+        let ingest_stream = Arc::clone(&stream);
+        let runtime = tokio::runtime::Handle::current();
+        let (ingest_tx, ingest_rx) = oneshot::channel();
+        let ingest = std::thread::spawn(move || {
+            let result = runtime.block_on(ingest_stream.ingest_record_offset(b"late".to_vec()));
+            let _ = ingest_tx.send(result);
+        });
+        let error = tokio::time::timeout(Duration::from_secs(1), ingest_rx)
+            .await
+            .expect("ingest must not wait for close")
+            .unwrap()
+            .unwrap_err();
+        ingest.join().unwrap();
+        assert!(
+            matches!(&error, ZerobusError::InvalidStateError(message) if message == "Stream is closed")
+        );
+        assert!(!error.is_retryable());
+        assert_eq!(stream.logical_offset_id_generator.last(), None);
+
+        // Model an enqueue that passed check_open before close started and still
+        // holds the lifecycle lock: close must include it in its flush.
+        let reservation = stream.landing_zone.reserve_capacity().await;
+        let offset = stream.logical_offset_id_generator.next();
+        stream.landing_zone.enqueue_reserved(
+            Box::new(super::super::types::IngestRequest {
+                payload: crate::EncodedBatch::Proto(vec![b"held".to_vec()].into()),
+                offset_id: offset,
+            }),
+            reservation,
+        );
+
+        let second_close = stream.close_shared();
+        tokio::pin!(second_close);
+        assert!(futures::poll!(&mut second_close).is_pending());
+        assert!(!first_close.is_finished());
+        drop(admission);
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !stream.is_closed() && !first_close.is_finished(),
+            "close must wait for the ack of the record enqueued before it"
+        );
+        // Ack the record, as the receiver does.
+        stream.landing_zone.remove_all();
+        stream
+            .logical_last_received_offset_id_tx
+            .send(Some(offset))
+            .unwrap();
+        release.send(()).unwrap();
+        first_close.await.unwrap().unwrap();
+        second_close.await.unwrap();
+        stream.close_shared().await.unwrap();
+        assert!(stream.is_closed());
+        assert!(matches!(
+            stream.close_tasks.lock().await.supervisor_shutdown_result,
+            Some(Ok(()))
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unacked_read_during_close_waits_for_late_acks() {
+        let (cancelled_tx, cancelled_rx) = oneshot::channel();
+        let (release, supervisor_gate) = oneshot::channel();
+        let (mut stream, _error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        stream
+            .ingest_record_offset(b"late-acked".to_vec())
+            .await
+            .unwrap();
+        let cancelled = stream.cancellation_token.clone();
+        let landing_zone = Arc::clone(&stream.landing_zone);
+        // Models the receiver applying a late ack during supervisor shutdown.
+        stream.close_tasks.get_mut().supervisor_task = tokio::spawn(async move {
+            cancelled.cancelled().await;
+            cancelled_tx.send(()).unwrap();
+            supervisor_gate.await.unwrap();
+            landing_zone.remove_all();
+            Ok(())
+        });
+        let stream = Arc::new(stream);
+        let closing = Arc::clone(&stream);
+        let close = tokio::spawn(async move { closing.close_shared().await });
+        // The 1 s flush times out; close then sets is_closed and stops the supervisor.
+        cancelled_rx.await.unwrap();
+        assert!(stream.is_closed());
+
+        let unacked = stream.get_unacked_batches();
+        tokio::pin!(unacked);
+        assert!(
+            futures::poll!(&mut unacked).is_pending(),
+            "an unacked read must wait for the running close"
+        );
+        release.send(()).unwrap();
+        assert!(close.await.unwrap().is_err());
+        assert!(
+            unacked.await.unwrap().is_empty(),
+            "a record acked during close must not be returned for replay"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_waiting_behind_a_failed_close_reports_its_error() {
+        let (cancelled_tx, cancelled_rx) = oneshot::channel();
+        let (release, supervisor_gate) = oneshot::channel();
+        let (mut stream, _error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        stream
+            .ingest_record_offset(b"unacked".to_vec())
+            .await
+            .unwrap();
+        let cancelled = stream.cancellation_token.clone();
+        stream.close_tasks.get_mut().supervisor_task = tokio::spawn(async move {
+            cancelled.cancelled().await;
+            cancelled_tx.send(()).unwrap();
+            supervisor_gate.await.unwrap();
+            Ok(())
+        });
+        let stream = Arc::new(stream);
+        let closing = Arc::clone(&stream);
+        let first_close = tokio::spawn(async move { closing.close_shared().await });
+        // The 1 s flush times out; the first close now holds the lock in shutdown.
+        cancelled_rx.await.unwrap();
+        let second_close = stream.close_shared();
+        tokio::pin!(second_close);
+        assert!(futures::poll!(&mut second_close).is_pending());
+        release.send(()).unwrap();
+
+        let first_error = first_close.await.unwrap().unwrap_err();
+        let second_error = second_close
+            .await
+            .expect_err("a close that waited must not hide the failed flush");
+        assert_eq!(second_error.to_string(), first_error.to_string());
+        // A close that starts after the failed close returned keeps the documented result.
+        stream.close_shared().await.unwrap();
     }
 
     #[tokio::test]
@@ -509,7 +693,7 @@ mod tests {
         let closed = Arc::clone(&stream.is_closed);
         let terminal_error = Arc::clone(&stream.terminal_error);
         // Publish the terminal failure during close, after its all-acked flush.
-        stream.supervisor_task = tokio::spawn(async move {
+        stream.close_tasks.get_mut().supervisor_task = tokio::spawn(async move {
             cancelled.cancelled().await;
             let error =
                 ZerobusError::StreamClosedError(GrpcStatus::permission_denied("terminal close"));
@@ -759,10 +943,15 @@ mod tests {
             .expect("close must remain bounded after abort")
             .unwrap();
         assert!(matches!(
-            stream.supervisor_shutdown_result,
+            stream.close_tasks.lock().await.supervisor_shutdown_result,
             Some(Err(ZerobusError::ConnectionTimeout(_)))
         ));
-        assert!(!stream.supervisor_task.is_finished());
+        assert!(!stream
+            .close_tasks
+            .lock()
+            .await
+            .supervisor_task
+            .is_finished());
         drop(release_guard);
     }
 }

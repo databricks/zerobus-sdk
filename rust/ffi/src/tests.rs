@@ -2522,10 +2522,11 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
 #[test]
 fn test_blocking_stream_calls_reject_null_stream() {
     use crate::{
-        zerobus_sdk_recreate_stream, zerobus_stream_flush, zerobus_stream_get_unacked_records,
-        zerobus_stream_ingest_json_record, zerobus_stream_ingest_json_records,
-        zerobus_stream_ingest_proto_record, zerobus_stream_ingest_proto_records,
-        zerobus_stream_is_closed, zerobus_stream_wait_for_offset,
+        zerobus_sdk_recreate_stream, zerobus_stream_close, zerobus_stream_flush,
+        zerobus_stream_get_unacked_records, zerobus_stream_ingest_json_record,
+        zerobus_stream_ingest_json_records, zerobus_stream_ingest_proto_record,
+        zerobus_stream_ingest_proto_records, zerobus_stream_is_closed,
+        zerobus_stream_wait_for_offset,
     };
 
     // Starts retryable so the non-retryable assert proves the call wrote it.
@@ -2585,6 +2586,11 @@ fn test_blocking_stream_calls_reject_null_stream() {
     r = retryable_success_result();
     assert!(!zerobus_stream_flush(ptr::null_mut(), &mut r));
     assert_rejected(&r, "flush");
+
+    r = retryable_success_result();
+    assert!(!zerobus_stream_close(ptr::null_mut(), &mut r));
+    assert_eq!(r.error_code, crate::ZEROBUS_ERROR_INVALID_POINTER);
+    assert_rejected(&r, "close");
 
     r = retryable_success_result();
     let records = zerobus_stream_get_unacked_records(ptr::null_mut(), &mut r);
