@@ -240,7 +240,7 @@ internal static partial class NativeMethods
     /// ABI version this SDK is built against. Must match the
     /// ZEROBUS_FFI_ABI_VERSION define in zerobus.h.
     /// </summary>
-    internal const uint ExpectedFfiAbiVersion = 2;
+    internal const uint ExpectedFfiAbiVersion = 3;
 
     private static readonly FfiAbiGuard AbiGuard = new(FfiAbiVersion);
 

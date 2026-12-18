@@ -1,6 +1,6 @@
 // Covers to_c(ArrowStreamOptions)'s client-side validation and optional-field
-// handling: the stream_paused_max_wait_time_ms set-value round-trip and
-// >INT64_MAX rejection, the max_inflight_batches == 0 rejection, and the ZSTD
+// handling: the stream_paused_max_wait_time_ms presence mapping and full
+// uint64_t range, the max_inflight_batches == 0 rejection, and the ZSTD
 // ipc_compression default (arrow_config_defaults_test only checks that the C++
 // and FFI defaults match).
 
@@ -30,57 +30,34 @@ int main() {
     opts.stream_paused_max_wait_time_ms = 5000;
     const zerobus::CArrowStreamConfigurationOptions c =
         zerobus::detail::to_c(opts);
-    if (c.stream_paused_max_wait_time_ms != 5000) {
+    if (!c.has_stream_paused_max_wait_time_ms ||
+        c.stream_paused_max_wait_time_ms != 5000) {
       fail("set stream_paused_max_wait_time_ms did not round-trip to 5000");
     }
   }
 
-  // nullopt maps to the -1 sentinel ("full server duration").
+  // nullopt leaves the presence flag clear so the core uses its default.
   {
     zerobus::ArrowStreamOptions opts{};  // stream_paused_max_wait_time_ms unset
     const zerobus::CArrowStreamConfigurationOptions c =
         zerobus::detail::to_c(opts);
-    if (c.stream_paused_max_wait_time_ms != -1) {
-      fail("nullopt stream_paused_max_wait_time_ms did not map to -1 sentinel");
+    if (c.has_stream_paused_max_wait_time_ms ||
+        c.stream_paused_max_wait_time_ms != 0) {
+      fail("nullopt stream_paused_max_wait_time_ms did not map to unset");
     }
   }
 
-  // INT64_MAX is the largest accepted value: round-trips, not rejected.
+  // The full unsigned range is available after removing the sentinel.
   {
     zerobus::ArrowStreamOptions opts{};
     opts.stream_paused_max_wait_time_ms =
-        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
-    bool threw = false;
-    try {
-      const zerobus::CArrowStreamConfigurationOptions c =
-          zerobus::detail::to_c(opts);
-      if (c.stream_paused_max_wait_time_ms !=
-          std::numeric_limits<std::int64_t>::max()) {
-        fail("INT64_MAX stream_paused_max_wait_time_ms did not round-trip");
-      }
-    } catch (const zerobus::ZerobusException&) {
-      threw = true;
-    }
-    if (threw) {
-      fail("INT64_MAX stream_paused_max_wait_time_ms was wrongly rejected");
-    }
-  }
-
-  // Above INT64_MAX must throw, not wrap to a negative int64.
-  {
-    zerobus::ArrowStreamOptions opts{};
-    const auto too_large =
-        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) +
-        1;
-    opts.stream_paused_max_wait_time_ms = too_large;
-    bool threw = false;
-    try {
-      zerobus::detail::to_c(opts);
-    } catch (const zerobus::ZerobusException&) {
-      threw = true;
-    }
-    if (!threw) {
-      fail("stream_paused_max_wait_time_ms > INT64_MAX was NOT rejected");
+        std::numeric_limits<std::uint64_t>::max();
+    const zerobus::CArrowStreamConfigurationOptions c =
+        zerobus::detail::to_c(opts);
+    if (!c.has_stream_paused_max_wait_time_ms ||
+        c.stream_paused_max_wait_time_ms !=
+            std::numeric_limits<std::uint64_t>::max()) {
+      fail("UINT64_MAX stream_paused_max_wait_time_ms did not round-trip");
     }
   }
 

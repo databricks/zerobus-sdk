@@ -15,7 +15,7 @@ static FFI_VERSION: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 
 /// ABI version of the C API. Bumped only on a breaking change to a struct
 /// layout or a function signature; additive changes keep the value.
-pub const ZEROBUS_FFI_ABI_VERSION: u32 = 2;
+pub const ZEROBUS_FFI_ABI_VERSION: u32 = 3;
 
 /// Feature bit for the personal access token entry points (the `pat-auth`
 /// feature).
