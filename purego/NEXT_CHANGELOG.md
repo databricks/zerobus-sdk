@@ -85,6 +85,14 @@
   (`ValidationKind`) and the index of the bad record, so callers can match it
   with `errors.As` instead of the message text.
 
+- Added `WithProducerID`, which sets a producer id: the name of the application
+  or component that writes the data. The SDK sends it as a `producer/<id>` token
+  in the gRPC user-agent header, after the SDK prefix and before the application
+  name. `New` trims the id, then returns a non-retryable error if it is longer
+  than 128 bytes or holds a byte outside ASCII letters, digits and
+  ``!#$%&'*+-.^_`|~/``. A blank id means no producer id, and the last
+  `WithProducerID` wins.
+
 ### Bug Fixes
 
 - Preserve a terminal partial-submission error when a later, retryable receiver
@@ -176,3 +184,4 @@
   `ValidationNotJSONObject`, for input that `UnaryClient` rejects before
   sending. For a size error, `RecordIndex` is the first record that takes the
   body over the limit.
+- Added `WithProducerID`.
