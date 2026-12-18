@@ -196,7 +196,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -313,7 +315,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -405,7 +409,9 @@ internal static class NativeInterop
                 if (callbackHandle.IsAllocated)
                     callbackHandle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -420,6 +426,7 @@ internal static class NativeInterop
     // Test hooks for the StreamAuth creates: a throw right before the native
     // call, and a native size that replaces the queried one.
     internal static Action? BeforeStreamAuthCreateCallForTest;
+    internal static Action? AfterStreamAuthCreateEntryForTest;
     internal static nuint? StreamAuthSizeOverrideForTest;
 
     // Completion handles of the async StreamAuth create not yet freed; tests
@@ -456,6 +463,9 @@ internal static class NativeInterop
 #endif
                 // From here the FFI owns nativeAuth.UserData, also on failure.
                 entered = true;
+#if DEBUG
+                AfterStreamAuthCreateEntryForTest?.Invoke();
+#endif
                 ptr = NativeMethods.SdkCreateStreamWithAuth(
                     sdkPtr,
                     tableNamePtr,
@@ -511,6 +521,8 @@ internal static class NativeInterop
         var nativeAuth = default(CStreamAuth);
         var tableNamePtr = IntPtr.Zero;
         var entered = false;
+        var result = CResult.Create();
+        bool scheduled;
         try
         {
             nativeAuth = ToNativeStreamAuth(auth);
@@ -519,13 +531,15 @@ internal static class NativeInterop
             tableNamePtr = Marshal.StringToCoTaskMemUTF8(tableName);
             fixed (byte* descPtr = descriptorProto)
             {
-                var result = CResult.Create();
 #if DEBUG
                 BeforeStreamAuthCreateCallForTest?.Invoke();
 #endif
                 // From here the FFI owns nativeAuth.UserData, also on failure.
                 entered = true;
-                if (!NativeMethods.SdkCreateStreamWithAuthAsync(
+#if DEBUG
+                AfterStreamAuthCreateEntryForTest?.Invoke();
+#endif
+                scheduled = NativeMethods.SdkCreateStreamWithAuthAsync(
                         sdkPtr,
                         tableNamePtr,
                         descPtr,
@@ -534,12 +548,7 @@ internal static class NativeInterop
                         ref options,
                         completionCallback,
                         IntPtr.Zero,
-                        ref result))
-                {
-                    var ex = ToException(ref result)
-                             ?? new ZerobusException("Failed to schedule async stream creation with auth", isRetryable: false);
-                    tcs.TrySetException(ex);
-                }
+                        ref result);
             }
         }
         catch (Exception e) when (NotEntered(entered, e))
@@ -557,6 +566,24 @@ internal static class NativeInterop
             FreeStreamAuthStrings(in nativeAuth);
         }
 
+        if (!scheduled)
+        {
+            try
+            {
+                var ex = ToException(ref result)
+                         ?? new ZerobusException("Failed to schedule async stream creation with auth", isRetryable: false);
+                tcs.TrySetException(ex);
+            }
+            catch
+            {
+                callbackHandle.Free();
+#if DEBUG
+                Interlocked.Decrement(ref LiveStreamAuthCompletionHandles);
+#endif
+                throw;
+            }
+        }
+
         _ = tcs.Task.ContinueWith(
             _ =>
             {
@@ -568,7 +595,9 @@ internal static class NativeInterop
 #endif
                 }
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -687,7 +716,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -768,7 +799,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -825,7 +858,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -963,7 +998,9 @@ internal static class NativeInterop
                 if (callbackHandle.IsAllocated)
                     callbackHandle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -1096,7 +1133,9 @@ internal static class NativeInterop
                 if (callbackHandle.IsAllocated)
                     callbackHandle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -1148,7 +1187,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -1197,7 +1238,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -1291,7 +1334,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -1340,7 +1385,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
