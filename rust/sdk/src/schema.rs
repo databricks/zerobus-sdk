@@ -116,6 +116,8 @@ pub struct UcColumn {
     #[serde(default)]
     pub type_text: String,
     /// JSON representation of the type. Required for `STRUCT`, `ARRAY`, `MAP`.
+    /// With `ArrowSchemaOptions::omit_columns_with_defaults` on, it is also read
+    /// for a `CURRENT_DEFAULT` entry in `metadata`, for any column type.
     #[serde(default)]
     pub type_json: String,
     /// Defaults to `true` when absent, matching Spark/Delta `StructField`
@@ -152,7 +154,9 @@ impl UcColumn {
     }
 
     /// Sets the JSON type representation. Required for `STRUCT`, `ARRAY`, and
-    /// `MAP` columns.
+    /// `MAP` columns. With `ArrowSchemaOptions::omit_columns_with_defaults` on,
+    /// a `CURRENT_DEFAULT` entry in its `metadata` marks the column as having a
+    /// default, for any column type. A column without `type_json` is kept.
     pub fn with_type_json(mut self, type_json: impl Into<String>) -> Self {
         self.type_json = type_json.into();
         self
@@ -830,7 +834,8 @@ pub struct ArrowSchemaOptions {
 /// Build an [`arrow_schema::Schema`] from a Unity Catalog table's columns.
 ///
 /// Equivalent to [`arrow_schema_from_uc_columns_with_options`] with the default
-/// options (no variant annotation). See it for the full type mapping.
+/// options (no variant annotation, columns with a `DEFAULT` kept). See it for
+/// the full type mapping.
 #[cfg(feature = "arrow-flight")]
 pub fn arrow_schema_from_uc_columns(
     columns: &[UcColumn],
