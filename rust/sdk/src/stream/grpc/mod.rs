@@ -100,9 +100,9 @@ pub struct ZerobusStream {
     pub stream_type: StreamType,
     /// For a persistent (Eos) stream resumed from a prior session, the offset
     /// the server had durably committed at resume time (`last_committed_offset`
-    /// from the resume response). `None` for ephemeral streams and for a
-    /// freshly created persistent stream (nothing committed yet). Only read
-    /// through the `eos`-gated accessor.
+    /// from the resume response); for one created with a seed above 0,
+    /// `seed - 1`. `None` for ephemeral streams and for a persistent stream
+    /// created without a seed. Only read through the `eos`-gated accessor.
     // Used by the feature-gated public API introduced in the downstream PR.
     #[allow(dead_code)]
     pub(crate) last_committed_offset: Option<OffsetId>,
@@ -229,7 +229,8 @@ impl ZerobusStream {
     /// Creates or resumes a persistent (Eos) stream.
     ///
     /// With `resume_stream_id = None` the server mints a new stream and its id
-    /// is available via [`stream_id`](Self::stream_id). With `Some(id)` the SDK
+    /// is available via [`stream_id`](Self::stream_id); its first record gets
+    /// `offset_id_seed`, or 0 when unset. With `Some(id)` the SDK
     /// reconnects to an existing persistent stream, reseeds its offset generator
     /// to continue after the server's committed offset, and re-sends only the
     /// records the server has not yet durably stored.
@@ -242,6 +243,7 @@ impl ZerobusStream {
         headers_provider: Arc<dyn HeadersProvider>,
         options: StreamConfigurationOptions,
         resume_stream_id: Option<String>,
+        offset_id_seed: Option<OffsetId>,
     ) -> ZerobusResult<Self> {
         Self::new_with_kind(
             channel,
@@ -249,15 +251,18 @@ impl ZerobusStream {
             headers_provider,
             options,
             StreamType::Persistent,
-            GrpcConnectionMode::Persistent { resume_stream_id },
+            GrpcConnectionMode::Persistent {
+                resume_stream_id,
+                offset_id_seed,
+            },
         )
         .await
     }
 
     /// Shared constructor for both stream kinds. Wires the supervisor + IO
     /// tasks, waits for the first open to complete, and — for a persistent
-    /// resume — reseeds the logical offset generator so records ingested after
-    /// resume continue past the server's committed offset.
+    /// resume or seeded create — reseeds the logical offset generator so records
+    /// ingested next continue past the open's watermark.
     async fn new_with_kind(
         channel: Arc<GrpcChannelSource>,
         table_properties: TableProperties,
@@ -331,9 +336,10 @@ impl ZerobusStream {
         let (supervisor_task, callback_handler_task) = initialization_guard.disarm();
 
         // On a persistent resume, continue offset generation past the server's
-        // committed offset so newly ingested records get the next durable
-        // offsets rather than restarting at 0. Also seed the last-received-offset
-        // watch to the watermark: everything up to it is already durable, so a
+        // committed offset (for a seeded create, past `seed - 1`) so newly
+        // ingested records get the next durable offsets rather than restarting
+        // at 0. Also seed the last-received-offset watch to the watermark:
+        // everything up to it is already durable, so a
         // `flush()` / `wait_for_offset()` targeting an already-committed offset
         // must resolve immediately. Without this the watch stays `None` and, on a
         // fresh-process resume with no new ingests, `flush()` (and the `close()`

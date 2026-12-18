@@ -51,10 +51,13 @@ pub(super) enum GrpcConnectionMode {
     Ephemeral,
     /// Persistent (Eos) stream: `PersistentStream` RPC, durable wire offsets.
     /// `resume_stream_id` is `Some` when reconnecting to an existing stream and
-    /// `None` when creating a new one.
+    /// `None` when creating a new one. `offset_id_seed` is sent only by a create.
     // Constructed by the feature-gated public API introduced in the downstream PR.
     #[allow(dead_code)]
-    Persistent { resume_stream_id: Option<String> },
+    Persistent {
+        resume_stream_id: Option<String>,
+        offset_id_seed: Option<OffsetId>,
+    },
 }
 
 /// Outcome of opening a connection, preserving which operation the server
@@ -100,6 +103,7 @@ pub(super) enum OutboundSink {
     Persistent {
         tx: tokio::sync::mpsc::Sender<PersistentStreamRequest>,
         resume_stream_id: Option<String>,
+        offset_id_seed: Option<OffsetId>,
     },
 }
 
@@ -121,10 +125,12 @@ impl OutboundSink {
             OutboundSink::Persistent {
                 tx,
                 resume_stream_id,
+                offset_id_seed,
             } => {
                 let payload = match resume_stream_id {
                     None => PersistentRequestPayload::CreateStream(CreatePersistentStreamRequest {
                         create_stream: Some(params.into_create_request()),
+                        offset_id_seed: *offset_id_seed,
                     }),
                     Some(stream_id) => {
                         PersistentRequestPayload::ResumeStream(ResumeIngestStreamRequest {
@@ -331,6 +337,7 @@ pub(super) enum OutboundConnection {
         tx: tokio::sync::mpsc::Sender<PersistentStreamRequest>,
         requests: ReceiverStream<PersistentStreamRequest>,
         resume_stream_id: Option<String>,
+        offset_id_seed: Option<OffsetId>,
     },
 }
 
@@ -343,12 +350,16 @@ pub(super) fn make_outbound(kind: &GrpcConnectionMode) -> OutboundConnection {
                 requests: ReceiverStream::new(rx),
             }
         }
-        GrpcConnectionMode::Persistent { resume_stream_id } => {
+        GrpcConnectionMode::Persistent {
+            resume_stream_id,
+            offset_id_seed,
+        } => {
             let (tx, rx) = tokio::sync::mpsc::channel(CHANNEL_BUFFER_SIZE);
             OutboundConnection::Persistent {
                 tx,
                 requests: ReceiverStream::new(rx),
                 resume_stream_id: resume_stream_id.clone(),
+                offset_id_seed: *offset_id_seed,
             }
         }
     }
@@ -380,6 +391,7 @@ pub(super) async fn open_rpc(
             tx,
             requests,
             resume_stream_id,
+            offset_id_seed,
         } => {
             let mut req = tonic::Request::new(requests);
             *req.metadata_mut() = metadata;
@@ -390,6 +402,7 @@ pub(super) async fn open_rpc(
                 OutboundSink::Persistent {
                     tx,
                     resume_stream_id,
+                    offset_id_seed,
                 },
                 InboundStream::Persistent(resp.into_inner()),
             ))
@@ -425,6 +438,7 @@ mod tests {
         let sink = OutboundSink::Persistent {
             tx,
             resume_stream_id: Some("stream-id".to_string()),
+            offset_id_seed: None,
         };
         assert_eq!(sink.next_wire_offset(40), 40);
         assert_eq!(sink.next_wire_offset(41), 41);
@@ -469,6 +483,7 @@ mod tests {
             let sink = OutboundSink::Persistent {
                 tx,
                 resume_stream_id: Some("stream-id".to_string()),
+                offset_id_seed: None,
             };
             sink.send_open(open_params(record_type)).await.unwrap();
             match rx.recv().await.unwrap().payload {
@@ -476,6 +491,25 @@ mod tests {
                     assert_eq!(resume.record_type, Some(wire as i32))
                 }
                 other => panic!("expected a resume-stream request, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn persistent_create_carries_offset_id_seed() {
+        for seed in [None, Some(0), Some(7)] {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(CHANNEL_BUFFER_SIZE);
+            let sink = OutboundSink::Persistent {
+                tx,
+                resume_stream_id: None,
+                offset_id_seed: seed,
+            };
+            sink.send_open(open_params(RecordType::Json)).await.unwrap();
+            match rx.recv().await.unwrap().payload {
+                Some(PersistentRequestPayload::CreateStream(create)) => {
+                    assert_eq!(create.offset_id_seed, seed)
+                }
+                other => panic!("expected a create-stream request, got {other:?}"),
             }
         }
     }

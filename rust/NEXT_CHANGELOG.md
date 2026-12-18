@@ -21,6 +21,14 @@
   `user-agent` from a headers provider must be ASCII: the SDK does not check
   it, and the server drops a non-ASCII `user-agent`. The default `user-agent`
   is unchanged.
+- Added `PersistentStreamBuilder::offset_id_seed`, which sets the offset of the
+  first record of a new persistent stream (in development, `eos` feature).
+  Without it the stream starts at 0, as before. The value must be from 0 to
+  2^62; `build()` with another value and `resume()` with any value fail with
+  `ZerobusError::InvalidArgument` before connecting. A stream created with a
+  seed above 0 reports `seed - 1` as its `resume_watermark()`. A server without
+  seed support ignores a seed above 0, and the stream then fails on its first
+  record.
 
 ### Bug Fixes
 
@@ -45,3 +53,6 @@
 ### API Changes
 
 - Added `ZerobusSdkBuilder::producer_id`.
+- Added `PersistentStreamBuilder::offset_id_seed` (`eos` feature) and the
+  `offset_id_seed` field of `CreatePersistentStreamRequest` in
+  `zerobus_service.proto`.

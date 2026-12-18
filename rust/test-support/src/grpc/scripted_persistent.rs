@@ -43,7 +43,13 @@ impl PersistentScriptedPolicy {
                     *counter += 1;
                     format!("persistent_stream_{}", *counter)
                 };
-                self.offsets.lock().await.insert(id.clone(), None);
+                // Like the server, a stream created at seed `s` reads as committed
+                // up to `s - 1` until its first record commits.
+                let watermark = create
+                    .offset_id_seed
+                    .filter(|seed| *seed > 0)
+                    .map(|seed| seed - 1);
+                self.offsets.lock().await.insert(id.clone(), watermark);
                 let create = create.create_stream.unwrap_or_default();
                 self.configs.lock().await.insert(
                     id.clone(),
@@ -214,6 +220,7 @@ mod tests {
         message(PersistentRequestPayload::CreateStream(
             CreatePersistentStreamRequest {
                 create_stream: Some(config),
+                offset_id_seed: None,
             },
         ))
     }

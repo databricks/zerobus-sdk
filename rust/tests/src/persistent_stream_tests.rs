@@ -178,6 +178,105 @@ async fn resume_without_committed_records_starts_at_offset_zero() {
 }
 
 #[tokio::test]
+async fn seeded_create_numbers_records_from_the_seed() {
+    for seed in [0, 100, 1 << 62] {
+        let (server, endpoint) = start_mock_server().await.expect("start mock");
+        let sdk = sdk(endpoint);
+        let builder = || {
+            sdk.persistent_stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .json()
+                .recovery(false)
+        };
+
+        let mut stream = builder()
+            .offset_id_seed(seed)
+            .build()
+            .await
+            .expect("create seeded persistent stream");
+        let stream_id = stream.stream_id().expect("stream id").to_owned();
+        assert_eq!(
+            stream.resume_watermark(),
+            (seed > 0).then(|| seed - 1),
+            "seed {seed}"
+        );
+        for expected in [seed, seed + 1] {
+            assert_eq!(
+                stream
+                    .ingest_record_offset(r#"{"id":1}"#.to_string())
+                    .await
+                    .unwrap(),
+                expected
+            );
+        }
+        stream.flush().await.expect("flush");
+        assert_eq!(
+            server.persistent_committed_offset(&stream_id).await,
+            Some(seed + 1)
+        );
+        stream.close().await.expect("close");
+
+        let mut resumed = builder()
+            .resume(stream_id.clone())
+            .await
+            .expect("resume seeded persistent stream");
+        assert_eq!(resumed.resume_watermark(), Some(seed + 1));
+        assert_eq!(
+            resumed
+                .ingest_record_offset(r#"{"id":2}"#.to_string())
+                .await
+                .unwrap(),
+            seed + 2
+        );
+        resumed.flush().await.expect("flush resumed stream");
+        resumed.close().await.expect("close resumed stream");
+    }
+}
+
+#[tokio::test]
+async fn seeded_create_resumed_before_any_commit_continues_at_the_seed() {
+    let (_server, endpoint) = start_mock_server().await.expect("start mock");
+    let sdk = sdk(endpoint);
+    let builder = || {
+        sdk.persistent_stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .json()
+            .recovery(false)
+            .flush_timeout_ms(1_000)
+    };
+
+    let mut created = builder()
+        .offset_id_seed(100)
+        .build()
+        .await
+        .expect("create seeded persistent stream");
+    let stream_id = created.stream_id().expect("stream id").to_owned();
+    // Nothing below the seed belongs to this stream, so waiting on it returns at once.
+    timeout(Duration::from_secs(1), created.wait_for_offset(99))
+        .await
+        .expect("wait below the seed should not block")
+        .expect("wait below the seed");
+    created.close().await.expect("close created stream");
+
+    let mut resumed = builder()
+        .resume(stream_id)
+        .await
+        .expect("resume seeded persistent stream");
+    assert_eq!(resumed.resume_watermark(), Some(99));
+    assert_eq!(
+        resumed
+            .ingest_record_offset(r#"{"id":100}"#.to_string())
+            .await
+            .expect("ingest after resume"),
+        100
+    );
+    resumed.flush().await.expect("flush resumed stream");
+    resumed.close().await.expect("close resumed stream");
+}
+
+#[tokio::test]
 async fn batch_uses_one_offset_and_acknowledges_every_record() {
     let (server, endpoint) = start_mock_server().await.expect("start mock");
     let mut stream = sdk(endpoint)
@@ -307,46 +406,53 @@ async fn unexpected_open_response_fails() {
 
 #[tokio::test]
 async fn lost_ack_is_reconciled_from_resume_watermark() {
-    let (server, endpoint) = start_mock_server().await.expect("start mock");
-    let mut stream = sdk(endpoint)
-        .persistent_stream_builder()
-        .table(TABLE_NAME)
-        .headers_provider(Arc::new(TestHeadersProvider::default()))
-        .json()
-        .recovery(true)
-        .recovery_backoff_ms(0)
-        .recovery_timeout_ms(1_000)
-        .recovery_retries(2)
-        .flush_timeout_ms(5_000)
-        .build()
-        .await
-        .expect("create persistent stream");
-    let stream_id = stream.stream_id().expect("stream id").to_owned();
-    server.fail_next_persistent_ack_after_commit();
+    for seed in [None, Some(100)] {
+        let (server, endpoint) = start_mock_server().await.expect("start mock");
+        let sdk = sdk(endpoint);
+        let builder = sdk
+            .persistent_stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .json()
+            .recovery(true)
+            .recovery_backoff_ms(0)
+            .recovery_timeout_ms(1_000)
+            .recovery_retries(2)
+            .flush_timeout_ms(5_000);
+        let builder = match seed {
+            Some(seed) => builder.offset_id_seed(seed),
+            None => builder,
+        };
+        let first = seed.unwrap_or(0);
+        let mut stream = builder.build().await.expect("create persistent stream");
+        let stream_id = stream.stream_id().expect("stream id").to_owned();
+        server.fail_next_persistent_ack_after_commit();
 
-    let offset = stream
-        .ingest_record_offset(r#"{"id":1}"#.to_string())
-        .await
-        .expect("queue record");
-    timeout(Duration::from_secs(5), stream.wait_for_offset(offset))
-        .await
-        .expect("recovery timed out")
-        .expect("lost ACK should reconcile during recovery");
-
-    assert_eq!(server.get_write_count().await, 1);
-    assert_eq!(
-        server.persistent_committed_offset(&stream_id).await,
-        Some(0)
-    );
-    assert_eq!(
-        stream
-            .ingest_record_offset(r#"{"id":2}"#.to_string())
+        let offset = stream
+            .ingest_record_offset(r#"{"id":1}"#.to_string())
             .await
-            .expect("ingest after recovery"),
-        1
-    );
-    stream.flush().await.expect("flush after recovery");
-    stream.close().await.expect("close recovered stream");
+            .expect("queue record");
+        assert_eq!(offset, first, "seed {seed:?}");
+        timeout(Duration::from_secs(5), stream.wait_for_offset(offset))
+            .await
+            .expect("recovery timed out")
+            .expect("lost ACK should reconcile during recovery");
+
+        assert_eq!(server.get_write_count().await, 1);
+        assert_eq!(
+            server.persistent_committed_offset(&stream_id).await,
+            Some(first)
+        );
+        assert_eq!(
+            stream
+                .ingest_record_offset(r#"{"id":2}"#.to_string())
+                .await
+                .expect("ingest after recovery"),
+            first + 1
+        );
+        stream.flush().await.expect("flush after recovery");
+        stream.close().await.expect("close recovered stream");
+    }
 }
 
 #[tokio::test]
