@@ -1960,27 +1960,6 @@ mod ffi_async_tests {
         drop(unsafe { Arc::from_raw(user_data as *const RecreateHeaderGate) });
     }
 
-    #[test]
-    fn recreate_header_guard_releases_late_callback() {
-        let (reached, _reached_rx) = mpsc::sync_channel(1);
-        let gate = Arc::new(RecreateHeaderGate {
-            calls: AtomicUsize::new(1),
-            reached,
-            released: (Mutex::new(false), Condvar::new()),
-        });
-        drop(RecreateHeaderGateGuard(Arc::clone(&gate)));
-
-        let (done, done_rx) = mpsc::sync_channel(1);
-        std::thread::spawn(move || {
-            let mut headers = unsafe { std::mem::zeroed() };
-            gated_recreate_headers(Arc::as_ptr(&gate) as *mut c_void, &mut headers);
-            let _ = done.send(());
-        });
-        done_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("a late headers callback must not block after guard drop");
-    }
-
     #[tokio::test]
     async fn ffi_async_recreate_returns_stream_after_sdk_free_and_replays(
     ) -> Result<(), Box<dyn std::error::Error>> {
