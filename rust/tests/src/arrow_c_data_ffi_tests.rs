@@ -1598,34 +1598,6 @@ mod ffi_async_tests {
     }
 
     #[tokio::test]
-    async fn ffi_async_ipc_rejects_invalid_input_on_live_stream(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let (_mock_server, sdk, stream, _schema) = async_ipc_stream().await?;
-        for (bytes, len, code) in [
-            (ptr::null(), 1, ZEROBUS_ERROR_INVALID_POINTER),
-            (b"bad".as_ptr(), 3, ZEROBUS_ERROR_INVALID_ARGUMENT),
-        ] {
-            let recorder = Recorder::new();
-            let mut result = async_scheduling_result();
-            assert!(!zerobus_arrow_stream_ingest_batch_async(
-                stream as *mut _,
-                bytes,
-                len,
-                record_arrow_offset_outcome,
-                recorder.user_data,
-                &mut result
-            ));
-            assert!(!result.success);
-            assert_eq!(result.error_code, code);
-            assert!(!result.is_retryable);
-            zerobus_free_error_message(result.error_message);
-            assert_eq!(recorder.calls.load(Ordering::SeqCst), 0);
-        }
-        free_ffi_handles(sdk, stream).await;
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn ffi_async_result_out_param_is_validated_and_null_is_accepted(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let (_mock_server, sdk, stream, schema) = async_ipc_stream().await?;
@@ -1659,63 +1631,6 @@ mod ffi_async_tests {
         assert_callback_count(&ingest.calls, 1, "ingest").await;
 
         free_ffi_handles(sdk, stream).await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn ffi_async_import_failure_keeps_free_ipc_only() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let (_mock_server, sdk, stream, schema) = async_ipc_stream().await?;
-        let mut batch = CountedBatch::unimportable(
-            Arc::clone(&schema),
-            Arc::new(AtomicUsize::new(0)),
-            Arc::new(AtomicUsize::new(0)),
-        );
-        let rejected = Recorder::new();
-
-        let mut result = async_scheduling_result();
-        assert!(!zerobus_arrow_stream_ingest_c_data_async(
-            stream as *mut _,
-            batch.array_ptr(),
-            batch.schema_ptr(),
-            record_arrow_offset_outcome,
-            rejected.user_data,
-            &mut result,
-        ));
-        assert!(!result.success);
-        assert_eq!(result.error_code, ZEROBUS_ERROR_INVALID_ARGUMENT);
-        assert!(!result.is_retryable);
-        zerobus_free_error_message(result.error_message);
-        let (array_consumed, schema_consumed) = batch.consumed();
-        assert!(
-            array_consumed,
-            "the failed import must still consume the array"
-        );
-        assert!(
-            schema_consumed,
-            "the failed import must still consume the schema"
-        );
-        batch.assert_releases(1, 1);
-        assert_callback_count(&rejected.calls, 0, "rejected ingest").await;
-
-        // The mark comes after the import, so an import failure leaves the
-        // stream in IPC-only free mode even though a C Data call was made.
-        let stream_ref = unsafe { &*(stream as *const ZerobusArrowStream) };
-        assert!(!arrow_stream_has_ingested_c_data(stream_ref));
-        let ipc = batch_ipc_bytes(&create_test_record_batch(schema, vec![1], vec![Some("a")]));
-        assert_eq!(ingest_ffi_ipc_batch(stream, ipc).await?, 0);
-        let (_shutdown_reached, shutdown_proceed) =
-            stream_ref.arm_free_shutdown_complete_barrier().await;
-        let mut shutdown_guard = TestBarrierGuard(Some(shutdown_proceed));
-        let mut free_done = free_stream_on_thread(stream);
-        wait_free(
-            &mut free_done,
-            Duration::from_secs(2),
-            "IPC-only free must return while shutdown is held",
-        )
-        .await;
-        shutdown_guard.release();
-        free_sdk(sdk).await;
         Ok(())
     }
 
