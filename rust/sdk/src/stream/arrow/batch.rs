@@ -23,6 +23,9 @@ use crate::ZerobusResult;
 
 /// A pending batch waiting for acknowledgment.
 pub(super) struct PendingBatch {
+    /// Count the full input once even when replay replaces it with a sliced suffix.
+    #[cfg(feature = "internal-stream-metrics")]
+    pub(super) original_bytes: u64,
     batch: RecordBatch,
     /// Offset ID assigned by the client for this batch.
     offset_id: OffsetId,
@@ -68,6 +71,8 @@ impl PendingBatch {
         permit: OwnedSemaphorePermit,
     ) -> Self {
         Self {
+            #[cfg(feature = "internal-stream-metrics")]
+            original_bytes: 0,
             batch,
             offset_id,
             start_record,
@@ -76,6 +81,12 @@ impl PendingBatch {
             send_attempts,
             _permit: permit,
         }
+    }
+
+    #[cfg(feature = "internal-stream-metrics")]
+    pub(super) fn with_original_bytes(mut self, bytes: u64) -> Self {
+        self.original_bytes = bytes;
+        self
     }
 
     pub(super) fn offset_id(&self) -> OffsetId {

@@ -306,6 +306,10 @@ impl ZerobusStream {
         self.stream_stats.record_admitted(record_count);
         #[cfg(feature = "test-hooks")]
         super::sender::TeardownPauses::park(&self.teardown_hooks.pre_enqueue).await;
+        #[cfg(feature = "internal-stream-metrics")]
+        if let Some(metrics) = self.stream_stats.metrics {
+            metrics.sent(record_count, encoded_batch.total_byte_size() as u64);
+        }
         self.landing_zone.enqueue_reserved(
             Box::new(IngestRequest {
                 payload: encoded_batch,

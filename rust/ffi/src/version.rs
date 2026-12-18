@@ -7,6 +7,7 @@ use crate::{
     CArrowBatchArray, CArrowStreamConfigurationOptions, CHeader, CHeaders, CIdpToken, CRecord,
     CRecordArray, CResult, CStreamAuth, CStreamConfigurationOptions, CZerobusToken,
 };
+use crate::{CArrowStreamStat, CStreamStats};
 use std::os::raw::c_char;
 
 /// The crate version as a NUL-terminated C string, valid for the life of the
@@ -49,6 +50,10 @@ pub const ZEROBUS_STRUCT_TOKEN: i32 = 9;
 pub const ZEROBUS_STRUCT_IDP_TOKEN: i32 = 10;
 /// `CStreamAuth`.
 pub const ZEROBUS_STRUCT_STREAM_AUTH: i32 = 11;
+/// `CStreamStats`.
+pub const ZEROBUS_STRUCT_STREAM_STATS: i32 = 12;
+/// `CArrowStreamStat`.
+pub const ZEROBUS_STRUCT_ARROW_STREAM_STAT: i32 = 13;
 
 /// Returns the library version as a static NUL-terminated string. The caller
 /// must not free it. Safe to call from any thread, before any other call.
@@ -111,6 +116,8 @@ pub extern "C" fn zerobus_ffi_struct_size(kind: i32) -> usize {
         ZEROBUS_STRUCT_TOKEN => std::mem::size_of::<CZerobusToken>(),
         ZEROBUS_STRUCT_IDP_TOKEN => std::mem::size_of::<CIdpToken>(),
         ZEROBUS_STRUCT_STREAM_AUTH => std::mem::size_of::<CStreamAuth>(),
+        ZEROBUS_STRUCT_STREAM_STATS => std::mem::size_of::<CStreamStats>(),
+        ZEROBUS_STRUCT_ARROW_STREAM_STAT => std::mem::size_of::<CArrowStreamStat>(),
         _ => 0,
     }
 }

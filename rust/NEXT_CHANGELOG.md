@@ -30,6 +30,8 @@
 
 ### Internal Changes
 
+- Added opt-in, process-wide stream counters for native bindings.
+
 - Added a wrapper-only shared-reference close path for Arrow streams.
 
 - Added wrapper-only admission hooks for Arrow flush and close.

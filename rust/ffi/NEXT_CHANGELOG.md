@@ -9,8 +9,15 @@
 
 ### New Features and Improvements
 
-- Added `CStreamAuth` to select stream authentication in one struct. PAT
-  authentication requires the `pat-auth` feature.
+- Added `zerobus_enable_stream_metrics` and `zerobus_stream_metric` for polling
+  aggregate record, byte, reconnect and error counters.
+
+- Added process-wide log callbacks with runtime level filtering, snapshots for
+  gRPC, Arrow and persistent streams, and optional Arrow stats callbacks (Beta).
+  Existing callers keep stderr logging and disabled Arrow callbacks.
+
+- Added `CStreamAuth` and `ZEROBUS_STRUCT_STREAM_AUTH` to select and inspect
+  stream authentication. PAT authentication requires the `pat-auth` feature.
 - Added `zerobus_sdk_create_stream_with_auth` and
   `zerobus_sdk_create_stream_with_auth_async` for JSON and protobuf streams,
   including asynchronous federated authentication.

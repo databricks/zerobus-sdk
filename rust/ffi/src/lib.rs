@@ -41,9 +41,12 @@ mod persistent_stream;
 // avro follows persistent_stream.
 #[cfg(feature = "avro")]
 mod avro;
-// version is declared last so its functions append to the generated header
-// and existing ones stay put. cbindgen puts its constants at the top.
+// Version queries and telemetry follow the stream APIs.
 mod version;
+// Keep telemetry at the end of the generated header.
+mod logging;
+// Stats callbacks follow logging.
+mod telemetry;
 
 // Test module
 #[cfg(test)]
@@ -56,6 +59,7 @@ pub use avro::*;
 pub use builder::*;
 pub use common::*;
 pub use federated::{CIdpToken, IdpTokenSupplierCallback};
+pub use logging::*;
 // Re-exported SDK types referenced via `crate::` paths by the test module.
 #[cfg(test)]
 pub(crate) use databricks_zerobus_ingest_sdk::ZerobusError;
@@ -64,5 +68,6 @@ pub use persistent_stream::*;
 pub use proto_schema::*;
 pub use sdk::*;
 pub use stream::*;
+pub use telemetry::*;
 pub use token::*;
 pub use version::*;

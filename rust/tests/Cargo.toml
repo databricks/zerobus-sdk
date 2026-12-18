@@ -60,6 +60,10 @@ path = "src/avro_ffi_tests.rs"
 name = "stream_stats_tests"
 path = "src/stream_stats_tests.rs"
 
+[[test]]
+name = "stream_meter_tests"
+path = "src/stream_meter_tests.rs"
+
 [dependencies]
 async-trait.workspace = true
 prost.workspace = true
