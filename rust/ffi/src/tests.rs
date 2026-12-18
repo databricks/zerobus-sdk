@@ -1390,44 +1390,168 @@ fn test_create_stream_rejects_max_inflight_requests_above_limit() {
 // ZEROBUS_ERROR_PANIC error result, so the callback runs exactly once. The
 // create for the hook's table name panics inside the guarded future
 // (`build_stream_from_parts`); no other test uses that name, so concurrent
-// creates cannot trigger the hook.
+// creates cannot trigger the hook. Table-driven over the OAuth, personal
+// access token, and headers-provider create entry points: each schedules its
+// task through the same panic guard, and the headers-provider case also proves
+// the FFI-owned provider is freed exactly once.
 #[test]
 fn test_create_stream_async_calls_back_on_task_panic() {
-    let sdk = build_unreachable_sdk();
-    let table = CString::new("panic.test.create").unwrap();
-    let id = CString::new("client-id").unwrap();
-    let options = json_stream_config();
-    let mut create_result = unwritten_result();
-    let (user_data, receiver) = create_stream_outcome_channel();
+    fn assert_panic_outcome(outcome: CreateStreamOutcome, entry_point: &str) {
+        let (stream_is_null, success, retryable, message, (_, error_code, grpc_code)) = outcome;
+        assert!(stream_is_null, "{entry_point}");
+        assert!(!success, "{entry_point}");
+        assert!(!retryable, "{entry_point}");
+        assert_eq!(error_code, crate::ZEROBUS_ERROR_PANIC, "{entry_point}");
+        assert_eq!(grpc_code, -1, "{entry_point}");
+        assert!(
+            message.contains("test-injected async create panic"),
+            "{entry_point}: {message}"
+        );
+    }
 
-    let started = zerobus_sdk_create_stream_async(
-        sdk,
-        table.as_ptr(),
-        ptr::null(),
-        0,
-        id.as_ptr(),
-        id.as_ptr(),
-        &options,
-        send_create_stream_outcome,
-        user_data,
-        &mut create_result as *mut CResult,
-    );
-    assert_create_stream_scheduled(started, user_data, &create_result, "create_stream_async");
+    fn assert_scheduled(
+        started: bool,
+        user_data: *mut std::ffi::c_void,
+        create_result: &CResult,
+        entry_point: &str,
+    ) {
+        assert_create_stream_scheduled(started, user_data, create_result, entry_point);
+    }
 
-    let (stream_is_null, success, retryable, message, (_, error_code, grpc_code)) = receiver
-        .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
-        .expect("callback must run despite the create task panicking");
-    assert!(stream_is_null);
-    assert!(!success);
-    assert!(!retryable);
-    assert_eq!(error_code, crate::ZEROBUS_ERROR_PANIC);
-    assert_eq!(grpc_code, -1);
-    assert!(
-        message.contains("test-injected async create panic"),
-        "{message}"
-    );
+    // OAuth.
+    {
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("panic.test.create").unwrap();
+        let id = CString::new("client-id").unwrap();
+        let options = json_stream_config();
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
 
-    zerobus_sdk_free(sdk);
+        let started = zerobus_sdk_create_stream_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            id.as_ptr(),
+            id.as_ptr(),
+            &options,
+            Some(send_create_stream_outcome),
+            user_data,
+            &mut create_result as *mut CResult,
+        );
+        assert_scheduled(started, user_data, &create_result, "create_stream_async");
+
+        assert_panic_outcome(
+            receiver
+                .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+                .expect("callback must run despite the create task panicking"),
+            "create_stream_async",
+        );
+
+        zerobus_sdk_free(sdk);
+    }
+
+    // Headers provider. The FFI owns the provider, so a panicked create must
+    // still free it exactly once.
+    {
+        static FREE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+            unsafe {
+                std::ptr::write(
+                    out,
+                    CHeaders {
+                        struct_size: std::mem::size_of::<CHeaders>(),
+                        headers: ptr::null_mut(),
+                        count: 0,
+                        error_message: ptr::null_mut(),
+                    },
+                )
+            }
+        }
+        extern "C" fn free_user_data(_user_data: *mut std::ffi::c_void) {
+            FREE_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("panic.test.create").unwrap();
+        let options = json_stream_config();
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
+
+        let started = zerobus_sdk_create_stream_with_headers_provider_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            headers_callback,
+            ptr::null_mut(),
+            Some(free_user_data),
+            &options,
+            Some(send_create_stream_outcome),
+            user_data,
+            &mut create_result as *mut CResult,
+        );
+        assert_scheduled(
+            started,
+            user_data,
+            &create_result,
+            "create_stream_with_headers_provider_async",
+        );
+
+        assert_panic_outcome(
+            receiver
+                .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+                .expect("callback must run despite the create task panicking"),
+            "create_stream_with_headers_provider_async",
+        );
+        assert_eq!(
+            FREE_COUNT.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the FFI must free the headers provider exactly once despite the panic"
+        );
+
+        zerobus_sdk_free(sdk);
+    }
+
+    // Personal access token.
+    #[cfg(feature = "pat-auth")]
+    {
+        use crate::zerobus_sdk_create_stream_with_pat_async;
+
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("panic.test.create").unwrap();
+        let token = CString::new("test-token").unwrap();
+        let options = json_stream_config();
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
+
+        let started = zerobus_sdk_create_stream_with_pat_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            token.as_ptr(),
+            &options,
+            Some(send_create_stream_outcome),
+            user_data,
+            &mut create_result as *mut CResult,
+        );
+        assert_scheduled(
+            started,
+            user_data,
+            &create_result,
+            "create_stream_with_pat_async",
+        );
+
+        assert_panic_outcome(
+            receiver
+                .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+                .expect("callback must run despite the create task panicking"),
+            "create_stream_with_pat_async",
+        );
+
+        zerobus_sdk_free(sdk);
+    }
 }
 
 #[test]
