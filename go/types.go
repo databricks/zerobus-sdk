@@ -15,7 +15,8 @@ const (
 // StreamConfigurationOptions contains configuration options for creating a stream
 type StreamConfigurationOptions struct {
 	// Maximum number of requests that can be in-flight (pending acknowledgment) at once.
-	// Default: 1,000,000
+	// Default: 1,000,000. Maximum 10,000,000 (a larger value fails stream creation with a
+	// non-retryable error).
 	MaxInflightRequests uint64
 
 	// Enable automatic stream recovery on retryable failures.

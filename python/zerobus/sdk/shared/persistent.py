@@ -193,7 +193,10 @@ class _PersistentStreamBuilderBase:
         return self
 
     def max_inflight_requests(self, n: int):
-        """Set the maximum number of in-flight requests. Must be at least 1."""
+        """Set the maximum number of in-flight requests. Must be at least 1.
+
+        Maximum 10,000,000. A larger value makes stream creation raise a non-retryable error.
+        """
         self._settings["max_inflight_requests"] = _int_in_range("max_inflight_requests", n, minimum=1)
         return self
 

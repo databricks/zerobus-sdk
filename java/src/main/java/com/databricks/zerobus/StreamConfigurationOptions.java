@@ -67,6 +67,9 @@ public class StreamConfigurationOptions {
    * <p>This controls how many records the SDK can accept and send to the server before waiting for
    * acknowledgments. Higher values improve throughput but use more memory.
    *
+   * <p>Maximum 10,000,000. A larger value makes stream creation fail with a non-retryable
+   * exception.
+   *
    * @return the maximum number of in-flight records
    */
   public int maxInflightRecords() {
@@ -249,6 +252,9 @@ public class StreamConfigurationOptions {
      *
      * <p>This controls how many records the SDK can accept and send to the server before waiting
      * for acknowledgments. Higher values improve throughput but use more memory.
+     *
+     * <p>Maximum 10,000,000. A larger value makes stream creation fail with a non-retryable
+     * exception.
      *
      * @param maxInflightRecords the maximum number of in-flight records
      * @return this builder for method chaining
