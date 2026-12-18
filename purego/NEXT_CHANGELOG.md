@@ -95,6 +95,10 @@
 
 ### Bug Fixes
 
+- A stream open attempt that times out on a dedicated per-stream connection now
+  closes that connection so the next retry dials a new one. Previously every retry
+  reused a connection that had stopped responding, so each attempt waited its full
+  timeout and stream creation or recovery failed after all retries.
 - Preserve a terminal partial-submission error when a later, retryable receiver
   error arrives while draining acknowledgments, rather than reconnecting and
   replaying the request. This fixes the internal record-count protocol support;

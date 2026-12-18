@@ -926,6 +926,10 @@ func (cs *CoreStream[Req, Resp]) runOnce(
 		// classification, still decides.
 		if openTimedOut && lifecycleCtx.Err() == nil && !openingCtxDone &&
 			!transport.IsTerminalStatus(err) && !deniesRetry(err) {
+			// A connection that stopped answering times out every open; discard it before retrying.
+			if opener, ok := cs.opener.(interface{ OpenTimedOut() }); ok {
+				opener.OpenTimedOut()
+			}
 			return &openBudgetExceeded{cause: openErr}, false
 		}
 		return openErr, false

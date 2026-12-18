@@ -3,6 +3,8 @@ package stream
 import (
 	"context"
 	"fmt"
+	"io"
+	"sync"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 )
@@ -71,8 +73,12 @@ func (o hookOpener[Req, Resp]) Open(
 // StreamParams aliases the transport parameters.
 type StreamParams = transport.StreamParams
 
-// ephemeralOpener adapts a transport connection.
-type ephemeralOpener struct{ conn *transport.Conn }
+// ephemeralOpener adapts a transport connection and can replace it after a timeout.
+type ephemeralOpener struct {
+	mu   sync.Mutex
+	conn *transport.Conn
+	dial func() (*transport.Conn, error)
+}
 
 // NewEphemeralOpener returns an opener backed by conn.
 func NewEphemeralOpener(conn *transport.Conn) *ephemeralOpener {
@@ -80,11 +86,51 @@ func NewEphemeralOpener(conn *transport.Conn) *ephemeralOpener {
 }
 
 func (o *ephemeralOpener) Open(ctx context.Context, p StreamParams) (wireStream[encodedMsg, ephemeralResp], error) {
-	s, err := o.conn.Open(ctx, p)
+	o.mu.Lock()
+	if o.conn == nil {
+		if o.dial == nil {
+			o.mu.Unlock()
+			return nil, fmt.Errorf("stream: transport connection is unavailable")
+		}
+		conn, err := o.dial()
+		if err != nil {
+			o.mu.Unlock()
+			return nil, err
+		}
+		o.conn = conn
+	}
+	conn := o.conn
+	o.mu.Unlock()
+
+	s, err := conn.Open(ctx, p)
 	if err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+func (o *ephemeralOpener) OpenTimedOut() {
+	if o.dial == nil {
+		return
+	}
+	o.mu.Lock()
+	conn := o.conn
+	o.conn = nil
+	o.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+}
+
+func (o *ephemeralOpener) Close() error {
+	o.mu.Lock()
+	conn := o.conn
+	o.conn = nil
+	o.mu.Unlock()
+	if conn == nil {
+		return nil
+	}
+	return conn.Close()
 }
 
 var _ wireStream[encodedMsg, ephemeralResp] = (*transport.Stream)(nil)
@@ -93,6 +139,36 @@ var _ wireStream[encodedMsg, ephemeralResp] = (*transport.Stream)(nil)
 func NewProtoJSONStream(
 	openingCtx context.Context,
 	conn *transport.Conn,
+	params StreamParams,
+	cfg Config,
+	callback AckCallback,
+) (*CoreStream[encodedMsg, ephemeralResp], error) {
+	return newProtoJSONStream(
+		openingCtx, NewEphemeralOpener(conn), params, cfg, callback,
+	)
+}
+
+// NewProtoJSONStreamWithDial replaces a dedicated connection after an open timeout.
+// The returned closer owns whichever connection the stream currently uses.
+func NewProtoJSONStreamWithDial(
+	openingCtx context.Context,
+	conn *transport.Conn,
+	dial func() (*transport.Conn, error),
+	params StreamParams,
+	cfg Config,
+	callback AckCallback,
+) (*CoreStream[encodedMsg, ephemeralResp], io.Closer, error) {
+	opener := &ephemeralOpener{conn: conn, dial: dial}
+	core, err := newProtoJSONStream(openingCtx, opener, params, cfg, callback)
+	if err != nil {
+		return nil, nil, err
+	}
+	return core, opener, nil
+}
+
+func newProtoJSONStream(
+	openingCtx context.Context,
+	open opener[encodedMsg, ephemeralResp],
 	params StreamParams,
 	cfg Config,
 	callback AckCallback,
@@ -106,7 +182,7 @@ func NewProtoJSONStream(
 		return nil, err
 	}
 	return NewCoreStream[encodedMsg, ephemeralResp](
-		openingCtx, params, cfg, NewEphemeralOpener(conn), enc, ackMdl, callback,
+		openingCtx, params, cfg, open, enc, ackMdl, callback,
 	), nil
 }
 

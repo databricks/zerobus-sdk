@@ -3,11 +3,11 @@ package zerobus
 import (
 	"context"
 	"errors"
+	"io"
 	"sync"
 
 	"github.com/databricks/zerobus-sdk/purego/internal/dynamicproto"
 	"github.com/databricks/zerobus-sdk/purego/internal/stream"
-	"github.com/databricks/zerobus-sdk/purego/internal/transport"
 	"github.com/databricks/zerobus-sdk/purego/internal/zerobuspb"
 )
 
@@ -21,7 +21,7 @@ type Stream struct {
 	conversionGate          chan struct{}
 	maxBatchRecords         int
 	maxBufferedPayloadBytes int64
-	streamConn              *transport.Conn
+	streamConn              io.Closer
 	connCloseOnce           sync.Once
 	connCloseErr            error
 	// sdk is the SDK that created this stream. Close deregisters from it so a
