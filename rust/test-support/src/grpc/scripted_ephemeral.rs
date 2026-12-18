@@ -160,6 +160,16 @@ impl ScriptedPolicy {
                     let _ = tx.send(Err(status.clone())).await;
                     return false;
                 }
+                MockResponse::StalledCreateStream => {
+                    info!("Stalling the create request at index {}", idx);
+                    self.server
+                        .response_indices
+                        .lock()
+                        .await
+                        .insert(self.table_name.clone(), idx + 1);
+                    tx.closed().await;
+                    return false;
+                }
                 _ => {}
             }
         }

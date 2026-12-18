@@ -15,6 +15,10 @@
 
 ### Bug Fixes
 
+- A stream creation or recovery attempt that times out now opens a new connection
+  for the next attempt. Previously every retry reused the same connection, so when a
+  connection stopped responding without closing, each attempt waited its full
+  `recoveryTimeoutMs` and stream creation failed after all retries.
 - With an updated JNI library, a `TlsOptions.Builder.domainName` value that passes the Java
   builder's checks but is not a DNS name or an IP address now fails stream creation with a
   `NonRetriableException` that names the value. It previously gave a retryable TLS or channel

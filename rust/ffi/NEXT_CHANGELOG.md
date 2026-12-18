@@ -65,6 +65,10 @@
 
 ### Bug Fixes
 
+- A stream creation or recovery attempt that times out now opens a new connection
+  for the next attempt. Previously every retry reused the same connection, so when a
+  connection stopped responding without closing, each attempt waited its full
+  `recovery_timeout_ms` and stream creation failed after all retries.
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
   the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
