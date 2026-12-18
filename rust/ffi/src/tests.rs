@@ -1390,7 +1390,7 @@ fn test_create_stream_rejects_max_inflight_requests_above_limit() {
 // ZEROBUS_ERROR_PANIC error result, so the callback runs exactly once. The
 // create for the hook's table name panics inside the guarded future
 // (`build_stream_from_parts`); no other test uses that name, so concurrent
-// creates cannot trigger the hook. Table-driven over the OAuth, personal
+// creates cannot trigger the hook. Covers the OAuth, personal
 // access token, and headers-provider create entry points: each schedules its
 // task through the same panic guard, and the headers-provider case also proves
 // the FFI-owned provider is freed exactly once.
@@ -1407,15 +1407,6 @@ fn test_create_stream_async_calls_back_on_task_panic() {
             message.contains("test-injected async create panic"),
             "{entry_point}: {message}"
         );
-    }
-
-    fn assert_scheduled(
-        started: bool,
-        user_data: *mut std::ffi::c_void,
-        create_result: &CResult,
-        entry_point: &str,
-    ) {
-        assert_create_stream_scheduled(started, user_data, create_result, entry_point);
     }
 
     // OAuth.
@@ -1439,7 +1430,7 @@ fn test_create_stream_async_calls_back_on_task_panic() {
             user_data,
             &mut create_result as *mut CResult,
         );
-        assert_scheduled(started, user_data, &create_result, "create_stream_async");
+        assert_create_stream_scheduled(started, user_data, &create_result, "create_stream_async");
 
         assert_panic_outcome(
             receiver
@@ -1491,7 +1482,7 @@ fn test_create_stream_async_calls_back_on_task_panic() {
             user_data,
             &mut create_result as *mut CResult,
         );
-        assert_scheduled(
+        assert_create_stream_scheduled(
             started,
             user_data,
             &create_result,
@@ -1536,7 +1527,7 @@ fn test_create_stream_async_calls_back_on_task_panic() {
             user_data,
             &mut create_result as *mut CResult,
         );
-        assert_scheduled(
+        assert_create_stream_scheduled(
             started,
             user_data,
             &create_result,
@@ -2637,9 +2628,9 @@ fn test_max_inflight_requests_conversion_is_checked() {
 fn test_arrow_max_inflight_batches_conversion_is_checked() {
     // The reader accepts the documented maximum and rejects anything above it:
     // a huge bound panics the bounded channel and the semaphore in the core.
-    // The maximum mirrors the core cap (`stream_options::MAX_INFLIGHT_BATCHES_LIMIT`;
-    // on 32-bit targets the core helper bounds it by `Semaphore::MAX_PERMITS`).
-    let limit: u64 = 1_000_000_000;
+    // The maximum mirrors the core cap (`stream_options::MAX_INFLIGHT_BATCHES_LIMIT`),
+    // bounded by `Semaphore::MAX_PERMITS` on 32-bit targets.
+    let limit = 1_000_000_000_u64.min(tokio::sync::Semaphore::MAX_PERMITS as u64);
     let mut options = default_arrow_config();
     options.max_inflight_batches = limit;
     assert_eq!(
@@ -2655,18 +2646,6 @@ fn test_arrow_max_inflight_batches_conversion_is_checked() {
                 limit + 1
             )
     ));
-    // On 32-bit targets the effective maximum is `Semaphore::MAX_PERMITS`
-    // (536,870,911), so a value between it and the documented maximum is
-    // rejected too. On 64-bit targets only the documented maximum applies.
-    #[cfg(target_pointer_width = "32")]
-    {
-        options.max_inflight_batches = 600_000_000;
-        assert!(matches!(
-            options.max_inflight_batches_usize(),
-            Err(ZerobusError::InvalidArgument(message))
-                if message == "max_inflight_batches 600000000 exceeds the maximum 536870911"
-        ));
-    }
     // A value that cannot narrow to `usize` on this target is still above the
     // maximum, so the check rejects it before the cast.
     options.max_inflight_batches = u64::MAX;

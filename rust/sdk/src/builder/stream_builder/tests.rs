@@ -744,6 +744,34 @@ fn shared_setters_reach_arrow_options() {
     assert_eq!(options.stream_paused_max_wait_time_ms, Some(5_000));
 }
 
+#[test]
+fn validate_rejects_grpc_inflight_requests_above_maximum() {
+    let sdk = test_sdk();
+    let builder = sdk
+        .stream_builder()
+        .table("t")
+        .oauth("a", "b")
+        .json()
+        .max_inflight_requests(10_000_001);
+    match builder.validate() {
+        Err(ZerobusError::InvalidArgument(msg)) => {
+            assert_eq!(
+                msg,
+                "max_inflight_requests 10000001 exceeds the maximum 10000000"
+            );
+        }
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+}
+
+#[cfg(feature = "arrow-flight")]
+#[test]
+fn validate_ignores_inflight_requests_for_arrow_stream() {
+    let sdk = test_sdk();
+    let builder = arrow_test_builder(&sdk).max_inflight_requests(10_000_001);
+    assert!(builder.validate().is_ok());
+}
+
 #[cfg(feature = "arrow-flight")]
 fn arrow_test_builder(sdk: &ZerobusSdk) -> StreamBuilder<'_> {
     use arrow_schema::{DataType, Field, Schema as ArrowSchema};
