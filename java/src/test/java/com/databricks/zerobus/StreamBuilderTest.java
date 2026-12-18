@@ -166,8 +166,7 @@ public class StreamBuilderTest {
 
   @Test
   void maxInflightRecordsRejectsAboveMaximum() {
-    assertThrows(
-        IllegalArgumentException.class, () -> builder().maxInflightRecords(10_000_001));
+    assertThrows(IllegalArgumentException.class, () -> builder().maxInflightRecords(10_000_001));
     assertDoesNotThrow(() -> builder().maxInflightRecords(10_000_000));
   }
 
