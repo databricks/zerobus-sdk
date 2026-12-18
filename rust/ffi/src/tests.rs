@@ -10,27 +10,28 @@ use crate::{
     c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key, validate_sdk_ptr,
     validate_stream_ptr, write_invalid_argument, write_success_result, zerobus_alloc_cstring,
     zerobus_alloc_retryable_error_message, zerobus_arrow_get_default_config,
-    zerobus_arrow_stream_ingest_batch_async, zerobus_ffi_abi_version, zerobus_ffi_features,
-    zerobus_ffi_struct_size, zerobus_ffi_version, zerobus_free_error_message, zerobus_free_headers,
-    zerobus_free_record_array, zerobus_get_default_config, zerobus_sdk_builder_application_name,
-    zerobus_sdk_builder_build, zerobus_sdk_builder_connection_per_stream,
-    zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free,
-    zerobus_sdk_builder_new, zerobus_sdk_builder_sdk_identifier,
-    zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_arrow_stream,
-    zerobus_sdk_create_arrow_stream_with_headers_provider, zerobus_sdk_create_stream,
-    zerobus_sdk_create_stream_async, zerobus_sdk_create_stream_with_headers_provider_async,
-    zerobus_sdk_free, zerobus_sdk_recreate_stream, zerobus_sdk_recreate_stream_async,
-    zerobus_stream_close_async, zerobus_stream_flush_async, zerobus_stream_free,
-    zerobus_stream_get_unacked_records_async, zerobus_stream_ingest_json_record_async,
-    zerobus_stream_ingest_json_records_async, zerobus_stream_ingest_proto_record_async,
-    zerobus_stream_ingest_proto_records_async, zerobus_stream_wait_for_offset_async,
-    CArrowBatchArray, CArrowStreamConfigurationOptions, CHeader, CHeaders, CIdpToken, CRecord,
-    CRecordArray, CRecordType, CResult, CStreamConfigurationOptions, CZerobusToken,
-    CallbackHeadersProvider, ZerobusError, ZEROBUS_ERROR_INVALID_ARGUMENT,
-    ZEROBUS_ERROR_INVALID_POINTER, ZEROBUS_ERROR_PANIC, ZEROBUS_FEATURE_EOS,
-    ZEROBUS_FEATURE_PAT_AUTH, ZEROBUS_FFI_ABI_VERSION, ZEROBUS_STRUCT_ARROW_BATCH_ARRAY,
-    ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_HEADER,
-    ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN, ZEROBUS_STRUCT_RECORD,
+    zerobus_arrow_stream_close_async, zerobus_arrow_stream_flush_async,
+    zerobus_arrow_stream_ingest_batch_async, zerobus_arrow_stream_wait_for_offset_async,
+    zerobus_ffi_abi_version, zerobus_ffi_features, zerobus_ffi_struct_size, zerobus_ffi_version,
+    zerobus_free_error_message, zerobus_free_headers, zerobus_free_record_array,
+    zerobus_get_default_config, zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
+    zerobus_sdk_builder_connection_per_stream, zerobus_sdk_builder_disable_tls,
+    zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free, zerobus_sdk_builder_new,
+    zerobus_sdk_builder_sdk_identifier, zerobus_sdk_builder_unity_catalog_url,
+    zerobus_sdk_create_arrow_stream, zerobus_sdk_create_arrow_stream_with_headers_provider,
+    zerobus_sdk_create_stream, zerobus_sdk_create_stream_async,
+    zerobus_sdk_create_stream_with_headers_provider_async, zerobus_sdk_free,
+    zerobus_sdk_recreate_stream, zerobus_sdk_recreate_stream_async, zerobus_stream_close_async,
+    zerobus_stream_flush_async, zerobus_stream_free, zerobus_stream_get_unacked_records_async,
+    zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
+    zerobus_stream_ingest_proto_record_async, zerobus_stream_ingest_proto_records_async,
+    zerobus_stream_wait_for_offset_async, CArrowBatchArray, CArrowStreamConfigurationOptions,
+    CHeader, CHeaders, CIdpToken, CRecord, CRecordArray, CRecordType, CResult,
+    CStreamConfigurationOptions, CZerobusToken, CallbackHeadersProvider, ZerobusError,
+    ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_POINTER, ZEROBUS_ERROR_PANIC,
+    ZEROBUS_FEATURE_EOS, ZEROBUS_FEATURE_PAT_AUTH, ZEROBUS_FFI_ABI_VERSION,
+    ZEROBUS_STRUCT_ARROW_BATCH_ARRAY, ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS,
+    ZEROBUS_STRUCT_HEADER, ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN, ZEROBUS_STRUCT_RECORD,
     ZEROBUS_STRUCT_RECORD_ARRAY, ZEROBUS_STRUCT_RESULT,
     ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS, ZEROBUS_STRUCT_TOKEN,
 };
@@ -2522,6 +2523,21 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     // never schedule a callback. Ingest's argument checks run first, so the
     // byte and length errors have their own codes.
     let one_byte = [0u8; 1];
+    fn wait_async_null(r: &mut CResult) -> bool {
+        zerobus_arrow_stream_wait_for_offset_async(
+            ptr::null_mut(),
+            0,
+            unused_bool_callback,
+            ptr::null_mut(),
+            r,
+        )
+    }
+    fn flush_async_null(r: &mut CResult) -> bool {
+        zerobus_arrow_stream_flush_async(ptr::null_mut(), unused_bool_callback, ptr::null_mut(), r)
+    }
+    fn close_async_null(r: &mut CResult) -> bool {
+        zerobus_arrow_stream_close_async(ptr::null_mut(), unused_bool_callback, ptr::null_mut(), r)
+    }
     fn ingest_async_null(bytes: *const u8, len: usize, r: &mut CResult) -> bool {
         zerobus_arrow_stream_ingest_batch_async(
             ptr::null_mut(),
@@ -2532,7 +2548,22 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
             r,
         )
     }
-    let cases: [(&str, i32, &dyn Fn(&mut CResult) -> bool); 3] = [
+    let cases: [(&str, i32, &dyn Fn(&mut CResult) -> bool); 6] = [
+        (
+            "wait_for_offset_async",
+            ZEROBUS_ERROR_INVALID_POINTER,
+            &wait_async_null,
+        ),
+        (
+            "flush_async",
+            ZEROBUS_ERROR_INVALID_POINTER,
+            &flush_async_null,
+        ),
+        (
+            "close_async",
+            ZEROBUS_ERROR_INVALID_POINTER,
+            &close_async_null,
+        ),
         ("ingest null bytes", ZEROBUS_ERROR_INVALID_POINTER, &|r| {
             ingest_async_null(ptr::null(), 10, r)
         }),
@@ -2572,15 +2603,28 @@ extern "C" fn unused_offset_callback(
     ASYNC_CALLBACK_CALLS.fetch_add(1, Ordering::SeqCst);
 }
 
+extern "C" fn unused_bool_callback(
+    _value: bool,
+    _result: *const CResult,
+    _user_data: *mut std::ffi::c_void,
+) {
+    ASYNC_CALLBACK_CALLS.fetch_add(1, Ordering::SeqCst);
+}
+
 // A panicking future for the offset wrapper: it never returns a value.
 async fn panicking_offset_future() -> ZerobusResult<i64> {
     panic!("arrow async offset task boom");
 }
 
-// One-shot outcome for an offset task panic.
+async fn panicking_bool_future() -> ZerobusResult<()> {
+    panic!("arrow async bool task boom");
+}
+
+// One-shot outcome for an async task panic.
 #[derive(Debug)]
 struct PanicOutcome {
     int_value: i64,
+    bool_value: bool,
     success: bool,
     error_code: i32,
     grpc_code: i32,
@@ -2600,11 +2644,17 @@ fn panic_recorder() -> (*mut std::ffi::c_void, mpsc::Receiver<PanicOutcome>) {
     )
 }
 
-fn record_panic_outcome(user_data: *mut std::ffi::c_void, int_value: i64, result: *const CResult) {
+fn record_panic_outcome(
+    user_data: *mut std::ffi::c_void,
+    int_value: i64,
+    bool_value: bool,
+    result: *const CResult,
+) {
     let recorder = unsafe { Box::from_raw(user_data as *mut PanicRecorder) };
     let result = unsafe { &*result };
     let _ = recorder.sender.send(PanicOutcome {
         int_value,
+        bool_value,
         success: result.success,
         error_code: result.error_code,
         grpc_code: result.grpc_code,
@@ -2626,11 +2676,20 @@ extern "C" fn record_offset_panic(
     result: *const CResult,
     user_data: *mut std::ffi::c_void,
 ) {
-    record_panic_outcome(user_data, offset, result);
+    record_panic_outcome(user_data, offset, false, result);
+}
+
+extern "C" fn record_bool_panic(
+    value: bool,
+    result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    record_panic_outcome(user_data, -1, value, result);
 }
 
 fn assert_panic_outcome(outcome: &PanicOutcome, payload: &str) {
     assert_eq!(outcome.int_value, -1);
+    assert!(!outcome.bool_value);
     assert!(!outcome.success);
     assert_eq!(outcome.error_code, ZEROBUS_ERROR_PANIC);
     assert_eq!(outcome.grpc_code, -1);
@@ -2650,6 +2709,16 @@ fn test_arrow_async_spawn_wrappers_report_panic_in_callback() {
         .recv_timeout(Duration::from_secs(10))
         .expect("a panicking task must still invoke the offset callback");
     assert_panic_outcome(&outcome, "arrow async offset task boom");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(receiver.try_recv().is_err(), "callback must run only once");
+    drop(unsafe { Box::from_raw(user_data as *mut PanicRecorder) });
+
+    let (user_data, receiver) = panic_recorder();
+    crate::arrow::spawn_arrow_bool(panicking_bool_future(), record_bool_panic, user_data);
+    let outcome = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a panicking task must still invoke the bool callback");
+    assert_panic_outcome(&outcome, "arrow async bool task boom");
     std::thread::sleep(Duration::from_millis(100));
     assert!(receiver.try_recv().is_err(), "callback must run only once");
     drop(unsafe { Box::from_raw(user_data as *mut PanicRecorder) });
