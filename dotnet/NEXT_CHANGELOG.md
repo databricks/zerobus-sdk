@@ -32,6 +32,10 @@
   wait leaves in-flight native work running. Mutating calls check cancellation
   before dispatch and then return their actual outcome.
 
+- Added `GetStats()` on streams, the `Databricks.Zerobus` metrics meter, and
+  `LoggerFactory(ILoggerFactory)` on the SDK builder for process-wide logging.
+  The SDK now depends on `Microsoft.Extensions.Logging.Abstractions`.
+
 - Added `ZerobusException.ErrorCode` and the optional numeric `GrpcCode`.
 
 - Added reusable `StreamAuth.PersonalAccessToken` (Private Preview),

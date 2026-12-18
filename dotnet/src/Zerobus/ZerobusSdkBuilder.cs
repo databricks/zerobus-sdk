@@ -1,4 +1,5 @@
 using Databricks.Zerobus.Native;
+using Microsoft.Extensions.Logging;
 
 namespace Databricks.Zerobus;
 
@@ -40,6 +41,7 @@ namespace Databricks.Zerobus;
 /// </example>
 public sealed class ZerobusSdkBuilder : IDisposable
 {
+    private ILoggerFactory? _loggerFactory;
     private string? _endpoint;
     private string? _unityCatalogUrl;
     private string? _sdkIdentifier;
@@ -159,6 +161,23 @@ public sealed class ZerobusSdkBuilder : IDisposable
     }
 
     /// <summary>
+    /// Sends process-wide Zerobus logs, including events from other SDK instances, to the
+    /// caller-owned factory under the <c>Databricks.Zerobus</c> category. All concurrently
+    /// active registrations must use the same factory. The last release restores stderr.
+    /// </summary>
+    /// <remarks>
+    /// A background reader delivers events. A slow provider can cause events to be dropped.
+    /// The native minimum level is selected when the first SDK registers the factory.
+    /// </remarks>
+    public ZerobusSdkBuilder LoggerFactory(ILoggerFactory factory)
+    {
+        ThrowIfConsumed();
+        ArgumentNullException.ThrowIfNull(factory);
+        _loggerFactory = factory;
+        return this;
+    }
+
+    /// <summary>
     /// Disables TLS for the gRPC connection. TLS is enabled by default.
     /// Only use this for local development or testing.
     /// </summary>
@@ -185,6 +204,21 @@ public sealed class ZerobusSdkBuilder : IDisposable
         if (Interlocked.CompareExchange(ref _consumed, 1, 0) != 0)
             throw new ObjectDisposedException(nameof(ZerobusSdkBuilder));
 
+        NativeMethods.EnsureFfiAbi();
+        var logger = _loggerFactory is null ? null : NativeLogger.Register(_loggerFactory);
+        try
+        {
+            return new ZerobusSdk(BuildNative(), logger);
+        }
+        catch
+        {
+            logger?.Dispose();
+            throw;
+        }
+    }
+
+    private IntPtr BuildNative()
+    {
         var builderPtr = NativeInterop.SdkBuilderNew();
 
         try
@@ -216,8 +250,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
         }
 
         // SdkBuilderBuild consumes the native pointer on both success and failure.
-        var sdkPtr = NativeInterop.SdkBuilderBuild(builderPtr);
-        return new ZerobusSdk(sdkPtr);
+        return NativeInterop.SdkBuilderBuild(builderPtr);
     }
 
     // Native setters take NUL-terminated UTF-8 strings.

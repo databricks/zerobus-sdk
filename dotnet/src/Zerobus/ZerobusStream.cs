@@ -48,6 +48,13 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
         _ptr = ptr;
     }
 
+    /// <summary>Reads local stream statistics without waiting for acknowledgements or clearing errors.</summary>
+    public StreamStats GetStats()
+    {
+        using var operation = BeginOperation();
+        return StreamStats.Read(operation.Pointer, arrow: false);
+    }
+
     /// <summary>
     /// Returns whether the stream has been closed
     /// </summary>

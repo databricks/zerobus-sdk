@@ -51,6 +51,10 @@ public class ArrowIntegrationTests
         if (useAsync) await stream.WaitForOffsetAsync(last); else stream.WaitForOffset(last);
         Assert.That(flight.Server.BatchesReceived, Is.EqualTo(3));
         Assert.That(flight.Server.RecordsReceived, Is.EqualTo(3));
+        var stats = stream.GetStats();
+        Assert.That(stats.RecordsInFlight, Is.Zero);
+        Assert.That(stats.LastAcknowledgedOffset, Is.EqualTo(last));
+        Assert.That(stats.LastError, Is.Null);
         if (useAsync) await stream.CloseAsync(); else stream.Close();
         Assert.That(useAsync ? await stream.IsClosedAsync() : stream.IsClosed(), Is.True);
         Assert.That(useAsync ? await stream.GetUnackedBatchesAsync() : stream.GetUnackedBatches(), Is.Empty);

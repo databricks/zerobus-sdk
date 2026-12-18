@@ -41,6 +41,7 @@
   
   <ItemGroup>
     <PackageReference Include="Apache.Arrow" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="All" />
   </ItemGroup>
 

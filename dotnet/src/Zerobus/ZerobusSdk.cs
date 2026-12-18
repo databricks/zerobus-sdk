@@ -35,6 +35,7 @@ namespace Databricks.Zerobus;
 /// </example>
 public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
 {
+    private readonly NativeLogger? _logger;
     private IntPtr _ptr;
     private int _disposed;
     private readonly object _lifetimeLock = new();
@@ -45,8 +46,9 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     /// Internal constructor used by <see cref="ZerobusSdkBuilder.Build"/>.
     /// Takes ownership of the native pointer.
     /// </summary>
-    internal ZerobusSdk(IntPtr ptr)
+    internal ZerobusSdk(IntPtr ptr, NativeLogger? logger = null)
     {
+        _logger = logger;
         _ptr = ptr;
     }
 
@@ -989,6 +991,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
     // The native SDK must outlive each create or recreate call and callback.
     private IntPtr AcquireCreate()
     {
+        StreamMetrics.EnableIfListening();
         lock (_lifetimeLock)
         {
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
@@ -1012,6 +1015,7 @@ public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
         if (ptr != IntPtr.Zero)
         {
             NativeMethods.SdkFree(ptr);
+            _logger?.Dispose();
             _createsDrained?.TrySetResult();
         }
     }

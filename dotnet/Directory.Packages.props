@@ -8,6 +8,7 @@
 
     <ItemGroup>
         <!-- SDK Libraries -->
+        <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.0" />
         <PackageVersion Include="Apache.Arrow" Version="[23.0.0]" />
         <PackageVersion Include="Apache.Arrow.Flight.AspNetCore" Version="[23.0.0]" />
         <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="10.0.111" />
