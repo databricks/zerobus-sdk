@@ -130,13 +130,13 @@ public sealed class ZerobusSdk : IDisposable
     /// Creates a new JSON or Protocol Buffer stream asynchronously.
     /// </summary>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateStreamAsync(TableProperties, StreamAuth, StreamConfigurationOptions, CancellationToken)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
-    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <param name="tableProperties">Table properties including name and optional protobuf descriptor.</param>
     /// <param name="clientId">OAuth 2.0 client ID.</param>
     /// <param name="clientSecret">OAuth 2.0 client secret.</param>
     /// <param name="options">Stream configuration options. Pass <c>null</c> or omit to use defaults.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
@@ -201,13 +201,13 @@ public sealed class ZerobusSdk : IDisposable
     /// Creates a JSON-only stream asynchronously.
     /// </summary>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateJsonStreamAsync(string, StreamAuth, StreamConfigurationOptions, CancellationToken)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
-    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
     /// <param name="clientId">OAuth 2.0 client ID.</param>
     /// <param name="clientSecret">OAuth 2.0 client secret.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
@@ -279,17 +279,16 @@ public sealed class ZerobusSdk : IDisposable
     /// Creates a protobuf-only stream asynchronously.
     /// </summary>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateProtoStreamAsync(string, byte[], StreamAuth, StreamConfigurationOptions, CancellationToken)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
-    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
-    /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
-    /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
     /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
     /// <param name="descriptorProto">Serialized protobuf descriptor for the target table schema.</param>
     /// <param name="clientId">OAuth 2.0 client ID.</param>
     /// <param name="clientSecret">OAuth 2.0 client secret.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
+    /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
     /// The wait was canceled; the native operation continues, and a stream it delivers is disposed.
@@ -457,13 +456,13 @@ public sealed class ZerobusSdk : IDisposable
     /// Creates a new JSON or Protocol Buffer stream using a custom headers provider asynchronously.
     /// </summary>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateStreamAsync(TableProperties, StreamAuth, StreamConfigurationOptions, CancellationToken)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
-    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
-    /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <param name="tableProperties">Table properties including name and optional protobuf descriptor.</param>
     /// <param name="headersProvider">Custom implementation of <see cref="IHeadersProvider"/>.</param>
     /// <param name="options">Stream configuration options. Pass <c>null</c> or omit to use defaults.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
+    /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
@@ -518,12 +517,12 @@ public sealed class ZerobusSdk : IDisposable
     /// Creates a JSON-only stream using a custom headers provider asynchronously.
     /// </summary>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateJsonStreamAsync(string, StreamAuth, StreamConfigurationOptions, CancellationToken)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
-    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
     /// <param name="headersProvider">Custom authentication headers provider.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
@@ -585,14 +584,14 @@ public sealed class ZerobusSdk : IDisposable
     /// Creates a protobuf-only stream using a custom headers provider asynchronously.
     /// </summary>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateProtoStreamAsync(string, byte[], StreamAuth, StreamConfigurationOptions, CancellationToken)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
-    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
-    /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
     /// <param name="descriptorProto">Serialized protobuf descriptor for the target table schema.</param>
     /// <param name="headersProvider">Custom authentication headers provider.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
+    /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A value in <paramref name="options"/> is out of range; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
@@ -774,6 +773,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="options">
     /// Stream configuration options. Pass <c>null</c> or omit to use defaults.
     /// </param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <returns>A task that completes with a new <see cref="ZerobusStream"/> ready for record ingestion.</returns>
     /// <inheritdoc cref="CreateStreamWithPersonalAccessToken(TableProperties, string, StreamConfigurationOptions?)" path="/remarks"/>
     /// <exception cref="ArgumentNullException">
@@ -796,7 +796,6 @@ public sealed class ZerobusSdk : IDisposable
     /// Thrown at the call.
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
-    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="OperationCanceledException">
     /// The wait was canceled; the native operation continues, and a stream it delivers is disposed.
     /// </exception>
@@ -870,6 +869,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
     /// <param name="token">Personal access token created with the <c>zerobus</c> API scope.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <returns>A task that completes with a new <see cref="JsonZerobusStream"/> ready for JSON ingestion.</returns>
     /// <inheritdoc cref="CreateStreamWithPersonalAccessToken(TableProperties, string, StreamConfigurationOptions?)" path="/remarks"/>
     /// <exception cref="ArgumentNullException">
@@ -885,7 +885,6 @@ public sealed class ZerobusSdk : IDisposable
     /// Thrown at the call.
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
-    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="OperationCanceledException">
     /// The wait was canceled; the native operation continues, and a stream it delivers is disposed.
     /// </exception>
@@ -972,6 +971,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="descriptorProto">Serialized protobuf descriptor for the target table schema.</param>
     /// <param name="token">Personal access token created with the <c>zerobus</c> API scope.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <returns>A task that completes with a new <see cref="ProtoZerobusStream"/> ready for protobuf ingestion.</returns>
     /// <inheritdoc cref="CreateStreamWithPersonalAccessToken(TableProperties, string, StreamConfigurationOptions?)" path="/remarks"/>
     /// <exception cref="ArgumentNullException">
@@ -992,7 +992,6 @@ public sealed class ZerobusSdk : IDisposable
     /// Thrown at the call.
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
-    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="OperationCanceledException">
     /// The wait was canceled; the native operation continues, and a stream it delivers is disposed.
     /// </exception>
@@ -1127,6 +1126,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="options">
     /// Stream configuration options. Pass <c>null</c> or omit to use defaults.
     /// </param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <returns>A task that completes with a new <see cref="ZerobusStream"/>.</returns>
     /// <exception cref="ZerobusException">
     /// Thrown if the stream cannot be created (auth failure, invalid table, etc.).
@@ -1146,7 +1146,6 @@ public sealed class ZerobusSdk : IDisposable
     /// Thrown at the call.
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
-    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="OperationCanceledException">
     /// The wait was canceled; the native operation continues, and a stream it delivers is disposed.
     /// </exception>
@@ -1212,6 +1211,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="tableName">Fully qualified table name in the form <c>catalog.schema.table</c>.</param>
     /// <param name="auth">How the stream authenticates.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <returns>A task that completes with a new <see cref="JsonZerobusStream"/>.</returns>
     /// <exception cref="ZerobusException">
     /// Thrown if the stream cannot be created (auth failure, invalid table, etc.).
@@ -1226,7 +1226,6 @@ public sealed class ZerobusSdk : IDisposable
     /// Thrown at the call.
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
-    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="OperationCanceledException">
     /// The wait was canceled; the native operation continues, and a stream it delivers is disposed.
     /// </exception>
@@ -1303,6 +1302,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <param name="descriptorProto">Serialized protobuf descriptor for the target table schema.</param>
     /// <param name="auth">How the stream authenticates.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <returns>A task that completes with a new <see cref="ProtoZerobusStream"/>.</returns>
     /// <exception cref="ZerobusException">
     /// Thrown if the stream cannot be created (auth failure, invalid table, etc.).
@@ -1319,7 +1319,6 @@ public sealed class ZerobusSdk : IDisposable
     /// Thrown at the call.
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed. Thrown at the call.</exception>
-    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="OperationCanceledException">
     /// The wait was canceled; the native operation continues, and a stream it delivers is disposed.
     /// </exception>
@@ -1426,14 +1425,15 @@ public sealed class ZerobusSdk : IDisposable
     /// <summary>
     /// Recreates a JSON or Protocol Buffer stream asynchronously from an existing stream.
     /// </summary>
+    /// <param name="stream">The existing stream to recreate from.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. If the source stream is disposed while the recreate runs, the task reports ObjectDisposedException.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
-    /// <param name="stream">The existing stream to recreate from.</param>
-    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="OperationCanceledException">
     /// The wait was canceled; the native operation continues, and a stream it delivers is disposed.
-    /// The source stream is left unchanged.
+    /// The native recreate may still write the source stream's unacked records, so recreating
+    /// the same source stream again may write them twice.
     /// </exception>
     public Task<ZerobusStream> RecreateStreamAsync(ZerobusStream stream, CancellationToken cancellationToken = default)
     {
@@ -1470,14 +1470,15 @@ public sealed class ZerobusSdk : IDisposable
     /// <summary>
     /// Recreates a JSON-only stream asynchronously after the original stream has failed or closed.
     /// </summary>
+    /// <param name="stream">The failed or closed JSON stream to recreate.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. If the source stream is disposed while the recreate runs, the task reports ObjectDisposedException.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
-    /// <param name="stream">The failed or closed JSON stream to recreate.</param>
-    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="OperationCanceledException">
     /// The wait was canceled; the native operation continues, and a stream it delivers is disposed.
-    /// The source stream is left unchanged.
+    /// The native recreate may still write the source stream's unacked records, so recreating
+    /// the same source stream again may write them twice.
     /// </exception>
     public Task<JsonZerobusStream> RecreateStreamAsync(
         JsonZerobusStream stream,
@@ -1506,14 +1507,15 @@ public sealed class ZerobusSdk : IDisposable
     /// <summary>
     /// Recreates a protobuf-only stream asynchronously after the original stream has failed or closed.
     /// </summary>
+    /// <param name="stream">The failed or closed protobuf stream to recreate.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. If the source stream is disposed while the recreate runs, the task reports ObjectDisposedException.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
-    /// <param name="stream">The failed or closed protobuf stream to recreate.</param>
-    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="OperationCanceledException">
     /// The wait was canceled; the native operation continues, and a stream it delivers is disposed.
-    /// The source stream is left unchanged.
+    /// The native recreate may still write the source stream's unacked records, so recreating
+    /// the same source stream again may write them twice.
     /// </exception>
     public Task<ProtoZerobusStream> RecreateStreamAsync(ProtoZerobusStream stream, CancellationToken cancellationToken = default)
     {

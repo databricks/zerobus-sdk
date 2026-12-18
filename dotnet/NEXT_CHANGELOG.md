@@ -41,17 +41,20 @@
 
 ### New Features and Improvements
 
-- Every async method now takes an optional trailing `CancellationToken`
-  parameter: the `ZerobusSdk` stream factories (including the deprecated
-  factories) and `RecreateStreamAsync` overloads, and on both stream types
-  `IngestRecordAsync`, `IngestRecordsAsync`, `WaitForOffsetAsync`, `FlushAsync`,
-  `CloseAsync` and `GetUnackedRecordsAsync`. A canceled token cancels the wait
-  only; the native operation continues. Canceling an ingest wait does not
-  remove the record from the queue — it may still become durable, so do not
-  retry a canceled ingest or you may write the record twice. A create or
-  recreate whose wait is canceled disposes the stream the native side later
-  delivers, so no native stream leaks. Passing no token adds no per-call
-  overhead. See the README "Cancellation" section.
+- Every async method except `DisposeAsync` now takes an optional trailing
+  `CancellationToken` parameter: the `ZerobusSdk` stream factories (including
+  the deprecated factories) and `RecreateStreamAsync` overloads, and on both
+  stream types `IngestRecordAsync`, `IngestRecordsAsync`,
+  `WaitForOffsetAsync`, `FlushAsync`, `CloseAsync` and
+  `GetUnackedRecordsAsync`. A canceled token cancels the wait only; the native
+  operation continues. Canceling an ingest wait does not remove the record
+  from the queue — it may still become durable, so do not retry a canceled
+  ingest or you may write the record twice. A create or recreate whose wait is
+  canceled disposes the stream the native side later delivers, so no native
+  stream leaks. A canceled recreate may still write the source stream's
+  unacked records, so do not recreate the same source stream again or you may
+  write them twice. Passing no token adds no per-call overhead. See the README
+  "Cancellation" section.
 - `ZerobusException` now exposes `ErrorCode` and `GrpcCode` for the error
   kind and gRPC status. Unknown native error codes map to `Unknown`. `GrpcCode`
   is -1 when the error has no gRPC status. New error codes may be added in any
