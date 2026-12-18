@@ -18,6 +18,11 @@
 
 ### Bug Fixes
 
+- `ZerobusStream.Close` now waits for calls already running on the stream before
+  it frees it. Calls that start during or after `Close`, including an
+  `AckCallback`'s Nowait calls, return a non-retryable closed-stream error instead
+  of using the freed stream.
+
 ### Documentation
 
 ### Internal Changes
