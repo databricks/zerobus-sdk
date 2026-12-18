@@ -218,6 +218,23 @@ public class NativeLogBridgeTests
     });
 
     [Test]
+    public void Set_PassesProbedLevelAndReSetPassesNewLevel() => WithCleanup(() =>
+    {
+        var levels = new List<int>();
+        NativeLogBridge.NativeSetHook = (_, level) => { levels.Add(level); return new CResult { Success = true }; };
+        var min = LogLevel.Debug;
+        var factory = new StubLoggerFactory((category, level) => category == Core && level >= min);
+        ZerobusSdk.SetLoggerFactory(factory);
+        Assert.That(levels, Is.EqualTo(new[] { CLogLevel.Debug }));
+        min = LogLevel.Trace;
+        ZerobusSdk.SetLoggerFactory(factory);
+        Assert.That(levels, Is.EqualTo(new[] { CLogLevel.Debug, CLogLevel.Trace }));
+        min = LogLevel.Warning;
+        ZerobusSdk.SetLoggerFactory(factory);
+        Assert.That(levels, Is.EqualTo(new[] { CLogLevel.Debug, CLogLevel.Trace, CLogLevel.Warn }));
+    });
+
+    [Test]
     public void NoLevelsEnabled_StillRegistersAtError() => WithCleanup(() =>
     {
         IntPtr callback = IntPtr.Zero;
