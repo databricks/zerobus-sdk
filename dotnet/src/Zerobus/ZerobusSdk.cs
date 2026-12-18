@@ -1517,7 +1517,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <remarks>The input stream is disposed after successful recreation and cannot be used afterward.</remarks>
     /// <exception cref="ArgumentNullException">The stream is null.</exception>
     /// <exception cref="ZerobusException">The stream cannot be recreated.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed, or the source is disposed before handoff. A replacement closed after a failed handoff may already have written the source's unacknowledged records, so do not re-send them without checking.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     public JsonZerobusStream RecreateStream(JsonZerobusStream stream)
     {
@@ -1558,7 +1558,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <remarks>The input stream is disposed after successful recreation and cannot be used afterward.</remarks>
     /// <exception cref="ArgumentNullException">The stream is null.</exception>
     /// <exception cref="ZerobusException">The stream cannot be recreated.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed, or the source is disposed before handoff. A replacement closed after a failed handoff may already have written the source's unacknowledged records, so do not re-send them without checking.</exception>
     /// <exception cref="AggregateException">Both the ownership handoff and closing the replacement failed.</exception>
     public ProtoZerobusStream RecreateStream(ProtoZerobusStream stream)
     {
