@@ -138,7 +138,7 @@ public class StreamAuthTests
                     // The untyped CreateStream overloads are obsolete too, so their replacements name the typed creates.
                     var expectedStart = prefix == "CreateStream"
                         ? $"Use CreateJsonStream{suffix} or CreateProtoStream{suffix} with "
-                        : $"Use {replacementName}(";
+                        : $"Use {replacementName}(new TableProperties(tableName{(prefix == "CreateProtoStream" ? ", descriptorProto" : "")}), ";
                     Assert.That(attribute.Message, Does.StartWith(expectedStart));
                     Assert.That(attribute.Message, Does.Contain(authHint));
                     Assert.That(attribute.Message, Does.Contain("2.0.0"));
@@ -152,6 +152,10 @@ public class StreamAuthTests
         Assert.That(actual, Has.Length.EqualTo(18));
         Assert.That(actual, Is.SupersetOf(obsoleteMethods));
         Assert.That(typeof(ZerobusStream).GetCustomAttribute<ObsoleteAttribute>()!.Message, Does.Contain("2.0.0"));
+        var recordTypeObsolete = typeof(StreamConfigurationOptions).GetProperty(nameof(StreamConfigurationOptions.RecordType))!.GetCustomAttribute<ObsoleteAttribute>();
+        Assert.That(recordTypeObsolete, Is.Not.Null);
+        Assert.That(recordTypeObsolete!.IsError, Is.False);
+        Assert.That(recordTypeObsolete.Message, Is.EqualTo("The typed CreateJsonStream and CreateProtoStream set the record type. This property will be removed in 2.0.0."));
         foreach (var name in new[] { "CreateStream", "CreateStreamAsync", "CreateStreamWithPersonalAccessToken", "CreateStreamWithPersonalAccessTokenAsync", "RecreateStream", "RecreateStreamAsync" })
         {
             var methods = actual.Where(m => m.Name == name && (m.ReturnType == typeof(ZerobusStream) || m.ReturnType == typeof(Task<ZerobusStream>)));
@@ -194,6 +198,44 @@ public class StreamAuthTests
         Assert.That(ex.Message, Does.StartWith(json ? "JSON streams cannot specify DescriptorProto." : "Proto streams require a non-empty DescriptorProto."));
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public void TableProperties_EmptyOrNullArray_NormalizesForJsonAndProto(bool nullArray)
+    {
+        byte[] descriptor = nullArray ? null! : [];
+        var table = new TableProperties("table", descriptor);
+        Assert.That(table.DescriptorProto, Is.Null);
+        Assert.That(new TableProperties("table", new byte[] { 1 }).DescriptorProto!.Value.Length, Is.EqualTo(1));
+
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var auth = StreamAuth.OAuth("id", "secret");
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        var jsonTask = sdk.CreateJsonStreamAsync(table, auth, cancellationToken: canceled.Token);
+        Assert.That(jsonTask.IsCanceled, Is.True);
+        var jsonOptions = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
+        var legacyJsonTask = sdk.CreateStreamAsync(table, auth, jsonOptions, canceled.Token);
+        Assert.That(legacyJsonTask.IsCanceled, Is.True);
+        var ex = Assert.Throws<ArgumentException>(() => sdk.CreateProtoStreamAsync(table, auth));
+        Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
+        Assert.That(ex.Message, Does.StartWith("Proto streams require a non-empty DescriptorProto."));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void TypedJsonCreate_EmptyDescriptorInCopy_ThrowsAtCall(bool useAsync)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var table = new TableProperties("table") with { DescriptorProto = ReadOnlyMemory<byte>.Empty };
+        var auth = StreamAuth.OAuth("id", "secret");
+        var ex = Assert.Throws<ArgumentException>(() =>
+        {
+            if (useAsync) _ = sdk.CreateJsonStreamAsync(table, auth);
+            else _ = sdk.CreateJsonStream(table, auth);
+        });
+        Assert.That(ex!.Message, Does.StartWith("DescriptorProto must be null for JSON streams or a non-empty serialized DescriptorProto for protobuf streams."));
+    }
+
     [TestCase("generic", false, "auth")]
     [TestCase("generic", true, "auth")]
     [TestCase("json", false, "auth")]
@@ -202,24 +244,28 @@ public class StreamAuthTests
     [TestCase("generic", true, "tableProperties")]
     [TestCase("json", false, "tableProperties")]
     [TestCase("proto", false, "tableProperties")]
+    [TestCase("json", false, "tableObject")]
+    [TestCase("proto", false, "tableObject")]
     public void CreateStream_NullArgument_ThrowsSynchronously(string format, bool useAsync, string parameter)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         var auth = parameter == "auth" ? null! : StreamAuth.OAuth("id", "secret");
         var ex = Assert.Throws<ArgumentNullException>(() => InvokeSync(sdk, format, useAsync, auth, parameter));
-        Assert.That(ex!.ParamName, Is.EqualTo(parameter));
+        Assert.That(ex!.ParamName, Is.EqualTo(parameter == "tableObject" ? "tableProperties" : parameter));
     }
 
     [TestCase("json", "auth")]
     [TestCase("proto", "auth")]
     [TestCase("json", "tableProperties")]
     [TestCase("proto", "tableProperties")]
+    [TestCase("json", "tableObject")]
+    [TestCase("proto", "tableObject")]
     public void CreateStreamAsync_NullArgument_ThrowsAtCall(string format, string parameter)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         var auth = parameter == "auth" ? null! : StreamAuth.OAuth("id", "secret");
         var ex = Assert.Throws<ArgumentNullException>(() => InvokeAsync(sdk, format, auth, parameter));
-        Assert.That(ex!.ParamName, Is.EqualTo(parameter));
+        Assert.That(ex!.ParamName, Is.EqualTo(parameter == "tableObject" ? "tableProperties" : parameter));
     }
 
     [TestCase("generic", false)]
@@ -246,24 +292,27 @@ public class StreamAuthTests
     {
         var tableProperties = nullParameter == "tableProperties" ? null! : new TableProperties("table");
         var tableName = nullParameter == "tableProperties" ? null! : "table";
-        byte[] descriptor = nullParameter == "descriptorProto" ? null! : [1];
+        byte[] descriptor = [1];
+        var jsonTable = nullParameter == "tableObject" ? null! : new TableProperties(tableName);
+        var protoTable = nullParameter == "tableObject" ? null! : new TableProperties(tableName, descriptor);
         switch (format)
         {
             case "generic" when useAsync: _ = sdk.CreateStreamAsync(tableProperties, auth); break;
             case "generic": sdk.CreateStream(tableProperties, auth); break;
-            case "json": sdk.CreateJsonStream(new TableProperties(tableName), auth); break;
-            case "proto": sdk.CreateProtoStream(new TableProperties(tableName, descriptor), auth); break;
+            case "json": sdk.CreateJsonStream(jsonTable, auth); break;
+            case "proto": sdk.CreateProtoStream(protoTable, auth); break;
         }
     }
 
     private static Task InvokeAsync(ZerobusSdk sdk, string format, StreamAuth auth, string? nullParameter = null)
     {
         var tableName = nullParameter == "tableProperties" ? null! : "table";
-        byte[] descriptor = nullParameter == "descriptorProto" ? null! : [1];
+        var jsonTable = nullParameter == "tableObject" ? null! : new TableProperties(tableName);
+        var protoTable = nullParameter == "tableObject" ? null! : new TableProperties(tableName, new byte[] { 1 });
         return format switch
         {
-            "json" => sdk.CreateJsonStreamAsync(new TableProperties(tableName), auth),
-            "proto" => sdk.CreateProtoStreamAsync(new TableProperties(tableName, descriptor), auth),
+            "json" => sdk.CreateJsonStreamAsync(jsonTable, auth),
+            "proto" => sdk.CreateProtoStreamAsync(protoTable, auth),
             _ => throw new ArgumentOutOfRangeException(nameof(format)),
         };
     }
@@ -612,8 +661,8 @@ public class StreamAuthOwnershipTests
             var message = scenario switch
             {
                 "protoEmpty" or "empty" => "DescriptorProto must be null for JSON streams or a non-empty serialized DescriptorProto for protobuf streams.",
-                "missing" => "Proto streams require a non-empty DescriptorProto. Use TableProperties(tableName, descriptorProto) or CreateProtoStream(...).",
-                "jsonDescriptor" => "JSON streams cannot specify DescriptorProto. Use TableProperties(tableName) or CreateJsonStream(...).",
+                "missing" or "protoNull" => "Proto streams require a non-empty DescriptorProto. Use TableProperties(tableName, descriptorProto).",
+                "jsonDescriptor" => "JSON streams cannot specify DescriptorProto. Use TableProperties(tableName).",
                 _ => null,
             };
             if (message is not null) Assert.That(ex.Message, Does.StartWith(message));
@@ -643,8 +692,11 @@ public class StreamAuthOwnershipTests
         {
             var name = scenario == "protoName" ? null! : "table";
             byte[] descriptor = scenario == "protoNull" ? null! : scenario == "protoEmpty" ? [] : [1];
-            if (useAsync) _ = sdk.CreateProtoStreamAsync(new TableProperties(name, descriptor), auth);
-            else sdk.CreateProtoStream(new TableProperties(name, descriptor), auth);
+            var table = scenario == "protoEmpty"
+                ? new TableProperties(name) with { DescriptorProto = ReadOnlyMemory<byte>.Empty }
+                : new TableProperties(name, descriptor);
+            if (useAsync) _ = sdk.CreateProtoStreamAsync(table, auth);
+            else sdk.CreateProtoStream(table, auth);
         }
         else
         {
@@ -652,7 +704,7 @@ public class StreamAuthOwnershipTests
             {
                 "genericName" => new TableProperties(null!, new byte[] { 1 }),
                 "table" => null!,
-                "empty" => new TableProperties("table", new byte[] { }),
+                "empty" => new TableProperties("table") with { DescriptorProto = ReadOnlyMemory<byte>.Empty },
                 "jsonDescriptor" => new TableProperties("table", new byte[] { 1 }),
                 _ => new TableProperties("table"),
             };

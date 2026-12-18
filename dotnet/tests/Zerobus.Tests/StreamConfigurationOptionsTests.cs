@@ -6,6 +6,7 @@ namespace Databricks.Zerobus.Tests;
 [TestFixture]
 public class StreamConfigurationOptionsTests
 {
+#pragma warning disable CS0618 // Verify legacy record type configuration.
     [Test]
     public void Default_ReturnsExpectedValues()
     {
@@ -21,7 +22,9 @@ public class StreamConfigurationOptionsTests
         Assert.That(options.RecordType, Is.EqualTo(RecordType.Proto));
         Assert.That(options.StreamPausedMaxWaitTime, Is.Null);
     }
+#pragma warning restore CS0618
 
+#pragma warning disable CS0618 // Verify legacy record type configuration.
     [Test]
     public void WithExpression_OverridesSpecificFields()
     {
@@ -38,6 +41,7 @@ public class StreamConfigurationOptionsTests
         Assert.That(options.Recovery, Is.True);
         Assert.That(options.RecoveryTimeout, Is.EqualTo(TimeSpan.FromMilliseconds(15_000)));
     }
+#pragma warning restore CS0618
 
     [Test]
     public void WithExpression_CanSetStreamPausedMaxWaitTime()
@@ -149,6 +153,7 @@ public class StreamConfigurationOptionsTests
         Assert.That(a, Is.EqualTo(b));
     }
 
+#pragma warning disable CS0618 // Verify legacy record type configuration.
     [Test]
     public void Record_DifferentValues_AreNotEqual()
     {
@@ -157,4 +162,5 @@ public class StreamConfigurationOptionsTests
 
         Assert.That(a, Is.Not.EqualTo(b));
     }
+#pragma warning restore CS0618
 }

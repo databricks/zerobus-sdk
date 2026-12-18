@@ -84,9 +84,9 @@ To use PAT authentication with a pre-built library, build it with the FFI's
 converts when passed to the constructor. Code that reads an array must use
 `DescriptorProto.Value.ToArray()`, or use `DescriptorProto.Value.Span` without a copy.
 Collection expressions such as `[1, 2]` need an explicit array type, such as
-`new byte[] { 1, 2 }`. A null `byte[]?` converts to empty memory, not null.
-For an optional array, pass `descriptor == null ? null : new ReadOnlyMemory<byte>(descriptor)`
-instead. Empty memory is not valid for stream creation.
+`new byte[] { 1, 2 }`. The constructor treats a null or empty array as a
+null descriptor. Setting `DescriptorProto` to empty memory in an initializer or
+`with` expression is not valid for stream creation.
 
 `ZerobusStream` and the untyped create and recreate overloads are deprecated and
 will be removed in 2.0.0. Use `JsonZerobusStream` or `ProtoZerobusStream`, their
@@ -134,8 +134,9 @@ multiplexing is recommended there to reduce connection overhead.
 
 The `CreateJsonStream`, `CreateProtoStream` and `CreateStream` overloads that
 take `clientId` and `clientSecret` directly, and their `Async` versions, are
-deprecated and will be removed in 2.0.0. Use the overloads that take
-`StreamAuth.OAuth(clientId, clientSecret)`, shown below.
+deprecated and will be removed in 2.0.0. Use `CreateJsonStream` or
+`CreateProtoStream` with `TableProperties` and
+`StreamAuth.OAuth(clientId, clientSecret)`, as shown below.
 
 #### User agent
 
@@ -657,7 +658,7 @@ var options = StreamConfigurationOptions.Default with
 | `RecoveryRetries` | 4 | Max recovery attempts |
 | `ServerLackOfAckTimeout` | 60 seconds | Server ack timeout |
 | `FlushTimeout` | 5 minutes | Flush timeout |
-| `RecordType` | `Proto` | Proto / Json / Unspecified |
+| `RecordType` | `Proto` | Deprecated; used only by untyped creates |
 | `StreamPausedMaxWaitTime` | `null` | Graceful close wait time; null uses the full server duration, zero skips the wait |
 
 Duration options use `TimeSpan?`. Null uses the native default. Values must be
@@ -668,9 +669,8 @@ time to wait. An operation that completes without waiting can still succeed.
 Stream creation throws `ArgumentOutOfRangeException` at the call for a negative
 value, and on a 32-bit process for `MaxInflightRequests` above 4,294,967,295.
 
-Typed factories set `RecordType` automatically. You only need to set it manually when using
-the untyped `CreateStream` with `StreamAuth` or the
-`CreateStreamWithPersonalAccessToken` API.
+Typed creates set the record type automatically. `RecordType` is deprecated and
+will be removed in 2.0.0. Only deprecated untyped creates use it.
 
 ### Error Handling
 

@@ -86,7 +86,7 @@ public class AsyncContractTests
             _ => throw new InvalidOperationException(),
         };
         var ex = Assert.Throws<ArgumentException>(() => _ = Call());
-        Assert.That(ex!.Message, Is.EqualTo("DescriptorProto must be null for JSON streams or a non-empty serialized DescriptorProto for protobuf streams. (Parameter 'tableProperties')"));
+        Assert.That(ex!.Message, Is.EqualTo("Proto streams require a non-empty DescriptorProto. Use TableProperties(tableName, descriptorProto). (Parameter 'tableProperties')"));
     }
 
     [Test]
