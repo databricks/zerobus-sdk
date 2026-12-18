@@ -13,10 +13,10 @@
   when it is absent, allowing classes and native resources to live in separate JARs. See the README's
   Shading section.
 
-- Added multiplexed streams (Beta) for JSON and Protocol Buffers via `multiplexed(streamCount)` on
-  the `json()` and `compiledProto(...)` sub-builders. A multiplexed stream spreads records
-  round-robin across sub-streams to raise throughput when one stream is the bottleneck. Ingest
-  methods return an opaque `long` message ID instead of an offset, and unlike other streams,
+- Added multiplexed streams (Beta) for JSON, Protocol Buffers, and Avro via `multiplexed(streamCount)`
+  on the `json()`, `compiledProto(...)`, and `avro(...)` sub-builders. A multiplexed stream spreads
+  records round-robin across sub-streams to raise throughput when one stream is the bottleneck.
+  Ingest methods return an opaque `long` message ID instead of an offset, and unlike other streams,
   multiplexed streams are thread-safe. All configured authentication modes work, including PAT
   authentication (Private Preview). See the README for details.
 
@@ -76,5 +76,6 @@
 ### API Changes
 
 - New public API (Beta): `ZerobusMultiplexedJsonStream`, `ZerobusMultiplexedProtoStream`,
-  `StreamBuilder.MultiplexedStreamBuilder`, `MultiplexedAckCallback`, and `multiplexed(int)` on
-  `StreamBuilder.JsonStreamBuilder` and `StreamBuilder.ProtoStreamBuilder`.
+  `ZerobusMultiplexedAvroStream`, `StreamBuilder.MultiplexedStreamBuilder`, `MultiplexedAckCallback`,
+  and `multiplexed(int)` on `StreamBuilder.JsonStreamBuilder`, `StreamBuilder.ProtoStreamBuilder`,
+  and `StreamBuilder.AvroStreamBuilder`.
