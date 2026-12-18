@@ -30,6 +30,10 @@ use tokio::sync::RwLock;
 /// Record type code for Avro records. Rejected for persistent streams.
 const RECORD_TYPE_AVRO: i32 = 4;
 
+/// Rejection message for federated auth. Both the early reject and the
+/// defensive `StreamCreateAuth::Federated` arm use it.
+const FEDERATED_UNSUPPORTED: &str = "federated auth is not supported for persistent streams";
+
 /// Opaque handle to a persistent stream. Rust owns the memory; free it with
 /// `zerobus_persistent_stream_free`.
 ///
@@ -303,8 +307,7 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
     ffi_guard(result, ptr::null_mut(), move || {
         let Some((auth_owner, auth)) = (unsafe {
             begin_stream_auth(auth, auth_is_null, result, |auth| {
-                (auth.kind == CStreamAuthKind::FEDERATED)
-                    .then_some("federated auth is not supported for persistent streams")
+                (auth.kind == CStreamAuthKind::FEDERATED).then_some(FEDERATED_UNSUPPORTED)
             })
         }) else {
             return ptr::null_mut();
@@ -325,11 +328,7 @@ pub extern "C" fn zerobus_sdk_create_persistent_stream_with_auth(
                 PersistentAuth::PersonalAccessToken(token)
             }
             StreamCreateAuth::Federated(_) => {
-                write_invalid_argument(
-                    result,
-                    "federated auth is not supported for persistent streams",
-                    false,
-                );
+                write_invalid_argument(result, FEDERATED_UNSUPPORTED, false);
                 return ptr::null_mut();
             }
         };
