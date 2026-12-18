@@ -15,11 +15,6 @@
 
 ### Bug Fixes
 
-- `StreamBuilder.maxInflightRecords` and
-  `ArrowStreamBuilder.maxInflightBatches` now reject a value above the native
-  maximum (10,000,000 records, 1,000,000,000 batches) with an
-  `IllegalArgumentException` naming the field, instead of failing later at
-  stream creation with a native error the setter never names.
 - With an updated JNI library, a `TlsOptions.Builder.domainName` value that passes the Java
   builder's checks but is not a DNS name or an IP address now fails stream creation with a
   `NonRetriableException` that names the value. It previously gave a retryable TLS or channel
@@ -69,12 +64,14 @@
 
 ### Breaking Changes
 
-- With an updated JNI library, `maxInflightRecords` above 10,000,000 makes the
-  `maxInflightRecords` setter throw `IllegalArgumentException`, and
-  `ArrowStreamConfigurationOptions.maxInflightBatches` above 1,000,000,000
-  makes stream creation throw a non-retryable exception. The
-  `ArrowStreamBuilder` setter throws at once (see Bug Fixes). Before, such values were accepted and either
-  preallocated a very large queue or crashed.
+- `StreamBuilder.maxInflightRecords` and
+  `PersistentStreamBuilder.maxInflightRecords` above 10,000,000, and
+  `ArrowStreamBuilder.maxInflightBatches` above 1,000,000,000, now throw
+  `IllegalArgumentException` at the setter. With an updated JNI library,
+  `ArrowStreamConfigurationOptions.builder().setMaxInflightBatches` above
+  1,000,000,000 makes stream creation throw a non-retryable exception. Before,
+  such values were accepted and either preallocated a very large queue or
+  crashed.
   Migration: set a value at or below the limit; the defaults are far below it.
 
 ### Deprecations
