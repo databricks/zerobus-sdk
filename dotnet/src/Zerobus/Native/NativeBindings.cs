@@ -299,7 +299,7 @@ internal sealed class FfiAbiGuard
                 // Libraries released before the ABI query have no such export.
                 throw new ZerobusException(
                     $"The loaded zerobus_ffi native library is incompatible: expected ABI version {NativeMethods.ExpectedFfiAbiVersion}, found a library without an ABI version (older than this SDK). Install the native library that matches this SDK version.",
-                    isRetryable: false, ZerobusErrorCode.InvalidState, -1);
+                    isRetryable: false, ZerobusErrorCode.InvalidArgument, -1);
             }
 
             NativeMethods.CheckAbiVersion(actual);
@@ -345,7 +345,7 @@ internal static partial class NativeMethods
         {
             throw new ZerobusException(
                 $"The loaded zerobus_ffi native library is incompatible: expected ABI version {ExpectedFfiAbiVersion}, found {actual}. Install the native library that matches this SDK version.",
-                isRetryable: false, ZerobusErrorCode.InvalidState, -1);
+                isRetryable: false, ZerobusErrorCode.InvalidArgument, -1);
         }
     }
 
