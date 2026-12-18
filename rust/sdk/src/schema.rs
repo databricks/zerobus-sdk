@@ -116,6 +116,8 @@ pub struct UcColumn {
     #[serde(default)]
     pub type_text: String,
     /// JSON representation of the type. Required for `STRUCT`, `ARRAY`, `MAP`.
+    /// With `ArrowSchemaOptions::omit_columns_with_defaults` on, it is also read
+    /// for a `CURRENT_DEFAULT` entry in `metadata`, for any column type.
     #[serde(default)]
     pub type_json: String,
     /// Defaults to `true` when absent, matching Spark/Delta `StructField`
@@ -152,7 +154,9 @@ impl UcColumn {
     }
 
     /// Sets the JSON type representation. Required for `STRUCT`, `ARRAY`, and
-    /// `MAP` columns.
+    /// `MAP` columns. With `ArrowSchemaOptions::omit_columns_with_defaults` on,
+    /// a `CURRENT_DEFAULT` entry in its `metadata` marks the column as having a
+    /// default, for any column type. A column without `type_json` is kept.
     pub fn with_type_json(mut self, type_json: impl Into<String>) -> Self {
         self.type_json = type_json.into();
         self
@@ -173,6 +177,30 @@ impl UcColumn {
 
 fn default_true() -> bool {
     true
+}
+
+/// Metadata key under which Unity Catalog stores a column's `DEFAULT`
+/// expression inside the column's `type_json` (a Spark `StructField` JSON).
+#[cfg(feature = "arrow-flight")]
+const COLUMN_DEFAULT_METADATA_KEY: &str = "CURRENT_DEFAULT";
+
+#[cfg(feature = "arrow-flight")]
+impl UcColumn {
+    /// Returns `true` when `type_json` is a column object whose `metadata`
+    /// carries a non-empty `CURRENT_DEFAULT`. A missing, empty, unparsable or
+    /// bare-type `type_json` means "no default".
+    fn has_column_default(&self) -> bool {
+        if self.type_json.is_empty() {
+            return false;
+        }
+        let Ok(raw) = serde_json::from_str::<JsonValue>(&self.type_json) else {
+            return false;
+        };
+        raw.get("metadata")
+            .and_then(|m| m.get(COLUMN_DEFAULT_METADATA_KEY))
+            .and_then(JsonValue::as_str)
+            .is_some_and(|d| !d.trim().is_empty())
+    }
 }
 
 /// A Unity Catalog table schema, as returned by the REST API.
@@ -778,12 +806,36 @@ pub struct ArrowSchemaOptions {
     /// the target and forces a per-batch server-side cast. Enable this only when
     /// a downstream consumer needs the annotation and that cost is acceptable.
     pub annotate_variant_extension: bool,
+
+    /// Leave out top-level columns that have a column `DEFAULT` value.
+    ///
+    /// The server fills a column's `DEFAULT` only for columns that the stream
+    /// schema leaves out. A column that is sent with `NULL` values stays
+    /// `NULL`. Because the stream requires every batch to match the stream
+    /// schema exactly, a schema that lists a defaulted column forces the client
+    /// to send it, and its default never applies. With this option on, the
+    /// generated schema omits those columns, so your `RecordBatch`es must not
+    /// contain them either.
+    ///
+    /// A column counts as defaulted when the `type_json` of the [`UcColumn`]
+    /// holds a non-empty `CURRENT_DEFAULT` in its `metadata`. A missing, empty,
+    /// unparsable or bare-type `type_json` means "no default" and the column is
+    /// kept. Only top-level columns are omitted; fields nested in a `STRUCT`
+    /// are never removed. The default expression is not parsed, so a column
+    /// whose default is an expression such as `current_timestamp()` is omitted
+    /// like any other. The server must be able to fill that default, or it
+    /// rejects the stream.
+    ///
+    /// Defaults to `false`. This default may change to `true` in a future
+    /// release, so set it explicitly if you depend on either behavior.
+    pub omit_columns_with_defaults: bool,
 }
 
 /// Build an [`arrow_schema::Schema`] from a Unity Catalog table's columns.
 ///
 /// Equivalent to [`arrow_schema_from_uc_columns_with_options`] with the default
-/// options (no variant annotation). See it for the full type mapping.
+/// options (no variant annotation, columns with a `DEFAULT` kept). See it for
+/// the full type mapping.
 #[cfg(feature = "arrow-flight")]
 pub fn arrow_schema_from_uc_columns(
     columns: &[UcColumn],
@@ -810,12 +862,20 @@ pub fn arrow_schema_from_uc_columns(
 /// item field `"item"`, `MAP<K,V>` → `Map` with entries field `"entries"`
 /// containing `"keys"` and `"values"` (the canonical schema the Databricks
 /// Arrow Flight server builds from Delta).
+///
+/// With [`ArrowSchemaOptions::omit_columns_with_defaults`] on, top-level
+/// columns that have a `DEFAULT` value are left out. If that removes every
+/// column, the result is an empty schema, the same as for an empty column list.
 #[cfg(feature = "arrow-flight")]
 pub fn arrow_schema_from_uc_columns_with_options(
     columns: &[UcColumn],
     options: &ArrowSchemaOptions,
 ) -> Result<arrow_schema::Schema, SchemaError> {
-    let mut sorted: Vec<&UcColumn> = columns.iter().filter(|c| c.position >= 0).collect();
+    let mut sorted: Vec<&UcColumn> = columns
+        .iter()
+        .filter(|c| c.position >= 0)
+        .filter(|c| !(options.omit_columns_with_defaults && c.has_column_default()))
+        .collect();
     sorted.sort_by_key(|c| c.position);
 
     let mut fields = Vec::with_capacity(sorted.len());
@@ -1867,6 +1927,119 @@ mod tests {
             let s = arrow_schema_from_uc_schema(&schema).unwrap();
             assert_eq!(s.fields().len(), 1);
             assert_eq!(arrow_field(&s, "id").data_type(), &DataType::Int64);
+        }
+
+        /// Options with defaulted columns omitted.
+        fn omit_defaults() -> ArrowSchemaOptions {
+            ArrowSchemaOptions {
+                omit_columns_with_defaults: true,
+                ..Default::default()
+            }
+        }
+
+        /// A column whose `type_json` is a Spark `StructField` carrying a
+        /// `CURRENT_DEFAULT` in its metadata.
+        fn defaulted_col(name: &str, type_name: &str, default: &str, position: i32) -> UcColumn {
+            let type_json = format!(
+                r#"{{"name":"{name}","type":"{}","nullable":true,"metadata":{{"CURRENT_DEFAULT":"{default}","EXISTS_DEFAULT":"{default}"}}}}"#,
+                type_name.to_lowercase()
+            );
+            col(name, type_name, true, position).with_type_json(type_json)
+        }
+
+        fn field_names(schema: &arrow_schema::Schema) -> Vec<&str> {
+            schema.fields().iter().map(|f| f.name().as_str()).collect()
+        }
+
+        #[test]
+        fn omit_columns_with_defaults_is_off_by_default() {
+            assert!(!ArrowSchemaOptions::default().omit_columns_with_defaults);
+        }
+
+        #[test]
+        fn defaulted_column_is_kept_when_option_is_off() {
+            let cols = vec![
+                col("id", "BIGINT", false, 0),
+                defaulted_col("status", "INT", "42", 1),
+            ];
+            let s = arrow_schema_from_uc_columns(&cols).unwrap();
+            assert_eq!(field_names(&s), ["id", "status"]);
+        }
+
+        #[test]
+        fn defaulted_column_is_omitted_when_option_is_on() {
+            let cols = vec![
+                col("name", "STRING", true, 2),
+                defaulted_col("status", "INT", "42", 1),
+                col("id", "BIGINT", false, 0),
+                defaulted_col("created_at", "TIMESTAMP", "current_timestamp()", 3),
+            ];
+            let s = arrow_schema_from_uc_columns_with_options(&cols, &omit_defaults()).unwrap();
+            assert_eq!(field_names(&s), ["id", "name"]);
+        }
+
+        #[test]
+        fn omitting_every_column_gives_an_empty_schema() {
+            let cols = vec![defaulted_col("status", "INT", "42", 0)];
+            let s = arrow_schema_from_uc_columns_with_options(&cols, &omit_defaults()).unwrap();
+            assert!(s.fields().is_empty());
+            let empty = arrow_schema_from_uc_columns_with_options(&[], &omit_defaults()).unwrap();
+            assert!(empty.fields().is_empty());
+        }
+
+        #[test]
+        fn nested_struct_field_default_is_not_omitted() {
+            let type_json = r#"{"name":"info","type":{"type":"struct","fields":[
+                {"name":"a","type":"integer","nullable":true,
+                 "metadata":{"CURRENT_DEFAULT":"1"}},
+                {"name":"b","type":"string","nullable":true,"metadata":{}}
+            ]},"nullable":true,"metadata":{}}"#;
+            let cols = vec![
+                col("id", "BIGINT", false, 0),
+                complex_col("info", "STRUCT", type_json, 1),
+            ];
+            let s = arrow_schema_from_uc_columns_with_options(&cols, &omit_defaults()).unwrap();
+            assert_eq!(field_names(&s), ["id", "info"]);
+            match arrow_field(&s, "info").data_type() {
+                DataType::Struct(fields) => assert_eq!(fields.len(), 2),
+                other => panic!("expected Struct, got {:?}", other),
+            }
+        }
+
+        #[test]
+        fn columns_without_a_usable_default_are_kept() {
+            let cols = vec![
+                col("missing", "INT", true, 0),
+                col("bare", "INT", true, 1).with_type_json("\"integer\""),
+                col("unparsable", "INT", true, 2).with_type_json("{not json"),
+                col("no_metadata", "INT", true, 3)
+                    .with_type_json(r#"{"name":"no_metadata","type":"integer"}"#),
+                col("empty_default", "INT", true, 4).with_type_json(
+                    r#"{"name":"empty_default","type":"integer","metadata":{"CURRENT_DEFAULT":""}}"#,
+                ),
+                col("non_string_default", "INT", true, 5).with_type_json(
+                    r#"{"name":"non_string_default","type":"integer","metadata":{"CURRENT_DEFAULT":5}}"#,
+                ),
+            ];
+            let s = arrow_schema_from_uc_columns_with_options(&cols, &omit_defaults()).unwrap();
+            assert_eq!(s.fields().len(), cols.len());
+        }
+
+        #[test]
+        fn uc_schema_with_options_honors_omit_columns_with_defaults() {
+            let schema = UcTableSchema::new(
+                "main",
+                "default",
+                "events",
+                vec![
+                    col("id", "BIGINT", false, 0),
+                    defaulted_col("status", "INT", "42", 1),
+                ],
+            );
+            let kept = arrow_schema_from_uc_schema(&schema).unwrap();
+            assert_eq!(field_names(&kept), ["id", "status"]);
+            let s = arrow_schema_from_uc_schema_with_options(&schema, &omit_defaults()).unwrap();
+            assert_eq!(field_names(&s), ["id"]);
         }
     }
 }
