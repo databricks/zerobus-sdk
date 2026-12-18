@@ -84,11 +84,6 @@
 - `flush()` and `waitForOffset()` no longer throw a retryable timeout error for an
   offset that the server acknowledged just before the timeout, so a retry does not
   write the record twice.
-- `StreamBuilder.maxInflightRecords` and
-  `ArrowStreamBuilder.maxInflightBatches` now reject a value above the native
-  maximum (10,000,000 records, 1,000,000,000 batches) with an
-  `IllegalArgumentException` naming the field, instead of failing later at
-  stream creation with a native error the setter never names.
 
 ### Documentation
 
@@ -108,12 +103,14 @@
 
 ### Breaking Changes
 
-- With an updated JNI library, `maxInflightRecords` above 10,000,000 makes the
-  `maxInflightRecords` setter throw `IllegalArgumentException`, and
-  `ArrowStreamConfigurationOptions.maxInflightBatches` above 1,000,000,000
-  makes stream creation throw a non-retryable exception. The
-  `ArrowStreamBuilder` setter throws at once (see Bug Fixes). Before, such values were accepted and either
-  preallocated a very large queue or crashed.
+- `StreamBuilder.maxInflightRecords` and
+  `PersistentStreamBuilder.maxInflightRecords` above 10,000,000, and
+  `ArrowStreamBuilder.maxInflightBatches` above 1,000,000,000, now throw
+  `IllegalArgumentException` at the setter. With an updated JNI library,
+  `ArrowStreamConfigurationOptions.builder().setMaxInflightBatches` above
+  1,000,000,000 makes stream creation throw a non-retryable exception. Before,
+  such values were accepted and either preallocated a very large queue or
+  crashed.
   Migration: set a value at or below the limit; the defaults are far below it.
 
 ### Deprecations
