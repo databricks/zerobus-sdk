@@ -632,6 +632,8 @@ runtime, which invokes a one-shot `CreateStreamAsyncCallback` with either the
 created `CZerobusStream*` or a null stream plus a failure `CResult`. The
 callback runs on a runtime thread and can run before the scheduling call
 returns; `result` is already written by then.
+An async call with a NULL callback returns false at once with a non-retryable
+invalid-argument error and schedules no task.
 
 The callback receives a `const CResult*` that is valid only for the duration of
 the call; its `struct_size` is the end of the last field the library writes.

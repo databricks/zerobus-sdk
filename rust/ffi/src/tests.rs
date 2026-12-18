@@ -1240,7 +1240,7 @@ fn test_create_stream_options_struct_size_zero_rejected() {
         id.as_ptr(),
         id.as_ptr(),
         &options,
-        never_called,
+        Some(never_called),
         ptr::null_mut(),
         &mut async_result,
     );
@@ -1313,7 +1313,7 @@ fn test_create_stream_classifies_the_failed_input() {
             id.as_ptr(),
             ptr::null(),
             ptr::null(),
-            never_called,
+            Some(never_called),
             ptr::null_mut(),
             &mut async_result,
         );
@@ -2682,7 +2682,7 @@ fn test_async_creates_call_back_after_sdk_free() {
                     0,
                     &auth as *const _,
                     &opts as *const _,
-                    send_create_stream_outcome,
+                    Some(send_create_stream_outcome),
                     user_data,
                     &mut create_result as *mut CResult,
                 ),
@@ -2699,7 +2699,7 @@ fn test_async_creates_call_back_after_sdk_free() {
                     ptr::null_mut(),
                     None,
                     &opts as *const _,
-                    send_create_stream_outcome,
+                    Some(send_create_stream_outcome),
                     user_data,
                     &mut create_result as *mut CResult,
                 ),
@@ -2715,7 +2715,7 @@ fn test_async_creates_call_back_after_sdk_free() {
                     client_id.as_ptr(),
                     client_secret.as_ptr(),
                     &opts as *const _,
-                    send_create_stream_outcome,
+                    Some(send_create_stream_outcome),
                     user_data,
                     &mut create_result as *mut CResult,
                 ),
@@ -2848,7 +2848,7 @@ fn test_recreate_stream_async_null_stream_is_non_retryable_error() {
     let started = zerobus_sdk_recreate_stream_async(
         sdk,
         ptr::null_mut(),
-        unscheduled_callback,
+        Some(unscheduled_callback),
         ptr::null_mut(),
         &mut r as *mut CResult,
     );
@@ -3027,7 +3027,7 @@ fn test_create_stream_async_reports_completion_error_via_callback() {
         client_id.as_ptr(),
         client_secret.as_ptr(),
         ptr::null(),
-        send_create_stream_outcome,
+        Some(send_create_stream_outcome),
         user_data,
         &mut create_result as *mut CResult,
     );
@@ -3086,7 +3086,7 @@ fn test_create_stream_with_headers_provider_async_reports_completion_error_via_c
         ptr::null_mut(),
         None,
         ptr::null(),
-        send_create_stream_outcome,
+        Some(send_create_stream_outcome),
         user_data,
         &mut create_result as *mut CResult,
     );
@@ -3284,7 +3284,7 @@ mod pat_auth {
             0,
             token.as_ptr(),
             &opts as *const _,
-            send_create_stream_outcome,
+            Some(send_create_stream_outcome),
             user_data,
             &mut create_result as *mut CResult,
         );
@@ -3459,7 +3459,7 @@ mod pat_auth {
             0,
             token.as_ptr(),
             &opts as *const _,
-            send_create_stream_outcome,
+            Some(send_create_stream_outcome),
             user_data,
             &mut create_result as *mut CResult,
         );
@@ -3534,7 +3534,7 @@ mod pat_auth {
             0,
             ptr::null(),
             &opts as *const _,
-            unscheduled_callback,
+            Some(unscheduled_callback),
             ptr::null_mut(),
             &mut async_result as *mut CResult,
         );
@@ -3596,7 +3596,7 @@ mod pat_auth {
             0,
             token.as_ptr(),
             &opts as *const _,
-            unscheduled_callback,
+            Some(unscheduled_callback),
             ptr::null_mut(),
             &mut async_result as *mut CResult,
         );
@@ -3611,6 +3611,111 @@ mod pat_auth {
 
         zerobus_sdk_free(sdk);
     }
+}
+
+#[test]
+fn test_async_functions_reject_null_callbacks() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    extern "C" fn headers(_user_data: *mut std::ffi::c_void, _out: *mut CHeaders) {}
+
+    extern "C" fn free_user_data(user_data: *mut std::ffi::c_void) {
+        unsafe { &*(user_data as *const AtomicUsize) }.fetch_add(1, Ordering::SeqCst);
+    }
+
+    macro_rules! rejects_null_callback {
+        ($function:ident($($arg:expr),* $(,)?)) => {{
+            let mut result = CResult {
+                is_retryable: true,
+                grpc_code: 42,
+                ..presumed_success_result()
+            };
+            assert!(!$function($($arg,)* None, ptr::null_mut(), &mut result),
+                "{} must fail immediately", stringify!($function));
+            assert!(!result.success, "{}", stringify!($function));
+            assert!(!result.is_retryable, "{}", stringify!($function));
+            assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+                "{}", stringify!($function));
+            assert_eq!(result.grpc_code, -1, "{}", stringify!($function));
+            assert!(!result.error_message.is_null());
+            assert_eq!(unsafe { CStr::from_ptr(result.error_message) }.to_bytes(),
+                b"Callback must not be NULL", "{}", stringify!($function));
+            zerobus_free_error_message(result.error_message);
+        }};
+    }
+
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let credential = CString::new("credential").unwrap();
+    let json = CString::new("{}").unwrap();
+    let records = [json.as_ptr()];
+    let bytes = [1_u8];
+    let proto_records = [bytes.as_ptr()];
+    let lengths = [bytes.len()];
+    let stream = ptr::null_mut();
+    let free_count = AtomicUsize::new(0);
+    let provider_data = &free_count as *const AtomicUsize as *mut std::ffi::c_void;
+
+    rejects_null_callback!(zerobus_sdk_create_stream_async(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        credential.as_ptr(),
+        credential.as_ptr(),
+        ptr::null()
+    ));
+    #[cfg(feature = "pat-auth")]
+    {
+        use crate::zerobus_sdk_create_stream_with_pat_async;
+        rejects_null_callback!(zerobus_sdk_create_stream_with_pat_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            credential.as_ptr(),
+            ptr::null()
+        ));
+    }
+    rejects_null_callback!(zerobus_sdk_create_stream_with_headers_provider_async(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        headers,
+        provider_data,
+        Some(free_user_data),
+        ptr::null()
+    ));
+    assert_eq!(free_count.load(Ordering::SeqCst), 1);
+    rejects_null_callback!(zerobus_sdk_recreate_stream_async(sdk, stream));
+    rejects_null_callback!(zerobus_stream_ingest_proto_record_async(
+        stream,
+        bytes.as_ptr(),
+        bytes.len()
+    ));
+    rejects_null_callback!(zerobus_stream_ingest_json_record_async(
+        stream,
+        json.as_ptr()
+    ));
+    for count in [0, 1] {
+        rejects_null_callback!(zerobus_stream_ingest_proto_records_async(
+            stream,
+            proto_records.as_ptr(),
+            lengths.as_ptr(),
+            count
+        ));
+        rejects_null_callback!(zerobus_stream_ingest_json_records_async(
+            stream,
+            records.as_ptr(),
+            count
+        ));
+    }
+    rejects_null_callback!(zerobus_stream_wait_for_offset_async(stream, 1));
+    rejects_null_callback!(zerobus_stream_flush_async(stream));
+    rejects_null_callback!(zerobus_stream_get_unacked_records_async(stream));
+    rejects_null_callback!(zerobus_stream_close_async(stream));
+    zerobus_sdk_free(sdk);
 }
 
 #[test]
@@ -3677,7 +3782,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         client_id.as_ptr(),
         client_secret.as_ptr(),
         ptr::null(),
-        stream_cb,
+        Some(stream_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3700,7 +3805,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
             0,
             token.as_ptr(),
             ptr::null(),
-            stream_cb,
+            Some(stream_cb),
             ptr::null_mut(),
             &mut r as *mut CResult,
         ));
@@ -3723,7 +3828,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         ptr::null_mut(),
         None,
         ptr::null(),
-        stream_cb,
+        Some(stream_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3739,7 +3844,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     assert!(!zerobus_sdk_recreate_stream_async(
         ptr::null_mut(),
         ptr::null_mut(),
-        stream_cb,
+        Some(stream_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3756,7 +3861,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         ptr::null_mut(),
         ptr::null(),
         0,
-        offset_cb,
+        Some(offset_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3772,7 +3877,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     assert!(!zerobus_stream_ingest_json_record_async(
         ptr::null_mut(),
         json.as_ptr(),
-        offset_cb,
+        Some(offset_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3790,7 +3895,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         ptr::null(),
         ptr::null(),
         1,
-        offset_cb,
+        Some(offset_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3807,7 +3912,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         ptr::null_mut(),
         ptr::null(),
         1,
-        offset_cb,
+        Some(offset_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3823,7 +3928,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     assert!(!zerobus_stream_wait_for_offset_async(
         ptr::null_mut(),
         1,
-        bool_cb,
+        Some(bool_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3838,7 +3943,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     };
     assert!(!zerobus_stream_flush_async(
         ptr::null_mut(),
-        bool_cb,
+        Some(bool_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3853,7 +3958,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     };
     assert!(!zerobus_stream_get_unacked_records_async(
         ptr::null_mut(),
-        records_cb,
+        Some(records_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3868,7 +3973,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     };
     assert!(!zerobus_stream_close_async(
         ptr::null_mut(),
-        bool_cb,
+        Some(bool_cb),
         ptr::null_mut(),
         &mut r as *mut CResult,
     ));
@@ -3883,23 +3988,33 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         zerobus_arrow_stream_wait_for_offset_async(
             ptr::null_mut(),
             0,
-            unused_bool_callback,
+            Some(unused_bool_callback),
             ptr::null_mut(),
             r,
         )
     }
     fn flush_async_null(r: &mut CResult) -> bool {
-        zerobus_arrow_stream_flush_async(ptr::null_mut(), unused_bool_callback, ptr::null_mut(), r)
+        zerobus_arrow_stream_flush_async(
+            ptr::null_mut(),
+            Some(unused_bool_callback),
+            ptr::null_mut(),
+            r,
+        )
     }
     fn close_async_null(r: &mut CResult) -> bool {
-        zerobus_arrow_stream_close_async(ptr::null_mut(), unused_bool_callback, ptr::null_mut(), r)
+        zerobus_arrow_stream_close_async(
+            ptr::null_mut(),
+            Some(unused_bool_callback),
+            ptr::null_mut(),
+            r,
+        )
     }
     fn ingest_async_null(bytes: *const u8, len: usize, r: &mut CResult) -> bool {
         zerobus_arrow_stream_ingest_batch_async(
             ptr::null_mut(),
             bytes,
             len,
-            unused_offset_callback,
+            Some(unused_offset_callback),
             ptr::null_mut(),
             r,
         )
@@ -5825,7 +5940,7 @@ fn test_create_stream_with_headers_provider_async_frees_user_data_on_sync_failur
         user_data,
         Some(free_user_data),
         &options as *const crate::CStreamConfigurationOptions,
-        stream_cb,
+        Some(stream_cb),
         ptr::null_mut(),
         &mut result as *mut CResult,
     );
@@ -5909,7 +6024,7 @@ fn test_create_stream_with_headers_provider_rejects_zero_struct_size() {
         user_data,
         Some(free_user_data),
         &options,
-        never_called,
+        Some(never_called),
         ptr::null_mut(),
         &mut async_result,
     );
@@ -7325,14 +7440,14 @@ fn bad_result_size_still_releases_callback_user_data() {
         let r = &mut result;
         let failed = match entry {
             0 => headers(s, t, d, 0, h, u, f, o, r).is_null(),
-            1 => !headers_async(s, t, d, 0, h, u, f, o, no_stream, u, r),
+            1 => !headers_async(s, t, d, 0, h, u, f, o, Some(no_stream), u, r),
             2 => federated(s, t, d, 0, no_token, u, f, t, t, o, r).is_null(),
             3 => arrow_headers(s, t, d, 0, h, u, f, ptr::null(), r).is_null(),
             4 => arrow_federated(s, t, d, 0, no_token, u, f, t, t, ptr::null(), r).is_null(),
             #[cfg(feature = "eos")]
             5 => persistent(s, t, d, 0, h, u, f, t, o, r).is_null(),
             6 => with_auth(s, t, d, 0, &stream_auth, o, r).is_null(),
-            7 => !with_auth_async(s, t, d, 0, &stream_auth, o, no_stream, u, r),
+            7 => !with_auth_async(s, t, d, 0, &stream_auth, o, Some(no_stream), u, r),
             8 => arrow_with_auth(s, t, d, 0, &stream_auth, ptr::null(), r).is_null(),
             #[cfg(feature = "eos")]
             9 => persistent_with_auth(s, t, d, 0, &stream_auth, t, o, r).is_null(),
@@ -7668,7 +7783,7 @@ mod stream_auth {
                     descriptor_len,
                     auth,
                     args.options,
-                    count_completions,
+                    Some(count_completions),
                     completions,
                     result,
                 );
@@ -8014,7 +8129,7 @@ mod stream_auth {
                     args.descriptor.len(),
                     &auth,
                     args.options,
-                    send_create_stream_outcome,
+                    Some(send_create_stream_outcome),
                     callback_user_data,
                     &mut result,
                 );
@@ -8149,7 +8264,7 @@ mod stream_auth {
                             args.descriptor.len(),
                             &auth,
                             args.options,
-                            send_create_stream_outcome,
+                            Some(send_create_stream_outcome),
                             callback_user_data,
                             &mut result,
                         );

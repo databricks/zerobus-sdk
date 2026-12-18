@@ -341,7 +341,7 @@ mod tests {
                 std::ptr::null_mut(),
                 array_ptr,
                 schema_ptr,
-                unused_offset_callback,
+                Some(unused_offset_callback),
                 std::ptr::null_mut(),
                 &mut result,
             );

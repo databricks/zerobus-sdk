@@ -742,7 +742,7 @@ mod tests {
             0,
             &auth,
             &options,
-            record_auth_completion,
+            Some(record_auth_completion),
             completions as *const AuthCompletions as *mut c_void,
             &mut res,
         );

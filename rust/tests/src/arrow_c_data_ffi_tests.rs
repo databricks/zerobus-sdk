@@ -1868,7 +1868,7 @@ mod ffi_async_tests {
             stream as *mut _,
             ipc.as_ptr(),
             ipc.len(),
-            record_arrow_offset_outcome,
+            Some(record_arrow_offset_outcome),
             recorder.user_data,
             &mut result,
         ));
@@ -1883,7 +1883,7 @@ mod ffi_async_tests {
             stream as *mut _,
             batch.array_ptr(),
             batch.schema_ptr(),
-            record_arrow_offset_outcome,
+            Some(record_arrow_offset_outcome),
             recorder.user_data,
             &mut result,
         ));
@@ -1897,7 +1897,7 @@ mod ffi_async_tests {
         assert!(zerobus_arrow_stream_wait_for_offset_async(
             stream as *mut _,
             offset,
-            record_arrow_bool_outcome,
+            Some(record_arrow_bool_outcome),
             recorder.user_data,
             &mut result,
         ));
@@ -1910,7 +1910,7 @@ mod ffi_async_tests {
         let mut result = async_scheduling_result();
         assert!(zerobus_arrow_stream_flush_async(
             stream as *mut _,
-            record_arrow_bool_outcome,
+            Some(record_arrow_bool_outcome),
             recorder.user_data,
             &mut result,
         ));
@@ -1923,7 +1923,7 @@ mod ffi_async_tests {
         let mut result = async_scheduling_result();
         assert!(zerobus_arrow_stream_close_async(
             stream as *mut _,
-            record_arrow_bool_outcome,
+            Some(record_arrow_bool_outcome),
             recorder.user_data,
             &mut result,
         ));
@@ -2701,7 +2701,7 @@ mod ffi_async_tests {
                 stream as *mut _,
                 bytes,
                 len,
-                record_arrow_offset_outcome,
+                Some(record_arrow_offset_outcome),
                 recorder.user_data,
                 &mut result
             ));
@@ -2729,7 +2729,7 @@ mod ffi_async_tests {
             stream as *mut _,
             ipc.as_ptr(),
             ipc.len(),
-            record_arrow_offset_outcome,
+            Some(record_arrow_offset_outcome),
             rejected.user_data,
             &mut result,
         ));
@@ -2740,7 +2740,7 @@ mod ffi_async_tests {
         result.struct_size = 0;
         assert!(!zerobus_arrow_stream_flush_async(
             stream as *mut _,
-            record_arrow_bool_outcome,
+            Some(record_arrow_bool_outcome),
             rejected_flush.user_data,
             &mut result,
         ));
@@ -2752,14 +2752,14 @@ mod ffi_async_tests {
             stream as *mut _,
             ipc.as_ptr(),
             ipc.len(),
-            record_arrow_offset_outcome,
+            Some(record_arrow_offset_outcome),
             ingest.user_data,
             ptr::null_mut(),
         ));
         let mut flush = Recorder::new();
         assert!(zerobus_arrow_stream_flush_async(
             stream as *mut _,
-            record_arrow_bool_outcome,
+            Some(record_arrow_bool_outcome),
             flush.user_data,
             ptr::null_mut(),
         ));
@@ -2788,7 +2788,7 @@ mod ffi_async_tests {
             stream as *mut _,
             batch.array_ptr(),
             batch.schema_ptr(),
-            record_arrow_offset_outcome,
+            Some(record_arrow_offset_outcome),
             rejected.user_data,
             &mut result,
         ));
@@ -3079,7 +3079,7 @@ mod ffi_async_tests {
                     stream as *mut _,
                     batch.array_ptr(),
                     batch.schema_ptr(),
-                    free_stream_in_offset_callback,
+                    Some(free_stream_in_offset_callback),
                     user_data,
                     &mut result,
                 )
@@ -3088,7 +3088,7 @@ mod ffi_async_tests {
                     stream as *mut _,
                     ipc.as_ptr(),
                     ipc.len(),
-                    free_stream_in_offset_callback,
+                    Some(free_stream_in_offset_callback),
                     user_data,
                     &mut result,
                 )
@@ -3130,7 +3130,7 @@ mod ffi_async_tests {
         let mut result = async_scheduling_result();
         assert!(zerobus_arrow_stream_flush_async(
             stream as *mut _,
-            free_stream_in_bool_callback,
+            Some(free_stream_in_bool_callback),
             user_data,
             &mut result,
         ));

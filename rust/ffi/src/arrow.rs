@@ -1296,7 +1296,7 @@ pub(crate) fn spawn_arrow<T: Send + 'static, C: Send + 'static>(
 
 pub(crate) fn spawn_arrow_offset(
     future: impl Future<Output = ZerobusResult<i64>> + Send + 'static,
-    callback: OffsetAsyncCallback,
+    callback: extern "C" fn(i64, *const CResult, *mut c_void),
     user_data: *mut c_void,
 ) {
     spawn_arrow(
@@ -1310,7 +1310,7 @@ pub(crate) fn spawn_arrow_offset(
 
 pub(crate) fn spawn_arrow_bool(
     future: impl Future<Output = ZerobusResult<()>> + Send + 'static,
-    callback: BoolAsyncCallback,
+    callback: extern "C" fn(bool, *const CResult, *mut c_void),
     user_data: *mut c_void,
 ) {
     spawn_arrow(
@@ -1337,6 +1337,9 @@ pub(crate) fn spawn_arrow_bool(
 /// Calls run concurrently, so offsets can be assigned in a different order than the
 /// calls were made. The callback offset means the batch is queued, not durable;
 /// see `zerobus_arrow_stream_free` for how to keep the data.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable invalid-argument error and does not schedule a task.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
     stream: *mut CArrowStream,
@@ -1347,6 +1350,11 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_invalid_argument(result, "Callback must not be NULL", false);
+            return false;
+        };
+
         if ipc_bytes.is_null() || ipc_len == 0 {
             write_error_code(
                 result,
@@ -1389,8 +1397,8 @@ pub extern "C" fn zerobus_arrow_stream_ingest_batch_async(
 /// The pair is imported before return and follows the ownership and release rules of
 /// `zerobus_arrow_stream_ingest_c_data`, including on validation failure. On success,
 /// the callback runs once on an SDK runtime thread, possibly before this function
-/// returns. The callback must be non-NULL; a null callback is caller undefined behavior.
-/// Invalid result size, null pointers, released or invalid C Data, or a scheduling
+/// returns. A NULL callback returns false with a non-retryable invalid-argument
+/// error and does not schedule a task. Invalid result size, null pointers, released or invalid C Data, or a scheduling
 /// panic returns false without a callback. An invalid result size is not written. Later
 /// ingest errors, including a schema mismatch and an empty batch, arrive in the callback.
 /// `user_data` must remain valid until the callback returns.
@@ -1410,6 +1418,18 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(ptr::null_mut(), false, move || {
+        let Some(callback) = callback else {
+            // Consume the pair as on every other validation failure.
+            if !array.is_null() && !schema.is_null() {
+                unsafe {
+                    drop(FFI_ArrowArray::from_raw(array.cast::<FFI_ArrowArray>()));
+                    drop(FFI_ArrowSchema::from_raw(schema.cast::<FFI_ArrowSchema>()));
+                }
+            }
+            write_invalid_argument(result, "Callback must not be NULL", false);
+            return false;
+        };
+
         // Keep the C Data import borrow backed until it returns, before scheduling.
         let stream_owner = if result_size_valid(result)
             && !array.is_null()
@@ -1462,6 +1482,9 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
 /// Returns false without a callback on validation failure. Otherwise the callback runs
 /// once on an SDK runtime thread, possibly before return. `user_data` must remain valid
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable invalid-argument error and does not schedule a task.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
     stream: *mut CArrowStream,
@@ -1471,6 +1494,11 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_invalid_argument(result, "Callback must not be NULL", false);
+            return false;
+        };
+
         if let Err(message) = validate_arrow_stream_ptr(stream) {
             write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
@@ -1493,6 +1521,9 @@ pub extern "C" fn zerobus_arrow_stream_wait_for_offset_async(
 /// until the callback returns. See `BoolAsyncCallback` for callback restrictions.
 /// Calls run concurrently. Covers only ingests that already have an offset when this
 /// operation starts; an earlier ingest call may not be included.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable invalid-argument error and does not schedule a task.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_flush_async(
     stream: *mut CArrowStream,
@@ -1501,6 +1532,11 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_invalid_argument(result, "Callback must not be NULL", false);
+            return false;
+        };
+
         if let Err(message) = validate_arrow_stream_ptr(stream) {
             write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;
@@ -1523,6 +1559,9 @@ pub extern "C" fn zerobus_arrow_stream_flush_async(
 /// back: a wait or flush still running when close starts fails, so use the close
 /// result instead. On failure, unacknowledged batches stay readable with
 /// `zerobus_arrow_stream_get_unacked_batches` until free.
+///
+/// `callback` must not be NULL. A NULL callback returns false with a
+/// non-retryable invalid-argument error and does not schedule a task.
 #[no_mangle]
 pub extern "C" fn zerobus_arrow_stream_close_async(
     stream: *mut CArrowStream,
@@ -1531,6 +1570,11 @@ pub extern "C" fn zerobus_arrow_stream_close_async(
     result: *mut CResult,
 ) -> bool {
     ffi_guard(result, false, move || {
+        let Some(callback) = callback else {
+            write_invalid_argument(result, "Callback must not be NULL", false);
+            return false;
+        };
+
         if let Err(message) = validate_arrow_stream_ptr(stream) {
             write_error_code(result, message, false, ZEROBUS_ERROR_INVALID_POINTER);
             return false;

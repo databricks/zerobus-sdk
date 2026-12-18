@@ -514,6 +514,9 @@ typedef struct CArrowBatchArray {
 /**
  * Function pointer type for async offset-returning operations.
  *
+ * The callback must not be NULL. A NULL callback makes the async call return
+ * false with a non-retryable invalid-argument error and no task is scheduled.
+ *
  * `result` points to a `CResult` valid only for the duration of the call; copy
  * any error text during the callback if you need to retain it. Callbacks run on an SDK
  * runtime thread; hand blocking FFI work to another thread. The Arrow stream free
@@ -523,6 +526,9 @@ typedef void (*OffsetAsyncCallback)(int64_t offset, const struct CResult *result
 
 /**
  * Function pointer type for async bool-returning operations.
+ *
+ * The callback must not be NULL. A NULL callback makes the async call return
+ * false with a non-retryable invalid-argument error and no task is scheduled.
  *
  * `result` points to a `CResult` valid only for the duration of the call; copy
  * any error text during the callback if you need to retain it. Callbacks run on an SDK
@@ -662,6 +668,9 @@ typedef struct CStreamConfigurationOptions {
 /**
  * Function pointer type for async stream creation completion.
  *
+ * The callback must not be NULL. A NULL callback makes the async call return
+ * false with a non-retryable invalid-argument error and no task is scheduled.
+ *
  * `stream` is non-null on success and null on failure. `result` points to a
  * `CResult` valid only for the duration of the call; copy any error text during
  * the callback if you need to retain it.
@@ -783,6 +792,9 @@ typedef struct CRecordArray {
 
 /**
  * Function pointer type for async `CRecordArray`-returning operations.
+ *
+ * The callback must not be NULL. A NULL callback makes the async call return
+ * false with a non-retryable invalid-argument error and no task is scheduled.
  *
  * On success, ownership of `records` transfers to the callback recipient, who
  * must free it with `zerobus_free_record_array`. `result` points to a `CResult`
@@ -1146,6 +1158,9 @@ bool zerobus_arrow_get_default_config(struct CArrowStreamConfigurationOptions *o
  * Calls run concurrently, so offsets can be assigned in a different order than the
  * calls were made. The callback offset means the batch is queued, not durable;
  * see `zerobus_arrow_stream_free` for how to keep the data.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_arrow_stream_ingest_batch_async(struct CArrowStream *stream,
                                              const uint8_t *ipc_bytes,
@@ -1160,8 +1175,8 @@ bool zerobus_arrow_stream_ingest_batch_async(struct CArrowStream *stream,
  * The pair is imported before return and follows the ownership and release rules of
  * `zerobus_arrow_stream_ingest_c_data`, including on validation failure. On success,
  * the callback runs once on an SDK runtime thread, possibly before this function
- * returns. The callback must be non-NULL; a null callback is caller undefined behavior.
- * Invalid result size, null pointers, released or invalid C Data, or a scheduling
+ * returns. A NULL callback returns false with a non-retryable invalid-argument
+ * error and does not schedule a task. Invalid result size, null pointers, released or invalid C Data, or a scheduling
  * panic returns false without a callback. An invalid result size is not written. Later
  * ingest errors, including a schema mismatch and an empty batch, arrive in the callback.
  * `user_data` must remain valid until the callback returns.
@@ -1185,6 +1200,9 @@ bool zerobus_arrow_stream_ingest_c_data_async(struct CArrowStream *stream,
  * Returns false without a callback on validation failure. Otherwise the callback runs
  * once on an SDK runtime thread, possibly before return. `user_data` must remain valid
  * until the callback returns. See `BoolAsyncCallback` for callback restrictions.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_arrow_stream_wait_for_offset_async(struct CArrowStream *stream,
                                                 int64_t offset,
@@ -1200,6 +1218,9 @@ bool zerobus_arrow_stream_wait_for_offset_async(struct CArrowStream *stream,
  * until the callback returns. See `BoolAsyncCallback` for callback restrictions.
  * Calls run concurrently. Covers only ingests that already have an offset when this
  * operation starts; an earlier ingest call may not be included.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_arrow_stream_flush_async(struct CArrowStream *stream,
                                       BoolAsyncCallback callback,
@@ -1218,6 +1239,9 @@ bool zerobus_arrow_stream_flush_async(struct CArrowStream *stream,
  * back: a wait or flush still running when close starts fails, so use the close
  * result instead. On failure, unacknowledged batches stay readable with
  * `zerobus_arrow_stream_get_unacked_batches` until free.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_arrow_stream_close_async(struct CArrowStream *stream,
                                       BoolAsyncCallback callback,
@@ -1370,6 +1394,9 @@ struct CZerobusStream *zerobus_sdk_create_stream(struct CZerobusSdk *sdk,
  * handle must be valid during this call; free must not race its start. Free
  * does not cancel pending creates, which may still return a stream. The caller
  * must keep callback `user_data` valid until the callback runs.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_sdk_create_stream_async(struct CZerobusSdk *sdk,
                                      const char *table_name,
@@ -1404,6 +1431,9 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_auth(struct CZerobusSdk *s
  * return a stream. Non-null input pointers must be valid until this call
  * returns. The callback and its user data must remain valid until invoked.
  * See `CStreamAuth` for ownership.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_sdk_create_stream_with_auth_async(struct CZerobusSdk *sdk,
                                                const char *table_name,
@@ -1499,6 +1529,9 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_pat(struct CZerobusSdk *sd
  * `error_message` is NULL (for example
  * `CResult r = { .struct_size = sizeof(CResult) };`). `user_data` is passed to
  * `callback` unchanged; keeping it valid is the caller's responsibility.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_sdk_create_stream_with_pat_async(struct CZerobusSdk *sdk,
                                               const char *table_name,
@@ -1567,6 +1600,9 @@ struct CZerobusStream *zerobus_sdk_create_stream_with_headers_provider(struct CZ
  *
  * `free_user_data` may run on an internal SDK thread, so it must be safe to
  * call from any thread.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_sdk_create_stream_with_headers_provider_async(struct CZerobusSdk *sdk,
                                                            const char *table_name,
@@ -1639,6 +1675,9 @@ struct CZerobusStream *zerobus_sdk_recreate_stream(struct CZerobusSdk *sdk,
  * The SDK handle must be valid during this call; free must not race its start.
  * Free does not cancel pending creates, which may still return a stream. The
  * caller must keep callback `user_data` valid until the callback runs.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_sdk_recreate_stream_async(struct CZerobusSdk *sdk,
                                        struct CZerobusStream *stream,
@@ -1677,6 +1716,9 @@ int64_t zerobus_stream_ingest_proto_record(struct CZerobusStream *stream,
 
 /**
  * Ingest a protobuf record on a background task and report the assigned offset via callback.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_stream_ingest_proto_record_async(struct CZerobusStream *stream,
                                               const uint8_t *data,
@@ -1700,6 +1742,9 @@ int64_t zerobus_stream_ingest_json_record(struct CZerobusStream *stream,
 
 /**
  * Ingest a JSON record on a background task and report the assigned offset via callback.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_stream_ingest_json_record_async(struct CZerobusStream *stream,
                                              const char *json_data,
@@ -1726,6 +1771,9 @@ int64_t zerobus_stream_ingest_proto_records(struct CZerobusStream *stream,
 /**
  * Ingest a batch of protobuf records on a background task and report the batch
  * submission offset via callback.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_stream_ingest_proto_records_async(struct CZerobusStream *stream,
                                                const uint8_t *const *records,
@@ -1753,6 +1801,9 @@ int64_t zerobus_stream_ingest_json_records(struct CZerobusStream *stream,
 /**
  * Ingest a batch of JSON records on a background task and report the batch
  * submission offset via callback.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_stream_ingest_json_records_async(struct CZerobusStream *stream,
                                               const char *const *json_records,
@@ -1830,6 +1881,9 @@ bool zerobus_stream_wait_for_offset(struct CZerobusStream *stream,
 
 /**
  * Wait for an offset on a background task and report completion via callback.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_stream_wait_for_offset_async(struct CZerobusStream *stream,
                                           int64_t offset,
@@ -1848,6 +1902,9 @@ bool zerobus_stream_flush(struct CZerobusStream *stream, struct CResult *result)
 
 /**
  * Flush all pending records on a background task and report completion via callback.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_stream_flush_async(struct CZerobusStream *stream,
                                 BoolAsyncCallback callback,
@@ -1867,6 +1924,9 @@ struct CRecordArray zerobus_stream_get_unacked_records(struct CZerobusStream *st
 
 /**
  * Get unacknowledged records from a closed stream on a background task.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_stream_get_unacked_records_async(struct CZerobusStream *stream,
                                               RecordArrayAsyncCallback callback,
@@ -1901,6 +1961,9 @@ bool zerobus_stream_close(struct CZerobusStream *stream, struct CResult *result)
  * should go away with https://github.com/databricks/zerobus-sdk/issues/1129.
  * Do not call `zerobus_stream_free`, or any other function on this handle,
  * while close is running. The close is running until its callback fires.
+ *
+ * `callback` must not be NULL. A NULL callback returns false with a
+ * non-retryable invalid-argument error and does not schedule a task.
  */
 bool zerobus_stream_close_async(struct CZerobusStream *stream,
                                 BoolAsyncCallback callback,
