@@ -173,13 +173,16 @@ public sealed class MockServerFixture : IAsyncDisposable
 /// </summary>
 public sealed class TokenEndpointFixture : IAsyncDisposable
 {
-    public string WorkspaceUrl { get; }
+    public string WorkspaceUrl { get; private set; } = string.Empty;
+
+    /// <summary>Authorization header of the most recent token request.</summary>
+    public string? LastAuthorization => Volatile.Read(ref _lastAuthorization);
 
     private readonly WebApplication _app;
+    private string? _lastAuthorization;
 
-    private TokenEndpointFixture(string workspaceUrl, WebApplication app)
+    private TokenEndpointFixture(WebApplication app)
     {
-        WorkspaceUrl = workspaceUrl;
         _app = app;
     }
 
@@ -196,8 +199,10 @@ public sealed class TokenEndpointFixture : IAsyncDisposable
         });
 
         var app = builder.Build();
+        var fixture = new TokenEndpointFixture(app);
         app.MapPost("/oidc/v1/token", async context =>
         {
+            Volatile.Write(ref fixture._lastAuthorization, context.Request.Headers.Authorization.ToString());
             context.Response.StatusCode = statusCode;
             context.Response.ContentType = "application/json";
             await context.Response.WriteAsync(body);
@@ -205,10 +210,10 @@ public sealed class TokenEndpointFixture : IAsyncDisposable
 
         await app.StartAsync();
 
-        var workspaceUrl = app.Urls.FirstOrDefault()
+        fixture.WorkspaceUrl = app.Urls.FirstOrDefault()
             ?? throw new InvalidOperationException("No server URL was bound.");
 
-        return new TokenEndpointFixture(workspaceUrl, app);
+        return fixture;
     }
 
     public async ValueTask DisposeAsync()

@@ -196,7 +196,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -313,7 +315,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -405,9 +409,260 @@ internal static class NativeInterop
                 if (callbackHandle.IsAllocated)
                     callbackHandle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
+    }
+
+    private static readonly nuint StreamAuthSize = (nuint)Marshal.SizeOf<CStreamAuth>();
+
+    // Read once: the native size cannot change while the library is loaded.
+    private static readonly Lazy<nuint> NativeStreamAuthSize =
+        new(() => NativeMethods.FfiStructSize(FfiStructKind.StreamAuth));
+
+#if DEBUG
+    // Test hooks for the StreamAuth creates: a throw right before the native
+    // call, and a native size that replaces the queried one.
+    internal static Action? BeforeStreamAuthCreateCallForTest;
+    internal static Action? AfterStreamAuthCreateEntryForTest;
+    internal static nuint? StreamAuthSizeOverrideForTest;
+
+    // Completion handles of the async StreamAuth create not yet freed; tests
+    // read it to check that each is freed exactly once.
+    internal static int LiveStreamAuthCompletionHandles;
+#endif
+
+    /// <summary>
+    /// Creates a stream with a <see cref="StreamAuth"/>.
+    /// </summary>
+    public static unsafe IntPtr SdkCreateStreamWithAuth(
+        IntPtr sdkPtr,
+        string tableName,
+        ReadOnlySpan<byte> descriptorProto,
+        StreamAuth auth,
+        ref CStreamConfigurationOptions options)
+    {
+        CheckStreamAuthSize();
+        var result = CResult.Create();
+        var nativeAuth = default(CStreamAuth);
+        var tableNamePtr = IntPtr.Zero;
+        var entered = false;
+        IntPtr ptr;
+        try
+        {
+            nativeAuth = ToNativeStreamAuth(auth);
+            // Marshaled here, not in the stub, so a failure comes before entry
+            // and the bridge handle is freed.
+            tableNamePtr = Marshal.StringToCoTaskMemUTF8(tableName);
+            fixed (byte* descPtr = descriptorProto)
+            {
+#if DEBUG
+                BeforeStreamAuthCreateCallForTest?.Invoke();
+#endif
+                // From here the FFI owns nativeAuth.UserData, also on failure.
+                entered = true;
+#if DEBUG
+                AfterStreamAuthCreateEntryForTest?.Invoke();
+#endif
+                ptr = NativeMethods.SdkCreateStreamWithAuth(
+                    sdkPtr,
+                    tableNamePtr,
+                    descPtr,
+                    (nuint)descriptorProto.Length,
+                    ref nativeAuth,
+                    ref options,
+                    ref result);
+            }
+        }
+        catch (Exception e) when (NotEntered(entered, e))
+        {
+            HeadersProviderBridge.NativeFree(nativeAuth.UserData);
+            throw;
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(tableNamePtr);
+            FreeStreamAuthStrings(in nativeAuth);
+        }
+
+        if (ptr == IntPtr.Zero)
+        {
+            var ex = ToException(ref result);
+            throw ex ?? new ZerobusException("Failed to create stream with auth", isRetryable: false);
+        }
+
+        return ptr;
+    }
+
+    /// <summary>
+    /// Creates a stream with a <see cref="StreamAuth"/> asynchronously.
+    /// </summary>
+    public static unsafe Task<IntPtr> SdkCreateStreamWithAuthAsync(
+        IntPtr sdkPtr,
+        string tableName,
+        ReadOnlySpan<byte> descriptorProto,
+        StreamAuth auth,
+        ref CStreamConfigurationOptions options)
+    {
+        CheckStreamAuthSize();
+        var tcs = new TaskCompletionSource<IntPtr>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        CreateStreamAsyncCallback completionCallback = (stream, result, _) =>
+        {
+            ApplyResult(tcs, (CResult*)result, stream);
+        };
+
+        var callbackHandle = GCHandle.Alloc(completionCallback);
+#if DEBUG
+        Interlocked.Increment(ref LiveStreamAuthCompletionHandles);
+#endif
+        var nativeAuth = default(CStreamAuth);
+        var tableNamePtr = IntPtr.Zero;
+        var entered = false;
+        var result = CResult.Create();
+        bool scheduled;
+        try
+        {
+            nativeAuth = ToNativeStreamAuth(auth);
+            // Marshaled here, not in the stub, so a failure comes before entry
+            // and the bridge handle is freed.
+            tableNamePtr = Marshal.StringToCoTaskMemUTF8(tableName);
+            fixed (byte* descPtr = descriptorProto)
+            {
+#if DEBUG
+                BeforeStreamAuthCreateCallForTest?.Invoke();
+#endif
+                // From here the FFI owns nativeAuth.UserData, also on failure.
+                entered = true;
+#if DEBUG
+                AfterStreamAuthCreateEntryForTest?.Invoke();
+#endif
+                scheduled = NativeMethods.SdkCreateStreamWithAuthAsync(
+                        sdkPtr,
+                        tableNamePtr,
+                        descPtr,
+                        (nuint)descriptorProto.Length,
+                        ref nativeAuth,
+                        ref options,
+                        completionCallback,
+                        IntPtr.Zero,
+                        ref result);
+            }
+        }
+        catch (Exception e) when (NotEntered(entered, e))
+        {
+            HeadersProviderBridge.NativeFree(nativeAuth.UserData);
+            callbackHandle.Free();
+#if DEBUG
+            Interlocked.Decrement(ref LiveStreamAuthCompletionHandles);
+#endif
+            throw;
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(tableNamePtr);
+            FreeStreamAuthStrings(in nativeAuth);
+        }
+
+        if (!scheduled)
+        {
+            try
+            {
+                var ex = ToException(ref result)
+                         ?? new ZerobusException("Failed to schedule async stream creation with auth", isRetryable: false);
+                tcs.TrySetException(ex);
+            }
+            catch
+            {
+                callbackHandle.Free();
+#if DEBUG
+                Interlocked.Decrement(ref LiveStreamAuthCompletionHandles);
+#endif
+                throw;
+            }
+        }
+
+        _ = tcs.Task.ContinueWith(
+            _ =>
+            {
+                if (callbackHandle.IsAllocated)
+                {
+                    callbackHandle.Free();
+#if DEBUG
+                    Interlocked.Decrement(ref LiveStreamAuthCompletionHandles);
+#endif
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        return tcs.Task;
+    }
+
+    // A library with another CStreamAuth layout would read the wrong fields.
+    private static void CheckStreamAuthSize()
+    {
+#if DEBUG
+        var nativeSize = StreamAuthSizeOverrideForTest ?? NativeStreamAuthSize.Value;
+#else
+        var nativeSize = NativeStreamAuthSize.Value;
+#endif
+        if (nativeSize != StreamAuthSize)
+        {
+            throw new ZerobusException(
+                $"The loaded zerobus_ffi native library is incompatible: expected CStreamAuth size {StreamAuthSize}, found {nativeSize}. Install the native library that matches this SDK version.",
+                isRetryable: false);
+        }
+    }
+
+    // A missing export or library fails at binding, before the native call
+    // starts, so the FFI has not taken user_data.
+    private static bool NotEntered(bool entered, Exception e) =>
+        !entered || e is EntryPointNotFoundException or DllNotFoundException;
+
+    // Frees its own allocations if it throws. On success the caller frees the
+    // strings with FreeStreamAuthStrings and owns UserData until the FFI call.
+    internal static CStreamAuth ToNativeStreamAuth(StreamAuth auth)
+    {
+        var native = new CStreamAuth { StructSize = StreamAuthSize };
+        try
+        {
+            switch (auth)
+            {
+                case StreamAuth.OAuthCredentials oauth:
+                    native.Kind = CStreamAuthKind.OAuth;
+                    native.ClientId = Marshal.StringToCoTaskMemUTF8(oauth.ClientId);
+                    native.ClientSecret = Marshal.StringToCoTaskMemUTF8(oauth.ClientSecret);
+                    break;
+                case StreamAuth.HeadersProviderAuth headers:
+                    // The handle roots the bridge, and with it both delegates,
+                    // until the FFI calls FreeUserData.
+                    var bridge = new HeadersProviderBridge(headers.Provider);
+                    native.Kind = CStreamAuthKind.HeadersProvider;
+                    native.HeadersCallback = Marshal.GetFunctionPointerForDelegate(bridge.Callback);
+                    native.FreeUserData = Marshal.GetFunctionPointerForDelegate(bridge.FreeCallback);
+                    native.UserData = HeadersProviderBridge.AllocHandle(bridge);
+                    break;
+                default:
+                    throw new ArgumentException($"Unsupported StreamAuth: {auth}", nameof(auth));
+            }
+        }
+        catch
+        {
+            FreeStreamAuthStrings(in native);
+            throw;
+        }
+
+        return native;
+    }
+
+    internal static void FreeStreamAuthStrings(in CStreamAuth native)
+    {
+        Marshal.FreeCoTaskMem(native.ClientId);
+        Marshal.ZeroFreeCoTaskMemUTF8(native.ClientSecret);
     }
 
     /// <summary>
@@ -461,7 +716,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -542,7 +799,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -599,7 +858,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -737,7 +998,9 @@ internal static class NativeInterop
                 if (callbackHandle.IsAllocated)
                     callbackHandle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -870,7 +1133,9 @@ internal static class NativeInterop
                 if (callbackHandle.IsAllocated)
                     callbackHandle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -922,7 +1187,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -971,7 +1238,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -1065,7 +1334,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
@@ -1114,7 +1385,9 @@ internal static class NativeInterop
                 if (handle.IsAllocated)
                     handle.Free();
             },
-            TaskContinuationOptions.ExecuteSynchronously);
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         return tcs.Task;
     }
