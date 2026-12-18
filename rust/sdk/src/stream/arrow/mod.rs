@@ -742,9 +742,7 @@ impl ZerobusArrowStream {
         self.ingest_ipc_batch_slice(&ipc_bytes).await
     }
 
-    /// Slice-based ingest used by the native bindings, which hold the caller's
-    /// bytes only for the duration of the call. Skips the full-batch copy the
-    /// `Bytes` variant would otherwise need.
+    /// Slice ingest for the native bindings; skips the full-batch copy.
     #[allow(clippy::result_large_err)]
     pub(crate) async fn ingest_ipc_batch_slice(&self, ipc_bytes: &[u8]) -> ZerobusResult<OffsetId> {
         if self.is_ingest_admission_closed() {
@@ -757,9 +755,8 @@ impl ZerobusArrowStream {
             .await
     }
 
-    /// Queues a batch the caller has already validated against this stream's
-    /// schema. Still checks admission and reserves capacity, like
-    /// `ingest_batch`, but skips the duplicate schema and row validation.
+    /// Queues a batch already validated against this stream's schema; still
+    /// checks admission and reserves capacity, but skips re-validation.
     #[allow(clippy::result_large_err)]
     pub(crate) async fn enqueue_validated_batch(
         &self,

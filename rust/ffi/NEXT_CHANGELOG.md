@@ -180,12 +180,9 @@
 
 ### Internal Changes
 
-- IPC ingest no longer copies the caller's bytes before decoding them: the
-  blocking `zerobus_arrow_stream_ingest_batch` and
-  `zerobus_arrow_stream_ingest_batch_via_record_batch` and the new
-  `zerobus_arrow_stream_ingest_batch_async` decode straight from the caller's
-  buffer, and the async form also validates the decoded batch once instead of
-  twice. `zerobus.h` doc text changes only; no ABI change.
+- Blocking and async Arrow IPC ingest decode straight from the caller's bytes
+  instead of copying the whole batch first, and the async form validates the
+  decoded batch once. `zerobus.h` doc text changes only; no ABI change.
 
 - `zerobus_stream_get_unacked_records` and its async variant now report an error
   through `CResult` for a record type the C API cannot represent, since the Rust
