@@ -369,7 +369,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         var options = StreamConfigurationOptions.Default with
         {
             MaxInflightRequests = 100,
-            RecoveryTimeoutMs = 100,
+            RecoveryTimeout = TimeSpan.FromMilliseconds(100),
             Recovery = false,
         };
 
@@ -397,7 +397,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         var options = StreamConfigurationOptions.Default with
         {
             MaxInflightRequests = 100,
-            RecoveryTimeoutMs = 100,
+            RecoveryTimeout = TimeSpan.FromMilliseconds(100),
             Recovery = false,
         };
 
@@ -480,7 +480,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         {
             MaxInflightRequests = 100,
             Recovery = true,
-            RecoveryBackoffMs = 0,
+            RecoveryBackoff = TimeSpan.FromMilliseconds(0),
             RecoveryRetries = 1,
         };
 
@@ -510,7 +510,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         {
             MaxInflightRequests = 100,
             Recovery = true,
-            RecoveryBackoffMs = 0,
+            RecoveryBackoff = TimeSpan.FromMilliseconds(0),
             RecoveryRetries = 5,
         };
 
@@ -537,8 +537,8 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         {
             MaxInflightRequests = 100,
             Recovery = false,
-            RecoveryTimeoutMs = 100,
-            RecoveryBackoffMs = 100,
+            RecoveryTimeout = TimeSpan.FromMilliseconds(100),
+            RecoveryBackoff = TimeSpan.FromMilliseconds(100),
         };
 
         var sw = Stopwatch.StartNew();
@@ -574,8 +574,8 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         {
             MaxInflightRequests = 100,
             Recovery = false,
-            RecoveryTimeoutMs = 100,
-            RecoveryBackoffMs = 100,
+            RecoveryTimeout = TimeSpan.FromMilliseconds(100),
+            RecoveryBackoff = TimeSpan.FromMilliseconds(100),
         };
 
         var ex = Assert.ThrowsAsync<ZerobusException>(async () =>

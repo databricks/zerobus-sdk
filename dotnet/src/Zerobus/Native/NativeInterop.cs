@@ -1488,22 +1488,26 @@ internal static class NativeInterop
 
         config.MaxInflightRequests = options.MaxInflightRequests ?? config.MaxInflightRequests;
         config.Recovery = options.Recovery;
-        config.RecoveryTimeoutMs = options.RecoveryTimeoutMs ?? config.RecoveryTimeoutMs;
-        config.RecoveryBackoffMs = options.RecoveryBackoffMs ?? config.RecoveryBackoffMs;
+        config.RecoveryTimeoutMs = ToMilliseconds(options.RecoveryTimeout) ?? config.RecoveryTimeoutMs;
+        config.RecoveryBackoffMs = ToMilliseconds(options.RecoveryBackoff) ?? config.RecoveryBackoffMs;
         config.RecoveryRetries = options.RecoveryRetries ?? config.RecoveryRetries;
-        config.ServerLackOfAckTimeoutMs = options.ServerLackOfAckTimeoutMs ?? config.ServerLackOfAckTimeoutMs;
-        config.FlushTimeoutMs = options.FlushTimeoutMs ?? config.FlushTimeoutMs;
+        config.ServerLackOfAckTimeoutMs = ToMilliseconds(options.ServerLackOfAckTimeout) ?? config.ServerLackOfAckTimeoutMs;
+        config.FlushTimeoutMs = ToMilliseconds(options.FlushTimeout) ?? config.FlushTimeoutMs;
         if (options.RecordType != RecordType.Unspecified)
             config.RecordType = (int)options.RecordType;
 
-        if (options.StreamPausedMaxWaitTimeMs.HasValue)
+        if (options.StreamPausedMaxWaitTime.HasValue)
         {
-            config.StreamPausedMaxWaitTimeMs = options.StreamPausedMaxWaitTimeMs.Value;
+            config.StreamPausedMaxWaitTimeMs = ToMilliseconds(options.StreamPausedMaxWaitTime)!.Value;
             config.HasStreamPausedMaxWaitTimeMs = true;
         }
 
         return config;
     }
+
+    private static ulong? ToMilliseconds(TimeSpan? value) => value.HasValue
+        ? checked((ulong)(value.Value.Ticks / TimeSpan.TicksPerMillisecond))
+        : null;
 
     /// <summary>
     /// Allocates a new native SDK builder. Must be terminated with
