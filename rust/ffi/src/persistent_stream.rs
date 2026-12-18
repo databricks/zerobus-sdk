@@ -543,7 +543,9 @@ pub extern "C" fn zerobus_persistent_stream_ingest_proto_records(
             }
         };
 
-        let records = match unsafe { record_batch_bytes(records, record_lens, num_records) } {
+        let payloads = match unsafe {
+            record_batch_bytes(records, record_lens, num_records, EncodedRecord::Proto)
+        } {
             Ok(records) => records,
             Err(index) => {
                 write_error_code(
@@ -555,7 +557,6 @@ pub extern "C" fn zerobus_persistent_stream_ingest_proto_records(
                 return -1;
             }
         };
-        let payloads = records.into_iter().map(EncodedRecord::Proto).collect();
         ingest_batch(stream_ref, payloads, result)
     })
 }

@@ -1458,7 +1458,9 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
         let stream_arc = unsafe { clone_stream_arc(stream) };
 
         // Convert the entire batch before queueing any records.
-        let records_vec = match unsafe { record_batch_bytes(records, record_lens, num_records) } {
+        let payloads = match unsafe {
+            record_batch_bytes(records, record_lens, num_records, EncodedRecord::Proto)
+        } {
             Ok(records) => records,
             Err(index) => {
                 write_error_code(
@@ -1472,11 +1474,8 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
         };
 
         // Queue the records and get the offset
-        let offset_res = RUNTIME.block_on(async {
-            let payloads: Vec<EncodedRecord> =
-                records_vec.into_iter().map(EncodedRecord::Proto).collect();
-            stream_arc.ingest_records_offset(payloads).await
-        });
+        let offset_res =
+            RUNTIME.block_on(async { stream_arc.ingest_records_offset(payloads).await });
 
         match offset_res {
             Ok(Some(offset)) => {
@@ -1539,7 +1538,9 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
         }
 
         // Convert the entire batch before scheduling any records.
-        let records_vec = match unsafe { record_batch_bytes(records, record_lens, num_records) } {
+        let payloads = match unsafe {
+            record_batch_bytes(records, record_lens, num_records, EncodedRecord::Proto)
+        } {
             Ok(records) => records,
             Err(index) => {
                 write_error_code(
@@ -1554,8 +1555,6 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
         RUNTIME.spawn(async move {
-            let payloads: Vec<EncodedRecord> =
-                records_vec.into_iter().map(EncodedRecord::Proto).collect();
             match stream_arc.ingest_records_offset(payloads).await {
                 Ok(Some(offset)) => invoke_offset_async_callback(
                     callback,
@@ -1889,7 +1888,9 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_nowait(
         }
 
         // Convert the entire batch before scheduling any records.
-        let records_vec = match unsafe { record_batch_bytes(records, record_lens, num_records) } {
+        let payloads = match unsafe {
+            record_batch_bytes(records, record_lens, num_records, EncodedRecord::Proto)
+        } {
             Ok(records) => records,
             Err(index) => {
                 write_error_code(
@@ -1905,8 +1906,6 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_nowait(
         let stream_arc = unsafe { clone_stream_arc(stream) };
 
         RUNTIME.spawn(async move {
-            let payloads: Vec<EncodedRecord> =
-                records_vec.into_iter().map(EncodedRecord::Proto).collect();
             let _ = stream_arc.ingest_records_offset(payloads).await;
         });
 

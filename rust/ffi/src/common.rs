@@ -1330,30 +1330,27 @@ pub(crate) unsafe fn record_bytes<'a>(ptr: *const u8, len: usize) -> Result<&'a 
     }
 }
 
-/// Copies all records in a batch, or returns the index of a NULL record pointer.
+/// Copies and wraps each record, or returns the index of a NULL non-empty record.
 ///
 /// # Safety
 ///
 /// For a non-empty batch, `records` and `record_lens` must point to arrays of
 /// `num_records` elements. Each non-empty record pointer must point to readable
 /// bytes for its declared length.
-pub(crate) unsafe fn record_batch_bytes(
+pub(crate) unsafe fn record_batch_bytes<T>(
     records: *const *const u8,
     record_lens: *const usize,
     num_records: usize,
-) -> Result<Vec<Vec<u8>>, usize> {
+    wrap: impl Fn(Vec<u8>) -> T,
+) -> Result<Vec<T>, usize> {
     let records_slice = std::slice::from_raw_parts(records, num_records);
     let lens_slice = std::slice::from_raw_parts(record_lens, num_records);
-    records_slice
-        .iter()
-        .zip(lens_slice.iter())
-        .enumerate()
-        .map(|(index, (ptr, len))| {
-            record_bytes(*ptr, *len)
-                .map(<[u8]>::to_vec)
-                .map_err(|()| index)
-        })
-        .collect()
+    let mut batch = Vec::with_capacity(num_records);
+    for (index, (ptr, len)) in records_slice.iter().zip(lens_slice.iter()).enumerate() {
+        let bytes = record_bytes(*ptr, *len).map_err(|()| index)?;
+        batch.push(wrap(bytes.to_vec()));
+    }
+    Ok(batch)
 }
 
 /// Safe wrapper to validate stream pointer
