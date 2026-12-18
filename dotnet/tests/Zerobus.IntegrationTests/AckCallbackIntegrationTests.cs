@@ -23,7 +23,7 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
     {
         private readonly ConcurrentQueue<long> _acks = new();
         private readonly ConcurrentQueue<string> _errors = new();
-        private readonly SemaphoreSlim _ackSignal = new(0);
+        private readonly AckSignal _ackSignal = new();
 
         public long[] Acks => _acks.ToArray();
         public string[] Errors => _errors.ToArray();
@@ -31,17 +31,13 @@ public class AckCallbackIntegrationTests : IntegrationTestBase
         public void OnAck(long offset)
         {
             _acks.Enqueue(offset);
-            _ackSignal.Release();
+            _ackSignal.Signal();
         }
 
         public void OnError(long offset, string errorMessage) => _errors.Enqueue(errorMessage);
 
         /// <summary>Waits (bounded) until <paramref name="count"/> acks arrived.</summary>
-        public async Task WaitForAcksAsync(int count)
-        {
-            for (var i = 0; i < count; i++)
-                Assert.That(await _ackSignal.WaitAsync(Bound), Is.True, $"ack {i + 1} of {count} did not arrive");
-        }
+        public Task WaitForAcksAsync(int count) => _ackSignal.WaitForSignalsAsync(count, Bound);
     }
 
     // D5: acks reach the callback once each, in order, on both create paths.
