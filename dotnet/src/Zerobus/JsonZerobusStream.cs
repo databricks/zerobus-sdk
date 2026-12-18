@@ -16,13 +16,17 @@ public sealed class JsonZerobusStream : TypedZerobusStream
         return InnerStream.IngestRecord(payload);
     }
 
-    /// <inheritdoc cref="ZerobusStream.IngestRecordAsync(string)" path="/*[not(self::exception)]"/>
+    /// <inheritdoc cref="ZerobusStream.IngestRecordAsync(string, CancellationToken)" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
-    public Task<long> IngestRecordAsync(string payload)
+    /// <exception cref="OperationCanceledException">
+    /// The wait was canceled; the native operation continues. The record is not removed
+    /// from the queue and may still become durable.
+    /// </exception>
+    public Task<long> IngestRecordAsync(string payload, CancellationToken cancellationToken = default)
     {
-        return InnerStream.IngestRecordAsync(payload);
+        return InnerStream.IngestRecordAsync(payload, cancellationToken);
     }
 
     /// <inheritdoc cref="ZerobusStream.IngestRecords(string[])"/>
@@ -31,13 +35,17 @@ public sealed class JsonZerobusStream : TypedZerobusStream
         return InnerStream.IngestRecords(records);
     }
 
-    /// <inheritdoc cref="ZerobusStream.IngestRecordsAsync(string[])" path="/*[not(self::exception)]"/>
+    /// <inheritdoc cref="ZerobusStream.IngestRecordsAsync(string[], CancellationToken)" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
-    public Task<long?> IngestRecordsAsync(string[] records)
+    /// <exception cref="OperationCanceledException">
+    /// The wait was canceled; the native operation continues. The records are not removed
+    /// from the queue and may still become durable.
+    /// </exception>
+    public Task<long?> IngestRecordsAsync(string[] records, CancellationToken cancellationToken = default)
     {
-        return InnerStream.IngestRecordsAsync(records);
+        return InnerStream.IngestRecordsAsync(records, cancellationToken);
     }
 
     /// <summary>
@@ -70,9 +78,16 @@ public sealed class JsonZerobusStream : TypedZerobusStream
     /// </returns>
     /// <exception cref="ZerobusException">Thrown if retrieval fails. The returned task reports this error.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed. Thrown at the call.</exception>
-    public Task<string[]> GetUnackedRecordsAsync()
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
+    public Task<string[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default)
     {
-        return DecodeRecordsAsync(InnerStream.GetUnackedRecordsAsync());
+        // The inner call validates state before the cancellation check; keeping
+        // its canceled status here needs an explicit FromCanceled of this type.
+        var inner = InnerStream.GetUnackedRecordsAsync(cancellationToken);
+        if (inner.IsCanceled)
+            return Task.FromCanceled<string[]>(cancellationToken);
+        return DecodeRecordsAsync(inner);
     }
 
     private static async Task<string[]> DecodeRecordsAsync(Task<ReadOnlyMemory<byte>[]> task)
