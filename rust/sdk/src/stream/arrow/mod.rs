@@ -731,20 +731,38 @@ impl ZerobusArrowStream {
     /// `InvalidStateError`. A recorded terminal error (such as `InvalidSchema`)
     /// describes the failed stream, not these bytes. Don't discard them on that
     /// basis; address the cause and recreate the stream as appropriate.
-    #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub async fn ingest_ipc_batch(&self, ipc_bytes: Bytes) -> ZerobusResult<OffsetId> {
+        self.ingest_ipc_batch_slice(&ipc_bytes).await
+    }
+
+    /// Slice ingest for the native bindings; skips the full-batch copy.
+    #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
+    #[allow(clippy::result_large_err)]
+    pub(crate) async fn ingest_ipc_batch_slice(&self, ipc_bytes: &[u8]) -> ZerobusResult<OffsetId> {
         if self.is_ingest_admission_closed() {
             return Err(self.ingest_closed_error().await);
         }
 
-        let batch = self.prepare_ipc_batch(&ipc_bytes)?;
+        let batch = self.prepare_ipc_batch(ipc_bytes)?;
+        let permit = self.reserve_capacity().await?;
+        self.enqueue_reserved_admitted(batch, permit, || Ok(()))
+            .await
+    }
+
+    /// Queues a schema-validated batch; still checks admission and reserves capacity.
+    #[cfg(feature = "internal-arrow-c-data")]
+    #[allow(clippy::result_large_err)]
+    pub(crate) async fn enqueue_validated_batch(
+        &self,
+        batch: RecordBatch,
+    ) -> ZerobusResult<OffsetId> {
         let permit = self.reserve_capacity().await?;
         self.enqueue_reserved_admitted(batch, permit, || Ok(()))
             .await
     }
 
     #[allow(clippy::result_large_err)]
-    pub(crate) fn prepare_ipc_batch(&self, ipc_bytes: &Bytes) -> ZerobusResult<RecordBatch> {
+    pub(crate) fn prepare_ipc_batch(&self, ipc_bytes: &[u8]) -> ZerobusResult<RecordBatch> {
         let batch = materialize_ipc(ipc_bytes)
             .map_err(|e| ZerobusError::InvalidArgument(format!("Invalid Arrow IPC bytes: {e}")))?;
         if batch.schema() != self.table_properties.schema {
@@ -999,6 +1017,13 @@ impl ZerobusArrowStream {
     /// ```
     #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub async fn close(&mut self) -> ZerobusResult<()> {
+        self.close_internal().await
+    }
+
+    /// Closes the stream through a shared reference for `internal::close_arrow_stream`.
+    #[cfg(feature = "internal-arrow-c-data")]
+    #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
+    pub(crate) async fn close_for_ffi(&self) -> ZerobusResult<()> {
         self.close_internal().await
     }
 

@@ -36,6 +36,7 @@ prost.workspace = true
 prost-types.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
+futures.workspace = true
 libc.workspace = true
 
 # Dynamic protobuf: build a descriptor pool from a UC-derived DescriptorProto

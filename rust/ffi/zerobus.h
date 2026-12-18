@@ -289,9 +289,6 @@ typedef struct CHeaders {
 
 /**
  * Opaque handle for an Arrow Flight stream.
- *
- * FFI pointers are `Box<ZerobusArrowStream>` addresses cast to this type.
- * Creation, validation, test-hook casts, and `Box::from_raw` must stay coupled.
  */
 typedef struct CArrowStream {
   uint8_t _private[0];
@@ -477,6 +474,16 @@ typedef struct CArrowBatchArray {
 } CArrowBatchArray;
 
 /**
+ * Function pointer type for async offset-returning operations.
+ *
+ * `result` points to a `CResult` valid only for the duration of the call; copy
+ * any error text during the callback if you need to retain it. Callbacks run on an SDK
+ * runtime thread; hand blocking FFI work to another thread. The Arrow stream free
+ * function is permitted from a completion callback under its documented restrictions.
+ */
+typedef void (*OffsetAsyncCallback)(int64_t offset, const struct CResult *result, void *user_data);
+
+/**
  * Opaque handle for an SDK builder. Allocated by `_new`, consumed by
  * `_build`, or dropped by `_free`. Must not be used after either finalizer.
  */
@@ -574,14 +581,6 @@ typedef struct CStreamConfigurationOptions {
 typedef void (*CreateStreamAsyncCallback)(struct CZerobusStream *stream,
                                           const struct CResult *result,
                                           void *user_data);
-
-/**
- * Function pointer type for async offset-returning operations.
- *
- * `result` points to a `CResult` valid only for the duration of the call; copy
- * any error text during the callback if you need to retain it.
- */
-typedef void (*OffsetAsyncCallback)(int64_t offset, const struct CResult *result, void *user_data);
 
 /**
  * Function pointer type for async bool-returning operations.
@@ -773,29 +772,39 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_federated_token(struct
                                                                           struct CResult *result);
 
 /**
- * Frees an Arrow Flight stream instance.
+ * Frees an Arrow Flight stream instance. Free does not flush, and it drops
+ * unacknowledged batches for both stream kinds.
  *
- * IPC-only streams preserve best-effort, nonblocking destruction. Once a stream accepts an
- * Arrow C Data batch, this call instead blocks until background shutdown completes, every Flight
- * request body reaches EOF or is dropped, and all retained foreign owners are released. If that
- * shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while continuing to
- * wait; it does not return on a timeout.
- * When the calling restrictions below are respected, no Arrow C Data release callback for that
+ * To keep the data: wait until every ingest callback has run, then call
+ * `zerobus_arrow_stream_close`, then free. If close fails, read
+ * `zerobus_arrow_stream_get_unacked_batches` before free.
+ *
+ * IPC-only streams: free does not block. Pending async operations still run, and each
+ * callback runs once. A callback can run after free returns.
+ *
+ * C Data streams: once the stream accepts an Arrow C Data batch, free aborts it and blocks
+ * until background shutdown completes, every Flight request body reaches EOF or is dropped,
+ * and all retained foreign owners are released. Unacknowledged batches are dropped. Pending
+ * async operations fail, except an ingest that already queued its batch: it still reports its
+ * offset. Each callback runs once and can run after free returns.
+ * If shutdown takes longer than 30 seconds, it logs a warning every 30 seconds while
+ * continuing to wait; it does not return on a timeout.
+ * When the calling restrictions below are respected, no C Data release callback for that
  * stream can run after this function returns. During required C Data shutdown, an internal
  * shutdown panic, a required helper-thread spawn failure, or a helper-thread panic terminates the
  * process rather than returning without that guarantee.
  *
- * Do not call this function from the only thread, event loop, or runtime lock that a release
- * callback needs in order to complete. For example, a caller must not hold the Python GIL if a
- * release callback must reacquire it, or block a single-threaded event loop/runtime used by that
- * callback. Offload this synchronous function to a blocking or OS thread, release any required
- * runtime locks, and continue servicing the event loop until the call completes.
+ * Do not call this function from the only thread, event loop, or runtime lock that a C Data
+ * release, headers-provider, or token callback needs in order to complete. For example, a
+ * caller must not hold the Python GIL if a release callback must reacquire it, or block a
+ * single-threaded event loop/runtime used by that callback. Offload this synchronous function
+ * to a blocking or OS thread, release any required runtime locks, and continue servicing the
+ * event loop until the call completes.
  *
- * Do not race this function with another operation on the same stream handle. After C Data import,
- * freeing this same stream reentrantly from one of its SDK callbacks is unsupported because
- * complete shutdown would wait for the callback making the call. IPC-only concurrent or reentrant
- * free remains invalid because the opaque handle has single ownership. Freeing a different stream
- * from a callback remains supported.
+ * Do not call any function on this handle concurrently with free. Already-scheduled
+ * operations and their completion callbacks may run; a completion callback may free its
+ * stream. After C Data import, do not call free from a C Data release, headers-provider,
+ * or token callback of this stream: shutdown waits for those callbacks.
  */
 void zerobus_arrow_stream_free(struct CArrowStream *stream);
 
@@ -859,12 +868,17 @@ bool zerobus_arrow_stream_wait_for_offset(struct CArrowStream *stream,
                                           struct CResult *result);
 
 /**
- * Flushes all pending batches and waits for their acknowledgment.
+ * Flushes pending batches and waits for their acknowledgment. Only ingests that
+ * have an offset when the call starts are covered.
  */
 bool zerobus_arrow_stream_flush(struct CArrowStream *stream, struct CResult *result);
 
 /**
- * Gracefully closes the stream, flushing all pending batches first.
+ * Gracefully closes the stream, flushing pending batches first. Only ingests
+ * that have an offset when the call starts are covered. Call close only after
+ * every other call on this handle has returned, and every async ingest after its
+ * callback has run. On failure, unacknowledged batches stay readable with
+ * `zerobus_arrow_stream_get_unacked_batches` until free.
  */
 bool zerobus_arrow_stream_close(struct CArrowStream *stream, struct CResult *result);
 
@@ -899,6 +913,55 @@ bool zerobus_arrow_stream_is_closed(struct CArrowStream *stream);
  * above 4096 bytes. Safe to call from any thread.
  */
 bool zerobus_arrow_get_default_config(struct CArrowStreamConfigurationOptions *out);
+
+/**
+ * Schedules ingestion of an Arrow IPC stream containing one record batch.
+ *
+ * Decodes `ipc_bytes` before returning; the decoded batch owns its buffers, so
+ * the caller can release its bytes after the call. Invalid result size, null
+ * stream or bytes, empty bytes, malformed IPC, schema mismatch, empty batch,
+ * or a scheduling panic returns false without a callback. An invalid result size
+ * is not written. Later ingest errors arrive in the callback. On success, the
+ * callback runs once on an SDK runtime thread, possibly before return. `user_data`
+ * must remain valid until the callback returns.
+ * `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
+ * the decoded batch while waiting for capacity. Bound the scheduling window, for example
+ * by waiting for callbacks and flushing every N batches.
+ * Calls run concurrently, so offsets can be assigned in a different order than the
+ * calls were made. The callback offset means the batch is queued, not durable;
+ * see `zerobus_arrow_stream_free` for how to keep the data.
+ */
+bool zerobus_arrow_stream_ingest_batch_async(struct CArrowStream *stream,
+                                             const uint8_t *ipc_bytes,
+                                             uintptr_t ipc_len,
+                                             OffsetAsyncCallback callback,
+                                             void *user_data,
+                                             struct CResult *result);
+
+/**
+ * Schedules ingestion of one Arrow C Data RecordBatch.
+ *
+ * The pair is imported before return and follows the ownership and release rules of
+ * `zerobus_arrow_stream_ingest_c_data`, including on validation failure. On success,
+ * the callback runs once on an SDK runtime thread, possibly before this function
+ * returns. The callback must be non-NULL; a null callback is caller undefined behavior.
+ * Invalid result size, null pointers, released or invalid C Data, or a scheduling
+ * panic returns false without a callback. An invalid result size is not written. Later
+ * ingest errors, including a schema mismatch and an empty batch, arrive in the callback.
+ * `user_data` must remain valid until the callback returns.
+ * `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
+ * imported C Data while waiting for capacity. Bound the scheduling window, for example
+ * by waiting for callbacks and flushing every N batches.
+ * Calls run concurrently, so offsets can be assigned in a different order than the
+ * calls were made. The callback offset means the batch is queued, not durable;
+ * see `zerobus_arrow_stream_free` for how to keep the data.
+ */
+bool zerobus_arrow_stream_ingest_c_data_async(struct CArrowStream *stream,
+                                              struct CArrowArray *array,
+                                              struct CArrowSchema *schema,
+                                              OffsetAsyncCallback callback,
+                                              void *user_data,
+                                              struct CResult *result);
 
 /**
  * Allocates a new SDK builder. Must be terminated by exactly one of
