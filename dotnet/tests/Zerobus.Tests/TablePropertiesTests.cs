@@ -23,7 +23,15 @@ public class TablePropertiesTests
 
         Assert.That(props.TableName, Is.EqualTo("catalog.schema.table"));
         Assert.That(props.DescriptorProto, Is.Not.Null);
-        Assert.That(props.DescriptorProto, Is.EqualTo(descriptor));
+        Assert.That(props.DescriptorProto!.Value.ToArray(), Is.EqualTo(descriptor));
+    }
+
+    [Test]
+    public void Constructor_NullByteArray_ConvertsToEmptyMemory()
+    {
+        byte[]? descriptor = null;
+        var props = new TableProperties("catalog.schema.table", descriptor);
+        Assert.That(props.DescriptorProto!.Value.IsEmpty, Is.True);
     }
 
     [Test]

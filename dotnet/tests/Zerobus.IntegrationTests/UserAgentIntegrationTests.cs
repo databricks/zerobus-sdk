@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // Exercise legacy untyped stream APIs.
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.IntegrationTests;
@@ -67,3 +68,5 @@ public class UserAgentIntegrationTests : IntegrationTestBase
         return userAgent!;
     }
 }
+
+#pragma warning restore CS0618

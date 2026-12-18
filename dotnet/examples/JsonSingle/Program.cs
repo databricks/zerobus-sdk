@@ -25,8 +25,7 @@ var options = StreamConfigurationOptions.Default with
 };
 
 // Create JSON stream.
-using var stream = sdk.CreateJsonStream(
-    tableName,
+using var stream = sdk.CreateJsonStream(new TableProperties(tableName),
     StreamAuth.OAuth(clientId, clientSecret),
     options);
 

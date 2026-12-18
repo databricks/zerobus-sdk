@@ -110,8 +110,8 @@ public class StreamConfigurationOptionsTests
 
         var ex = Assert.Throws<ArgumentOutOfRangeException>(() =>
         {
-            if (useAsync) _ = sdk.CreateJsonStreamAsync("table", auth, options);
-            else _ = sdk.CreateJsonStream("table", auth, options);
+            if (useAsync) _ = sdk.CreateJsonStreamAsync(new TableProperties("table"), auth, options);
+            else _ = sdk.CreateJsonStream(new TableProperties("table"), auth, options);
         });
         Assert.That(ex!.ParamName, Is.EqualTo("options"));
         Assert.That(ex.ActualValue, Is.EqualTo(negative));

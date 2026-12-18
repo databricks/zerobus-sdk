@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // Exercise legacy untyped stream APIs.
 using System.Diagnostics;
 using NUnit.Framework;
 
@@ -87,7 +88,7 @@ public class CancellationTests : IntegrationTestBase
             MockResponses.CreateStreamResponse("cancelled_json_ingest"),
         ]);
         using var sdk = CreateDefaultSdk(fixture);
-        await using var stream = await sdk.CreateJsonStreamAsync(TestTableName, HeadersAuth(), CreateDefaultOptions());
+        await using var stream = await sdk.CreateJsonStreamAsync(new TableProperties(TestTableName), HeadersAuth(), CreateDefaultOptions());
         using var cts = new CancellationTokenSource();
         cts.Cancel();
 
@@ -480,3 +481,5 @@ public class CancellationTests : IntegrationTestBase
         Assert.Throws<ObjectDisposedException>(() => stream.IsClosed());
     }
 }
+
+#pragma warning restore CS0618
