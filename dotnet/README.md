@@ -44,10 +44,6 @@ stream.Flush();
 
 ### Acknowledgments and throughput
 
-Async methods throw argument errors and `ObjectDisposedException` at the call, before
-returning a task. Operational `ZerobusException` errors are reported by the returned task
-(or value task for `DisposeAsync`).
-
 Ingestion is asynchronous. `IngestRecord()` and `IngestRecords()` return as soon as the
 record or batch is queued; the SDK sends it and tracks its acknowledgment in the background.
 Call `Flush()` to wait until everything queued so far is acknowledged—once after a bounded
@@ -702,6 +698,10 @@ catch (ZerobusException ex)
     Console.WriteLine($"Fatal error: {ex.RawMessage}");
 }
 ```
+
+Async methods throw argument errors and `ObjectDisposedException` at the call, before
+returning a task. Operational `ZerobusException` errors are reported by the returned task
+(or value task for `DisposeAsync`).
 
 ## OAuth tokens for other clients
 

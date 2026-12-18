@@ -973,8 +973,6 @@ public sealed class ZerobusSdk : IDisposable
         ArgumentNullException.ThrowIfNull(tableProperties);
         ArgumentNullException.ThrowIfNull(tableProperties.TableName, nameof(tableProperties));
         ArgumentNullException.ThrowIfNull(auth);
-
-        ArgumentNullException.ThrowIfNull(tableProperties.TableName, nameof(tableProperties));
         ValidateStreamConfiguration(tableProperties, options);
 
         return CreateStreamWithAuthCoreAsync(tableProperties, auth, options);
