@@ -1767,6 +1767,38 @@ mod stream_initialization_and_basic_lifecycle_tests {
         .unwrap();
     }
 
+    // Same free-during-the-call race for blocking close: the call keeps its own
+    // stream reference, so the late ack still completes the close flush.
+    #[tokio::test]
+    async fn test_ffi_close_succeeds_when_stream_is_freed_during_the_close() {
+        use zerobus_ffi::zerobus_stream_close;
+
+        let (mock_server, server_url) = start_mock_server().await.unwrap();
+        let ack_gate = Arc::new(grpc::MockResponseGate::new());
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_blocking_close_free".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::GatedRecordAck {
+                        ack_up_to_offset: 2,
+                        gate: Arc::clone(&ack_gate),
+                    },
+                ],
+            )
+            .await;
+        tokio::task::spawn_blocking(move || {
+            run_blocking_call_then_free(&server_url, ack_gate, |stream, result| {
+                zerobus_stream_close(stream, result)
+            });
+        })
+        .await
+        .unwrap();
+    }
+
     // The FFI entry point surfaces the server's rejection as non-retryable after a
     // single create request, even with recovery on, and keeps the token out of it.
     #[tokio::test]

@@ -309,11 +309,36 @@ mod tests {
         assert!(!error.is_retryable());
         assert_eq!(stream.logical_offset_id_generator.last(), None);
 
+        // Model an enqueue that passed check_open before close started and still
+        // holds the lifecycle lock: close must include it in its flush.
+        let reservation = stream.landing_zone.reserve_capacity().await;
+        let offset = stream.logical_offset_id_generator.next();
+        stream.landing_zone.enqueue_reserved(
+            Box::new(super::super::types::IngestRequest {
+                payload: crate::EncodedBatch::Proto(vec![b"held".to_vec()].into()),
+                offset_id: offset,
+            }),
+            reservation,
+        );
+
         let second_close = stream.close_shared();
         tokio::pin!(second_close);
         assert!(futures::poll!(&mut second_close).is_pending());
         assert!(!first_close.is_finished());
         drop(admission);
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !stream.is_closed() && !first_close.is_finished(),
+            "close must wait for the ack of the record enqueued before it"
+        );
+        // Ack the record, as the receiver does.
+        stream.landing_zone.remove_all();
+        stream
+            .logical_last_received_offset_id_tx
+            .send(Some(offset))
+            .unwrap();
         release.send(()).unwrap();
         first_close.await.unwrap().unwrap();
         second_close.await.unwrap();
