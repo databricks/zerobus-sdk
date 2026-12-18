@@ -38,7 +38,7 @@ const AVRO_SCHEMA = JSON.stringify({
 
         // Unions.
         { name: 'f_nullable', type: ['null', 'long'] }, // nullable BIGINT: null, a number, or a BigInt
-        { name: 'f_int_or_long', type: ['int', 'long'] }, // a number -> int, a BigInt -> long
+        { name: 'f_int_or_long', type: ['int', 'long'] }, // a number -> int, a BigInt -> long (branch choice for an untagged value differs across SDKs; see README)
 
         // Logical types.
         { name: 'f_decimal', type: { type: 'bytes', logicalType: 'decimal', precision: 18, scale: 2 } },

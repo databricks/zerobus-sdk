@@ -158,6 +158,9 @@ impl ZerobusStream {
     fn encode_prepared(&self, prepared: PreparedInput) -> ZerobusResult<EncodedRecord> {
         match prepared {
             PreparedInput::Ready(record) => Ok(record),
+            // For a multi-branch union, the branch chosen for an untagged scalar is
+            // implementation-defined and may differ from other Zerobus SDKs; build an
+            // `AvroValue::Union` with the branch you want to make the choice deterministic.
             #[cfg(feature = "avro")]
             PreparedInput::AvroObject(value) => {
                 if self.options.record_type != crate::RecordType::Avro {

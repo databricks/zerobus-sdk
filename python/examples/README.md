@@ -145,6 +145,31 @@ offset = stream.ingest_record_offset({"device_name": "sensor-1", "temp": 25})
 stream.flush()
 ```
 
+**Pre-encoded datum contract.** Pre-encoded `bytes` must be a **bare Avro binary datum**
+encoded with the writer schema (the Avro binary-encoding spec), positional and complete —
+every writer field present. Avro container/object-container files, single-object encoding
+(the `C3 01` + fingerprint framing), and Confluent/schema-registry-framed bytes (the
+magic-byte + schema-id prefix) are **not** accepted.
+
+```python
+import io
+import json
+import fastavro
+
+parsed = fastavro.parse_schema(schema)
+buf = io.BytesIO()
+fastavro.schemaless_writer(buf, parsed, {"device_name": "sensor-1", "temp": 25})
+offset = stream.ingest_record_offset(buf.getvalue())  # pre-encoded bare datum
+stream.flush()
+```
+
+**Union branch selection.** For an untagged scalar in a multi-branch union, the branch chosen
+is implementation-defined and differs across SDKs — e.g. for `["long","int","string"]` the
+value `5` selects `long` in the Python SDK but `int` in the Java, Rust, and TypeScript SDKs.
+The stored value is always exact, but the choice decides which physical struct member
+(`member0` vs `member1`) is populated. For a deterministic, cross-SDK-identical result, select
+the branch explicitly with a `(branch_name, value)` tuple, e.g. `("int", 5)`.
+
 ### Synchronous vs Asynchronous APIs
 
 All record type modes are available in both synchronous and asynchronous variants:

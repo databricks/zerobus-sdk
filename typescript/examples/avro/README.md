@@ -77,6 +77,13 @@ Notes:
   takes the wrapped form `{ double: 1.5 }`.
 - **`decimal` / `uuid` / `date`:** extra fractional digits, precision overflow, a malformed
   UUID, and an impossible calendar day are all rejected.
+- **Union branch selection (cross-SDK):** for an untagged scalar in a multi-branch union, the
+  branch chosen is implementation-defined and differs across SDKs — e.g. for
+  `["long","int","string"]` the value `5` selects `long` in the Python SDK but `int` in the
+  Java, Rust, and TypeScript SDKs. The stored value is always exact, but the choice decides
+  which physical struct member (`member0` vs `member1`) is populated. For a deterministic,
+  cross-SDK-identical result, select the branch explicitly with the wrapped form, e.g.
+  `{ int: 5 }` or `{ long: 5n }`.
 
 ## Examples
 

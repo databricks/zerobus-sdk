@@ -5,6 +5,10 @@
 // Internal Avro object encoding for the Zerobus TypeScript SDK. Not part of the public
 // API — `wrapper.js` uses it, and tests require it directly. `avsc` is an optional
 // dependency, loaded lazily on the first object encode (a bytes-only stream never loads it).
+//
+// For a multi-branch union, the branch chosen for an untagged scalar is implementation-defined
+// and may differ from other Zerobus SDKs; pass the wrapped form (e.g. `{ int: 5 }`) to make the
+// choice deterministic.
 
 let _avsc = null;
 function requireAvsc() {

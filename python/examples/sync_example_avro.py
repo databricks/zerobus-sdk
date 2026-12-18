@@ -3,6 +3,12 @@ Synchronous Avro ingestion example.
 
 Demonstrates ingesting dict records with the Avro format, including a
 `timestamp-millis` logical-type field passed as a `datetime`.
+
+You can also pass a pre-encoded bare Avro datum (bytes encoded with the writer schema;
+not a container file, single-object, or Confluent-framed). For a multi-branch union, an
+untagged scalar's branch is implementation-defined (Python picks the first matching
+branch); use a `(branch_name, value)` tuple for a deterministic choice. See
+examples/README.md.
 """
 
 import json

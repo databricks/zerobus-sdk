@@ -45,6 +45,10 @@ The SDK supports two approaches for passing Avro data:
 - **`AvroRecord`** - The default. Build an `AvroValue` (`apache_avro`'s value type, re-exported by the SDK) and the stream resolves + encodes it against the writer schema. It covers **every** Avro type — records, arrays, maps, unions, enums, `fixed`, `decimal`, and logical types.
 - **`AvroBytes`** - When you already hold an Avro-encoded datum (e.g. produced upstream) and want to pass the raw bytes through unchanged.
 
+**Pre-encoded datum contract.** `AvroBytes` must be a **bare Avro binary datum** encoded with the writer schema (the Avro binary-encoding spec), positional and complete — every writer field present. Avro container/object-container files, single-object encoding (the `C3 01` + fingerprint framing), and Confluent/schema-registry-framed bytes (the magic-byte + schema-id prefix) are **not** accepted.
+
+**Union branch selection.** For an untagged scalar in a multi-branch union, the branch chosen is implementation-defined and differs across SDKs — e.g. for `["long","int","string"]` the value `5` selects `long` in the Python SDK but `int` in the Java, Rust, and TypeScript SDKs. The stored value is always exact, but the choice decides which physical struct member (`member0` vs `member1`) is populated. For a deterministic, cross-SDK-identical result, build the value with the explicit branch you want (e.g. `AvroValue::Union(idx, Box::new(AvroValue::Int(5)))`).
+
 This example crate is excluded from the Cargo workspace (so the `avro` feature doesn't leak into the other crates), so run the examples from this directory with `--example`, not with `-p`.
 
 ## Single-Record Example

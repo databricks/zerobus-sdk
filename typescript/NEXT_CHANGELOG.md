@@ -152,6 +152,10 @@
   cloud-specific URLs.
 - The examples exit with an error naming the missing environment variable instead of
   falling back to placeholder connection values.
+- Documented that union branch selection for an untagged scalar is implementation-defined and
+  differs across SDKs (use the wrapped form, e.g. `{ int: 5 }`, to be explicit), in
+  `examples/avro/README.md` and `examples/avro/all_types.ts`. The pre-encoded datum contract was
+  already documented there.
 
 ### Internal Changes
 
