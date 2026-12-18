@@ -89,6 +89,8 @@ internal-arrow-c-data = [
     "arrow-array/ffi",
     "arrow-schema/ffi",
 ]
+# Wrapper-only shared-reference Arrow close. Not a supported public Rust SDK feature.
+internal-arrow-shared-close = ["arrow-flight"]
 # Zero-copy protobuf parser.
 zeroparser = ["dep:self_cell", "dep:prost-build"]
 # Persistent streams with exactly-once semantics (EoS); API is in development.

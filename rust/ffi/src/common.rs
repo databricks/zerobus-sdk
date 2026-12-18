@@ -862,14 +862,16 @@ pub type CreateStreamAsyncCallback = extern "C" fn(
 /// Function pointer type for async offset-returning operations.
 ///
 /// `result` points to a `CResult` valid only for the duration of the call; copy
-/// any error text during the callback if you need to retain it.
+/// any error text during the callback if you need to retain it. Do not block the
+/// runtime thread, except that Arrow completion callbacks may free their stream.
 pub type OffsetAsyncCallback =
     extern "C" fn(offset: i64, result: *const CResult, user_data: *mut std::ffi::c_void);
 
 /// Function pointer type for async bool-returning operations.
 ///
 /// `result` points to a `CResult` valid only for the duration of the call; copy
-/// any error text during the callback if you need to retain it.
+/// any error text during the callback if you need to retain it. Do not block the
+/// runtime thread, except that Arrow completion callbacks may free their stream.
 pub type BoolAsyncCallback =
     extern "C" fn(value: bool, result: *const CResult, user_data: *mut std::ffi::c_void);
 

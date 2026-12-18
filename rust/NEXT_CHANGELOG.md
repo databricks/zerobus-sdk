@@ -14,6 +14,11 @@
 
 ### Internal Changes
 
+- Added a wrapper-only shared-reference close path for Arrow streams.
+
+- Added wrapper-only admission hooks for Arrow flush and close.
+- Preserve C Data shutdown when Arrow recreation shares foreign-backed batches.
+
 ### Breaking Changes
 
 ### Deprecations
