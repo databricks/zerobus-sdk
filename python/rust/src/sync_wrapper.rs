@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyString};
 use pyo3::{PyTraverseError, PyVisit};
 use tokio::runtime::Runtime;
 use tokio::sync::RwLock;
@@ -469,13 +469,14 @@ pub struct ZerobusSdk {
 impl ZerobusSdk {
     #[new]
     // `no_tls` is TESTING ONLY (conformance harness); see `testing` feature in Cargo.toml.
-    #[pyo3(signature = (host, unity_catalog_url, application_name = None, connection_per_stream = true, no_tls = false))]
+    #[pyo3(signature = (host, unity_catalog_url, application_name = None, connection_per_stream = true, no_tls = false, producer_id = None))]
     fn new(
         host: String,
         unity_catalog_url: String,
         application_name: Option<String>,
         connection_per_stream: bool,
         no_tls: bool,
+        producer_id: Option<Bound<'_, PyString>>,
     ) -> PyResult<Self> {
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
@@ -499,6 +500,14 @@ impl ZerobusSdk {
             .connection_per_stream(connection_per_stream);
         let builder = match application_name {
             Some(application_name) => builder.application_name(application_name),
+            None => builder,
+        };
+        let builder = match producer_id {
+            Some(producer_id) => {
+                // A lone surrogate becomes U+FFFD, which build() rejects, so a bad
+                // id raises NonRetriableException instead of UnicodeEncodeError.
+                builder.producer_id(producer_id.to_string_lossy().into_owned())
+            }
             None => builder,
         };
         let builder = if no_tls {
