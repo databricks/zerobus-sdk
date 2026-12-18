@@ -651,40 +651,55 @@ pub type HeadersProviderFreeCallback = extern "C" fn(user_data: *mut std::ffi::c
 
 /// Function pointer type for async stream creation completion.
 ///
+/// The callback must not be NULL. A NULL callback makes the async call return
+/// false with a non-retryable invalid-argument error and no task is scheduled.
+///
 /// `stream` is non-null on success and null on failure. `result` points to a
 /// `CResult` valid only for the duration of the call; copy any error text during
 /// the callback if you need to retain it.
 ///
 /// Invoked from a background task, so it must be thread-safe and must not
 /// unwind across the FFI boundary.
-pub type CreateStreamAsyncCallback = extern "C" fn(
-    stream: *mut CZerobusStream,
-    result: *const CResult,
-    user_data: *mut std::ffi::c_void,
-);
+pub type CreateStreamAsyncCallback = Option<
+    extern "C" fn(
+        stream: *mut CZerobusStream,
+        result: *const CResult,
+        user_data: *mut std::ffi::c_void,
+    ),
+>;
 
 /// Function pointer type for async offset-returning operations.
+///
+/// The callback must not be NULL. A NULL callback makes the async call return
+/// false with a non-retryable invalid-argument error and no task is scheduled.
 ///
 /// `result` points to a `CResult` valid only for the duration of the call; copy
 /// any error text during the callback if you need to retain it.
 pub type OffsetAsyncCallback =
-    extern "C" fn(offset: i64, result: *const CResult, user_data: *mut std::ffi::c_void);
+    Option<extern "C" fn(offset: i64, result: *const CResult, user_data: *mut std::ffi::c_void)>;
 
 /// Function pointer type for async bool-returning operations.
+///
+/// The callback must not be NULL. A NULL callback makes the async call return
+/// false with a non-retryable invalid-argument error and no task is scheduled.
 ///
 /// `result` points to a `CResult` valid only for the duration of the call; copy
 /// any error text during the callback if you need to retain it.
 pub type BoolAsyncCallback =
-    extern "C" fn(value: bool, result: *const CResult, user_data: *mut std::ffi::c_void);
+    Option<extern "C" fn(value: bool, result: *const CResult, user_data: *mut std::ffi::c_void)>;
 
 /// Function pointer type for async `CRecordArray`-returning operations.
+///
+/// The callback must not be NULL. A NULL callback makes the async call return
+/// false with a non-retryable invalid-argument error and no task is scheduled.
 ///
 /// On success, ownership of `records` transfers to the callback recipient, who
 /// must free it with `zerobus_free_record_array`. `result` points to a `CResult`
 /// valid only for the duration of the call; copy any error text during the
 /// callback if you need to retain it.
-pub type RecordArrayAsyncCallback =
-    extern "C" fn(records: CRecordArray, result: *const CResult, user_data: *mut std::ffi::c_void);
+pub type RecordArrayAsyncCallback = Option<
+    extern "C" fn(records: CRecordArray, result: *const CResult, user_data: *mut std::ffi::c_void),
+>;
 
 /// Rust struct that wraps a Go/C callback and implements HeadersProvider.
 ///

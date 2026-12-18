@@ -692,7 +692,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 let started = zerobus_sdk_recreate_stream_async(
                     sdk,
                     old_stream,
-                    recreate_completed,
+                    Some(recreate_completed),
                     user_data,
                     &mut result,
                 );
@@ -814,7 +814,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 let started = zerobus_sdk_recreate_stream_async(
                     sdk,
                     stream,
-                    recreate_completed,
+                    Some(recreate_completed),
                     user_data,
                     &mut result,
                 );
@@ -1023,7 +1023,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 0,
                 token.as_ptr(),
                 &options,
-                send_create_callback_outcome,
+                Some(send_create_callback_outcome),
                 user_data,
                 &mut result,
             );
@@ -1162,7 +1162,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 ptr::null_mut(),
                 None,
                 &options,
-                send_create_callback_outcome,
+                Some(send_create_callback_outcome),
                 user_data,
                 &mut result,
             );
@@ -1301,7 +1301,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
             let started = zerobus_sdk_recreate_stream_async(
                 sdk,
                 original,
-                send_create_callback_outcome,
+                Some(send_create_callback_outcome),
                 user_data,
                 &mut result,
             );
