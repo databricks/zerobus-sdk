@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use databricks_zerobus_ingest_sdk::{
     GrpcCode, GrpcStatus, HeadersProvider, JsonString, JsonValue, ProtoBytes, TlsSettings,
     UnaryClient, UnaryClientBuilder, ZerobusError, ZerobusResult, ZerobusSdk,
+    DEFAULT_SDK_IDENTIFIER,
 };
 use mock_oauth::{start_mock_oauth_server, MockTokenResponse};
 use serde::Serialize;
@@ -381,10 +382,15 @@ async fn sends_the_provider_headers_and_the_user_agent() {
     setup_tracing();
     let (server, url) = start_mock_server().await.unwrap();
     let sdk = sdk_builder(&url)
+        .producer_id("team/app-1")
         .application_name("unary-test-app")
         .build()
         .unwrap();
-    let client = client(&sdk, &TestProvider::new(TABLE_NAME), |b| b).await;
+    let provider = Arc::new(TestProvider {
+        extra_headers: vec![("user-agent", "provider/1.0".to_string())],
+        ..TestProvider::with(TABLE_NAME, Duration::ZERO, false)
+    });
+    let client = client(&sdk, &provider, |b| b).await;
 
     client.ingest_records(records(0..1)).await.unwrap();
 
@@ -397,7 +403,36 @@ async fn sends_the_provider_headers_and_the_user_agent() {
     );
     let user_agent = header(request, "user-agent").expect("user-agent");
     assert!(
-        user_agent.starts_with("zerobus-sdk-rs/") && user_agent.contains("unary-test-app"),
+        user_agent.starts_with(&format!(
+            "provider/1.0 {DEFAULT_SDK_IDENTIFIER} producer/team/app-1 unary-test-app"
+        )),
+        "{user_agent}"
+    );
+}
+
+#[tokio::test]
+async fn provider_producer_token_comes_before_producer_id() {
+    setup_tracing();
+    let (server, url) = start_mock_server().await.unwrap();
+    let sdk = sdk_builder(&url)
+        .producer_id("orders")
+        .application_name("unary-test-app")
+        .build()
+        .unwrap();
+    let provider = Arc::new(TestProvider {
+        extra_headers: vec![("user-agent", "producer/legacy".to_string())],
+        ..TestProvider::with(TABLE_NAME, Duration::ZERO, false)
+    });
+    let client = client(&sdk, &provider, |b| b).await;
+
+    client.ingest_records(records(0..1)).await.unwrap();
+
+    let requests = requests(&server).await;
+    let user_agent = header(&requests[0], "user-agent").expect("user-agent");
+    assert!(
+        user_agent.starts_with(&format!(
+            "producer/legacy {DEFAULT_SDK_IDENTIFIER} producer/orders"
+        )),
         "{user_agent}"
     );
 }
