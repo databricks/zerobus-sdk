@@ -103,6 +103,11 @@
 
 ### Breaking Changes
 
+- With an updated JNI library, `maxInflightRecords` above 10,000,000 and
+  `maxInflightBatches` above 1,000,000,000 make stream creation throw a
+  non-retryable exception. Before, such values were accepted and either
+  preallocated a very large queue or crashed.
+  Migration: set a value at or below the limit; the defaults are far below it.
 ### Deprecations
 
 ### API Changes

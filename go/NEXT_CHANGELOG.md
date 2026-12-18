@@ -65,6 +65,11 @@
 - `Flush()` and `WaitForOffset()` no longer return a retryable timeout error for an
   offset that the server acknowledged just before the timeout, so a retry does not
   write the record twice.
+- Behavior change (no API change): `MaxInflightRequests` above 10,000,000 and
+  `MaxInflightBatches` above 1,000,000,000 now make stream creation return a
+  non-retryable error. Before, such values were accepted and either preallocated a
+  very large queue or crashed.
+  Migration: set a value at or below the limit; the defaults are far below it.
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   return the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause is no longer reported as retryable.

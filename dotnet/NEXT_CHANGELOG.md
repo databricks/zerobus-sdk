@@ -274,6 +274,11 @@
 - `Flush()`, `FlushAsync()`, `WaitForOffset()` and `WaitForOffsetAsync()` no longer
   throw a retryable timeout `ZerobusException` for an offset that the server
   acknowledged just before the timeout, so a retry does not write the record twice.
+- Behavior change (no API change): `StreamConfigurationOptions.MaxInflightRequests`
+  above 10,000,000 now makes stream creation throw a non-retryable
+  `ZerobusException`. Before, such a value was accepted and either preallocated a
+  very large queue or crashed.
+  Migration: set a value at or below the limit; the defaults are far below it.
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   throw the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause has `IsRetryable == false`.
