@@ -140,7 +140,8 @@ public class AsyncContractTests
         };
 #pragma warning restore CS0618
         var ex = Assert.Throws<ArgumentOutOfRangeException>(() => _ = Call());
-        Assert.That(ex!.Message, Is.EqualTo("RecoveryTimeout must be non-negative. (Parameter 'options')"));
+        Assert.That(ex!.Message, Is.EqualTo(
+            $"RecoveryTimeout must be non-negative. (Parameter 'options'){Environment.NewLine}Actual value was {TimeSpan.FromTicks(-1)}."));
     }
 
     [Test]
