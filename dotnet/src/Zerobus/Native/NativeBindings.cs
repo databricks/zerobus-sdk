@@ -166,6 +166,40 @@ internal static class CStreamAuthKind
 {
     internal const uint HeadersProvider = 1;
     internal const uint OAuth = 2;
+    internal const uint PersonalAccessToken = 3;
+    internal const uint Federated = 4;
+}
+
+/// <summary>
+/// An identity-provider token result. Matches CIdpToken in zerobus.h. The SDK
+/// zeroes the buffer and sets StructSize to its capacity; the callback writes
+/// StructSize back, at most that capacity. The minimum is the end of
+/// IsRetryable, and Reserved0 stays 0. Both strings come from
+/// zerobus_alloc_cstring; the FFI frees them. An error message wins over a token.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct CIdpToken
+{
+    public nuint StructSize;
+    public IntPtr Token;
+    public IntPtr ErrorMessage;
+    public byte IsRetryable;
+    public fixed byte Reserved0[7];
+}
+
+/// <summary>
+/// Callback signature for the federated identity-provider token supplier.
+/// Matches: void (*IdpTokenSupplierCallback)(void* user_data, CIdpToken* out)
+/// </summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+internal delegate void IdpTokenSupplierCallback(IntPtr userData, IntPtr output);
+
+/// <summary>
+/// Bits of zerobus_ffi_features().
+/// </summary>
+internal static class FfiFeature
+{
+    internal const ulong PatAuth = 1UL << 0;
 }
 
 /// <summary>
@@ -229,6 +263,7 @@ internal static class FfiStructKind
     internal const int Header = 5;
     internal const int Headers = 6;
     internal const int Token = 9;
+    internal const int IdpToken = 10;
     internal const int StreamAuth = 11;
 }
 
@@ -693,4 +728,7 @@ internal static partial class NativeMethods
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_ffi_struct_size")]
     internal static extern nuint FfiStructSize(int kind);
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_ffi_features")]
+    internal static extern ulong FfiFeatures();
 }

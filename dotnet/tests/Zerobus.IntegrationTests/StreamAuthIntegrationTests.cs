@@ -108,6 +108,67 @@ public class StreamAuthIntegrationTests : IntegrationTestBase
         Assert.That(fixture.MockServer.GetLastRequestHeaders(TestTableName), Does.ContainKey("authorization").WithValue("Bearer token-value"));
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CreateStream_Pat_SendsTokenWithoutTokenRequest(bool useAsync)
+    {
+        await using var endpoint = await TokenEndpointFixture.StartAsync(200, "{}");
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.CreateStreamResponse("pat_stream")]);
+        using var sdk = ZerobusSdk.CreateBuilder().Endpoint(fixture.ServerUrl)
+            .UnityCatalogUrl(endpoint.WorkspaceUrl).DisableTls().Build();
+        var auth = StreamAuth.PersonalAccessToken("dapi-x");
+        using var stream = useAsync
+            ? await sdk.CreateStreamAsync(CreateTableProperties(), auth, CreateDefaultOptions())
+            : sdk.CreateStream(CreateTableProperties(), auth, CreateDefaultOptions());
+        Assert.That(fixture.MockServer.GetLastRequestHeaders(TestTableName), Does.ContainKey("authorization").WithValue("Bearer dapi-x"));
+        Assert.That(endpoint.RequestCount, Is.Zero);
+    }
+
+    [TestCase(false, true)]
+    [TestCase(true, false)]
+    public async Task CreateStream_Federated_ExchangesTokenAndSendsBearer(bool useAsync, bool withClientId)
+    {
+        await using var endpoint = await TokenEndpointFixture.StartAsync(
+            200, """{"access_token":"token-value","token_type":"Bearer","expires_in":3600}""");
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.CreateStreamResponse("federated_stream")]);
+        using var sdk = ZerobusSdk.CreateBuilder().Endpoint(fixture.ServerUrl)
+            .UnityCatalogUrl(endpoint.WorkspaceUrl).DisableTls().Build();
+        Func<string> supplier = () => "jwt-😀";
+        var auth = withClientId ? StreamAuth.Federated(supplier, "id") : StreamAuth.Federated(supplier);
+        using var stream = useAsync
+            ? await sdk.CreateStreamAsync(CreateTableProperties(), auth, CreateDefaultOptions())
+            : sdk.CreateStream(CreateTableProperties(), auth, CreateDefaultOptions());
+        Assert.That(fixture.MockServer.GetLastRequestHeaders(TestTableName), Does.ContainKey("authorization").WithValue("Bearer token-value"));
+        Assert.That(endpoint.LastForm, Is.Not.Null);
+        Assert.That(endpoint.LastForm!, Does.ContainKey("subject_token").WithValue("jwt-😀"));
+        if (withClientId) Assert.That(endpoint.LastForm!, Does.ContainKey("client_id").WithValue("id"));
+        else Assert.That(endpoint.LastForm!, Does.Not.ContainKey("client_id"));
+        Assert.That(endpoint.LastAuthorization, Is.Empty);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task CreateStream_FederatedSupplierFailure_PreservesRetryability(bool ordinary)
+    {
+        await using var endpoint = await TokenEndpointFixture.StartAsync(200, "{}");
+        await using var fixture = await MockServerFixture.StartAsync();
+        using var sdk = ZerobusSdk.CreateBuilder().Endpoint(fixture.ServerUrl)
+            .UnityCatalogUrl(endpoint.WorkspaceUrl).DisableTls().Build();
+        Func<string> supplier = ordinary
+            ? () => throw new InvalidOperationException("idp down")
+            : () => throw new ZerobusException("idp down", false);
+        var ex = Assert.Throws<ZerobusException>(() => sdk.CreateStream(
+            CreateTableProperties(), StreamAuth.Federated(supplier), CreateDefaultOptions() with { Recovery = false }));
+        Assert.That(ex!.IsRetryable, Is.EqualTo(ordinary));
+        // The IdP part carries the supplier's raw message once, without the
+        // "ZerobusException: " prefix of a ZerobusException supplier failure.
+        var raw = ex.RawMessage;
+        Assert.That(raw.Split("idp down").Length - 1, Is.EqualTo(1), raw);
+        Assert.That(raw, Does.Not.Contain("ZerobusException"));
+    }
+
     [Test]
     public async Task CreateStream_OAuth_MarshalsCredentialsAsUtf8InOrder()
     {
@@ -130,9 +191,10 @@ public class StreamAuthIntegrationTests : IntegrationTestBase
 [NonParallelizable]
 public class StreamAuthOwnershipIntegrationTests : IntegrationTestBase
 {
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task CreateStream_ReusedAuth_ServesMultipleStreams(bool headers)
+    [TestCase("oauth")]
+    [TestCase("headers")]
+    [TestCase("federated")]
+    public async Task CreateStream_ReusedAuth_ServesMultipleStreams(string kind)
     {
         const string tableA = "catalog.schema.a";
         const string tableB = "catalog.schema.b";
@@ -143,19 +205,26 @@ public class StreamAuthOwnershipIntegrationTests : IntegrationTestBase
         foreach (var table in new[] { tableA, tableB, tableC })
             fixture.MockServer.InjectResponses(table, [MockResponses.CreateStreamResponse(table)]);
         var provider = new CountingHeadersProvider(new Dictionary<string, string> { ["x-test"] = "v" });
-        var auth = headers ? StreamAuth.Headers(provider) : StreamAuth.OAuth("id", "secret");
+        var headers = kind == "headers";
+        var federated = kind == "federated";
+        Func<string> supplier = () => "jwt";
+        var auth = headers ? StreamAuth.Headers(provider) : federated ? StreamAuth.Federated(supplier) : StreamAuth.OAuth("id", "secret");
         using (var sdk = ZerobusSdk.CreateBuilder().Endpoint(fixture.ServerUrl)
             .UnityCatalogUrl(endpoint.WorkspaceUrl).DisableTls().Build())
         {
             using (var first = sdk.CreateStream(new TableProperties(tableA, TestDescriptor.CreateTestDescriptorProto()), auth, CreateDefaultOptions()))
             {
                 if (headers) Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.EqualTo(1));
+                if (federated) Assert.That(IdpTokenBridge.LiveHandleCount(supplier), Is.EqualTo(1));
             }
             if (headers) Assert.That(() => HeadersProviderBridge.LiveHandleCount(provider), Is.EqualTo(0).After(5000, 10));
+            if (federated) Assert.That(() => IdpTokenBridge.LiveHandleCount(supplier), Is.EqualTo(0).After(5000, 10));
             using var second = await sdk.CreateStreamAsync(new TableProperties(tableB, TestDescriptor.CreateTestDescriptorProto()), auth, CreateDefaultOptions());
             if (headers) Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.EqualTo(1));
+            if (federated) Assert.That(IdpTokenBridge.LiveHandleCount(supplier), Is.EqualTo(1));
             using var third = sdk.CreateStream(new TableProperties(tableC, TestDescriptor.CreateTestDescriptorProto()), auth, CreateDefaultOptions());
             if (headers) Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.EqualTo(2));
+            if (federated) Assert.That(IdpTokenBridge.LiveHandleCount(supplier), Is.EqualTo(2));
             var key = headers ? "x-test" : "authorization";
             var expected = headers ? "v" : "Bearer token-value";
             Assert.That(fixture.MockServer.GetLastRequestHeaders(tableB), Does.ContainKey(key).WithValue(expected));
@@ -165,6 +234,11 @@ public class StreamAuthOwnershipIntegrationTests : IntegrationTestBase
         {
             Assert.That(() => HeadersProviderBridge.LiveHandleCount(provider), Is.EqualTo(0).After(5000, 10));
             Assert.That(HeadersProviderBridge.UnmatchedFrees, Is.Zero);
+        }
+        if (federated)
+        {
+            Assert.That(() => IdpTokenBridge.LiveHandleCount(supplier), Is.EqualTo(0).After(5000, 10));
+            Assert.That(IdpTokenBridge.UnmatchedFrees, Is.Zero);
         }
         Assert.That(() => NativeInterop.LiveStreamAuthCompletionHandles, Is.EqualTo(0).After(5000, 10));
     }
@@ -206,14 +280,18 @@ public class StreamAuthOwnershipIntegrationTests : IntegrationTestBase
         }
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task CreateProtoStream_InvalidDescriptor_FfiFreesProviderOnce(bool useAsync)
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    public async Task CreateProtoStream_InvalidDescriptor_FfiFreesProviderOnce(bool useAsync, bool federated)
     {
         await using var fixture = await MockServerFixture.StartAsync();
         using var sdk = CreateDefaultSdk(fixture);
         var provider = new CountingHeadersProvider(new Dictionary<string, string>());
-        var auth = StreamAuth.Headers(provider);
+        var calls = 0;
+        Func<string> supplier = () => { Interlocked.Increment(ref calls); return "jwt"; };
+        var auth = federated ? StreamAuth.Federated(supplier) : StreamAuth.Headers(provider);
         // Not a valid descriptor: the FFI fails after it takes the handle.
         var descriptor = new byte[] { 0xFF, 0xFF };
         ZerobusException? ex;
@@ -234,17 +312,27 @@ public class StreamAuthOwnershipIntegrationTests : IntegrationTestBase
             Assert.That(HeadersProviderBridge.UnmatchedFrees, Is.Zero);
             Assert.That(NativeInterop.LiveStreamAuthCompletionHandles, Is.Zero);
         });
+        Assert.That(() => IdpTokenBridge.LiveHandleCount(supplier), Is.EqualTo(0).After(5000, 10));
+        Assert.That(IdpTokenBridge.UnmatchedFrees, Is.Zero);
+        Assert.That(calls, Is.Zero);
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task CreateStream_ServerError_FreesHandles(bool useAsync)
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    public async Task CreateStream_ServerError_FreesHandles(bool useAsync, bool federated)
     {
+        await using var endpoint = await TokenEndpointFixture.StartAsync(
+            200, """{"access_token":"token-value","token_type":"Bearer","expires_in":3600}""");
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName, [MockResponses.ErrorResponse(StatusCode.InvalidArgument, "unique-auth-create-rejection")]);
-        using var sdk = CreateDefaultSdk(fixture);
+        using var sdk = ZerobusSdk.CreateBuilder().Endpoint(fixture.ServerUrl)
+            .UnityCatalogUrl(endpoint.WorkspaceUrl).DisableTls().Build();
         var provider = new CountingHeadersProvider(new Dictionary<string, string>());
-        var auth = StreamAuth.Headers(provider);
+        var calls = 0;
+        Func<string> supplier = () => { Interlocked.Increment(ref calls); return "jwt"; };
+        var auth = federated ? StreamAuth.Federated(supplier) : StreamAuth.Headers(provider);
         ZerobusException? ex;
         if (useAsync)
         {
@@ -257,6 +345,9 @@ public class StreamAuthOwnershipIntegrationTests : IntegrationTestBase
         Assert.That(ex.RawMessage, Does.Contain("unique-auth-create-rejection"));
         Assert.That(() => HeadersProviderBridge.LiveHandleCount(provider), Is.EqualTo(0).After(5000, 10));
         Assert.That(HeadersProviderBridge.UnmatchedFrees, Is.Zero);
+        if (federated) Assert.That(calls, Is.EqualTo(1));
+        Assert.That(() => IdpTokenBridge.LiveHandleCount(supplier), Is.EqualTo(0).After(5000, 10));
+        Assert.That(IdpTokenBridge.UnmatchedFrees, Is.Zero);
         Assert.That(() => NativeInterop.LiveStreamAuthCompletionHandles, Is.EqualTo(0).After(5000, 10));
     }
 }

@@ -235,6 +235,8 @@ creating or recovering a stream fails with a non-retryable `ZerobusException`
 to keep the records the failed stream had not acknowledged. A `null` token throws
 `ArgumentNullException`, and an empty token throws a non-retryable `ZerobusException`.
 
+Use `StreamAuth.PersonalAccessToken(token)` with the `StreamAuth` create overloads.
+
 PAT authentication does not use the workspace URL, so `UnityCatalogUrl` can be omitted.
 See [`examples/JsonPat`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonPat) for a runnable version.
 
@@ -344,6 +346,60 @@ foreach (var json in records)
 }
 stream.Flush();
 ```
+
+Personal access token authentication (Private Preview):
+
+```csharp
+using System;
+using Databricks.Zerobus;
+
+var endpoint = Environment.GetEnvironmentVariable("ZEROBUS_SERVER_ENDPOINT")
+    ?? throw new InvalidOperationException("ZEROBUS_SERVER_ENDPOINT not set");
+var table = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")
+    ?? throw new InvalidOperationException("ZEROBUS_TABLE_NAME not set");
+var token = Environment.GetEnvironmentVariable("DATABRICKS_TOKEN")
+    ?? throw new InvalidOperationException("DATABRICKS_TOKEN not set");
+using var sdk = ZerobusSdk.CreateBuilder().Endpoint(endpoint).Build();
+using var stream = sdk.CreateJsonStream(table, StreamAuth.PersonalAccessToken(token));
+
+// Change the JSON to match your table schema.
+for (int i = 0; i < 5; i++)
+    stream.IngestRecord("{\"device_name\":\"sensor-001\",\"temp\":20,\"humidity\":60}");
+stream.Flush();
+```
+
+Federated authentication (unset `DATABRICKS_CLIENT_ID` for account federation):
+
+```csharp
+using System;
+using System.IO;
+using Databricks.Zerobus;
+
+var endpoint = Environment.GetEnvironmentVariable("ZEROBUS_SERVER_ENDPOINT")
+    ?? throw new InvalidOperationException("ZEROBUS_SERVER_ENDPOINT not set");
+var workspace = Environment.GetEnvironmentVariable("DATABRICKS_WORKSPACE_URL")
+    ?? throw new InvalidOperationException("DATABRICKS_WORKSPACE_URL not set");
+var table = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")
+    ?? throw new InvalidOperationException("ZEROBUS_TABLE_NAME not set");
+var tokenFile = Environment.GetEnvironmentVariable("IDP_TOKEN_FILE")
+    ?? throw new InvalidOperationException("IDP_TOKEN_FILE not set");
+var clientId = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_ID");
+string SupplyToken() => File.ReadAllText(tokenFile).Trim();
+var auth = string.IsNullOrEmpty(clientId)
+    ? StreamAuth.Federated(SupplyToken)
+    : StreamAuth.Federated(SupplyToken, clientId);
+using var sdk = ZerobusSdk.CreateBuilder().Endpoint(endpoint).UnityCatalogUrl(workspace).Build();
+using var stream = sdk.CreateJsonStream(table, auth);
+
+// Change the JSON to match your table schema.
+for (int i = 0; i < 5; i++)
+    stream.IngestRecord("{\"device_name\":\"sensor-001\",\"temp\":20,\"humidity\":60}");
+stream.Flush();
+```
+
+See [`examples/JsonFederated`](https://github.com/databricks/zerobus-sdk/tree/main/dotnet/examples/JsonFederated).
+Find the endpoint and workspace URL formats in the
+[Connection URLs table](https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id).
 
 #### `RecreateStream`
 
@@ -532,18 +588,34 @@ attempts remain (`RecoveryRetries`). When recovery is off or retries are spent,
 
 ### `StreamAuth`
 
-The authentication value for the stream create functions that take one, with two
-variants. `StreamAuth.OAuth` mints its token from the SDK's workspace URL, so the SDK needs
-`ZerobusSdkBuilder.UnityCatalogUrl`.
+The authentication value for the stream create functions that take one, with four
+variants. `StreamAuth.OAuth` and `StreamAuth.Federated` get their token through the SDK's
+workspace URL, so the SDK needs `ZerobusSdkBuilder.UnityCatalogUrl`.
 
 ```csharp
 var oauth = StreamAuth.OAuth(clientId, clientSecret);
 var custom = StreamAuth.Headers(new CustomHeadersProvider());
+var pat = StreamAuth.PersonalAccessToken(token);       // Private Preview
+var account = StreamAuth.Federated(() => GetIdpToken());
+var workload = StreamAuth.Federated(() => GetIdpToken(), clientId);
 ```
 
+`PersonalAccessToken` is Private Preview: the server must enable it for your workspace.
+`Federated` exchanges an identity-provider token for a Databricks token. The supplier
+must be thread-safe. The SDK calls it on native threads and cannot interrupt it. Set a
+timeout on the IdP request, and do not wait on SDK calls that need the token being supplied.
+A null or empty result, or one with a NUL character, is a non-retryable error. If a refresh
+fails, the SDK uses a still-valid cached token when available. Otherwise the error reaches
+create or recovery, which may retry it. An exception is retryable unless it is a
+`ZerobusException` with `IsRetryable` false.
+
+Reuse one `Federated` value per identity. Tokens are cached per SDK and table. Without a
+client ID, account federation caches per value. Workload identity caches per client ID:
+values with the same client ID share tokens, so a supplier might not be called.
+
 A value is immutable and can be used for several streams. Then the SDK can call one headers
-provider from several threads at the same time. `ToString()` never shows the client
-secret. The set of variants is fixed: code outside the SDK cannot add new ones.
+provider or token supplier from several threads at the same time. `ToString()` never shows
+the client secret or the token. The set of variants is fixed: code outside the SDK cannot add new ones.
 
 ### `StreamConfigurationOptions`
 
@@ -657,8 +729,9 @@ The FFI's `pat-auth` feature exports the personal access token entry points that
 include it. If you supply your own `libzerobus_ffi` (for example with
 `-p:SkipNativeBuild=true`), build it with
 `cargo build -p zerobus-ffi --release --features pat-auth`; otherwise the PAT methods
-throw a non-retryable `ZerobusException` that names the required feature. OAuth and
-custom-headers stream factories do not require `pat-auth`.
+and creates using `StreamAuth.PersonalAccessToken` throw a non-retryable
+`ZerobusException` that names the required feature. OAuth and custom-headers stream
+factories do not require `pat-auth`.
 
 ### Manual Build
 
@@ -746,7 +819,7 @@ dotnet/
 │       ├── ZerobusStream.cs                   # Stream for record ingestion (IDisposable)
 │       ├── ZerobusException.cs                # Error type with IsRetryable
 │       ├── IHeadersProvider.cs                # Custom auth interface
-│       ├── StreamAuth.cs                      # OAuth / headers-provider auth
+│       ├── StreamAuth.cs                      # OAuth / headers / PAT / federated auth
 │       ├── RecordType.cs                      # Proto / Json / Unspecified enum
 │       ├── StreamConfigurationOptions.cs      # Config record with defaults
 │       ├── TableProperties.cs                 # Table name + optional descriptor
@@ -755,7 +828,8 @@ dotnet/
 │       └── Native/                            # P/Invoke layer (internal)
 │           ├── NativeBindings.cs              # Raw DllImport declarations
 │           ├── NativeInterop.cs               # Safe wrappers + marshalling
-│           └── HeadersProviderBridge.cs       # Managed→native callback bridge
+│           ├── HeadersProviderBridge.cs       # Managed→native callback bridge
+│           └── IdpTokenBridge.cs              # Managed→native IdP token bridge
 ├── tests/
 │   ├── Zerobus.Tests/                         # Unit tests (NUnit)
 │   └── Zerobus.IntegrationTests/              # Integration tests (NUnit + gRPC mock)
@@ -769,6 +843,7 @@ dotnet/
     ├── JsonSingle/                            # Single JSON record ingestion
     ├── JsonBatch/                             # Batch JSON record ingestion
     ├── ProtoSingle/                           # Single protobuf record ingestion
+    ├── JsonFederated/                         # JSON ingestion with federated auth
     └── JsonPat/                               # JSON ingestion with a personal access token
 ```
 

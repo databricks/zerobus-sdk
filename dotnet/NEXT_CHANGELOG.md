@@ -15,6 +15,14 @@
   `ToString()` hides the client secret.
 - Added `ZerobusSdk.CreateStream`, `CreateJsonStream` and `CreateProtoStream`
   overloads, and their `Async` versions, that take a `StreamAuth`.
+- Added `StreamAuth.PersonalAccessToken(token)` (Private Preview) for
+  personal access token authentication. The NuGet native library is built with
+  the `pat-auth` feature.
+- Added `StreamAuth.Federated(idpTokenSupplier)` and
+  `StreamAuth.Federated(idpTokenSupplier, clientId)` for federated
+  authentication (account federation, and workload identity with a client ID).
+  The supplier returns an identity-provider token and must be thread-safe.
+  See `examples/JsonFederated`.
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
@@ -175,6 +183,9 @@
 - Added `StreamAuth`, with `OAuth(clientId, clientSecret)` and
   `Headers(provider)`, and the `ZerobusSdk.CreateStream`, `CreateJsonStream`,
   and `CreateProtoStream` overloads and their `Async` versions that take it.
+- Added `StreamAuth.PersonalAccessToken(token)` (Private Preview),
+  `StreamAuth.Federated(idpTokenSupplier)`, and
+  `StreamAuth.Federated(idpTokenSupplier, clientId)`.
 - Added static `ZerobusSdk.GetToken(string workspaceUrl, string tableName, string clientId, string clientSecret, string workspaceId)`
   and the `OAuthToken` class (`AccessToken`, `ExpiresAt`). Tracks the new FFI
   functions `zerobus_get_token` and `zerobus_free_token`.
