@@ -520,7 +520,7 @@ it with `go run -tags zerobus_pat .` from that directory.
 
 ### Custom Authentication
 
-For advanced use cases, you can implement the `HeadersProvider` interface to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. A `user-agent` from a headers provider must also be ASCII. The SDK cannot check it, and the server drops a non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that token, not the one set with `WithProducerID`.
+For advanced use cases, you can implement the `HeadersProvider` interface to supply your own authentication headers. This is useful for integrating with a different OAuth provider, using a centralized token caching service, or implementing alternative authentication mechanisms. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. A `user-agent` from a headers provider must be ASCII: the SDK does not check it, and the server drops a non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that token, not the one set with `WithProducerID`.
 
 > **Note:** The SDK uses the headers the provider returns and adds no `authorization` header
 > of its own, so return the headers your endpoint needs to authenticate the request, usually
@@ -771,7 +771,7 @@ a blank id means no producer id, and the last `WithProducerID` wins. A trimmed
 id longer than 128 bytes, or with a byte other than an ASCII letter, digit or
 one of ``!#$%&'*+-.^_`|~/``, returns a non-retryable construction error. So does
 a producer id with an application name that is not ASCII. A `user-agent` from a
-headers provider must also be ASCII. The SDK cannot check it, and the server
+headers provider must be ASCII: the SDK does not check it, and the server
 drops a non-ASCII `user-agent`. If it holds a `producer/` token, the server uses
 that token, not the one set with `WithProducerID`. A `user-agent` value returned
 by a `HeadersProvider` is sent before the SDK value in the same header.
@@ -1410,7 +1410,7 @@ Creates a new SDK instance.
   the SDK prefix and before the application name; a blank id means no
   producer id. A `user-agent` value returned by a `HeadersProvider` is sent
   before the SDK value in the same header. A `user-agent` from a headers
-  provider must also be ASCII. The SDK cannot check it, and the server drops a
+  provider must be ASCII: the SDK does not check it, and the server drops a
   non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that
   token, not the one set with `WithProducerID`
 - `WithConnectionPerStream` - Controls whether each JSON/protobuf stream gets a

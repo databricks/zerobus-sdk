@@ -26,8 +26,8 @@
   SDK prefix and before the application name. `NewZerobusSdkWithOptions` trims the id, then
   returns a non-retryable error if it is longer than 128 bytes or holds a byte outside ASCII
   letters, digits and ``!#$%&'*+-.^_`|~/``. It also returns one if a producer id is set and the
-  application name is not ASCII. A `user-agent` from a headers provider must also be ASCII. The
-  SDK cannot check it, and the server drops a non-ASCII `user-agent`. A blank id means no
+  application name is not ASCII. A `user-agent` from a headers provider must be ASCII: the SDK
+  does not check it, and the server drops a non-ASCII `user-agent`. A blank id means no
   producer id, and the last `WithProducerID` wins.
 
 ### Deprecations
