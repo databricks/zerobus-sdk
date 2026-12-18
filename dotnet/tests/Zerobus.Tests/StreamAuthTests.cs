@@ -201,6 +201,8 @@ public class StreamAuthOwnershipTests
             NativeInterop.BeforeStreamAuthCreateCallForTest = null;
         }
     }
+    [TestCase("genericName", false, "tableProperties")]
+    [TestCase("genericName", true, "tableProperties")]
     [TestCase("table", false, "tableProperties")]
     [TestCase("table", true, "tableProperties")]
     [TestCase("jsonName", false, "tableName")]
@@ -226,7 +228,7 @@ public class StreamAuthOwnershipTests
         try
         {
             NativeInterop.BeforeStreamAuthCreateCallForTest = () => reachedNativeCall = true;
-            var errorType = scenario is "table" or "jsonName" or "protoName" or "protoNull"
+            var errorType = scenario is "genericName" or "table" or "jsonName" or "protoName" or "protoNull"
                 ? typeof(ArgumentNullException) : typeof(ArgumentException);
             var ex = (ArgumentException)Assert.ThrowsAsync(errorType, async () =>
                 await InvokeInvalid(sdk, auth, scenario, useAsync))!;
@@ -272,6 +274,7 @@ public class StreamAuthOwnershipTests
         {
             TableProperties table = scenario switch
             {
+                "genericName" => new TableProperties(null!, [1]),
                 "table" => null!,
                 "empty" => new TableProperties("table", []),
                 "jsonDescriptor" => new TableProperties("table", [1]),

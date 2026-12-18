@@ -832,7 +832,7 @@ public sealed class ZerobusSdk : IDisposable
     /// Thrown if the stream cannot be created (auth failure, invalid table, etc.).
     /// </exception>
     /// <exception cref="ArgumentNullException">
-    /// <paramref name="tableProperties"/> or <paramref name="auth"/> is null.
+    /// <paramref name="tableProperties"/>, its table name, or <paramref name="auth"/> is null.
     /// </exception>
     /// <exception cref="ArgumentException">
     /// A JSON stream has a descriptor, or a protobuf stream has no descriptor or an empty one.
@@ -865,6 +865,7 @@ public sealed class ZerobusSdk : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(tableProperties.TableName, nameof(tableProperties));
         ArgumentNullException.ThrowIfNull(auth);
 
         return CreateStreamWithAuthCore(tableProperties, auth, options);
@@ -884,7 +885,7 @@ public sealed class ZerobusSdk : IDisposable
     /// Thrown if the stream cannot be created (auth failure, invalid table, etc.).
     /// </exception>
     /// <exception cref="ArgumentNullException">
-    /// <paramref name="tableProperties"/> or <paramref name="auth"/> is null.
+    /// <paramref name="tableProperties"/>, its table name, or <paramref name="auth"/> is null.
     /// </exception>
     /// <exception cref="ArgumentException">
     /// A JSON stream has a descriptor, or a protobuf stream has no descriptor or an empty one.
@@ -898,6 +899,7 @@ public sealed class ZerobusSdk : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableProperties);
+        ArgumentNullException.ThrowIfNull(tableProperties.TableName, nameof(tableProperties));
         ArgumentNullException.ThrowIfNull(auth);
 
         return CreateStreamWithAuthCoreAsync(tableProperties, auth, options);

@@ -148,6 +148,7 @@
   `Headers(provider)`, and `ZerobusSdk.CreateStream`, `CreateJsonStream`, and
   `CreateProtoStream` overloads and their `Async` versions that take it. An
   auth value is immutable and reusable, and `ToString()` hides the secret.
+  The generic overloads reject a null table name before calling native code.
 - Added static `ZerobusSdk.GetToken(string workspaceUrl, string tableName, string clientId, string clientSecret, string workspaceId)`
   and the `OAuthToken` class (`AccessToken`, `ExpiresAt`). Tracks the new FFI
   functions `zerobus_get_token` and `zerobus_free_token`.
