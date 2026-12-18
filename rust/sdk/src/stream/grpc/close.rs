@@ -301,6 +301,46 @@ mod tests {
         ));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn unacked_read_during_close_waits_for_late_acks() {
+        let (cancelled_tx, cancelled_rx) = oneshot::channel();
+        let (release, supervisor_gate) = oneshot::channel();
+        let (mut stream, _error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        stream
+            .ingest_record_offset(b"late-acked".to_vec())
+            .await
+            .unwrap();
+        let cancelled = stream.cancellation_token.clone();
+        let landing_zone = Arc::clone(&stream.landing_zone);
+        // Models the receiver applying a late ack during supervisor shutdown.
+        stream.close_tasks.get_mut().supervisor_task = tokio::spawn(async move {
+            cancelled.cancelled().await;
+            cancelled_tx.send(()).unwrap();
+            supervisor_gate.await.unwrap();
+            landing_zone.remove_all();
+            Ok(())
+        });
+        let stream = Arc::new(stream);
+        let closing = Arc::clone(&stream);
+        let close = tokio::spawn(async move { closing.close_shared().await });
+        // The 1 s flush times out; close then sets is_closed and stops the supervisor.
+        cancelled_rx.await.unwrap();
+        assert!(stream.is_closed());
+
+        let unacked = stream.get_unacked_batches();
+        tokio::pin!(unacked);
+        assert!(
+            futures::poll!(&mut unacked).is_pending(),
+            "an unacked read must wait for the running close"
+        );
+        release.send(()).unwrap();
+        assert!(close.await.unwrap().is_err());
+        assert!(
+            unacked.await.unwrap().is_empty(),
+            "a record acked during close must not be returned for replay"
+        );
+    }
+
     #[tokio::test]
     async fn ingest_after_user_close_is_not_retryable() {
         let (mut stream, _) = test_stream(tokio::spawn(async { Ok(()) }), None);

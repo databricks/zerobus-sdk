@@ -240,6 +240,7 @@ impl ZerobusStream {
     ///
     /// This method should only be called after a stream has failed or been closed.
     /// It's useful for implementing custom retry logic or persisting failed records.
+    /// If a `close()` of this stream is running, this method waits for it to finish.
     ///
     /// **Note:** This method flattens all unacknowledged records into a single iterator,
     /// losing the original batch grouping.
@@ -290,6 +291,7 @@ impl ZerobusStream {
     ///
     /// This method should only be called after a stream has failed or been closed.
     /// It's useful for implementing custom retry logic or persisting failed records.
+    /// If a `close()` of this stream is running, this method waits for it to finish.
     ///
     /// **Note:** This method returns the unacknowledged records as a vector of `EncodedBatch` items,
     /// where each batch corresponds to how records were ingested:
@@ -302,6 +304,11 @@ impl ZerobusStream {
     ///
     /// A vector of `EncodedBatch` items. Records are grouped by their original ingestion call.
     pub async fn get_unacked_batches(&self) -> ZerobusResult<Vec<EncodedBatch>> {
+        // Wait for a running close. Close sets `is_closed` before its supervisor
+        // shutdown, which can still apply late acks; draining in that window would
+        // return records the server already made durable, and a recreate would
+        // send them again.
+        let _close = self.close_tasks.lock().await;
         if self.is_closed.load(Ordering::Relaxed) {
             // The supervisor only moves landing-zone records into
             // `failed_records` on a stream failure. A close whose flush timed
