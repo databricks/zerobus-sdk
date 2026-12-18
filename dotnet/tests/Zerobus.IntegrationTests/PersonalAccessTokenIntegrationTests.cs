@@ -48,17 +48,17 @@ public class PersonalAccessTokenIntegrationTests : IntegrationTestBase
 
         using var sdk = CreateDefaultSdk(fixture);
 
-        var untyped = Assert.ThrowsAsync<ArgumentNullException>(async () =>
+        var untyped = Assert.Throws<ArgumentNullException>(() =>
         {
-            await sdk.CreateStreamWithPersonalAccessTokenAsync(CreateTableProperties(), null!);
+            _ = sdk.CreateStreamWithPersonalAccessTokenAsync(CreateTableProperties(), null!);
         });
-        var json = Assert.ThrowsAsync<ArgumentNullException>(async () =>
+        var json = Assert.Throws<ArgumentNullException>(() =>
         {
-            await sdk.CreateJsonStreamWithPersonalAccessTokenAsync(TestTableName, null!);
+            _ = sdk.CreateJsonStreamWithPersonalAccessTokenAsync(TestTableName, null!);
         });
-        var proto = Assert.ThrowsAsync<ArgumentNullException>(async () =>
+        var proto = Assert.Throws<ArgumentNullException>(() =>
         {
-            await sdk.CreateProtoStreamWithPersonalAccessTokenAsync(
+            _ = sdk.CreateProtoStreamWithPersonalAccessTokenAsync(
                 TestTableName,
                 TestDescriptor.CreateTestDescriptorProto(),
                 null!);
@@ -80,9 +80,9 @@ public class PersonalAccessTokenIntegrationTests : IntegrationTestBase
         {
             sdk.CreateStreamWithPersonalAccessToken(null!, TestToken);
         });
-        Assert.ThrowsAsync<ArgumentNullException>(async () =>
+        Assert.Throws<ArgumentNullException>(() =>
         {
-            await sdk.CreateStreamWithPersonalAccessTokenAsync(null!, TestToken);
+            _ = sdk.CreateStreamWithPersonalAccessTokenAsync(null!, TestToken);
         });
     }
 
@@ -98,25 +98,25 @@ public class PersonalAccessTokenIntegrationTests : IntegrationTestBase
         {
             sdk.CreateJsonStreamWithPersonalAccessToken(null!, TestToken);
         });
-        var jsonAsync = Assert.ThrowsAsync<ArgumentNullException>(async () =>
+        var jsonAsync = Assert.Throws<ArgumentNullException>(() =>
         {
-            await sdk.CreateJsonStreamWithPersonalAccessTokenAsync(null!, TestToken);
+            _ = sdk.CreateJsonStreamWithPersonalAccessTokenAsync(null!, TestToken);
         });
         var protoTable = Assert.Throws<ArgumentNullException>(() =>
         {
             sdk.CreateProtoStreamWithPersonalAccessToken(null!, descriptor, TestToken);
         });
-        var protoTableAsync = Assert.ThrowsAsync<ArgumentNullException>(async () =>
+        var protoTableAsync = Assert.Throws<ArgumentNullException>(() =>
         {
-            await sdk.CreateProtoStreamWithPersonalAccessTokenAsync(null!, descriptor, TestToken);
+            _ = sdk.CreateProtoStreamWithPersonalAccessTokenAsync(null!, descriptor, TestToken);
         });
         var protoDescriptor = Assert.Throws<ArgumentNullException>(() =>
         {
             sdk.CreateProtoStreamWithPersonalAccessToken(TestTableName, null!, TestToken);
         });
-        var protoDescriptorAsync = Assert.ThrowsAsync<ArgumentNullException>(async () =>
+        var protoDescriptorAsync = Assert.Throws<ArgumentNullException>(() =>
         {
-            await sdk.CreateProtoStreamWithPersonalAccessTokenAsync(TestTableName, null!, TestToken);
+            _ = sdk.CreateProtoStreamWithPersonalAccessTokenAsync(TestTableName, null!, TestToken);
         });
 
         Assert.That(json!.ParamName, Is.EqualTo("tableName"));
@@ -203,17 +203,17 @@ public class PersonalAccessTokenIntegrationTests : IntegrationTestBase
         {
             sdk.CreateStreamWithPersonalAccessToken(CreateTableProperties(), TestToken);
         });
-        Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+        Assert.Throws<ObjectDisposedException>(() =>
         {
-            await sdk.CreateStreamWithPersonalAccessTokenAsync(CreateTableProperties(), TestToken);
+            _ = sdk.CreateStreamWithPersonalAccessTokenAsync(CreateTableProperties(), TestToken);
         });
         Assert.Throws<ObjectDisposedException>(() =>
         {
             sdk.CreateJsonStreamWithPersonalAccessToken(TestTableName, TestToken);
         });
-        Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+        Assert.Throws<ObjectDisposedException>(() =>
         {
-            await sdk.CreateJsonStreamWithPersonalAccessTokenAsync(TestTableName, TestToken);
+            _ = sdk.CreateJsonStreamWithPersonalAccessTokenAsync(TestTableName, TestToken);
         });
         Assert.Throws<ObjectDisposedException>(() =>
         {
@@ -222,9 +222,9 @@ public class PersonalAccessTokenIntegrationTests : IntegrationTestBase
                 TestDescriptor.CreateTestDescriptorProto(),
                 TestToken);
         });
-        Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+        Assert.Throws<ObjectDisposedException>(() =>
         {
-            await sdk.CreateProtoStreamWithPersonalAccessTokenAsync(
+            _ = sdk.CreateProtoStreamWithPersonalAccessTokenAsync(
                 TestTableName,
                 TestDescriptor.CreateTestDescriptorProto(),
                 TestToken);

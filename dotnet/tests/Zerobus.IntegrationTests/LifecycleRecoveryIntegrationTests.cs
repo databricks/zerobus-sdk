@@ -513,9 +513,9 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         Assert.That(recreatedStream, Is.Not.Null);
         Assert.That(recreatedStream, Is.Not.SameAs(stream));
 
-        Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+        Assert.Throws<ObjectDisposedException>(() =>
         {
-            await stream.IngestRecordAsync("old stream"u8.ToArray());
+            _ = stream.IngestRecordAsync("old stream"u8.ToArray());
         });
 
         var offsetId = await recreatedStream.IngestRecordAsync("recreated stream"u8.ToArray());

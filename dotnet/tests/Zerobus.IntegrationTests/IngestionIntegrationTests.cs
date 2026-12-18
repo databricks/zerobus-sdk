@@ -57,6 +57,29 @@ public class IngestionIntegrationTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task JsonBatchReturnsOffsets()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("json_batches"),
+            MockResponses.RecordAckResponse(0),
+            MockResponses.RecordAckResponse(1),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var stream = sdk.CreateJsonStream(TestTableName,
+            StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
+
+        var first = stream.IngestRecords(["{\"id\":1}"]);
+        var second = await stream.IngestRecordsAsync(["{\"id\":2}"]);
+        await stream.FlushAsync();
+
+        Assert.That(first, Is.EqualTo(0));
+        Assert.That(second, Is.EqualTo(1));
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(2));
+    }
+
+    [Test]
     public async Task IngestSingleRecord()
     {
         await using var fixture = await MockServerFixture.StartAsync();
@@ -486,9 +509,8 @@ public class IngestionIntegrationTests : IntegrationTestBase
 
         byte[][] batch = ["record 1"u8.ToArray(), "record 2"u8.ToArray()];
 
-        Assert.ThrowsAsync<ZerobusException>(async () =>
-        {
-            await stream.IngestRecordsAsync(batch);
-        });
+        var task = stream.IngestRecordsAsync(batch);
+        var ex = Assert.ThrowsAsync<ZerobusException>(async () => await task);
+        Assert.That(ex!.RawMessage, Is.EqualTo("Stream is in invalid state: Stream is closed"));
     }
 }
