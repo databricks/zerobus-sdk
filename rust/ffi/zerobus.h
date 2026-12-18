@@ -917,11 +917,13 @@ bool zerobus_arrow_get_default_config(struct CArrowStreamConfigurationOptions *o
 /**
  * Schedules ingestion of an Arrow IPC stream containing one record batch.
  *
- * Copies and decodes `ipc_bytes` before returning. Invalid result size, null stream or
- * bytes, empty bytes, malformed IPC, schema mismatch, empty batch, or a scheduling panic
- * returns false without a callback. An invalid result size is not written. Later ingest
- * errors arrive in the callback. On success, the callback runs once on an SDK runtime
- * thread, possibly before return. `user_data` must remain valid until the callback returns.
+ * Decodes `ipc_bytes` before returning; the decoded batch owns its buffers, so
+ * the caller's bytes can be released once the call returns. Invalid result size,
+ * null stream or bytes, empty bytes, malformed IPC, schema mismatch, empty batch,
+ * or a scheduling panic returns false without a callback. An invalid result size
+ * is not written. Later ingest errors arrive in the callback. On success, the
+ * callback runs once on an SDK runtime thread, possibly before return. `user_data`
+ * must remain valid until the callback returns.
  * `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
  * the decoded batch while waiting for capacity. Bound the scheduling window, for example
  * by waiting for callbacks and flushing every N batches.
@@ -942,10 +944,10 @@ bool zerobus_arrow_stream_ingest_batch_async(struct CArrowStream *stream,
  * The pair is imported before return and follows the ownership and release rules of
  * `zerobus_arrow_stream_ingest_c_data`, including on validation failure. On success,
  * the callback runs once on an SDK runtime thread, possibly before this function
- * returns. Invalid result size, null pointers, released or invalid C Data, or a scheduling
+ * returns. /// Invalid result size, null pointers, released or invalid C Data, or a scheduling
  * panic returns false without a callback. An invalid result size is not written. Later
  * ingest errors, including a schema mismatch and an empty batch, arrive in the callback.
- * `user_data` must remain valid until it returns.
+ * `user_data` must remain valid until the callback returns.
  * `max_inflight_batches` bounds admitted batches, not scheduled calls. Each call retains
  * imported C Data while waiting for capacity. Bound the scheduling window, for example
  * by waiting for callbacks and flushing every N batches.
