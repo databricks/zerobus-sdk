@@ -15,6 +15,7 @@
 import { describe, it, before, after } from 'node:test';
 import * as assert from 'node:assert';
 import { ZerobusSdk, RecordType, TableProperties, StreamConfigurationOptions } from '../index';
+import { ZerobusSdk as WrappedZerobusSdk, UnaryClientAuth, ZerobusSdkError } from '../wrapper';
 
 // Check which environment variables are missing
 const missingEnvVars: string[] = [];
@@ -423,6 +424,71 @@ describe('Integration Tests', { skip: SKIP_INTEGRATION }, () => {
                 assert.ok(error);
                 assert.ok(error instanceof Error);
             }
+        });
+    });
+
+    // The table must have the columns `device_name STRING, temp INT, humidity BIGINT`.
+    // Through the public wrapper, which every unary user goes through.
+    describe('Unary ingestion', () => {
+        const unaryAuth: UnaryClientAuth = { oauth: { clientId, clientSecret } };
+        let unarySdk: WrappedZerobusSdk;
+        before(() => {
+            unarySdk = new WrappedZerobusSdk(zerobusEndpoint, workspaceUrl);
+        });
+
+        const unaryRecords = (count: number) =>
+            Array.from({ length: count }, (_, i) => ({
+                device_name: `unary-sensor-${i}`,
+                temp: 20 + i,
+                humidity: 50 + i,
+            }));
+
+        it('should ingest a JSON array batch in one unary call', async () => {
+            const client = await unarySdk.createUnaryClient(tableName, unaryAuth);
+            // One call for the whole batch; it resolves once the batch is durable,
+            // so there is no per-record wait and no flush/close.
+            assert.deepStrictEqual(await client.ingestRecords(unaryRecords(10)), {});
+        });
+
+        it('should ingest a single record', async () => {
+            const client = await unarySdk.createUnaryClient(tableName, unaryAuth);
+            assert.deepStrictEqual(await client.ingestRecord({ device_name: 'unary-single', temp: 25, humidity: 60 }), {});
+        });
+
+        // A retry would wait at least this backoff, past the test timeout.
+        const noRetryOptions = { recoveryBackoffMs: 60_000 };
+
+        it('should reject a record that does not match the table schema without retry', { timeout: 30_000 }, async () => {
+            const client = await unarySdk.createUnaryClient(tableName, unaryAuth, noRetryOptions);
+            // A schema mismatch comes back as a gRPC InvalidArgument, which the core
+            // classifies as not retryable, so the call fails on the first attempt.
+            await assert.rejects(
+                () =>
+                    client.ingestRecords([
+                        { device_name: 'unary-bad', temp: 'not a number', humidity: 1 },
+                    ]),
+                (err: ZerobusSdkError) => {
+                    assert.match(err.message, /InsertRecords failed: code: 'Client specified an invalid argument'/);
+                    assert.strictEqual(err.isRetryable, false);
+                    return true;
+                }
+            );
+        });
+
+        it('should reject a wrong client secret without retry', { timeout: 30_000 }, async () => {
+            const client = await unarySdk.createUnaryClient(tableName, {
+                oauth: { clientId, clientSecret: 'not-the-secret' },
+            }, noRetryOptions);
+            // The token endpoint answers 401 before anything reaches Zerobus; the
+            // core classifies that as not retryable.
+            await assert.rejects(
+                () => client.ingestRecords(unaryRecords(1)),
+                (err: ZerobusSdkError) => {
+                    assert.match(err.message, /Specified UC token is in invalid format/);
+                    assert.strictEqual(err.isRetryable, false);
+                    return true;
+                }
+            );
         });
     });
 });

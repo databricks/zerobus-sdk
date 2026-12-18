@@ -35,13 +35,19 @@ typescript/
 
 The native addon compiles to a platform-specific `.node` binary. NAPI-RS generates TypeScript
 type definitions automatically. The package entry point is `wrapper.js` (not the generated
-`index.js`): it encodes Avro record objects to bytes and forwards everything else unchanged.
-The `avro`, `arrow-flight`, and `pat-auth` Cargo features are off by default for a from-source
-`npm run build`, but CI and release builds enable all three (`npm run build:all`).
+`index.js`): it encodes Avro record objects to bytes and forwards stream calls otherwise
+unchanged. For unary clients it also calls a lone `headersProvider` callback once at create and
+passes the native layer a static callback (a throwing or async native callback aborts Node), and
+its `UnaryClient` methods turn synchronous throws into rejections. Keep both.
+The `avro`, `arrow-flight`, `pat-auth`, and `variant` Cargo features are off by default for a
+from-source `npm run build`, but CI and release builds enable all four (`npm run build:all`).
+The `variant` feature (VARIANT JSON encoding for Arrow Flight) implies `arrow-flight` and needs
+Rust 1.88, like `avro`.
 
 Personal access token (PAT) authentication is in Private Preview and needs server-side enablement.
-The `pat-auth` feature enables `createStreamWithPersonalAccessToken()`; without it the method
-reports that the feature is required. Arrow Flight streams do not support PAT yet.
+The `pat-auth` feature enables `createStreamWithPersonalAccessToken()` and the unary
+`auth.personalAccessToken` variant of `createUnaryClient()`; without it both report that the
+feature is required. Arrow Flight streams do not support PAT yet.
 
 ## Build commands
 
@@ -50,9 +56,9 @@ Run from `typescript/`:
 - `npm install` — Install dependencies
 - `npm run build` — Release build
 - `npm run build:debug` — Debug build (faster iteration)
-- `npm run build:arrow` / `npm run build:avro` — Same builds with Arrow Flight / Avro
+- `npm run build:arrow` / `npm run build:avro` / `npm run build:variant` — Same builds with Arrow Flight / Avro / VARIANT
 - `npm run build -- --features pat-auth` — Release build with PAT authentication
-- `npm run build:all` — Release build with Arrow Flight, Avro, and PAT (what CI and release use)
+- `npm run build:all` — Release build with Arrow Flight, Avro, VARIANT, and PAT (what CI and release use)
 - `npm test` — Run all tests
 - `npm run test:unit` / `npm run test:integration` — Targeted test runs
 - `cargo fmt --all` and `cargo clippy --all-targets --all-features` — Lint/format Rust code
@@ -68,6 +74,8 @@ NAPI-RS bridges Rust types to JavaScript with automatic type conversions. Key co
     protobuf message (calls encode, passes bytes), plain objects → JSON.stringify'd.
   - Avro streams: `Buffer` → Avro datum. Record objects are encoded to bytes JS-side (by the
     wrapper, via `avsc`) before they reach the native binding — the native layer only sees bytes.
+  - Unary clients: JSON only. `string` → JSON, plain objects → JSON.stringify'd; `Buffer` and
+    objects with `.encode()` are rejected.
 - **Error mapping**: native ingest callbacks set `code` and `isRetryable` on the thrown error; cold async-fn methods prefix the message with a `ZBRETRYABLE:` marker that `wrapper.js` decodes into `isRetryable`.
 
 ## Breaking change rules
@@ -96,8 +104,8 @@ The public API is what TypeScript consumers see — the generated `.d.ts` types 
 ## Release
 
 - Version source: `typescript/package.json` (`"version": "x.y.z"`).
-- Tag: `typescript/v<semver>` → triggers `release-typescript.yml` → builds Linux and Windows `.node` binaries with Arrow Flight, Avro, and PAT (`npm run build:all`) → publishes to npm.
-- macOS `.node` binaries are supplied via the `macos-binaries-release` workflow input. They must be built with `npm run build:all`; `npm run build` omits all three features.
+- Tag: `typescript/v<semver>` → triggers `release-typescript.yml` → builds Linux and Windows `.node` binaries with Arrow Flight, Avro, VARIANT, and PAT (`npm run build:all`) → publishes to npm.
+- macOS `.node` binaries are supplied via the `macos-binaries-release` workflow input. They must be built with `npm run build:all`; `npm run build` omits all four features.
 - On version bump PR: update version in `package.json`, move `NEXT_CHANGELOG.md` contents to `CHANGELOG.md`, reset `NEXT_CHANGELOG.md`.
 
 ## Platform targets
