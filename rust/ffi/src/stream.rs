@@ -2364,7 +2364,8 @@ pub extern "C" fn zerobus_get_default_config(out: *mut CStreamConfigurationOptio
 /// `zerobus_arrow_stream_free`. `result` and its error message are valid only
 /// during the callback. The callback runs on an SDK runtime thread and must not
 /// unwind. Blocking FFI calls, such as flush, close, wait, or synchronous
-/// recreate, panic on this thread; hand that work to another thread.
+/// recreate, fail with `ZEROBUS_ERROR_PANIC` on this thread; hand that work to
+/// another thread.
 pub type CreateArrowStreamAsyncCallback =
     extern "C" fn(stream: *mut CArrowStream, result: *const CResult, user_data: *mut c_void);
 
@@ -2480,7 +2481,7 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
 /// again re-sends its batches. A failed recreate may already have re-sent batches;
 /// retrying can send them twice.
 /// Returns false without a callback on validation failure. Otherwise the callback
-/// runs once on an SDK thread, possibly before return. The SDK handle must be
+/// runs once on an SDK runtime thread, possibly before return. The SDK handle must be
 /// valid during this call; free must not race its start. Free does not cancel a
 /// pending recreate. The callback and its user data must remain valid until the
 /// callback runs.
