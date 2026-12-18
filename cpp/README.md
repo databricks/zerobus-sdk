@@ -311,7 +311,7 @@ supplies an OAuth token there. For a runnable program, see
 
 ### Custom authentication
 
-A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header.
+A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. A `user-agent` from a headers provider must also be ASCII. The SDK cannot check it, and the server drops a non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that token, not the one set with `producer_id(...)`.
 
 ```cpp
 class MyProvider : public zerobus::HeadersProvider {
@@ -381,8 +381,10 @@ linked above for the rest of the producer setup.
 try {
   stream.ingest_json_record(record);
 } catch (const zerobus::ZerobusException& e) {
-  if (e.is_retryable()) { /* transient: back off and retry */ }
-  else { /* permanent failure: log and drop */ }
+  // Once the stream has failed, every later ingest throws its stored cause,
+  // retryable or not, so this record may not be at fault. get_unacked_records()
+  // throws while the stream is active; if it succeeds, re-ingest those records
+  // and this one on a new stream instead of retrying or dropping here.
 }
 ```
 
@@ -456,15 +458,17 @@ client software and its version (for example `my-app/1.0`), the producer id is
 a stable name for the writer, with no version. The SDK sends it as a
 `producer/<id>` token in the `user-agent` header, right after the SDK prefix and
 before the application name. With the default SDK prefix, the SDK value is
-`zerobus-sdk-cpp/<version>[ producer/<id>][ <application_name>]`.
-Surrounding whitespace is trimmed. `build()` throws `ZerobusException` if the id
-is longer than 128 bytes after trimming or holds a byte other than an ASCII
-letter, digit or one of
-``!#$%&'*+-.^_`|~/``. `build()` also throws if a producer id is set and the
-application name is not ASCII. A blank value means no producer id, and the last
-call wins. `producer_id()` throws `ZerobusException` on an embedded NUL. A
-`user-agent` value returned by a `HeadersProvider` is sent before the SDK value
-in the same header.
+`zerobus-sdk-cpp/<version>[ producer/<id>][ <application_name>]`. `build()`
+trims the id, then throws `ZerobusException` if it is longer than 128 bytes or
+holds a byte other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``.
+`build()` also throws if a producer id is set and the application name is not
+ASCII. A `user-agent` from a headers provider must also be ASCII. The SDK cannot
+check it, and the server drops a non-ASCII `user-agent`. If it holds a
+`producer/` token, the server uses that token, not the one set with
+`producer_id(...)`. A blank value means no producer id, and the last call wins.
+`producer_id()` throws `ZerobusException` on an embedded NUL. A `user-agent`
+value returned by a `HeadersProvider` is sent before the SDK value in the same
+header.
 
 `SdkBuilder::connection_per_stream(bool)` controls connection ownership for
 JSON/protobuf streams. It defaults to `true`, giving every stream a dedicated

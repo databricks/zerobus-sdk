@@ -4,6 +4,11 @@
 
 ### New Features and Improvements
 
+- `ZerobusSdkBuilder.Build` and `ZerobusSdk.GetToken` check the native library's
+  ABI version before other native calls. An incompatible library causes a
+  non-retryable `ZerobusException` naming the expected and actual version, or
+  explaining that the library has no ABI version. Failed checks are retried on
+  later calls.
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
@@ -21,13 +26,15 @@
   `examples/JsonPat` example.
 
 - Added `ZerobusSdkBuilder.ProducerId(string)`, which sets a producer id: the
-  name of the application or component that writes the data. The SDK sends it
-  as a `producer/<id>` token in the `User-Agent` header, after the SDK prefix
-  and before the application name. `Build()` throws a non-retryable
-  `ZerobusException` if the id is longer than 128 bytes or holds a byte
-  outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. `Build()` also throws
-  it if a producer id is set and the application name is not ASCII. A blank
-  value means no producer id, and the last call wins. A NUL character throws
+  name of the application or component that writes the data. The SDK sends it as
+  a `producer/<id>` token in the `User-Agent` header, after the SDK prefix and
+  before the application name. `Build()` trims the id, then throws a
+  non-retryable `ZerobusException` if it is longer than 128 bytes or holds a
+  byte outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. `Build()` also
+  throws it if a producer id is set and the application name is not ASCII. A
+  `User-Agent` from a headers provider must also be ASCII. The SDK cannot check
+  it, and the server drops a non-ASCII `User-Agent`. A blank value means no
+  producer id, and the last call wins. A NUL character throws
   `ArgumentException`.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
@@ -48,6 +55,20 @@
 
 ### Bug Fixes
 
+- Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
+  throw the stream's real error instead of a generic retryable "Stream closed" error, so a
+  terminal cause has `IsRetryable == false`.
+- Behavior change (no API change): when a replayed record fails during recovery,
+  `RecreateStream()` now throws the replacement stream's real error instead of a generic
+  retryable "Stream closed" error, so a terminal cause has `IsRetryable == false`.
+- Ingest after `Close()`/`CloseAsync()` on an open stream (before `Dispose()`) now throws
+  a non-retryable `ZerobusException` instead of a retryable one. Ingest on a stream already failed by a
+  terminal error now throws that error's real cause with the correct `IsRetryable`, the
+  same `ZerobusException` `Flush()` and `WaitForOffset()` throw, instead of a synthetic
+  retryable "Stream is closed" error. After `Dispose()`, ingest still throws
+  `ObjectDisposedException`. Empty batches still return -1.
+  Migration: ingest on a failed stream can now throw a non-retryable cause such as
+  `PermissionDenied`; stop retrying it and recreate the stream instead.
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.

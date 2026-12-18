@@ -19,6 +19,73 @@ namespace zerobus {
 #endif  // __cplusplus
 
 /**
+ * ABI version of the C API. Bumped only on a breaking change to a struct
+ * layout or a function signature; additive changes keep the value.
+ */
+#define ZEROBUS_FFI_ABI_VERSION 1
+
+/**
+ * Feature bit for the personal access token entry points (the `pat-auth`
+ * feature).
+ */
+#define ZEROBUS_FEATURE_PAT_AUTH (1 << 0)
+
+/**
+ * Feature bit for the persistent stream entry points (the `eos` feature).
+ */
+#define ZEROBUS_FEATURE_EOS (1 << 1)
+
+/**
+ * `CResult`.
+ */
+#define ZEROBUS_STRUCT_RESULT 1
+
+/**
+ * `CStreamConfigurationOptions`.
+ */
+#define ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS 2
+
+/**
+ * `CRecord`.
+ */
+#define ZEROBUS_STRUCT_RECORD 3
+
+/**
+ * `CRecordArray`.
+ */
+#define ZEROBUS_STRUCT_RECORD_ARRAY 4
+
+/**
+ * `CHeader`.
+ */
+#define ZEROBUS_STRUCT_HEADER 5
+
+/**
+ * `CHeaders`.
+ */
+#define ZEROBUS_STRUCT_HEADERS 6
+
+/**
+ * `CArrowStreamConfigurationOptions`.
+ */
+#define ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS 7
+
+/**
+ * `CArrowBatchArray`.
+ */
+#define ZEROBUS_STRUCT_ARROW_BATCH_ARRAY 8
+
+/**
+ * `CZerobusToken`.
+ */
+#define ZEROBUS_STRUCT_TOKEN 9
+
+/**
+ * `CIdpToken`.
+ */
+#define ZEROBUS_STRUCT_IDP_TOKEN 10
+
+/**
  * A single header key-value pair for C FFI.
  *
  * `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
@@ -594,13 +661,16 @@ void zerobus_sdk_builder_application_name(struct CZerobusSdkBuilder *builder, co
  * is a stable name for the writer, with no version. It is sent as a
  * `producer/<id>` token in the `user-agent` header, right after the SDK prefix:
  * `<sdk_identifier>[ producer/<id>][ <application_name>]`.
- * `zerobus_sdk_builder_build` trims it, treats a blank value as no producer
- * id, and fails if it is longer than 128 bytes after trimming, is not valid
- * UTF-8, or holds a byte other than an ASCII letter, digit or one of
+ * `zerobus_sdk_builder_build` fails if it is not valid UTF-8. It trims the id,
+ * treats a blank value as no producer id, then fails if it is longer than 128
+ * bytes or holds a byte other than an ASCII letter, digit or one of
  * ``!#$%&'*+-.^_`|~/``. It also fails if a producer id is set and the
- * application name is not ASCII. The last call wins. A `user-agent` from a
- * headers provider is sent before the SDK value in the same header. Null is a
- * no-op.
+ * application name is not ASCII. A `user-agent` from a headers provider must
+ * also be ASCII. The SDK cannot check it, and the server drops a non-ASCII
+ * `user-agent`. If it holds a `producer/` token, the server uses that token,
+ * not the one set with `zerobus_sdk_builder_producer_id`. The last call wins.
+ * A `user-agent` from a headers provider is sent before the SDK value in the
+ * same header. Null is a no-op.
  */
 void zerobus_sdk_builder_producer_id(struct CZerobusSdkBuilder *builder, const char *value);
 
@@ -1443,6 +1513,36 @@ bool zerobus_persistent_stream_resume_watermark(struct CZerobusPersistentStream 
  */
 void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 #endif
+
+/**
+ * Returns the library version as a static NUL-terminated string. The caller
+ * must not free it. Safe to call from any thread, before any other call.
+ */
+const char *zerobus_ffi_version(void);
+
+/**
+ * Returns the ABI version of the library. Callers compare it with the
+ * `ZEROBUS_FFI_ABI_VERSION` they were built against. A different value means
+ * the library does not match this header; do not call other functions. Safe
+ * to call from any thread, before any other call.
+ */
+uint32_t zerobus_ffi_abi_version(void);
+
+/**
+ * Returns the feature bits of the features compiled into the library, from
+ * the `ZEROBUS_FEATURE_*` values. Bits for features not compiled in are
+ * clear. Unknown bits are reserved; callers must ignore them. Safe to call
+ * from any thread, before any other call.
+ */
+uint64_t zerobus_ffi_features(void);
+
+/**
+ * Returns the size in bytes of the public struct selected by `kind`, one of
+ * the `ZEROBUS_STRUCT_*` values (one per public struct a caller can mirror by
+ * value), or 0 for an unknown kind. Safe to call from any thread, before any
+ * other call.
+ */
+uintptr_t zerobus_ffi_struct_size(int32_t kind);
 
 #ifdef __cplusplus
 }  // extern "C"

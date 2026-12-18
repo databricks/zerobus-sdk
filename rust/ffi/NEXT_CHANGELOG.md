@@ -64,10 +64,13 @@
   the application or component that writes the data. The SDK sends it as a
   `producer/<id>` token in the `user-agent` header, after the SDK prefix and
   before the application name. `zerobus_sdk_builder_build` fails if the id is
-  longer than 128 bytes, holds a byte outside ASCII letters, digits and
-  ``!#$%&'*+-.^_`|~/``, or is not valid UTF-8. It also fails if a producer id is
-  set and the application name is not ASCII. A blank value means no producer
-  id, and the last call wins. A null value is a no-op and keeps the earlier id.
+  not valid UTF-8. It trims the id, then fails if it is longer than 128 bytes or
+  holds a byte outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. It also
+  fails if a producer id is set and the application name is not ASCII. A
+  `user-agent` from a headers provider must also be ASCII. The SDK cannot check
+  it, and the server drops a non-ASCII `user-agent`. A blank value means no
+  producer id, and the last call wins. A null value is a no-op and keeps the
+  earlier id.
 
 ### Bug Fixes
 
@@ -79,7 +82,22 @@
   only after every other call on the handle has returned. A `*_nowait` ingest
   counts as running until its background task ends, and nothing signals that,
   so do not close while one may still run.
-
+- Behavior change (no API change): `zerobus_stream_flush` and `zerobus_stream_wait_for_offset`
+  on a failing stream now return the stream's real error instead of a generic retryable
+  `StreamClosedError`, so a terminal cause has `CResult.is_retryable == false`.
+- Behavior change (no API change): when a replayed record fails during recovery,
+  `zerobus_sdk_recreate_stream[_async]` now returns the replacement stream's real error
+  instead of a generic retryable "Stream closed" error, so a terminal cause has
+  `CResult.is_retryable == false`.
+- Ingest on a closed stream now reports the core's classification: ingest after the
+  caller's close is non-retryable, while a stream closed by a transport or terminal
+  failure reports the real cause with the retryability of that cause's gRPC status
+  (the same error flush and wait-for-offset return). Previously ingest returned a
+  synthetic retryable closed-stream error in both cases. Empty batches never reach
+  the core — the FFI short-circuits them — so the core's empty-batch closed-stream
+  change does not apply. No ABI change.
+  Migration: ingest on a failed stream can now report a non-retryable cause such as
+  `PermissionDenied`; stop retrying it and recreate the stream instead.
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and
   recovery honor `Retry-After` up to 60 s. Standalone token calls still make one
   attempt.
@@ -178,4 +196,12 @@
   under `#if defined(ZEROBUS_EOS)`, and no existing declaration changes.
 - Added `zerobus_alloc_retryable_error_message`. The `zerobus.h` change is
   additive; `CHeaders` keeps its layout.
+- Added version and layout queries: `zerobus_ffi_version` returns the library
+  version as a static string; `zerobus_ffi_abi_version` returns the ABI version
+  (`ZEROBUS_FFI_ABI_VERSION`, starting at 1, bumped only on a breaking struct
+  layout or signature change); `zerobus_ffi_features` returns a bit set with
+  `ZEROBUS_FEATURE_PAT_AUTH` and `ZEROBUS_FEATURE_EOS` set for the features
+  compiled in (unknown bits are reserved); and `zerobus_ffi_struct_size` returns
+  the byte size of the public struct selected by a `ZEROBUS_STRUCT_*` kind, or 0
+  for an unknown kind. The `zerobus.h` change is additive.
 - Added `zerobus_sdk_builder_producer_id` to `zerobus.h`.

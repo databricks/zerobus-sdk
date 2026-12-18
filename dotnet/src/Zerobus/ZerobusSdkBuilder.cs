@@ -142,7 +142,10 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// digits and <c>!#$%&amp;'*+-.^_`|~/</c>; otherwise <see cref="Build"/>
     /// throws a non-retryable <see cref="ZerobusException"/>. <see cref="Build"/>
     /// also throws it if a producer id is set and the application name is not
-    /// ASCII.
+    /// ASCII. A <c>User-Agent</c> from a headers provider must also be ASCII.
+    /// The SDK cannot check it, and the server drops a non-ASCII
+    /// <c>User-Agent</c>. If it holds a <c>producer/</c> token, the server uses
+    /// that token, not the one set with <c>ProducerId</c>.
     /// </param>
     /// <returns>This builder, for chaining.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="producerId"/> is null.</exception>
@@ -192,7 +195,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// Consumes the builder — any further calls will throw <see cref="ObjectDisposedException"/>.
     /// </summary>
     /// <returns>A fully initialised <see cref="ZerobusSdk"/>.</returns>
-    /// <exception cref="ZerobusException">Thrown if the SDK cannot be initialised.</exception>
+    /// <exception cref="ZerobusException">Thrown if the SDK cannot be initialised or the native library ABI is incompatible.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the builder has already been consumed or disposed.</exception>
     public ZerobusSdk Build()
     {

@@ -21,6 +21,8 @@ use tracing::error;
 ///
 /// The SDK sets the HTTP `user-agent` header itself. A `user-agent` value
 /// returned from `get_headers` is sent before the SDK value in the same header.
+/// A `user-agent` from a headers provider must also be ASCII. The SDK cannot
+/// check it, and the server drops a non-ASCII `user-agent`.
 /// Use [`ZerobusSdkBuilder::application_name`](crate::ZerobusSdkBuilder::application_name)
 /// or [`ZerobusSdkBuilder::producer_id`](crate::ZerobusSdkBuilder::producer_id)
 /// to customize the SDK value.
@@ -1195,6 +1197,25 @@ pub(crate) mod tests {
         assert_eq!(
             metadata.get("x-databricks-zerobus-table-name").unwrap(),
             "c.s.t"
+        );
+        assert_eq!(metadata.get("x-custom").unwrap(), "value");
+    }
+
+    #[test]
+    fn metadata_construction_accepts_headers_without_authorization() {
+        let headers = HashMap::from([
+            (
+                "x-databricks-zerobus-table-name",
+                "provider.table".to_string(),
+            ),
+            ("x-custom", "value".to_string()),
+        ]);
+        let metadata = grpc_metadata_from_headers(headers, "c.s.t").unwrap();
+
+        assert!(metadata.get("authorization").is_none());
+        assert_eq!(
+            metadata.get("x-databricks-zerobus-table-name").unwrap(),
+            "provider.table"
         );
         assert_eq!(metadata.get("x-custom").unwrap(), "value");
     }

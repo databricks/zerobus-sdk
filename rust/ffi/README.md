@@ -32,6 +32,17 @@ feature. It is off by default. The Go SDK build turns it on:
 cargo build -p zerobus-ffi --release --features eos
 ```
 
+## Version checks
+
+A caller can verify the library it linked against before using it:
+
+| Entry point | Returns |
+|-------------|---------|
+| `zerobus_ffi_version()` | The library version as a static string; never free it. |
+| `zerobus_ffi_abi_version()` | The ABI version (`ZEROBUS_FFI_ABI_VERSION`), bumped only on a breaking struct layout or signature change. |
+| `zerobus_ffi_features()` | A bit set of the compiled-in features: `ZEROBUS_FEATURE_PAT_AUTH`, `ZEROBUS_FEATURE_EOS`. Unknown bits are reserved; ignore them. |
+| `zerobus_ffi_struct_size(kind)` | The byte size of the public struct selected by a `ZEROBUS_STRUCT_*` kind, or 0 for an unknown kind — use it to check mirror types against the library's layout. |
+
 ## Cross-compilation
 
 ```bash
@@ -185,12 +196,15 @@ zerobus_sdk_builder_producer_id(builder, "orders-writer");
 
 The SDK sends it as a `producer/<id>` token in the `user-agent` header, right
 after the SDK prefix and before any application name.
-Surrounding whitespace is trimmed. `zerobus_sdk_builder_build` fails if the id
-is longer than 128 bytes after trimming, is not valid UTF-8, or holds a byte
-other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``. It also
-fails if a producer id is set and the application name is not ASCII. A blank
-value means no producer id, and the last call wins. A null `value` is a no-op
-and keeps the earlier id. A `user-agent` value returned by a
+`zerobus_sdk_builder_build` fails if the id is not valid UTF-8. It trims the id,
+then fails if it is longer than 128 bytes or holds a byte other than an ASCII
+letter, digit or one of ``!#$%&'*+-.^_`|~/``. It also fails if a producer id is
+set and the application name is not ASCII. A `user-agent` from a headers
+provider must also be ASCII. The SDK cannot check it, and the server drops a
+non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that
+token, not the one set with `zerobus_sdk_builder_producer_id`. A blank value
+means no producer id, and the last call wins. A null `value` is a no-op and
+keeps the earlier id. A `user-agent` value returned by a
 `HeadersProviderCallback` is sent before the SDK value in the same header.
 
 ### Async stream creation callback
