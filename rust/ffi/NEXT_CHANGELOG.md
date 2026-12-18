@@ -70,6 +70,10 @@
 
 ### Bug Fixes
 
+- Keep the stream alive during `zerobus_stream_close_async`. Freeing its handle
+  after the call returns is safe, even before its completion callback runs.
+  Blocking and async close no longer require exclusive access to the stream.
+
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
   the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).

@@ -274,16 +274,21 @@ connection overhead.
 ### JSON/protobuf stream handle lifetime
 
 Keep the stream handle valid while an operation starts. Once a blocking ingest,
-wait, flush, unacked-record read, or recreate call has taken its stream reference,
-`zerobus_stream_free` drops only the caller's reference. The call can finish.
-Call close only after every other call on this handle has returned (an async
-call: after its callback fires). A `*_nowait` ingest keeps using the stream in a
-background task after it returns, and nothing signals when that task ends: do
-not call close while such a task may still run. These rules should go away
-with https://github.com/databricks/zerobus-sdk/issues/1129.
-Do not call `zerobus_stream_free`, or any other function on this handle,
-during a synchronous close or before an asynchronous close callback.
-This does not apply to Arrow or persistent stream handles.
+wait, flush, close, unacked-record read, or recreate call has taken its stream
+reference, `zerobus_stream_free` drops only the caller's reference. The call can
+finish. These rules do not apply to Arrow or persistent stream handles.
+
+An async stream call that returns true keeps its own stream reference. You can
+then free the handle before its completion callback runs. The callback still
+runs once on a runtime thread. Keep its `user_data` valid until it returns.
+Free still disables ack callbacks, as described in `zerobus.h`.
+
+Blocking and async close may overlap other stream calls. Once close starts in
+the runtime, ingests not yet admitted fail with `ZEROBUS_ERROR_INVALID_STATE`.
+Records admitted earlier are included in the close flush. The return from
+`zerobus_stream_close_async` means close was scheduled, not that it has started.
+Concurrent close calls are serialized. A call after a completed close succeeds
+without flushing again.
 
 ### Results
 
