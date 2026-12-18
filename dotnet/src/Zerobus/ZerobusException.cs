@@ -14,7 +14,7 @@ public sealed class ZerobusException : Exception
     /// <summary>
     /// Initialises a new <see cref="ZerobusException"/>.
     /// </summary>
-    /// <param name="message">The error message from the native layer.</param>
+    /// <param name="message">The error message.</param>
     /// <param name="isRetryable">Whether this error is transient and may succeed on retry.</param>
     public ZerobusException(string message, bool isRetryable)
         : this(message, isRetryable, ZerobusErrorCode.Unknown, -1)
@@ -50,7 +50,7 @@ public sealed class ZerobusException : Exception
     public bool IsRetryable { get; }
 
     /// <summary>
-    /// The raw error message from the native layer, without the retryable prefix.
+    /// The raw error message, without the retryable prefix.
     /// </summary>
     public string RawMessage { get; }
 
