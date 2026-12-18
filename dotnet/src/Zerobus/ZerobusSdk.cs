@@ -1330,12 +1330,19 @@ public sealed class ZerobusSdk : IDisposable
 
         if (options is not null)
         {
+            ValidateMaxInflightRequests(options.MaxInflightRequests, IntPtr.Size);
             ValidateDuration(options.RecoveryTimeout, nameof(options.RecoveryTimeout));
             ValidateDuration(options.RecoveryBackoff, nameof(options.RecoveryBackoff));
             ValidateDuration(options.ServerLackOfAckTimeout, nameof(options.ServerLackOfAckTimeout));
             ValidateDuration(options.FlushTimeout, nameof(options.FlushTimeout));
             ValidateDuration(options.StreamPausedMaxWaitTime, nameof(options.StreamPausedMaxWaitTime));
         }
+    }
+
+    internal static void ValidateMaxInflightRequests(ulong? value, int pointerSize)
+    {
+        if (pointerSize == 4 && value > uint.MaxValue)
+            throw new ArgumentOutOfRangeException("options", "MaxInflightRequests must not exceed 4294967295 on a 32-bit process.");
     }
 
     private static void ValidateDuration(TimeSpan? value, string propertyName)

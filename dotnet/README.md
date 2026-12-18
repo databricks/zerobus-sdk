@@ -633,7 +633,7 @@ var options = StreamConfigurationOptions.Default with
 
 | Property | Default | Description |
 | --- | --- | --- |
-| `MaxInflightRequests` | 1,000,000 | Backpressure control |
+| `MaxInflightRequests` | 1,000,000 | Backpressure control; at most 4,294,967,295 on a 32-bit process |
 | `Recovery` | `true` | Auto-recovery on failures |
 | `RecoveryTimeout` | 15 seconds | Timeout per creation or recovery attempt |
 | `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount. A longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s). A token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s. Zero retries immediately unless such a delay applies. |
