@@ -121,7 +121,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// </code>
     /// </example>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateJsonStream(TableProperties, StreamAuth, StreamConfigurationOptions)"/> or <see cref="CreateProtoStream(TableProperties, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
-    [Obsolete("Use CreateStream(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.")]
+    [Obsolete("Use CreateJsonStream or CreateProtoStream with StreamAuth.OAuth(clientId, clientSecret). This method will be removed in 2.0.0.")]
     public ZerobusStream CreateStream(
         TableProperties tableProperties,
         string clientId,
@@ -153,7 +153,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="OperationCanceledException">
     /// The wait was canceled; the native operation continues, and a stream it delivers is disposed.
     /// </exception>
-    [Obsolete("Use CreateStreamAsync(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.")]
+    [Obsolete("Use CreateJsonStreamAsync or CreateProtoStreamAsync with StreamAuth.OAuth(clientId, clientSecret). This method will be removed in 2.0.0.")]
     public Task<ZerobusStream> CreateStreamAsync(
         TableProperties tableProperties,
         string clientId,
@@ -458,7 +458,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// </code>
     /// </example>
     /// <remarks>Deprecated; removed in 2.0.0. Use the typed create for JSON or protobuf with <see cref="StreamAuth.Headers"/>.</remarks>
-    [Obsolete("Use CreateStream(..., StreamAuth.Headers(provider)). This method will be removed in 2.0.0.")]
+    [Obsolete("Use CreateJsonStream or CreateProtoStream with StreamAuth.Headers(provider). This method will be removed in 2.0.0.")]
     public ZerobusStream CreateStreamWithHeadersProvider(
         TableProperties tableProperties,
         IHeadersProvider headersProvider,
@@ -487,7 +487,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <exception cref="OperationCanceledException">
     /// The wait was canceled; the native operation continues, and a stream it delivers is disposed.
     /// </exception>
-    [Obsolete("Use CreateStreamAsync(..., StreamAuth.Headers(provider)). This method will be removed in 2.0.0.")]
+    [Obsolete("Use CreateJsonStreamAsync or CreateProtoStreamAsync with StreamAuth.Headers(provider). This method will be removed in 2.0.0.")]
     public Task<ZerobusStream> CreateStreamWithHeadersProviderAsync(
         TableProperties tableProperties,
         IHeadersProvider headersProvider,
@@ -846,7 +846,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <see cref="RecordType.Json"/> automatically and returns a stream wrapper that
     /// exposes JSON ingest overloads only.
     /// </summary>
-    /// <param name="tableProperties">The target table and its descriptor, if required.</param>
+    /// <param name="tableProperties">The target table. JSON streams reject a descriptor.</param>
     /// <param name="token">Personal access token created with the <c>zerobus</c> API scope.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <returns>A new <see cref="JsonZerobusStream"/> ready for JSON ingestion.</returns>
@@ -891,7 +891,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// Creates a JSON-only stream authenticated with a Databricks personal access token (PAT)
     /// asynchronously.
     /// </summary>
-    /// <param name="tableProperties">The target table and its descriptor, if required.</param>
+    /// <param name="tableProperties">The target table. JSON streams reject a descriptor.</param>
     /// <param name="token">Personal access token created with the <c>zerobus</c> API scope.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
@@ -942,7 +942,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <see cref="RecordType.Proto"/> automatically and returns a stream wrapper that
     /// exposes protobuf ingest overloads only.
     /// </summary>
-    /// <param name="tableProperties">The target table and its descriptor, if required.</param>
+    /// <param name="tableProperties">The target table and its non-empty descriptor.</param>
     /// <param name="token">Personal access token created with the <c>zerobus</c> API scope.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <returns>A new <see cref="ProtoZerobusStream"/> ready for protobuf ingestion.</returns>
@@ -989,7 +989,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// Creates a protobuf-only stream authenticated with a Databricks personal access token (PAT)
     /// asynchronously.
     /// </summary>
-    /// <param name="tableProperties">The target table and its descriptor, if required.</param>
+    /// <param name="tableProperties">The target table and its non-empty descriptor.</param>
     /// <param name="token">Personal access token created with the <c>zerobus</c> API scope.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
@@ -1193,7 +1193,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// This factory sets <see cref="StreamConfigurationOptions.RecordType"/> to
     /// <see cref="RecordType.Json"/> automatically.
     /// </summary>
-    /// <param name="tableProperties">The target table and its descriptor, if required.</param>
+    /// <param name="tableProperties">The target table. JSON streams reject a descriptor.</param>
     /// <param name="auth">How the stream authenticates.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <returns>A new <see cref="JsonZerobusStream"/> ready for JSON ingestion.</returns>
@@ -1232,7 +1232,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <see cref="StreamConfigurationOptions.RecordType"/> to
     /// <see cref="RecordType.Json"/> automatically.
     /// </summary>
-    /// <param name="tableProperties">The target table and its descriptor, if required.</param>
+    /// <param name="tableProperties">The target table. JSON streams reject a descriptor.</param>
     /// <param name="auth">How the stream authenticates.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
@@ -1281,7 +1281,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// This factory sets <see cref="StreamConfigurationOptions.RecordType"/> to
     /// <see cref="RecordType.Proto"/> automatically.
     /// </summary>
-    /// <param name="tableProperties">The target table and its descriptor, if required.</param>
+    /// <param name="tableProperties">The target table and its non-empty descriptor.</param>
     /// <param name="auth">How the stream authenticates.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <returns>A new <see cref="ProtoZerobusStream"/> ready for protobuf ingestion.</returns>
@@ -1320,7 +1320,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <see cref="StreamConfigurationOptions.RecordType"/> to
     /// <see cref="RecordType.Proto"/> automatically.
     /// </summary>
-    /// <param name="tableProperties">The target table and its descriptor, if required.</param>
+    /// <param name="tableProperties">The target table and its non-empty descriptor.</param>
     /// <param name="auth">How the stream authenticates.</param>
     /// <param name="options">Optional stream configuration overrides.</param>
     /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
