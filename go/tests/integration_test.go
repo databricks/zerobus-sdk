@@ -1494,3 +1494,69 @@ func TestAckCallbackAfterClose(t *testing.T) {
 		t.Fatalf("OnAck offsets = %v, want %v", acks, want)
 	}
 }
+
+// nowaitLoopCallback runs onAck for each ack and drops errors. It never blocks
+// on a channel, so Close's callback drain is not held up by a full buffer.
+type nowaitLoopCallback struct{ onAck func(offset int64) }
+
+func (c *nowaitLoopCallback) OnAck(offset int64)   { c.onAck(offset) }
+func (c *nowaitLoopCallback) OnError(int64, error) {}
+
+// TestAckCallbackNowaitDuringClose: an AckCallback calls IngestRecordNowait in
+// a loop while another goroutine closes the stream. Close returns, the
+// callback's loop ends with a stream-closed error, and a later call fails the
+// same way.
+func TestAckCallbackNowaitDuringClose(t *testing.T) {
+	const records = 3
+	const nowaitBeforeClose = 100
+	// Ack budget for the Nowait records the loop queues before Close marks the
+	// stream closed, so Close's flush can finish.
+	const ackBudget = 100000
+	sdk := startAckCallbackSdk(t, map[string][]MockResponse{testTableName: ackResponses(records + ackBudget)})
+	var stream atomic.Pointer[zerobus.ZerobusStream]
+	var nowaitOK atomic.Int64
+	ready := make(chan struct{})
+	loopErr := make(chan error, 1)
+	cb := &nowaitLoopCallback{onAck: func(int64) {
+		s := stream.Load()
+		for {
+			if err := s.IngestRecordNowait([]byte("from callback")); err != nil {
+				select {
+				case loopErr <- err:
+				default:
+				}
+				return
+			}
+			if nowaitOK.Add(1) == nowaitBeforeClose {
+				close(ready)
+			}
+		}
+	}}
+	s := createAckStream(t, sdk, testTableName, cb, nil)
+	stream.Store(s)
+	ingestRecords(t, s, 0, records)
+
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the callback's IngestRecordNowait calls did not start")
+	}
+	if err := closeWithin(t, s, 5*time.Second); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+
+	checkClosedError := func(what string, err error) {
+		t.Helper()
+		var zerr *zerobus.ZerobusError
+		if !errors.As(err, &zerr) || zerr.IsRetryable {
+			t.Fatalf("%s: want a non-retryable *ZerobusError, got %v", what, err)
+		}
+	}
+	select {
+	case err := <-loopErr:
+		checkClosedError("callback IngestRecordNowait during Close", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the callback loop did not end after Close")
+	}
+	checkClosedError("IngestRecordNowait after Close", s.IngestRecordNowait([]byte("late record")))
+}
