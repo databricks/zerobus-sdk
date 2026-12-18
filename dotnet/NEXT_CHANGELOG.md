@@ -49,7 +49,7 @@
 
 - Deprecated the OAuth client-credentials and `WithHeadersProvider` create
   functions and their async versions. Use the `StreamAuth` creates instead; the
-  old functions will be removed in 1.0.0. The `[Obsolete]` attribute raises compiler
+  old functions will be removed in 2.0.0. The `[Obsolete]` attribute raises compiler
   warning CS0618. Builds that treat warnings as errors must migrate or suppress the
   warning for these calls.
   Migration: Keep the same stream type and options. For OAuth, keep the create

@@ -102,7 +102,7 @@ multiplexing is recommended there to reduce connection overhead.
 
 The `CreateJsonStream`, `CreateProtoStream` and `CreateStream` overloads that
 take `clientId` and `clientSecret` directly, and their `Async` versions, are
-deprecated and will be removed in 1.0.0. Use the overloads that take
+deprecated and will be removed in 2.0.0. Use the overloads that take
 `StreamAuth.OAuth(clientId, clientSecret)`, shown below.
 
 #### User agent
@@ -163,7 +163,7 @@ using var stream = sdk.CreateStream(
 #### `CreateJsonStreamWithHeadersProvider`
 
 `CreateJsonStreamWithHeadersProvider` and `CreateJsonStreamWithHeadersProviderAsync` are
-deprecated and will be removed in 1.0.0. Use `CreateJsonStream` or `CreateJsonStreamAsync`
+deprecated and will be removed in 2.0.0. Use `CreateJsonStream` or `CreateJsonStreamAsync`
 with `StreamAuth.Headers(provider)`.
 
 Replacement, using the [custom headers provider](#iheadersprovider) and a collection of JSON `records`:
@@ -183,7 +183,7 @@ stream.Flush();
 #### `CreateProtoStreamWithHeadersProvider`
 
 `CreateProtoStreamWithHeadersProvider` and `CreateProtoStreamWithHeadersProviderAsync` are
-deprecated and will be removed in 1.0.0. Use `CreateProtoStream` or `CreateProtoStreamAsync`
+deprecated and will be removed in 2.0.0. Use `CreateProtoStream` or `CreateProtoStreamAsync`
 with `StreamAuth.Headers(provider)`.
 
 Replacement, using a collection of protobuf byte arrays as `records`:
@@ -204,7 +204,7 @@ stream.Flush();
 #### `CreateStreamWithHeadersProvider`
 
 `CreateStreamWithHeadersProvider` and `CreateStreamWithHeadersProviderAsync` are
-deprecated and will be removed in 1.0.0. Use `CreateStream` or `CreateStreamAsync`
+deprecated and will be removed in 2.0.0. Use `CreateStream` or `CreateStreamAsync`
 with `StreamAuth.Headers(provider)`.
 
 Replacement, using a collection of JSON `records`:
