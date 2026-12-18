@@ -301,7 +301,30 @@ internal static unsafe class NativeLogBridge
         var message = record->Message == IntPtr.Zero
             ? string.Empty
             : Marshal.PtrToStringUTF8(record->Message) ?? string.Empty;
-        logger.Log(level.Value, message);
+        s_logMessage[record->Level](logger, message, null);
+    }
+
+    /// <summary>
+    /// One cached "{Message}" writer per FFI level, indexed by CLogLevel. The
+    /// native text is the argument, never the template, so braces in it reach
+    /// the provider unchanged and every record shares one template. The
+    /// caller checks IsEnabled first.
+    /// </summary>
+    private static readonly Action<ILogger, string, Exception?>[] s_logMessage = CreateLogMessages();
+
+    private static Action<ILogger, string, Exception?>[] CreateLogMessages()
+    {
+        var writers = new Action<ILogger, string, Exception?>[CLogLevel.Trace + 1];
+        for (var level = CLogLevel.Error; level <= CLogLevel.Trace; level++)
+        {
+            writers[level] = LoggerMessage.Define<string>(
+                MapLevel(level)!.Value,
+                default,
+                "{Message}",
+                new LogDefineOptions { SkipEnabledCheck = true });
+        }
+
+        return writers;
     }
 
     /// <summary>
