@@ -53,6 +53,9 @@
 
 ### Bug Fixes
 
+- Re-read the ACK watermark before `flush()` or `wait_for_offset()` return a
+  retryable timeout for an offset that the server has already acknowledged.
+
 ### Documentation
 
 - Corrected the `ZerobusSdkBuilder::application_name` and `HeadersProvider`

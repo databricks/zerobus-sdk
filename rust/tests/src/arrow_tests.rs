@@ -3362,6 +3362,66 @@ mod arrow_flight_tests {
 
             Ok(())
         }
+
+        #[tokio::test]
+        async fn test_wait_for_offset_timeout_ack_race_returns_success(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+
+            let (mock_server, server_url) = start_mock_flight_server().await?;
+            let schema = create_test_arrow_schema();
+            mock_server
+                .inject_responses(
+                    TABLE_NAME,
+                    vec![MockFlightResponse::BatchAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 200,
+                        ack_up_to_records: 1,
+                    }],
+                )
+                .await;
+
+            let sdk = ZerobusSdk::builder()
+                .endpoint(server_url)
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+            let mut stream = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema.clone())
+                .flush_timeout_ms(100)
+                .build_arrow()
+                .await?;
+
+            let delayed_ack_armed = mock_server.delayed_ack_armed();
+            tokio::time::pause();
+            let batch = create_test_record_batch(schema, vec![1], vec![Some("timeout-boundary")]);
+            let offset = stream.ingest_batch(batch).await?;
+            run_with_paused_time_watchdog(delayed_ack_armed.notified()).await;
+
+            let (timeout_reached, timeout_proceed) = stream.arm_wait_timeout_barrier().await;
+            let mut wait = Box::pin(stream.wait_for_offset(offset));
+            assert!(
+                futures::poll!(wait.as_mut()).is_pending(),
+                "wait_for_offset must wait while the mock delays the ACK"
+            );
+            tokio::time::advance(std::time::Duration::from_millis(100)).await;
+            tokio::select! {
+                result = &mut wait => panic!("wait returned before its timeout barrier: {result:?}"),
+                _ = timeout_reached.notified() => {}
+            }
+
+            tokio::time::advance(std::time::Duration::from_millis(100)).await;
+            run_with_paused_time_watchdog(stream.wait_for_offset(offset)).await?;
+            timeout_proceed.notify_one();
+            run_with_paused_time_watchdog(wait).await?;
+
+            tokio::time::resume();
+            stream.close().await?;
+            Ok(())
+        }
     }
 
     mod lifecycle_tests {
