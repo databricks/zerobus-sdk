@@ -65,6 +65,42 @@ public class HeadersProviderBridgeTests
         Assert.DoesNotThrow(() => HeadersProviderBridge.NativeFree(IntPtr.Zero));
     }
 
+    private sealed class ContextCapturingProvider : IHeadersProvider
+    {
+        public SynchronizationContext? CapturedContext { get; private set; }
+
+        public IDictionary<string, string> GetHeaders() => throw new NotSupportedException();
+
+        public ValueTask<IDictionary<string, string>> GetHeadersAsync(CancellationToken cancellationToken = default)
+        {
+            CapturedContext = SynchronizationContext.Current;
+            return ValueTask.FromResult<IDictionary<string, string>>(new Dictionary<string, string>());
+        }
+    }
+
+    [Test]
+    public unsafe void NativeCallback_ClearsAndRestoresSynchronizationContext()
+    {
+        var provider = new ContextCapturingProvider();
+        var bridge = new HeadersProviderBridge(provider);
+        var previousContext = SynchronizationContext.Current;
+        var callerContext = new SynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(callerContext);
+        var result = default(CHeaders);
+        try
+        {
+            result = InvokeCallback(bridge);
+
+            Assert.That(provider.CapturedContext, Is.Null);
+            Assert.That(SynchronizationContext.Current, Is.SameAs(callerContext));
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(ref result);
+            SynchronizationContext.SetSynchronizationContext(previousContext);
+        }
+    }
+
     // Shrinks in both read paths the bridge could take: enumeration, and the
     // Count + CopyTo pair that Enumerable.ToArray() uses. A revert to ToArray()
     // must see the same shrink as the enumerating snapshot.

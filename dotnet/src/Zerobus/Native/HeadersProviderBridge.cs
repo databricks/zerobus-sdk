@@ -138,7 +138,18 @@ internal sealed class HeadersProviderBridge
             // async providers alike. A completed ValueTask (the default GetHeadersAsync)
             // is read without allocating a Task. GetResult rethrows the provider's own
             // exception, not an AggregateException, so the catch below reports it as before.
-            var pending = _provider.GetHeadersAsync();
+            ValueTask<IDictionary<string, string>> pending;
+            var synchronizationContext = SynchronizationContext.Current;
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(null);
+                pending = _provider.GetHeadersAsync();
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(synchronizationContext);
+            }
+
             var source = pending.IsCompleted
                 ? pending.GetAwaiter().GetResult()
                 : pending.AsTask().GetAwaiter().GetResult();
