@@ -43,6 +43,15 @@
 
 ### Bug Fixes
 
+- Fixed a race between `RecreateStream()`/`RecreateStreamAsync()` and `Dispose()`
+  of the stream being recreated
+  ([#1136](https://github.com/databricks/zerobus-sdk/issues/1136)). Recreation
+  now holds the old stream's lifetime lock for the native call, so `Dispose()`
+  can no longer free the old stream while the native recreate still reads it.
+  If the old wrapper is disposed while the native recreate is in flight, the
+  created stream is freed and `RecreateStream()` throws
+  `ObjectDisposedException` instead of leaking it. No public API change.
+
 - Behavior change (no API change): `Flush()` and `WaitForOffset()` on a failing stream now
   throw the stream's real error instead of a generic retryable "Stream closed" error, so a
   terminal cause has `IsRetryable == false`.

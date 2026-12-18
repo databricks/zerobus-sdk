@@ -433,14 +433,25 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// used) is owned by the FFI, not the stream, so only the pointer moves.
     /// Internal use only.
     /// </summary>
+    /// <remarks>
+    /// If the stream was disposed while the native recreation that produced
+    /// <paramref name="newPtr"/> was in flight, the new native stream has no
+    /// owner anymore. This method frees it and throws
+    /// <see cref="ObjectDisposedException"/> instead of leaking it.
+    /// </remarks>
     internal ZerobusStream Recreate(IntPtr newPtr)
     {
-        var disposed = Interlocked.CompareExchange(ref _disposed, 1, 0);
-        ObjectDisposedException.ThrowIf(disposed != 0, this);
-
         using var handle = WithWriteLock();
 
+        if (_disposed != 0)
+        {
+            if (newPtr != IntPtr.Zero)
+                NativeMethods.StreamFree(newPtr);
+            throw new ObjectDisposedException(nameof(ZerobusStream));
+        }
+
         var oldPtr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
+        Interlocked.Exchange(ref _disposed, 1);
         var newStream = new ZerobusStream(newPtr);
 
         // Free the old native stream (don't Close — it's already failed/closed)
@@ -458,8 +469,16 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return ptr;
     }
 
+    /// <summary>
+    /// Runs <paramref name="call"/> with the stream's lifetime read lock held for
+    /// the whole (synchronous) call. Dispose takes the write lock, so the native
+    /// pointer cannot be freed while <paramref name="call"/> runs. Use this for
+    /// native calls that consume the stream, such as recreation. Never await
+    /// inside <paramref name="call"/>.
+    /// Internal use only.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private T WithReadLock<T>(Func<IntPtr, T> call)
+    internal T WithReadLock<T>(Func<IntPtr, T> call)
     {
         using var handle = WithReadLock();
         return call(GetNativePointerForCall());
