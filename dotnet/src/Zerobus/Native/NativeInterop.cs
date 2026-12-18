@@ -71,7 +71,7 @@ internal static class NativeInterop
         var message = result->ErrorMessage != IntPtr.Zero
             ? Marshal.PtrToStringUTF8(result->ErrorMessage) ?? "unknown error"
             : "unknown error";
-        return new ZerobusException(message, result->IsRetryable);
+        return CreateException(message, result->IsRetryable, result->ErrorCode, result->GrpcCode);
     }
 
     /// <summary>
@@ -95,7 +95,40 @@ internal static class NativeInterop
             message = "unknown error";
         }
 
-        return new ZerobusException(message, result.IsRetryable);
+        return CreateException(message, result.IsRetryable, result.ErrorCode, result.GrpcCode);
+    }
+
+    // A rejected result struct can leave both fields at zero. Do not report
+    // that unwritten gRPC value as OK on a failed call.
+    private static ZerobusException CreateException(string message, bool isRetryable, int errorCode, int grpcCode)
+    {
+        var code = errorCode switch
+        {
+            1 => ZerobusErrorCode.ChannelCreation,
+            2 => ZerobusErrorCode.CreateStream,
+            3 => ZerobusErrorCode.TlsConnection,
+            4 => ZerobusErrorCode.InvalidZerobusEndpoint,
+            5 => ZerobusErrorCode.InvalidTableName,
+            6 => ZerobusErrorCode.InvalidUcEndpoint,
+            7 => ZerobusErrorCode.InvalidUcToken,
+            8 => ZerobusErrorCode.StreamClosed,
+            9 => ZerobusErrorCode.InvalidArgument,
+            10 => ZerobusErrorCode.InvalidSchema,
+            11 => ZerobusErrorCode.UnexpectedStreamResponse,
+            12 => ZerobusErrorCode.InvalidState,
+            13 => ZerobusErrorCode.ConnectionTimeout,
+            14 => ZerobusErrorCode.TokenFetch,
+            15 => ZerobusErrorCode.TokenTemporarilyUnavailable,
+            16 => ZerobusErrorCode.SchemaFetch,
+            17 => ZerobusErrorCode.UnaryIngest,
+            18 => ZerobusErrorCode.InvalidPointer,
+            19 => ZerobusErrorCode.Panic,
+            20 => ZerobusErrorCode.ConcurrentHeadersCallback,
+            21 => ZerobusErrorCode.BlockingInAckCallback,
+            22 => ZerobusErrorCode.Unknown,
+            _ => ZerobusErrorCode.Unknown,
+        };
+        return new ZerobusException(message, isRetryable, code, errorCode == 0 ? -1 : grpcCode);
     }
 
     /// <summary>
@@ -233,7 +266,7 @@ internal static class NativeInterop
         }
         catch (EntryPointNotFoundException)
         {
-            throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false);
+            throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false, ZerobusErrorCode.InvalidState, -1);
         }
 
         if (ptr == IntPtr.Zero)
@@ -291,7 +324,7 @@ internal static class NativeInterop
                 }
                 catch (EntryPointNotFoundException)
                 {
-                    throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false);
+                    throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false, ZerobusErrorCode.InvalidState, -1);
                 }
 
                 if (!scheduled)
@@ -628,7 +661,7 @@ internal static class NativeInterop
 #endif
         if ((features & FfiFeature.PatAuth) == 0)
         {
-            throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false);
+            throw new ZerobusException(MissingPatFeatureMessage, isRetryable: false, ZerobusErrorCode.InvalidState, -1);
         }
     }
 
@@ -662,7 +695,7 @@ internal static class NativeInterop
                 : $"expected CStreamAuth size of at least {StreamAuthSize}, found {nativeSize}";
             throw new ZerobusException(
                 $"The loaded zerobus_ffi native library is incompatible: {found}. Install the native library that matches this SDK version.",
-                isRetryable: false);
+                isRetryable: false, ZerobusErrorCode.InvalidState, -1);
         }
     }
 
@@ -1481,7 +1514,7 @@ internal static class NativeInterop
         if (!NativeMethods.GetDefaultConfig(ref config))
             throw new ZerobusException(
                 $"zerobus_get_default_config rejected struct_size {config.StructSize}. Install the native library that matches this SDK version.",
-                isRetryable: false);
+                isRetryable: false, ZerobusErrorCode.InvalidState, -1);
         return config;
     }
 

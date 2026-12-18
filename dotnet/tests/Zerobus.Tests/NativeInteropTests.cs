@@ -223,4 +223,86 @@ public class NativeInteropTests
         Assert.That(ex, Is.Not.Null);
         Assert.That(ex!.IsRetryable, Is.True);
     }
+    [TestCase(1, ZerobusErrorCode.ChannelCreation)]
+    [TestCase(2, ZerobusErrorCode.CreateStream)]
+    [TestCase(3, ZerobusErrorCode.TlsConnection)]
+    [TestCase(4, ZerobusErrorCode.InvalidZerobusEndpoint)]
+    [TestCase(5, ZerobusErrorCode.InvalidTableName)]
+    [TestCase(6, ZerobusErrorCode.InvalidUcEndpoint)]
+    [TestCase(7, ZerobusErrorCode.InvalidUcToken)]
+    [TestCase(8, ZerobusErrorCode.StreamClosed)]
+    [TestCase(9, ZerobusErrorCode.InvalidArgument)]
+    [TestCase(10, ZerobusErrorCode.InvalidSchema)]
+    [TestCase(11, ZerobusErrorCode.UnexpectedStreamResponse)]
+    [TestCase(12, ZerobusErrorCode.InvalidState)]
+    [TestCase(13, ZerobusErrorCode.ConnectionTimeout)]
+    [TestCase(14, ZerobusErrorCode.TokenFetch)]
+    [TestCase(15, ZerobusErrorCode.TokenTemporarilyUnavailable)]
+    [TestCase(16, ZerobusErrorCode.SchemaFetch)]
+    [TestCase(17, ZerobusErrorCode.UnaryIngest)]
+    [TestCase(18, ZerobusErrorCode.InvalidPointer)]
+    [TestCase(19, ZerobusErrorCode.Panic)]
+    [TestCase(20, ZerobusErrorCode.ConcurrentHeadersCallback)]
+    [TestCase(21, ZerobusErrorCode.BlockingInAckCallback)]
+    [TestCase(22, ZerobusErrorCode.Unknown)]
+    [TestCase(-1, ZerobusErrorCode.Unknown)]
+    [TestCase(23, ZerobusErrorCode.Unknown)]
+    [TestCase(int.MaxValue, ZerobusErrorCode.Unknown)]
+    public void ToException_MapsNativeErrorCode(int nativeCode, ZerobusErrorCode expected)
+    {
+        if (nativeCode is >= 1 and <= 22)
+            Assert.That((int)expected, Is.EqualTo(nativeCode));
+        var result = new CResult { ErrorCode = nativeCode, GrpcCode = 7 };
+
+        var ex = NativeInterop.ToException(ref result);
+
+        Assert.That(ex!.ErrorCode, Is.EqualTo(expected));
+        Assert.That(ex.GrpcCode, Is.EqualTo(7));
+        Assert.That(ex.RawMessage, Is.EqualTo("unknown error"));
+        Assert.That(ex.Message, Is.EqualTo("ZerobusException: unknown error"));
+    }
+
+    [Test]
+    public void ToException_NativeNoneOnFailure_DoesNotReportGrpcOk()
+    {
+        Assert.That((int)ZerobusErrorCode.None, Is.Zero);
+        var result = new CResult { ErrorCode = 0, GrpcCode = 0 };
+
+        var ex = NativeInterop.ToException(ref result);
+
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.Unknown));
+        Assert.That(ex.GrpcCode, Is.EqualTo(-1));
+    }
+
+    [Test]
+    public void ToException_GrpcUnavailable_PassesThrough()
+    {
+        var result = new CResult { ErrorCode = 9, GrpcCode = -1 };
+
+        var ex = NativeInterop.ToException(ref result);
+
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(ex.GrpcCode, Is.EqualTo(-1));
+    }
+
+    [Test]
+    public void ToException_RejectedResultStruct_DoesNotReportGrpcOk()
+    {
+        var builder = NativeMethods.SdkBuilderNew();
+        Assert.That(builder, Is.Not.EqualTo(IntPtr.Zero));
+        var result = new CResult { StructSize = 0 };
+
+        // SdkBuilderBuild consumes the builder, including on rejection.
+        var sdk = NativeMethods.SdkBuilderBuild(builder, ref result);
+
+        Assert.That(sdk, Is.EqualTo(IntPtr.Zero));
+        Assert.That(result.Success, Is.False);
+        Assert.That(result.ErrorCode, Is.Zero);
+        Assert.That(result.GrpcCode, Is.Zero);
+        var ex = NativeInterop.ToException(ref result);
+        Assert.That(ex!.ErrorCode, Is.EqualTo(ZerobusErrorCode.Unknown));
+        Assert.That(ex.GrpcCode, Is.EqualTo(-1));
+        Assert.That(ex.RawMessage, Is.EqualTo("unknown error"));
+    }
+
 }
