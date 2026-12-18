@@ -6729,16 +6729,15 @@ mod graceful_close_tests {
         Ok(())
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_client_max_less_than_server() -> Result<(), Box<dyn std::error::Error>> {
-        setup_tracing();
-        info!("Starting test_client_max_less_than_server");
+        use zerobus_test_support::databricks::zerobus::{
+            ingest_record_request::Record, IngestRecordRequest,
+        };
 
-        const SERVER_DURATION_SECONDS: i64 = 5;
-        const CLIENT_MAX_WAIT_MS: u64 = 1000;
-
+        const CLIENT_MAX_WAIT_MS: u64 = 1_000;
         let (mock_server, server_url) = start_mock_server().await?;
-
+        let replay_ack = Arc::new(grpc::MockResponseGate::new());
         mock_server
             .inject_responses(
                 TABLE_NAME,
@@ -6747,75 +6746,114 @@ mod graceful_close_tests {
                         stream_id: "test_stream_client_less".to_string(),
                         delay_ms: 0,
                     },
+                    MockResponse::CloseStreamSignal {
+                        duration_seconds: 5,
+                        delay_ms: 0,
+                    },
                     MockResponse::RecordAck {
                         ack_up_to_offset: 2,
                         delay_ms: 0,
                     },
-                    MockResponse::CloseStreamSignal {
-                        duration_seconds: SERVER_DURATION_SECONDS,
+                    // The old stream leaves records 3 and 4 unacknowledged.
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 5,
                         delay_ms: 0,
                     },
                     MockResponse::CreateStream {
                         stream_id: "test_stream_recovered".to_string(),
-                        delay_ms: 1000,
-                    },
-                    MockResponse::RecordAck {
-                        ack_up_to_offset: 1,
                         delay_ms: 0,
+                    },
+                    MockResponse::GatedRecordAck {
+                        ack_up_to_offset: 1,
+                        gate: Arc::clone(&replay_ack),
                     },
                 ],
             )
             .await;
 
-        let sdk = ZerobusSdk::builder()
-            .endpoint(server_url.clone())
-            .unity_catalog_url("https://mock-uc.com")
-            .tls_config(Arc::new(NoTlsConfig))
-            .build()?;
+        run_with_paused_time_watchdog_timeout(
+            async {
+                let sdk = ZerobusSdk::builder()
+                    .endpoint(server_url)
+                    .unity_catalog_url("https://mock-uc.com")
+                    .tls_config(Arc::new(NoTlsConfig))
+                    .build()?;
+                let stream = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                    .recovery(true)
+                    .stream_paused_max_wait_time_ms(Some(CLIENT_MAX_WAIT_MS))
+                    .build()
+                    .await?;
+                let teardown_notify = stream.receiver_teardown_notify();
+                let teardown = teardown_notify.notified();
+                tokio::pin!(teardown);
+                for i in 0..4 {
+                    stream
+                        .ingest_record_offset(format!("record-{i}").into_bytes())
+                        .await?;
+                }
+                // This ACK follows the close signal, so the client's grace timer is armed.
+                stream.wait_for_offset(2).await?;
+                stream
+                    .ingest_record_offset(b"post-signal-record".to_vec())
+                    .await?;
+                while mock_server.get_write_count().await < 5 {
+                    tokio::task::yield_now().await;
+                }
+                let flush = stream.flush();
+                tokio::pin!(flush);
+                tokio::time::advance(std::time::Duration::from_millis(CLIENT_MAX_WAIT_MS - 1))
+                    .await;
+                tokio::task::yield_now().await;
+                assert!(
+                    futures::poll!(&mut flush).is_pending(),
+                    "flush completed before recovery"
+                );
+                assert!(
+                    futures::poll!(&mut teardown).is_pending(),
+                    "recovery began before the client grace limit"
+                );
+                tokio::time::advance(std::time::Duration::from_millis(2)).await;
+                tokio::task::yield_now().await;
+                assert!(
+                    futures::poll!(&mut teardown).is_ready(),
+                    "recovery waited beyond the client grace limit"
+                );
 
-        let stream = sdk
-            .stream_builder()
-            .table(TABLE_NAME)
-            .headers_provider(Arc::new(TestHeadersProvider::default()))
-            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
-            .max_inflight_requests(100)
-            .recovery(true)
-            .server_lack_of_ack_timeout_ms(5000)
-            .stream_paused_max_wait_time_ms(Some(CLIENT_MAX_WAIT_MS))
-            .build()
-            .await?;
-
-        for i in 0..4 {
-            let payload = format!("record-{}", i).into_bytes();
-            let _ack = stream.ingest_record_offset(payload).await?;
-        }
-
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
-        let start_time = std::time::Instant::now();
-        let payload = b"post-signal-record".to_vec();
-        let _ack = stream.ingest_record_offset(payload).await?;
-
-        stream.flush().await?;
-        let elapsed = start_time.elapsed();
-
-        assert!(
-            elapsed.as_millis() >= CLIENT_MAX_WAIT_MS as u128 - 200,
-            "Expected to wait at least {}ms, but only waited {}ms",
-            CLIENT_MAX_WAIT_MS - 200,
-            elapsed.as_millis()
-        );
-        assert!(
-            elapsed.as_millis() < (SERVER_DURATION_SECONDS as u64 * 1000) as u128,
-            "Expected to wait less than {}ms (server duration), but waited {}ms",
-            SERVER_DURATION_SECONDS * 1000,
-            elapsed.as_millis()
-        );
-
-        // 5 writes to first stream (records 0-3 + post-signal) + 2 resent to second stream (records 3 and post-signal unacked).
-        assert_eq!(mock_server.get_write_count().await, 7);
-
-        Ok(())
+                replay_ack.wait_until_entered().await;
+                let record = |offset, payload: Vec<u8>| IngestRecordRequest {
+                    offset_id: Some(offset),
+                    record: Some(Record::ProtoEncodedRecord(payload)),
+                };
+                let mut original: Vec<_> = (0..4)
+                    .map(|i| record(i, format!("record-{i}").into_bytes()))
+                    .collect();
+                original.push(record(4, b"post-signal-record".to_vec()));
+                assert_eq!(
+                    mock_server.get_ingest_record_requests_by_stream().await,
+                    vec![
+                        original,
+                        vec![
+                            record(0, b"record-3".to_vec()),
+                            record(1, b"post-signal-record".to_vec()),
+                        ]
+                    ]
+                );
+                assert_eq!(mock_server.get_write_count().await, 7);
+                assert!(
+                    futures::poll!(&mut flush).is_pending(),
+                    "flush must wait for the replay ACK"
+                );
+                replay_ack.release();
+                flush.await?;
+                Ok(())
+            },
+            std::time::Duration::from_secs(60),
+        )
+        .await
     }
 
     #[tokio::test(start_paused = true)]
