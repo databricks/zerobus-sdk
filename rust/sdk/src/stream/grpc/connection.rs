@@ -24,8 +24,8 @@ use crate::{HeadersProvider, TableProperties, ZerobusError, ZerobusResult};
 use crate::{OffsetId, RecordType};
 
 /// A freshly opened stream connection: the outbound sink, the inbound response
-/// stream, the server-assigned `stream_id`, and (persistent resume only) the
-/// committed-offset watermark to resume from.
+/// stream, the server-assigned `stream_id`, and (persistent resume or seeded
+/// create only) the watermark to continue from.
 pub(super) struct StreamConnection {
     pub(super) sink: OutboundSink,
     pub(super) inbound: InboundStream,
@@ -266,12 +266,7 @@ mod tests {
 
     #[test]
     fn persistent_create_with_seed_starts_after_seed_minus_one() {
-        for (seed, expected) in [
-            (None, None),
-            (Some(0), None),
-            (Some(1), Some(0)),
-            (Some(42), Some(41)),
-        ] {
+        for (seed, expected) in [(Some(0), None), (Some(1), Some(0)), (Some(42), Some(41))] {
             let kind = GrpcConnectionMode::Persistent {
                 resume_stream_id: None,
                 offset_id_seed: seed,

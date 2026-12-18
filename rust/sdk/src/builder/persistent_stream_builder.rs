@@ -219,23 +219,20 @@ impl<'a> PersistentStreamBuilder<'a> {
         self
     }
 
-    /// Set the offset of the first record of a new stream.
+    /// Set the offset of the first record of a new stream. Without it,
+    /// [`build`](Self::build) starts at 0.
     ///
-    /// Without it, the first record [`build`](Self::build) ingests gets offset 0.
-    /// With it, the first record gets `seed` and each later record the next
-    /// offset, so the offsets can match a numbering the source already has
-    /// without gaps. Each `ingest_record_offset()` or `ingest_records_offset()`
-    /// call uses one offset. A server without seed support ignores the seed, and
-    /// the stream then fails on its first record.
+    /// Each `ingest_record_offset()` or `ingest_records_offset()` call takes the
+    /// next offset from `seed` on, so offsets can follow a gap-free numbering the
+    /// source already has. A seed above 0 makes
+    /// [`resume_watermark`](PersistentStream::resume_watermark) `seed - 1`, as a
+    /// [`resume`](Self::resume) before the first commit returns.
     ///
-    /// A stream created with a seed above 0 reports `seed - 1` as its
-    /// [`resume_watermark`](PersistentStream::resume_watermark), and so does a
-    /// [`resume`](Self::resume) before the first record is committed, so
-    /// replaying the records above the watermark works the same either way.
-    ///
-    /// `seed` must be from 0 to 2^62, and only `build()` uses it: `build()` with
-    /// another value and `resume()` with any value fail with
-    /// [`ZerobusError::InvalidArgument`] before connecting. The last call wins.
+    /// `seed` must be from 0 to 2^62. Before connecting, `build()` and
+    /// [`validate`](Self::validate) fail with [`ZerobusError::InvalidArgument`]
+    /// for another value, and `resume()` for any value. The last call wins. A
+    /// server without seed support ignores the seed, and the stream then fails on
+    /// its first record.
     pub fn offset_id_seed(mut self, seed: OffsetId) -> Self {
         self.offset_id_seed = Some(seed);
         self
@@ -243,9 +240,22 @@ impl<'a> PersistentStreamBuilder<'a> {
 
     /// Validate that the builder has all required fields configured.
     ///
-    /// Returns `Ok(())` if table name, authentication, and format are set.
+    /// Returns `Ok(())` if table name, authentication, and format are set, and
+    /// an [`offset_id_seed`](Self::offset_id_seed), if set, is in range.
     pub fn validate(&self) -> ZerobusResult<()> {
-        self.inner.validate()
+        self.inner.validate()?;
+        self.validate_offset_id_seed()
+    }
+
+    fn validate_offset_id_seed(&self) -> ZerobusResult<()> {
+        match self.offset_id_seed {
+            Some(seed) if !(0..=MAX_OFFSET_ID_SEED).contains(&seed) => {
+                Err(ZerobusError::InvalidArgument(format!(
+                    "offset_id_seed must be from 0 to 2^62, got {seed}"
+                )))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Build and open a new persistent (Eos) stream.
@@ -256,13 +266,7 @@ impl<'a> PersistentStreamBuilder<'a> {
     ///
     /// Returns an error if table name, authentication, or format has not been set.
     pub async fn build(self) -> ZerobusResult<PersistentStream> {
-        if let Some(seed) = self.offset_id_seed {
-            if !(0..=MAX_OFFSET_ID_SEED).contains(&seed) {
-                return Err(ZerobusError::InvalidArgument(format!(
-                    "offset_id_seed must be from 0 to {MAX_OFFSET_ID_SEED}, got {seed}"
-                )));
-            }
-        }
+        self.validate_offset_id_seed()?;
         self.open(None).await
     }
 
@@ -367,6 +371,17 @@ mod offset_id_seed_tests {
     async fn out_of_range_seed_rejected_before_connecting() {
         let sdk = test_sdk();
         for seed in [-1, i64::MIN, (1 << 62) + 1, i64::MAX] {
+            let builder = || {
+                sdk.persistent_stream_builder()
+                    .table("t")
+                    .oauth("a", "b")
+                    .json()
+                    .offset_id_seed(seed)
+            };
+            assert_invalid_argument(
+                builder().validate(),
+                &format!("offset_id_seed must be from 0 to 2^62, got {seed}"),
+            );
             let result = sdk
                 .persistent_stream_builder()
                 .table("t")
@@ -377,7 +392,7 @@ mod offset_id_seed_tests {
                 .await;
             assert_invalid_argument(
                 result,
-                &format!("offset_id_seed must be from 0 to 4611686018427387904, got {seed}"),
+                &format!("offset_id_seed must be from 0 to 2^62, got {seed}"),
             );
         }
     }
