@@ -112,6 +112,16 @@
   With the defaults, 4 retries now wait 8–16 s in total instead of 8 s. A lost gRPC
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `RecoveryRetries`.
+- `ZerobusSdk` implements `IAsyncDisposable`. `DisposeAsync()` releases the native
+  handle the same way `Dispose()` does and returns a completed `ValueTask`. It is
+  safe to call more than once. After it, SDK calls throw `ObjectDisposedException`.
+  Use `await using` to dispose the SDK.
+- `IHeadersProvider` has a new `GetHeadersAsync(CancellationToken)` member with a
+  default implementation that returns `GetHeaders()`, so existing providers work
+  unchanged. Implement it to await I/O when you fetch headers. The native callback is
+  synchronous, so the native thread waits for the returned value either way. Bound
+  your own wait, for example with a timeout. An exception from either method is
+  handled the same way.
 
 ### Deprecations
 

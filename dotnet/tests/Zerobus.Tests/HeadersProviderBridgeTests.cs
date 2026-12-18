@@ -351,4 +351,77 @@ public class HeadersProviderBridgeTests
             NativeMethods.FreeErrorMessage(expected);
         }
     }
+
+    // Completes after a yield, so the bridge takes the pending (AsTask) path.
+    private sealed class DelayedAsyncProvider : IHeadersProvider
+    {
+        public IDictionary<string, string> GetHeaders() =>
+            throw new InvalidOperationException("GetHeaders must not be called when GetHeadersAsync is overridden.");
+
+        public async ValueTask<IDictionary<string, string>> GetHeadersAsync(CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(50, cancellationToken);
+            return new Dictionary<string, string> { ["authorization"] = "Bearer async" };
+        }
+    }
+
+    private sealed class DelayedThrowingAsyncProvider : IHeadersProvider
+    {
+        private readonly Exception _exception;
+
+        public DelayedThrowingAsyncProvider(Exception exception) => _exception = exception;
+
+        public IDictionary<string, string> GetHeaders() =>
+            throw new InvalidOperationException("GetHeaders must not be called when GetHeadersAsync is overridden.");
+
+        public async ValueTask<IDictionary<string, string>> GetHeadersAsync(CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            throw _exception;
+        }
+    }
+
+    [Test]
+    public void NativeCallback_AsyncProvider_BlocksUntilHeadersReady()
+    {
+        var bridge = new HeadersProviderBridge(new DelayedAsyncProvider());
+        var result = default(CHeaders);
+        try
+        {
+            result = InvokeCallback(bridge);
+
+            Assert.That(result.ErrorMessage, Is.EqualTo(IntPtr.Zero));
+            Assert.That(result.Count, Is.EqualTo((nuint)1));
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(ref result);
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void NativeCallback_AsyncException_ReturnsSameMessageAsSync(bool retryable)
+    {
+        var exception = retryable
+            ? new ZerobusException("boom", isRetryable: true)
+            : (Exception)new InvalidOperationException("boom");
+        var syncResult = default(CHeaders);
+        var asyncResult = default(CHeaders);
+        try
+        {
+            syncResult = InvokeCallback(exception);
+            asyncResult = InvokeCallback(new HeadersProviderBridge(new DelayedThrowingAsyncProvider(exception)));
+
+            Assert.That(asyncResult.Headers, Is.EqualTo(IntPtr.Zero));
+            Assert.That(asyncResult.ErrorMessage, Is.Not.EqualTo(IntPtr.Zero));
+            Assert.That(Marshal.PtrToStringUTF8(asyncResult.ErrorMessage),
+                Is.EqualTo(Marshal.PtrToStringUTF8(syncResult.ErrorMessage)));
+        }
+        finally
+        {
+            NativeMethods.FreeHeaders(ref syncResult);
+            NativeMethods.FreeHeaders(ref asyncResult);
+        }
+    }
 }

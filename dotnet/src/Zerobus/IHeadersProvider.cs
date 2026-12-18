@@ -7,11 +7,11 @@ namespace Databricks.Zerobus;
 /// </summary>
 /// <remarks>
 /// Lifetime: the SDK owns the provider for the stream's lifetime and releases it
-/// only after any in-flight <see cref="GetHeaders"/> call (including one during
-/// connection recovery) has returned, so you do not need to keep your own
-/// reference alive past stream creation. <see cref="GetHeaders"/> may be invoked
-/// from an internal SDK worker thread, not the thread that created the stream, so
-/// implementations must be safe to call from any thread.
+/// only after any in-flight <see cref="GetHeaders"/> or <see cref="GetHeadersAsync"/>
+/// call (including one during connection recovery) has returned, so you do not need
+/// to keep your own reference alive past stream creation. The SDK may invoke these
+/// methods from an internal native thread, not the thread that created the stream,
+/// so implementations must be safe to call from any thread.
 /// <para>
 /// Errors: an exception from <see cref="GetHeaders"/> is permanent by default and
 /// fails the stream. To report a temporary failure, throw a
@@ -47,4 +47,29 @@ public interface IHeadersProvider
     /// </exception>
     /// <exception cref="Exception">Any other exception is a permanent failure.</exception>
     IDictionary<string, string> GetHeaders();
+
+    /// <summary>
+    /// Asynchronous form of <see cref="GetHeaders"/>. The SDK calls this method, not
+    /// <see cref="GetHeaders"/>, when authentication is needed, and the native thread
+    /// waits for the returned value either way: the native callback is synchronous
+    /// and blocks until the headers are ready. Implement this method to await I/O.
+    /// The SDK does not pass a cancellation token from native code, so bound your own
+    /// wait, for example with a timeout on each request.
+    /// </summary>
+    /// <param name="cancellationToken">
+    /// A token for the implementation to observe. The SDK passes <see cref="CancellationToken.None"/>.
+    /// </param>
+    /// <returns>A value task that completes with the headers to use.</returns>
+    /// <remarks>
+    /// The default implementation returns the result of <see cref="GetHeaders"/> as a
+    /// completed value task, so a provider that implements only <see cref="GetHeaders"/>
+    /// needs no change. An exception from this method, or from the task it returns, is
+    /// handled as one from <see cref="GetHeaders"/>: see its errors section.
+    /// </remarks>
+    /// <exception cref="ZerobusException">
+    /// With <see cref="ZerobusException.IsRetryable"/> true, a temporary failure that may be retried.
+    /// </exception>
+    /// <exception cref="Exception">Any other exception is a permanent failure.</exception>
+    ValueTask<IDictionary<string, string>> GetHeadersAsync(CancellationToken cancellationToken = default)
+        => new(GetHeaders());
 }

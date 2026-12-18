@@ -93,6 +93,19 @@ using var sdk = ZerobusSdk.CreateBuilder()
     .Build();
 ```
 
+Dispose the SDK when you are done with it. `await using` calls `DisposeAsync()`, which
+frees the same native handle as `Dispose()`. Do not dispose the SDK while other SDK calls
+are running. An async create counts as returned when the method returns its task: a create
+still pending at disposal completes as usual. Streams created before disposal keep working.
+A new stream, or `RecreateStream`, after disposal throws `ObjectDisposedException`.
+
+```csharp
+await using var sdk = ZerobusSdk.CreateBuilder()
+    .Endpoint(serverEndpoint)
+    .UnityCatalogUrl(workspaceUrl)
+    .Build();
+```
+
 `ConnectionPerStream` applies to JSON/protobuf streams.
 
 HTTP/2 multiplexes logical streams over one TCP connection. On high-throughput
@@ -593,6 +606,34 @@ To report a temporary failure, throw `ZerobusException` with
 attempts remain (`RecoveryRetries`). When recovery is off or retries are spent,
 `RawMessage` is `Token fetch failed: Headers provider error: <msg>`
 (retryable), not `Invalid argument: Headers provider error: <msg>.`.
+
+To await I/O when you fetch headers, override `GetHeadersAsync`. The SDK calls it
+instead of `GetHeaders()`. The native thread waits for the result either way. The SDK
+does not pass a cancellation token from native code, so bound your own wait, for
+example with a timeout on the `HttpClient`. A provider that implements only
+`GetHeaders()` needs no change.
+
+```csharp
+public class AsyncHeadersProvider : IHeadersProvider
+{
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10) };
+
+    // Not called by the SDK when GetHeadersAsync is overridden.
+    public IDictionary<string, string> GetHeaders() =>
+        throw new NotSupportedException("The SDK calls GetHeadersAsync.");
+
+    public async ValueTask<IDictionary<string, string>> GetHeadersAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var token = await _http.GetStringAsync("https://token.example.com/token", cancellationToken);
+        return new Dictionary<string, string>
+        {
+            ["authorization"] = "Bearer " + token,
+            ["x-databricks-zerobus-table-name"] = "catalog.schema.table",
+        };
+    }
+}
+```
 
 ### `StreamAuth`
 

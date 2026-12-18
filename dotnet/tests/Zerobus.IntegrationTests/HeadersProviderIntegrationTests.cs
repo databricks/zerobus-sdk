@@ -75,4 +75,51 @@ public class HeadersProviderIntegrationTests : IntegrationTestBase
         Assert.That(observedHeaders.TryGetValue("authorization", out var authHeader), Is.True);
         Assert.That(authHeader, Is.EqualTo("Bearer callback_token"));
     }
+
+    [Test]
+    public async Task CreateStream_AsyncOnlyProvider_UsesGetHeadersAsync()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("test_stream_async_headers"),
+        ]);
+
+        var provider = new AsyncHeadersProvider();
+        using var sdk = CreateDefaultSdk(fixture);
+        var options = StreamConfigurationOptions.Default with { Recovery = false };
+
+        await using var stream = await sdk.CreateStreamAsync(CreateTableProperties(), StreamAuth.Headers(provider), options);
+
+        Assert.That(provider.AsyncCallCount, Is.GreaterThan(0));
+
+        var observedHeaders = fixture.MockServer.GetLastRequestHeaders(TestTableName);
+        Assert.That(observedHeaders, Does.ContainKey("x-test-async-header").WithValue("headers-async-path"));
+        Assert.That(observedHeaders, Does.ContainKey("authorization").WithValue("Bearer async_token"));
+    }
+
+    [Test]
+    public async Task CreateStream_AsyncHeadersProviderThrows_SurfacesAsZerobusException()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        using var sdk = CreateDefaultSdk(fixture);
+        var auth = StreamAuth.Headers(new ThrowingAsyncHeadersProvider("headers boom"));
+
+        var ex = Assert.Throws<ZerobusException>(() =>
+            sdk.CreateStream(CreateTableProperties(), auth, StreamConfigurationOptions.Default with { Recovery = false }));
+
+        Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.RawMessage, Does.Contain("headers boom"));
+    }
+}
+
+/// <summary>Headers provider whose async method throws. The sync method is never called.</summary>
+internal sealed class ThrowingAsyncHeadersProvider(string message) : IHeadersProvider
+{
+    public IDictionary<string, string> GetHeaders() =>
+        throw new InvalidOperationException("GetHeaders must not be called when GetHeadersAsync is overridden.");
+
+    public ValueTask<IDictionary<string, string>> GetHeadersAsync(CancellationToken cancellationToken = default) =>
+        ValueTask.FromException<IDictionary<string, string>>(new InvalidOperationException(message));
 }
