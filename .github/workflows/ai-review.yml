@@ -1,0 +1,181 @@
+name: AI PR Review
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        type: string
+        required: true
+      full_review:
+        description: Review all files again
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  authorize:
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'workflow_dispatch' ||
+       (vars.AI_REVIEW_ENABLED == 'true' &&
+        ((github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
+         (github.event.issue.pull_request && contains(github.event.comment.body, '/review')))))
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.access.outputs.pr }}
+      action: ${{ steps.access.outputs.action }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/ai-review
+      - name: Authorize the review request
+        id: access
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/ai-review/authorize.py
+
+  review:
+    needs: authorize
+    if: >-
+      needs.authorize.outputs.pr != '' &&
+      (github.event_name == 'workflow_dispatch' || vars.AI_REVIEW_ENABLED == 'true')
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
+    concurrency:
+      group: zerobus-ai-review-${{ needs.authorize.outputs.pr }}
+      cancel-in-progress: ${{ needs.authorize.outputs.action == 'stop' && github.run_attempt == '1' }}
+    environment: ai-review
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write # JFrog dependency installation
+    env:
+      AI_REVIEW_CLAUDE_MODEL: ${{ vars.AI_REVIEW_CLAUDE_MODEL }}
+      AI_REVIEW_CODEX_MODEL: ${{ vars.AI_REVIEW_CODEX_MODEL }}
+      PR_NUMBER: ${{ needs.authorize.outputs.pr }}
+      REVIEW_ACTION: ${{ needs.authorize.outputs.action }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          # Keep the checkout on trusted code. The engine reads PR commits as data.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      # A rerun can reuse the first job. Recheck permissions after waiting in the queue.
+      - name: Confirm access and check for a pause
+        id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/ai-review/authorize.py --start
+
+      - name: Check configuration
+        if: steps.request.outputs.run == 'true'
+        id: config
+        env:
+          ENGINE_PATH: ${{ secrets.AI_REVIEW_BUNDLE_PATH }}
+          ENGINE_SHA256: ${{ secrets.AI_REVIEW_BUNDLE_SHA256 }}
+          GATEWAY_BASE_URL: ${{ secrets.GATEWAY_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+        run: |
+          if [[ -z "$ENGINE_PATH" || -z "$ENGINE_SHA256" ||
+                -z "$GATEWAY_BASE_URL" || -z "$LLM_API_KEY" ||
+                -z "$AI_REVIEW_CLAUDE_MODEL" || -z "$AI_REVIEW_CODEX_MODEL" ]]; then
+            echo "::notice::AI review is inactive because its configuration is incomplete."
+          else
+            echo "REVIEW_DIR=$(mktemp -d "$RUNNER_TEMP/zerobus-review.XXXXXXXX")" >> "$GITHUB_ENV"
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        if: steps.config.outputs.configured == 'true'
+        with:
+          python-version: '3.12'
+
+      - name: Authenticate to the package registry
+        if: steps.config.outputs.configured == 'true'
+        run: bash .github/scripts/jfrog-oidc-token.sh
+
+      # Keep private engine diagnostics, PR data and model output out of the workflow log.
+      - name: Install pinned review engine
+        if: steps.config.outputs.configured == 'true'
+        env:
+          ENGINE_PATH: ${{ secrets.AI_REVIEW_BUNDLE_PATH }}
+          ENGINE_SHA256: ${{ secrets.AI_REVIEW_BUNDLE_SHA256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          curl --fail --silent --max-time 60 --retry 2 \
+            -H "Authorization: Bearer $JFROG_ACCESS_TOKEN" \
+            "https://databricks.jfrog.io/artifactory/$ENGINE_PATH" -o "$REVIEW_DIR/engine.tar.gz"
+          python .github/ai-review/run_review.py install 2>"$REVIEW_DIR/install.log"
+
+      - name: Collect PR and review history
+        if: steps.config.outputs.configured == 'true'
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JFROG_ACCESS_TOKEN: ''
+        run: python .github/ai-review/run_review.py prepare >"$REVIEW_DIR/prepare.log" 2>&1
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.scope.outputs.review == 'true'
+        with:
+          node-version: '24'
+
+      - name: Install pinned Omnigent, Claude and Codex
+        if: steps.scope.outputs.review == 'true'
+        working-directory: .github/ai-review
+        run: |
+          set -euo pipefail
+          umask 077
+          python -m venv "$REVIEW_DIR/venv"
+          export PIP_INDEX_URL="https://gha-service-account:${JFROG_ACCESS_TOKEN}@databricks.jfrog.io/artifactory/api/pypi/db-pypi/simple"
+          "$REVIEW_DIR/venv/bin/pip" install --require-hashes -r requirements-build.txt
+          "$REVIEW_DIR/venv/bin/pip" install --require-hashes --no-build-isolation -r requirements.txt
+          export NPM_CONFIG_USERCONFIG="$REVIEW_DIR/npmrc"
+          cat > "$NPM_CONFIG_USERCONFIG" <<'EOF'
+          registry=https://databricks.jfrog.io/artifactory/api/npm/db-npm/
+          //databricks.jfrog.io/artifactory/api/npm/db-npm/:_authToken=${JFROG_ACCESS_TOKEN}
+          EOF
+          cp package*.json "$REVIEW_DIR/"
+          npm ci --prefix "$REVIEW_DIR" --no-audit --no-fund
+          echo "$REVIEW_DIR/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: Review and verify findings
+        id: result
+        if: steps.scope.outputs.review == 'true'
+        env:
+          GATEWAY_BASE_URL: ${{ secrets.GATEWAY_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          JFROG_ACCESS_TOKEN: ''
+        run: |
+          "$REVIEW_DIR/venv/bin/python" .github/ai-review/run_review.py review >"$REVIEW_DIR/review.log" 2>&1
+
+      - name: Publish review on the reviewed commit
+        if: steps.result.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JFROG_ACCESS_TOKEN: ''
+        run: python .github/ai-review/run_review.py publish >"$REVIEW_DIR/publish.log" 2>&1
+
+      - name: Remove temporary review files
+        if: always() && env.REVIEW_DIR != ''
+        run: rm -rf -- "$REVIEW_DIR"
