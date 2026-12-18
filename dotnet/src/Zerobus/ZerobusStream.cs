@@ -94,14 +94,25 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(ptr => NativeInterop.StreamIngestJsonRecord(ptr, payload));
     }
 
-    /// <inheritdoc cref="IngestRecord(string)" path="/*[not(self::exception)]"/>
+    /// <inheritdoc cref="IngestRecord(string)" path="/*[not(self::exception or self::param)]"/>
+    /// <param name="payload">The JSON record payload.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
-    public Task<long> IngestRecordAsync(string payload)
+    /// <exception cref="OperationCanceledException">
+    /// The wait was canceled; the native operation continues. The record is not removed
+    /// from the queue and may still become durable.
+    /// </exception>
+    public Task<long> IngestRecordAsync(string payload, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        return WithReadLockAsync(ptr => NativeInterop.StreamIngestJsonRecordAsync(ptr, payload));
+        ThrowIfDisposed();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<long>(cancellationToken);
+        return WithCancellation(
+            WithReadLockAsync(ptr => NativeInterop.StreamIngestJsonRecordAsync(ptr, payload)),
+            cancellationToken);
     }
 
     /// <inheritdoc cref="IngestRecord(string)"/>
@@ -111,14 +122,25 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(ptr => NativeInterop.StreamIngestProtoRecord(ptr, payload));
     }
 
-    /// <inheritdoc cref="IngestRecord(byte[])" path="/*[not(self::exception)]"/>
+    /// <inheritdoc cref="IngestRecord(byte[])" path="/*[not(self::exception or self::param)]"/>
+    /// <param name="payload">The protobuf record payload.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
-    public Task<long> IngestRecordAsync(byte[] payload)
+    /// <exception cref="OperationCanceledException">
+    /// The wait was canceled; the native operation continues. The record is not removed
+    /// from the queue and may still become durable.
+    /// </exception>
+    public Task<long> IngestRecordAsync(byte[] payload, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        return WithReadLockAsync(ptr => NativeInterop.StreamIngestProtoRecordAsync(ptr, payload));
+        ThrowIfDisposed();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<long>(cancellationToken);
+        return WithCancellation(
+            WithReadLockAsync(ptr => NativeInterop.StreamIngestProtoRecordAsync(ptr, payload)),
+            cancellationToken);
     }
 
     /// <inheritdoc cref="IngestRecord(string)"/>
@@ -159,14 +181,25 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(ptr => NativeInterop.StreamIngestJsonRecords(ptr, records));
     }
 
-    /// <inheritdoc cref="IngestRecords(string[])" path="/*[not(self::exception)]"/>
+    /// <inheritdoc cref="IngestRecords(string[])" path="/*[not(self::exception or self::param)]"/>
+    /// <param name="records">The JSON record strings to ingest.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">The batch or a record in it is null; thrown at the call.</exception>
-    public Task<long?> IngestRecordsAsync(string[] records)
+    /// <exception cref="OperationCanceledException">
+    /// The wait was canceled; the native operation continues. The records are not removed
+    /// from the queue and may still become durable.
+    /// </exception>
+    public Task<long?> IngestRecordsAsync(string[] records, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(records);
-        return WithReadLockAsync(ptr => NativeInterop.StreamIngestJsonRecordsAsync(ptr, records));
+        ThrowIfDisposed();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<long?>(cancellationToken);
+        return WithCancellation(
+            WithReadLockAsync(ptr => NativeInterop.StreamIngestJsonRecordsAsync(ptr, records)),
+            cancellationToken);
     }
 
     /// <summary>
@@ -187,14 +220,25 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(ptr => NativeInterop.StreamIngestProtoRecords(ptr, records));
     }
 
-    /// <inheritdoc cref="IngestRecords(byte[][])" path="/*[not(self::exception)]"/>
+    /// <inheritdoc cref="IngestRecords(byte[][])" path="/*[not(self::exception or self::param)]"/>
+    /// <param name="records">The protobuf record byte arrays to ingest.</param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">The batch or a record in it is null; thrown at the call.</exception>
-    public Task<long?> IngestRecordsAsync(byte[][] records)
+    /// <exception cref="OperationCanceledException">
+    /// The wait was canceled; the native operation continues. The records are not removed
+    /// from the queue and may still become durable.
+    /// </exception>
+    public Task<long?> IngestRecordsAsync(byte[][] records, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(records);
-        return WithReadLockAsync(ptr => NativeInterop.StreamIngestProtoRecordsAsync(ptr, records));
+        ThrowIfDisposed();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<long?>(cancellationToken);
+        return WithCancellation(
+            WithReadLockAsync(ptr => NativeInterop.StreamIngestProtoRecordsAsync(ptr, records)),
+            cancellationToken);
     }
 
     // ── Acknowledgment / flush ───────────────────────────────────────────
@@ -220,12 +264,23 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         WithReadLock(ptr => NativeInterop.StreamWaitForOffset(ptr, offset));
     }
 
-    /// <inheritdoc cref="WaitForOffset(long)" path="/*[not(self::exception)]"/>
+    /// <inheritdoc cref="WaitForOffset(long)" path="/*[not(self::exception or self::param)]"/>
+    /// <param name="offset">
+    /// The offset to wait for, as returned by <see cref="IngestRecord(string)"/> or
+    /// <see cref="IngestRecords(string[])"/>.
+    /// </param>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
-    public Task WaitForOffsetAsync(long offset)
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
+    public Task WaitForOffsetAsync(long offset, CancellationToken cancellationToken = default)
     {
-        return WithReadLockAsync(ptr => NativeInterop.StreamWaitForOffsetAsync(ptr, offset));
+        ThrowIfDisposed();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled(cancellationToken);
+        return WithCancellation(
+            WithReadLockAsync(ptr => NativeInterop.StreamWaitForOffsetAsync(ptr, offset)),
+            cancellationToken);
     }
 
     /// <summary>
@@ -255,9 +310,16 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <inheritdoc cref="Flush" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
-    public Task FlushAsync()
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
+    public Task FlushAsync(CancellationToken cancellationToken = default)
     {
-        return WithReadLockAsync(NativeInterop.StreamFlushAsync);
+        ThrowIfDisposed();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled(cancellationToken);
+        return WithCancellation(
+            WithReadLockAsync(NativeInterop.StreamFlushAsync),
+            cancellationToken);
     }
 
     // ── Unacknowledged records ───────────────────────────────────────────
@@ -305,9 +367,16 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <inheritdoc cref="GetUnackedRecords" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
-    public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync()
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
+    public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default)
     {
-        return WithReadLockAsync(NativeInterop.StreamGetUnackedRecordsAsync);
+        ThrowIfDisposed();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<ReadOnlyMemory<byte>[]>(cancellationToken);
+        return WithCancellation(
+            WithReadLockAsync(NativeInterop.StreamGetUnackedRecordsAsync),
+            cancellationToken);
     }
 
     // ── Close / Dispose ──────────────────────────────────────────────────
@@ -337,14 +406,21 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// <inheritdoc cref="Close" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
-    public Task CloseAsync()
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
+    public Task CloseAsync(CancellationToken cancellationToken = default)
     {
+        ThrowIfDisposed();
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled(cancellationToken);
         return WithWriteLockAsync(
             ptr =>
             {
                 if (NativeMethods.StreamIsClosed(ptr))
                     return Task.CompletedTask;
-                return NativeInterop.StreamCloseAsync(ptr);
+                return WithCancellation(
+                    NativeInterop.StreamCloseAsync(ptr),
+                    cancellationToken);
             });
     }
 
@@ -480,6 +556,32 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         var ptr = _ptr;
         ObjectDisposedException.ThrowIf(ptr == IntPtr.Zero, this);
         return ptr;
+    }
+
+    /// <summary>
+    /// State validation that runs before the cancellation check, so a disposed
+    /// stream reports <see cref="ObjectDisposedException"/> at the call even when
+    /// the caller passes an already-canceled token. The checks under the locks
+    /// remain authoritative; this is an ordering guarantee only.
+    /// </summary>
+    private void ThrowIfDisposed()
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+    }
+
+    /// <summary>
+    /// Returns the task as-is when the token cannot cancel (the default hot path,
+    /// zero extra allocation), or a wait that cancels with the token. The FFI has
+    /// no cancel of native work, so cancellation stops the wait only.
+    /// </summary>
+    private static Task<T> WithCancellation<T>(Task<T> task, CancellationToken cancellationToken)
+    {
+        return cancellationToken.CanBeCanceled ? task.WaitAsync(cancellationToken) : task;
+    }
+
+    private static Task WithCancellation(Task task, CancellationToken cancellationToken)
+    {
+        return cancellationToken.CanBeCanceled ? task.WaitAsync(cancellationToken) : task;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

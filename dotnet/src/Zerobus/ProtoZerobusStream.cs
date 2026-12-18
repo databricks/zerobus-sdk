@@ -16,13 +16,17 @@ public sealed class ProtoZerobusStream : TypedZerobusStream
         return InnerStream.IngestRecord(payload);
     }
 
-    /// <inheritdoc cref="ZerobusStream.IngestRecordAsync(byte[])" path="/*[not(self::exception)]"/>
+    /// <inheritdoc cref="ZerobusStream.IngestRecordAsync(byte[], CancellationToken)" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
-    public Task<long> IngestRecordAsync(byte[] payload)
+    /// <exception cref="OperationCanceledException">
+    /// The wait was canceled; the native operation continues. The record is not removed
+    /// from the queue and may still become durable.
+    /// </exception>
+    public Task<long> IngestRecordAsync(byte[] payload, CancellationToken cancellationToken = default)
     {
-        return InnerStream.IngestRecordAsync(payload);
+        return InnerStream.IngestRecordAsync(payload, cancellationToken);
     }
 
     /// <inheritdoc cref="ZerobusStream.IngestRecord(ReadOnlySpan{byte})"/>
@@ -37,13 +41,17 @@ public sealed class ProtoZerobusStream : TypedZerobusStream
         return InnerStream.IngestRecords(records);
     }
 
-    /// <inheritdoc cref="ZerobusStream.IngestRecordsAsync(byte[][])" path="/*[not(self::exception)]"/>
+    /// <inheritdoc cref="ZerobusStream.IngestRecordsAsync(byte[][], CancellationToken)" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">The batch or a record in it is null; thrown at the call.</exception>
-    public Task<long?> IngestRecordsAsync(byte[][] records)
+    /// <exception cref="OperationCanceledException">
+    /// The wait was canceled; the native operation continues. The records are not removed
+    /// from the queue and may still become durable.
+    /// </exception>
+    public Task<long?> IngestRecordsAsync(byte[][] records, CancellationToken cancellationToken = default)
     {
-        return InnerStream.IngestRecordsAsync(records);
+        return InnerStream.IngestRecordsAsync(records, cancellationToken);
     }
 
     /// <summary>
@@ -75,8 +83,10 @@ public sealed class ProtoZerobusStream : TypedZerobusStream
     /// </returns>
     /// <exception cref="ZerobusException">Thrown if retrieval fails. The returned task reports this error.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed. Thrown at the call.</exception>
-    public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync()
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
+    public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default)
     {
-        return InnerStream.GetUnackedRecordsAsync();
+        return InnerStream.GetUnackedRecordsAsync(cancellationToken);
     }
 }

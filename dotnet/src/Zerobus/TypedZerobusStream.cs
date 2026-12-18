@@ -29,9 +29,10 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
     /// <inheritdoc cref="ZerobusStream.WaitForOffsetAsync" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
-    public Task WaitForOffsetAsync(long offset)
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
+    public Task WaitForOffsetAsync(long offset, CancellationToken cancellationToken = default)
     {
-        return _innerStream.WaitForOffsetAsync(offset);
+        return _innerStream.WaitForOffsetAsync(offset, cancellationToken);
     }
 
     /// <inheritdoc cref="ZerobusStream.Flush"/>
@@ -43,9 +44,10 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
     /// <inheritdoc cref="ZerobusStream.FlushAsync" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
-    public Task FlushAsync()
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
+    public Task FlushAsync(CancellationToken cancellationToken = default)
     {
-        return _innerStream.FlushAsync();
+        return _innerStream.FlushAsync(cancellationToken);
     }
 
     /// <inheritdoc cref="ZerobusStream.Close"/>
@@ -57,9 +59,10 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
     /// <inheritdoc cref="ZerobusStream.CloseAsync" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
-    public Task CloseAsync()
+    /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
+    public Task CloseAsync(CancellationToken cancellationToken = default)
     {
-        return _innerStream.CloseAsync();
+        return _innerStream.CloseAsync(cancellationToken);
     }
 
     /// <inheritdoc />
