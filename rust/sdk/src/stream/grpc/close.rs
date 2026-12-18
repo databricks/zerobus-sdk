@@ -246,13 +246,13 @@ mod tests {
     #[cfg(feature = "test-hooks")]
     #[tokio::test]
     async fn ingest_in_closed_before_published_window_reads_terminal_cause() {
-        use crate::stream::grpc::supervisor::{FailPublishBarrier, FailPublishGate};
+        use crate::stream::grpc::supervisor::{PauseBarrier, PauseGate};
 
         let (stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
 
         let reached = Arc::new(tokio::sync::Notify::new());
         let proceed = Arc::new(tokio::sync::Notify::new());
-        let gate: FailPublishGate = Arc::new(Mutex::new(Some(FailPublishBarrier {
+        let gate: PauseGate = Arc::new(Mutex::new(Some(PauseBarrier {
             reached: Arc::clone(&reached),
             proceed: Arc::clone(&proceed),
         })));
@@ -310,6 +310,99 @@ mod tests {
             &*stream.server_error_rx.borrow(),
             Some(ZerobusError::InvalidArgument(_))
         ));
+    }
+
+    // `published_error` (the `recreate_stream` replay guard) must return the stored
+    // terminal cause, not a later retryable write on the watch, so it agrees with
+    // the ingest path.
+    #[tokio::test]
+    async fn published_error_prefers_terminal_cause_over_watch() {
+        let (stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+
+        stream
+            .terminal_error
+            .set(ZerobusError::InvalidArgument("terminal".into()))
+            .unwrap();
+        stream.is_closed.store(true, Ordering::Release);
+        stream.terminal_token.cancel();
+        // A late retryable error lands on the watch after the cause was published.
+        error_tx
+            .send(Some(ZerobusError::StreamClosedError(
+                GrpcStatus::unavailable("late retryable"),
+            )))
+            .unwrap();
+
+        let error = stream
+            .published_error()
+            .await
+            .expect("closed stream has a cause");
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(&error, ZerobusError::InvalidArgument(_)),
+            "expected the stored terminal cause, got {error:?}"
+        );
+    }
+
+    // `wait_for_offset`/`flush` must fail with the stored terminal cause, not a later
+    // retryable write on the watch, so they agree with `published_error` and ingest.
+    #[tokio::test]
+    async fn wait_for_offset_prefers_terminal_cause_over_watch() {
+        let (stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+
+        stream
+            .terminal_error
+            .set(ZerobusError::InvalidArgument("terminal".into()))
+            .unwrap();
+        stream.is_closed.store(true, Ordering::Release);
+        stream.terminal_token.cancel();
+        // A late retryable error lands on the watch after the cause was published.
+        error_tx
+            .send(Some(ZerobusError::StreamClosedError(
+                GrpcStatus::unavailable("late retryable"),
+            )))
+            .unwrap();
+
+        // Nothing is acked, so the wait reaches the closed branch.
+        let error = stream.wait_for_offset(1).await.unwrap_err();
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(&error, ZerobusError::InvalidArgument(_)),
+            "expected the stored terminal cause, got {error:?}"
+        );
+    }
+
+    // An ack that lands just before a terminal failure must not be reported as a failed
+    // wait: the record is durable, and a caller that resends on the error would duplicate it.
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_offset_returns_ok_when_ack_lands_before_failure() {
+        let (stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        let offset = stream
+            .ingest_record_offset(b"record".to_vec())
+            .await
+            .unwrap();
+
+        // The wait observes closure with a stale watermark, so it enters the closed branch
+        // and parks on terminal_token before the ack's watermark is visible.
+        stream.is_closed.store(true, Ordering::Relaxed);
+        let wait = stream.wait_for_offset(offset);
+        tokio::pin!(wait);
+        assert!(tokio::time::timeout(Duration::from_millis(20), &mut wait)
+            .await
+            .is_err());
+
+        // apply_ack publishes the watermark under oneshot_map, then fail_stream publishes the
+        // cause and cancels the token. Once the token is cancelled the ack is visible, so the
+        // wait must return Ok rather than the (here non-retryable) terminal cause.
+        stream
+            .logical_last_received_offset_id_tx
+            .send(Some(offset))
+            .unwrap();
+        error_tx
+            .send(Some(ZerobusError::InvalidArgument("terminal".into())))
+            .unwrap();
+        stream.terminal_token.cancel();
+
+        wait.await.expect("an acked offset must not fail the wait");
     }
 
     #[tokio::test]

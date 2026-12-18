@@ -47,6 +47,7 @@ Small patches and bug fixes don't need prior communication.
    - Provide a clear description of changes
    - Reference any related issues
    - Ensure all CI checks pass
+   - For a pull request from a branch in this repository, CI doesn't run while it's a draft. Mark it ready for review to run CI. Pull requests from forks get CI as described below.
 
 ### CI for pull requests from forks
 
@@ -64,6 +65,16 @@ If the pull request changes `.github/workflows/`, automation cannot copy it. Do 
 contributor's workflow changes in this repository, because same-repository runs can read repository
 secrets. Ask the contributor to split out the workflow change, or recreate it on a maintainer branch
 after review.
+
+### Automated review
+
+Members of the Zerobus team can ask for an automated review of any pull request. Write a comment with one of these commands on a line of its own:
+
+- `/review` runs the next round: a first review, or a follow-up that checks the changes since the last round and answers replies on its threads.
+- `/review full` reviews the whole pull request again.
+- `/review stop` stops the automated review on the pull request until the next `/review`.
+
+The comment gets an 👀 reaction once the review is queued. Each review opens with a quote saying it is automated. When it can't approve because of something only the author can fix, such as merge conflicts or failing CI, the review says what to fix. When it waits for a maintainer before posting, a comment on the pull request says so, and you can ping them if it's urgent. Commands from anyone outside the team get one short reply and start nothing. Requesting a review from a team member still works as well.
 
 ## Signed Commits
 
