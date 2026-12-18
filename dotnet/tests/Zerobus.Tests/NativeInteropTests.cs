@@ -148,6 +148,14 @@ public class NativeInteropTests
         Assert.That(converted.RecordType, Is.EqualTo(nativeDefaults.RecordType));
         Assert.That(converted.HasStreamPausedMaxWaitTimeMs, Is.EqualTo(nativeDefaults.HasStreamPausedMaxWaitTimeMs));
         Assert.That(converted.StreamPausedMaxWaitTimeMs, Is.EqualTo(nativeDefaults.StreamPausedMaxWaitTimeMs));
+        Assert.That(converted.StructSize, Is.EqualTo(nativeDefaults.StructSize));
+        Assert.That(converted.CallbackMaxWaitTimeMs, Is.EqualTo(nativeDefaults.CallbackMaxWaitTimeMs));
+        Assert.That(converted.HasCallbackMaxWaitTimeMs, Is.EqualTo(nativeDefaults.HasCallbackMaxWaitTimeMs));
+        Assert.That(converted.AckOnAck, Is.EqualTo(nativeDefaults.AckOnAck));
+        Assert.That(converted.AckOnError, Is.EqualTo(nativeDefaults.AckOnError));
+        Assert.That(converted.AckUserData, Is.EqualTo(nativeDefaults.AckUserData));
+        Assert.That(converted.HasMaxIngestPayloadBytes, Is.EqualTo(nativeDefaults.HasMaxIngestPayloadBytes));
+        Assert.That(converted.MaxIngestPayloadBytes, Is.EqualTo(nativeDefaults.MaxIngestPayloadBytes));
         // These were the managed default values before the TimeSpan migration.
         Assert.That(converted.MaxInflightRequests, Is.EqualTo(1_000_000UL));
         Assert.That(converted.RecoveryTimeoutMs, Is.EqualTo(15_000UL));
