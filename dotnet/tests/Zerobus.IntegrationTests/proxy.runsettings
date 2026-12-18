@@ -1,0 +1,10 @@
+<RunSettings>
+  <RunConfiguration>
+    <!-- Set before the native library loads. Managed environment changes may not
+         reach Rust's getenv on Unix. All mock services listen on 127.0.0.1. -->
+    <EnvironmentVariables>
+      <grpc_proxy>http://invalid proxy</grpc_proxy>
+      <no_grpc_proxy>127.0.0.1</no_grpc_proxy>
+    </EnvironmentVariables>
+  </RunConfiguration>
+</RunSettings>

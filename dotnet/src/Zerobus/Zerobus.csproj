@@ -5,7 +5,7 @@
     <RootNamespace>Databricks.Zerobus</RootNamespace>
     <AssemblyName>Databricks.Zerobus</AssemblyName>
     <PackageId>Databricks.Zerobus.Ingest.Sdk</PackageId>
-    <Version>0.1.0</Version>
+    <Version>1.0.0</Version>
     <Authors>Databricks</Authors>
     <Company>Databricks</Company>
     <Description>High-performance .NET SDK for streaming data ingestion into Databricks Delta tables
@@ -45,85 +45,22 @@
     <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="All" />
   </ItemGroup>
 
-  <!--
-    Automatically build the native zerobus_ffi shared library before compiling.
-    This invokes dotnet/build_native.sh which runs cargo build and places the
-    .dylib / .so / .dll in the runtimes/<RID>/native/ directory.
-    Skip with:  dotnet build -p:SkipNativeBuild=true
-  -->
-  <!--
-    Only run for the first TFM to avoid duplicate cargo builds.
-  -->
+  <!-- A project reference can request either framework directly on a clean checkout. -->
   <Target Name="BuildNativeLibrary"
-    BeforeTargets="Build"
-    Condition="'$(SkipNativeBuild)' != 'true' AND '$(TargetFramework)' == 'net8.0'">
-    <Exec Command="bash &quot;$(MSBuildThisFileDirectory)../../build_native.sh&quot;"
-      ConsoleToMSBuild="true"
-      StandardOutputImportance="high" />
+    BeforeTargets="PrepareForBuild"
+    Condition="'$(SkipNativeBuild)' != 'true' and '$(DesignTimeBuild)' != 'true'">
+    <Exec Command="bash &quot;$(MSBuildThisFileDirectory)../../build_native.sh&quot;" />
   </Target>
 
-  <!--
-    Native library references:
-    Per https://learn.microsoft.com/en-us/nuget/create-packages/native-files-in-net-packages
-    <None Include ... Pack="true" PackagePath="runtimes/{rid}/native/" /> items place native
-    libraries in the correct runtime-specific package path.
-  -->
-  <ItemGroup>
-    <!-- Linux x64 -->
-    <None Include="runtimes/linux-x64/native/libzerobus_ffi.so"
-      CopyToOutputDirectory="PreserveNewest"
-      Link="runtimes/linux-x64/native/libzerobus_ffi.so"
-      Pack="true"
-      PackagePath="runtimes/linux-x64/native"
-      Condition="Exists('runtimes/linux-x64/native/libzerobus_ffi.so')" />
-
-    <!-- Linux arm64 -->
-    <None Include="runtimes/linux-arm64/native/libzerobus_ffi.so"
-      CopyToOutputDirectory="PreserveNewest"
-      Link="runtimes/linux-arm64/native/libzerobus_ffi.so"
-      Pack="true"
-      PackagePath="runtimes/linux-arm64/native"
-      Condition="Exists('runtimes/linux-arm64/native/libzerobus_ffi.so')" />
-
-    <!-- Linux musl x64 (Alpine) -->
-    <None Include="runtimes/linux-musl-x64/native/libzerobus_ffi.so"
-      CopyToOutputDirectory="PreserveNewest"
-      Link="runtimes/linux-musl-x64/native/libzerobus_ffi.so"
-      Pack="true"
-      PackagePath="runtimes/linux-musl-x64/native"
-      Condition="Exists('runtimes/linux-musl-x64/native/libzerobus_ffi.so')" />
-
-    <!-- Linux musl arm64 (Alpine) -->
-    <None Include="runtimes/linux-musl-arm64/native/libzerobus_ffi.so"
-      CopyToOutputDirectory="PreserveNewest"
-      Link="runtimes/linux-musl-arm64/native/libzerobus_ffi.so"
-      Pack="true"
-      PackagePath="runtimes/linux-musl-arm64/native"
-      Condition="Exists('runtimes/linux-musl-arm64/native/libzerobus_ffi.so')" />
-
-    <!-- macOS x64 -->
-    <None Include="runtimes/osx-x64/native/libzerobus_ffi.dylib"
-      CopyToOutputDirectory="PreserveNewest"
-      Link="runtimes/osx-x64/native/libzerobus_ffi.dylib"
-      Pack="true"
-      PackagePath="runtimes/osx-x64/native"
-      Condition="Exists('runtimes/osx-x64/native/libzerobus_ffi.dylib')" />
-
-    <!-- macOS arm64 -->
-    <None Include="runtimes/osx-arm64/native/libzerobus_ffi.dylib"
-      CopyToOutputDirectory="PreserveNewest"
-      Link="runtimes/osx-arm64/native/libzerobus_ffi.dylib"
-      Pack="true"
-      PackagePath="runtimes/osx-arm64/native"
-      Condition="Exists('runtimes/osx-arm64/native/libzerobus_ffi.dylib')" />
-
-    <!-- Windows x64 -->
-    <None Include="runtimes/win-x64/native/zerobus_ffi.dll"
-      CopyToOutputDirectory="PreserveNewest"
-      Link="runtimes/win-x64/native/zerobus_ffi.dll"
-      Pack="true"
-      PackagePath="runtimes/win-x64/native"
-      Condition="Exists('runtimes/win-x64/native/zerobus_ffi.dll')" />
-  </ItemGroup>
-
+  <!-- Discover files after Cargo runs, including on the outer pack invocation.
+       Cargo may also produce .a and .lib files. Ship only the shared libraries. -->
+  <Target Name="IncludeNativeLibraries"
+    BeforeTargets="AssignTargetPaths;_GetPackageFiles"
+    DependsOnTargets="BuildNativeLibrary">
+    <ItemGroup>
+      <None Remove="runtimes/**" />
+      <None Include="runtimes/*/native/libzerobus_ffi.so;runtimes/*/native/libzerobus_ffi.dylib;runtimes/*/native/zerobus_ffi.dll"
+            CopyToOutputDirectory="PreserveNewest" Pack="true" PackagePath="runtimes/" />
+    </ItemGroup>
+  </Target>
 </Project>
