@@ -1326,14 +1326,22 @@ pub extern "C" fn zerobus_arrow_stream_ingest_c_data_async(
             return false;
         }
 
-        let batch = batch.expect("successful C Data import returns a batch");
-        let stream = stream_owner.expect("successful C Data import has a stream owner");
-        write_success_result(result);
-        spawn_arrow_offset(
-            async move { stream.ingest_batch(batch).await },
-            callback,
-            user_data,
-        );
-        true
+        // The outer guard runs with a null result, so a panic after the import
+        // would return false with the caller's result still saying success.
+        // This inner guard reports such a panic in the result like the IPC
+        // entry points do. Success is written before the spawn, so a callback
+        // that runs first cannot race the write; a scheduling panic overwrites
+        // it with the panic error.
+        ffi_guard(result, false, move || {
+            let batch = batch.expect("successful C Data import returns a batch");
+            let stream = stream_owner.expect("successful C Data import has a stream owner");
+            write_success_result(result);
+            spawn_arrow_offset(
+                async move { stream.ingest_batch(batch).await },
+                callback,
+                user_data,
+            );
+            true
+        })
     })
 }
