@@ -700,6 +700,26 @@ returning a task. If the source stream is disposed while a recreate runs, the ta
 `ObjectDisposedException`. Operational `ZerobusException` errors are reported by the returned
 task (or value task for `DisposeAsync`).
 
+### Cancellation
+
+Every async method takes an optional `CancellationToken`. A canceled token cancels
+the wait only; the native operation continues to completion. Canceling an ingest
+wait does not remove the record from the queue — it may still become durable, so
+do not retry a canceled ingest or you may write the record twice. The same applies
+to `WaitForOffsetAsync`, `FlushAsync`, and `CloseAsync`: the native operation
+continues, and a later wait or flush can confirm it.
+
+```csharp
+using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+await stream.FlushAsync(cts.Token);  // Throws OperationCanceledException after 30 s.
+```
+
+A create (`CreateStreamAsync`, `CreateJsonStreamAsync`, `CreateProtoStreamAsync`,
+and their variants) or `RecreateStreamAsync` whose wait is canceled disposes the
+stream the native side later delivers, so no native stream leaks. If a recreate
+wait is canceled, the source stream is left unchanged and can be recreated again.
+Passing no token (or `CancellationToken.None`) adds no per-call overhead.
+
 ## OAuth tokens for other clients
 
 `ZerobusSdk.GetToken` mints the same table-scoped OAuth token the SDK uses for its
