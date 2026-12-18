@@ -38,7 +38,7 @@
   `ZerobusException` if it is longer than 128 bytes or holds a byte outside
   ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. `build()` also throws if a
   producer id is set and the application name is not ASCII. A `user-agent` from
-  a headers provider must also be ASCII. The SDK cannot check it, and the server
+  a headers provider must be ASCII: the SDK does not check it, and the server
   drops a non-ASCII `user-agent`. A blank value means no producer id, and the
   last call wins.
 
@@ -108,6 +108,11 @@
   cloud-specific URLs.
 
 ### Internal Changes
+
+- Tracks the FFI's growable `CStreamConfigurationOptions`: the SDK sets
+  `struct_size`, passes `max_inflight_requests` as `std::uint64_t`, reads the
+  defaults through the out-param `zerobus_get_default_config`, and expects
+  native ABI version 2. No API or behavior change.
 
 ### Breaking Changes
 

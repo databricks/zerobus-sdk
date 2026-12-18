@@ -21,7 +21,7 @@ use tracing::error;
 ///
 /// The SDK sets the HTTP `user-agent` header itself. A `user-agent` value
 /// returned from `get_headers` is sent before the SDK value in the same header.
-/// A `user-agent` from a headers provider must also be ASCII. The SDK cannot
+/// A `user-agent` from a headers provider must be ASCII: the SDK does not
 /// check it, and the server drops a non-ASCII `user-agent`.
 /// Use [`ZerobusSdkBuilder::application_name`](crate::ZerobusSdkBuilder::application_name)
 /// or [`ZerobusSdkBuilder::producer_id`](crate::ZerobusSdkBuilder::producer_id)

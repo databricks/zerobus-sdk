@@ -19,10 +19,20 @@ namespace zerobus {
 #endif  // __cplusplus
 
 /**
+ * `record_type` value for compiled protobuf records.
+ */
+#define ZEROBUS_RECORD_TYPE_PROTO 1
+
+/**
+ * `record_type` value for JSON records.
+ */
+#define ZEROBUS_RECORD_TYPE_JSON 2
+
+/**
  * ABI version of the C API. Bumped only on a breaking change to a struct
  * layout or a function signature; additive changes keep the value.
  */
-#define ZEROBUS_FFI_ABI_VERSION 1
+#define ZEROBUS_FFI_ABI_VERSION 2
 
 /**
  * Feature bit for the personal access token entry points (the `pat-auth`
@@ -257,14 +267,30 @@ typedef struct CZerobusStream {
   uint8_t _private[0];
 } CZerobusStream;
 
+/**
+ * Stream configuration options.
+ *
+ * Zero-initialize the struct (`= {0}`), set `struct_size` to
+ * `sizeof(CStreamConfigurationOptions)`, then call `zerobus_get_default_config`
+ * before changing fields. New fields are only appended. A library reads the
+ * first `struct_size` bytes. A `struct_size` smaller than the end of
+ * `ack_user_data` (128 bytes on 64-bit targets), above 4096 bytes, or a larger
+ * struct with non-zero bytes this library does not know, makes stream
+ * creation fail with a non-retryable error. Every `bool` field must hold 0
+ * or 1.
+ */
 typedef struct CStreamConfigurationOptions {
-  uintptr_t max_inflight_requests;
+  uintptr_t struct_size;
+  uint64_t max_inflight_requests;
   bool recovery;
   uint64_t recovery_timeout_ms;
   uint64_t recovery_backoff_ms;
   uint32_t recovery_retries;
   uint64_t server_lack_of_ack_timeout_ms;
   uint64_t flush_timeout_ms;
+  /**
+   * One of the `ZEROBUS_RECORD_TYPE_*` values. Other values are rejected.
+   */
   int32_t record_type;
   uint64_t stream_paused_max_wait_time_ms;
   bool has_stream_paused_max_wait_time_ms;
@@ -331,6 +357,8 @@ typedef void (*BoolAsyncCallback)(bool value, const struct CResult *result, void
 
 /**
  * Represents a single record (either Proto or JSON)
+ *
+ * Its layout is fixed forever; a new field means a new struct and new functions.
  */
 typedef struct CRecord {
   bool is_json;
@@ -339,7 +367,9 @@ typedef struct CRecord {
 } CRecord;
 
 /**
- * Represents an array of records
+ * Represents an array of records.
+ *
+ * Its layout is fixed forever; a new field means a new struct and new functions.
  */
 typedef struct CRecordArray {
   struct CRecord *records;
@@ -666,7 +696,7 @@ void zerobus_sdk_builder_application_name(struct CZerobusSdkBuilder *builder, co
  * bytes or holds a byte other than an ASCII letter, digit or one of
  * ``!#$%&'*+-.^_`|~/``. It also fails if a producer id is set and the
  * application name is not ASCII. A `user-agent` from a headers provider must
- * also be ASCII. The SDK cannot check it, and the server drops a non-ASCII
+ * be ASCII: the SDK does not check it, and the server drops a non-ASCII
  * `user-agent`. If it holds a `producer/` token, the server uses that token,
  * not the one set with `zerobus_sdk_builder_producer_id`. The last call wins.
  * A `user-agent` from a headers provider is sent before the SDK value in the
@@ -1262,9 +1292,17 @@ bool zerobus_stream_is_closed(struct CZerobusStream *stream);
 void zerobus_free_error_message(char *message);
 
 /**
- * Get default stream configuration options
+ * Fills `out` with the default stream configuration options.
+ *
+ * Zero-initialize the struct (`= {0}`) and set `out->struct_size =
+ * sizeof(CStreamConfigurationOptions)` first. `out` must point to at least
+ * `out->struct_size` writable bytes. Writes only those bytes, zeroes any part
+ * this library does not know, and leaves `struct_size` as set. Returns false
+ * and writes nothing when `out` is NULL or `struct_size` is smaller than the
+ * end of `ack_user_data` (128 bytes on 64-bit targets) or above 4096 bytes.
+ * Safe to call from any thread.
  */
-struct CStreamConfigurationOptions zerobus_get_default_config(void);
+bool zerobus_get_default_config(struct CStreamConfigurationOptions *out);
 
 /**
  * Build a protobuf schema from Unity Catalog table metadata JSON.

@@ -23,8 +23,8 @@ struct zerobus_sdk {
     /* Trusts the system's roots, for each of the two endpoints that is https;
      * NULL if neither is. ALPN is chosen per session, so they share it. */
     zb_tls_ctx_t *tls_context;
-    /* "zerobus-sdk-c/<version>", then a space and the application name if
-     * one is set. */
+    /* "zerobus-sdk-c/<version>", then " producer/<id>" if a producer id is
+     * set, then a space and the application name if one is set. */
     char *user_agent;
 };
 

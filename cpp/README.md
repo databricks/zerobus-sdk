@@ -311,7 +311,7 @@ supplies an OAuth token there. For a runnable program, see
 
 ### Custom authentication
 
-A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. A `user-agent` from a headers provider must also be ASCII. The SDK cannot check it, and the server drops a non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that token, not the one set with `producer_id(...)`.
+A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header. A `user-agent` from a headers provider must be ASCII: the SDK does not check it, and the server drops a non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that token, not the one set with `producer_id(...)`.
 
 ```cpp
 class MyProvider : public zerobus::HeadersProvider {
@@ -462,7 +462,7 @@ before the application name. With the default SDK prefix, the SDK value is
 trims the id, then throws `ZerobusException` if it is longer than 128 bytes or
 holds a byte other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``.
 `build()` also throws if a producer id is set and the application name is not
-ASCII. A `user-agent` from a headers provider must also be ASCII. The SDK cannot
+ASCII. A `user-agent` from a headers provider must be ASCII: the SDK does not
 check it, and the server drops a non-ASCII `user-agent`. If it holds a
 `producer/` token, the server uses that token, not the one set with
 `producer_id(...)`. A blank value means no producer id, and the last call wins.

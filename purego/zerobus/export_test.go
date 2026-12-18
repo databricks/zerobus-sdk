@@ -11,6 +11,21 @@ import (
 // GRPCTarget exposes grpcTarget for endpoint-normalization tests.
 func GRPCTarget(endpoint string) (string, error) { return grpcTarget(endpoint) }
 
+// UserAgentPrefix exposes userAgentPrefix for exact user-agent assertions.
+const UserAgentPrefix = userAgentPrefix
+
+// UserAgent applies opts to the default SDK config and returns the user-agent
+// value New would send, or the error New would return for it.
+func UserAgent(opts ...Option) (string, error) {
+	cfg := defaultSDKConfig()
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	return userAgent(cfg)
+}
+
 // NewWithConn builds an SDK around an already-dialed transport connection,
 // bypassing New's dialing so tests can point the SDK at an in-memory server.
 func NewWithConn(conn *transport.Conn, zerobusEndpoint, ucEndpoint string, opts ...Option) *SDK {

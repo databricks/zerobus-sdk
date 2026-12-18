@@ -5,7 +5,7 @@ namespace Databricks.Zerobus;
 /// Implement this interface to supply custom authentication logic
 /// (e.g. fetching tokens from a vault, using managed identity, etc.).
 /// A <c>User-Agent</c> value returned by an <see cref="IHeadersProvider"/> is sent before the SDK value in the same header.
-/// A <c>User-Agent</c> from a headers provider must also be ASCII. The SDK cannot check it, and the server drops a non-ASCII <c>User-Agent</c>.
+/// A <c>User-Agent</c> from a headers provider must be ASCII: the SDK does not check it, and the server drops a non-ASCII <c>User-Agent</c>.
 /// If it holds a <c>producer/</c> token, the server uses that token, not the one set with <see cref="ZerobusSdkBuilder.ProducerId(string)"/>.
 /// </summary>
 /// <remarks>

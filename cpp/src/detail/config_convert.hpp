@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <string>
 
 #include "detail/ack_callback.hpp"
 #include "detail/ffi_util.hpp"
@@ -11,6 +12,20 @@
 namespace zerobus {
 namespace detail {
 
+/// Returns the FFI default stream-config struct.
+inline CStreamConfigurationOptions default_stream_config() {
+  CStreamConfigurationOptions c{};
+  c.struct_size = sizeof(c);
+  if (!zerobus_get_default_config(&c)) {
+    throw ZerobusException(
+        "zerobus_get_default_config rejected struct_size " +
+            std::to_string(sizeof(c)) +
+            "; use the libzerobus_ffi that matches this SDK version",
+        false);
+  }
+  return c;
+}
+
 /// Build the C stream-config struct: seed from the live FFI defaults, then
 /// overwrite every scalar unconditionally (guarded by `config_defaults_test`).
 /// The seed survives only for unknown future fields and for the callback wait
@@ -18,7 +33,7 @@ namespace detail {
 /// set from `opts.ack_callback` and zeroed explicitly when it is unset, so
 /// correctness does not depend on the FFI default seeding them null.
 inline CStreamConfigurationOptions to_c(const StreamOptions& opts) {
-  CStreamConfigurationOptions c = zerobus_get_default_config();
+  CStreamConfigurationOptions c = default_stream_config();
   c.max_inflight_requests = opts.max_inflight_requests;
   c.recovery = opts.recovery;
   c.recovery_timeout_ms = opts.recovery_timeout_ms;
