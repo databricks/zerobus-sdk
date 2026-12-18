@@ -84,6 +84,11 @@
 - `flush()` and `waitForOffset()` no longer throw a retryable timeout error for an
   offset that the server acknowledged just before the timeout, so a retry does not
   write the record twice.
+- `StreamBuilder.maxInflightRecords` and
+  `ArrowStreamBuilder.maxInflightBatches` now reject a value above the native
+  maximum (10,000,000 records, 1,000,000,000 batches) with an
+  `IllegalArgumentException` naming the field, instead of failing later at
+  stream creation with a native error the setter never names.
 
 ### Documentation
 

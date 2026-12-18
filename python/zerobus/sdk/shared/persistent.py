@@ -225,7 +225,9 @@ class _PersistentStreamBuilderBase:
 
         Maximum 10,000,000. A larger value makes stream creation raise a non-retryable error.
         """
-        self._settings["max_inflight_requests"] = _int_in_range("max_inflight_requests", n, minimum=1)
+        self._settings["max_inflight_requests"] = _int_in_range(
+            "max_inflight_requests", n, minimum=1, maximum=10_000_000
+        )
         return self
 
     def max_ingest_payload_bytes(self, n: int):
