@@ -166,6 +166,15 @@ passed as `zerobus_sdk_new`'s `unity_catalog_url`). PATs are not available for
 Arrow Flight streams yet: use `zerobus_sdk_create_arrow_stream` (OAuth) or
 `zerobus_sdk_create_arrow_stream_with_headers_provider` for those.
 
+Token caching applies to the built-in OAuth and federated authentication paths
+only; a PAT is sent as-is and is never cached. Configure it on the SDK builder
+before `zerobus_sdk_builder_build`:
+`zerobus_sdk_builder_token_cache_enabled` turns the per-table token cache on
+(default) or off, and `zerobus_sdk_builder_token_refresh_buffer_ms` sets the
+refresh buffer: a cached token is re-minted on the next stream creation once it
+is within this buffer of its expiry (default 300000 ms). The actual lead time is
+capped at half the cached token's lifetime.
+
 ### Go (CGO with static library)
 
 ```go
