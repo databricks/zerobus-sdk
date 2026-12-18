@@ -29,13 +29,13 @@ public sealed class ProtoZerobusStream : TypedZerobusStream
     }
 
     /// <inheritdoc cref="ZerobusStream.IngestRecords(byte[][])"/>
-    public long IngestRecords(byte[][] records)
+    public long? IngestRecords(byte[][] records)
     {
         return InnerStream.IngestRecords(records);
     }
 
     /// <inheritdoc cref="ZerobusStream.IngestRecordsAsync(byte[][])"/>
-    public Task<long> IngestRecordsAsync(byte[][] records)
+    public Task<long?> IngestRecordsAsync(byte[][] records)
     {
         return InnerStream.IngestRecordsAsync(records);
     }
