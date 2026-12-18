@@ -32,7 +32,7 @@
   non-retryable `ZerobusException` if it is longer than 128 bytes or holds a
   byte outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. `Build()` also
   throws it if a producer id is set and the application name is not ASCII. A
-  `User-Agent` from a headers provider must also be ASCII. The SDK cannot check
+  `User-Agent` from a headers provider must be ASCII: the SDK does not check
   it, and the server drops a non-ASCII `User-Agent`. A blank value means no
   producer id, and the last call wins. A NUL character throws
   `ArgumentException`.

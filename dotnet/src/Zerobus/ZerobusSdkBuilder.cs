@@ -142,8 +142,8 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// digits and <c>!#$%&amp;'*+-.^_`|~/</c>; otherwise <see cref="Build"/>
     /// throws a non-retryable <see cref="ZerobusException"/>. <see cref="Build"/>
     /// also throws it if a producer id is set and the application name is not
-    /// ASCII. A <c>User-Agent</c> from a headers provider must also be ASCII.
-    /// The SDK cannot check it, and the server drops a non-ASCII
+    /// ASCII. A <c>User-Agent</c> from a headers provider must be ASCII: the
+    /// SDK does not check it, and the server drops a non-ASCII
     /// <c>User-Agent</c>. If it holds a <c>producer/</c> token, the server uses
     /// that token, not the one set with <c>ProducerId</c>.
     /// </param>

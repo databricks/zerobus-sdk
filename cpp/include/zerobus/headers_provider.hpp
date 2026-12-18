@@ -8,8 +8,8 @@ namespace zerobus {
 
 /// Supplies authentication headers for a stream on demand.
 /// A `user-agent` value returned by a `HeadersProvider` is sent before the SDK
-/// value in the same header. A `user-agent` from a headers provider must also
-/// be ASCII. The SDK cannot check it, and the server drops a non-ASCII
+/// value in the same header. A `user-agent` from a headers provider must be
+/// ASCII: the SDK does not check it, and the server drops a non-ASCII
 /// `user-agent`. If it holds a `producer/` token, the server uses that token,
 /// not the one set with `producer_id(...)`.
 ///
