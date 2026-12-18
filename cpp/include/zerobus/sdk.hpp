@@ -79,16 +79,16 @@ class SdkBuilder {
   /// name for the writer, with no version. It is sent as a `producer/<id>`
   /// token in the `user-agent` header, right after the SDK prefix and before
   /// the application name. With the default SDK prefix, the SDK value is
-  /// `zerobus-sdk-cpp/<version>[ producer/<id>][ <application_name>]`. The
-  /// value is trimmed; a blank value means no producer id, and the last call
-  /// wins. `build()` throws `ZerobusException` if it is longer than 128 bytes
-  /// after trimming or holds a byte other than an ASCII letter, digit or one of
-  /// ``!#$%&'*+-.^_`|~/``. `build()` also throws if a producer id is set and
-  /// the application name is not ASCII. A `user-agent` from a headers provider
-  /// must also be ASCII. The SDK cannot check it, and the server drops a
-  /// non-ASCII `user-agent`. If it holds a `producer/` token, the server uses
-  /// that token, not the one set with `producer_id(...)`. A `user-agent` from
-  /// a `HeadersProvider` is sent before the SDK value.
+  /// `zerobus-sdk-cpp/<version>[ producer/<id>][ <application_name>]`. A blank
+  /// value means no producer id, and the last call wins. `build()` trims the
+  /// id, then throws `ZerobusException` if it is longer than 128 bytes or holds
+  /// a byte other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``.
+  /// `build()` also throws if a producer id is set and the application name is
+  /// not ASCII. A `user-agent` from a headers provider must also be ASCII. The
+  /// SDK cannot check it, and the server drops a non-ASCII `user-agent`. If it
+  /// holds a `producer/` token, the server uses that token, not the one set
+  /// with `producer_id(...)`. A `user-agent` from a `HeadersProvider` is sent
+  /// before the SDK value.
   /// Throws `ZerobusException` on an embedded NUL.
   SdkBuilder& producer_id(const std::string& value);
   /// Give each JSON/protobuf stream a dedicated gRPC connection (default:

@@ -185,16 +185,15 @@ zerobus_sdk_builder_producer_id(builder, "orders-writer");
 
 The SDK sends it as a `producer/<id>` token in the `user-agent` header, right
 after the SDK prefix and before any application name.
-Surrounding whitespace is trimmed. `zerobus_sdk_builder_build` fails if the id
-is longer than 128 bytes after trimming, is not valid UTF-8, or holds a byte
-other than an ASCII letter, digit or one of ``!#$%&'*+-.^_`|~/``. It also
-fails if a producer id is set and the application name is not ASCII. A
-`user-agent` from a headers provider must also be ASCII. The SDK cannot check
-it, and the server drops a non-ASCII `user-agent`. If it holds a `producer/`
-token, the server uses that token, not the one set with
-`zerobus_sdk_builder_producer_id`. A blank value means no producer id, and the
-last call wins. A null `value` is a no-op
-and keeps the earlier id. A `user-agent` value returned by a
+`zerobus_sdk_builder_build` fails if the id is not valid UTF-8. It trims the id,
+then fails if it is longer than 128 bytes or holds a byte other than an ASCII
+letter, digit or one of ``!#$%&'*+-.^_`|~/``. It also fails if a producer id is
+set and the application name is not ASCII. A `user-agent` from a headers
+provider must also be ASCII. The SDK cannot check it, and the server drops a
+non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that
+token, not the one set with `zerobus_sdk_builder_producer_id`. A blank value
+means no producer id, and the last call wins. A null `value` is a no-op and
+keeps the earlier id. A `user-agent` value returned by a
 `HeadersProviderCallback` is sent before the SDK value in the same header.
 
 ### Async stream creation callback

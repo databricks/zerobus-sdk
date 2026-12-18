@@ -126,17 +126,17 @@ empty or whitespace-only `SdkIdentifier` keeps the default.
 that writes the data. Unlike `ApplicationName`, which names the client software
 and its version (for example `my-app/1.0`), the producer id is a stable name for
 the writer, with no version. The SDK sends it as a `producer/<id>` token in the
-`User-Agent` header, right after the SDK prefix and before the application
-name. Surrounding whitespace is trimmed. `Build()` throws a non-retryable
-`ZerobusException` if the id is longer than 128 bytes after trimming or holds a byte other than an ASCII letter, digit or one of
-``!#$%&'*+-.^_`|~/``. `Build()` also throws it if a producer id is set and the
-application name is not ASCII. A `User-Agent` from a headers provider must also
-be ASCII. The SDK cannot check it, and the server drops a non-ASCII
+`User-Agent` header, right after the SDK prefix and before the application name.
+`Build()` trims the id, then throws a non-retryable `ZerobusException` if it is
+longer than 128 bytes or holds a byte other than an ASCII letter, digit or one
+of ``!#$%&'*+-.^_`|~/``. `Build()` also throws it if a producer id is set and
+the application name is not ASCII. A `User-Agent` from a headers provider must
+also be ASCII. The SDK cannot check it, and the server drops a non-ASCII
 `User-Agent`. If it holds a `producer/` token, the server uses that token, not
 the one set with `ProducerId(...)`. A blank value means no producer id, and the
-last call wins. A NUL
-character throws `ArgumentException`. A `User-Agent` value returned
-by an `IHeadersProvider` is sent before the SDK value in the same header.
+last call wins. A NUL character throws `ArgumentException`. A `User-Agent` value
+returned by an `IHeadersProvider` is sent before the SDK value in the same
+header.
 
 #### `CreateJsonStream`
 
