@@ -1649,6 +1649,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_record_async(
         let data_vec = unsafe { std::slice::from_raw_parts(data, data_len) }.to_vec();
         let stream_arc = unsafe { clone_stream_arc(stream) };
         let callback_user_data = SendPtr::new(user_data);
+        write_success_result(result);
         RUNTIME.spawn(async move {
             match stream_arc
                 .ingest_record_offset(EncodedRecord::Proto(data_vec))
@@ -1669,7 +1670,6 @@ pub extern "C" fn zerobus_stream_ingest_proto_record_async(
             }
         });
 
-        write_success_result(result);
         true
     })
 }
@@ -1746,6 +1746,7 @@ pub extern "C" fn zerobus_stream_ingest_json_record_async(
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
         let callback_user_data = SendPtr::new(user_data);
+        write_success_result(result);
         RUNTIME.spawn(async move {
             match stream_arc
                 .ingest_record_offset(EncodedRecord::Json(json_str))
@@ -1766,7 +1767,6 @@ pub extern "C" fn zerobus_stream_ingest_json_record_async(
             }
         });
 
-        write_success_result(result);
         true
     })
 }
@@ -1798,15 +1798,16 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
             return -1;
         }
 
+        if let Err(msg) = validate_stream_ptr(stream) {
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return -1;
+        }
+
         if num_records == 0 {
             write_success_result(result);
             return -2; // Empty batch
         }
 
-        if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-            return -1;
-        }
         let stream_arc = unsafe { clone_stream_arc(stream) };
 
         // Convert array of C pointers to Vec<Vec<u8>>
@@ -1868,8 +1869,14 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
             return false;
         }
 
+        if let Err(msg) = validate_stream_ptr(stream) {
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return false;
+        }
+
         let callback_user_data = SendPtr::new(user_data);
         if num_records == 0 {
+            write_success_result(result);
             RUNTIME.spawn(async move {
                 invoke_offset_async_callback(
                     callback,
@@ -1878,13 +1885,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
                     callback_user_data.get(),
                 );
             });
-            write_success_result(result);
             return true;
-        }
-
-        if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-            return false;
         }
 
         let records_vec: Vec<Vec<u8>> = unsafe {
@@ -1898,6 +1899,7 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
         };
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
+        write_success_result(result);
         RUNTIME.spawn(async move {
             let payloads: Vec<EncodedRecord> =
                 records_vec.into_iter().map(EncodedRecord::Proto).collect();
@@ -1923,7 +1925,6 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
             }
         });
 
-        write_success_result(result);
         true
     })
 }
@@ -1954,15 +1955,16 @@ pub extern "C" fn zerobus_stream_ingest_json_records(
             return -1;
         }
 
+        if let Err(msg) = validate_stream_ptr(stream) {
+            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
+            return -1;
+        }
+
         if num_records == 0 {
             write_success_result(result);
             return -2; // Empty batch
         }
 
-        if let Err(msg) = validate_stream_ptr(stream) {
-            write_error_code(result, msg, false, ZEROBUS_ERROR_INVALID_POINTER);
-            return -1;
-        }
         let stream_arc = unsafe { clone_stream_arc(stream) };
 
         // Convert array of C strings to Vec<String>
@@ -2063,6 +2065,7 @@ pub extern "C" fn zerobus_stream_ingest_json_records_async(
         };
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
+        write_success_result(result);
         RUNTIME.spawn(async move {
             let payloads: Vec<EncodedRecord> =
                 json_vec.into_iter().map(EncodedRecord::Json).collect();
@@ -2088,7 +2091,6 @@ pub extern "C" fn zerobus_stream_ingest_json_records_async(
             }
         });
 
-        write_success_result(result);
         true
     })
 }
@@ -2370,6 +2372,7 @@ pub extern "C" fn zerobus_stream_wait_for_offset_async(
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
         let callback_user_data = SendPtr::new(user_data);
+        write_success_result(result);
         RUNTIME.spawn(async move {
             match stream_arc.wait_for_offset(offset).await {
                 Ok(()) => invoke_bool_async_callback(
@@ -2387,7 +2390,6 @@ pub extern "C" fn zerobus_stream_wait_for_offset_async(
             }
         });
 
-        write_success_result(result);
         true
     })
 }
@@ -2437,6 +2439,7 @@ pub extern "C" fn zerobus_stream_flush_async(
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
         let callback_user_data = SendPtr::new(user_data);
+        write_success_result(result);
         RUNTIME.spawn(async move {
             match stream_arc.flush().await {
                 Ok(_) => invoke_bool_async_callback(
@@ -2454,7 +2457,6 @@ pub extern "C" fn zerobus_stream_flush_async(
             }
         });
 
-        write_success_result(result);
         true
     })
 }
@@ -2520,6 +2522,7 @@ pub extern "C" fn zerobus_stream_get_unacked_records_async(
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
         let callback_user_data = SendPtr::new(user_data);
+        write_success_result(result);
         RUNTIME.spawn(async move {
             match stream_arc
                 .get_unacked_records()
@@ -2544,7 +2547,6 @@ pub extern "C" fn zerobus_stream_get_unacked_records_async(
             }
         });
 
-        write_success_result(result);
         true
     })
 }

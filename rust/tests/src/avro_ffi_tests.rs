@@ -210,6 +210,42 @@ impl Drop for Env {
 }
 
 #[test]
+fn empty_avro_batches_on_live_stream_return_minus_two() {
+    extern "C" fn completed(offset: i64, result: *const CResult, user_data: *mut std::ffi::c_void) {
+        // SAFETY: this one-shot callback owns the boxed sender. The result is borrowed.
+        let sender = unsafe { Box::from_raw(user_data.cast::<mpsc::Sender<(i64, bool)>>()) };
+        let _ = sender.send((offset, unsafe { (*result).success }));
+    }
+    let env = Env::new(vec![MockResponse::CreateStream {
+        stream_id: "empty-avro".to_string(),
+        delay_ms: 0,
+    }]);
+    let stream = env.create_avro_stream();
+    let mut result = new_result();
+    assert_eq!(
+        zerobus_stream_ingest_avro_records(stream, &ptr::null(), &0, 0, &mut result),
+        -2
+    );
+    assert!(result.success);
+
+    let (tx, rx) = mpsc::channel::<(i64, bool)>();
+    let sender = Box::into_raw(Box::new(tx)).cast();
+    assert!(zerobus_ffi::zerobus_stream_ingest_avro_records_async(
+        stream,
+        &ptr::null(),
+        &0,
+        0,
+        completed,
+        sender,
+        &mut result,
+    ));
+    assert!(result.success);
+    assert_eq!(rx.recv_timeout(RECV_TIMEOUT).unwrap(), (-2, true));
+    assert!(zerobus_stream_close(stream, &mut result));
+    zerobus_stream_free(stream);
+}
+
+#[test]
 fn ingest_single_and_batch_then_flush_acks() {
     let env = Env::new(vec![
         MockResponse::CreateStream {

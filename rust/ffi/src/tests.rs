@@ -2502,6 +2502,19 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     assert!(!r.success);
     zerobus_free_error_message(r.error_message);
 
+    r = presumed_success_result();
+    assert!(!zerobus_stream_ingest_proto_records_async(
+        ptr::null_mut(),
+        &ptr::null(),
+        &0,
+        0,
+        offset_cb,
+        ptr::null_mut(),
+        &mut r,
+    ));
+    assert_eq!(r.error_code, crate::ZEROBUS_ERROR_INVALID_POINTER);
+    zerobus_free_error_message(r.error_message);
+
     // Empty batches still require a live handle, even when no record is read.
     r = presumed_success_result();
     assert!(!zerobus_stream_ingest_json_records_async(
@@ -2637,6 +2650,26 @@ fn test_blocking_stream_calls_reject_null_stream() {
         -1
     );
     assert_rejected(&r, "ingest_json_records");
+
+    r = retryable_success_result();
+    assert_eq!(
+        zerobus_stream_ingest_proto_records(
+            ptr::null_mut(),
+            proto_ptrs.as_ptr(),
+            proto_lens.as_ptr(),
+            0,
+            &mut r,
+        ),
+        -1
+    );
+    assert_rejected(&r, "empty ingest_proto_records");
+
+    r = retryable_success_result();
+    assert_eq!(
+        zerobus_stream_ingest_json_records(ptr::null_mut(), json_ptrs.as_ptr(), 0, &mut r),
+        -1
+    );
+    assert_rejected(&r, "empty ingest_json_records");
 
     r = retryable_success_result();
     assert!(!zerobus_stream_wait_for_offset(ptr::null_mut(), 0, &mut r));
@@ -5723,11 +5756,12 @@ fn result_size_bounds_writes() {
         bytes.fill(0xaa);
         bytes[..std::mem::size_of::<usize>()].copy_from_slice(&given.to_ne_bytes());
         let out = bytes.as_mut_ptr().cast::<CResult>();
-        let (record, len): (*const u8, usize) = (ptr::null(), 0);
-        assert_eq!(
-            crate::zerobus_stream_ingest_proto_records(ptr::null_mut(), &record, &len, 0, out,),
-            -2
-        );
+        // Exercise a successful sized write directly. A null stream must fail
+        // even for an empty batch, and an error output requires a null message.
+        assert!(ffi_guard(out, false, || {
+            write_success_result(out);
+            true
+        }));
         assert!(unsafe { (*out).success });
         assert_eq!(unsafe { (*out).struct_size }, given);
         if given > size {
@@ -7153,54 +7187,28 @@ mod avro {
     }
 
     #[test]
-    fn test_ingest_avro_records_empty_batch_returns_minus_two() {
-        // num_records == 0 is answered before the stream pointer is
-        // validated, as the proto batch does.
-        let data = [1u8];
-        let records = [data.as_ptr()];
-        let lens = [data.len()];
+    fn empty_avro_batches_reject_null_streams() {
+        extern "C" fn offset_cb(_: i64, _: *const CResult, _: *mut std::ffi::c_void) {}
         let mut r = presumed_success_result();
-        let offset = zerobus_stream_ingest_avro_records(
-            ptr::null_mut(),
-            records.as_ptr(),
-            lens.as_ptr(),
-            0,
-            &mut r,
+        assert_eq!(
+            zerobus_stream_ingest_avro_records(ptr::null_mut(), &ptr::null(), &0, 0, &mut r,),
+            -1
         );
-        assert_eq!(offset, -2);
-        assert!(r.success);
+        assert_eq!(r.error_code, crate::ZEROBUS_ERROR_INVALID_POINTER);
+        zerobus_free_error_message(r.error_message);
 
-        // Same for the async variant: the callback reports offset -2. The
-        // boxed sender is owned by the callback, so a failing assert cannot
-        // leave the task pointing at stack memory.
-        extern "C" fn offset_cb(
-            offset: i64,
-            result: *const CResult,
-            user_data: *mut std::ffi::c_void,
-        ) {
-            let sender = unsafe { Box::from_raw(user_data as *mut mpsc::Sender<(i64, bool)>) };
-            let success = unsafe { (*result).success };
-            let _ = sender.send((offset, success));
-        }
-        let (sender, receiver) = mpsc::channel::<(i64, bool)>();
-        let user_data = Box::into_raw(Box::new(sender)) as *mut std::ffi::c_void;
-        let mut r = presumed_success_result();
-        let started = zerobus_stream_ingest_avro_records_async(
+        r = presumed_success_result();
+        assert!(!zerobus_stream_ingest_avro_records_async(
             ptr::null_mut(),
-            records.as_ptr(),
-            lens.as_ptr(),
+            &ptr::null(),
+            &0,
             0,
             offset_cb,
-            user_data,
-            &mut r as *mut CResult,
-        );
-        assert!(started);
-        assert!(r.success);
-        let (offset, success) = receiver
-            .recv_timeout(Duration::from_secs(10))
-            .expect("callback should run");
-        assert_eq!(offset, -2);
-        assert!(success);
+            ptr::null_mut(),
+            &mut r,
+        ));
+        assert_eq!(r.error_code, crate::ZEROBUS_ERROR_INVALID_POINTER);
+        zerobus_free_error_message(r.error_message);
     }
 
     #[test]

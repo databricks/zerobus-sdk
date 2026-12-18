@@ -147,7 +147,8 @@
 
 ### Bug Fixes
 
-- Async close now retains the stream until completion. Closing no longer requires exclusive access to the native handle. Async JSON batch ingestion rejects a null stream even for an empty batch.
+- Async close now retains the stream until completion. Closing no longer requires exclusive access to the native handle. JSON, protobuf and Avro batch ingestion reject a null stream even for an empty batch.
+- Async gRPC and schema calls write the scheduling result before a completion callback can run.
 
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
