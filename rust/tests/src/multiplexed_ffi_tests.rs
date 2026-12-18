@@ -3321,6 +3321,120 @@ fn blocking_async_callback_holds_nothing_back() {
 // Ordinary streams
 // ---------------------------------------------------------------------------
 
+#[test]
+fn ordinary_proto_batches_reject_null_nonempty_records_before_submission() {
+    use zerobus_ffi::{
+        zerobus_stream_ingest_proto_records, zerobus_stream_ingest_proto_records_async,
+        zerobus_stream_ingest_proto_records_nowait, ZEROBUS_ERROR_INVALID_POINTER,
+    };
+
+    let (runtime, server, url) = start_server();
+    let table = "ffi.ordinary.proto.batches";
+    runtime.block_on(server.inject_responses(table, lane_with_acks(3)));
+    let sdk = create_sdk(&url);
+    let descriptor = create_test_descriptor_proto().unwrap().encode_to_vec();
+    let stream = ok("create proto stream", |r| {
+        zerobus_sdk_create_stream_with_headers_provider(
+            sdk,
+            CString::new(table).unwrap().as_ptr(),
+            descriptor.as_ptr(),
+            descriptor.len(),
+            empty_headers,
+            ptr::null_mut(),
+            None,
+            &default_options(),
+            r,
+        )
+    });
+
+    // A valid prefix must not consume an offset or reach the server.
+    let record = [0x08u8, 0x01];
+    let records = [record.as_ptr(), ptr::null()];
+    let bad = [record.len(), 5];
+    let rejected = AsyncSink::leaked();
+    let mut result = new_result();
+    let check = |r: &mut CResult| {
+        assert!(!r.success && !r.is_retryable);
+        assert_eq!(r.error_code, ZEROBUS_ERROR_INVALID_POINTER);
+        assert_eq!(r.grpc_code, -1);
+        assert!(!take_message(r).is_empty());
+    };
+    assert_eq!(
+        zerobus_stream_ingest_proto_records(
+            stream,
+            records.as_ptr(),
+            bad.as_ptr(),
+            records.len(),
+            &mut result,
+        ),
+        -1
+    );
+    check(&mut result);
+    assert!(!zerobus_stream_ingest_proto_records_async(
+        stream,
+        records.as_ptr(),
+        bad.as_ptr(),
+        records.len(),
+        sink_offset,
+        rejected.user_data(),
+        &mut result,
+    ));
+    check(&mut result);
+    zerobus_stream_ingest_proto_records_nowait(
+        stream,
+        records.as_ptr(),
+        bad.as_ptr(),
+        records.len(),
+        &mut result,
+    );
+    check(&mut result);
+
+    // The same NULL element with a zero length is a valid empty protobuf.
+    let good = [record.len(), 0];
+    assert_eq!(
+        zerobus_stream_ingest_proto_records(
+            stream,
+            records.as_ptr(),
+            good.as_ptr(),
+            records.len(),
+            &mut result,
+        ),
+        0
+    );
+    expect_success(&mut result, "blocking batch");
+    let accepted = AsyncSink::leaked();
+    assert!(zerobus_stream_ingest_proto_records_async(
+        stream,
+        records.as_ptr(),
+        good.as_ptr(),
+        records.len(),
+        sink_offset,
+        accepted.user_data(),
+        &mut result,
+    ));
+    expect_success(&mut result, "async batch");
+    let completion = accepted.one("async batch");
+    assert!(
+        completion.success && completion.value == 1,
+        "{completion:?}"
+    );
+    zerobus_stream_ingest_proto_records_nowait(
+        stream,
+        records.as_ptr(),
+        good.as_ptr(),
+        records.len(),
+        &mut result,
+    );
+    expect_success(&mut result, "nowait batch");
+    wait_for_writes(&runtime, &server, 6);
+    assert!(ok("flush", |r| zerobus_stream_flush(stream, r)));
+    assert!(ok("close", |r| zerobus_stream_close(stream, r)));
+    assert_eq!(runtime.block_on(server.get_write_count()), 6);
+    assert_eq!(rejected.count(), 0);
+    zerobus_stream_free(stream);
+    zerobus_sdk_free(sdk);
+}
+
 /// An ordinary (non-multiplexed) stream still delivers acks to the C
 /// callbacks set in `options`; the bindings' ordinary ack path depends on it.
 #[test]

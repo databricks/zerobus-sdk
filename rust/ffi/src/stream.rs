@@ -1776,6 +1776,10 @@ pub extern "C" fn zerobus_stream_ingest_json_record_async(
 /// The core assigns one offset to the entire batch, not one per record.
 /// Returns -2 if batch is empty
 ///
+/// A NULL `records[i]` is valid only when `record_lens[i]` is zero. Otherwise
+/// the whole batch is rejected with `ZEROBUS_ERROR_INVALID_POINTER` before
+/// any record is queued.
+///
 /// Once this call has taken its stream reference, `zerobus_stream_free` drops
 /// only the caller's reference and this call finishes normally. The caller must
 /// not free the handle while this call is starting.
@@ -1810,24 +1814,15 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
 
-        // Convert array of C pointers to Vec<Vec<u8>>
-        let records_vec: Vec<Vec<u8>> = unsafe {
-            let records_slice = std::slice::from_raw_parts(records, num_records);
-            let lens_slice = std::slice::from_raw_parts(record_lens, num_records);
-
-            records_slice
-                .iter()
-                .zip(lens_slice.iter())
-                .map(|(ptr, len)| record_bytes(*ptr, *len).to_vec())
-                .collect()
+        let payloads = match unsafe { copy_proto_records(records, record_lens, num_records) } {
+            Ok(payloads) => payloads,
+            Err((msg, code)) => {
+                write_error_code(result, msg, false, code);
+                return -1;
+            }
         };
 
-        // Queue the records and get the offset
-        let offset_res = RUNTIME.block_on(async {
-            let payloads: Vec<EncodedRecord> =
-                records_vec.into_iter().map(EncodedRecord::Proto).collect();
-            stream_arc.ingest_records_offset(payloads).await
-        });
+        let offset_res = RUNTIME.block_on(stream_arc.ingest_records_offset(payloads));
 
         match offset_res {
             Ok(Some(offset)) => {
@@ -1848,6 +1843,11 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
 
 /// Ingest a batch of protobuf records on a background task and report the batch
 /// submission offset via callback.
+///
+/// A NULL `records[i]` is valid only when `record_lens[i]` is zero. Otherwise
+/// the whole batch is rejected with `ZEROBUS_ERROR_INVALID_POINTER` before
+/// any record is queued.
+/// In this case the function returns false and never calls `callback`.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_ingest_proto_records_async(
     stream: *mut CZerobusStream,
@@ -1888,21 +1888,17 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
             return true;
         }
 
-        let records_vec: Vec<Vec<u8>> = unsafe {
-            let records_slice = std::slice::from_raw_parts(records, num_records);
-            let lens_slice = std::slice::from_raw_parts(record_lens, num_records);
-            records_slice
-                .iter()
-                .zip(lens_slice.iter())
-                .map(|(ptr, len)| record_bytes(*ptr, *len).to_vec())
-                .collect()
+        let payloads = match unsafe { copy_proto_records(records, record_lens, num_records) } {
+            Ok(payloads) => payloads,
+            Err((msg, code)) => {
+                write_error_code(result, msg, false, code);
+                return false;
+            }
         };
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
         write_success_result(result);
         RUNTIME.spawn(async move {
-            let payloads: Vec<EncodedRecord> =
-                records_vec.into_iter().map(EncodedRecord::Proto).collect();
             match stream_arc.ingest_records_offset(payloads).await {
                 Ok(Some(offset)) => invoke_offset_async_callback(
                     callback,
@@ -2201,6 +2197,10 @@ pub extern "C" fn zerobus_stream_ingest_json_record_nowait(
 
 /// Ingest a batch of protobuf records without waiting (fire-and-forget).
 ///
+/// A NULL `records[i]` is valid only when `record_lens[i]` is zero. Otherwise
+/// the whole batch is rejected with `ZEROBUS_ERROR_INVALID_POINTER` before
+/// any record is queued.
+///
 /// Copies all record data before spawning the background task, so the caller's
 /// memory is safe to release immediately after this function returns.
 ///
@@ -2236,21 +2236,17 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_nowait(
             return;
         }
 
-        let records_vec: Vec<Vec<u8>> = unsafe {
-            let records_slice = std::slice::from_raw_parts(records, num_records);
-            let lens_slice = std::slice::from_raw_parts(record_lens, num_records);
-            records_slice
-                .iter()
-                .zip(lens_slice.iter())
-                .map(|(ptr, len)| record_bytes(*ptr, *len).to_vec())
-                .collect()
+        let payloads = match unsafe { copy_proto_records(records, record_lens, num_records) } {
+            Ok(payloads) => payloads,
+            Err((msg, code)) => {
+                write_error_code(result, msg, false, code);
+                return;
+            }
         };
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
 
         RUNTIME.spawn(async move {
-            let payloads: Vec<EncodedRecord> =
-                records_vec.into_iter().map(EncodedRecord::Proto).collect();
             let _ = stream_arc.ingest_records_offset(payloads).await;
         });
 

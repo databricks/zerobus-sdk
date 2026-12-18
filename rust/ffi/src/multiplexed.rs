@@ -202,45 +202,6 @@ unsafe fn decode_descriptor(
         .map_err(|e| ZerobusError::InvalidArgument(e.to_string()))
 }
 
-/// Copies a borrowed byte buffer; a null pointer is accepted only when `len` is
-/// 0.
-unsafe fn copy_bytes(data: *const u8, len: usize) -> Result<Vec<u8>, (&'static str, i32)> {
-    if len == 0 {
-        Ok(Vec::new())
-    } else if data.is_null() {
-        Err(("Invalid data pointer", ZEROBUS_ERROR_INVALID_POINTER))
-    } else if len > isize::MAX as usize {
-        Err(("Invalid data length", ZEROBUS_ERROR_INVALID_ARGUMENT))
-    } else {
-        Ok(std::slice::from_raw_parts(data, len).to_vec())
-    }
-}
-
-/// The largest record count whose pointer or length array is a valid slice:
-/// `slice::from_raw_parts` needs it to span at most `isize::MAX` bytes.
-const MAX_RECORDS: usize = isize::MAX as usize / std::mem::size_of::<*const u8>();
-
-/// Copies a C array of protobuf payloads so the caller may free them on return.
-/// The arrays may be NULL only when `num_records` is 0.
-unsafe fn copy_proto_records(
-    records: *const *const u8,
-    record_lens: *const usize,
-    num_records: usize,
-) -> Result<Vec<EncodedRecord>, (&'static str, i32)> {
-    if num_records == 0 {
-        return Ok(Vec::new());
-    }
-    if num_records > MAX_RECORDS {
-        return Err(("Invalid record count", ZEROBUS_ERROR_INVALID_ARGUMENT));
-    }
-    let ptrs = std::slice::from_raw_parts(records, num_records);
-    let lens = std::slice::from_raw_parts(record_lens, num_records);
-    ptrs.iter()
-        .zip(lens)
-        .map(|(&data, &len)| copy_bytes(data, len).map(EncodedRecord::Proto))
-        .collect()
-}
-
 unsafe fn copy_json(json: *const c_char) -> Result<String, (&'static str, i32)> {
     c_str_to_string(json).map_err(|msg| (msg, input_error_code(json.is_null())))
 }
