@@ -80,6 +80,31 @@ public class IngestionIntegrationTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task IngestBatchWithEmptyProtoRecord()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("empty_proto_batch"),
+            MockResponses.RecordAckResponse(0),
+            MockResponses.RecordAckResponse(1),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var stream = sdk.CreateProtoStream(TestTableName,
+            TestDescriptor.CreateTestDescriptorProto(),
+            StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
+
+        var firstOffset = stream.IngestRecords([Array.Empty<byte>()]);
+        var secondOffset = await stream.IngestRecordsAsync([Array.Empty<byte>()]);
+        await stream.FlushAsync();
+
+        Assert.That(firstOffset, Is.EqualTo(0));
+        Assert.That(secondOffset, Is.EqualTo(1));
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(2));
+        Assert.That(fixture.MockServer.GetMaxOffsetSent(), Is.EqualTo(1));
+    }
+
+    [Test]
     public async Task IngestSingleRecord()
     {
         await using var fixture = await MockServerFixture.StartAsync();
