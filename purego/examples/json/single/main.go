@@ -35,6 +35,7 @@ func main() {
 
 	// 1. Create SDK.
 	sdk, err := zerobus.New(cfg.ServerEndpoint, cfg.WorkspaceURL,
+		zerobus.WithProducerID("orders-writer"),
 		zerobus.WithApplicationName("json-single"))
 	if err != nil {
 		log.Fatalf("create SDK: %v", err)

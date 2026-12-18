@@ -1193,7 +1193,8 @@ func TestUnaryClientProviderHeadersAndUserAgent(t *testing.T) {
 	startUnaryServer(t, srv, grpc.Creds(credentials.NewServerTLSFromCert(&cert)))
 	sdk, err := zerobus.New("https://"+srv.listener.Addr().String(), "https://workspace",
 		zerobus.WithTLSConfig(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}),
-		zerobus.WithApplicationName("app"))
+		zerobus.WithApplicationName("app"),
+		zerobus.WithProducerID("orders"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1210,8 +1211,13 @@ func TestUnaryClientProviderHeadersAndUserAgent(t *testing.T) {
 	if got := calls[0].md.Get("x-tenant"); !reflect.DeepEqual(got, []string{"tenant"}) {
 		t.Errorf("x-tenant = %v, want [tenant]", got)
 	}
-	if len(ua) != 1 || !strings.HasPrefix(ua[0], "zerobus-sdk-go-purego/") || !strings.Contains(ua[0], " app") {
-		t.Errorf("user-agent = %v, want one value with prefix zerobus-sdk-go-purego/ and app", ua)
+	// Unary calls send the same user-agent as streams.
+	want := zerobus.UserAgentPrefix + " producer/orders app"
+	if len(ua) != 1 || !strings.HasPrefix(ua[0], want) {
+		t.Errorf("user-agent = %v, want one value starting with %q", ua, want)
+	}
+	if len(ua) == 1 && !strings.HasPrefix(ua[0], "zerobus-sdk-go-purego/") {
+		t.Errorf("user-agent = %q, want prefix zerobus-sdk-go-purego/", ua[0])
 	}
 }
 

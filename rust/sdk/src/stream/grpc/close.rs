@@ -241,6 +241,77 @@ mod tests {
         (stream, error_tx)
     }
 
+    // An ingest in the window between the `is_closed` store and the watch publish must
+    // read the stored `terminal_error`, not a synthetic retryable one.
+    #[cfg(feature = "test-hooks")]
+    #[tokio::test]
+    async fn ingest_in_closed_before_published_window_reads_terminal_cause() {
+        use crate::stream::grpc::supervisor::{FailPublishBarrier, FailPublishGate};
+
+        let (stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let proceed = Arc::new(tokio::sync::Notify::new());
+        let gate: FailPublishGate = Arc::new(Mutex::new(Some(FailPublishBarrier {
+            reached: Arc::clone(&reached),
+            proceed: Arc::clone(&proceed),
+        })));
+
+        // Use the stream's own state so the end can also check the watch publish and the
+        // token cancel. A non-retryable cause distinguishes it from the synthetic one.
+        let is_closed = Arc::clone(&stream.is_closed);
+        let terminal_error = Arc::clone(&stream.terminal_error);
+        let sync_mutex = Arc::clone(&stream.sync_mutex);
+        let terminal_token = stream.terminal_token.clone();
+        let landing_zone = Arc::clone(&stream.landing_zone);
+        let oneshot_map = Arc::clone(&stream.oneshot_map);
+        let failed_records = Arc::clone(&stream.failed_records);
+        let failing = tokio::spawn(async move {
+            let callback_tx = None;
+            let error = ZerobusError::InvalidArgument("terminal".into());
+            ZerobusStream::fail_stream(
+                sync_mutex.as_ref(),
+                is_closed.as_ref(),
+                &terminal_token,
+                terminal_error.as_ref(),
+                &error_tx,
+                landing_zone,
+                oneshot_map,
+                failed_records,
+                &error,
+                &callback_tx,
+                Some(&gate),
+            )
+            .await;
+        });
+
+        reached.notified().await;
+        assert!(stream.is_closed());
+        // Still in the window: the watch and the token come after the barrier.
+        assert!(stream.server_error_rx.borrow().is_none());
+        assert!(!stream.terminal_token.is_cancelled());
+
+        let error = stream
+            .ingest_record_offset(b"late".to_vec())
+            .await
+            .unwrap_err();
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(&error, ZerobusError::InvalidArgument(_)),
+            "expected the stored terminal cause, got {error:?}"
+        );
+
+        proceed.notify_one();
+        failing.await.unwrap();
+
+        // After the window, the watch gets the cause and the token is cancelled.
+        assert!(stream.terminal_token.is_cancelled());
+        assert!(matches!(
+            &*stream.server_error_rx.borrow(),
+            Some(ZerobusError::InvalidArgument(_))
+        ));
+    }
+
     #[tokio::test]
     async fn ingest_after_user_close_is_not_retryable() {
         let (mut stream, _) = test_stream(tokio::spawn(async { Ok(()) }), None);
