@@ -626,6 +626,10 @@ zerobus_multiplexed_stream_free(mux);
   an open mux means the record itself is invalid, or that the call was made
   from inside an ack, headers, or async completion callback; once the mux is
   closed, re-send it on a new stream.
+- Each flush uses one `flush_timeout_ms` to queue earlier async ingests and
+  wait for acknowledgments on all sub-streams. A terminal failure observed
+  during that wait takes precedence over a timeout. A later flush or close
+  gets its own timeout and can report a failure that arrived afterward.
 - A batch call sends the whole batch to one sub-stream. To use every
   sub-stream, send at least `stream_count` batches.
 - For JSON, pass options with `record_type = 2` and a NULL descriptor. NULL

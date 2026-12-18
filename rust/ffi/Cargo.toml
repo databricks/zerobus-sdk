@@ -30,7 +30,7 @@ eos = ["databricks-zerobus-ingest-sdk/eos"]
 avro = ["databricks-zerobus-ingest-sdk/avro"]
 
 [dependencies]
-databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.0.0", features = ["arrow-flight", "internal-arrow-c-data", "internal-arrow-shared-close", "internal-stream-metrics", "testing"] }
+databricks-zerobus-ingest-sdk = { path = "../sdk", version = "3.0.0", features = ["arrow-flight", "internal-arrow-c-data", "internal-arrow-shared-close", "internal-stream-metrics", "internal-multiplexed-flush", "testing"] }
 
 # Arrow IPC fallback plus schema and unacknowledged-batch serialization.
 arrow-ipc.workspace = true

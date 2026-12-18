@@ -46,6 +46,8 @@
   `CreateJsonMultiplexedStreamAsync`, `CreateProtoMultiplexedStreamAsync`, the `*Async` methods
   of the multiplexed streams, and `DisposeAsync`. Async calls support best-effort cancellation;
   `Dispose()` and `DisposeAsync()` wait for pending async calls and log close errors.
+  Each multiplexed flush uses one `FlushTimeout` for pending async ingests and
+  acknowledgments on all sub-streams.
 
 - `ZerobusSdkBuilder.Build` and `ZerobusSdk.GetToken` check the native library's
   ABI version before other native calls. An incompatible library causes a

@@ -90,3 +90,7 @@ pub async fn recreate_arrow_stream_cancellable(
 #[cfg(feature = "internal-stream-metrics")]
 #[doc(hidden)]
 pub use crate::stream_metrics::{enable_stream_metrics, stream_metric};
+
+#[cfg(feature = "internal-multiplexed-flush")]
+#[doc(hidden)]
+pub use crate::multiplexed_stream::flush_multiplexed_stream_after;

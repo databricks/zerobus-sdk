@@ -93,6 +93,8 @@ internal-arrow-c-data = [
 internal-arrow-shared-close = ["arrow-flight"]
 # Wrapper-only counters. Collection is disabled until a binding opts in.
 internal-stream-metrics = []
+# Native bindings queue async ingests before capturing multiplexed flush targets.
+internal-multiplexed-flush = []
 # Zero-copy protobuf parser.
 zeroparser = ["dep:self_cell", "dep:prost-build"]
 # Persistent streams with exactly-once semantics (EoS); API is in development.

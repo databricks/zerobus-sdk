@@ -43,6 +43,7 @@ try
         await stream.IngestRecordsAsync(records); // queue only — no per-batch wait
         failedBatch = null;
     }
+    // One FlushTimeout covers pending ingests and acknowledgments on all sub-streams.
     await stream.FlushAsync();
     await stream.CloseAsync();
 }
