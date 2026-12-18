@@ -50,6 +50,33 @@ public sealed class CountingHeadersProvider : IHeadersProvider
 }
 
 /// <summary>
+/// Headers provider that overrides <see cref="IHeadersProvider.GetHeadersAsync"/>.
+/// <see cref="IHeadersProvider.GetHeaders"/> throws, so a test fails if the SDK
+/// calls the sync method instead. Counts async calls.
+/// </summary>
+public sealed class AsyncHeadersProvider : IHeadersProvider
+{
+    private int _asyncCallCount;
+
+    public int AsyncCallCount => Volatile.Read(ref _asyncCallCount);
+
+    public IDictionary<string, string> GetHeaders() =>
+        throw new InvalidOperationException("GetHeaders must not be called when GetHeadersAsync is overridden.");
+
+    public async ValueTask<IDictionary<string, string>> GetHeadersAsync(CancellationToken cancellationToken = default)
+    {
+        Interlocked.Increment(ref _asyncCallCount);
+        await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+        return new Dictionary<string, string>
+        {
+            ["authorization"] = "Bearer async_token",
+            ["x-databricks-zerobus-table-name"] = "test_table",
+            ["x-test-async-header"] = "headers-async-path",
+        };
+    }
+}
+
+/// <summary>
 /// Helper methods for creating mock responses and test data.
 /// </summary>
 public static class MockResponses

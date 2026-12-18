@@ -12,9 +12,15 @@ namespace Databricks.Zerobus;
 /// of the underlying unmanaged resource. Always dispose when finished.
 /// </para>
 /// <para>
-/// The SDK is thread-safe — you may create multiple streams from one instance.
-/// Do not dispose the SDK while its calls are running. A recreate waiting for its
-/// source stream to close is still running until its task completes.
+/// Calls on one instance may run concurrently, so you may create multiple streams from it.
+/// Do not call <see cref="Dispose()"/> or <see cref="DisposeAsync()"/> while other SDK calls
+/// run; dispose the SDK after they return. An async create counts as returned when the
+/// method returns its task: a create still pending at disposal keeps the native SDK alive
+/// and completes as usual. A recreate waiting for its source stream to close is still
+/// running until its task completes. Dispose and DisposeAsync wait synchronously for a
+/// recreate that has started native work. Streams created before disposal keep working after
+/// it. A new stream, or <see cref="RecreateStream(ZerobusStream)"/>, after disposal throws
+/// <see cref="ObjectDisposedException"/>.
 /// </para>
 /// <para>
 /// See the <see href="https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id">connection URL table</see>
@@ -33,7 +39,7 @@ namespace Databricks.Zerobus;
 ///     StreamAuth.OAuth(clientId, clientSecret));
 /// </code>
 /// </example>
-public sealed class ZerobusSdk : IDisposable
+public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
 {
     private IntPtr _ptr;
     private int _disposed;
@@ -188,6 +194,7 @@ public sealed class ZerobusSdk : IDisposable
         string clientSecret,
         StreamConfigurationOptions? options = null)
     {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableName);
         ArgumentNullException.ThrowIfNull(clientId);
         ArgumentNullException.ThrowIfNull(clientSecret);
@@ -265,6 +272,7 @@ public sealed class ZerobusSdk : IDisposable
         string clientSecret,
         StreamConfigurationOptions? options = null)
     {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableName);
         ArgumentNullException.ThrowIfNull(descriptorProto);
         ArgumentNullException.ThrowIfNull(clientId);
@@ -514,6 +522,7 @@ public sealed class ZerobusSdk : IDisposable
         IHeadersProvider headersProvider,
         StreamConfigurationOptions? options = null)
     {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableName);
         ArgumentNullException.ThrowIfNull(headersProvider);
 
@@ -580,6 +589,7 @@ public sealed class ZerobusSdk : IDisposable
         IHeadersProvider headersProvider,
         StreamConfigurationOptions? options = null)
     {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableName);
         ArgumentNullException.ThrowIfNull(descriptorProto);
         ArgumentNullException.ThrowIfNull(headersProvider);
@@ -650,8 +660,8 @@ public sealed class ZerobusSdk : IDisposable
 
         // Ownership transfer: the GCHandle to the bridge is handed to the FFI as
         // user_data. The FFI releases it via the free callback (NativeFree)
-        // exactly once — after any in-flight GetHeaders has returned — which
-        // closes the recovery-vs-teardown use-after-free. The stream therefore
+        // exactly once — after any in-flight GetHeaders or GetHeadersAsync call has
+        // returned — which closes the recovery-vs-teardown use-after-free. The stream therefore
         // owns nothing and never frees this handle itself.
         var handlePtr = HeadersProviderBridge.AllocHandle(bridge);
         var tableName = tableProperties.TableName;
@@ -1684,6 +1694,18 @@ public sealed class ZerobusSdk : IDisposable
         if (Interlocked.CompareExchange(ref _disposed, 1, 0) != 0) return;
         Free();
         GC.SuppressFinalize(this);
+    }
+
+    /// <summary>
+    /// Releases the SDK's native handle, the same as <see cref="Dispose()"/>. Both methods
+    /// wait synchronously for a recreate that has started native work to finish. Safe to call
+    /// more than once.
+    /// </summary>
+    /// <returns>A completed <see cref="ValueTask"/> after disposal finishes.</returns>
+    public ValueTask DisposeAsync()
+    {
+        Dispose();
+        return ValueTask.CompletedTask;
     }
 
     /// <summary>Safety-net release of native memory for leaked instances.</summary>
