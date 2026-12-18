@@ -5,8 +5,9 @@
 ### Breaking Changes
 
 - Batch ingest returns `long?` (or `Task<long?>`) and returns `null` for an
-  empty batch. Compare the result to `null` instead of `-1`; check for a value
-  before passing an offset to `WaitForOffset`.
+  empty batch. Migration: replace `== -1` and `< 0` checks with `is null`.
+  Those checks still compile, but they are never true now. To pass the result
+  to `WaitForOffset`, check it for `null` first and use `.Value`.
 
 - Async methods now throw argument and disposed-state errors at the call.
   Move argument and state error handlers around the method call, including typed
