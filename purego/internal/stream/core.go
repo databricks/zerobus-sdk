@@ -254,7 +254,9 @@ func (w *watermark) closeForClean() {
 func (w *watermark) waitFor(ctx context.Context, target int64) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err := ctx.Err(); err != nil {
+	// An acknowledged target wins over a cancelled or expired context, so a
+	// caller that retries on the context error does not write the record twice.
+	if err := ctx.Err(); err != nil && w.offset < target {
 		return err
 	}
 	for w.offset < target && !w.terminal {
@@ -266,7 +268,7 @@ func (w *watermark) waitFor(ctx context.Context, target int64) error {
 		})
 		w.cond.Wait()
 		stop()
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && w.offset < target {
 			return ctx.Err()
 		}
 	}
