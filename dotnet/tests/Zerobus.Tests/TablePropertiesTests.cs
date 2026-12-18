@@ -27,11 +27,11 @@ public class TablePropertiesTests
     }
 
     [Test]
-    public void Constructor_NullByteArray_ConvertsToEmptyMemory()
+    public void Constructor_NullByteArray_NormalizesToNull()
     {
         byte[]? descriptor = null;
         var props = new TableProperties("catalog.schema.table", descriptor);
-        Assert.That(props.DescriptorProto!.Value.IsEmpty, Is.True);
+        Assert.That(props.DescriptorProto, Is.Null);
     }
 
     [Test]

@@ -8,28 +8,7 @@ namespace Databricks.Zerobus;
 /// Represents an active JSON or Protocol Buffer stream for ingesting records.
 /// Records can be ingested concurrently and will be acknowledged asynchronously.
 /// </summary>
-/// <remarks>
-/// <para>
-/// The stream is thread-safe — you may call <see cref="IngestRecord(string)"/> from
-/// multiple threads concurrently.
-/// </para>
-/// <para>
-/// Ingestion is asynchronous: <see cref="IngestRecord(string)"/> returns as soon as the
-/// record is queued; the SDK tracks its acknowledgment in the background.
-/// </para>
-/// <para>
-/// <see cref="Close()"/> performs a graceful close (flush + close) but keeps the
-/// native stream alive so callers can inspect <see cref="GetUnackedRecords"/> or
-/// recover with <c>ZerobusSdk.RecreateStream(...)</c>. Call <see cref="Dispose()"/>
-/// when you are completely finished with the stream to free native resources.
-/// </para>
-/// <para>
-/// <c>ZerobusSdk.RecreateStream(stream)</c> consumes <c>stream</c> and returns a
-/// replacement stream wrapper. The original wrapper is disposed after a successful recreation.
-/// <see cref="DisposeAsync()"/> asynchronously waits for canceled async native work
-/// and performs a graceful close, enabling <c>await using</c> for streams.
-/// </para>
-/// </remarks>
+/// <remarks>See <see cref="TypedZerobusStream"/> for stream lifecycle guidance.</remarks>
 [Obsolete("Use JsonZerobusStream or ProtoZerobusStream. This type will be removed in 2.0.0.")]
 public sealed class ZerobusStream : IDisposable, IAsyncDisposable
 {

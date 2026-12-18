@@ -61,7 +61,9 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
             ReadOnlyMemory<byte>? descriptor = request.Format == RecordFormat.Proto
                 ? new ReadOnlyMemory<byte>(ExtractRecordDescriptor(request.FileDescriptorProtoBytes))
                 : null;
+#pragma warning disable CS0618 // The harness exercises the untyped stream for both formats.
             var options = StreamConfigurationOptions.Default with { RecordType = recordType };
+#pragma warning restore CS0618
             var tableProperties = new TableProperties(request.TablePath, descriptor);
 
 #pragma warning disable CS0618 // The harness exercises the untyped stream for both formats.

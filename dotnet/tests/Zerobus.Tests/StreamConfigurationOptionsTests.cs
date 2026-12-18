@@ -7,6 +7,7 @@ namespace Databricks.Zerobus.Tests;
 [TestFixture]
 public class StreamConfigurationOptionsTests
 {
+#pragma warning disable ZEROBUS0001 // Verify legacy record type configuration.
     [Test]
     public void Default_ReturnsExpectedValues()
     {
@@ -22,7 +23,9 @@ public class StreamConfigurationOptionsTests
         Assert.That(options.RecordType, Is.EqualTo(RecordType.Proto));
         Assert.That(options.StreamPausedMaxWaitTime, Is.Null);
     }
+#pragma warning restore ZEROBUS0001
 
+#pragma warning disable ZEROBUS0001 // Verify legacy record type configuration.
     [Test]
     public void WithExpression_OverridesSpecificFields()
     {
@@ -39,6 +42,7 @@ public class StreamConfigurationOptionsTests
         Assert.That(options.Recovery, Is.True);
         Assert.That(options.RecoveryTimeout, Is.EqualTo(TimeSpan.FromMilliseconds(15_000)));
     }
+#pragma warning restore ZEROBUS0001
 
     [Test]
     public void WithExpression_CanSetStreamPausedMaxWaitTime()
@@ -150,6 +154,7 @@ public class StreamConfigurationOptionsTests
         Assert.That(a, Is.EqualTo(b));
     }
 
+#pragma warning disable ZEROBUS0001 // Verify legacy record type configuration.
     [Test]
     public void Record_DifferentValues_AreNotEqual()
     {
@@ -158,6 +163,7 @@ public class StreamConfigurationOptionsTests
 
         Assert.That(a, Is.Not.EqualTo(b));
     }
+#pragma warning restore ZEROBUS0001
 
 #pragma warning disable ZEROBUS0002 // Verify the deprecated millisecond aliases.
     [Test]

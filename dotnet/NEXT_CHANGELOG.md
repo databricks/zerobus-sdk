@@ -8,10 +8,7 @@
   Migration: a `byte[]` converts when passed to the constructor. Code that reads
   an array must use `DescriptorProto.Value.ToArray()` or use `.Value.Span` without
   a copy. Give collection expressions an explicit array type, for example
-  `new byte[] { 1, 2 }`. A null `byte[]?` converts to empty memory, not null.
-  For an optional array, use
-  `descriptor == null ? null : new ReadOnlyMemory<byte>(descriptor)`. Empty
-  memory is rejected during stream creation.
+  `new byte[] { 1, 2 }`. The constructor treats empty memory as a null descriptor.
 
 - On a 32-bit process, stream creation rejects `MaxInflightRequests` above
   4,294,967,295. Before, stream creation failed with a non-retryable
@@ -209,8 +206,12 @@
   `ulong.MaxValue` for no timeout, use `TimeSpan.MaxValue`, because
   `TimeSpan.FromMilliseconds` throws `OverflowException` for it.
 
-- `ZerobusStream`, the untyped `CreateStream` and PAT create functions, and the
-  untyped `RecreateStream` overloads, including async variants, are deprecated.
+- `StreamConfigurationOptions.RecordType` is deprecated and will be removed in
+  2.0.0. Typed JSON and protobuf creates set the record type automatically.
+
+- `ZerobusStream`, `CreateStream[Async]`,
+  `CreateStreamWithPersonalAccessToken[Async]`, and
+  `RecreateStream[Async](ZerobusStream)` are deprecated.
   Use `JsonZerobusStream` or `ProtoZerobusStream`, the matching typed create,
   and the typed recreate overload. They will be removed in 2.0.0.
 
