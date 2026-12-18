@@ -73,10 +73,21 @@ impl ZerobusStream {
         self.close_shared().await
     }
 
+    /// `close()` through a shared reference, for bindings whose callers may overlap closes.
+    /// Overlapping calls run one at a time; a call that waited for a running close returns
+    /// that close's result.
     pub(crate) async fn close_shared(&self) -> ZerobusResult<()> {
         self.user_closed.store(true, Ordering::Release);
         self.user_close_token.cancel();
+        let seen_closes = self.completed_closes.load(Ordering::Acquire);
         let mut tasks = self.close_tasks.lock().await;
+        if self.completed_closes.load(Ordering::Acquire) != seen_closes {
+            // A close finished while this call waited for the lock: report its result, so a
+            // failed flush is not hidden from this caller.
+            if let Some(result) = &tasks.close_result {
+                return result.clone();
+            }
+        }
         // Finish any enqueue that passed check_open before taking the flush snapshot.
         drop(self.sync_mutex.lock().await);
         if self.is_closed.load(Ordering::Relaxed) {
@@ -91,7 +102,7 @@ impl ZerobusStream {
             let result = self.flush().await;
             // Marks this close as done, so a repeated close() returns Ok(()).
             let _ = self.shutdown_supervisor(&mut tasks).await;
-            return result;
+            return self.record_close_result(&mut tasks, result);
         }
         if let Some(stream_id) = self.stream_id.as_deref() {
             info!(stream_id = %stream_id, "Closing stream");
@@ -103,7 +114,18 @@ impl ZerobusStream {
         self.terminal_token.cancel();
         let _ = self.shutdown_supervisor(&mut tasks).await;
         self.shutdown_callbacks(&mut tasks).await;
-        flush_result
+        self.record_close_result(&mut tasks, flush_result)
+    }
+
+    /// Caches a finished close's result for the closes waiting on `close_tasks`.
+    fn record_close_result(
+        &self,
+        tasks: &mut CloseTasks,
+        result: ZerobusResult<()>,
+    ) -> ZerobusResult<()> {
+        tasks.close_result = Some(result.clone());
+        self.completed_closes.fetch_add(1, Ordering::Release);
+        result
     }
 
     /// Waits up to one second for cooperative shutdown, then at most 100ms
@@ -231,7 +253,9 @@ mod tests {
                 supervisor_task: supervisor,
                 supervisor_shutdown_result: None,
                 callback_handler_task: callback,
+                close_result: None,
             }),
+            completed_closes: Default::default(),
             logical_offset_id_generator: Default::default(),
             logical_last_received_offset_id_tx: ack_tx,
             _logical_last_received_offset_id_rx: ack_rx,
@@ -339,6 +363,41 @@ mod tests {
             unacked.await.unwrap().is_empty(),
             "a record acked during close must not be returned for replay"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_waiting_behind_a_failed_close_reports_its_error() {
+        let (cancelled_tx, cancelled_rx) = oneshot::channel();
+        let (release, supervisor_gate) = oneshot::channel();
+        let (mut stream, _error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        stream
+            .ingest_record_offset(b"unacked".to_vec())
+            .await
+            .unwrap();
+        let cancelled = stream.cancellation_token.clone();
+        stream.close_tasks.get_mut().supervisor_task = tokio::spawn(async move {
+            cancelled.cancelled().await;
+            cancelled_tx.send(()).unwrap();
+            supervisor_gate.await.unwrap();
+            Ok(())
+        });
+        let stream = Arc::new(stream);
+        let closing = Arc::clone(&stream);
+        let first_close = tokio::spawn(async move { closing.close_shared().await });
+        // The 1 s flush times out; the first close now holds the lock in shutdown.
+        cancelled_rx.await.unwrap();
+        let second_close = stream.close_shared();
+        tokio::pin!(second_close);
+        assert!(futures::poll!(&mut second_close).is_pending());
+        release.send(()).unwrap();
+
+        let first_error = first_close.await.unwrap().unwrap_err();
+        let second_error = second_close
+            .await
+            .expect_err("a close that waited must not hide the failed flush");
+        assert_eq!(second_error.to_string(), first_error.to_string());
+        // A close that starts after the failed close returned keeps the documented result.
+        stream.close_shared().await.unwrap();
     }
 
     #[tokio::test]

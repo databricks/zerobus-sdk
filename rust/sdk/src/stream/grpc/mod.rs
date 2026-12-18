@@ -22,7 +22,7 @@
 //! | `supervisor.rs`       | Create → spawn → recover loop                      | gRPC-specific      |
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use tokio::sync::{Mutex, RwLock};
@@ -122,6 +122,9 @@ pub struct ZerobusStream {
     oneshot_map: Arc<tokio::sync::Mutex<OneshotMap>>,
     /// Serializes close attempts without locking the ingestion path.
     close_tasks: Mutex<CloseTasks>,
+    /// Counts closes that recorded a result in `CloseTasks::close_result`. Changed only
+    /// under `close_tasks`; a close reads it before locking to tell that it waited.
+    completed_closes: AtomicU64,
     /// The generator of logical offset IDs. Used to generate monotonically increasing offset IDs, even if the stream recovers.
     logical_offset_id_generator: OffsetIdGenerator,
     /// Signal that the stream is caught up to the given offset.
@@ -164,6 +167,8 @@ struct CloseTasks {
     supervisor_shutdown_result: Option<ZerobusResult<()>>,
     /// Callback handler task that executes callbacks in a separate thread.
     callback_handler_task: Option<tokio::task::JoinHandle<()>>,
+    /// Result of the last close that flushed, returned to closes that waited for it.
+    close_result: Option<ZerobusResult<()>>,
 }
 
 /// Owns tasks spawned while a stream is opening. If the constructor future is
@@ -375,7 +380,9 @@ impl ZerobusStream {
                 supervisor_task,
                 supervisor_shutdown_result: None,
                 callback_handler_task,
+                close_result: None,
             }),
+            completed_closes: AtomicU64::new(0),
             logical_offset_id_generator,
             logical_last_received_offset_id_tx,
             _logical_last_received_offset_id_rx,
