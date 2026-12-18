@@ -108,4 +108,21 @@ public class NativeTestHelper {
 
   /** Returns the native methods this library instance successfully registered. */
   public static native String[] nativeTestRegisteredMethods();
+
+  /**
+   * Starts an in-process mock Zerobus server that runs until the JVM exits.
+   *
+   * @return the server's {@code http://} URL
+   * @throws ZerobusException if the server cannot start
+   */
+  public static native String nativeTestStartMockServer() throws ZerobusException;
+
+  /**
+   * Returns how many records the mock server has received, counting each record of a batch.
+   *
+   * @param url the mock server URL
+   * @return the number of records received
+   * @throws ZerobusException if there is no mock server at {@code url}
+   */
+  public static native long nativeTestMockServerWriteCount(String url) throws ZerobusException;
 }

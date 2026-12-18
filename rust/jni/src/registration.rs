@@ -207,6 +207,9 @@ type AbiStaticAckIntObject = for<'local> extern "system" fn(
 #[cfg(feature = "test-helpers")]
 type AbiStaticObjectArray =
     for<'local> extern "system" fn(JNIEnv<'local>, JClass<'local>) -> JObject<'local>;
+#[cfg(feature = "test-helpers")]
+type AbiStaticObject =
+    for<'local> extern "system" fn(JNIEnv<'local>, JClass<'local>) -> JObject<'local>;
 
 struct NativeRegistration {
     class_name: &'static str,
@@ -309,6 +312,8 @@ fn native_registrations() -> Vec<NativeRegistration> {
         static_method!("NativeTestHelper", "nativeTestAckCallbackOnRuntimeWorker", "(L$SDK_PACKAGE$/AckCallback;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestAckCallbackOnRuntimeWorker, AbiStaticObjectObject),
         static_method!("NativeTestHelper", "nativeTestIdpTokenSupplierCallbacks", "(L$SDK_PACKAGE$/IdpTokenSupplier;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestIdpTokenSupplierCallbacks, AbiStaticObjectObject),
         static_method!("NativeTestHelper", "nativeTestFederatedProviderSupplierError", "(L$SDK_PACKAGE$/IdpTokenSupplier;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestFederatedProviderSupplierError, AbiStaticObjectObject),
+        static_method!("NativeTestHelper", "nativeTestStartMockServer", "()Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestStartMockServer, AbiStaticObject),
+        static_method!("NativeTestHelper", "nativeTestMockServerWriteCount", "(Ljava/lang/String;)J", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestMockServerWriteCount, AbiStaticLongString),
         static_method!("NativeTestHelper", "nativeTestRegisteredMethods", "()[Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestRegisteredMethods, AbiStaticObjectArray),
     ]);
 
