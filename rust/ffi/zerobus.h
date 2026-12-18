@@ -1503,8 +1503,9 @@ void zerobus_free_record_array(struct CRecordArray array);
 /**
  * Closes the stream gracefully, flushing pending records first.
  *
- * May overlap other stream calls. Every ingest that returns an offset (an
- * async ingest: whose callback gets an offset) is included in the close flush.
+ * May overlap other stream calls. Every ingest that has returned its offset
+ * (for an async ingest: whose callback has received it) is included in the
+ * close flush.
  * Once close starts in the runtime, new ingests fail with
  * `ZEROBUS_ERROR_INVALID_STATE` and their records are not sent. Do not start
  * close while a `*_nowait` task may still run; such records may be lost.

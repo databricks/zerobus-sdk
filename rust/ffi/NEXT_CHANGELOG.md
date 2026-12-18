@@ -77,7 +77,7 @@
   starts, new ingests fail with `ZEROBUS_ERROR_INVALID_STATE`. An unacked-record
   read or recreate that overlaps close waits for close to return. A close that
   waited for a running close returns that close's result. An ack callback must
-  not wait for a close of its own stream.
+  not wait for a close, an unacked-record read or a recreate of its own stream.
 
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
