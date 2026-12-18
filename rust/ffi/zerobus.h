@@ -661,6 +661,31 @@ typedef struct CZerobusPersistentStream {
 } CZerobusPersistentStream;
 #endif
 
+/**
+ * Log severity. Lower values are more severe.
+ */
+typedef int32_t CLogLevel;
+#define CLogLevel_ERROR 1
+#define CLogLevel_WARN 2
+#define CLogLevel_INFO 3
+#define CLogLevel_DEBUG 4
+#define CLogLevel_TRACE 5
+
+/**
+ * A log record. Read only complete fields covered by `struct_size`.
+ */
+typedef struct CLogRecord {
+  uintptr_t struct_size;
+  CLogLevel level;
+  const char *target;
+  const char *message;
+} CLogRecord;
+
+/**
+ * Called with a log record and the registered user data.
+ */
+typedef void (*CLogCallback)(const struct CLogRecord*, void*);
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -1779,6 +1804,51 @@ bool zerobus_persistent_stream_resume_watermark(struct CZerobusPersistentStream 
  */
 void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 #endif
+
+/**
+ * Sets or clears the process-wide log callback. `min_level` must be ERROR through
+ * TRACE, also when `callback` is NULL. The callback receives events at `min_level`
+ * and more severe; WARN receives WARN and ERROR. While set, it replaces stderr
+ * output; NULL restores stderr output controlled by `RUST_LOG`. Clearing discards
+ * queued events; they are not written to stderr. Calling again replaces the
+ * callback, level and `user_data`.
+ *
+ * Targets `databricks_zerobus_ingest_sdk` and `zerobus_ffi`, and their `::`
+ * descendants, reach the callback. `RUST_LOG` does not filter callback events.
+ * The record contains the event `target` and the event `message` followed by
+ * fields as `key=value`. Both strings are NUL-terminated and valid only during
+ * the call.
+ *
+ * The callback runs on the `zerobus-ffi-log` thread. It may call any SDK function,
+ * including this one; events emitted on that thread are not forwarded. It must not
+ * unwind or let an exception escape. The queue holds 4096 events; when full, new
+ * events are dropped and the count is reported as one WARN record delivered at
+ * every `min_level`, at most once per second.
+ *
+ * Without a hook, the caller owns that registration's `user_data`. After a
+ * successful set or clear from another thread, the caller may free the old data.
+ * If called from the callback, keep the old data valid until that callback
+ * returns. With a hook, the FFI owns the data and calls the hook once after its
+ * registration is replaced or cleared and the last delivery ends. A set from the
+ * callback calls the hook after that callback returns. On failure, the hook runs
+ * for the passed `user_data` before this function returns. A clear also calls the
+ * hook for its passed `user_data` before returning. Hooks run on the replacing or
+ * clearing thread, on the forwarder thread after a callback set or while a
+ * delivery still holds the registration, or on the caller's thread for a failure. A failed call leaves the old registration unchanged.
+ * Queued events go to the callback current at delivery.
+ *
+ * A successful call from another thread waits for a running callback; do not
+ * hold a lock that the callback takes while you call this function.
+ *
+ * Returns false with a non-retryable error: `ZEROBUS_ERROR_INVALID_ARGUMENT` for an
+ * invalid level; `ZEROBUS_ERROR_INVALID_STATE` when another global tracing
+ * subscriber is installed or the forwarder thread cannot start.
+ */
+bool zerobus_set_log_callback(CLogCallback callback,
+                              CLogLevel min_level,
+                              void *user_data,
+                              void (*free_user_data)(void*),
+                              struct CResult *result);
 
 /**
  * Returns the library version as a static NUL-terminated string. The caller

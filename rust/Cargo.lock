@@ -3149,6 +3149,7 @@ dependencies = [
  "bytes",
  "databricks-zerobus-ingest-sdk",
  "futures",
+ "log",
  "prost",
  "prost-reflect",
  "prost-types",
@@ -4360,6 +4361,7 @@ dependencies = [
  "cbindgen",
  "databricks-zerobus-ingest-sdk",
  "libc",
+ "log",
  "once_cell",
  "prost",
  "prost-reflect",
@@ -4367,6 +4369,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "tracing-log",
  "tracing-subscriber",
 ]
 

@@ -69,6 +69,8 @@ webpki-roots = "1.0.11"
 thiserror = "1.0"
 
 # Observability
+log = "0.4"
+tracing-log = "0.2"
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

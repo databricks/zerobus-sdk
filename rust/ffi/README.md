@@ -32,6 +32,43 @@ feature. It is off by default. The Go SDK build turns it on:
 cargo build -p zerobus-ffi --release --features eos
 ```
 
+## Logging and threads
+
+`zerobus_set_log_callback` registers a process-wide log callback and minimum
+level. `min_level` accepts `ERROR` through `TRACE`, even when unregistering. Events
+at that level and more severe reach the callback; for example, WARN receives WARN
+and ERROR. It replaces stderr output while set; pass NULL to restore stderr output
+controlled by `RUST_LOG`. Clearing discards queued events; they are not written
+to stderr. Spans are not recorded while a callback is set, so after NULL, logs
+inside those spans print without span context, and `RUST_LOG` span filters do not
+match them. Only targets `databricks_zerobus_ingest_sdk` and `zerobus_ffi`, and
+their `::` descendants, reach the callback. `RUST_LOG` does not filter callback
+events. The callback runs on the `zerobus-ffi-log` thread. The queue holds 4096
+events; when full, new events are dropped. The count is reported as one WARN
+record delivered at every `min_level`, at most once per second.
+
+The callback may call any SDK function, including `zerobus_set_log_callback`.
+Events emitted on the callback thread are not forwarded. The callback must not
+unwind or let an exception escape. Record strings are valid only during the call.
+Without a hook, the caller owns that registration's `user_data`. After a
+successful set or clear from another thread, the caller may free the old data.
+If called from the callback, keep the old data valid until that callback returns.
+With a hook, the FFI owns the data and calls the hook once after its registration
+is replaced or cleared and the last delivery ends. A set from the callback calls
+the hook after that callback returns. On failure, the hook runs for the passed
+`user_data` before this function returns. A clear also calls the hook for its
+passed `user_data` before returning. Hooks run on the replacing or clearing
+thread, on the forwarder thread after a callback set or while a delivery still
+holds the registration, or on the caller's thread for a failure. A failed call leaves the old registration unchanged. Queued events
+go to the callback current at delivery. A successful call from another thread
+waits for a running callback; do not hold a lock that the callback takes while
+you call this function. Registration fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`
+for an invalid level and with `ZEROBUS_ERROR_INVALID_STATE` when a foreign global
+tracing subscriber is installed or the forwarder thread cannot start; both are
+non-retryable. If the
+host owns the `log` logger, registration still succeeds, but those logs stay
+with the host, and the SDK does not change the `log` maximum level.
+
 ## Version checks
 
 A caller can verify the library it linked against before using it:

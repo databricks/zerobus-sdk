@@ -9,6 +9,9 @@
 
 ### New Features and Improvements
 
+- Added `zerobus_set_log_callback` to route native logs to a callback with a
+  configurable level.
+
 - Behavior change (no API change): stream creation and recovery retries now wait
   `recovery_backoff_ms` plus random jitter of up to the same amount, instead of a fixed
   `recovery_backoff_ms` interval. The wait is never shorter than `recovery_backoff_ms`;
@@ -233,6 +236,9 @@
 
 ### API Changes
 
+- Added `CLogLevel`, `CLogRecord`, `CLogCallback`, and
+  `zerobus_set_log_callback`. Its optional `free_user_data` hook releases owned
+  data after the last delivery or when registration fails.
 - Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 
 - Added the additive `zerobus_sdk_create_stream_with_pat` and
