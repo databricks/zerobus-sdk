@@ -19,6 +19,8 @@
 
 ### New Features and Improvements
 
+- Avro factories accept a table name and JSON writer schema at stream creation.
+
 - Added custom trust roots, mutual TLS, server name overrides and raw binary
   metadata on synchronous and asynchronous headers providers.
 
@@ -144,6 +146,10 @@
   `ObjectDisposedException`. Empty batches still return -1.
   Migration: ingest on a failed stream can now throw a non-retryable cause such as
   `PermissionDenied`; stop retrying it and recreate the stream instead.
+- Reject embedded NUL characters in JSON records, table names, Avro schemas
+  and `GetToken` inputs before passing them to the native library. A headers
+  provider whose exception cannot be formatted now reports a callback failure.
+
 - Builder string setters reject embedded NUL characters before passing values to the native library.
 
 - Closing rejects new ingestion immediately and waits for all admitted operations.

@@ -151,9 +151,6 @@ public sealed class MockServerFixture : IAsyncDisposable
 
         await app.StartAsync();
 
-        // Give the server a moment to be fully ready for connections.
-        await Task.Delay(100);
-
         // Get the actual bound address from the server features.
         var addresses = app.Urls;
         var serverUrl = addresses.FirstOrDefault()

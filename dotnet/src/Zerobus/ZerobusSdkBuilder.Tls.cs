@@ -22,7 +22,7 @@ public sealed partial class ZerobusSdkBuilder
     public ZerobusSdkBuilder TlsCaCertificatePem(string pem)
     {
         ThrowIfConsumed();
-        ValidateString(pem);
+        NativeString.Validate(pem);
         ArgumentException.ThrowIfNullOrWhiteSpace(pem);
         (_tlsSettings ??= []).Add((IntPtr builder, ref CResult result) =>
             NativeMethods.TlsCaCertificatePem(builder, pem, ref result));
@@ -33,7 +33,7 @@ public sealed partial class ZerobusSdkBuilder
     public ZerobusSdkBuilder TlsCaCertificateFile(string path)
     {
         ThrowIfConsumed();
-        ValidateString(path);
+        NativeString.Validate(path);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         (_tlsSettings ??= []).Add((IntPtr builder, ref CResult result) =>
             NativeMethods.TlsCaCertificateFile(builder, path, ref result));
@@ -44,9 +44,9 @@ public sealed partial class ZerobusSdkBuilder
     public ZerobusSdkBuilder TlsClientIdentityPem(string certificate, string privateKey)
     {
         ThrowIfConsumed();
-        ValidateString(certificate);
+        NativeString.Validate(certificate);
         ArgumentException.ThrowIfNullOrWhiteSpace(certificate);
-        ValidateString(privateKey);
+        NativeString.Validate(privateKey);
         ArgumentException.ThrowIfNullOrWhiteSpace(privateKey);
         (_tlsSettings ??= []).Add((IntPtr builder, ref CResult result) =>
             NativeMethods.TlsClientIdentityPem(builder, certificate, privateKey, ref result));
@@ -57,9 +57,9 @@ public sealed partial class ZerobusSdkBuilder
     public ZerobusSdkBuilder TlsClientIdentityFiles(string certificatePath, string privateKeyPath)
     {
         ThrowIfConsumed();
-        ValidateString(certificatePath);
+        NativeString.Validate(certificatePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(certificatePath);
-        ValidateString(privateKeyPath);
+        NativeString.Validate(privateKeyPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(privateKeyPath);
         (_tlsSettings ??= []).Add((IntPtr builder, ref CResult result) =>
             NativeMethods.TlsClientIdentityFiles(builder, certificatePath, privateKeyPath, ref result));
@@ -70,7 +70,7 @@ public sealed partial class ZerobusSdkBuilder
     public ZerobusSdkBuilder TlsDomainName(string domainName)
     {
         ThrowIfConsumed();
-        ValidateString(domainName);
+        NativeString.Validate(domainName);
         ArgumentException.ThrowIfNullOrWhiteSpace(domainName);
         (_tlsSettings ??= []).Add((IntPtr builder, ref CResult result) =>
             NativeMethods.TlsDomainName(builder, domainName, ref result));

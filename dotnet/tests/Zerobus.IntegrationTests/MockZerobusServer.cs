@@ -1,6 +1,6 @@
 using Grpc.Core;
 using Google.Protobuf.WellKnownTypes;
-using Databricks.Zerobus.IntegrationTests.Protos;
+using Databricks.Zerobus.Protocol;
 
 namespace Databricks.Zerobus.IntegrationTests;
 
@@ -34,7 +34,7 @@ public sealed class MockResponse
 /// Mock gRPC server that implements the Zerobus EphemeralStream RPC for integration testing.
 /// Faithfully ports the Go mock_server.go implementation.
 /// </summary>
-public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
+public sealed class MockZerobusServer : Protocol.Zerobus.ZerobusBase
 {
     private readonly object _responsesLock = new();
     private readonly object _counterLock = new();
@@ -49,6 +49,7 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
     private int _streamCounter;
     private long _maxOffsetSent = -1;
     private ulong _writeCount;
+    private TaskCompletionSource? _nextWrite;
 
     /// <summary>
     /// Configures responses for a specific table.
@@ -90,6 +91,31 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
         lock (_writeCountLock)
         {
             return _writeCount;
+        }
+    }
+
+    public async Task WaitForWritesAsync(ulong expected)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (true)
+        {
+            Task nextWrite;
+            lock (_writeCountLock)
+            {
+                if (_writeCount >= expected) return;
+                nextWrite = (_nextWrite ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            }
+            await nextWrite.WaitAsync(timeout.Token);
+        }
+    }
+
+    private void RecordWrites(ulong count)
+    {
+        lock (_writeCountLock)
+        {
+            _writeCount += count;
+            _nextWrite?.TrySetResult();
+            _nextWrite = null;
         }
     }
 
@@ -196,7 +222,7 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
 
                 if (mockResp.DelayMs > 0)
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(mockResp.DelayMs));
+                    await Task.Delay(TimeSpan.FromMilliseconds(mockResp.DelayMs), context.CancellationToken);
                 }
 
                 if (mockResp.WaitForSignal is not null)
@@ -224,7 +250,7 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
             {
                 if (mockResp.DelayMs > 0)
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(mockResp.DelayMs));
+                    await Task.Delay(TimeSpan.FromMilliseconds(mockResp.DelayMs), context.CancellationToken);
                 }
 
                 lock (_responseIndicesLock)
@@ -285,11 +311,7 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
             }
         }
 
-        // Increment write count.
-        lock (_writeCountLock)
-        {
-            _writeCount++;
-        }
+        RecordWrites(1);
 
         // Process mock response.
         if (responseIndex < streamResponses.Count)
@@ -320,20 +342,13 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
         int responseIndex,
         string tableName)
     {
-        // Count records in the batch.
-        var recordCount = 0;
-        if (req.ProtoEncodedBatch is { } protoBatch)
+        var recordCount = req.BatchCase switch
         {
-            recordCount = protoBatch.Records.Count;
-        }
-        else if (req.JsonBatch is { } jsonBatch)
-        {
-            recordCount = jsonBatch.Records.Count;
-        }
-        else if (req.AvroBatch is { } avroBatch)
-        {
-            recordCount = avroBatch.Records.Count;
-        }
+            IngestRecordBatchRequest.BatchOneofCase.ProtoEncodedBatch => req.ProtoEncodedBatch.Records.Count,
+            IngestRecordBatchRequest.BatchOneofCase.JsonBatch => req.JsonBatch.Records.Count,
+            IngestRecordBatchRequest.BatchOneofCase.AvroBatch => req.AvroBatch.Records.Count,
+            _ => throw new RpcException(new Status(StatusCode.InvalidArgument, "unsupported or missing record batch")),
+        };
 
         // Update max offset.
         if (req.HasOffsetId)
@@ -347,11 +362,7 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
             }
         }
 
-        // Increment write count by number of records.
-        lock (_writeCountLock)
-        {
-            _writeCount += (ulong)recordCount;
-        }
+        RecordWrites((ulong)recordCount);
 
         // Process mock response.
         if (responseIndex < streamResponses.Count)

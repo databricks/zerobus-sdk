@@ -65,7 +65,7 @@ public sealed partial class ZerobusSdkBuilder : IDisposable
     public ZerobusSdkBuilder Endpoint(string endpoint)
     {
         ThrowIfConsumed();
-        ValidateString(endpoint);
+        NativeString.Validate(endpoint);
         _endpoint = endpoint;
         return this;
     }
@@ -83,7 +83,7 @@ public sealed partial class ZerobusSdkBuilder : IDisposable
     public ZerobusSdkBuilder UnityCatalogUrl(string unityCatalogUrl)
     {
         ThrowIfConsumed();
-        ValidateString(unityCatalogUrl);
+        NativeString.Validate(unityCatalogUrl);
         _unityCatalogUrl = unityCatalogUrl;
         return this;
     }
@@ -106,7 +106,7 @@ public sealed partial class ZerobusSdkBuilder : IDisposable
     public ZerobusSdkBuilder SdkIdentifier(string sdkIdentifier)
     {
         ThrowIfConsumed();
-        ValidateString(sdkIdentifier);
+        NativeString.Validate(sdkIdentifier);
         _sdkIdentifier = sdkIdentifier;
         return this;
     }
@@ -123,7 +123,7 @@ public sealed partial class ZerobusSdkBuilder : IDisposable
     public ZerobusSdkBuilder ApplicationName(string applicationName)
     {
         ThrowIfConsumed();
-        ValidateString(applicationName);
+        NativeString.Validate(applicationName);
         _applicationName = applicationName;
         return this;
     }
@@ -256,15 +256,6 @@ public sealed partial class ZerobusSdkBuilder : IDisposable
 
         // SdkBuilderBuild consumes the native pointer on both success and failure.
         return NativeInterop.SdkBuilderBuild(builderPtr);
-    }
-
-    // Native setters take NUL-terminated UTF-8 strings.
-    private static void ValidateString(string value,
-        [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(value))] string? parameter = null)
-    {
-        ArgumentNullException.ThrowIfNull(value, parameter);
-        if (value.Contains('\0'))
-            throw new ArgumentException("Value cannot contain a NUL character.", parameter);
     }
 
     private void ThrowIfConsumed()
