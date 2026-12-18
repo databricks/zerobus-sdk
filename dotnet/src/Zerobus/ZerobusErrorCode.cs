@@ -36,7 +36,7 @@ public enum ZerobusErrorCode
     /// <summary>The stream is closed.</summary>
     StreamClosed = 8,
 
-    /// <summary>An argument is invalid.</summary>
+    /// <summary>An argument is invalid, or the native library does not match this SDK.</summary>
     InvalidArgument = 9,
 
     /// <summary>The schema is invalid.</summary>

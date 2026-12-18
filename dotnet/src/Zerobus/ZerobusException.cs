@@ -37,7 +37,8 @@ public sealed class ZerobusException : Exception
     public ZerobusErrorCode ErrorCode { get; }
 
     /// <summary>
-    /// The gRPC status code (0–16), or -1 if no gRPC status is available.
+    /// The gRPC status code (0–16), set only for <see cref="ZerobusErrorCode.CreateStream"/>
+    /// and <see cref="ZerobusErrorCode.StreamClosed"/> errors; -1 otherwise.
     /// Exceptions created with the public constructor use -1.
     /// </summary>
     public int GrpcCode { get; }
