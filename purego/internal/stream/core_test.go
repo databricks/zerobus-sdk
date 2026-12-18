@@ -2064,6 +2064,60 @@ func TestWatermarkAlreadyCancelledContextReturnsImmediately(t *testing.T) {
 	}
 }
 
+func TestWatermarkReachedTargetWinsOverCancelledContext(t *testing.T) {
+	w := newWatermark()
+	w.advance(3)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := w.waitFor(ctx, 3); err != nil {
+		t.Fatalf("waitFor on an acknowledged target with a cancelled context = %v, want nil", err)
+	}
+}
+
+// stepCtx is a context whose Err changes only when the test says so, and whose
+// Done never closes, so the test alone decides when the waiter wakes.
+type stepCtx struct {
+	context.Context
+	mu      sync.Mutex
+	err     error
+	checked chan struct{}
+	once    sync.Once
+}
+
+func (c *stepCtx) Done() <-chan struct{} { return nil }
+
+func (c *stepCtx) Err() error {
+	c.once.Do(func() { close(c.checked) })
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func TestWatermarkAckWithCancelWhileWaitingReturnsNil(t *testing.T) {
+	w := newWatermark()
+	ctx := &stepCtx{Context: context.Background(), checked: make(chan struct{})}
+
+	done := make(chan error, 1)
+	go func() { done <- w.waitFor(ctx, 5) }()
+
+	// waitFor checks Err under the lock and then releases it only in Wait, so
+	// taking the lock after the first check means the waiter is parked. The
+	// ACK and the expired context then become visible to it together.
+	<-ctx.checked
+	w.mu.Lock()
+	w.offset = 5
+	ctx.mu.Lock()
+	ctx.err = context.DeadlineExceeded
+	ctx.mu.Unlock()
+	w.mu.Unlock()
+	w.cond.Broadcast()
+
+	if err := <-done; err != nil {
+		t.Fatalf("waitFor after an ACK that raced the deadline = %v, want nil", err)
+	}
+}
+
 func TestCoreStreamCloseUnblocksBlockedSend(t *testing.T) {
 	rpc := newBlockedSendRPC()
 	cfg := testConfig()

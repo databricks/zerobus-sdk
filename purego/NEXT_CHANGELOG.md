@@ -87,6 +87,9 @@
 
 ### Bug Fixes
 
+- `Flush()` and `WaitForOffset()` no longer return a context error for an offset
+  that the server acknowledged just before the deadline, so a retry does not write
+  the record twice.
 - Preserve a terminal partial-submission error when a later, retryable receiver
   error arrives while draining acknowledgments, rather than reconnecting and
   replaying the request. This fixes the internal record-count protocol support;
