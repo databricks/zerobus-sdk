@@ -85,11 +85,12 @@
   (`ValidationKind`) and the index of the bad record, so callers can match it
   with `errors.As` instead of the message text.
 - Added multiplexed streams (Beta). `SDK.CreateMultiplexedStream` opens up to
-  `MaxMultiplexedStreams` lanes, with `OAuth` or `Headers` auth, which send in
-  parallel on their own gRPC streams. `WithMaxInflight` is the budget for the
-  whole multiplexed stream, and the lanes split it. `WithAckCallback` is
-  rejected, and `WithWaitForReady` is always on; every other option applies to
-  each lane.
+  `MaxMultiplexedStreams` lanes, with `OAuth` or `Headers` auth, and spreads
+  ingest calls across them round-robin. The lanes send in parallel on their own
+  gRPC streams, which raises throughput above one stream. Each ingest call
+  returns a `MessageID`. `WithMaxInflight` is the budget for the whole
+  multiplexed stream, and the lanes split it. `WithAckCallback` is rejected, and
+  `WithWaitForReady` is always on; every other option applies to each lane.
 
 ### Bug Fixes
 
@@ -190,3 +191,6 @@
   `CreateStream`, `CreateStreamWithProvider`, and
   `CreateStreamWithPersonalAccessToken` reject `WithMultiplexedAckCallback`
   with a non-retryable error.
+- Added `MultiplexedStream.IngestRecord`, `IngestRecords`, `IngestJSONRecord`,
+  `IngestJSONRecords`, their `Context` forms, `Flush`, and `FlushContext`
+  (Beta).
