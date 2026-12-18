@@ -97,6 +97,49 @@ type AbiInstanceCreateStreamPat = for<'local> extern "system" fn(
     JObject<'local>,
     jint,
 ) -> JObject<'local>;
+type AbiInstanceCreateMultiplexed = for<'local> extern "system" fn(
+    JNIEnv<'local>,
+    JObject<'local>,
+    jlong,
+    JString<'local>,
+    JByteArray<'local>,
+    JString<'local>,
+    JString<'local>,
+    JString<'local>,
+    JObject<'local>,
+    JObject<'local>,
+    jint,
+    JObject<'local>,
+    jint,
+) -> JObject<'local>;
+type AbiInstanceCreateMultiplexedFederated = for<'local> extern "system" fn(
+    JNIEnv<'local>,
+    JObject<'local>,
+    jlong,
+    JString<'local>,
+    JByteArray<'local>,
+    JString<'local>,
+    JObject<'local>,
+    JString<'local>,
+    JString<'local>,
+    JObject<'local>,
+    jint,
+    JObject<'local>,
+    jint,
+) -> JObject<'local>;
+type AbiInstanceCreateMultiplexedPat = for<'local> extern "system" fn(
+    JNIEnv<'local>,
+    JObject<'local>,
+    jlong,
+    JString<'local>,
+    JByteArray<'local>,
+    JString<'local>,
+    JString<'local>,
+    JObject<'local>,
+    jint,
+    JObject<'local>,
+    jint,
+) -> JObject<'local>;
 type AbiInstanceCreatePersistent = for<'local> extern "system" fn(
     JNIEnv<'local>,
     JObject<'local>,
@@ -171,6 +214,12 @@ type AbiStaticLongStringResult =
     for<'local> extern "system" fn(JNIEnv<'local>, JClass<'local>, jlong) -> jstring;
 type AbiStaticLongLong =
     for<'local> extern "system" fn(JNIEnv<'local>, JClass<'local>, jlong) -> jlong;
+type AbiInstanceMessageIngest = for<'local> extern "system" fn(
+    JNIEnv<'local>,
+    JObject<'local>,
+    jlong,
+    JByteArray<'local>,
+) -> jlong;
 type AbiInstanceArrowBatch = for<'local> extern "system" fn(
     JNIEnv<'local>,
     JObject<'local>,
@@ -210,6 +259,15 @@ type AbiStaticObjectArray =
 #[cfg(feature = "test-helpers")]
 type AbiStaticObject =
     for<'local> extern "system" fn(JNIEnv<'local>, JClass<'local>) -> JObject<'local>;
+#[cfg(feature = "test-helpers")]
+type AbiStaticMockScript = for<'local> extern "system" fn(
+    JNIEnv<'local>,
+    JClass<'local>,
+    JString<'local>,
+    JString<'local>,
+    jint,
+    JString<'local>,
+);
 
 struct NativeRegistration {
     class_name: &'static str,
@@ -266,10 +324,21 @@ fn native_registrations() -> Vec<NativeRegistration> {
         instance_method!("ZerobusSdk", "nativeCreateStreamWithHeadersProvider", "(JLjava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;L$SDK_PACKAGE$/HeadersProvider;Ljava/lang/Object;I)Ljava/util/concurrent/CompletableFuture;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStreamWithHeadersProvider, AbiInstanceCreateStreamWithHeaders),
         instance_method!("ZerobusSdk", "nativeCreateStreamWithFederatedAuth", "(JLjava/lang/String;[BLjava/lang/String;L$SDK_PACKAGE$/IdpTokenSupplier;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;I)Ljava/util/concurrent/CompletableFuture;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStreamWithFederatedAuth, AbiInstanceCreateStreamFederated),
         instance_method!("ZerobusSdk", "nativeCreateStreamWithPat", "(JLjava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/Object;I)Ljava/util/concurrent/CompletableFuture;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateStreamWithPat, AbiInstanceCreateStreamPat),
+        instance_method!("ZerobusSdk", "nativeCreateMultiplexedStream", "(JLjava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;L$SDK_PACKAGE$/HeadersProvider;Ljava/lang/Object;IL$SDK_PACKAGE$/MultiplexedAckCallback;I)Ljava/util/concurrent/CompletableFuture;", crate::multiplexed::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateMultiplexedStream, AbiInstanceCreateMultiplexed),
+        instance_method!("ZerobusSdk", "nativeCreateMultiplexedStreamWithFederatedAuth", "(JLjava/lang/String;[BLjava/lang/String;L$SDK_PACKAGE$/IdpTokenSupplier;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;IL$SDK_PACKAGE$/MultiplexedAckCallback;I)Ljava/util/concurrent/CompletableFuture;", crate::multiplexed::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateMultiplexedStreamWithFederatedAuth, AbiInstanceCreateMultiplexedFederated),
+        instance_method!("ZerobusSdk", "nativeCreateMultiplexedStreamWithPat", "(JLjava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/Object;IL$SDK_PACKAGE$/MultiplexedAckCallback;I)Ljava/util/concurrent/CompletableFuture;", crate::multiplexed::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateMultiplexedStreamWithPat, AbiInstanceCreateMultiplexedPat),
         instance_method!("ZerobusSdk", "nativeCreatePersistentStream", "(JLjava/lang/String;[BLjava/lang/String;Ljava/lang/String;L$SDK_PACKAGE$/HeadersProvider;Ljava/lang/Object;ILjava/lang/String;)Ljava/util/concurrent/CompletableFuture;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreatePersistentStream, AbiInstanceCreatePersistent),
         instance_method!("ZerobusSdk", "nativeCreateArrowStream", "(JLjava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateArrowStream, AbiInstanceCreateArrow),
         instance_method!("ZerobusSdk", "nativeCreateArrowStreamWithHeadersProvider", "(JLjava/lang/String;[BLjava/lang/String;Ljava/lang/String;L$SDK_PACKAGE$/HeadersProvider;Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateArrowStreamWithHeadersProvider, AbiInstanceCreateArrowWithHeaders),
         instance_method!("ZerobusSdk", "nativeCreateArrowStreamWithFederatedAuth", "(JLjava/lang/String;[BL$SDK_PACKAGE$/IdpTokenSupplier;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateArrowStreamWithFederatedAuth, AbiInstanceCreateArrowFederated),
+        static_method!("BaseZerobusMultiplexedStream", "nativeDestroy", "(J)V", crate::multiplexed::Java_com_databricks_zerobus_BaseZerobusMultiplexedStream_nativeDestroy, AbiStaticVoidLong),
+        instance_method!("BaseZerobusMultiplexedStream", "nativeIngestRecord", "(J[B)J", crate::multiplexed::Java_com_databricks_zerobus_BaseZerobusMultiplexedStream_nativeIngestRecord, AbiInstanceMessageIngest),
+        instance_method!("BaseZerobusMultiplexedStream", "nativeIngestRecords", "(JLjava/util/List;)J", crate::multiplexed::Java_com_databricks_zerobus_BaseZerobusMultiplexedStream_nativeIngestRecords, AbiInstanceIngestRecordsOffset),
+        instance_method!("BaseZerobusMultiplexedStream", "nativeWaitForMessageId", "(JJ)V", crate::multiplexed::Java_com_databricks_zerobus_BaseZerobusMultiplexedStream_nativeWaitForMessageId, AbiInstanceWait),
+        instance_method!("BaseZerobusMultiplexedStream", "nativeFlush", "(J)V", crate::multiplexed::Java_com_databricks_zerobus_BaseZerobusMultiplexedStream_nativeFlush, AbiInstanceVoidLong),
+        instance_method!("BaseZerobusMultiplexedStream", "nativeClose", "(J)V", crate::multiplexed::Java_com_databricks_zerobus_BaseZerobusMultiplexedStream_nativeClose, AbiInstanceVoidLong),
+        instance_method!("BaseZerobusMultiplexedStream", "nativeIsClosed", "(J)Z", crate::multiplexed::Java_com_databricks_zerobus_BaseZerobusMultiplexedStream_nativeIsClosed, AbiInstanceClosed),
+        instance_method!("BaseZerobusMultiplexedStream", "nativeGetUnackedBatches", "(J)Ljava/util/List;", crate::multiplexed::Java_com_databricks_zerobus_BaseZerobusMultiplexedStream_nativeGetUnackedBatches, AbiInstanceGetObject),
         static_method!("BaseZerobusStream", "nativeDestroy", "(J)V", crate::Java_com_databricks_zerobus_BaseZerobusStream_nativeDestroy, AbiStaticVoidLong),
         instance_method!("BaseZerobusStream", "nativeIngestRecord", "(J[B)Ljava/util/concurrent/CompletableFuture;", crate::Java_com_databricks_zerobus_BaseZerobusStream_nativeIngestRecord, AbiInstanceIngestRecord),
         instance_method!("BaseZerobusStream", "nativeIngestRecordOffset", "(J[B)J", crate::Java_com_databricks_zerobus_BaseZerobusStream_nativeIngestRecordOffset, AbiInstanceIngestRecordOffset),
@@ -313,6 +382,7 @@ fn native_registrations() -> Vec<NativeRegistration> {
         static_method!("NativeTestHelper", "nativeTestIdpTokenSupplierCallbacks", "(L$SDK_PACKAGE$/IdpTokenSupplier;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestIdpTokenSupplierCallbacks, AbiStaticObjectObject),
         static_method!("NativeTestHelper", "nativeTestFederatedProviderSupplierError", "(L$SDK_PACKAGE$/IdpTokenSupplier;)Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestFederatedProviderSupplierError, AbiStaticObjectObject),
         static_method!("NativeTestHelper", "nativeTestStartMockServer", "()Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestStartMockServer, AbiStaticObject),
+        static_method!("NativeTestHelper", "nativeTestScriptMockServer", "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;)V", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestScriptMockServer, AbiStaticMockScript),
         static_method!("NativeTestHelper", "nativeTestMockServerWriteCount", "(Ljava/lang/String;)J", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestMockServerWriteCount, AbiStaticLongString),
         static_method!("NativeTestHelper", "nativeTestRegisteredMethods", "()[Ljava/lang/String;", crate::test_helper::Java_com_databricks_zerobus_NativeTestHelper_nativeTestRegisteredMethods, AbiStaticObjectArray),
     ]);
