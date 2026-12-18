@@ -17,6 +17,9 @@
 - Added an internal IPC batch decoder for native bindings, so they can decode
   before scheduling an async ingest.
 
+- Added an internal Arrow recreate from an already checked unacknowledged-batch
+  snapshot for native bindings.
+
 ### Breaking Changes
 
 ### Deprecations
