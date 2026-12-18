@@ -20,7 +20,9 @@
   durations with `ArgumentOutOfRangeException`.
 
 - On a 32-bit process, stream creation rejects `MaxInflightRequests` above
-  4,294,967,295 with `ArgumentOutOfRangeException`. Use a value within that limit.
+  4,294,967,295. Before, stream creation failed with a non-retryable
+  `ZerobusException`; now `ArgumentOutOfRangeException` is thrown at the call.
+  Use a value within that limit.
 
 - Batch ingest returns `long?` (or `Task<long?>`) and returns `null` for an
   empty batch. Migration: replace `== -1` and `< 0` checks with `is null`.
