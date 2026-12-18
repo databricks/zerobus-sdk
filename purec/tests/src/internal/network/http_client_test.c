@@ -120,6 +120,7 @@ static void test_arguments(void)
         {"", "c"},
         {"a:b", "c"},
         {"a b", "c"},
+        {"a/b", "c"},
         {"a", "b\r\nc: d"},
         /* The client writes these itself. */
         {"Host", "example.com"},
