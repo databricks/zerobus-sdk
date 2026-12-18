@@ -106,10 +106,19 @@ public sealed partial class ZerobusSdk : IDisposable
         ValidateStreamConfiguration(tableProperties, options);
         var nativeOptions = NativeInterop.ConvertConfig(options);
         var ptr = AcquireCreate();
+        long ackKey = 0;
         try
         {
-            return new ZerobusStream(NativeInterop.SdkCreateStreamWithAuth(
-                ptr, tableProperties.TableName, tableProperties.DescriptorProto ?? [], auth, ref nativeOptions));
+            ackKey = AckCallbackRegistry.Register(options?.AckCallback);
+            AckCallbackRegistry.Apply(ref nativeOptions, ackKey);
+            var stream = NativeInterop.SdkCreateStreamWithAuth(
+                ptr, tableProperties.TableName, tableProperties.DescriptorProto ?? [], auth, ref nativeOptions);
+            return new ZerobusStream(stream, ackKey);
+        }
+        catch
+        {
+            AckCallbackRegistry.Release(ackKey);
+            throw;
         }
         finally
         {
@@ -139,11 +148,19 @@ public sealed partial class ZerobusSdk : IDisposable
         ValidateStreamConfiguration(tableProperties, options);
         var nativeOptions = NativeInterop.ConvertConfig(options);
         var sdkPtr = AcquireCreate();
+        long ackKey = 0;
         try
         {
+            ackKey = AckCallbackRegistry.Register(options?.AckCallback);
+            AckCallbackRegistry.Apply(ref nativeOptions, ackKey);
             var ptr = await NativeInterop.SdkCreateStreamWithAuthAsync(
                 sdkPtr, tableProperties.TableName, tableProperties.DescriptorProto ?? [], auth, ref nativeOptions).ConfigureAwait(false);
-            return new ZerobusStream(ptr);
+            return new ZerobusStream(ptr, ackKey);
+        }
+        catch
+        {
+            AckCallbackRegistry.Release(ackKey);
+            throw;
         }
         finally
         {
@@ -237,10 +254,18 @@ public sealed partial class ZerobusSdk : IDisposable
         ValidateAvroStreamConfiguration(tableProperties);
         var nativeOptions = NativeInterop.ConvertConfig(NormalizeStreamOptions(options, RecordType.Avro));
         var sdkPtr = AcquireCreate();
+        long ackKey = 0;
         try
         {
+            ackKey = AckCallbackRegistry.Register(options?.AckCallback);
+            AckCallbackRegistry.Apply(ref nativeOptions, ackKey);
             var ptr = NativeInterop.SdkCreateAvroStreamWithAuth(sdkPtr, tableProperties.TableName, tableProperties.AvroSchema!, auth, ref nativeOptions);
-            return new AvroZerobusStream(new ZerobusStream(ptr));
+            return new AvroZerobusStream(new ZerobusStream(ptr, ackKey));
+        }
+        catch
+        {
+            AckCallbackRegistry.Release(ackKey);
+            throw;
         }
         finally
         {
@@ -271,11 +296,19 @@ public sealed partial class ZerobusSdk : IDisposable
         ValidateAvroStreamConfiguration(tableProperties);
         var nativeOptions = NativeInterop.ConvertConfig(NormalizeStreamOptions(options, RecordType.Avro));
         var sdkPtr = AcquireCreate();
+        long ackKey = 0;
         try
         {
+            ackKey = AckCallbackRegistry.Register(options?.AckCallback);
+            AckCallbackRegistry.Apply(ref nativeOptions, ackKey);
             var ptr = await NativeInterop.SdkCreateAvroStreamWithAuthAsync(
                 sdkPtr, tableProperties.TableName, tableProperties.AvroSchema!, auth, ref nativeOptions).ConfigureAwait(false);
-            return new AvroZerobusStream(new ZerobusStream(ptr));
+            return new AvroZerobusStream(new ZerobusStream(ptr, ackKey));
+        }
+        catch
+        {
+            AckCallbackRegistry.Release(ackKey);
+            throw;
         }
         finally
         {

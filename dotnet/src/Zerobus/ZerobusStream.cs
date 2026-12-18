@@ -39,8 +39,11 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
     private TaskCompletionSource? _drained;
     private TaskCompletionSource<Exception?>? _close;
 
-    internal ZerobusStream(IntPtr ptr)
+    private readonly long _ackKey;
+
+    internal ZerobusStream(IntPtr ptr, long ackKey = 0)
     {
+        _ackKey = ackKey;
         _ptr = ptr;
     }
 
@@ -452,7 +455,13 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
     {
         var ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
         if (ptr != IntPtr.Zero)
-            NativeMethods.StreamFree(ptr);
+        {
+            AckCallbackRegistry.Release(_ackKey);
+            if (_ackKey == 0)
+                NativeMethods.StreamFree(ptr);
+            else
+                FreeAfterCallbacks(ptr);
+        }
         GC.SuppressFinalize(this);
     }
 
@@ -462,8 +471,16 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
     ~ZerobusStream()
     {
         if (_ptr != IntPtr.Zero)
-            NativeMethods.StreamFree(_ptr);
+        {
+            AckCallbackRegistry.Release(_ackKey);
+            FreeAfterCallbacks(_ptr);
+        }
     }
+
+    // Native free may wait for a user callback that outlived the close budget.
+    // Keep that wait off the finalizer and application threads.
+    private static void FreeAfterCallbacks(IntPtr ptr) =>
+        ThreadPool.UnsafeQueueUserWorkItem(static p => NativeMethods.StreamFree(p), ptr, preferLocal: false);
 
     // Only one recreation may replay the source's unacked records.
     internal ZerobusStream Recreate(Func<IntPtr, IntPtr> create)
@@ -473,7 +490,10 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
         {
             IntPtr replacement;
             using (var operation = BeginOperation())
+            {
                 replacement = create(operation.Pointer);
+                AckCallbackRegistry.AddRef(_ackKey);
+            }
             return CompleteRecreateAsync(replacement).GetAwaiter().GetResult();
         }
         finally
@@ -489,7 +509,10 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
         {
             IntPtr replacement;
             using (var operation = BeginOperation())
+            {
                 replacement = await create(operation.Pointer).ConfigureAwait(false);
+                AckCallbackRegistry.AddRef(_ackKey);
+            }
             return await CompleteRecreateAsync(replacement).ConfigureAwait(false);
         }
         finally
@@ -507,7 +530,7 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
             lock (_lifetimeLock)
             {
                 // Disposal owns the source. The caller still owns the completed replay.
-                if (_disposed != 0) return new ZerobusStream(newPtr);
+                if (_disposed != 0) return new ZerobusStream(newPtr, _ackKey);
                 ObjectDisposedException.ThrowIf(_ptr == IntPtr.Zero, this);
                 _disposed = 1;
                 drained = WhenDrained();
@@ -516,10 +539,11 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
             await drained.ConfigureAwait(false);
             if (close is not null) await close.ConfigureAwait(false);
             ReleaseNativeStream();
-            return new ZerobusStream(newPtr);
+            return new ZerobusStream(newPtr, _ackKey);
         }
         catch
         {
+            AckCallbackRegistry.Release(_ackKey);
             NativeMethods.StreamFree(newPtr);
             throw;
         }

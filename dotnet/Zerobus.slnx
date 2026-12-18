@@ -2,6 +2,7 @@
   <Folder Name="/examples/">
     <Project Path="examples/AvroBatch/AvroBatch.csproj" />
     <Project Path="examples/ArrowBatch/ArrowBatch.csproj" />
+    <Project Path="examples/JsonAckCallback/JsonAckCallback.csproj" />
     <Project Path="examples/JsonBatch/JsonBatch.csproj" />
     <Project Path="examples/JsonPat/JsonPat.csproj" />
     <Project Path="examples/JsonSingle/JsonSingle.csproj" />
