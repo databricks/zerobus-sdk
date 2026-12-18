@@ -834,12 +834,28 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ArgumentNullException">
     /// <paramref name="tableProperties"/> or <paramref name="auth"/> is null.
     /// </exception>
+    /// <exception cref="ArgumentException">
+    /// A JSON stream has a descriptor, or a protobuf stream has no descriptor or an empty one.
+    /// The default record type is protobuf.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     /// <example>
     /// <code>
-    /// using var stream = sdk.CreateStream(
-    ///     new TableProperties("catalog.schema.table"),
-    ///     StreamAuth.OAuth(clientId, clientSecret));
+    /// using System;
+    /// using Databricks.Zerobus;
+    ///
+    /// var endpoint = Environment.GetEnvironmentVariable("ZEROBUS_SERVER_ENDPOINT")!;
+    /// var workspaceUrl = Environment.GetEnvironmentVariable("DATABRICKS_WORKSPACE_URL")!;
+    /// var table = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")!;
+    /// var clientId = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_ID")!;
+    /// var clientSecret = Environment.GetEnvironmentVariable("DATABRICKS_CLIENT_SECRET")!;
+    /// using var sdk = ZerobusSdk.CreateBuilder().Endpoint(endpoint).UnityCatalogUrl(workspaceUrl).Build();
+    /// var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
+    /// using var stream = sdk.CreateStream(new TableProperties(table),
+    ///     StreamAuth.OAuth(clientId, clientSecret), options);
+    /// foreach (var record in new[] { "{\"message\":\"hello\"}" })
+    ///     stream.IngestRecord(record);
+    /// stream.Flush();
     /// </code>
     /// </example>
     public ZerobusStream CreateStream(
@@ -870,6 +886,10 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ArgumentNullException">
     /// <paramref name="tableProperties"/> or <paramref name="auth"/> is null.
     /// </exception>
+    /// <exception cref="ArgumentException">
+    /// A JSON stream has a descriptor, or a protobuf stream has no descriptor or an empty one.
+    /// The default record type is protobuf.
+    /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     public Task<ZerobusStream> CreateStreamAsync(
         TableProperties tableProperties,
@@ -898,6 +918,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ArgumentNullException">
     /// <paramref name="tableName"/> or <paramref name="auth"/> is null.
     /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     public JsonZerobusStream CreateJsonStream(
         string tableName,
         StreamAuth auth,
@@ -931,6 +952,7 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ArgumentNullException">
     /// <paramref name="tableName"/> or <paramref name="auth"/> is null.
     /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     public async Task<JsonZerobusStream> CreateJsonStreamAsync(
         string tableName,
         StreamAuth auth,
@@ -966,6 +988,8 @@ public sealed class ZerobusSdk : IDisposable
     /// <paramref name="tableName"/>, <paramref name="descriptorProto"/> or
     /// <paramref name="auth"/> is null.
     /// </exception>
+    /// <exception cref="ArgumentException">The descriptor is empty.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     public ProtoZerobusStream CreateProtoStream(
         string tableName,
         byte[] descriptorProto,
@@ -1003,6 +1027,8 @@ public sealed class ZerobusSdk : IDisposable
     /// <paramref name="tableName"/>, <paramref name="descriptorProto"/> or
     /// <paramref name="auth"/> is null.
     /// </exception>
+    /// <exception cref="ArgumentException">The descriptor is empty.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
     public async Task<ProtoZerobusStream> CreateProtoStreamAsync(
         string tableName,
         byte[] descriptorProto,
