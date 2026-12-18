@@ -27,12 +27,16 @@ pub(crate) fn test_sdk() -> ZerobusSdk {
 #[test]
 fn multiplexed_validates_lane_count_capacity_and_jitter() {
     let sdk = test_sdk();
+    let max_inflight = crate::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
     for (lanes, capacity, valid) in [
         (0, 100, false),
         (65, 100, false),
         (2, 1, false),
         (1, 1, true),
         (64, 64, true),
+        (4, max_inflight, true),
+        (4, max_inflight + 1, false),
+        (4, max_inflight * 2, false),
     ] {
         let builder = sdk
             .stream_builder()
