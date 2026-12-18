@@ -81,8 +81,9 @@ internal static unsafe class NativeLogBridge
     /// Called from inside a logging provider callback.
     /// </exception>
     /// <exception cref="ZerobusException">
-    /// Non-retryable: the native set failed, or the loaded native library does
-    /// not export zerobus_set_log_callback.
+    /// Non-retryable: the loaded native library has another ABI version, the
+    /// native set failed, or the library does not export
+    /// zerobus_set_log_callback.
     /// </exception>
     internal static void SetLoggerFactory(ILoggerFactory? loggerFactory)
     {
@@ -93,6 +94,11 @@ internal static unsafe class NativeLogBridge
         }
 
         EnsureUnloadHandler();
+
+        // Same check as Build and GetToken: reject a library with another ABI
+        // before the first other native call. It throws before any swap, so
+        // the registration stays unchanged.
+        AbiCheckHook();
 
         lock (s_lock)
         {
@@ -131,6 +137,18 @@ internal static unsafe class NativeLogBridge
             }
         }
     }
+
+    /// <summary>
+    /// Test-only seam around the ABI check (Debug builds only; Release calls
+    /// <see cref="NativeMethods.EnsureFfiAbi"/> directly). Tests may replace it
+    /// with a failing <see cref="FfiAbiGuard"/>; tests must restore the default
+    /// in finally.
+    /// </summary>
+#if DEBUG
+    internal static Action AbiCheckHook { get; set; } = NativeMethods.EnsureFfiAbi;
+#else
+    private static void AbiCheckHook() => NativeMethods.EnsureFfiAbi();
+#endif
 
     /// <summary>
     /// Test-only seam around the native set call (Debug builds only; Release
