@@ -13,9 +13,14 @@ namespace Databricks.Zerobus;
 /// of the underlying unmanaged resource. Always dispose when finished.
 /// </para>
 /// <para>
-/// The SDK is thread-safe — you may create multiple streams from one instance.
-/// Do not dispose the SDK while its calls are running. A recreate waiting for its
-/// source stream to close is still running until its task completes.
+/// Calls on one instance may run concurrently, so you may create multiple streams from it.
+/// Do not call <see cref="Dispose()"/> or <see cref="DisposeAsync()"/> while other SDK calls
+/// run; dispose the SDK after they return. An async create counts as returned when the
+/// method returns its task: a create still pending at disposal keeps the native SDK alive
+/// and completes as usual. A recreate waiting for its source stream to close is still
+/// running until its task completes. Streams created before disposal keep working after
+/// it. A new stream, or <see cref="RecreateStream(ZerobusStream)"/>, after disposal throws
+/// <see cref="ObjectDisposedException"/>.
 /// </para>
 /// <para>
 /// See the <see href="https://github.com/databricks/zerobus-sdk/blob/main/README.md#1-connection-urls-and-workspace-id">connection URL table</see>
@@ -34,7 +39,7 @@ namespace Databricks.Zerobus;
 ///     StreamAuth.OAuth(clientId, clientSecret));
 /// </code>
 /// </example>
-public sealed class ZerobusSdk : IDisposable
+public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
 {
     private IntPtr _ptr;
     private int _disposed;
@@ -1673,6 +1678,17 @@ public sealed class ZerobusSdk : IDisposable
         if (Interlocked.CompareExchange(ref _disposed, 1, 0) != 0) return;
         Free();
         GC.SuppressFinalize(this);
+    }
+
+    /// <summary>
+    /// Releases the SDK's native handle, the same as <see cref="Dispose()"/>. The SDK has no
+    /// graceful close, so this does not wait for work. Safe to call more than once.
+    /// </summary>
+    /// <returns>A completed <see cref="ValueTask"/>.</returns>
+    public ValueTask DisposeAsync()
+    {
+        Dispose();
+        return ValueTask.CompletedTask;
     }
 
     /// <summary>Safety-net release of native memory for leaked instances.</summary>

@@ -100,7 +100,9 @@ internal sealed class HeadersProviderBridge
 
     /// <summary>
     /// The native callback that can be passed as a function pointer to Rust.
-    /// Called from native code on the Rust runtime thread.
+    /// Called from native code on the Rust runtime thread. The callback blocks
+    /// that thread until the provider's <see cref="IHeadersProvider.GetHeadersAsync"/>
+    /// completes.
     /// </summary>
     public unsafe void NativeCallback(IntPtr userData, IntPtr output)
     {
@@ -132,7 +134,14 @@ internal sealed class HeadersProviderBridge
             // Enumerate instead of ToArray(): ToArray() reads Count and then copies, so a
             // ConcurrentDictionary that changes between the two gives null keys or throws.
             var headers = new List<KeyValuePair<string, string>>();
-            var source = _provider.GetHeaders();
+            // The native thread blocks here until the provider finishes, for sync and
+            // async providers alike. A completed ValueTask (the default GetHeadersAsync)
+            // is read without allocating a Task. GetResult rethrows the provider's own
+            // exception, not an AggregateException, so the catch below reports it as before.
+            var pending = _provider.GetHeadersAsync();
+            var source = pending.IsCompleted
+                ? pending.GetAwaiter().GetResult()
+                : pending.AsTask().GetAwaiter().GetResult();
             if (source != null)
             {
                 foreach (var header in source)
