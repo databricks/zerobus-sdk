@@ -177,12 +177,12 @@ public final class PersistentStreamBuilder {
   /**
    * Sets the maximum number of in-flight records.
    *
-   * <p>Maximum 10,000,000. A larger value makes stream creation fail with a non-retryable
-   * exception.
+   * <p>Maximum 10,000,000. A larger value makes this setter throw.
    *
    * @param maxInflightRecords the maximum number of in-flight records
    * @return this builder for method chaining
-   * @throws IllegalArgumentException if {@code maxInflightRecords} is not positive
+   * @throws IllegalArgumentException if {@code maxInflightRecords} is not positive or is above the
+   *     maximum
    */
   public PersistentStreamBuilder maxInflightRecords(int maxInflightRecords) {
     base.maxInflightRecords(maxInflightRecords);

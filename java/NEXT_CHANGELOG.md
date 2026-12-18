@@ -69,9 +69,11 @@
 
 ### Breaking Changes
 
-- With an updated JNI library, `maxInflightRecords` above 10,000,000 and
-  `maxInflightBatches` above 1,000,000,000 make stream creation throw a
-  non-retryable exception. Before, such values were accepted and either
+- With an updated JNI library, `maxInflightRecords` above 10,000,000 makes the
+  `maxInflightRecords` setter throw `IllegalArgumentException`, and
+  `ArrowStreamConfigurationOptions.maxInflightBatches` above 1,000,000,000
+  makes stream creation throw a non-retryable exception. The
+  `ArrowStreamBuilder` setter throws at once (see Bug Fixes). Before, such values were accepted and either
   preallocated a very large queue or crashed.
   Migration: set a value at or below the limit; the defaults are far below it.
 

@@ -63,8 +63,7 @@ pub struct ArrowStreamConfigurationOptions {
     /// Default: 1,000
     ///
     /// Maximum: 1,000,000,000 on 64-bit targets. A larger value fails with a
-    /// non-retryable
-    /// [`ZerobusError::InvalidArgument`](crate::ZerobusError::InvalidArgument)
+    /// non-retryable [`ZerobusError::InvalidArgument`](crate::ZerobusError::InvalidArgument)
     /// when the stream is built.
     pub max_inflight_batches: usize,
 

@@ -471,7 +471,7 @@ impl<'a> StreamBuilder<'a> {
     /// For a mux, each lane receives `n / stream_count` slots; any remainder is
     /// unused. The budget must be at least the lane count.
     ///
-    /// The maximum is 1,000,000,000. A larger value fails with a non-retryable
+    /// The maximum is 1,000,000,000 on 64-bit targets. A larger value fails with a non-retryable
     /// error when the stream is built.
     #[cfg(feature = "arrow-flight")]
     pub fn max_inflight_batches(mut self, n: usize) -> Self {

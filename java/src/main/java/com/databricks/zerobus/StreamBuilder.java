@@ -27,7 +27,7 @@ import org.apache.arrow.vector.types.pojo.Schema;
 public final class StreamBuilder {
 
   // Mirrors the native core's inflight maxima. The setters reject a value above
-  // them before any native call, with the same error the native create would give.
+  // them before any native call, with an IllegalArgumentException.
   private static final int MAX_INFLIGHT_RECORDS = 10_000_000;
   private static final int MAX_INFLIGHT_BATCHES = 1_000_000_000;
 
@@ -233,8 +233,7 @@ public final class StreamBuilder {
    * <p>Applies to JSON, Protocol Buffer, and Avro streams. It is ignored for Arrow streams, which
    * use {@link ArrowStreamBuilder#maxInflightBatches(int)} instead.
    *
-   * <p>Maximum 10,000,000. A larger value makes stream creation fail with a non-retryable
-   * exception.
+   * <p>Maximum 10,000,000. A larger value makes this setter throw.
    *
    * @param maxInflightRecords the maximum number of in-flight records
    * @return this builder for method chaining
@@ -521,8 +520,7 @@ public final class StreamBuilder {
     /**
      * Sets the maximum number of in-flight Arrow batches.
      *
-     * <p>Maximum 1,000,000,000. A larger value makes stream creation fail with a non-retryable
-     * exception.
+     * <p>Maximum 1,000,000,000. A larger value makes this setter throw.
      *
      * @param maxInflightBatches the maximum number of in-flight batches
      * @return this builder for method chaining
