@@ -9,6 +9,12 @@
   non-retryable `ZerobusException` naming the expected and actual version, or
   explaining that the library has no ABI version. Failed checks are retried on
   later calls.
+- Added `StreamAuth` (Beta), the authentication value for the stream create
+  functions that take one: `StreamAuth.OAuth(clientId, clientSecret)` or
+  `StreamAuth.Headers(provider)`. A value is immutable and reusable, and its
+  `ToString()` hides the client secret.
+- Added `ZerobusSdk.CreateStream`, `CreateJsonStream` and `CreateProtoStream`
+  overloads, and their `Async` versions, that take a `StreamAuth` (Beta).
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
@@ -157,10 +163,8 @@
 ### API Changes
 
 - Added `StreamAuth` (Beta), with `OAuth(clientId, clientSecret)` and
-  `Headers(provider)`, and `ZerobusSdk.CreateStream`, `CreateJsonStream`, and
-  `CreateProtoStream` overloads and their `Async` versions that take it. An
-  auth value is immutable and reusable, and `ToString()` hides the secret.
-  The generic overloads reject a null table name before calling native code.
+  `Headers(provider)`, and the `ZerobusSdk.CreateStream`, `CreateJsonStream`,
+  and `CreateProtoStream` overloads and their `Async` versions that take it.
 - Added static `ZerobusSdk.GetToken(string workspaceUrl, string tableName, string clientId, string clientSecret, string workspaceId)`
   and the `OAuthToken` class (`AccessToken`, `ExpiresAt`). Tracks the new FFI
   functions `zerobus_get_token` and `zerobus_free_token`.
