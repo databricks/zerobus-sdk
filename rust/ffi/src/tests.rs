@@ -1235,6 +1235,27 @@ fn test_arrow_pause_wait_presence_uses_default_or_value() {
 }
 
 #[test]
+fn test_max_inflight_requests_conversion_is_checked() {
+    // The reader accepts the documented maximum and rejects anything above it:
+    // the landing zone preallocates 32 bytes per slot, and a huge value panics
+    // `VecDeque::with_capacity` or `Semaphore::new` in the core.
+    let limit =
+        databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
+    let mut options = default_config();
+    options.max_inflight_requests = limit as u64;
+    assert_eq!(options.max_inflight_requests_usize().unwrap(), limit);
+    options.max_inflight_requests = limit as u64 + 1;
+    assert!(matches!(
+        options.max_inflight_requests_usize(),
+        Err(ZerobusError::InvalidArgument(message))
+            if message == format!(
+                "max_inflight_requests {} exceeds the maximum {limit}",
+                limit + 1
+            )
+    ));
+}
+
+#[test]
 fn test_arrow_max_inflight_batches_conversion_is_checked() {
     // The reader accepts the documented maximum and rejects anything above it:
     // a huge bound panics the bounded channel and the semaphore in the core.
