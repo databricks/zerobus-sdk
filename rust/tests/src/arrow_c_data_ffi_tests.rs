@@ -2344,6 +2344,7 @@ mod ffi_async_tests {
             value: ArrowAsyncValue::Offset(offset),
             success: result.success,
             error_code: result.error_code,
+            grpc_code: result.grpc_code,
             is_retryable: result.is_retryable,
         };
         zerobus_arrow_stream_free(stream as *mut CArrowStream);
