@@ -170,6 +170,13 @@ impl ZerobusStream {
                         "Avro schema required but not provided in stream configuration".to_string(),
                     )
                 })?;
+                // The common case (no decimal/bytes/fixed) resolves directly, as before the
+                // pre-pass existed; only a schema that needs it runs the precomputed `prepare`.
+                let value = if schema.needs_prepare {
+                    crate::avro_prepare::prepare(value, &schema.parsed, &schema.names)?
+                } else {
+                    value
+                };
                 let datum = value
                     .resolve(&schema.parsed)
                     .and_then(|resolved| {
