@@ -2361,10 +2361,12 @@ pub extern "C" fn zerobus_get_default_config(out: *mut CStreamConfigurationOptio
 
 /// Callback for asynchronous Arrow stream recreation.
 ///
-/// `stream` is null on failure. On success the caller owns the new stream and
-/// frees it with `zerobus_arrow_stream_free`. `result` and its error message are
-/// valid only during the callback. The callback runs on an SDK thread and must
-/// not unwind.
+/// `stream` is null on failure. On success, re-sent batches are queued, not
+/// necessarily durable. The caller owns the new stream and frees it with
+/// `zerobus_arrow_stream_free`. `result` and its error message are valid only
+/// during the callback. The callback runs on an SDK runtime thread and must not
+/// unwind. Blocking FFI calls, such as flush, close, wait, or synchronous
+/// recreate, panic on this thread; hand that work to another thread.
 pub type CreateArrowStreamAsyncCallback =
     extern "C" fn(stream: *mut CArrowStream, result: *const CResult, user_data: *mut c_void);
 

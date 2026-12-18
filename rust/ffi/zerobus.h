@@ -628,10 +628,12 @@ typedef void (*RecordArrayAsyncCallback)(struct CRecordArray records,
 /**
  * Callback for asynchronous Arrow stream recreation.
  *
- * `stream` is null on failure. On success the caller owns the new stream and
- * frees it with `zerobus_arrow_stream_free`. `result` and its error message are
- * valid only during the callback. The callback runs on an SDK thread and must
- * not unwind.
+ * `stream` is null on failure. On success, re-sent batches are queued, not
+ * necessarily durable. The caller owns the new stream and frees it with
+ * `zerobus_arrow_stream_free`. `result` and its error message are valid only
+ * during the callback. The callback runs on an SDK runtime thread and must not
+ * unwind. Blocking FFI calls, such as flush, close, wait, or synchronous
+ * recreate, panic on this thread; hand that work to another thread.
  */
 typedef void (*CreateArrowStreamAsyncCallback)(struct CArrowStream *stream,
                                                const struct CResult *result,
