@@ -281,7 +281,10 @@ impl ZerobusStream {
                 initial_stream_creation = false;
                 // A persistent stream recovers by resuming its now-known id, not
                 // by creating a fresh stream on every reconnect.
-                if let GrpcConnectionMode::Persistent { resume_stream_id } = &mut kind {
+                if let GrpcConnectionMode::Persistent {
+                    resume_stream_id, ..
+                } = &mut kind
+                {
                     *resume_stream_id = Some(stream_id.clone());
                 }
                 info!(stream_id = %stream_id, "Successfully created stream");

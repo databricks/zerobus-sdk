@@ -928,7 +928,12 @@ func (*EphemeralStreamResponse_CloseStreamSignal) isEphemeralStreamResponse_Payl
 type CreatePersistentStreamRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Creation parameters shared with ephemeral streams.
-	CreateStream  *CreateIngestStreamRequest `protobuf:"bytes,1,opt,name=create_stream,json=createStream" json:"create_stream,omitempty"`
+	CreateStream *CreateIngestStreamRequest `protobuf:"bytes,1,opt,name=create_stream,json=createStream" json:"create_stream,omitempty"`
+	// Offset of the first record of the stream. Optional; if unset, the stream
+	// starts at offset 0. Each later record must carry the next offset, as
+	// without a seed. Must be from 0 to 2^62. If it is above 0, a resume before
+	// the first commit returns last_committed_offset = offset_id_seed - 1.
+	OffsetIdSeed  *int64 `protobuf:"varint,3,opt,name=offset_id_seed,json=offsetIdSeed" json:"offset_id_seed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -968,6 +973,13 @@ func (x *CreatePersistentStreamRequest) GetCreateStream() *CreateIngestStreamReq
 		return x.CreateStream
 	}
 	return nil
+}
+
+func (x *CreatePersistentStreamRequest) GetOffsetIdSeed() int64 {
+	if x != nil && x.OffsetIdSeed != nil {
+		return *x.OffsetIdSeed
+	}
+	return 0
 }
 
 // IN DEVELOPMENT: may change or be removed.
@@ -1619,9 +1631,10 @@ const file_zerobus_service_proto_rawDesc = "" +
 	"\x16create_stream_response\x18\x01 \x01(\v2..databricks.zerobus.CreateIngestStreamResponseH\x00R\x14createStreamResponse\x12`\n" +
 	"\x16ingest_record_response\x18\x02 \x01(\v2(.databricks.zerobus.IngestRecordResponseH\x00R\x14ingestRecordResponse\x12W\n" +
 	"\x13close_stream_signal\x18\x03 \x01(\v2%.databricks.zerobus.CloseStreamSignalH\x00R\x11closeStreamSignalB\t\n" +
-	"\apayload\"\x86\x01\n" +
+	"\apayload\"\xac\x01\n" +
 	"\x1dCreatePersistentStreamRequest\x12R\n" +
-	"\rcreate_stream\x18\x01 \x01(\v2-.databricks.zerobus.CreateIngestStreamRequestR\fcreateStreamJ\x04\b\x02\x10\x03R\vstream_name\"\xc7\x01\n" +
+	"\rcreate_stream\x18\x01 \x01(\v2-.databricks.zerobus.CreateIngestStreamRequestR\fcreateStream\x12$\n" +
+	"\x0eoffset_id_seed\x18\x03 \x01(\x03R\foffsetIdSeedJ\x04\b\x02\x10\x03R\vstream_name\"\xc7\x01\n" +
 	"\x19ResumeIngestStreamRequest\x12\x1d\n" +
 	"\tstream_id\x18\x01 \x01(\tH\x00R\bstreamId\x12)\n" +
 	"\x10descriptor_proto\x18\x02 \x01(\fR\x0fdescriptorProto\x12?\n" +

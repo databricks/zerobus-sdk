@@ -229,7 +229,8 @@ impl ZerobusStream {
     /// Creates or resumes a persistent (Eos) stream.
     ///
     /// With `resume_stream_id = None` the server mints a new stream and its id
-    /// is available via [`stream_id`](Self::stream_id). With `Some(id)` the SDK
+    /// is available via [`stream_id`](Self::stream_id); its first record gets
+    /// `offset_id_seed`, or 0 when unset. With `Some(id)` the SDK
     /// reconnects to an existing persistent stream, reseeds its offset generator
     /// to continue after the server's committed offset, and re-sends only the
     /// records the server has not yet durably stored.
@@ -242,6 +243,7 @@ impl ZerobusStream {
         headers_provider: Arc<dyn HeadersProvider>,
         options: StreamConfigurationOptions,
         resume_stream_id: Option<String>,
+        offset_id_seed: Option<OffsetId>,
     ) -> ZerobusResult<Self> {
         Self::new_with_kind(
             channel,
@@ -249,7 +251,10 @@ impl ZerobusStream {
             headers_provider,
             options,
             StreamType::Persistent,
-            GrpcConnectionMode::Persistent { resume_stream_id },
+            GrpcConnectionMode::Persistent {
+                resume_stream_id,
+                offset_id_seed,
+            },
         )
         .await
     }
