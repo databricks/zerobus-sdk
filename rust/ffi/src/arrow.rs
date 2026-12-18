@@ -71,6 +71,11 @@ pub const ZEROBUS_ARROW_DICTIONARY_DELTA: i32 = 2;
 #[derive(Clone, Copy)]
 pub struct CArrowStreamConfigurationOptions {
     pub struct_size: usize,
+    /// Maximum number of batches that can be in-flight (sent but not
+    /// acknowledged). Default 1,000.
+    ///
+    /// Maximum 1,000,000,000 on 64-bit targets: a larger value fails with a
+    /// non-retryable error before any connection is opened.
     pub max_inflight_batches: u64,
     pub recovery: bool,
     pub recovery_timeout_ms: u64,
@@ -185,15 +190,16 @@ pub(crate) fn default_arrow_stream_configuration_options() -> CArrowStreamConfig
 }
 
 impl CArrowStreamConfigurationOptions {
-    /// Returns `max_inflight_batches` as the core's `usize`.
+    /// Returns `max_inflight_batches` as the core's `usize`, bounded by the
+    /// core maximum: a huge value panics the bounded channel and the
+    /// semaphore (far below `Semaphore::MAX_PERMITS` on 64-bit targets).
     pub(crate) fn max_inflight_batches_usize(&self) -> ZerobusResult<usize> {
-        usize::try_from(self.max_inflight_batches).map_err(|_| {
-            ZerobusError::InvalidArgument(format!(
-                "max_inflight_batches {} exceeds the maximum {}",
-                self.max_inflight_batches,
-                usize::MAX
-            ))
-        })
+        databricks_zerobus_ingest_sdk::internal::check_max_inflight_batches(
+            self.max_inflight_batches,
+        )?;
+        // The core maximum is below `u32::MAX`, so a value that passed the
+        // check always fits `usize`.
+        Ok(self.max_inflight_batches as usize)
     }
 }
 

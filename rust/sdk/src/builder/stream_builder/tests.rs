@@ -27,12 +27,16 @@ pub(crate) fn test_sdk() -> ZerobusSdk {
 #[test]
 fn multiplexed_validates_lane_count_capacity_and_jitter() {
     let sdk = test_sdk();
+    let max_inflight = crate::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
     for (lanes, capacity, valid) in [
         (0, 100, false),
         (65, 100, false),
         (2, 1, false),
         (1, 1, true),
         (64, 64, true),
+        (4, max_inflight, true),
+        (4, max_inflight + 1, false),
+        (4, max_inflight * 2, false),
     ] {
         let builder = sdk
             .stream_builder()
@@ -738,6 +742,34 @@ fn shared_setters_reach_arrow_options() {
     assert_eq!(options.server_lack_of_ack_timeout_ms, 10_000);
     assert_eq!(options.flush_timeout_ms, 20_000);
     assert_eq!(options.stream_paused_max_wait_time_ms, Some(5_000));
+}
+
+#[test]
+fn validate_rejects_grpc_inflight_requests_above_maximum() {
+    let sdk = test_sdk();
+    let builder = sdk
+        .stream_builder()
+        .table("t")
+        .oauth("a", "b")
+        .json()
+        .max_inflight_requests(10_000_001);
+    match builder.validate() {
+        Err(ZerobusError::InvalidArgument(msg)) => {
+            assert_eq!(
+                msg,
+                "max_inflight_requests 10000001 exceeds the maximum 10000000"
+            );
+        }
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+}
+
+#[cfg(feature = "arrow-flight")]
+#[test]
+fn validate_ignores_inflight_requests_for_arrow_stream() {
+    let sdk = test_sdk();
+    let builder = arrow_test_builder(&sdk).max_inflight_requests(10_000_001);
+    assert!(builder.validate().is_ok());
 }
 
 #[cfg(feature = "arrow-flight")]

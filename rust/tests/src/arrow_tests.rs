@@ -3574,6 +3574,96 @@ mod arrow_flight_tests {
 
             Ok(())
         }
+
+        /// `max_inflight_batches` above the documented maximum must be rejected
+        /// by `build_arrow` (a huge bound panics the bounded channel and the
+        /// semaphore, which reject a capacity above `Semaphore::MAX_PERMITS`).
+        /// This is Arrow-only validation; JSON/proto `build()` is unaffected.
+        #[tokio::test]
+        async fn test_max_inflight_batches_above_limit_rejected(
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            setup_tracing();
+            info!("Starting test_max_inflight_batches_above_limit_rejected");
+
+            let schema = create_test_arrow_schema();
+            let sdk = ZerobusSdk::builder()
+                .endpoint("http://127.0.0.1:1")
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+            // Mirrors the core cap (`stream_options::MAX_INFLIGHT_BATCHES_LIMIT`).
+            let limit = 1_000_000_000_usize.min(tokio::sync::Semaphore::MAX_PERMITS);
+
+            for value in [limit + 1, usize::MAX] {
+                // Rejected before any connection attempt.
+                let result = sdk
+                    .stream_builder()
+                    .table(TABLE_NAME)
+                    .headers_provider(Arc::new(TestHeadersProvider::default()))
+                    .arrow(schema.clone())
+                    .max_inflight_batches(value)
+                    .build_arrow()
+                    .await;
+
+                let error = match result {
+                    Ok(_) => panic!("a value above the maximum must be rejected"),
+                    Err(error) => error,
+                };
+                assert!(!error.is_retryable(), "{error:?}");
+                assert!(
+                    matches!(&error, databricks_zerobus_ingest_sdk::ZerobusError::InvalidArgument(message)
+                    if message == &format!(
+                        "max_inflight_batches {} exceeds the maximum {limit}",
+                        value
+                    )),
+                    "{error:?}"
+                );
+            }
+
+            Ok(())
+        }
+
+        /// The maximum itself passes the guard: the bounded channel and the
+        /// semaphore only count that many permits, so they allocate nothing up
+        /// front. The open then fails to reach the unreachable endpoint; that
+        /// failure must not be the limit's InvalidArgument.
+        #[tokio::test]
+        async fn test_max_inflight_batches_limit_accepted() -> Result<(), Box<dyn std::error::Error>>
+        {
+            setup_tracing();
+            info!("Starting test_max_inflight_batches_limit_accepted");
+
+            let schema = create_test_arrow_schema();
+            let sdk = ZerobusSdk::builder()
+                .endpoint("http://127.0.0.1:1")
+                .unity_catalog_url("https://mock-uc.com")
+                .tls_config(Arc::new(NoTlsConfig))
+                .build()?;
+            // Mirrors the core cap (`stream_options::MAX_INFLIGHT_BATCHES_LIMIT`).
+            let limit = 1_000_000_000_usize.min(tokio::sync::Semaphore::MAX_PERMITS);
+
+            let result = sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .arrow(schema)
+                .max_inflight_batches(limit)
+                .recovery(false)
+                .build_arrow()
+                .await;
+
+            match result {
+                Ok(_) => panic!("the unreachable endpoint must fail the open"),
+                Err(error) => assert!(
+                    matches!(&error, databricks_zerobus_ingest_sdk::ZerobusError::CreateStreamError(status)
+                        if status.code() == databricks_zerobus_ingest_sdk::GrpcCode::Unavailable),
+                    "the maximum must pass the guard; expected the closed endpoint's \
+                     connection error, got {error:?}"
+                ),
+            }
+
+            Ok(())
+        }
     }
 
     mod unacked_tests {

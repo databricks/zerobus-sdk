@@ -187,6 +187,9 @@ impl<'a> PersistentStreamBuilder<'a> {
     }
 
     /// Set the maximum number of in-flight requests.
+    ///
+    /// The maximum is 10,000,000. A larger value fails with a non-retryable
+    /// error when the stream is built.
     pub fn max_inflight_requests(mut self, n: usize) -> Self {
         self.inner = self.inner.max_inflight_requests(n);
         self

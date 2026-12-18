@@ -394,6 +394,11 @@ impl<'a> StreamBuilder<'a> {
     /// For a multiplexed stream, this is a mux-wide budget. Each sub-stream
     /// receives `n / stream_count` capacity; any remainder is unused. The
     /// budget must be at least the number of sub-streams.
+    ///
+    /// The maximum is 10,000,000. A larger value fails with a non-retryable
+    /// error when the stream is built; the landing zone preallocates 32 bytes
+    /// per slot, so a huge value would try to allocate memory the process does
+    /// not have.
     pub fn max_inflight_requests(mut self, n: usize) -> Self {
         self.settings.max_inflight_requests = n;
         self
@@ -465,6 +470,9 @@ impl<'a> StreamBuilder<'a> {
     /// Set the maximum number of in-flight Arrow batches (Arrow streams only).
     /// For a mux, each lane receives `n / stream_count` slots; any remainder is
     /// unused. The budget must be at least the lane count.
+    ///
+    /// The maximum is 1,000,000,000 on 64-bit targets. A larger value fails with a non-retryable
+    /// error when the stream is built.
     #[cfg(feature = "arrow-flight")]
     pub fn max_inflight_batches(mut self, n: usize) -> Self {
         self.settings.max_inflight_batches = n;
@@ -598,6 +606,20 @@ impl<'a> StreamBuilder<'a> {
                 "record format is required: call .json(), .compiled_proto(), .dynamic_proto(), .avro(), or .arrow()".into(),
             ));
         }
+        // gRPC streams preallocate the landing zone from `max_inflight_requests`
+        // at build; reject a value above the maximum in validate(), before any
+        // setup work. Arrow streams use `max_inflight_batches` instead, checked
+        // in `validate_arrow`.
+        #[cfg(not(feature = "arrow-flight"))]
+        crate::stream_options::check_max_inflight_requests(
+            self.settings.max_inflight_requests as u64,
+        )?;
+        #[cfg(feature = "arrow-flight")]
+        if !matches!(self.core.format, Some(FormatConfig::Arrow(_))) {
+            crate::stream_options::check_max_inflight_requests(
+                self.settings.max_inflight_requests as u64,
+            )?;
+        }
         #[cfg(feature = "arrow-flight")]
         if self.stats_exporter.is_some()
             && !matches!(self.core.format, Some(FormatConfig::Arrow(_)))
@@ -725,13 +747,17 @@ impl<'a> StreamBuilder<'a> {
             ));
         }
 
-        // Arrow-only: a zero bound deadlocks ingest / panics the channel. Not in the
-        // shared validate() since it's irrelevant to JSON/proto build().
+        // Arrow-only: a zero bound deadlocks ingest / panics the channel, and a
+        // huge bound panics it too. Not in the shared validate() since both are
+        // irrelevant to JSON/proto build().
         if self.settings.max_inflight_batches == 0 {
             return Err(ZerobusError::InvalidArgument(
                 "max_inflight_batches must be greater than 0".into(),
             ));
         }
+        crate::stream_options::check_max_inflight_batches(
+            self.settings.max_inflight_batches as u64,
+        )?;
 
         Ok(schema)
     }

@@ -266,6 +266,12 @@ impl ZerobusStream {
         stream_type: StreamType,
         kind: GrpcConnectionMode,
     ) -> ZerobusResult<Self> {
+        // The landing zone preallocates this many slots (32 bytes each), and a
+        // huge value panics `VecDeque::with_capacity` or `Semaphore::new`.
+        // Reject before allocating, on every path that builds a landing zone
+        // (builder, multiplexed lanes, persistent streams, recreate).
+        crate::stream_options::check_max_inflight_requests(options.max_inflight_requests as u64)?;
+
         let (stream_init_result_tx, stream_init_result_rx) =
             tokio::sync::oneshot::channel::<ZerobusResult<supervisor::StreamInitInfo>>();
 

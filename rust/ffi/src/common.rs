@@ -308,6 +308,11 @@ pub const ZEROBUS_RECORD_TYPE_JSON: i32 = 2;
 #[derive(Clone, Copy)]
 pub struct CStreamConfigurationOptions {
     pub struct_size: usize,
+    /// Maximum number of requests that can be sending or pending
+    /// acknowledgement at any given time. Default 1,000,000.
+    ///
+    /// Maximum 10,000,000: a larger value fails with a non-retryable error
+    /// before any connection is opened.
     pub max_inflight_requests: u64,
     pub recovery: bool,
     pub recovery_timeout_ms: u64,
@@ -451,15 +456,16 @@ pub(crate) fn default_stream_configuration_options() -> CStreamConfigurationOpti
 }
 
 impl CStreamConfigurationOptions {
-    /// Returns `max_inflight_requests` as the core's `usize`.
+    /// Returns `max_inflight_requests` as the core's `usize`, bounded by the
+    /// core maximum: the landing zone preallocates 32 bytes per slot, and a
+    /// huge value panics `VecDeque::with_capacity` or `Semaphore::new`.
     pub(crate) fn max_inflight_requests_usize(&self) -> ZerobusResult<usize> {
-        usize::try_from(self.max_inflight_requests).map_err(|_| {
-            ZerobusError::InvalidArgument(format!(
-                "max_inflight_requests {} exceeds the maximum {}",
-                self.max_inflight_requests,
-                usize::MAX
-            ))
-        })
+        databricks_zerobus_ingest_sdk::internal::check_max_inflight_requests(
+            self.max_inflight_requests,
+        )?;
+        // The core maximum is below `u32::MAX`, so a value that passed the
+        // check always fits `usize`.
+        Ok(self.max_inflight_requests as usize)
     }
 
     /// Returns `max_ingest_payload_bytes` as the core's `usize` when set, or
@@ -1412,7 +1418,7 @@ pub(crate) fn write_success_result(result: *mut CResult) {
 }
 
 /// Best-effort human-readable message extracted from a caught panic payload.
-fn panic_message(payload: &(dyn Any + Send)) -> String {
+pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
     if let Some(s) = payload.downcast_ref::<&'static str>() {
         format!("Rust panic caught at FFI boundary: {s}")
     } else if let Some(s) = payload.downcast_ref::<String>() {

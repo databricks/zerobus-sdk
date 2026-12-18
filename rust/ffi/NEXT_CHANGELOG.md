@@ -70,6 +70,14 @@
 
 ### Bug Fixes
 
+- The async entry points whose completion callback must run exactly once — the
+  stream-create entry points (OAuth, personal access token, headers provider),
+  recreate, ingest (single record and batch, protobuf and
+  JSON), `wait_for_offset_async`, `flush_async`, `get_unacked_records_async`,
+  and `close_async` — now catch a panic in their background task and report it
+  once as a non-retryable `ZEROBUS_ERROR_PANIC` failure, so the completion
+  callback always runs exactly once instead of leaving the caller waiting
+  forever.
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
   the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
@@ -173,6 +181,12 @@
 
 ### Breaking Changes
 
+- `CStreamConfigurationOptions.max_inflight_requests` above 10,000,000 and
+  `CArrowStreamConfigurationOptions.max_inflight_batches` above 1,000,000,000 now
+  fail stream creation with `ZEROBUS_ERROR_INVALID_ARGUMENT` (not retryable).
+  Before, such values were accepted and either preallocated a very large queue or
+  panicked in the core.
+  Migration: set a value at or below the limit; the defaults are far below it.
 - `CHeaders` now starts with `struct_size`; the headers callback writes to an
   output pointer, and `zerobus_free_headers` takes a pointer. Migration: write
   only fields covered by the supplied size, set `struct_size` to the size

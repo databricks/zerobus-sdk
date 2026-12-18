@@ -159,6 +159,12 @@
 
 ### Breaking Changes
 
+- `maxInflightRequests` above 10,000,000 and `maxInflightBatches` above
+  1,000,000,000 now make stream creation reject with a non-retryable error.
+  Before, such values were accepted and either preallocated a very large queue or
+  crashed.
+  Migration: set a value at or below the limit; the defaults are far below it.
+
 ### Deprecations
 
 ### API Changes

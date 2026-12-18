@@ -8315,6 +8315,91 @@ mod stream_builder_tests {
         assert_eq!(mock_server.get_connection_count().await, 0);
         assert!(mock_server.get_auth_headers().await.is_empty());
     }
+
+    /// A `max_inflight_requests` above the documented maximum must be rejected
+    /// before any connection: the landing zone preallocates 32 bytes per slot,
+    /// and a huge value panics `VecDeque::with_capacity` or `Semaphore::new`.
+    #[tokio::test]
+    async fn test_max_inflight_requests_above_limit_rejected(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        // Mirrors the core cap (`stream_options::MAX_INFLIGHT_REQUESTS_LIMIT`).
+        let limit: usize = 10_000_000;
+        let sdk = ZerobusSdk::builder()
+            .endpoint("http://127.0.0.1:1")
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        for value in [limit + 1, usize::MAX] {
+            // Rejected before any connection attempt.
+            let error = match sdk
+                .stream_builder()
+                .table(TABLE_NAME)
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .json()
+                .max_inflight_requests(value)
+                .build()
+                .await
+            {
+                Ok(_) => panic!("a value above the maximum must be rejected"),
+                Err(error) => error,
+            };
+
+            assert!(!error.is_retryable(), "{error:?}");
+            assert!(
+                matches!(&error, ZerobusError::InvalidArgument(message)
+                if message == &format!(
+                    "max_inflight_requests {} exceeds the maximum {limit}",
+                    value
+                )),
+                "{error:?}"
+            );
+        }
+
+        Ok(())
+    }
+
+    /// The maximum itself is accepted by the guard. The stream allocates the
+    /// 320 MiB landing zone once and then fails to reach the unreachable
+    /// endpoint; the failure must be that endpoint's connection error, not
+    /// the limit's InvalidArgument.
+    #[tokio::test]
+    async fn test_max_inflight_requests_limit_accepted() -> Result<(), Box<dyn std::error::Error>> {
+        setup_tracing();
+
+        // Mirrors the core cap (`stream_options::MAX_INFLIGHT_REQUESTS_LIMIT`).
+        let limit: usize = 10_000_000;
+        let sdk = ZerobusSdk::builder()
+            .endpoint("http://127.0.0.1:1")
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+
+        let error = match sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .json()
+            .max_inflight_requests(limit)
+            .recovery(false)
+            .build()
+            .await
+        {
+            Ok(_) => panic!("the unreachable endpoint must fail the open"),
+            Err(error) => error,
+        };
+
+        assert!(
+            matches!(&error, ZerobusError::CreateStreamError(status)
+                if status.code() == GrpcCode::Unavailable),
+            "the maximum must pass the guard; expected the closed endpoint's \
+             connection error, got {error:?}"
+        );
+
+        Ok(())
+    }
 }
 
 /// `create_retries` bounds only the first open of a gRPC stream, `recreate_stream`

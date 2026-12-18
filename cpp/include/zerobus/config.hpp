@@ -80,7 +80,9 @@ class CallbackWaitPolicy {
 /// to the FFI verbatim (see `to_c()`). `config_defaults_test` fails the build
 /// if they drift from `zerobus_get_default_config()`.
 struct StreamOptions {
-  /// Maximum number of in-flight (unacknowledged) requests.
+  /// Maximum number of in-flight (unacknowledged) requests. Maximum 10,000,000
+  /// (a larger value makes stream creation throw a non-retryable
+  /// `ZerobusException`).
   std::size_t max_inflight_requests = 1'000'000;
   /// Whether automatic stream recovery is enabled.
   bool recovery = true;
@@ -131,7 +133,9 @@ enum class IpcCompression : std::int32_t {
 /// to the FFI verbatim (see `to_c()`). `arrow_config_defaults_test` fails the
 /// build if they drift from `zerobus_arrow_get_default_config()`.
 struct ArrowStreamOptions {
-  /// Maximum number of in-flight (unacknowledged) batches.
+  /// Maximum number of in-flight (unacknowledged) batches. Maximum
+  /// 1,000,000,000 (a larger value makes stream creation throw a non-retryable
+  /// `ZerobusException`).
   std::size_t max_inflight_batches = 1'000;
   /// Whether automatic stream recovery is enabled.
   bool recovery = true;

@@ -533,6 +533,236 @@ fn test_create_stream_options_struct_size_zero_rejected() {
     zerobus_sdk_free(sdk);
 }
 
+// A `max_inflight_requests` above the core maximum must fail both create
+// entry points with a non-retryable INVALID_ARGUMENT before any connection:
+// the landing zone preallocates 32 bytes per slot, and a huge value panics
+// the core (`VecDeque::with_capacity` / `Semaphore::new`). The async entry
+// point reports the same error through its callback. The limit mirrors the
+// core cap (`stream_options::MAX_INFLIGHT_REQUESTS_LIMIT`, reached through
+// the internal check helper).
+#[test]
+fn test_create_stream_rejects_max_inflight_requests_above_limit() {
+    let limit: usize = 10_000_000;
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let id = CString::new("client-id").unwrap();
+    let mut options = json_stream_config();
+    options.max_inflight_requests = (limit + 1) as u64;
+    let expected = format!(
+        "Invalid argument: max_inflight_requests {} exceeds the maximum {limit}.",
+        limit + 1
+    );
+
+    let mut sync_result = presumed_success_result();
+    let stream = zerobus_sdk_create_stream(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        id.as_ptr(),
+        id.as_ptr(),
+        &options,
+        &mut sync_result,
+    );
+    assert!(stream.is_null());
+    assert_eq!(
+        sync_result.error_code,
+        crate::ZEROBUS_ERROR_INVALID_ARGUMENT
+    );
+    assert_eq!(sync_result.grpc_code, -1);
+    let (success, retryable, message) = drain_result(&mut sync_result);
+    assert!(!success);
+    assert!(!retryable, "{message}");
+    assert_eq!(message, expected, "{message}");
+
+    let mut async_result = unwritten_result();
+    let (user_data, receiver) = create_stream_outcome_channel();
+    let started = zerobus_sdk_create_stream_async(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        id.as_ptr(),
+        id.as_ptr(),
+        &options,
+        send_create_stream_outcome,
+        user_data,
+        &mut async_result as *mut CResult,
+    );
+    assert_create_stream_scheduled(started, user_data, &async_result, "create_stream_async");
+    let (stream_is_null, success, retryable, message, (_, error_code, grpc_code)) = receiver
+        .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+        .expect("callback should be invoked");
+    assert!(stream_is_null);
+    assert!(!success);
+    assert!(!retryable, "{message}");
+    assert_eq!(error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert_eq!(grpc_code, -1);
+    assert_eq!(message, expected, "{message}");
+
+    zerobus_sdk_free(sdk);
+}
+
+// A panic inside the async create task must not leave the completion callback
+// unsignaled: the panic guard catches it and reports a non-retryable
+// ZEROBUS_ERROR_PANIC error result, so the callback runs exactly once. The
+// create for the hook's table name panics inside the guarded future
+// (`build_stream_from_parts`); no other test uses that name, so concurrent
+// creates cannot trigger the hook. Covers the OAuth, personal
+// access token, and headers-provider create entry points: each schedules its
+// task through the same panic guard, and the headers-provider case also proves
+// the FFI-owned provider is freed exactly once.
+#[test]
+fn test_create_stream_async_calls_back_on_task_panic() {
+    fn assert_panic_outcome(outcome: CreateStreamOutcome, entry_point: &str) {
+        let (stream_is_null, success, retryable, message, (_, error_code, grpc_code)) = outcome;
+        assert!(stream_is_null, "{entry_point}");
+        assert!(!success, "{entry_point}");
+        assert!(!retryable, "{entry_point}");
+        assert_eq!(error_code, crate::ZEROBUS_ERROR_PANIC, "{entry_point}");
+        assert_eq!(grpc_code, -1, "{entry_point}");
+        assert!(
+            message.contains("test-injected async create panic"),
+            "{entry_point}: {message}"
+        );
+    }
+
+    // OAuth.
+    {
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("panic.test.create").unwrap();
+        let id = CString::new("client-id").unwrap();
+        let options = json_stream_config();
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
+
+        let started = zerobus_sdk_create_stream_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            id.as_ptr(),
+            id.as_ptr(),
+            &options,
+            send_create_stream_outcome,
+            user_data,
+            &mut create_result as *mut CResult,
+        );
+        assert_create_stream_scheduled(started, user_data, &create_result, "create_stream_async");
+
+        assert_panic_outcome(
+            receiver
+                .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+                .expect("callback must run despite the create task panicking"),
+            "create_stream_async",
+        );
+
+        zerobus_sdk_free(sdk);
+    }
+
+    // Headers provider. The FFI owns the provider, so a panicked create must
+    // still free it exactly once.
+    {
+        static FREE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+            unsafe {
+                std::ptr::write(
+                    out,
+                    CHeaders {
+                        struct_size: std::mem::size_of::<CHeaders>(),
+                        headers: ptr::null_mut(),
+                        count: 0,
+                        error_message: ptr::null_mut(),
+                    },
+                )
+            }
+        }
+        extern "C" fn free_user_data(_user_data: *mut std::ffi::c_void) {
+            FREE_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("panic.test.create").unwrap();
+        let options = json_stream_config();
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
+
+        let started = zerobus_sdk_create_stream_with_headers_provider_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            headers_callback,
+            ptr::null_mut(),
+            Some(free_user_data),
+            &options,
+            send_create_stream_outcome,
+            user_data,
+            &mut create_result as *mut CResult,
+        );
+        assert_create_stream_scheduled(
+            started,
+            user_data,
+            &create_result,
+            "create_stream_with_headers_provider_async",
+        );
+
+        assert_panic_outcome(
+            receiver
+                .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+                .expect("callback must run despite the create task panicking"),
+            "create_stream_with_headers_provider_async",
+        );
+        assert_eq!(
+            FREE_COUNT.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the FFI must free the headers provider exactly once despite the panic"
+        );
+
+        zerobus_sdk_free(sdk);
+    }
+
+    // Personal access token.
+    #[cfg(feature = "pat-auth")]
+    {
+        use crate::zerobus_sdk_create_stream_with_pat_async;
+
+        let sdk = build_unreachable_sdk();
+        let table = CString::new("panic.test.create").unwrap();
+        let token = CString::new("test-token").unwrap();
+        let options = json_stream_config();
+        let mut create_result = unwritten_result();
+        let (user_data, receiver) = create_stream_outcome_channel();
+
+        let started = zerobus_sdk_create_stream_with_pat_async(
+            sdk,
+            table.as_ptr(),
+            ptr::null(),
+            0,
+            token.as_ptr(),
+            &options,
+            send_create_stream_outcome,
+            user_data,
+            &mut create_result as *mut CResult,
+        );
+        assert_create_stream_scheduled(
+            started,
+            user_data,
+            &create_result,
+            "create_stream_with_pat_async",
+        );
+
+        assert_panic_outcome(
+            receiver
+                .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+                .expect("callback must run despite the create task panicking"),
+            "create_stream_with_pat_async",
+        );
+
+        zerobus_sdk_free(sdk);
+    }
+}
+
 #[test]
 fn test_create_stream_classifies_the_failed_input() {
     extern "C" fn never_called(
@@ -1121,18 +1351,74 @@ fn test_arrow_pause_wait_presence_uses_default_or_value() {
 }
 
 #[test]
+fn test_max_inflight_requests_conversion_is_checked() {
+    // The reader accepts the documented maximum and rejects anything above it:
+    // the landing zone preallocates 32 bytes per slot, and a huge value panics
+    // `VecDeque::with_capacity` or `Semaphore::new` in the core. The maximum
+    // mirrors the core cap (`stream_options::MAX_INFLIGHT_REQUESTS_LIMIT`,
+    // reached here through the internal check helper).
+    let limit: u64 = 10_000_000;
+    let mut options = default_config();
+    options.max_inflight_requests = limit;
+    assert_eq!(
+        options.max_inflight_requests_usize().unwrap(),
+        limit as usize
+    );
+    options.max_inflight_requests = limit + 1;
+    assert!(matches!(
+        options.max_inflight_requests_usize(),
+        Err(ZerobusError::InvalidArgument(message))
+            if message == format!(
+                "max_inflight_requests {} exceeds the maximum {limit}",
+                limit + 1
+            )
+    ));
+    // A value that cannot narrow to `usize` on this target is still above the
+    // maximum, so the check rejects it before the cast.
+    options.max_inflight_requests = u64::MAX;
+    assert!(matches!(
+        options.max_inflight_requests_usize(),
+        Err(ZerobusError::InvalidArgument(message))
+            if message == format!(
+                "max_inflight_requests {} exceeds the maximum {limit}",
+                u64::MAX
+            )
+    ));
+}
+
+#[test]
 fn test_arrow_max_inflight_batches_conversion_is_checked() {
+    // The reader accepts the documented maximum and rejects anything above it:
+    // a huge bound panics the bounded channel and the semaphore in the core.
+    // The maximum mirrors the core cap (`stream_options::MAX_INFLIGHT_BATCHES_LIMIT`),
+    // bounded by `Semaphore::MAX_PERMITS` on 32-bit targets.
+    let limit = 1_000_000_000_u64.min(tokio::sync::Semaphore::MAX_PERMITS as u64);
     let mut options = default_arrow_config();
-    options.max_inflight_batches = usize::MAX as u64;
-    assert_eq!(options.max_inflight_batches_usize().unwrap(), usize::MAX);
-    #[cfg(target_pointer_width = "32")]
-    {
-        options.max_inflight_batches = u64::MAX;
-        assert!(matches!(
-            options.max_inflight_batches_usize(),
-            Err(ZerobusError::InvalidArgument(_))
-        ));
-    }
+    options.max_inflight_batches = limit;
+    assert_eq!(
+        options.max_inflight_batches_usize().unwrap(),
+        limit as usize
+    );
+    options.max_inflight_batches = limit + 1;
+    assert!(matches!(
+        options.max_inflight_batches_usize(),
+        Err(ZerobusError::InvalidArgument(message))
+            if message == format!(
+                "max_inflight_batches {} exceeds the maximum {limit}",
+                limit + 1
+            )
+    ));
+    // A value that cannot narrow to `usize` on this target is still above the
+    // maximum, so the check rejects it before the cast.
+    options.max_inflight_batches = u64::MAX;
+    assert!(matches!(
+        options.max_inflight_batches_usize(),
+        Err(ZerobusError::InvalidArgument(message))
+            if message == format!(
+                "max_inflight_batches {} exceeds the maximum {limit}",
+                u64::MAX
+            )
+    ));
 }
 
 // ========================================================================

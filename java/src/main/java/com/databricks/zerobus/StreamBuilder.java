@@ -26,6 +26,11 @@ import org.apache.arrow.vector.types.pojo.Schema;
  */
 public final class StreamBuilder {
 
+  // Mirrors the native core's inflight maxima. The setters reject a value above
+  // them before any native call, with an IllegalArgumentException.
+  private static final int MAX_INFLIGHT_RECORDS = 10_000_000;
+  private static final int MAX_INFLIGHT_BATCHES = 1_000_000_000;
+
   private final ZerobusSdk sdk;
 
   private String tableName;
@@ -228,12 +233,19 @@ public final class StreamBuilder {
    * <p>Applies to JSON, Protocol Buffer, and Avro streams. It is ignored for Arrow streams, which
    * use {@link ArrowStreamBuilder#maxInflightBatches(int)} instead.
    *
+   * <p>Maximum 10,000,000. A larger value makes this setter throw.
+   *
    * @param maxInflightRecords the maximum number of in-flight records
    * @return this builder for method chaining
-   * @throws IllegalArgumentException if {@code maxInflightRecords} is not positive
+   * @throws IllegalArgumentException if {@code maxInflightRecords} is not positive or is above the
+   *     maximum
    */
   public StreamBuilder maxInflightRecords(int maxInflightRecords) {
-    this.maxInflightRecords = requirePositive(maxInflightRecords, "maxInflightRecords");
+    this.maxInflightRecords =
+        requireAtMost(
+            requirePositive(maxInflightRecords, "maxInflightRecords"),
+            MAX_INFLIGHT_RECORDS,
+            "maxInflightRecords");
     return this;
   }
 
@@ -336,6 +348,13 @@ public final class StreamBuilder {
   private static int requirePositive(int value, String name) {
     if (value <= 0) {
       throw new IllegalArgumentException(name + " must be positive, got: " + value);
+    }
+    return value;
+  }
+
+  private static int requireAtMost(int value, int maximum, String name) {
+    if (value > maximum) {
+      throw new IllegalArgumentException(name + " must be at most " + maximum + ", got: " + value);
     }
     return value;
   }
@@ -501,12 +520,19 @@ public final class StreamBuilder {
     /**
      * Sets the maximum number of in-flight Arrow batches.
      *
+     * <p>Maximum 1,000,000,000. A larger value makes this setter throw.
+     *
      * @param maxInflightBatches the maximum number of in-flight batches
      * @return this builder for method chaining
-     * @throws IllegalArgumentException if {@code maxInflightBatches} is not positive
+     * @throws IllegalArgumentException if {@code maxInflightBatches} is not positive or is above
+     *     the maximum
      */
     public ArrowStreamBuilder maxInflightBatches(int maxInflightBatches) {
-      this.maxInflightBatches = requirePositive(maxInflightBatches, "maxInflightBatches");
+      this.maxInflightBatches =
+          requireAtMost(
+              requirePositive(maxInflightBatches, "maxInflightBatches"),
+              MAX_INFLIGHT_BATCHES,
+              "maxInflightBatches");
       return this;
     }
 

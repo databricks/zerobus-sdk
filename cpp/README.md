@@ -480,7 +480,7 @@ the FFI defaults.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_inflight_requests` | `std::size_t` | 1,000,000 | Maximum unacknowledged requests in flight |
+| `max_inflight_requests` | `std::size_t` | 1,000,000 | Maximum unacknowledged requests in flight. Maximum 10,000,000: a larger value fails stream creation with a non-retryable error |
 | `recovery` | `bool` | `true` | Enable automatic stream recovery on failure |
 | `recovery_timeout_ms` | `std::uint64_t` | 15,000 | Total time budget for a recovery attempt (ms) |
 | `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
@@ -496,7 +496,7 @@ the FFI defaults.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_inflight_batches` | `std::size_t` | 1,000 | Maximum unacknowledged batches in flight |
+| `max_inflight_batches` | `std::size_t` | 1,000 | Maximum unacknowledged batches in flight. Maximum 1,000,000,000 on 64-bit targets: a larger value fails stream creation with a non-retryable error |
 | `recovery` | `bool` | `true` | Enable automatic stream recovery on failure |
 | `recovery_timeout_ms` | `std::uint64_t` | 15,000 | Total time budget for a recovery attempt (ms) |
 | `recovery_backoff_ms` | `std::uint64_t` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; a server-initiated rotation waits 0.5 to 1.5 times this value |
