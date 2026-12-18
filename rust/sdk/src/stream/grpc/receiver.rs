@@ -123,6 +123,8 @@ impl ZerobusStream {
                             &callback_tx,
                             &mut last_acked_offset,
                             durability_ack_up_to_offset,
+                            #[cfg(feature = "test-hooks")]
+                            None,
                         )
                         .await
                         {
@@ -289,6 +291,8 @@ async fn drain_applying_acks(
                     callback_tx,
                     last_acked_offset,
                     offset,
+                    #[cfg(feature = "test-hooks")]
+                    None,
                 )
                 .await
                 {
@@ -314,6 +318,7 @@ async fn apply_ack(
     callback_tx: &Option<tokio::sync::mpsc::UnboundedSender<CallbackMessage>>,
     last_acked_offset: &mut OffsetId,
     durability_ack_up_to_offset: OffsetId,
+    #[cfg(feature = "test-hooks")] watermark_barrier: Option<&super::supervisor::PauseGate>,
 ) -> ZerobusResult<()> {
     // TODO: Bound ACKs by the highest successfully sent wire offset, not
     // landing-zone counts; batches use one offset and observation precedes
@@ -339,12 +344,29 @@ async fn apply_ack(
             }
         }
     }
-    drop(map);
-    *last_acked_offset = durability_ack_up_to_offset;
+    // Publish the watermark while still holding `oneshot_map`. `fail_stream` takes the same
+    // lock before it sets `is_closed` and cancels the token, so it can't observe a resolved
+    // ack with a stale watermark. Otherwise a waiter could fail an already-acked offset, and
+    // a caller that resends on that error would write the record twice.
     if last_logical_acked_offset != -2 {
         let _ignore_on_channel_break =
             last_received_offset_id_tx.send(Some(last_logical_acked_offset));
     }
+    // Only an armed gate (a test) pauses here, after the watermark is published but while
+    // oneshot_map is still held; the receiver passes `None`, so production adds no await.
+    #[cfg(feature = "test-hooks")]
+    {
+        let barrier = match watermark_barrier {
+            Some(gate) => gate.lock().await.take(),
+            None => None,
+        };
+        if let Some(barrier) = barrier {
+            barrier.reached.notify_one();
+            barrier.proceed.notified().await;
+        }
+    }
+    drop(map);
+    *last_acked_offset = durability_ack_up_to_offset;
     Ok(())
 }
 
@@ -366,5 +388,66 @@ mod tests {
     fn duplicate_and_cumulative_ack_offsets_are_valid() {
         assert!(ZerobusStream::validate_ack_offset(4, 4, 2).is_ok());
         assert!(ZerobusStream::validate_ack_offset(4, 6, 2).is_ok());
+    }
+
+    // apply_ack must publish the ack watermark before it releases oneshot_map. fail_stream
+    // takes the same lock before it closes the stream, so this ordering is what stops a
+    // waiter from failing an already-acked offset (which a resend would duplicate).
+    #[cfg(feature = "test-hooks")]
+    #[tokio::test]
+    async fn apply_ack_publishes_watermark_before_releasing_oneshot_map() {
+        use std::sync::Arc;
+
+        use crate::landing_zone::LandingZone;
+        use crate::stream::grpc::supervisor::{PauseBarrier, PauseGate};
+        use crate::stream::grpc::types::IngestRequest;
+        use crate::EncodedBatch;
+
+        let landing_zone: super::RecordLandingZone = Arc::new(LandingZone::new(1));
+        landing_zone
+            .add(Box::new(IngestRequest {
+                payload: EncodedBatch::Proto(vec![b"record".to_vec()].into()),
+                offset_id: 7,
+            }))
+            .await;
+        // The sender observes a record before the receiver removes it on ack.
+        landing_zone.observe().await;
+
+        let oneshot_map = Arc::new(tokio::sync::Mutex::new(super::OneshotMap::default()));
+        let (watermark_tx, watermark_rx) = tokio::sync::watch::channel(None);
+
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let proceed = Arc::new(tokio::sync::Notify::new());
+        let gate: PauseGate = Arc::new(tokio::sync::Mutex::new(Some(PauseBarrier {
+            reached: Arc::clone(&reached),
+            proceed: Arc::clone(&proceed),
+        })));
+
+        let lz = Arc::clone(&landing_zone);
+        let map = Arc::clone(&oneshot_map);
+        let acking = tokio::spawn(async move {
+            let mut last_acked_offset = -1;
+            super::apply_ack(
+                &lz,
+                &map,
+                &watermark_tx,
+                &None,
+                &mut last_acked_offset,
+                0,
+                Some(&gate),
+            )
+            .await
+            .unwrap();
+        });
+
+        // apply_ack pauses after it sends the watermark, while it still holds oneshot_map.
+        reached.notified().await;
+        // The watermark is already published and the map is still locked. If the send moved
+        // back below drop(map), the watch would still be None here.
+        assert_eq!(*watermark_rx.borrow(), Some(7));
+        assert!(oneshot_map.try_lock().is_err());
+
+        proceed.notify_one();
+        acking.await.unwrap();
     }
 }
