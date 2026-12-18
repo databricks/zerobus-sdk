@@ -1665,6 +1665,9 @@ mod ffi_builder_token_cache_tests {
 
     fn new_result() -> CResult {
         CResult {
+            struct_size: std::mem::size_of::<CResult>(),
+            error_code: 0,
+            grpc_code: -1,
             success: true,
             error_message: ptr::null_mut(),
             is_retryable: false,
