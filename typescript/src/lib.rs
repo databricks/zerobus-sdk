@@ -1156,7 +1156,7 @@ fn oauth_credential_from_js(value: Unknown, field: &str) -> Result<String> {
 /// by implementing a getHeadersCallback() function. A `user-agent` value
 /// returned by a `JsHeadersProvider` is sent before the SDK value in the
 /// same header.
-/// A `user-agent` from a headers provider must also be ASCII. The SDK cannot
+/// A `user-agent` from a headers provider must be ASCII: the SDK does not
 /// check it, and the server drops a non-ASCII `user-agent`. If it holds a
 /// `producer/` token, the server uses that token, not the one set with
 /// `producerId`.
@@ -1352,7 +1352,7 @@ macro_rules! define_zerobus_sdk_options {
             /// bytes of ASCII letters, digits and ``!#$%&'*+-.^_`|~/``;
             /// otherwise the constructor throws. It also throws if a producer
             /// id is set and the application name is not ASCII. A `user-agent`
-            /// from a headers provider must also be ASCII. The SDK cannot check
+            /// from a headers provider must be ASCII: the SDK does not check
             /// it, and the server drops a non-ASCII `user-agent`. If it holds a
             /// `producer/` token, the server uses that token, not the one set
             /// with `producerId`. A `user-agent` value returned by a headers
