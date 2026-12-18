@@ -28,6 +28,14 @@
   as one of them, so the first open makes at most n + 1 attempts. Reconnects after a lost
   stream still follow recovery and `recovery_retries`.
 
+- New `zerobus_sdk_builder_set_producer_id` sets a producer id: the name of the
+  application or component that writes the data. The SDK sends it as a `producer/<id>`
+  product in the user-agent header, after the SDK prefix and before the application name.
+  It returns `ZEROBUS_STATUS_INVALID_ARGUMENT` and keeps the earlier id if the trimmed id
+  is longer than 128 bytes or holds a byte outside ASCII letters, digits and
+  ``!#$%&'*+-.^_`|~/``. Surrounding Unicode whitespace is trimmed, and a blank id
+  clears it.
+
 ### Bug Fixes
 
 ### Documentation
@@ -41,4 +49,6 @@
 ### API Changes
 
 - Added `zerobus_stream_builder_set_create_retries(zerobus_stream_builder_t *, uint32_t,
+  zerobus_error_t **)`.
+- Added `zerobus_sdk_builder_set_producer_id(zerobus_sdk_builder_t *, zerobus_string_view_t,
   zerobus_error_t **)`.

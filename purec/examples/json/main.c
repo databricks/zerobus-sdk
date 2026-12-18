@@ -70,6 +70,12 @@ int main(int argc, char **argv)
         goto fail;
     }
 
+    status = zerobus_sdk_builder_set_producer_id(
+        sdk_builder, zerobus_string_view("orders-writer"), &error);
+    if (status != ZEROBUS_STATUS_OK) {
+        goto fail;
+    }
+
     status = zerobus_sdk_builder_build(sdk_builder, &sdk, &error);
     if (status != ZEROBUS_STATUS_OK) {
         goto fail;
