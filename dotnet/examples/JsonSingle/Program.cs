@@ -16,6 +16,7 @@ var tableName = Environment.GetEnvironmentVariable("ZEROBUS_TABLE_NAME")
 using var sdk = ZerobusSdk.CreateBuilder()
     .Endpoint(serverEndpoint)
     .UnityCatalogUrl(workspaceUrl)
+    .ProducerId("orders-writer")
     .Build();
 
 // Configure stream options (optional).

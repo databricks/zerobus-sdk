@@ -183,6 +183,7 @@ zerobus::Sdk sdk = zerobus::Sdk::builder()
                        .endpoint(server_endpoint)
                        .unity_catalog_url(workspace_url)
                        .application_name("my-app")
+                       .producer_id("orders-writer")
                        .build();
 ```
 

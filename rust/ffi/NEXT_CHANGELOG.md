@@ -63,6 +63,18 @@
   temporary failure that the SDK retries when recovery is enabled; a message
   from `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
 
+- Added `zerobus_sdk_builder_producer_id`, which sets a producer id: the name of
+  the application or component that writes the data. The SDK sends it as a
+  `producer/<id>` token in the `user-agent` header, after the SDK prefix and
+  before the application name. `zerobus_sdk_builder_build` fails if the id is
+  not valid UTF-8. It trims the id, then fails if it is longer than 128 bytes or
+  holds a byte outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. It also
+  fails if a producer id is set and the application name is not ASCII. A
+  `user-agent` from a headers provider must be ASCII: the SDK does not check
+  it, and the server drops a non-ASCII `user-agent`. A blank value means no
+  producer id, and the last call wins. A null value is a no-op and keeps the
+  earlier id.
+
 ### Bug Fixes
 
 - Blocking gRPC stream operations keep the stream alive after taking their
@@ -251,3 +263,4 @@
 - Added `ZEROBUS_ARROW_COMPRESSION_NONE`, `ZEROBUS_ARROW_COMPRESSION_LZ4_FRAME`
   and `ZEROBUS_ARROW_COMPRESSION_ZSTD`, the accepted values of
   `CArrowStreamConfigurationOptions.ipc_compression`.
+- Added `zerobus_sdk_builder_producer_id` to `zerobus.h`.
