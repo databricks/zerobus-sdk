@@ -101,10 +101,10 @@ public final class ZerobusSdkBuilder {
    * be at most 128 bytes of ASCII letters, digits and {@code !#$%&'*+-.^_`|~/}; otherwise {@link
    * #build()} throws {@link NonRetriableException}. {@link #build()} also throws it if a producer
    * id is set and the application name is not ASCII. A {@code user-agent} from a headers provider
-   * must be ASCII: the SDK does not check it, and the server drops a non-ASCII {@code
-   * user-agent}. If it holds a {@code producer/} token, the server uses that token, not the one set
-   * with {@code producerId}. A {@code user-agent} value returned by a {@link HeadersProvider} is
-   * sent before the SDK value in the same header.
+   * must be ASCII: the SDK does not check it, and the server drops a non-ASCII {@code user-agent}.
+   * If it holds a {@code producer/} token, the server uses that token, not the one set with {@code
+   * producerId}. A {@code user-agent} value returned by a {@link HeadersProvider} is sent before
+   * the SDK value in the same header.
    *
    * @param producerId the producer id, for example {@code "ingest-service-1"}, or {@code null}
    * @return this builder for method chaining
