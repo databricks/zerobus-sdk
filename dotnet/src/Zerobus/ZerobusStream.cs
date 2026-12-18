@@ -11,7 +11,7 @@ namespace Databricks.Zerobus;
 /// <remarks>
 /// <para>
 /// The stream is thread-safe — you may call <see cref="IngestRecord(string)"/> from
-/// multiple threads concurrently, just like the Go SDK supports goroutines.
+/// multiple threads concurrently.
 /// </para>
 /// <para>
 /// Ingestion is asynchronous: <see cref="IngestRecord(string)"/> returns as soon as the
@@ -94,7 +94,10 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(ptr => NativeInterop.StreamIngestJsonRecord(ptr, payload));
     }
 
-    /// <inheritdoc cref="IngestRecord(string)"/>
+    /// <inheritdoc cref="IngestRecord(string)" path="/*[not(self::exception)]"/>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     public Task<long> IngestRecordAsync(string payload)
     {
         ArgumentNullException.ThrowIfNull(payload);
@@ -108,7 +111,10 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(ptr => NativeInterop.StreamIngestProtoRecord(ptr, payload));
     }
 
-    /// <inheritdoc cref="IngestRecord(byte[])"/>
+    /// <inheritdoc cref="IngestRecord(byte[])" path="/*[not(self::exception)]"/>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     public Task<long> IngestRecordAsync(byte[] payload)
     {
         ArgumentNullException.ThrowIfNull(payload);
@@ -132,7 +138,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// this API in hot paths to amortize the per-call interop overhead.
     /// </remarks>
     /// <param name="records">The JSON record strings to ingest.</param>
-    /// <returns>The offset representing the entire batch, or -1 if the batch is empty.</returns>
+    /// <returns>The offset representing the entire batch, or null if the batch is empty.</returns>
     /// <exception cref="ZerobusException">Thrown if ingestion fails.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
     /// <example>
@@ -146,14 +152,17 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// stream.Flush();
     /// </code>
     /// </example>
-    public long IngestRecords(string[] records)
+    public long? IngestRecords(string[] records)
     {
         ArgumentNullException.ThrowIfNull(records);
         return WithReadLock(ptr => NativeInterop.StreamIngestJsonRecords(ptr, records));
     }
 
-    /// <inheritdoc cref="IngestRecords(string[])"/>
-    public Task<long> IngestRecordsAsync(string[] records)
+    /// <inheritdoc cref="IngestRecords(string[])" path="/*[not(self::exception)]"/>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
+    public Task<long?> IngestRecordsAsync(string[] records)
     {
         ArgumentNullException.ThrowIfNull(records);
         return WithReadLockAsync(ptr => NativeInterop.StreamIngestJsonRecordsAsync(ptr, records));
@@ -167,17 +176,20 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// byte arrays. Prefer this API in hot paths to amortize the per-call interop overhead.
     /// </remarks>
     /// <param name="records">The protobuf record byte spans to ingest.</param>
-    /// <returns>The offset representing the entire batch, or -1 if the batch is empty.</returns>
+    /// <returns>The offset representing the entire batch, or null if the batch is empty.</returns>
     /// <exception cref="ZerobusException">Thrown if ingestion fails.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
-    public long IngestRecords(byte[][] records)
+    public long? IngestRecords(byte[][] records)
     {
         ArgumentNullException.ThrowIfNull(records);
         return WithReadLock(ptr => NativeInterop.StreamIngestProtoRecords(ptr, records));
     }
 
-    /// <inheritdoc cref="IngestRecords(byte[][])"/>
-    public Task<long> IngestRecordsAsync(byte[][] records)
+    /// <inheritdoc cref="IngestRecords(byte[][])" path="/*[not(self::exception)]"/>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
+    public Task<long?> IngestRecordsAsync(byte[][] records)
     {
         ArgumentNullException.ThrowIfNull(records);
         return WithReadLockAsync(ptr => NativeInterop.StreamIngestProtoRecordsAsync(ptr, records));
@@ -205,7 +217,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         WithReadLock(ptr => NativeInterop.StreamWaitForOffset(ptr, offset));
     }
 
-    /// <inheritdoc cref="WaitForOffset(long)"/>
+    /// <inheritdoc cref="WaitForOffset(long)" path="/*[not(self::exception)]"/>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     public Task WaitForOffsetAsync(long offset)
     {
         return WithReadLockAsync(ptr => NativeInterop.StreamWaitForOffsetAsync(ptr, offset));
@@ -235,7 +249,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         WithReadLock(NativeInterop.StreamFlush);
     }
 
-    /// <inheritdoc cref="Flush"/>
+    /// <inheritdoc cref="Flush" path="/*[not(self::exception)]"/>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     public Task FlushAsync()
     {
         return WithReadLockAsync(NativeInterop.StreamFlushAsync);
@@ -283,7 +299,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(NativeInterop.StreamGetUnackedRecords);
     }
 
-    /// <inheritdoc cref="GetUnackedRecords"/>
+    /// <inheritdoc cref="GetUnackedRecords" path="/*[not(self::exception)]"/>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync()
     {
         return WithReadLockAsync(NativeInterop.StreamGetUnackedRecordsAsync);
@@ -313,7 +331,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         NativeInterop.StreamClose(ptr);
     }
 
-    /// <inheritdoc cref="Close"/>
+    /// <inheritdoc cref="Close" path="/*[not(self::exception)]"/>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     public Task CloseAsync()
     {
         return WithWriteLockAsync(
@@ -333,6 +353,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     }
 
     /// <inheritdoc />
+    /// <exception cref="ZerobusException">The returned value task reports a close failure.</exception>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.CompareExchange(ref _disposed, 1, 0) != 0)
@@ -514,6 +535,11 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
             var task = call(ptr);
             return CompleteAsyncOperation(task);
         }
+        catch (ZerobusException ex)
+        {
+            EndAsyncOperation();
+            return Task.FromException<T>(ex);
+        }
         catch
         {
             EndAsyncOperation();
@@ -529,6 +555,11 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         {
             var task = call(ptr);
             return CompleteAsyncOperation(task);
+        }
+        catch (ZerobusException ex)
+        {
+            EndAsyncOperation();
+            return Task.FromException(ex);
         }
         catch
         {

@@ -933,12 +933,12 @@ internal static class NativeInterop
     }
 
     /// <summary>
-    /// Ingests a batch of protobuf records and returns the batch offset (or -1 if empty).
+    /// Ingests a batch of protobuf records and returns the batch offset (or null if empty).
     /// </summary>
-    public static unsafe long StreamIngestProtoRecords(IntPtr streamPtr, byte[][] records)
+    public static unsafe long? StreamIngestProtoRecords(IntPtr streamPtr, byte[][] records)
     {
         if (records.Length == 0)
-            return -1;
+            return null;
 
         var result = CResult.Create();
         var numRecords = (nuint)records.Length;
@@ -972,7 +972,7 @@ internal static class NativeInterop
                     numRecords,
                     ref result);
 
-                if (offset == -2) return -1; // empty batch
+                if (offset == -2) return null; // empty batch
                 if (offset < 0)
                 {
                     ThrowIfFailed(ref result);
@@ -993,22 +993,22 @@ internal static class NativeInterop
     }
 
     /// <summary>
-    /// Ingests a batch of protobuf records asynchronously and returns the batch offset (or -1 if empty).
+    /// Ingests a batch of protobuf records asynchronously and returns the batch offset (or null if empty).
     /// </summary>
-    public static Task<long> StreamIngestProtoRecordsAsync(
+    public static Task<long?> StreamIngestProtoRecordsAsync(
         IntPtr streamPtr,
         byte[][] records)
     {
         if (records.Length == 0)
-            return Task.FromResult(-1L);
+            return Task.FromResult<long?>(null);
 
-        var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs = new TaskCompletionSource<long?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var numRecords = (nuint)records.Length;
         var handles = new GCHandle[records.Length];
 
         var callback = new OffsetAsyncCallback((offset, result, _) =>
         {
-            unsafe { ApplyResult(tcs, (CResult*)result, offset == -2 ? -1 : offset); }
+            unsafe { ApplyResult(tcs, (CResult*)result, offset == -2 ? (long?)null : offset); }
         });
         var callbackHandle = GCHandle.Alloc(callback);
 
@@ -1073,12 +1073,12 @@ internal static class NativeInterop
     }
 
     /// <summary>
-    /// Ingests a batch of JSON records and returns the batch offset (or -1 if empty).
+    /// Ingests a batch of JSON records and returns the batch offset (or null if empty).
     /// </summary>
-    public static unsafe long StreamIngestJsonRecords(IntPtr streamPtr, string[] records)
+    public static unsafe long? StreamIngestJsonRecords(IntPtr streamPtr, string[] records)
     {
         if (records.Length == 0)
-            return -1;
+            return null;
 
         var result = CResult.Create();
         var numRecords = (nuint)records.Length;
@@ -1110,7 +1110,7 @@ internal static class NativeInterop
                     numRecords,
                     ref result);
 
-                if (offset == -2) return -1; // empty batch
+                if (offset == -2) return null; // empty batch
                 if (offset < 0)
                 {
                     ThrowIfFailed(ref result);
@@ -1131,22 +1131,22 @@ internal static class NativeInterop
     }
 
     /// <summary>
-    /// Ingests a batch of JSON records asynchronously and returns the batch offset (or -1 if empty).
+    /// Ingests a batch of JSON records asynchronously and returns the batch offset (or null if empty).
     /// </summary>
-    public static Task<long> StreamIngestJsonRecordsAsync(
+    public static Task<long?> StreamIngestJsonRecordsAsync(
         IntPtr streamPtr,
         string[] records)
     {
         if (records.Length == 0)
-            return Task.FromResult(-1L);
+            return Task.FromResult<long?>(null);
 
-        var tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs = new TaskCompletionSource<long?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var numRecords = (nuint)records.Length;
         var handles = new GCHandle[records.Length];
 
         var callback = new OffsetAsyncCallback((offset, result, _) =>
         {
-            unsafe { ApplyResult(tcs, (CResult*)result, offset == -2 ? -1 : offset); }
+            unsafe { ApplyResult(tcs, (CResult*)result, offset == -2 ? (long?)null : offset); }
         });
         var callbackHandle = GCHandle.Alloc(callback);
 

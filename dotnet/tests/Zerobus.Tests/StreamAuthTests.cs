@@ -167,12 +167,11 @@ public class StreamAuthTests
     [TestCase("json", "tableName")]
     [TestCase("proto", "tableName")]
     [TestCase("proto", "descriptorProto")]
-    public void CreateStreamAsync_NullArgument_ReturnsFaultedTask(string format, string parameter)
+    public void CreateStreamAsync_NullArgument_ThrowsAtCall(string format, string parameter)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         var auth = parameter == "auth" ? null! : StreamAuth.OAuth("id", "secret");
-        var task = InvokeAsync(sdk, format, auth, parameter);
-        var ex = Assert.ThrowsAsync<ArgumentNullException>(async () => await task);
+        var ex = Assert.Throws<ArgumentNullException>(() => InvokeAsync(sdk, format, auth, parameter));
         Assert.That(ex!.ParamName, Is.EqualTo(parameter));
     }
 
@@ -189,12 +188,11 @@ public class StreamAuthTests
 
     [TestCase("json")]
     [TestCase("proto")]
-    public void CreateStreamAsync_Disposed_ReturnsFaultedTask(string format)
+    public void CreateStreamAsync_Disposed_ThrowsAtCall(string format)
     {
         var sdk = new ZerobusSdk(IntPtr.Zero);
         sdk.Dispose();
-        var task = InvokeAsync(sdk, format, StreamAuth.OAuth("id", "secret"));
-        Assert.ThrowsAsync<ObjectDisposedException>(async () => await task);
+        Assert.Throws<ObjectDisposedException>(() => InvokeAsync(sdk, format, StreamAuth.OAuth("id", "secret")));
     }
 
     private static void InvokeSync(ZerobusSdk sdk, string format, bool useAsync, StreamAuth auth, string? nullParameter = null)
@@ -526,8 +524,8 @@ public class StreamAuthOwnershipTests
             NativeInterop.BeforeStreamAuthCreateCallForTest = () => reachedNativeCall = true;
             var errorType = scenario is "genericName" or "table" or "jsonName" or "protoName" or "protoNull"
                 ? typeof(ArgumentNullException) : typeof(ArgumentException);
-            var ex = (ArgumentException)Assert.ThrowsAsync(errorType, async () =>
-                await InvokeInvalid(sdk, auth, scenario, useAsync))!;
+            var ex = (ArgumentException)Assert.Throws(errorType, () =>
+                InvokeInvalid(sdk, auth, scenario, useAsync))!;
             Assert.That(ex!.ParamName, Is.EqualTo(parameter));
             var message = scenario switch
             {
@@ -551,20 +549,20 @@ public class StreamAuthOwnershipTests
         }
     }
 
-    private static async Task InvokeInvalid(ZerobusSdk sdk, StreamAuth auth, string scenario, bool useAsync)
+    private static void InvokeInvalid(ZerobusSdk sdk, StreamAuth auth, string scenario, bool useAsync)
     {
         var jsonOptions = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
         if (scenario == "jsonName")
         {
-            using var stream = useAsync ? await sdk.CreateJsonStreamAsync(null!, auth) : sdk.CreateJsonStream(null!, auth);
+            if (useAsync) _ = sdk.CreateJsonStreamAsync(null!, auth);
+            else sdk.CreateJsonStream(null!, auth);
         }
         else if (scenario is "protoName" or "protoNull" or "protoEmpty")
         {
             var name = scenario == "protoName" ? null! : "table";
             byte[] descriptor = scenario == "protoNull" ? null! : scenario == "protoEmpty" ? [] : [1];
-            using var stream = useAsync
-                ? await sdk.CreateProtoStreamAsync(name, descriptor, auth)
-                : sdk.CreateProtoStream(name, descriptor, auth);
+            if (useAsync) _ = sdk.CreateProtoStreamAsync(name, descriptor, auth);
+            else sdk.CreateProtoStream(name, descriptor, auth);
         }
         else
         {
@@ -577,9 +575,8 @@ public class StreamAuthOwnershipTests
                 _ => new TableProperties("table"),
             };
             var options = scenario == "jsonDescriptor" ? jsonOptions : null;
-            using var stream = useAsync
-                ? await sdk.CreateStreamAsync(table, auth, options)
-                : sdk.CreateStream(table, auth, options);
+            if (useAsync) _ = sdk.CreateStreamAsync(table, auth, options);
+            else sdk.CreateStream(table, auth, options);
         }
     }
 
