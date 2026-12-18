@@ -79,7 +79,7 @@ dotnet build -p:SkipNativeBuild=true
 To use PAT authentication with a pre-built library, build it with the FFI's
 `pat-auth` feature; see [Native Library Setup](#native-library-setup).
 
-## Migrating to 1.0
+## Migrating from 0.1
 
 `TableProperties.DescriptorProto` is now `ReadOnlyMemory<byte>?`. A `byte[]`
 converts when passed to the constructor. Code that reads an array must use

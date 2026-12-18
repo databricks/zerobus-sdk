@@ -136,7 +136,11 @@ public class StreamAuthTests
                     Assert.That(attribute, Is.Not.Null);
                     Assert.That(attribute!.IsError, Is.False);
                     Assert.That(attribute.DiagnosticId, Is.EqualTo("ZEROBUS0001"));
-                    Assert.That(attribute.Message, Does.StartWith($"Use {replacementName}("));
+                    // The untyped CreateStream overloads are obsolete too, so their replacements name the typed creates.
+                    var expectedStart = prefix == "CreateStream"
+                        ? $"Use CreateJsonStream{suffix} or CreateProtoStream{suffix} with "
+                        : $"Use {replacementName}(";
+                    Assert.That(attribute.Message, Does.StartWith(expectedStart));
                     Assert.That(attribute.Message, Does.Contain(authHint));
                     Assert.That(attribute.Message, Does.Contain("2.0.0"));
                     obsoleteMethods.Add(method);
