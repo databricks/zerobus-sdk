@@ -56,6 +56,18 @@ public class NativeLoaderTest {
   }
 
   @Test
+  void nativeLogRootUsesBinaryClassName() {
+    assertEquals(
+        "com.databricks.zerobus.core",
+        NativeLogBridge.rootLoggerName("com.databricks.zerobus.NativeLogBridge"));
+    assertEquals(
+        "example.shaded.sdk.core",
+        NativeLogBridge.rootLoggerName("example.shaded.sdk.NativeLogBridge"));
+    assertThrows(
+        UnsatisfiedLinkError.class, () -> NativeLogBridge.rootLoggerName("NativeLogBridge"));
+  }
+
+  @Test
   void packagePropertyIsClearedAfterLoading() {
     assertTrue(
         System.getProperties().stringPropertyNames().stream()

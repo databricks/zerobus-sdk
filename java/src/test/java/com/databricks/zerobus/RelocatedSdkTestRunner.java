@@ -1,5 +1,9 @@
 package com.databricks.zerobus;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
 import java.io.File;
 import java.io.IOException;
 import java.net.URL;
@@ -20,7 +24,9 @@ import java.util.Enumeration;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarEntry;
@@ -37,6 +43,7 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
+import org.slf4j.LoggerFactory;
 
 /** Builds and exercises a Maven Shade relocation in isolated JVMs. */
 public final class RelocatedSdkTestRunner {
@@ -72,13 +79,15 @@ public final class RelocatedSdkTestRunner {
     Path nativeOnlyJar = outputDir.resolve("zerobus-sdk-native-only.jar");
     Path missingNativeJar = outputDir.resolve("zerobus-sdk-missing-native.jar");
     Path missingHelperJar = outputDir.resolve("zerobus-sdk-missing-helper.jar");
+    Path missingBridgeJar = outputDir.resolve("zerobus-sdk-missing-bridge.jar");
     createJar(classesDir, unshadedJar);
     shadeJar(unshadedJar, shadedJar);
     createJarWithoutNative(unshadedJar, systemPathOnlyJar);
     shadeJar(systemPathOnlyJar, shadedClassesOnlyJar);
     createNativeOnlyJar(unshadedJar, nativeOnlyJar);
     createJarWithoutRegistryMethod(unshadedJar, missingNativeJar);
-    createJarWithoutNativeTestHelper(unshadedJar, missingHelperJar);
+    createJarWithoutClass(unshadedJar, missingHelperJar, "NativeTestHelper");
+    createJarWithoutClass(unshadedJar, missingBridgeJar, "NativeLogBridge");
 
     String dependencies =
         new String(Files.readAllBytes(new File(args[4]).toPath()), StandardCharsets.UTF_8).trim();
@@ -89,6 +98,8 @@ public final class RelocatedSdkTestRunner {
         classpath(testClassesDir, missingNativeJar, null, fullDependencies);
     String missingHelperClasspath =
         classpath(testClassesDir, missingHelperJar, null, fullDependencies);
+    String missingBridgeClasspath =
+        classpath(testClassesDir, missingBridgeJar, null, fullDependencies);
     String provenanceClasspath = classpath(testClassesDir, null, null, fullDependencies);
     String splitDefaultClasspath =
         classpath(testClassesDir, systemPathOnlyJar, nativeOnlyJar, fullDependencies);
@@ -123,6 +134,13 @@ public final class RelocatedSdkTestRunner {
         RelocatedSdkTestRunner.class.getName(),
         "--child",
         "failed-load");
+    runFork(
+        outputDir,
+        nativeDir,
+        missingBridgeClasspath,
+        RelocatedSdkTestRunner.class.getName(),
+        "--child",
+        "missing-bridge");
     String nativeResource =
         "native/" + nativeDir.getFileName() + "/" + System.mapLibraryName("zerobus_jni");
     runFork(
@@ -218,6 +236,8 @@ public final class RelocatedSdkTestRunner {
       runConcurrentFirstUse();
     } else if (args.length == 2 && "failed-load".equals(args[1])) {
       runFailedLoad();
+    } else if (args.length == 2 && "missing-bridge".equals(args[1])) {
+      runMissingBridge();
     } else if (args.length == 3 && "split-native".equals(args[1])) {
       assertNativeLibraryUsable(ClassLoader.getSystemClassLoader(), "split native JAR", args[2]);
     } else if (args.length == 5 && "unresolved-code-source".equals(args[1])) {
@@ -244,9 +264,76 @@ public final class RelocatedSdkTestRunner {
     ClassLoader loader = ClassLoader.getSystemClassLoader();
     String first = "default-first".equals(order) ? ORIGINAL_PACKAGE : RELOCATED_PACKAGE;
     String second = ORIGINAL_PACKAGE.equals(first) ? RELOCATED_PACKAGE : ORIGINAL_PACKAGE;
+    BlockingQueue<ILoggingEvent> events = new LinkedBlockingQueue<>();
+    AppenderBase<ILoggingEvent> appender =
+        new AppenderBase<ILoggingEvent>() {
+          @Override
+          protected void append(ILoggingEvent event) {
+            events.add(event);
+          }
+        };
+    appender.start();
+    Logger firstLogger = (Logger) LoggerFactory.getLogger(first + ".core");
+    Logger secondLogger = (Logger) LoggerFactory.getLogger(second + ".core");
+    firstLogger.setLevel(Level.DEBUG);
+    secondLogger.setLevel(Level.DEBUG);
+    firstLogger.addAppender(appender);
+    secondLogger.addAppender(appender);
     exerciseCopy(first, loader);
     exerciseCopy(second, loader);
     exerciseCopy(first, loader);
+    assertNativeLog(first, loader, events, "first-before");
+    assertNativeLog(second, loader, events, "second-before");
+    setNativeLogLevel(first, loader, firstLogger, Level.OFF);
+    assertDebugGate(first, loader, false);
+    assertDebugGate(second, loader, true);
+    assertNativeLog(second, loader, events, "second-after-first-off");
+    setNativeLogLevel(first, loader, firstLogger, Level.DEBUG);
+    setNativeLogLevel(second, loader, secondLogger, Level.OFF);
+    assertDebugGate(first, loader, true);
+    assertDebugGate(second, loader, false);
+    assertNativeLog(first, loader, events, "first-after-second-off");
+  }
+
+  private static void setNativeLogLevel(String pkg, ClassLoader loader, Logger logger, Level level)
+      throws Exception {
+    logger.setLevel(level);
+    java.lang.reflect.Method refresh =
+        Class.forName(pkg + ".NativeLogBridge", false, loader).getDeclaredMethod("refreshLevel");
+    refresh.setAccessible(true);
+    refresh.invoke(null);
+  }
+
+  private static void assertDebugGate(String pkg, ClassLoader loader, boolean expected)
+      throws Exception {
+    Class<?> helper = Class.forName(pkg + ".NativeTestHelper", true, loader);
+    boolean enabled = (Boolean) helper.getMethod("nativeTestIsDebugLogEnabled").invoke(null);
+    if (enabled != expected) {
+      throw new AssertionError(
+          pkg + " native DEBUG gate: expected " + expected + ", got " + enabled);
+    }
+  }
+
+  private static void assertNativeLog(
+      String pkg, ClassLoader loader, BlockingQueue<ILoggingEvent> events, String message)
+      throws Exception {
+    Class<?> helper = Class.forName(pkg + ".NativeTestHelper", true, loader);
+    if (!(Boolean) helper.getMethod("nativeTestLogForwarderStarted").invoke(null)) {
+      throw new AssertionError(pkg + " native forwarder did not start");
+    }
+    helper.getMethod("nativeTestEmitLog", int.class, String.class).invoke(null, 4, message);
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (System.nanoTime() < deadline) {
+      ILoggingEvent event = events.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+      if (event != null && event.getFormattedMessage().contains(message)) {
+        String expected = pkg + ".core.native_log_test";
+        if (!expected.equals(event.getLoggerName()) || event.getLevel() != Level.DEBUG) {
+          throw new AssertionError("Unexpected native log " + event);
+        }
+        return;
+      }
+    }
+    throw new AssertionError("Missing native log from " + pkg + ": " + message);
   }
 
   private static void exerciseCopy(String packageName, ClassLoader loader) throws Exception {
@@ -558,6 +645,28 @@ public final class RelocatedSdkTestRunner {
     }
   }
 
+  private static void runMissingBridge() throws Exception {
+    Class<?> nativeLoader = Class.forName(ORIGINAL_PACKAGE + ".NativeLoader");
+    if ((Boolean) nativeLoader.getMethod("isLoaded").invoke(null)) {
+      throw new AssertionError("A library without its log bridge loaded successfully");
+    }
+    Throwable error = (Throwable) nativeLoader.getMethod("getLoadError").invoke(null);
+    if (!hasThrowable(error, ClassNotFoundException.class, "NativeLogBridge")) {
+      throw new AssertionError("Missing bridge lookup failure was not preserved", error);
+    }
+    assertPackagePropertyCleared();
+    java.lang.reflect.Method abi = nativeLoader.getDeclaredMethod("nativeAbiVersion");
+    abi.setAccessible(true);
+    try {
+      abi.invoke(null);
+      throw new AssertionError("Native methods were registered despite missing bridge");
+    } catch (java.lang.reflect.InvocationTargetException expected) {
+      if (!(expected.getCause() instanceof UnsatisfiedLinkError)) {
+        throw new AssertionError("Unexpected failure from unregistered ABI method", expected);
+      }
+    }
+  }
+
   private static void runFailedLoad() throws Exception {
     ClassLoader loader = ClassLoader.getSystemClassLoader();
     Class<?> nativeLoader = Class.forName(ORIGINAL_PACKAGE + ".NativeLoader", true, loader);
@@ -771,7 +880,8 @@ public final class RelocatedSdkTestRunner {
     }
   }
 
-  private static void createJarWithoutNativeTestHelper(Path input, Path output) throws IOException {
+  private static void createJarWithoutClass(Path input, Path output, String className)
+      throws IOException {
     Files.createDirectories(output.getParent());
     boolean[] removedClass = {false};
     try (JarFile inputJar = new JarFile(input.toFile());
@@ -782,7 +892,7 @@ public final class RelocatedSdkTestRunner {
         if (entry.getName().startsWith("native/")) {
           continue;
         }
-        if ("com/databricks/zerobus/NativeTestHelper.class".equals(entry.getName())) {
+        if (("com/databricks/zerobus/" + className + ".class").equals(entry.getName())) {
           removedClass[0] = true;
           continue;
         }
@@ -800,7 +910,7 @@ public final class RelocatedSdkTestRunner {
       }
     }
     if (!removedClass[0]) {
-      throw new AssertionError("Could not remove NativeTestHelper from the fixture");
+      throw new AssertionError("Could not remove " + className + " from the fixture");
     }
   }
 

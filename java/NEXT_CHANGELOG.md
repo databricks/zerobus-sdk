@@ -12,6 +12,17 @@
   JVM. Native loading prefers the library beside `NativeLoader`, then searches classloader resources
   when it is absent, allowing classes and native resources to live in separate JARs. See the README's
   Shading section.
+- Native core log events (connection failures, recovery attempts, token refreshes, server
+  errors) are now forwarded to SLF4J under `com.databricks.zerobus.core`, followed by the Rust
+  module path; relocated copies use their relocated package as the prefix. Core events are filtered
+  by the effective level of that logger. The level is
+  inherited, so a root logger at DEBUG, including Logback without a configuration file, enables
+  core DEBUG output. Per-record ingest events are at TRACE. Use DEBUG or TRACE for troubleshooting
+  and set
+  `com.databricks.zerobus.core` to INFO for routine use. The `zerobus-native-log-forwarder` daemon
+  starts when logging is enabled and has no periodic idle wakeups. Bounded queue admission does
+  not wait; admitted events are formatted on the emitting thread. See the Logging section of the
+  README.
 
 ### Bug Fixes
 
@@ -54,13 +65,13 @@
 
 - Added a testing-only `nativeCreateNoTls` JNI export (plaintext, behind the JNI
   `testing` feature), reached only by the conformance harness via the
-  package-private `ZerobusSdk.forTestingNoTls`. The native ABI version is now 5;
-  release a `jni/v*` build from this source before the next Java release.
+  package-private `ZerobusSdk.forTestingNoTls`.
 - JNI native methods are registered at library load time for the package containing the Java SDK.
-  The ABI version is now 6; release a matching `jni/v*` build from this source before the next
-  Java release. The bundled library already matches. If you provide `libzerobus_jni` through
-  `java.library.path`, replace it with the matching JNI build, or remove it so the SDK loads the
-  bundled one.
+  The ABI version is now 7 for registration and native logging; release a matching `jni/v*` build
+  from this source before the next Java release. The bundled library already matches. If you provide
+  `libzerobus_jni` through `java.library.path`, replace it with the matching JNI build, or remove it
+  so the SDK loads the bundled one. Rebuild any macOS dylibs imported by `release-java.yml` through
+  `macos-binaries-release`.
 
 ### Breaking Changes
 

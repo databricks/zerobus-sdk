@@ -172,8 +172,8 @@ Classloader fallback follows the classloader's normal resource ordering. Make su
 SDK's native resource rather than an incompatible parent copy; separate classloaders do not change
 parent-first resource ordering.
 
-Java SDK 1.11.0 requires JNI ABI 6 exactly. If you supply a native library through
-`java.library.path`, replace it with a matching ABI 6 build before upgrading, or remove it from the
+Java SDK 1.11.0 requires JNI ABI 7 exactly. If you supply a native library through
+`java.library.path`, replace it with a matching ABI 7 build before upgrading, or remove it from the
 path so the JAR's bundled library is used.
 
 ## Quick Start User Guide
@@ -1341,9 +1341,9 @@ Add to your Maven dependencies:
 </dependency>
 ```
 
-Control log levels with system properties:
+Control log levels with system properties. The native core logs under `com.databricks.zerobus.core`, which stays at INFO here (see [Native Core Logs](#native-core-logs)):
 ```bash
-java -Dorg.slf4j.simpleLogger.log.com.databricks.zerobus=debug -cp "lib/*:out" com.example.ZerobusClient
+java -Dorg.slf4j.simpleLogger.log.com.databricks.zerobus=info -Dorg.slf4j.simpleLogger.log.com.databricks.zerobus.core=info -cp "lib/*:out" com.example.ZerobusClient
 ```
 
 Available log levels: `trace`, `debug`, `info`, `warn`, `error`
@@ -1368,7 +1368,8 @@ Create `logback.xml` in your resources directory:
         </encoder>
     </appender>
 
-    <logger name="com.databricks.zerobus" level="DEBUG"/>
+    <logger name="com.databricks.zerobus" level="INFO"/>
+    <logger name="com.databricks.zerobus.core" level="INFO"/>
 
     <root level="INFO">
         <appender-ref ref="STDOUT"/>
@@ -1396,7 +1397,8 @@ Create `log4j2.xml` in your resources directory:
         </Console>
     </Appenders>
     <Loggers>
-        <Logger name="com.databricks.zerobus" level="debug"/>
+        <Logger name="com.databricks.zerobus" level="info"/>
+        <Logger name="com.databricks.zerobus.core" level="info"/>
         <Root level="info">
             <AppenderRef ref="Console"/>
         </Root>
@@ -1431,7 +1433,19 @@ At the **WARN** level, the SDK logs:
 At the **ERROR** level, the SDK logs:
 - Native library loading failures
 
-> **Note:** Most detailed logging (token generation, gRPC, retries) is handled internally by the native Rust SDK and uses its own logging configuration.
+Native core events are logged under `com.databricks.zerobus.core`, described below.
+
+### Native Core Logs
+
+The native Rust core logs its own events, such as connection failures, recovery attempts, token refreshes, and server errors. The SDK forwards these to SLF4J under `com.databricks.zerobus.core`, followed by the Rust module path. For example, Arrow Flight stream events use `com.databricks.zerobus.core.stream.arrow`. Events from the native JNI layer use the same namespace, so a JNI module and an SDK module with the same name share one logger. A relocated SDK uses its relocated package as the logger prefix; for example, relocating to `example.zerobus` gives `example.zerobus.core.stream.arrow`. Configure each copy's core logger separately.
+
+Keep `com.databricks.zerobus.core` at INFO for routine use. TRACE includes per-record ingest events and is intended for detailed troubleshooting. Its level inherits from the logging configuration, so a root logger at DEBUG enables core DEBUG output too. This includes Logback's default configuration when no configuration file is present. Set `com.databricks.zerobus.core` to INFO to suppress core DEBUG output.
+
+There are two filters. The native ceiling is read from the effective level of `com.databricks.zerobus.core` after the library loads and each time a `ZerobusSdk` is created. Changing the level refreshes that ceiling at the next SDK creation. SLF4J applies its own effective logger levels when an event is delivered, so lowering an SLF4J level suppresses delivery immediately even while the native ceiling still permits formatting those events. Raising the SLF4J level cannot enable events above the native ceiling until the next SDK creation.
+
+Core events go through a bounded queue to a daemon thread named `zerobus-native-log-forwarder`. Admission reserves capacity without waiting for another thread; when the queue is full, events are dropped before formatting and the forwarder reports the number dropped as a WARN. Formatting admitted events runs and may allocate on the emitting thread, adding work to ingestion. Each loaded SDK library instance has its own subscriber, queue, level gate, and forwarder. The daemon starts on the first level push above OFF and blocks without periodic idle wakeups. If drops are pending, it wakes to report them even if no more events arrive. If the forwarder cannot start, native logging stays off for the lifetime of that library instance.
+
+The queue limit counts events rather than bytes, and messages are not truncated. To avoid additional per-span field storage, span fields are not automatically included in forwarded events; only fields recorded on each event are forwarded.
 
 ## Error Handling
 

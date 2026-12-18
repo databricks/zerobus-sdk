@@ -44,7 +44,7 @@ public final class NativeLoader {
   private static final String NATIVE_RESOURCE_PATH = "/native";
 
   // Bumped with the Rust NATIVE_ABI_VERSION whenever the JNI registration contract changes.
-  static final int EXPECTED_NATIVE_ABI = 6;
+  static final int EXPECTED_NATIVE_ABI = 7;
 
   private static volatile boolean loaded = false;
   private static volatile Throwable loadError = null;
@@ -62,6 +62,19 @@ public final class NativeLoader {
     } catch (Throwable t) {
       loadError = t;
       logger.error("Failed to load native library", t);
+    }
+    if (loaded) {
+      refreshNativeLogLevel();
+    }
+  }
+
+  static void refreshNativeLogLevel() {
+    try {
+      NativeLogBridge.refreshLevel();
+    } catch (VirtualMachineError | ThreadDeath fatal) {
+      throw fatal;
+    } catch (Throwable failure) {
+      // Logging is best effort, including bridge class initialization.
     }
   }
 
@@ -198,12 +211,19 @@ public final class NativeLoader {
   }
 
   private static String getPackageName(Class<?> type) {
-    String className = type.getName();
-    int packageEnd = className.lastIndexOf('.');
-    if (packageEnd < 0) {
-      throw new UnsatisfiedLinkError("NativeLoader must be in a named package");
+    return PackageName.fromBinaryName(type.getName()).replace('.', '/');
+  }
+
+  static final class PackageName {
+    private PackageName() {}
+
+    static String fromBinaryName(String className) {
+      int packageEnd = className.lastIndexOf('.');
+      if (packageEnd < 0) {
+        throw new UnsatisfiedLinkError("NativeLoader must be in a named package");
+      }
+      return className.substring(0, packageEnd);
     }
-    return className.substring(0, packageEnd).replace('.', '/');
   }
 
   private static String defaultPackageName() {
