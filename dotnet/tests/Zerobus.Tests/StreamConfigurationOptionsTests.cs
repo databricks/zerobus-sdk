@@ -117,6 +117,25 @@ public class StreamConfigurationOptionsTests
         Assert.That(ex.Message, Is.EqualTo($"{property} must be non-negative. (Parameter 'options')"));
     }
 
+    [TestCase(null, 4)]
+    [TestCase(0UL, 4)]
+    [TestCase(4294967295UL, 4)]
+    [TestCase(4294967296UL, 8)]
+    [TestCase(ulong.MaxValue, 8)]
+    public void ValidateMaxInflightRequests_RepresentableValue_DoesNotThrow(ulong? value, int pointerSize)
+    {
+        Assert.DoesNotThrow(() => ZerobusSdk.ValidateMaxInflightRequests(value, pointerSize));
+    }
+
+    [TestCase(4294967296UL)]
+    [TestCase(ulong.MaxValue)]
+    public void ValidateMaxInflightRequests_TooLargeFor32Bits_Throws(ulong value)
+    {
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(() => ZerobusSdk.ValidateMaxInflightRequests(value, 4));
+        Assert.That(ex!.ParamName, Is.EqualTo("options"));
+        Assert.That(ex.Message, Is.EqualTo("MaxInflightRequests must not exceed 4294967295 on a 32-bit process. (Parameter 'options')"));
+    }
+
     [Test]
     public void Record_SupportsEquality()
     {
