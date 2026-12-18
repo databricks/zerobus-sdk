@@ -1339,10 +1339,10 @@ bool zerobus_sdk_create_stream_with_headers_provider_async(struct CZerobusSdk *s
  * - `client_id`: the Databricks service principal for workload identity
  *   federation, or null for account-level federation.
  * - `cache_identity`: a stable, non-empty id for one logical federated
- *   identity. For account-level federation, streams with the same id share one
- *   exchanged token and two ids never share one. Workload identity federation
- *   caches by `client_id` instead. Never derive it from a pointer, which can be
- *   reused.
+ *   identity. For account-level federation, streams on the same SDK that
+ *   write the same table with the same id share one exchanged token, and two
+ *   ids never share one. Workload identity federation caches by `client_id`
+ *   instead. Never derive it from a pointer, which can be reused.
  *
  * Ownership: once this function is called the FFI owns `user_data` and invokes
  * `free_user_data` exactly once on every path, never while an
