@@ -81,6 +81,91 @@ async fn close_keeps_unacked_proto_records_available_for_java_recovery(
     Ok(())
 }
 
+/// Builds a proto stream against the mock server and returns what `terminal_cause` reports.
+/// With `inject`, the stream is failed with that status first; without, it stays open.
+async fn terminal_cause_for(
+    inject: Option<tonic::Status>,
+) -> Result<Option<databricks_zerobus_ingest_sdk::ZerobusError>, Box<dyn std::error::Error>> {
+    const TABLE_NAME: &str = "test_catalog.test_schema.test_table";
+    let (mock_server, server_url) = start_mock_server().await?;
+    let mut responses = vec![MockResponse::CreateStream {
+        stream_id: "s".to_string(),
+        delay_ms: 0,
+    }];
+    if let Some(status) = inject.clone() {
+        responses.push(MockResponse::Error {
+            status,
+            delay_ms: 10,
+        });
+    }
+    mock_server.inject_responses(TABLE_NAME, responses).await;
+
+    let sdk = ZerobusSdk::builder()
+        .endpoint(server_url)
+        .unity_catalog_url("https://mock-uc.com")
+        .tls_config(Arc::new(NoTlsConfig))
+        .build()?;
+    let stream = sdk
+        .stream_builder()
+        .table(TABLE_NAME)
+        .no_auth()
+        .compiled_proto(DescriptorProto {
+            name: Some("TestMessage".to_string()),
+            field: vec![FieldDescriptorProto {
+                name: Some("id".to_string()),
+                number: Some(1),
+                r#type: Some(field_descriptor_proto::Type::Int64 as i32),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .recovery(false)
+        .build()
+        .await?;
+
+    if inject.is_some() {
+        stream.ingest_record_offset(vec![0x08, 0x01]).await?;
+        // Drive the failure so is_closed is set before reading the cause.
+        let _ = stream.flush().await;
+    }
+
+    let handle = NativeStreamHandle::new(
+        stream,
+        databricks_zerobus_ingest_sdk::RecordType::Proto,
+        String::new(),
+        String::new(),
+    );
+    let cause = terminal_cause(&handle).await;
+    drop(mock_server);
+    Ok(cause)
+}
+
+#[tokio::test]
+async fn terminal_cause_reports_a_terminal_failure_as_non_retryable(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cause = terminal_cause_for(Some(tonic::Status::invalid_argument("bad record"))).await?;
+    assert!(!cause
+        .expect("a cause once the stream has failed")
+        .is_retryable());
+    Ok(())
+}
+
+#[tokio::test]
+async fn terminal_cause_reports_a_transient_failure_as_retryable(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cause = terminal_cause_for(Some(tonic::Status::unavailable("connection dropped"))).await?;
+    assert!(cause
+        .expect("a cause once the stream has failed")
+        .is_retryable());
+    Ok(())
+}
+
+#[tokio::test]
+async fn terminal_cause_is_none_for_an_open_stream() -> Result<(), Box<dyn std::error::Error>> {
+    assert!(terminal_cause_for(None).await?.is_none());
+    Ok(())
+}
+
 #[test]
 fn encoded_record_from_maps_record_types() {
     use databricks_zerobus_ingest_sdk::RecordType;

@@ -570,8 +570,12 @@ impl ZerobusArrowStream {
         }
     }
 
-    /// Only finalized errors are terminal; recovery publishes transient errors too.
-    pub(crate) async fn terminal_error(&self) -> Option<ZerobusError> {
+    /// Internal: the terminal cause the stream published when it failed on its own, or `None`
+    /// while it is still open (recovery publishes transient errors too, which this does not
+    /// return). Waits for close finalization before reading. Used by the language bindings; not
+    /// part of the supported public API.
+    #[doc(hidden)]
+    pub async fn terminal_error(&self) -> Option<ZerobusError> {
         if self.is_ingest_admission_closed() {
             self.wait_for_terminal_outcome().await.err()
         } else {

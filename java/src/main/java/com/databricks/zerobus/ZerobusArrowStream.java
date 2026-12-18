@@ -128,7 +128,7 @@ public class ZerobusArrowStream implements AutoCloseable {
    *
    * @param batch the Arrow record batch to ingest, or null for a no-op on an open stream
    * @return the offset ID assigned to this batch, or empty if batch is null
-   * @throws NonRetriableException if the stream is closed
+   * @throws NonRetriableException if the stream was closed, or failed with a terminal cause
    * @throws ZerobusException if the schema doesn't match or an error occurs
    */
   public Optional<Long> ingestBatch(VectorSchemaRoot batch) throws ZerobusException {
@@ -146,11 +146,16 @@ public class ZerobusArrowStream implements AutoCloseable {
    * Waits for a specific offset to be acknowledged by the server.
    *
    * @param offset the offset to wait for (as returned by {@link #ingestBatch})
-   * @throws NonRetriableException if the stream is closed
-   * @throws ZerobusException if an error occurs or the wait times out
+   * @throws NonRetriableException if the stream was closed, or failed with a terminal cause
+   * @throws ZerobusException if the stream failed with a transient cause, or another error occurs
+   *     (e.g. a timeout)
    */
   public void waitForOffset(long offset) throws ZerobusException {
-    ensureOpen();
+    // Don't surface the terminal cause here: if everything is already acked, the native call
+    // returns normally. Let it decide; it returns the real cause only when records are pending.
+    if (nativeHandle == 0) {
+      throw new NonRetriableException("Arrow stream is closed");
+    }
     nativeWaitForOffset(nativeHandle, offset);
   }
 
@@ -159,11 +164,16 @@ public class ZerobusArrowStream implements AutoCloseable {
    *
    * <p>Blocks until all batches that were ingested before this call are acknowledged by the server.
    *
-   * @throws NonRetriableException if the stream is closed
-   * @throws ZerobusException if an error occurs or the flush times out
+   * @throws NonRetriableException if the stream was closed, or failed with a terminal cause
+   * @throws ZerobusException if the stream failed with a transient cause, or another error occurs
+   *     (e.g. a timeout)
    */
   public void flush() throws ZerobusException {
-    ensureOpen();
+    // Don't surface the terminal cause here: if everything is already acked, the native call
+    // returns normally. Let it decide; it returns the real cause only when records are pending.
+    if (nativeHandle == 0) {
+      throw new NonRetriableException("Arrow stream is closed");
+    }
     nativeFlush(nativeHandle);
     logger.info("All Arrow batches have been flushed");
   }
@@ -362,13 +372,16 @@ public class ZerobusArrowStream implements AutoCloseable {
   /**
    * Ensures the stream is open.
    *
-   * @throws NonRetriableException if the stream is closed
+   * @throws NonRetriableException if the stream was closed, or failed with a terminal cause
    */
   private void ensureOpen() throws ZerobusException {
     if (nativeHandle == 0) {
+      // Use-after-close: non-retryable.
       throw new NonRetriableException("Arrow stream is closed");
     }
     if (nativeIsClosed(nativeHandle)) {
+      // Failed on its own: throw the real published cause; a clean close has none.
+      nativeThrowTerminalCause(nativeHandle);
       throw new NonRetriableException("Arrow stream is closed");
     }
   }
@@ -382,6 +395,8 @@ public class ZerobusArrowStream implements AutoCloseable {
   private native void nativeWaitForOffset(long handle, long offset);
 
   private native void nativeFlush(long handle);
+
+  private native void nativeThrowTerminalCause(long handle);
 
   private native void nativeClose(long handle) throws ZerobusException;
 
