@@ -219,6 +219,24 @@ public class NativeLogBridgeTests
         Assert.That(second.Entries.Any(e => e.Category == Core + ".failed"), Is.False);
     });
 
+    [Test]
+    public void AbiMismatch_ThrowsBeforeNativeSetAndKeepsOldFactory() => WithCleanup(() =>
+    {
+        var first = new StubLoggerFactory();
+        ZerobusSdk.SetLoggerFactory(first);
+        var calls = 0;
+        NativeLogBridge.NativeSetHook = (_, _) => { calls++; return new CResult { Success = true }; };
+        var guard = new FfiAbiGuard(() => NativeMethods.ExpectedFfiAbiVersion + 1);
+        NativeLogBridge.AbiCheckHook = guard.Ensure;
+        var ex = Assert.Throws<ZerobusException>(() => ZerobusSdk.SetLoggerFactory(new StubLoggerFactory()));
+        Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.Message, Does.Contain(
+            $"expected ABI version {NativeMethods.ExpectedFfiAbiVersion}, found {NativeMethods.ExpectedFfiAbiVersion + 1}"));
+        Assert.That(calls, Is.Zero);
+        Invoke(CLogLevel.Info, "abi", "message");
+        Assert.That(first.Entries, Does.Contain((Core + ".abi", LogLevel.Information, "message")));
+    });
+
     [TestCase(true)]
     [TestCase(false)]
     public void ThrowingNativeSet_ThrowsAndKeepsOldFactory(bool missingExport) => WithCleanup(() =>
@@ -251,12 +269,14 @@ public class NativeLogBridgeTests
     {
 #if DEBUG
         var hook = NativeLogBridge.NativeSetHook;
+        var abiCheck = NativeLogBridge.AbiCheckHook;
 #endif
         try { action(); }
         finally
         {
 #if DEBUG
             NativeLogBridge.NativeSetHook = hook;
+            NativeLogBridge.AbiCheckHook = abiCheck;
 #endif
             ZerobusSdk.SetLoggerFactory(null);
         }

@@ -35,8 +35,9 @@
 
 ### New Features and Improvements
 
-- `ZerobusSdkBuilder.Build` and `ZerobusSdk.GetToken` check the native library's
-  ABI version before other native calls. An incompatible library causes a
+- `ZerobusSdkBuilder.Build`, `ZerobusSdk.GetToken` and
+  `ZerobusSdk.SetLoggerFactory` check the native library's ABI version before
+  other native calls. An incompatible library causes a
   non-retryable `ZerobusException` naming the expected and actual version, or
   explaining that the library has no ABI version. Failed checks are retried on
   later calls.
