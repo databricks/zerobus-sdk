@@ -18,9 +18,12 @@ typedef struct CZerobusSdk { uint8_t _private[0]; } CZerobusSdk;
 
 // Result type (identical layout to CResult in ffi.go).
 typedef struct CResult {
+    uintptr_t struct_size;
     bool success;
     char *error_message;
     bool is_retryable;
+    int32_t error_code;
+    int32_t grpc_code;
 } CResult;
 
 // Header types used by the headers-provider callback (same as ffi.go).
@@ -343,7 +346,7 @@ func sdkCreateArrowStream(
 	pinner.Pin(cSchema)
 
 	cOpts := convertArrowConfigToC(options)
-	var cres C.CResult
+	cres := newCResult()
 	ptr := C.zerobus_sdk_create_arrow_stream(
 		(*C.CZerobusSdk)(sdkPtr),
 		cTableName,
@@ -382,7 +385,7 @@ func sdkCreateArrowStreamWithHeadersProvider(
 	handle := newHeadersProviderHandle(headersProvider)
 
 	cOpts := convertArrowConfigToC(options)
-	var cres C.CResult
+	cres := newCResult()
 	ptr := C.createArrowStreamWithHeadersProvider(
 		(*C.CZerobusSdk)(sdkPtr),
 		cTableName,
@@ -428,7 +431,7 @@ func sdkCreateArrowStreamWithFederatedToken(
 	pinner.Pin(cSchema)
 
 	cOpts := convertArrowConfigToC(options)
-	var cres C.CResult
+	cres := newCResult()
 	ptr := C.createArrowStreamWithFederatedToken(
 		(*C.CZerobusSdk)(sdkPtr),
 		cTableName,
@@ -469,7 +472,7 @@ func arrowStreamIngestBatch(streamPtr unsafe.Pointer, ipcBytes []byte) (int64, e
 	cBytes := (*C.uint8_t)(unsafe.SliceData(ipcBytes))
 	pinner.Pin(cBytes)
 
-	var cres C.CResult
+	cres := newCResult()
 	offset := C.zerobus_arrow_stream_ingest_batch(
 		(*C.CArrowStream)(streamPtr),
 		cBytes,
@@ -484,7 +487,7 @@ func arrowStreamIngestBatch(streamPtr unsafe.Pointer, ipcBytes []byte) (int64, e
 
 // arrowStreamWaitForOffset blocks until the server acknowledges the given offset.
 func arrowStreamWaitForOffset(streamPtr unsafe.Pointer, offset int64) error {
-	var cres C.CResult
+	cres := newCResult()
 	ok := C.zerobus_arrow_stream_wait_for_offset(
 		(*C.CArrowStream)(streamPtr),
 		C.int64_t(offset),
@@ -498,7 +501,7 @@ func arrowStreamWaitForOffset(streamPtr unsafe.Pointer, offset int64) error {
 
 // arrowStreamFlush flushes all pending batches and waits for acknowledgment.
 func arrowStreamFlush(streamPtr unsafe.Pointer) error {
-	var cres C.CResult
+	cres := newCResult()
 	ok := C.zerobus_arrow_stream_flush((*C.CArrowStream)(streamPtr), &cres)
 	if !ok {
 		return arrowFfiResult(cres)
@@ -508,7 +511,7 @@ func arrowStreamFlush(streamPtr unsafe.Pointer) error {
 
 // arrowStreamClose gracefully closes the stream.
 func arrowStreamClose(streamPtr unsafe.Pointer) error {
-	var cres C.CResult
+	cres := newCResult()
 	ok := C.zerobus_arrow_stream_close((*C.CArrowStream)(streamPtr), &cres)
 	if !ok {
 		return arrowFfiResult(cres)
@@ -519,7 +522,7 @@ func arrowStreamClose(streamPtr unsafe.Pointer) error {
 // arrowStreamGetUnackedBatches retrieves unacknowledged batches as Arrow IPC bytes.
 // Each []byte is a self-contained IPC stream (schema + one record batch).
 func arrowStreamGetUnackedBatches(streamPtr unsafe.Pointer) ([][]byte, error) {
-	var cres C.CResult
+	cres := newCResult()
 	cArray := C.zerobus_arrow_stream_get_unacked_batches((*C.CArrowStream)(streamPtr), &cres)
 
 	if err := arrowFfiResult(cres); err != nil {

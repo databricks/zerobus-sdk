@@ -98,11 +98,13 @@
 
 ### Internal Changes
 
+- Initialize the result size for native ABI 4.
+
 - Tracks the FFI's growable `CStreamConfigurationOptions` and
   `CArrowStreamConfigurationOptions`: the SDK sets `struct_size`, passes
   `max_inflight_batches` as `std::uint64_t`, reads Arrow defaults through the
   out-param `zerobus_arrow_get_default_config`, and expects native ABI version
-  3. No API or behavior change.
+  4. No API or behavior change.
 
 ### Breaking Changes
 

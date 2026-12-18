@@ -42,6 +42,8 @@ internal struct CZerobusSdk
 [StructLayout(LayoutKind.Sequential)]
 internal struct CResult
 {
+    public nuint StructSize;
+
     [MarshalAs(UnmanagedType.U1)]
     public bool Success;
 
@@ -49,6 +51,13 @@ internal struct CResult
 
     [MarshalAs(UnmanagedType.U1)]
     public bool IsRetryable;
+
+    public int ErrorCode;
+    public int GrpcCode;
+
+    private static readonly nuint Size = (nuint)Marshal.SizeOf<CResult>();
+
+    public static CResult Create() => new() { StructSize = Size };
 }
 
 /// <summary>
@@ -240,7 +249,7 @@ internal static partial class NativeMethods
     /// ABI version this SDK is built against. Must match the
     /// ZEROBUS_FFI_ABI_VERSION define in zerobus.h.
     /// </summary>
-    internal const uint ExpectedFfiAbiVersion = 3;
+    internal const uint ExpectedFfiAbiVersion = 4;
 
     private static readonly FfiAbiGuard AbiGuard = new(FfiAbiVersion);
 

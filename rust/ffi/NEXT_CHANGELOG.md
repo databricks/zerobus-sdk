@@ -168,6 +168,14 @@
 
 ### Breaking Changes
 
+- `CResult` now starts with `struct_size`. Migration: zero-initialize each
+  result and set `struct_size = sizeof(CResult)` before each call; expect ABI 4.
+  A size below the end of `grpc_code` or above 4096 bytes fails without
+  writing. The old `CResult r = {0};` now fails every call with no message;
+  use `CResult r = { .struct_size = sizeof(CResult) };`. Mirrors must append
+  `int32_t error_code;` and `int32_t grpc_code;` after `is_retryable`; async
+  callback results use the new layout.
+
 - `CStreamConfigurationOptions` starts with a new `uintptr_t struct_size`
   field, so a newer header can append fields without breaking an older
   library. A `struct_size` smaller than the end of `ack_user_data` (128 bytes
@@ -207,11 +215,13 @@
   `zerobus_arrow_get_default_config(&options)`; declare
   `max_inflight_batches` as `uint64_t`; replace the `-1` sentinel with the
   presence flag and value, in that order in mirrored structs; use one of the
-  `ZEROBUS_ARROW_COMPRESSION_*` constants; expect ABI version 3.
+  `ZEROBUS_ARROW_COMPRESSION_*` constants; expect ABI version 4.
 
 ### Deprecations
 
 ### API Changes
+
+- Add stable `ZEROBUS_ERROR_*` codes and `CResult.error_code` and `grpc_code`.
 
 - Added the additive `zerobus_sdk_create_stream_with_pat` and
   `zerobus_sdk_create_stream_with_pat_async` (Private Preview) behind the

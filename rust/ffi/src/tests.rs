@@ -8,7 +8,7 @@ use crate::common::{
 };
 use crate::{
     c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key, validate_sdk_ptr,
-    validate_stream_ptr, write_error_result, write_success_result, zerobus_alloc_cstring,
+    validate_stream_ptr, write_invalid_argument, write_success_result, zerobus_alloc_cstring,
     zerobus_alloc_retryable_error_message, zerobus_arrow_get_default_config,
     zerobus_ffi_abi_version, zerobus_ffi_features, zerobus_ffi_struct_size, zerobus_ffi_version,
     zerobus_free_error_message, zerobus_free_record_array, zerobus_get_default_config,
@@ -72,14 +72,15 @@ fn test_validate_stream_ptr_null() {
 }
 
 #[test]
-fn test_write_error_result() {
+fn test_write_invalid_argument() {
     let mut result = CResult {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
 
-    write_error_result(&mut result as *mut CResult, "Test error", true);
+    write_invalid_argument(&mut result as *mut CResult, "Test error", true);
 
     assert!(!result.success);
     assert!(!result.error_message.is_null());
@@ -99,6 +100,7 @@ fn test_write_success_result() {
         success: false,
         error_message: CString::new("error").unwrap().into_raw(),
         is_retryable: true,
+        ..unwritten_result()
     };
 
     write_success_result(&mut result as *mut CResult);
@@ -109,9 +111,9 @@ fn test_write_success_result() {
 }
 
 #[test]
-fn test_write_error_result_with_null_pointer() {
+fn test_write_invalid_argument_with_null_pointer() {
     // Should not panic when result pointer is null
-    write_error_result(ptr::null_mut(), "Test error", false);
+    write_invalid_argument(ptr::null_mut(), "Test error", false);
     // If we get here, test passed
 }
 
@@ -432,6 +434,78 @@ fn test_create_stream_options_struct_size_zero_rejected() {
             message.contains("struct_size is 0; the minimum is"),
             "{message}"
         );
+    }
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
+fn test_create_stream_classifies_the_failed_input() {
+    extern "C" fn never_called(
+        _stream: *mut crate::CZerobusStream,
+        _result: *const CResult,
+        _user_data: *mut std::ffi::c_void,
+    ) {
+        panic!("a rejected create must not schedule its callback");
+    }
+
+    let table = CString::new("main.default.events").unwrap();
+    let bad_table = CString::from_vec_with_nul(b"\xff\0".to_vec()).unwrap();
+    let id = CString::new("client-id").unwrap();
+    let sdk = build_unreachable_sdk();
+
+    // The table name fails first. The NULL secret must not change its code.
+    let cases = [
+        (
+            &bad_table,
+            crate::ZEROBUS_ERROR_INVALID_ARGUMENT,
+            "Invalid argument: Invalid UTF-8 string.",
+            "Invalid UTF-8 string",
+        ),
+        (
+            &table,
+            crate::ZEROBUS_ERROR_INVALID_POINTER,
+            "Invalid argument: Null pointer passed.",
+            "Null pointer passed",
+        ),
+    ];
+    for (table_name, code, sync_message, async_message) in cases {
+        let mut sync_result = unwritten_result();
+        let stream = zerobus_sdk_create_stream(
+            sdk,
+            table_name.as_ptr(),
+            ptr::null(),
+            0,
+            id.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            &mut sync_result,
+        );
+        assert!(stream.is_null());
+        let mut async_result = unwritten_result();
+        let scheduled = zerobus_sdk_create_stream_async(
+            sdk,
+            table_name.as_ptr(),
+            ptr::null(),
+            0,
+            id.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            never_called,
+            ptr::null_mut(),
+            &mut async_result,
+        );
+        assert!(!scheduled);
+
+        for (result, expected) in [(sync_result, sync_message), (async_result, async_message)] {
+            assert!(!result.success);
+            assert!(!result.is_retryable);
+            assert_eq!((result.error_code, result.grpc_code), (code, -1));
+            let message = unsafe { CStr::from_ptr(result.error_message) }
+                .to_string_lossy()
+                .into_owned();
+            zerobus_free_error_message(result.error_message);
+            assert_eq!(message, expected);
+        }
     }
     zerobus_sdk_free(sdk);
 }
@@ -783,6 +857,7 @@ fn build_via_c_builder(
         success: false,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..unwritten_result()
     };
     let sdk = zerobus_sdk_builder_build(builder, &mut result);
     (sdk, result)
@@ -859,6 +934,7 @@ fn test_builder_build_consumes_on_error() {
         success: false,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..unwritten_result()
     };
     let sdk = zerobus_sdk_builder_build(builder, &mut result);
     assert!(sdk.is_null());
@@ -912,6 +988,7 @@ fn test_builder_disable_tls_for_plain_http() {
         success: false,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..unwritten_result()
     };
     let sdk = zerobus_sdk_builder_build(builder, &mut result);
     assert!(result.success);
@@ -934,6 +1011,7 @@ fn test_create_stream_retryable_error_sets_retryable_flag() {
         success: false,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..unwritten_result()
     };
     let sdk = zerobus_sdk_builder_build(builder, &mut build_result as *mut CResult);
     assert!(build_result.success, "SDK build should succeed");
@@ -949,6 +1027,7 @@ fn test_create_stream_retryable_error_sets_retryable_flag() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
 
     let stream = zerobus_sdk_create_stream(
@@ -1042,9 +1121,11 @@ fn test_async_creates_call_back_after_sdk_free() {
         assert_create_stream_scheduled(started, user_data, &create_result, entry_point);
         zerobus_sdk_free(sdk);
 
-        let (stream_is_null, callback_success, callback_retryable, _) = receiver
+        let outcome = receiver
             .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
             .expect("callback should run after SDK free");
+        let (stream_is_null, callback_success, callback_retryable) =
+            (outcome.0, outcome.1, outcome.2);
         assert!(
             stream_is_null,
             "{entry_point}: callback should receive a null stream on failure"
@@ -1155,9 +1236,8 @@ fn test_recreate_stream_async_null_stream_is_non_retryable_error() {
 
     let sdk = build_unreachable_sdk();
     let mut r = CResult {
-        success: true,
-        error_message: ptr::null_mut(),
         is_retryable: true,
+        ..presumed_success_result()
     };
     let probe = unsafe { crate::stream::clone_sdk_arc(sdk) };
 
@@ -1180,6 +1260,57 @@ fn test_recreate_stream_async_null_stream_is_non_retryable_error() {
 
     drop(probe);
     zerobus_free_error_message(r.error_message);
+    zerobus_sdk_free(sdk);
+}
+
+#[test]
+fn test_create_arrow_stream_failure_preserves_typed_error() {
+    // The token endpoint answers 500 at once, so the fetch fails with
+    // TokenFetchError well before the attempt deadline. A closed port is not
+    // enough: Windows takes about 2 s to refuse a loopback connect.
+    let token_url = crate::token::token_tests::serve_once("500 Internal Server Error", "{}");
+    let endpoint_c = CString::new("http://127.0.0.1:1").unwrap();
+    let uc_c = CString::new(token_url).unwrap();
+    let builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint_c.as_ptr());
+    zerobus_sdk_builder_unity_catalog_url(builder, uc_c.as_ptr());
+    zerobus_sdk_builder_disable_tls(builder);
+    let mut build_result = unwritten_result();
+    let sdk = zerobus_sdk_builder_build(builder, &mut build_result);
+    assert!(
+        build_result.success && !sdk.is_null(),
+        "SDK build should succeed"
+    );
+    let table = CString::new("main.default.events").unwrap();
+    let credential = CString::new("credential").unwrap();
+    let field = arrow_schema::Field::new("id", arrow_schema::DataType::Int64, false);
+    let schema = arrow_schema::Schema::new(vec![field]);
+    let mut schema_bytes = Vec::new();
+    arrow_ipc::writer::StreamWriter::try_new(&mut schema_bytes, &schema)
+        .unwrap()
+        .finish()
+        .unwrap();
+    let mut options = default_arrow_config();
+    options.recovery = false;
+    options.recovery_timeout_ms = 2_000;
+    let mut result = presumed_success_result();
+    let stream = zerobus_sdk_create_arrow_stream(
+        sdk,
+        table.as_ptr(),
+        schema_bytes.as_ptr(),
+        schema_bytes.len(),
+        credential.as_ptr(),
+        credential.as_ptr(),
+        &options,
+        &mut result,
+    );
+    assert!(stream.is_null());
+    assert!(!result.success);
+    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_TOKEN_FETCH);
+    let fetch_is_retryable = ZerobusError::TokenFetchError(String::new()).is_retryable();
+    assert_eq!(result.is_retryable, fetch_is_retryable);
+    assert_eq!(result.grpc_code, -1);
+    zerobus_free_error_message(result.error_message);
     zerobus_sdk_free(sdk);
 }
 
@@ -1271,9 +1402,12 @@ fn test_create_stream_async_reports_completion_error_via_callback() {
     );
     assert_create_stream_scheduled(started, user_data, &create_result, "create_stream_async");
 
-    let (stream_is_null, callback_success, callback_retryable, callback_message) = receiver
+    let (stream_is_null, callback_success, callback_retryable, callback_message, fields) = receiver
         .recv_timeout(Duration::from_secs(2))
         .expect("callback should be invoked");
+    // Async callbacks get the library's own size: the end of its last field.
+    let end = crate::common::CRESULT_FIELDS_END;
+    assert_eq!(fields, (end, crate::ZEROBUS_ERROR_INVALID_ARGUMENT, -1));
     assert!(
         stream_is_null,
         "callback should receive a null stream on failure"
@@ -1326,7 +1460,7 @@ fn test_create_stream_with_headers_provider_async_reports_completion_error_via_c
         "create_stream_with_headers_provider_async",
     );
 
-    let (stream_is_null, callback_success, callback_retryable, callback_message) = receiver
+    let (stream_is_null, callback_success, callback_retryable, callback_message, _) = receiver
         .recv_timeout(Duration::from_secs(2))
         .expect("callback should be invoked");
     assert!(
@@ -1364,8 +1498,9 @@ fn build_unreachable_sdk() -> *mut crate::CZerobusSdk {
     sdk
 }
 
-// (stream_is_null, success, is_retryable, error_message) as the create callback saw them.
-type CreateStreamOutcome = (bool, bool, bool, String);
+// (stream_is_null, success, is_retryable, error_message, (struct_size, error_code, grpc_code))
+// as the create callback saw them.
+type CreateStreamOutcome = (bool, bool, bool, String, (usize, i32, i32));
 
 // The callback owns the boxed sender, so it never touches memory the test
 // thread dropped after giving up on the receive.
@@ -1399,6 +1534,11 @@ extern "C" fn send_create_stream_outcome(
         result_ref.success,
         result_ref.is_retryable,
         error_message,
+        (
+            result_ref.struct_size,
+            result_ref.error_code,
+            result_ref.grpc_code,
+        ),
     ));
     if !stream.is_null() {
         zerobus_stream_free(stream);
@@ -1498,6 +1638,11 @@ mod pat_auth {
                 stream.is_null(),
                 "{token:?}: an empty token must not create a stream"
             );
+            assert_eq!(
+                create_result.error_code,
+                crate::ZEROBUS_ERROR_INVALID_ARGUMENT
+            );
+            assert_eq!(create_result.grpc_code, -1);
             let (success, retryable, msg) = drain_result(&mut create_result);
             assert!(!success, "{token:?}: result should indicate failure");
             assert!(
@@ -1552,24 +1697,29 @@ mod pat_auth {
     #[test]
     fn test_create_stream_with_pat_async_reports_completion_error_via_callback() {
         let sdk = build_unreachable_sdk();
-        let token = CString::new("").unwrap();
+        for token in ["", " ", "\t\r\n"] {
+            let token = CString::new(token).unwrap();
+            let (stream_is_null, callback_success, callback_retryable, callback_message, codes) =
+                create_stream_with_pat_async_outcome(sdk, &token);
 
-        let (stream_is_null, callback_success, callback_retryable, callback_message) =
-            create_stream_with_pat_async_outcome(sdk, &token);
-
-        assert!(
-            stream_is_null,
-            "callback should receive a null stream on failure"
-        );
-        assert!(!callback_success, "callback result should indicate failure");
-        assert!(
-            !callback_retryable,
-            "an empty token should be reported as a non-retryable error"
-        );
-        assert!(
-            callback_message.contains("personal access token must not be empty"),
-            "unexpected callback error message: {callback_message}"
-        );
+            assert!(
+                stream_is_null,
+                "callback should receive a null stream on failure"
+            );
+            assert!(!callback_success, "callback result should indicate failure");
+            assert!(
+                !callback_retryable,
+                "an empty token should be reported as a non-retryable error"
+            );
+            assert_eq!(
+                (codes.1, codes.2),
+                (crate::ZEROBUS_ERROR_INVALID_ARGUMENT, -1)
+            );
+            assert!(
+                callback_message.contains("personal access token must not be empty"),
+                "unexpected callback error message: {callback_message}"
+            );
+        }
 
         zerobus_sdk_free(sdk);
     }
@@ -1581,7 +1731,7 @@ mod pat_auth {
         let sdk = build_unreachable_sdk();
         let token = CString::new("dapi-test-token").unwrap();
 
-        let (stream_is_null, callback_success, callback_retryable, callback_message) =
+        let (stream_is_null, callback_success, callback_retryable, callback_message, _) =
             create_stream_with_pat_async_outcome(sdk, &token);
 
         assert!(
@@ -1635,9 +1785,11 @@ mod pat_auth {
         );
         zerobus_sdk_free(sdk);
 
-        let (stream_is_null, callback_success, callback_retryable, _) = receiver
+        let outcome = receiver
             .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
             .expect("callback should run after SDK free");
+        let (stream_is_null, callback_success, callback_retryable) =
+            (outcome.0, outcome.1, outcome.2);
         assert!(
             stream_is_null,
             "callback should receive a null stream on failure"
@@ -1817,6 +1969,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
 
     let table = CString::new("main.default.events").unwrap();
@@ -1846,6 +1999,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
             success: true,
             error_message: ptr::null_mut(),
             is_retryable: false,
+            ..presumed_success_result()
         };
         assert!(!crate::zerobus_sdk_create_stream_with_pat_async(
             ptr::null_mut(),
@@ -1866,6 +2020,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_sdk_create_stream_with_headers_provider_async(
         ptr::null_mut(),
@@ -1887,6 +2042,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_sdk_recreate_stream_async(
         ptr::null_mut(),
@@ -1902,6 +2058,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_stream_ingest_proto_record_async(
         ptr::null_mut(),
@@ -1918,6 +2075,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_stream_ingest_json_record_async(
         ptr::null_mut(),
@@ -1933,6 +2091,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_stream_ingest_proto_records_async(
         ptr::null_mut(),
@@ -1950,6 +2109,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_stream_ingest_json_records_async(
         ptr::null_mut(),
@@ -1966,6 +2126,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_stream_wait_for_offset_async(
         ptr::null_mut(),
@@ -1981,6 +2142,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_stream_flush_async(
         ptr::null_mut(),
@@ -1995,6 +2157,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_stream_get_unacked_records_async(
         ptr::null_mut(),
@@ -2009,6 +2172,7 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..presumed_success_result()
     };
     assert!(!zerobus_stream_close_async(
         ptr::null_mut(),
@@ -2034,9 +2198,8 @@ fn test_blocking_stream_calls_reject_null_stream() {
     // Starts retryable so the non-retryable assert proves the call wrote it.
     fn retryable_success_result() -> CResult {
         CResult {
-            success: true,
-            error_message: ptr::null_mut(),
             is_retryable: true,
+            ..presumed_success_result()
         }
     }
     fn assert_rejected(r: &CResult, call: &str) {
@@ -3485,6 +3648,7 @@ fn unwritten_result() -> CResult {
         success: false,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..CResult::success()
     }
 }
 
@@ -3495,6 +3659,7 @@ fn presumed_success_result() -> CResult {
         success: true,
         error_message: ptr::null_mut(),
         is_retryable: false,
+        ..CResult::success()
     }
 }
 
@@ -4492,8 +4657,8 @@ fn ffi_version_matches_the_package_version_and_is_nul_terminated() {
 }
 
 #[test]
-fn ffi_abi_version_is_three() {
-    assert_eq!(zerobus_ffi_abi_version(), 3);
+fn ffi_abi_version_is_four() {
+    assert_eq!(zerobus_ffi_abi_version(), 4);
     assert_eq!(zerobus_ffi_abi_version(), ZEROBUS_FFI_ABI_VERSION);
 }
 
@@ -4560,4 +4725,214 @@ fn ffi_struct_size_returns_zero_for_unknown_kinds() {
     assert_eq!(zerobus_ffi_struct_size(0), 0);
     assert_eq!(zerobus_ffi_struct_size(-1), 0);
     assert_eq!(zerobus_ffi_struct_size(9999), 0);
+}
+
+#[test]
+fn result_error_codes_are_stable() {
+    assert_eq!(crate::ZEROBUS_ERROR_NONE, 0);
+    assert_eq!(crate::ZEROBUS_ERROR_CHANNEL_CREATION, 1);
+    assert_eq!(crate::ZEROBUS_ERROR_CREATE_STREAM, 2);
+    assert_eq!(crate::ZEROBUS_ERROR_TLS_CONNECTION, 3);
+    assert_eq!(crate::ZEROBUS_ERROR_INVALID_ZEROBUS_ENDPOINT, 4);
+    assert_eq!(crate::ZEROBUS_ERROR_INVALID_TABLE_NAME, 5);
+    assert_eq!(crate::ZEROBUS_ERROR_INVALID_UC_ENDPOINT, 6);
+    assert_eq!(crate::ZEROBUS_ERROR_INVALID_UC_TOKEN, 7);
+    assert_eq!(crate::ZEROBUS_ERROR_STREAM_CLOSED, 8);
+    assert_eq!(crate::ZEROBUS_ERROR_INVALID_ARGUMENT, 9);
+    assert_eq!(crate::ZEROBUS_ERROR_INVALID_SCHEMA, 10);
+    assert_eq!(crate::ZEROBUS_ERROR_UNEXPECTED_STREAM_RESPONSE, 11);
+    assert_eq!(crate::ZEROBUS_ERROR_INVALID_STATE, 12);
+    assert_eq!(crate::ZEROBUS_ERROR_CONNECTION_TIMEOUT, 13);
+    assert_eq!(crate::ZEROBUS_ERROR_TOKEN_FETCH, 14);
+    assert_eq!(crate::ZEROBUS_ERROR_TOKEN_TEMPORARILY_UNAVAILABLE, 15);
+    assert_eq!(crate::ZEROBUS_ERROR_SCHEMA_FETCH, 16);
+    assert_eq!(crate::ZEROBUS_ERROR_UNARY_INGEST, 17);
+    assert_eq!(crate::ZEROBUS_ERROR_INVALID_POINTER, 18);
+    assert_eq!(crate::ZEROBUS_ERROR_PANIC, 19);
+    assert_eq!(crate::ZEROBUS_ERROR_CONCURRENT_HEADERS_CALLBACK, 20);
+    assert_eq!(crate::ZEROBUS_ERROR_BLOCKING_IN_ACK_CALLBACK, 21);
+    assert_eq!(crate::ZEROBUS_ERROR_UNKNOWN, 22);
+}
+
+#[test]
+fn result_maps_status_and_ffi_errors() {
+    use crate::*;
+    use databricks_zerobus_ingest_sdk::{GrpcCode, GrpcStatus};
+    use ZerobusError::*;
+    let s = |code| GrpcStatus::new(code, "x");
+    let check = |error: ZerobusError, code: i32, grpc: i32| {
+        let retryable = error.is_retryable();
+        let result = CResult::error(error);
+        assert!(!result.success);
+        assert_eq!(result.error_code, code);
+        assert_eq!(result.grpc_code, grpc);
+        assert_eq!(result.is_retryable, retryable);
+        zerobus_free_error_message(result.error_message);
+    };
+    // Codes are the pinned ZEROBUS_ERROR_* values (see result_error_codes_are_stable).
+    for (error, code, grpc) in [
+        (ChannelCreationError("bad".into()), 1, -1),
+        (FailedToEstablishTlsConnectionError, 3, -1),
+        (InvalidZerobusEndpointError("bad".into()), 4, -1),
+        (InvalidTableName("bad".into()), 5, -1),
+        (InvalidUCEndpointError("bad".into()), 6, -1),
+        (InvalidUCTokenError("bad".into()), 7, -1),
+        (StreamClosedError(s(GrpcCode::PermissionDenied)), 8, 7),
+        (InvalidArgument("bad".into()), 9, -1),
+        (UnexpectedStreamResponseError("x".into()), 11, -1),
+        (InvalidStateError("bad".into()), 12, -1),
+        (ConnectionTimeout("timeout".into()), 13, -1),
+        (TokenFetchError("bad".into()), 14, -1),
+        (UnaryIngestError(s(GrpcCode::PermissionDenied)), 17, 7),
+        (CreateStreamError(s(GrpcCode::Ok)), 2, 0),
+        (CreateStreamError(s(GrpcCode::Cancelled)), 2, 1),
+        (CreateStreamError(s(GrpcCode::Unknown)), 2, 2),
+        (CreateStreamError(s(GrpcCode::InvalidArgument)), 2, 3),
+        (CreateStreamError(s(GrpcCode::DeadlineExceeded)), 2, 4),
+        (CreateStreamError(s(GrpcCode::NotFound)), 2, 5),
+        (CreateStreamError(s(GrpcCode::AlreadyExists)), 2, 6),
+        (CreateStreamError(s(GrpcCode::PermissionDenied)), 2, 7),
+        (CreateStreamError(s(GrpcCode::ResourceExhausted)), 2, 8),
+        (CreateStreamError(s(GrpcCode::FailedPrecondition)), 2, 9),
+        (CreateStreamError(s(GrpcCode::Aborted)), 2, 10),
+        (CreateStreamError(s(GrpcCode::OutOfRange)), 2, 11),
+        (CreateStreamError(s(GrpcCode::Unimplemented)), 2, 12),
+        (CreateStreamError(s(GrpcCode::Internal)), 2, 13),
+        (CreateStreamError(s(GrpcCode::Unavailable)), 2, 14),
+        (CreateStreamError(s(GrpcCode::DataLoss)), 2, 15),
+        (CreateStreamError(s(GrpcCode::Unauthenticated)), 2, 16),
+    ] {
+        check(error, code, grpc);
+    }
+
+    let mut result = unwritten_result();
+    assert!(!crate::zerobus_stream_flush(ptr::null_mut(), &mut result));
+    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_INVALID_POINTER);
+    assert_eq!(result.grpc_code, -1);
+    zerobus_free_error_message(result.error_message);
+    let mut result = unwritten_result();
+    ffi_guard(&mut result, (), || panic!("failure"));
+    assert_eq!(result.error_code, crate::ZEROBUS_ERROR_PANIC);
+    zerobus_free_error_message(result.error_message);
+}
+
+#[test]
+fn result_size_bounds_writes() {
+    use crate::common::{CRESULT_MIN_SIZE, MAX_STRUCT_SIZE};
+    let size = std::mem::size_of::<CResult>();
+    // The word array gives the buffer the alignment of CResult.
+    let mut words = [usize::MAX; 16];
+    let bytes = unsafe { words.as_mut_slice().align_to_mut::<u8>().1 };
+    for given in [0, CRESULT_MIN_SIZE - 1, MAX_STRUCT_SIZE + 1] {
+        bytes.fill(0xaa);
+        bytes[..std::mem::size_of::<usize>()].copy_from_slice(&given.to_ne_bytes());
+        let before = bytes.to_vec();
+        let out = bytes.as_mut_ptr().cast::<CResult>();
+        assert!(!crate::zerobus_stream_flush(ptr::null_mut(), out));
+        assert_eq!(bytes, before);
+        // The call body never runs for an out-of-range size.
+        assert!(!ffi_guard(out, false, || true));
+        assert_eq!(bytes, before);
+    }
+    for given in [CRESULT_MIN_SIZE, size, size + 8] {
+        bytes.fill(0xaa);
+        bytes[..std::mem::size_of::<usize>()].copy_from_slice(&given.to_ne_bytes());
+        let out = bytes.as_mut_ptr().cast::<CResult>();
+        let (record, len): (*const u8, usize) = (ptr::null(), 0);
+        assert_eq!(
+            crate::zerobus_stream_ingest_proto_records(ptr::null_mut(), &record, &len, 0, out,),
+            -2
+        );
+        assert!(unsafe { (*out).success });
+        assert_eq!(unsafe { (*out).struct_size }, given);
+        if given > size {
+            assert!(bytes[size..given].iter().all(|&b| b == 0));
+        }
+        assert!(bytes[given..].iter().all(|&b| b == 0xaa));
+    }
+}
+
+#[test]
+fn bad_result_size_still_resets_out_params() {
+    // A struct_size of 0 (e.g. a migrated `CResult r = {0}`) makes ffi_guard
+    // return before the body; the outputs must still be reset, and the result
+    // left untouched.
+    let mut words = [0usize; 16];
+    let bytes = unsafe { words.as_mut_slice().align_to_mut::<u8>().1 };
+    bytes.fill(0xaa);
+    bytes[..std::mem::size_of::<usize>()].fill(0);
+    let before = bytes.to_vec();
+    let out = bytes.as_mut_ptr().cast::<CResult>();
+    let stale = ptr::NonNull::<u8>::dangling().as_ptr();
+
+    let (mut data, mut len) = (stale, 7usize);
+    assert!(!crate::zerobus_proto_schema_encode_json(
+        ptr::null(),
+        ptr::null(),
+        &mut data,
+        &mut len,
+        out,
+    ));
+    assert!(data.is_null());
+    assert_eq!(len, 0);
+
+    let mut token = CZerobusToken {
+        access_token: stale.cast(),
+        expires_at_unix_ms: 42,
+    };
+    assert!(!crate::zerobus_get_token(
+        ptr::null(),
+        ptr::null(),
+        ptr::null(),
+        ptr::null(),
+        ptr::null(),
+        &mut token,
+        out,
+    ));
+    assert!(token.access_token.is_null());
+    assert_eq!(token.expires_at_unix_ms, 0);
+    assert_eq!(bytes, before);
+}
+
+#[test]
+fn bad_result_size_still_releases_callback_user_data() {
+    #[cfg(feature = "eos")]
+    use crate::zerobus_sdk_create_persistent_stream_with_headers_provider as persistent;
+    use crate::{
+        zerobus_sdk_create_arrow_stream_with_federated_token as arrow_federated,
+        zerobus_sdk_create_arrow_stream_with_headers_provider as arrow_headers,
+        zerobus_sdk_create_stream_with_federated_token as federated,
+        zerobus_sdk_create_stream_with_headers_provider as headers,
+        zerobus_sdk_create_stream_with_headers_provider_async as headers_async,
+    };
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static FREED: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn free(_: *mut c_void) {
+        FREED.fetch_add(1, Ordering::SeqCst);
+    }
+    extern "C" fn no_token(_: *mut c_void) -> crate::CIdpToken {
+        unreachable!()
+    }
+    extern "C" fn no_stream(_: *mut crate::CZerobusStream, _: *const CResult, _: *mut c_void) {}
+    let (s, t, d, u) = (ptr::null_mut(), ptr::null(), ptr::null(), ptr::null_mut());
+    let (o, h, f) = (ptr::null(), empty_headers, Some(free as _));
+    for entry in 0..6 {
+        let mut result = unwritten_result();
+        result.struct_size = 0;
+        let r = &mut result;
+        let failed = match entry {
+            0 => headers(s, t, d, 0, h, u, f, o, r).is_null(),
+            1 => !headers_async(s, t, d, 0, h, u, f, o, no_stream, u, r),
+            2 => federated(s, t, d, 0, no_token, u, f, t, t, o, r).is_null(),
+            3 => arrow_headers(s, t, d, 0, h, u, f, ptr::null(), r).is_null(),
+            4 => arrow_federated(s, t, d, 0, no_token, u, f, t, t, ptr::null(), r).is_null(),
+            #[cfg(feature = "eos")]
+            5 => persistent(s, t, d, 0, h, u, f, t, o, r).is_null(),
+            _ => continue,
+        };
+        assert!(failed, "entry {entry}");
+        assert_eq!(FREED.swap(0, Ordering::SeqCst), 1, "entry {entry}");
+        assert_eq!(result.struct_size, 0, "entry {entry}");
+    }
 }
