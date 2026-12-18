@@ -2879,7 +2879,7 @@ async fn panicking_bool_future() -> ZerobusResult<()> {
     panic!("arrow async bool task boom");
 }
 
-async fn panicking_create_future() -> Result<Arc<ZerobusArrowStream>, CResult> {
+async fn panicking_create_future() -> ZerobusResult<Arc<ZerobusArrowStream>> {
     panic!("arrow async create task boom");
 }
 
