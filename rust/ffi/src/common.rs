@@ -737,8 +737,9 @@ impl CStreamAuthKind {
 
 /// Stream authentication. Zero the struct, including padding, and set
 /// `struct_size` to `sizeof(CStreamAuth)` before setting the kind and fields.
-/// Sizes below `sizeof(CStreamAuth)` or above 4096 are rejected. Unknown
-/// trailing bytes must be zero.
+/// The minimum accepted size is the end of `cache_identity` (80 bytes on
+/// 64-bit targets). Sizes below that minimum or above 4096 are rejected.
+/// Unknown trailing bytes must be zero.
 ///
 /// HEADERS_PROVIDER uses `headers_callback`; OAUTH uses `client_id` and
 /// `client_secret`. Both ignore other kinds' fields. PAT uses `token` and
@@ -751,7 +752,7 @@ impl CStreamAuthKind {
 /// `ZEROBUS_ERROR_INVALID_POINTER`; a bad size, an unknown kind or a rejected
 /// field fails with `ZEROBUS_ERROR_INVALID_ARGUMENT`.
 ///
-/// A null struct, or one with a size below `sizeof(CStreamAuth)` or above 4096, leaves
+/// A null struct, or one with a size below the minimum or above 4096, leaves
 /// `user_data` with the caller. Otherwise, the FFI takes it when
 /// `free_user_data` is set, even if another size or field check rejects the
 /// struct. The hook runs exactly once: at once if no callback owner takes
@@ -789,6 +790,15 @@ pub struct CStreamAuth {
     pub cache_identity: *const c_char,
 }
 
+/// Smallest `struct_size` accepted for `CStreamAuth`: the end of
+/// `cache_identity`, its last field in the first version. Never changes,
+/// even when fields are appended.
+pub(crate) const C_STREAM_AUTH_MIN_SIZE: usize =
+    offset_of!(CStreamAuth, cache_identity) + std::mem::size_of::<*const c_char>();
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(C_STREAM_AUTH_MIN_SIZE == 80);
+
 pub(crate) const NULL_STREAM_AUTH: &str = "CStreamAuth pointer is null";
 pub(crate) const STREAM_AUTH_TOO_SMALL: &str =
     "CStreamAuth struct_size is not the size of a known CStreamAuth version; set it to sizeof(CStreamAuth)";
@@ -810,14 +820,14 @@ pub(crate) unsafe fn read_stream_auth(
     // Zero is valid for every field, including nullable callbacks.
     read_sized_struct(
         auth,
-        std::mem::size_of::<CStreamAuth>(),
+        C_STREAM_AUTH_MIN_SIZE,
         std::mem::zeroed(),
         "CStreamAuth",
         &[],
     )
     .map_err(|_| {
         let size = ptr::read_unaligned(auth.cast::<usize>());
-        if size < std::mem::size_of::<CStreamAuth>() {
+        if size < C_STREAM_AUTH_MIN_SIZE {
             STREAM_AUTH_TOO_SMALL
         } else if size > MAX_STRUCT_SIZE {
             STREAM_AUTH_TOO_LARGE
