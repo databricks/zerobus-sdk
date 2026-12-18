@@ -48,8 +48,10 @@ int main() {
   const zerobus::CStreamConfigurationOptions from_cpp =
       zerobus::detail::to_c(opts);
   const zerobus::CStreamConfigurationOptions from_ffi =
-      zerobus::zerobus_get_default_config();
+      zerobus::detail::default_stream_config();
 
+  check_eq("struct_size", from_cpp.struct_size,
+           sizeof(zerobus::CStreamConfigurationOptions));
   check_eq("max_inflight_requests", from_cpp.max_inflight_requests,
            from_ffi.max_inflight_requests);
   check_eq("recovery", from_cpp.recovery, from_ffi.recovery);

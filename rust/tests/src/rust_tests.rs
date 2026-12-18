@@ -395,13 +395,11 @@ mod stream_initialization_and_basic_lifecycle_tests {
         *mut zerobus_ffi::CZerobusSdk,
         *mut zerobus_ffi::CZerobusStream,
     ) {
-        use zerobus_ffi::{
-            zerobus_get_default_config, zerobus_sdk_create_stream_with_headers_provider,
-        };
+        use zerobus_ffi::zerobus_sdk_create_stream_with_headers_provider;
 
         let sdk = build_ffi_sdk(server_url, result).unwrap();
         let table = std::ffi::CString::new(TABLE_NAME).unwrap();
-        let mut options = zerobus_get_default_config();
+        let mut options = crate::utils::ffi_default_config();
         options.record_type = 2; // JSON
         options.recovery = false;
         options.ack_on_ack = Some(callback);
@@ -874,8 +872,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
         use std::ffi::CString;
         use std::ptr;
         use zerobus_ffi::{
-            zerobus_get_default_config, zerobus_sdk_create_stream_with_pat, zerobus_sdk_free,
-            zerobus_stream_free, CResult,
+            zerobus_sdk_create_stream_with_pat, zerobus_sdk_free, zerobus_stream_free, CResult,
         };
 
         let (mock_server, server_url) = start_mock_server().await?;
@@ -907,7 +904,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
             };
 
             let sdk = build_ffi_sdk(&server_url, &mut result)?;
-            let mut options = zerobus_get_default_config();
+            let mut options = crate::utils::ffi_default_config();
             options.record_type = 2; // JSON
             options.recovery = false;
             let stream = zerobus_sdk_create_stream_with_pat(
@@ -953,8 +950,8 @@ mod stream_initialization_and_basic_lifecycle_tests {
         use std::sync::mpsc;
         use std::time::Duration;
         use zerobus_ffi::{
-            zerobus_get_default_config, zerobus_sdk_create_stream_with_pat_async, zerobus_sdk_free,
-            zerobus_stream_free, CResult, CZerobusStream,
+            zerobus_sdk_create_stream_with_pat_async, zerobus_sdk_free, zerobus_stream_free,
+            CResult, CZerobusStream,
         };
 
         let (mock_server, server_url) = start_mock_server().await?;
@@ -986,7 +983,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
             };
 
             let sdk = build_ffi_sdk(&server_url, &mut result)?;
-            let mut options = zerobus_get_default_config();
+            let mut options = crate::utils::ffi_default_config();
             options.record_type = 2; // JSON
             options.recovery = false;
             let (sender, receiver) = mpsc::channel::<CreateCallbackOutcome>();
@@ -1094,8 +1091,8 @@ mod stream_initialization_and_basic_lifecycle_tests {
         use std::sync::mpsc;
         use std::time::{Duration, Instant};
         use zerobus_ffi::{
-            zerobus_get_default_config, zerobus_sdk_create_stream_with_headers_provider_async,
-            zerobus_sdk_free, zerobus_stream_close, zerobus_stream_free, CResult, CZerobusStream,
+            zerobus_sdk_create_stream_with_headers_provider_async, zerobus_sdk_free,
+            zerobus_stream_close, zerobus_stream_free, CResult, CZerobusStream,
         };
 
         let (mock_server, server_url) = start_mock_server().await?;
@@ -1119,7 +1116,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
             };
 
             let sdk = build_ffi_sdk(&server_url, &mut result)?;
-            let mut options = zerobus_get_default_config();
+            let mut options = crate::utils::ffi_default_config();
             options.record_type = 2; // JSON
             options.recovery = false;
             let (sender, receiver) = mpsc::channel::<CreateCallbackOutcome>();
@@ -1204,9 +1201,9 @@ mod stream_initialization_and_basic_lifecycle_tests {
         use std::sync::mpsc;
         use std::time::{Duration, Instant};
         use zerobus_ffi::{
-            zerobus_get_default_config, zerobus_sdk_create_stream_with_headers_provider,
-            zerobus_sdk_free, zerobus_sdk_recreate_stream_async, zerobus_stream_close,
-            zerobus_stream_free, CResult, CZerobusStream,
+            zerobus_sdk_create_stream_with_headers_provider, zerobus_sdk_free,
+            zerobus_sdk_recreate_stream_async, zerobus_stream_close, zerobus_stream_free, CResult,
+            CZerobusStream,
         };
 
         let (mock_server, server_url) = start_mock_server().await?;
@@ -1236,7 +1233,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
             };
 
             let sdk = build_ffi_sdk(&server_url, &mut result)?;
-            let mut options = zerobus_get_default_config();
+            let mut options = crate::utils::ffi_default_config();
             options.record_type = 2; // JSON
             options.recovery = false;
             let original = zerobus_sdk_create_stream_with_headers_provider(
@@ -1345,8 +1342,8 @@ mod stream_initialization_and_basic_lifecycle_tests {
         use std::ffi::CString;
         use std::time::{Duration, Instant};
         use zerobus_ffi::{
-            zerobus_get_default_config, zerobus_sdk_create_stream_with_headers_provider,
-            zerobus_sdk_free, zerobus_stream_free, CResult, CZerobusStream,
+            zerobus_sdk_create_stream_with_headers_provider, zerobus_sdk_free, zerobus_stream_free,
+            CResult, CZerobusStream,
         };
 
         let table = CString::new(TABLE_NAME).unwrap();
@@ -1357,7 +1354,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
         };
 
         let sdk = build_ffi_sdk(server_url, &mut result).unwrap();
-        let mut options = zerobus_get_default_config();
+        let mut options = crate::utils::ffi_default_config();
         options.record_type = 2; // JSON
         options.recovery = false;
         // The default timeout already waits for the late ack; a shorter one makes
@@ -1515,8 +1512,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
         use std::ffi::CString;
         use std::ptr;
         use zerobus_ffi::{
-            zerobus_get_default_config, zerobus_sdk_create_stream_with_pat, zerobus_sdk_free,
-            zerobus_stream_free, CResult,
+            zerobus_sdk_create_stream_with_pat, zerobus_sdk_free, zerobus_stream_free, CResult,
         };
 
         let (mock_server, server_url) = start_mock_server().await?;
@@ -1548,7 +1544,7 @@ mod stream_initialization_and_basic_lifecycle_tests {
                 };
 
                 let sdk = build_ffi_sdk(&server_url, &mut result)?;
-                let mut options = zerobus_get_default_config();
+                let mut options = crate::utils::ffi_default_config();
                 options.record_type = 2; // JSON
                 options.recovery = true;
                 options.recovery_retries = 3;
@@ -4966,7 +4962,7 @@ mod failure_scenarios_tests {
             use std::sync::atomic::{AtomicUsize, Ordering};
             use zerobus_ffi::{
                 zerobus_alloc_cstring, zerobus_alloc_retryable_error_message,
-                zerobus_free_error_message, zerobus_get_default_config, zerobus_sdk_builder_build,
+                zerobus_free_error_message, zerobus_sdk_builder_build,
                 zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint,
                 zerobus_sdk_builder_new, zerobus_sdk_create_stream_with_headers_provider,
                 zerobus_sdk_free, zerobus_stream_flush, zerobus_stream_free,
@@ -5064,7 +5060,7 @@ mod failure_scenarios_tests {
                 assert!(!sdk.is_null(), "FFI SDK builder returned a null handle");
 
                 let table_name = CString::new(TABLE_NAME).unwrap();
-                let mut options = zerobus_get_default_config();
+                let mut options = crate::utils::ffi_default_config();
                 // Record type 2 is JSON.
                 options.record_type = 2;
                 options.recovery = true;
