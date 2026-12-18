@@ -117,6 +117,7 @@ struct TestHooks {
     ingest_admission: TestBarrierGate,
     close_validation: TestBarrierGate,
     close_finalize: TestBarrierGate,
+    wait_timeout: TestBarrierGate,
     request_body_before_batch_poll: TestBarrierGate,
     request_body_shutdown: TestBarrierGate,
     retained_batches_cleared: TestNotifyGate,
@@ -827,13 +828,29 @@ impl ZerobusArrowStream {
             }
         };
 
-        timeout(flush_timeout, wait_future).await.map_err(|_| {
-            error!(target: LOG_TARGET, "{} timed out", operation_name);
-            ZerobusError::StreamClosedError(GrpcStatus::deadline_exceeded(format!(
-                "{} timed out",
-                operation_name
-            )))
-        })?
+        match timeout(flush_timeout, wait_future).await {
+            Ok(result) => result,
+            Err(_) => {
+                #[cfg(feature = "test-hooks")]
+                if let Some(barrier) = self.test_hooks.wait_timeout.lock().await.take() {
+                    barrier.reached.notify_one();
+                    barrier.proceed.notified().await;
+                }
+
+                // The ACK can be published after the wait future is dropped but before this
+                // timeout result is observed. Do not report a retryable error for durable data.
+                if (*offset_rx.borrow_and_update())
+                    .is_some_and(|ack_offset| ack_offset >= offset_to_wait)
+                {
+                    return Ok(());
+                }
+
+                error!(target: LOG_TARGET, "{} timed out", operation_name);
+                Err(ZerobusError::StreamClosedError(
+                    GrpcStatus::deadline_exceeded(format!("{} timed out", operation_name)),
+                ))
+            }
+        }
     }
 
     /// Waits after terminal admission is claimed but before finalization publishes its result.
@@ -1290,6 +1307,13 @@ impl ZerobusArrowStream {
     #[doc(hidden)]
     pub async fn arm_close_finalize_barrier(&self) -> (Arc<Notify>, Arc<Notify>) {
         Self::arm_test_barrier(&self.test_hooks.close_finalize).await
+    }
+
+    /// Test-only: pauses a wait after its timeout fires and before it checks the ACK watermark.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub async fn arm_wait_timeout_barrier(&self) -> (Arc<Notify>, Arc<Notify>) {
+        Self::arm_test_barrier(&self.test_hooks.wait_timeout).await
     }
 
     /// Test-only: parks the active request body after it observes forced shutdown but before
