@@ -52,7 +52,7 @@ public class NativeAbiTests
         var ex = Assert.Throws<ZerobusException>(
             () => NativeMethods.CheckAbiVersion(NativeMethods.ExpectedFfiAbiVersion + 1));
         Assert.That(ex!.IsRetryable, Is.False);
-        Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
         Assert.That(ex.GrpcCode, Is.EqualTo(-1));
         Assert.That(ex.Message, Does.Contain(
             $"expected ABI version {NativeMethods.ExpectedFfiAbiVersion}, found {NativeMethods.ExpectedFfiAbiVersion + 1}"));
@@ -110,7 +110,7 @@ public class NativeAbiTests
 
         var ex = Assert.Throws<ZerobusException>(() => guard.Ensure());
         Assert.That(ex!.IsRetryable, Is.False);
-        Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+        Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
         Assert.That(ex.GrpcCode, Is.EqualTo(-1));
         Assert.That(ex.Message, Does.Contain("found a library without an ABI version"));
         Assert.Throws<DllNotFoundException>(() => guard.Ensure());

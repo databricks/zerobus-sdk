@@ -389,7 +389,7 @@ public class StreamAuthOwnershipTests
                 });
             }
             Assert.That(ex!.IsRetryable, Is.False);
-            Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+            Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(ex.GrpcCode, Is.EqualTo(-1));
             Assert.That(ex.RawMessage, Is.EqualTo("The native Zerobus library was built without the 'pat-auth' feature. Rebuild it with --features pat-auth to use personal access token authentication."));
             Assert.That(ex.Message, Does.Not.Contain("dapi-secret"));
@@ -470,7 +470,7 @@ public class StreamAuthOwnershipTests
         Assert.Multiple(() =>
         {
             Assert.That(ex.IsRetryable, Is.False);
-            Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidState));
+            Assert.That(ex.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
             Assert.That(ex.GrpcCode, Is.EqualTo(-1));
             Assert.That(ex.RawMessage, Is.EqualTo(
                 $"The loaded zerobus_ffi native library is incompatible: {found}. Install the native library that matches this SDK version."));
