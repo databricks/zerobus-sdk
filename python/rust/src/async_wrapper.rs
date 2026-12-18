@@ -211,6 +211,9 @@ impl ZerobusStream {
         let stream = self.inner.clone();
 
         future_into_py(py, async move {
+            if record_payloads.is_empty() {
+                return Ok(None);
+            }
             let guard = stream.read().await;
             let offset = guard
                 .ingest_records_offset(record_payloads)

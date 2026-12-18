@@ -539,7 +539,10 @@ try
 }
 catch (ZerobusException ex) when (ex.IsRetryable)
 {
-    // Transient error — SDK auto-recovers when Recovery is enabled.
+    // Transient error. The SDK recovers while Recovery is enabled and has
+    // retries left; once they run out (or Recovery is off), every ingest
+    // returns the same cause. Call sdk.RecreateStream(stream), which re-queues
+    // the unacknowledged records, and retry this record on the new stream.
     Console.WriteLine($"Retryable error: {ex.RawMessage}");
 }
 catch (ZerobusException ex)

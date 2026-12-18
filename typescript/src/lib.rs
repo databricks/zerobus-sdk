@@ -14,16 +14,17 @@
 
 use napi::bindgen_prelude::*;
 use napi::threadsafe_function::{ErrorStrategy, ThreadsafeFunction};
-use napi::{Env, JsFunction, JsGlobal, JsObject, JsString, JsUnknown, ValueType};
+use napi::{Env, JsFunction, JsGlobal, JsObject, JsString, JsUnknown, NapiRaw, ValueType};
 use napi_derive::napi;
 
 use async_trait::async_trait;
 use databricks_zerobus_ingest_sdk::schema::SchemaFetchOptions;
 use databricks_zerobus_ingest_sdk::{
     DefaultTokenFactory, EncodedRecord as RustRecordPayload,
-    HeadersProvider as RustHeadersProvider, StreamBuilder as RustStreamBuilder,
-    ZerobusError as RustZerobusError, ZerobusResult as RustZerobusResult,
-    ZerobusSdk as RustZerobusSdk, ZerobusStream as RustZerobusStream,
+    HeadersProvider as RustHeadersProvider, JsonString, StreamBuilder as RustStreamBuilder,
+    UnaryClient as RustUnaryClient, ZerobusError as RustZerobusError,
+    ZerobusResult as RustZerobusResult, ZerobusSdk as RustZerobusSdk,
+    ZerobusStream as RustZerobusStream,
 };
 use prost_types;
 use std::collections::HashMap;
@@ -136,6 +137,43 @@ pub struct TableProperties {
     pub avro_schema: Option<String>,
 }
 
+/// Configuration options for a unary client created with `createUnaryClient`.
+///
+/// Unset fields keep their defaults. A set number must be an integer in the
+/// range its field names; any other value rejects the create call.
+#[napi(object)]
+#[derive(Default)]
+pub struct UnaryClientOptions {
+    /// Enable automatic retries of a failed call. With retries on, a batch may
+    /// be written more than once (at-least-once); with retries off, never.
+    /// Default: true
+    pub recovery: Option<bool>,
+
+    /// Maximum number of retries of a failed call.
+    /// Range: integer, 0 to 4,294,967,295. Default: 4
+    pub recovery_retries: Option<f64>,
+
+    /// Base backoff time in milliseconds between retries of a failed call. Each
+    /// wait is between a floor and twice the floor (random jitter). The floor is
+    /// the larger of this value and the server's hint: a RetryInfo delay after a
+    /// ResourceExhausted rejection (not capped) or a token endpoint's
+    /// `Retry-After` after a 408 or 429 (capped at 60 s).
+    /// Range: integer >= 0. Default: 2,000 (2 seconds)
+    pub recovery_backoff_ms: Option<f64>,
+
+    /// Timeout in milliseconds for each call attempt, from getting the headers
+    /// until the server confirms the batch is durable.
+    /// Range: integer >= 1. Default: 60,000 (1 minute)
+    pub server_lack_of_ack_timeout_ms: Option<f64>,
+
+    /// Maximum request body size in bytes allowed per call, including the
+    /// brackets and commas of the JSON array. Calls exceeding this limit fail
+    /// before anything is sent. The server accepts at most 10 MiB per request,
+    /// so a higher value does not allow larger batches.
+    /// Range: integer >= 1. Default: 10 MiB − 64 KiB (10,420,224 bytes)
+    pub max_ingest_payload_bytes: Option<f64>,
+}
+
 /// Custom error type for Zerobus operations.
 ///
 /// This error type includes information about whether the error is retryable,
@@ -202,6 +240,36 @@ fn bigint_to_i64(value: BigInt) -> Result<i64> {
         ));
     }
     Ok(n)
+}
+
+/// Largest integer a JS `number` can represent exactly; a larger value has
+/// already lost precision before it reaches Rust.
+const MAX_SAFE_JS_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// Upper bound of the core's `recovery_retries` setter, which takes a `u32`.
+const MAX_U32: f64 = 4_294_967_295.0;
+
+/// Minimum per-attempt timeout in milliseconds. A value of 0 would time out every
+/// attempt at once; the core accepts it, so the binding rejects it instead.
+const MIN_SERVER_LACK_OF_ACK_TIMEOUT_MS: f64 = 1.0;
+
+/// Minimum request body limit in bytes. A value of 0 would reject every batch
+/// (the JSON array brackets alone exceed it); the core accepts it, so the
+/// binding rejects it instead.
+const MIN_MAX_INGEST_PAYLOAD_BYTES: f64 = 1.0;
+
+/// Reads one numeric option of `UnaryClientOptions` (a JS `number`, arriving as
+/// `f64`) and range-checks it against the range of the core setter's type.
+/// napi's own integer conversions wrap silently (ToUint32 turns -1 into
+/// 4294967295 and 1.9 into 1), so the value must be checked here: it has to be
+/// a finite integer within `min..=max`. The error names the TS option.
+fn checked_number_option(value: f64, name: &str, min: f64, max: f64) -> Result<u64> {
+    if !value.is_finite() || value.fract() != 0.0 || value < min || value > max {
+        return Err(Error::from_reason(format!(
+            "{name} must be an integer between {min} and {max}"
+        )));
+    }
+    Ok(value as u64)
 }
 
 /// Converts a JavaScript value to a RustRecordPayload per the stream's `record_type`.
@@ -286,6 +354,76 @@ fn convert_js_to_record_payload(
         _ => Err(Error::from_reason(
             "Payload must be a Buffer, string, protobuf message object, or plain JavaScript object",
         )),
+    }
+}
+
+/// Converts one record of a unary ingest call to JSON text. Unary clients accept
+/// only JSON: a string is taken as JSON text as-is and a plain object is
+/// JSON.stringify'd, the same way JSON streams treat them. A Buffer and a
+/// protobuf message (an object whose constructor has .encode()) are rejected
+/// with a message naming the method, instead of the core's generic
+/// "accept only JSON records" error that does not name them.
+fn convert_unary_record(env: &Env, record: Unknown, method: &str) -> Result<String> {
+    let value_type = record.get_type()?;
+
+    match value_type {
+        ValueType::String => {
+            let js_string = JsString::from_unknown(record)?;
+            // One copy: from_napi_value moves the UTF-8 buffer straight into a
+            // Rust String; into_utf8 + to_string would copy it twice.
+            // SAFETY: js_string is a live JS string value from this env.
+            Ok(unsafe { String::from_napi_value(env.raw(), js_string.raw()) }?)
+        }
+        ValueType::Object => {
+            if record.is_buffer()? {
+                return Err(Error::from_reason(format!(
+                    "{method} accepts only JSON records: a Buffer is not supported; pass a JSON string or a plain object"
+                )));
+            }
+
+            let obj: JsObject = JsObject::from_unknown(record)?;
+            // `constructor` can be any value (a field named "constructor") or
+            // missing (a null-prototype object): check the type before using it.
+            let constructor: JsUnknown = obj.get_named_property("constructor")?;
+            if constructor.get_type()? == ValueType::Function {
+                let constructor_obj = JsObject::from_unknown(constructor)?;
+                if constructor_obj.has_named_property("encode")? {
+                    return Err(Error::from_reason(format!(
+                        "{method} accepts only JSON records: a protobuf message is not supported; pass a JSON string or a plain object"
+                    )));
+                }
+            }
+
+            let global: JsGlobal = env.get_global()?;
+            let json_obj: JsObject = global.get_named_property("JSON")?;
+            let stringify: JsFunction = json_obj.get_named_property("stringify")?;
+            let obj_as_unknown = obj.into_unknown();
+            let str_result: JsUnknown =
+                match stringify.call::<JsUnknown>(Some(&json_obj), &[obj_as_unknown]) {
+                    Ok(result) => result,
+                    // JSON.stringify runs user code (toJSON); napi has already
+                    // cleared the thrown JS exception, so name it ourselves.
+                    Err(e) => {
+                        return Err(Error::from_reason(format!(
+                            "{method} could not JSON.stringify the record: {}",
+                            e.reason
+                        )));
+                    }
+                };
+            if str_result.get_type()? != ValueType::String {
+                return Err(Error::from_reason(format!(
+                    "{method} accepts only JSON records: JSON.stringify returned undefined"
+                )));
+            }
+            let js_string = JsString::from_unknown(str_result)?;
+            // One copy: from_napi_value moves the UTF-8 buffer straight into a
+            // Rust String; into_utf8 + to_string would copy it twice.
+            // SAFETY: js_string is a live JS string value from this env.
+            Ok(unsafe { String::from_napi_value(env.raw(), js_string.raw()) }?)
+        }
+        _ => Err(Error::from_reason(format!(
+            "{method} accepts only JSON records: pass a JSON string or a plain object"
+        ))),
     }
 }
 
@@ -420,7 +558,8 @@ impl ZerobusStream {
     ///
     /// Promise resolving to:
     /// - `bigint`: offset ID for non-empty batches
-    /// - `null`: for empty batches
+    /// - `null`: for empty batches, while the stream is open. On a closed or
+    ///   failed stream the promise rejects instead, even for an empty batch.
     ///
     /// # Example
     ///
@@ -567,7 +706,9 @@ impl ZerobusStream {
     /// # Returns
     ///
     /// `Promise<bigint | null>` - Resolves to the offset ID immediately after the batch
-    /// is queued (does not wait for server acknowledgment). Returns null for empty batches.
+    /// is queued (does not wait for server acknowledgment). Returns null for empty
+    /// batches while the stream is open; on a closed or failed stream the promise
+    /// rejects instead, even for an empty batch.
     ///
     /// # Example
     ///
@@ -793,6 +934,222 @@ impl ZerobusStream {
     }
 }
 
+/// The result of a successful unary ingest call.
+///
+/// The object has no fields today: the server returns no data for
+/// `InsertRecords`. The Rust core's `UnaryIngestResult` is `#[non_exhaustive]`,
+/// so fields may be added later without a breaking change.
+#[napi(object)]
+#[derive(Default)]
+pub struct UnaryIngestResult {}
+
+/// Native unary client. The public class and its docs are in wrapper.d.ts:
+/// wrapper.js wraps it so that every error is a rejection.
+#[napi]
+pub struct UnaryClient {
+    inner: Arc<RustUnaryClient>,
+}
+
+#[napi]
+impl UnaryClient {
+    /// Sends a single record in one unary call and resolves once the server
+    /// confirms it durable. Same as `ingestRecords()` with one record, including
+    /// what a rejection means.
+    ///
+    /// The record must be one JSON object: a JSON object string, or a plain
+    /// object (JSON.stringify'd). Buffers and protobuf messages are rejected.
+    #[napi(
+        ts_args_type = "record: string | object",
+        ts_return_type = "Promise<UnaryIngestResult>"
+    )]
+    pub fn ingest_record(&self, env: Env, record: Unknown) -> Result<JsObject> {
+        // Records are converted before the future: a Js value is not Send and
+        // cannot cross into the tokio runtime.
+        let record = convert_unary_record(&env, record, "ingestRecord")?;
+        let client = self.inner.clone();
+        env.execute_tokio_future(
+            async move {
+                client
+                    .ingest_record(JsonString(record))
+                    .await
+                    .map(|_| UnaryIngestResult::default())
+                    .map_err(|e| sdk_error("Failed to ingest record", &e))
+            },
+            |_env, result| Ok(result),
+        )
+    }
+
+    /// Sends all records in one unary call and resolves once the server
+    /// confirms they are durable. All-or-nothing: one invalid record rejects
+    /// the whole batch. An empty batch resolves at once without sending
+    /// anything.
+    ///
+    /// Each record must be one JSON object: a JSON object string, or a plain
+    /// object (JSON.stringify'd). An array or a scalar such as `'42'` rejects
+    /// the batch. Buffers and protobuf messages are rejected.
+    ///
+    /// A rejection for a bad record or a batch over the payload limit comes
+    /// before anything is sent, so nothing was written. For a bad record, the
+    /// message names its 0-based index. For a batch over
+    /// `maxIngestPayloadBytes`, the message names the 0-based index where the
+    /// running size of the whole request went over the limit, and the size up
+    /// to it: split the batch and resend all of it, not only the records from
+    /// that index on. After the request was sent (for example a timeout or an
+    /// unavailable server), it is unknown whether the batch was written.
+    #[napi(
+        ts_args_type = "records: Array<string | object>",
+        ts_return_type = "Promise<UnaryIngestResult>"
+    )]
+    pub fn ingest_records(&self, env: Env, records: Vec<Unknown>) -> Result<JsObject> {
+        // Records are converted before the future: a Js value is not Send and
+        // cannot cross into the tokio runtime.
+        let records = records
+            .into_iter()
+            .enumerate()
+            .map(|(index, record)| {
+                convert_unary_record(&env, record, "ingestRecords").map_err(|mut e| {
+                    e.reason = format!("{} (record {index})", e.reason);
+                    e
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let client = self.inner.clone();
+        env.execute_tokio_future(
+            async move {
+                client
+                    .ingest_records(records.into_iter().map(JsonString))
+                    .await
+                    .map(|_| UnaryIngestResult::default())
+                    .map_err(|e| sdk_error("Failed to ingest records", &e))
+            },
+            |_env, result| Ok(result),
+        )
+    }
+}
+
+/// OAuth 2.0 client credentials of a Databricks service principal:
+/// `{ clientId, clientSecret }`.
+#[napi(object)]
+pub struct OAuthCredentials {
+    /// OAuth 2.0 client ID of the Databricks service principal.
+    #[napi(ts_type = "string")]
+    pub client_id: Unknown,
+    /// OAuth 2.0 client secret of the Databricks service principal.
+    #[napi(ts_type = "string")]
+    pub client_secret: Unknown,
+}
+
+/// Native shape of the unary auth object. The public type is the union of the
+/// same name in wrapper.d.ts, which documents each variant; wrapper.js calls a
+/// headers callback before it reaches this struct.
+#[napi(object)]
+#[derive(Default)]
+pub struct UnaryClientAuth {
+    /// OAuth client credentials: `{ oauth: { clientId, clientSecret } }`.
+    pub oauth: Option<OAuthCredentials>,
+
+    /// Custom headers provider: `{ headersProvider: { getHeadersCallback } }`.
+    pub headers_provider: Option<JsHeadersProvider>,
+
+    /// Personal access token (Private Preview); needs the `pat-auth` Cargo feature.
+    #[napi(ts_type = "string")]
+    pub personal_access_token: Option<Unknown>,
+}
+
+/// The auth variant selected by a `UnaryClientAuth`, resolved before any async
+/// work so a bad auth object rejects without touching the core. The headers
+/// callback is already wrapped in a threadsafe function here: a `JsFunction`
+/// is not `Send` and cannot cross into the tokio future.
+enum UnaryAuth {
+    OAuth {
+        client_id: String,
+        client_secret: String,
+    },
+    HeadersProvider(ThreadsafeFunction<(), ErrorStrategy::Fatal>),
+    #[cfg(feature = "pat-auth")]
+    PersonalAccessToken(String),
+}
+
+/// Checks that a `UnaryClientAuth` sets exactly one variant and validates it.
+/// Every message names the TS properties: the core's `build()` errors name Rust
+/// methods (`.table()`, `.json()`, `.personal_access_token()`), which a
+/// TypeScript user must not see.
+// napi::Error is large; the napi entry points return it as is.
+#[allow(clippy::result_large_err)]
+fn resolve_unary_auth(auth: UnaryClientAuth) -> Result<UnaryAuth> {
+    let set_variants = auth.oauth.is_some() as u32
+        + auth.headers_provider.is_some() as u32
+        + auth.personal_access_token.is_some() as u32;
+    if set_variants != 1 {
+        return Err(Error::from_reason(
+            "auth must set exactly one of oauth, headersProvider, or personalAccessToken",
+        ));
+    }
+
+    if let Some(oauth) = auth.oauth {
+        return Ok(UnaryAuth::OAuth {
+            client_id: oauth_credential_from_js(oauth.client_id, "auth.oauth.clientId")?,
+            client_secret: oauth_credential_from_js(
+                oauth.client_secret,
+                "auth.oauth.clientSecret",
+            )?,
+        });
+    }
+
+    if let Some(provider) = auth.headers_provider {
+        let headers_tsfn = create_headers_tsfn(provider.get_headers_callback)?;
+        return Ok(UnaryAuth::HeadersProvider(headers_tsfn));
+    }
+
+    #[cfg(feature = "pat-auth")]
+    if let Some(token) = auth.personal_access_token {
+        // The core rejects an empty or whitespace-only token when the client is
+        // built; checking it here too keeps the rejection before any async work and
+        // names the TS property. Like the core, only this check trims: the token is
+        // sent as given.
+        // The stream helper's "token must be a string" text does not name the
+        // TS property, so a non-string token gets the same text as an empty one.
+        let token = personal_access_token_from_js(token).map_err(|e| {
+            Error::new(
+                e.status,
+                "auth.personalAccessToken must be a non-empty string".to_string(),
+            )
+        })?;
+        if token.trim().is_empty() {
+            return Err(Error::from_reason(
+                "auth.personalAccessToken must be a non-empty string",
+            ));
+        }
+        return Ok(UnaryAuth::PersonalAccessToken(token));
+    }
+
+    #[cfg(not(feature = "pat-auth"))]
+    if auth.personal_access_token.is_some() {
+        return Err(Error::from_reason(
+            "Personal access token authentication is not compiled in this build: rebuild with the `pat-auth` Cargo feature",
+        ));
+    }
+
+    unreachable!("exactly one auth variant was set")
+}
+
+/// Reads one unary OAuth credential. napi's own `String` conversion echoes a
+/// non-string value in its error, so the type is checked here; a non-string
+/// value gets the same fixed text as an empty one, which names only the field.
+// napi::Error is large; the napi entry points return it as is.
+#[allow(clippy::result_large_err)]
+fn oauth_credential_from_js(value: Unknown, field: &str) -> Result<String> {
+    let invalid = || Error::from_reason(format!("{field} must be a non-empty string"));
+    if value.get_type()? != ValueType::String {
+        return Err(invalid());
+    }
+    let value = JsString::from_unknown(value)?.into_utf8()?.into_owned()?;
+    if value.is_empty() {
+        return Err(invalid());
+    }
+    Ok(value)
+}
+
 /// JavaScript headers provider callback wrapper.
 ///
 /// Allows TypeScript code to provide custom authentication headers
@@ -838,6 +1195,23 @@ impl StaticHeadersProvider {
 impl RustHeadersProvider for StaticHeadersProvider {
     async fn get_headers(&self) -> RustZerobusResult<HashMap<&'static str, String>> {
         Ok(self.headers.clone())
+    }
+}
+
+/// Static headers for a unary client. Unlike `StaticHeadersProvider`, it
+/// reports that it cannot refresh its credential: the headers never change, so
+/// the core's one auth retry would only resend the rejected headers after a
+/// backoff. Streams keep `StaticHeadersProvider` as it is.
+struct UnaryStaticHeadersProvider(StaticHeadersProvider);
+
+#[async_trait]
+impl RustHeadersProvider for UnaryStaticHeadersProvider {
+    async fn get_headers(&self) -> RustZerobusResult<HashMap<&'static str, String>> {
+        self.0.get_headers().await
+    }
+
+    fn can_refresh(&self) -> bool {
+        false
     }
 }
 
@@ -1242,6 +1616,108 @@ impl ZerobusSdk {
             inner: Arc::new(Mutex::new(Some(new_rust_stream))),
             record_type: stream.record_type,
         })
+    }
+
+    /// Native entry point of `createUnaryClient`. The public signature and its
+    /// docs are in wrapper.d.ts: wrapper.js calls a headers callback first and
+    /// wraps the returned client so that every error is a rejection.
+    #[napi(ts_return_type = "Promise<UnaryClient>")]
+    pub fn create_unary_client(
+        &self,
+        env: Env,
+        table_name: String,
+        auth: UnaryClientAuth,
+        options: Option<UnaryClientOptions>,
+    ) -> Result<JsObject> {
+        // Everything the core would reject at build() time is checked here, with
+        // TS names, before the async work: the core's messages name Rust methods.
+        if table_name.is_empty() {
+            return Err(Error::from_reason("tableName must be a non-empty string"));
+        }
+        let auth = resolve_unary_auth(auth)?;
+        let options = options.unwrap_or_default();
+        let recovery_retries = match options.recovery_retries {
+            Some(v) => Some(checked_number_option(v, "recoveryRetries", 0.0, MAX_U32)? as u32),
+            None => None,
+        };
+        let recovery_backoff_ms = match options.recovery_backoff_ms {
+            Some(v) => Some(checked_number_option(
+                v,
+                "recoveryBackoffMs",
+                0.0,
+                MAX_SAFE_JS_INTEGER,
+            )?),
+            None => None,
+        };
+        let server_lack_of_ack_timeout_ms = match options.server_lack_of_ack_timeout_ms {
+            Some(v) => Some(checked_number_option(
+                v,
+                "serverLackOfAckTimeoutMs",
+                MIN_SERVER_LACK_OF_ACK_TIMEOUT_MS,
+                MAX_SAFE_JS_INTEGER,
+            )?),
+            None => None,
+        };
+        let max_ingest_payload_bytes = match options.max_ingest_payload_bytes {
+            Some(v) => Some(checked_number_option(
+                v,
+                "maxIngestPayloadBytes",
+                MIN_MAX_INGEST_PAYLOAD_BYTES,
+                MAX_SAFE_JS_INTEGER,
+            )? as usize),
+            None => None,
+        };
+
+        let sdk = self.inner.clone();
+        env.execute_tokio_future(
+            async move {
+                let builder = match auth {
+                    UnaryAuth::OAuth {
+                        client_id,
+                        client_secret,
+                    } => sdk.unary_client_builder().oauth(client_id, client_secret),
+                    UnaryAuth::HeadersProvider(headers_tsfn) => {
+                        let headers = call_headers_tsfn(headers_tsfn).await.map_err(|e| {
+                            Error::from_reason(format!("Headers callback failed: {}", e))
+                        })?;
+                        let static_provider = StaticHeadersProvider::new(headers)
+                            .map_err(|e| Error::from_reason(format!("Invalid headers: {}", e)))?;
+                        sdk.unary_client_builder()
+                            .headers_provider(Arc::new(UnaryStaticHeadersProvider(static_provider)))
+                    }
+                    #[cfg(feature = "pat-auth")]
+                    UnaryAuth::PersonalAccessToken(token) => {
+                        sdk.unary_client_builder().personal_access_token(token)
+                    }
+                };
+                let mut builder = builder.table(table_name).json();
+                // Unset options keep the core's defaults; only set fields call a setter.
+                if let Some(v) = options.recovery {
+                    builder = builder.recovery(v);
+                }
+                if let Some(v) = recovery_retries {
+                    builder = builder.recovery_retries(v);
+                }
+                if let Some(v) = recovery_backoff_ms {
+                    builder = builder.recovery_backoff_ms(v);
+                }
+                if let Some(v) = server_lack_of_ack_timeout_ms {
+                    builder = builder.server_lack_of_ack_timeout_ms(v);
+                }
+                if let Some(v) = max_ingest_payload_bytes {
+                    builder = builder.max_ingest_payload_bytes(v);
+                }
+
+                let client = builder
+                    .build()
+                    .await
+                    .map_err(|e| sdk_error("Failed to create unary client", &e))?;
+                Ok(UnaryClient {
+                    inner: Arc::new(client),
+                })
+            },
+            |_env, client| Ok(client),
+        )
     }
 }
 
@@ -1693,8 +2169,8 @@ pub enum ArrowDataType {
 }
 
 #[cfg(feature = "arrow-flight")]
-fn convert_arrow_data_type(dt: i32) -> RustDataType {
-    match dt {
+fn convert_arrow_data_type(dt: i32) -> Result<RustDataType> {
+    Ok(match dt {
         0 => RustDataType::Boolean,
         1 => RustDataType::Int8,
         2 => RustDataType::Int16,
@@ -1714,8 +2190,13 @@ fn convert_arrow_data_type(dt: i32) -> RustDataType {
         16 => RustDataType::Date64,
         17 => RustDataType::Timestamp(arrow_schema::TimeUnit::Microsecond, Some("UTC".into())),
         18 => RustDataType::Timestamp(arrow_schema::TimeUnit::Nanosecond, Some("UTC".into())),
-        _ => RustDataType::Utf8,
-    }
+        _ => {
+            return Err(Error::new(
+                Status::InvalidArg,
+                format!("Unknown Arrow dataType: {dt}"),
+            ))
+        }
+    })
 }
 
 /// Arrow field definition for schema.
@@ -1734,35 +2215,56 @@ pub struct ArrowField {
 
 /// Properties of the target Delta table for Arrow Flight ingestion.
 ///
-/// Unlike `TableProperties` which uses Protocol Buffers, Arrow Flight streams
-/// require an Arrow schema definition.
-///
+/// Set exactly one of `schemaFields` (scalar types) or `schemaIpc` (a schema-only
+/// Arrow IPC stream). Each batch schema must equal the stream schema. See the
+/// README section "Option 4: Using Arrow Flight" for table compatibility rules.
 #[cfg(feature = "arrow-flight")]
 #[napi(object)]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ArrowTableProperties {
     /// Full table name in Unity Catalog (e.g., "catalog.schema.table")
     pub table_name: String,
-    /// Arrow schema fields
-    pub schema_fields: Vec<ArrowField>,
+    /// Arrow schema fields for scalar types
+    pub schema_fields: Option<Vec<ArrowField>>,
+    /// A schema-only Arrow IPC stream, including nested types
+    pub schema_ipc: Option<Buffer>,
 }
 
-// Rust SDK 2.0 made `ArrowTableProperties` non-public; the table name and
-// schema are passed to `sdk.stream_builder().table(...).arrow(schema)`
-// directly. This helper builds just the Arrow `Schema`.
+// Rust SDK 2.0 made `ArrowTableProperties` private; its builder accepts the table
+// name and Arrow schema separately.
 #[cfg(feature = "arrow-flight")]
-fn build_arrow_schema(fields: &[ArrowField]) -> Arc<RustArrowSchema> {
-    let rust_fields: Vec<RustField> = fields
-        .iter()
-        .map(|f| {
-            RustField::new(
-                &f.name,
-                convert_arrow_data_type(f.data_type),
-                f.nullable.unwrap_or(true),
-            )
-        })
-        .collect();
-    Arc::new(RustArrowSchema::new(rust_fields))
+fn build_arrow_schema(
+    fields: Option<&[ArrowField]>,
+    ipc: Option<&[u8]>,
+) -> Result<Arc<RustArrowSchema>> {
+    match (fields, ipc) {
+        (Some(fields), None) => {
+            let rust_fields = fields
+                .iter()
+                .map(|f| {
+                    Ok(RustField::new(
+                        &f.name,
+                        convert_arrow_data_type(f.data_type)?,
+                        f.nullable.unwrap_or(true),
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Arc::new(RustArrowSchema::new(rust_fields)))
+        }
+        (None, Some(ipc)) => {
+            let reader = arrow_ipc::reader::StreamReader::try_new(ipc, None).map_err(|e| {
+                Error::new(
+                    Status::InvalidArg,
+                    format!("Invalid schemaIpc Arrow IPC stream: {e}"),
+                )
+            })?;
+            Ok(reader.schema())
+        }
+        _ => Err(Error::new(
+            Status::InvalidArg,
+            "Exactly one of schemaFields and schemaIpc must be set".to_string(),
+        )),
+    }
 }
 
 /// An Arrow Flight stream for ingesting Arrow RecordBatches into a Delta table.
@@ -1996,6 +2498,7 @@ impl ZerobusSdk {
     /// This method establishes an Arrow Flight connection to the Zerobus service
     /// for high-performance columnar data ingestion. It authenticates with OAuth only;
     /// personal access tokens are not supported for Arrow Flight streams yet.
+    /// See `ArrowTableProperties` for schema requirements.
     ///
     /// # Arguments
     ///
@@ -2036,11 +2539,10 @@ impl ZerobusSdk {
         client_secret: String,
         options: Option<ArrowStreamConfigurationOptions>,
     ) -> Result<JsObject> {
-        // Rust SDK 2.0 removed the convenience `create_arrow_stream` method;
-        // open via `sdk.stream_builder().table(...).oauth(...).arrow(schema)
-        // .build_arrow()` and apply options via setters. `ArrowTableProperties`
-        // is also private now, so we build just the schema here.
-        let schema = build_arrow_schema(&table_properties.schema_fields);
+        let schema = build_arrow_schema(
+            table_properties.schema_fields.as_deref(),
+            table_properties.schema_ipc.as_deref(),
+        )?;
         let table_name = table_properties.table_name.clone();
         let opts = options.unwrap_or(ArrowStreamConfigurationOptions {
             max_inflight_batches: None,
@@ -2062,6 +2564,7 @@ impl ZerobusSdk {
 
         env.execute_tokio_future(
             async move {
+                // Rust SDK 2.0 removed `create_arrow_stream`; use the stream builder instead.
                 let builder = sdk.stream_builder().table(table_name);
                 // TESTING ONLY: `no_auth()` replaces `oauth()`.
                 #[cfg(feature = "testing")]
@@ -2153,4 +2656,409 @@ impl ZerobusSdk {
 #[napi]
 pub fn testing_build() -> bool {
     true
+}
+
+#[cfg(all(test, feature = "arrow-flight"))]
+mod arrow_schema_tests {
+    use super::*;
+    use arrow_ipc::reader::StreamReader;
+
+    #[test]
+    fn schema_inputs_are_exclusive_and_unknown_types_fail() {
+        let valid = [ArrowField {
+            name: "a".into(),
+            data_type: ArrowDataType::Int32 as i32,
+            nullable: None,
+        }];
+        let schema = build_arrow_schema(Some(&valid), None).unwrap();
+        assert_eq!(schema.field(0).data_type(), &RustDataType::Int32);
+        assert!(schema.field(0).is_nullable());
+        for data_type in 0..=18 {
+            assert!(convert_arrow_data_type(data_type).is_ok());
+        }
+        let nonnullable = [ArrowField {
+            nullable: Some(false),
+            ..valid[0].clone()
+        }];
+        assert!(!build_arrow_schema(Some(&nonnullable), None)
+            .unwrap()
+            .field(0)
+            .is_nullable());
+        for result in [
+            build_arrow_schema(None, None),
+            build_arrow_schema(Some(&valid), Some(&[])),
+        ] {
+            let err = result.unwrap_err();
+            assert_eq!(err.status, Status::InvalidArg);
+            assert!(err.reason.contains("schemaFields") && err.reason.contains("schemaIpc"));
+        }
+        let invalid = [ArrowField {
+            data_type: 999,
+            ..valid[0].clone()
+        }];
+        let err = build_arrow_schema(Some(&invalid), None).unwrap_err();
+        assert_eq!(err.status, Status::InvalidArg);
+        assert!(err.reason.contains("999"));
+    }
+
+    #[test]
+    fn malformed_ipc_is_invalid_argument() {
+        let err = build_arrow_schema(None, Some(b"not an arrow stream")).unwrap_err();
+        assert_eq!(err.status, Status::InvalidArg);
+        assert!(err.reason.contains("schemaIpc"));
+    }
+
+    #[test]
+    fn javascript_nested_schema_matches_batch_schema() {
+        let schema_bytes = include_bytes!("../test/fixtures/nested-schema.ipc");
+        let batch_bytes = include_bytes!("../test/fixtures/nested-batch.ipc");
+        let schema = build_arrow_schema(None, Some(schema_bytes)).unwrap();
+        let mut schema_reader = StreamReader::try_new(&schema_bytes[..], None).unwrap();
+        assert!(schema_reader.next().is_none());
+        let mut batch_reader = StreamReader::try_new(&batch_bytes[..], None).unwrap();
+        let batch = batch_reader.next().unwrap().unwrap();
+        assert_eq!(batch.num_rows(), 1);
+        assert_eq!(batch.schema(), schema);
+        assert!(batch_reader.next().is_none());
+        for i in [1, 2] {
+            let RustDataType::List(child) = schema.field(i).data_type() else {
+                panic!("expected list")
+            };
+            assert_eq!(child.name(), "item");
+            assert_eq!(child.is_nullable(), i == 1);
+        }
+        let RustDataType::Map(entries, keys_sorted) = schema.field(3).data_type() else {
+            panic!("expected map")
+        };
+        assert_eq!(entries.name(), "entries");
+        assert!(!keys_sorted);
+        assert!(!schema.field(0).is_nullable());
+        assert!(schema.field(4).is_nullable());
+    }
+}
+
+// =============================================================================
+// VARIANT column encoding
+// Behind the variant feature. Enable with: npm run build:variant
+// =============================================================================
+
+/// Encoded VARIANT bytes for a batch of JSON texts, ready for Arrow variable-length
+/// buffers.
+///
+/// Row i holds `metadataOffsets[i + 1] - metadataOffsets[i]` bytes of variant metadata
+/// starting at `metadataOffsets[i]`, and `valueOffsets[i + 1] - valueOffsets[i]` bytes of
+/// variant value starting at `valueOffsets[i]`. A null row (SQL NULL) has empty bytes and
+/// its validity bit cleared; `validity` is undefined when no row is null.
+#[cfg(feature = "variant")]
+#[napi(object)]
+pub struct VariantJsonEncoding {
+    /// Concatenated variant metadata bytes, row-major.
+    pub metadata: Buffer,
+    /// Concatenated variant value bytes, row-major.
+    pub value: Buffer,
+    /// Metadata byte offsets per row, length n + 1.
+    pub metadata_offsets: Int32Array,
+    /// Value byte offsets per row, length n + 1.
+    pub value_offsets: Int32Array,
+    /// LSB-first validity bitmap (bit set = row holds a variant); undefined when no row
+    /// is a JS null or undefined.
+    pub validity: Option<Uint8Array>,
+    /// Number of null rows.
+    pub null_count: u32,
+}
+
+/// Encodes an array of JSON texts as parquet VARIANT bytes, one variant per row.
+///
+/// This is the native layer behind `buildVariantColumn`; call it directly only to build
+/// variant columns with your own apache-arrow code. Each entry is JSON text (as produced
+/// by `JSON.stringify`) or null/undefined for a SQL NULL. A variant null is the JSON text
+/// `null` (the JS string `'null'`). All rows are encoded in one call so a batch crosses the FFI boundary once.
+/// The call runs synchronously on the JS thread: roughly 2.4 µs per row for small
+/// objects and 49 µs per row for 2.5 KB objects.
+///
+/// Numbers follow parquet-variant-json: integers that fit i64 take the narrowest of
+/// i8/i16/i32/i64, any fraction or exponent becomes a double (never a decimal, unlike
+/// Databricks SQL `parse_json`), integers outside the signed 64-bit range become doubles,
+/// and duplicate JSON object keys are last-wins.
+///
+/// # Errors
+///
+/// Returns InvalidArg naming the row index for text that is not valid JSON, or when a
+/// column's bytes would exceed the Int32 Arrow offset limit.
+#[cfg(feature = "variant")]
+#[napi]
+pub fn encode_variant_json(jsons: Vec<Option<String>>) -> Result<VariantJsonEncoding> {
+    let encoded = variant_json_encoding(jsons)?;
+    Ok(VariantJsonEncoding {
+        metadata: encoded.metadata.into(),
+        value: encoded.value.into(),
+        metadata_offsets: encoded.metadata_offsets.into(),
+        value_offsets: encoded.value_offsets.into(),
+        validity: if encoded.validity.is_empty() {
+            None
+        } else {
+            Some(encoded.validity.into())
+        },
+        null_count: encoded.null_count,
+    })
+}
+
+/// The encoding logic on plain Rust types, split from the `#[napi]` wrapper so tests can
+/// call it without linking the Node API symbols that `Buffer` and the wrapper reference.
+#[cfg(feature = "variant")]
+fn variant_json_encoding(
+    jsons: Vec<Option<String>>,
+) -> std::result::Result<VariantJsonBytes, napi::Error> {
+    use parquet_variant::VariantBuilder;
+    use parquet_variant_json::JsonToVariant;
+
+    let row_count = jsons.len();
+    // Variant bytes roughly track the input length: value bytes for the structure and
+    // metadata bytes for the string dictionary.
+    let input_bytes: usize = jsons
+        .iter()
+        .map(|j| j.as_ref().map_or(0, String::len))
+        .sum();
+    let mut metadata = Vec::with_capacity(input_bytes);
+    let mut value = Vec::with_capacity(input_bytes);
+    let mut metadata_offsets = Vec::with_capacity(row_count + 1);
+    let mut value_offsets = Vec::with_capacity(row_count + 1);
+    metadata_offsets.push(0i32);
+    value_offsets.push(0i32);
+    // LSB-first Arrow validity bitmap, allocated at the first null row. Bits for the
+    // valid rows before it are backfilled once.
+    let mut validity: Vec<u8> = Vec::new();
+    let mut null_count: u32 = 0;
+    for (row, json) in jsons.into_iter().enumerate() {
+        let is_null = json.is_none();
+        let (row_metadata, row_value) = match json {
+            Some(json) => {
+                let mut builder = VariantBuilder::new();
+                builder.append_json(&json).map_err(|e| {
+                    Error::new(
+                        Status::InvalidArg,
+                        format!("Invalid JSON at row {row}: {e}"),
+                    )
+                })?;
+                builder.finish()
+            }
+            None => {
+                null_count += 1;
+                if validity.is_empty() {
+                    validity = vec![0; row_count.div_ceil(8)];
+                    for bit_index in 0..row {
+                        validity[bit_index / 8] |= 1 << (bit_index % 8);
+                    }
+                }
+                (Vec::new(), Vec::new())
+            }
+        };
+        let metadata_offset = next_offset(metadata_offsets[row], row_metadata.len(), row)?;
+        let value_offset = next_offset(value_offsets[row], row_value.len(), row)?;
+        metadata_offsets.push(metadata_offset);
+        value_offsets.push(value_offset);
+        metadata.extend_from_slice(&row_metadata);
+        value.extend_from_slice(&row_value);
+        if !validity.is_empty() && !is_null {
+            validity[row / 8] |= 1 << (row % 8);
+        }
+    }
+    Ok(VariantJsonBytes {
+        metadata,
+        value,
+        metadata_offsets,
+        value_offsets,
+        validity,
+        null_count,
+    })
+}
+
+/// The next Int32 offset after `current` and `row_bytes`, checked against the Arrow
+/// variable-length buffer limit.
+#[cfg(feature = "variant")]
+fn next_offset(current: i32, row_bytes: usize, row: usize) -> Result<i32> {
+    let next = current as i64 + row_bytes as i64;
+    if next > i32::MAX as i64 {
+        return Err(Error::new(
+            Status::InvalidArg,
+            format!("Variant column at row {row} exceeds the Int32 Arrow offset limit of 2 GiB"),
+        ));
+    }
+    Ok(next as i32)
+}
+
+#[cfg(feature = "variant")]
+struct VariantJsonBytes {
+    metadata: Vec<u8>,
+    value: Vec<u8>,
+    metadata_offsets: Vec<i32>,
+    value_offsets: Vec<i32>,
+    validity: Vec<u8>,
+    null_count: u32,
+}
+
+#[cfg(all(test, feature = "variant"))]
+mod variant_tests {
+    use super::*;
+    use parquet_variant::{Variant, VariantBuilder};
+    use parquet_variant_json::JsonToVariant;
+
+    fn expected_variant_bytes(json: &str) -> (Vec<u8>, Vec<u8>) {
+        let mut builder = VariantBuilder::new();
+        builder.append_json(json).unwrap();
+        builder.finish()
+    }
+
+    fn row_slice<'a>(bytes: &'a [u8], offsets: &[i32], row: usize) -> &'a [u8] {
+        &bytes[offsets[row] as usize..offsets[row + 1] as usize]
+    }
+
+    #[test]
+    fn encodes_each_row_against_variant_builder() {
+        let rows = [
+            r#"{"a":1,"b":[true,null,"x"]}"#,
+            r#"[1,2,3]"#,
+            "42",
+            "3.14",
+            r#""hello""#,
+            "null",
+        ];
+        let encoding =
+            variant_json_encoding(rows.iter().map(|r| Some(r.to_string())).collect()).unwrap();
+        assert_eq!(encoding.null_count, 0);
+        assert!(encoding.validity.is_empty());
+        assert_eq!(encoding.metadata_offsets.len(), rows.len() + 1);
+        for (row, json) in rows.iter().enumerate() {
+            let (em, ev) = expected_variant_bytes(json);
+            assert_eq!(
+                row_slice(&encoding.metadata, &encoding.metadata_offsets, row),
+                em.as_slice()
+            );
+            assert_eq!(
+                row_slice(&encoding.value, &encoding.value_offsets, row),
+                ev.as_slice()
+            );
+        }
+        assert_eq!(
+            *encoding.metadata_offsets.last().unwrap() as usize,
+            encoding.metadata.len()
+        );
+        assert_eq!(
+            *encoding.value_offsets.last().unwrap() as usize,
+            encoding.value.len()
+        );
+    }
+
+    #[test]
+    fn null_rows_hold_empty_bytes_and_stay_invalid() {
+        let encoding = variant_json_encoding(vec![None, Some("1".to_string()), None]).unwrap();
+        assert_eq!(encoding.null_count, 2);
+        assert_eq!(encoding.validity, vec![0b010]);
+        assert_eq!(encoding.metadata_offsets, vec![0, 0, 3, 3]);
+        let (em, ev) = expected_variant_bytes("1");
+        assert_eq!(encoding.metadata.len(), em.len());
+        assert_eq!(encoding.value.len(), ev.len());
+        // A variant null is the JSON text "null", not a null row.
+        let (nm, nv) = expected_variant_bytes("null");
+        let text_null = variant_json_encoding(vec![Some("null".to_string())]).unwrap();
+        assert_eq!(text_null.metadata_offsets, vec![0, nm.len() as i32]);
+        assert_eq!(text_null.value_offsets, vec![0, nv.len() as i32]);
+        assert_eq!(text_null.null_count, 0);
+        assert!(text_null.validity.is_empty());
+    }
+
+    #[test]
+    fn invalid_json_names_the_row_index() {
+        let err = variant_json_encoding(vec![Some("1".to_string()), Some("{oops".to_string())])
+            .err()
+            .expect("expected invalid JSON to fail");
+        assert_eq!(err.status, Status::InvalidArg);
+        assert!(
+            err.reason.starts_with("Invalid JSON at row 1: "),
+            "{}",
+            err.reason
+        );
+    }
+
+    #[test]
+    fn hard_doubles_round_trip_bit_for_bit() {
+        // Without serde_json's float_roundtrip, serde_json parses these about 1 ULP off.
+        let rows = [
+            "0.42484113445988636",
+            "1.2345678901234567e-10",
+            "3.141592653589793",
+        ];
+        let encoding =
+            variant_json_encoding(rows.iter().map(|r| Some(r.to_string())).collect()).unwrap();
+        for (row, json) in rows.iter().enumerate() {
+            let expected = json.parse::<f64>().unwrap().to_bits();
+            let metadata = row_slice(&encoding.metadata, &encoding.metadata_offsets, row);
+            let value = row_slice(&encoding.value, &encoding.value_offsets, row);
+            match Variant::try_new(metadata, value).unwrap() {
+                Variant::Double(actual) => assert_eq!(actual.to_bits(), expected, "row {row}"),
+                other => panic!("row {row}: expected a double, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn integers_take_the_narrowest_type_and_fractions_become_doubles() {
+        let rows = [
+            "127",
+            "128",
+            "-129",
+            "32768",
+            "2147483648",
+            "9223372036854775807",
+            "9223372036854775808",
+            "1.0",
+            "1e2",
+        ];
+        let encoding =
+            variant_json_encoding(rows.iter().map(|r| Some(r.to_string())).collect()).unwrap();
+        let decoded: Vec<Variant> = (0..rows.len())
+            .map(|row| {
+                let metadata = row_slice(&encoding.metadata, &encoding.metadata_offsets, row);
+                let value = row_slice(&encoding.value, &encoding.value_offsets, row);
+                Variant::try_new(metadata, value).unwrap()
+            })
+            .collect();
+        assert_eq!(
+            decoded,
+            [
+                Variant::Int8(127),
+                Variant::Int16(128),
+                Variant::Int16(-129),
+                Variant::Int32(32768),
+                Variant::Int64(2_147_483_648),
+                Variant::Int64(i64::MAX),
+                Variant::Double(9_223_372_036_854_775_808.0),
+                Variant::Double(1.0),
+                Variant::Double(100.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicate_object_keys_keep_the_last_value() {
+        let encoding = variant_json_encoding(vec![Some(r#"{"a":1,"a":2}"#.to_string())]).unwrap();
+        let Variant::Object(object) =
+            Variant::try_new(&encoding.metadata, &encoding.value).unwrap()
+        else {
+            panic!("expected an object");
+        };
+        assert_eq!(object.len(), 1);
+        assert_eq!(object.get("a"), Some(Variant::Int8(2)));
+    }
+
+    #[test]
+    fn offsets_stop_at_the_int32_limit() {
+        assert_eq!(next_offset(i32::MAX - 1, 1, 0).unwrap(), i32::MAX);
+        let error = next_offset(i32::MAX, 1, 7).unwrap_err();
+        assert_eq!(error.status, Status::InvalidArg);
+        assert_eq!(
+            error.reason,
+            "Variant column at row 7 exceeds the Int32 Arrow offset limit of 2 GiB"
+        );
+    }
 }

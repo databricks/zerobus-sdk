@@ -26,7 +26,9 @@ struct CZerobusProtoSchema;  // opaque FFI handle (defined in zerobus.h)
 class ProtoSchema {
  public:
   /// Build a schema from Unity Catalog table metadata JSON. Throws
-  /// `ZerobusException` on parse/build failure.
+  /// `ZerobusException` on parse/build failure, or if the linked
+  /// libzerobus_ffi has a different ABI version than this SDK was built
+  /// against.
   static ProtoSchema from_uc_json(const std::string& uc_table_json);
 
   ~ProtoSchema();

@@ -20,6 +20,8 @@ OAuthToken get_token(const std::string& workspace_url,
                      const std::string& client_id,
                      const std::string& client_secret,
                      const std::string& workspace_id) {
+  // May be the program's first FFI call, before any SdkBuilder.
+  detail::ensure_ffi_abi();
   detail::ResultGuard result;
   TokenGuard guard;
   zerobus_get_token(detail::checked_c_str(workspace_url, "workspace_url"),

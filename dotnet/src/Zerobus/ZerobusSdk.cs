@@ -69,7 +69,7 @@ public sealed class ZerobusSdk : IDisposable
     /// client's SASL/OAUTHBEARER. Every call mints a new token. Blocks for at most 30 seconds.
     /// </summary>
     /// <exception cref="ZerobusException">
-    /// Non-retryable for invalid input or a rejected request.
+    /// Non-retryable for invalid input, a rejected request, or an incompatible native library ABI.
     /// </exception>
     public static OAuthToken GetToken(
         string workspaceUrl,

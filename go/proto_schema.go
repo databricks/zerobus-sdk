@@ -37,7 +37,8 @@ type protoSchemaState struct {
 // becomes a proto2 required field.
 //
 // Returns a non-retryable error if the JSON is malformed or has a column type
-// the conversion does not support.
+// the conversion does not support. An incompatible native library ABI also
+// returns a non-retryable *ZerobusError.
 //
 // Example:
 //
