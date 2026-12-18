@@ -47,6 +47,7 @@ Small patches and bug fixes don't need prior communication.
    - Provide a clear description of changes
    - Reference any related issues
    - Ensure all CI checks pass
+   - CI doesn't run on draft pull requests. Mark the pull request ready for review to run it.
 
 ### CI for pull requests from forks
 

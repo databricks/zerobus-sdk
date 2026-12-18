@@ -15,10 +15,11 @@ jobs:
     needs: [changes, rust, java, typescript, python, go, purego, purec, cpp, dotnet, orchestrator]
     if: always()
     steps:
-      - if: github.event_name == 'pull_request' && github.event.pull_request.draft
+      - if: needs.changes.result == 'skipped'
         run: echo "Draft pull request, so the CI jobs were skipped. Mark it ready for review to run them."
       - run: |
           for result in \
+            "${{ needs.changes.result }}" \
             "${{ needs.rust.result }}" \
             "${{ needs.java.result }}" \
             "${{ needs.typescript.result }}" \
@@ -36,8 +37,12 @@ jobs:
           done
 
   changes:
-    # Every CI job needs this one, so skipping it on a draft skips them all.
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # Every CI job needs this one, so skipping it on a draft skips them all. The fork CI
+    # mirrors (approved-for-ci-run.yml) stay drafts and are never marked ready, so they run.
+    if: >-
+      github.event_name != 'pull_request' ||
+      !github.event.pull_request.draft ||
+      startsWith(github.head_ref, 'ci-run/pr-')
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest
