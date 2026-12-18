@@ -195,7 +195,10 @@ int ingest_arrow_batches(const uint8_t *schema_ipc, uintptr_t schema_len,
     }
 
     CResult r = { .struct_size = sizeof(CResult) };
-    CZerobusSdk *sdk = zerobus_sdk_new(endpoint, workspace_url, &r);
+    CZerobusSdkBuilder *builder = zerobus_sdk_builder_new();
+    zerobus_sdk_builder_endpoint(builder, endpoint);
+    zerobus_sdk_builder_unity_catalog_url(builder, workspace_url);
+    CZerobusSdk *sdk = zerobus_sdk_builder_build(builder, &r);
     if (!sdk) {
         fprintf(stderr, "SDK creation failed: %s\n", r.error_message ? r.error_message : "unknown error");
         zerobus_free_error_message(r.error_message);
