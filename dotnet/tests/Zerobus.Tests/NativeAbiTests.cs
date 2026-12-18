@@ -22,6 +22,22 @@ public class NativeAbiTests
         AssertSize(FfiStructKind.Header, Marshal.SizeOf<CHeader>());
         AssertSize(FfiStructKind.Headers, Marshal.SizeOf<CHeaders>());
         AssertSize(FfiStructKind.Token, Marshal.SizeOf<CZerobusToken>());
+        AssertSize(FfiStructKind.StreamAuth, Marshal.SizeOf<CStreamAuth>());
+    }
+
+    [Test]
+    public void StreamAuthOffsets_MatchHeader()
+    {
+        int pointer = IntPtr.Size;
+        Assert.That(Marshal.OffsetOf<CStreamAuth>(nameof(CStreamAuth.StructSize)).ToInt32(), Is.EqualTo(0));
+        Assert.That(Marshal.OffsetOf<CStreamAuth>(nameof(CStreamAuth.Kind)).ToInt32(), Is.EqualTo(pointer));
+        var firstPointer = (pointer + sizeof(uint) + pointer - 1) / pointer * pointer;
+        string[] fields = [nameof(CStreamAuth.HeadersCallback), nameof(CStreamAuth.UserData),
+            nameof(CStreamAuth.FreeUserData), nameof(CStreamAuth.ClientId), nameof(CStreamAuth.ClientSecret),
+            nameof(CStreamAuth.Token), nameof(CStreamAuth.IdpTokenCallback), nameof(CStreamAuth.CacheIdentity)];
+        for (int i = 0; i < fields.Length; i++)
+            Assert.That(Marshal.OffsetOf<CStreamAuth>(fields[i]).ToInt32(), Is.EqualTo(firstPointer + i * pointer), fields[i]);
+        Assert.That(Marshal.SizeOf<CStreamAuth>(), Is.EqualTo(firstPointer + fields.Length * pointer));
     }
 
     [Test]

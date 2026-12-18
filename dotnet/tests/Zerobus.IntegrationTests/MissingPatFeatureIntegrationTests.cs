@@ -50,7 +50,7 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
             .UnityCatalogUrl(tokenEndpoint.WorkspaceUrl)
             .DisableTls()
             .Build();
-        using var stream = sdk.CreateJsonStream(TestTableName, "id", "secret", CreateDefaultOptions());
+        using var stream = sdk.CreateJsonStream(TestTableName, StreamAuth.OAuth("id", "secret"), CreateDefaultOptions());
         stream.IngestRecord("{\"message\":\"oauth\"}");
         stream.Flush();
 

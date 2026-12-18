@@ -17,7 +17,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         Assert.Throws<ArgumentNullException>(() =>
         {
-            sdk.CreateStream(null!, "id", "secret");
+            sdk.CreateStream(null!, StreamAuth.OAuth("id", "secret"));
         });
     }
 
@@ -30,7 +30,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         Assert.ThrowsAsync<ArgumentNullException>(async () =>
         {
-            await sdk.CreateStreamAsync(null!, "id", "secret");
+            await sdk.CreateStreamAsync(null!, StreamAuth.OAuth("id", "secret"));
         });
     }
 
@@ -43,7 +43,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         Assert.Throws<ArgumentNullException>(() =>
         {
-            sdk.CreateStream(new TableProperties("test_table"), null!, "secret");
+            sdk.CreateStream(new TableProperties("test_table"), StreamAuth.OAuth(null!, "secret"));
         });
     }
 
@@ -56,7 +56,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         Assert.ThrowsAsync<ArgumentNullException>(async () =>
         {
-            await sdk.CreateStreamAsync(new TableProperties("test_table"), null!, "secret");
+            await sdk.CreateStreamAsync(new TableProperties("test_table"), StreamAuth.OAuth(null!, "secret"));
         });
     }
 
@@ -69,7 +69,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         Assert.Throws<ArgumentNullException>(() =>
         {
-            sdk.CreateStream(new TableProperties("test_table"), "id", null!);
+            sdk.CreateStream(new TableProperties("test_table"), StreamAuth.OAuth("id", null!));
         });
     }
 
@@ -82,7 +82,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         Assert.ThrowsAsync<ArgumentNullException>(async () =>
         {
-            await sdk.CreateStreamAsync(new TableProperties("test_table"), "id", null!);
+            await sdk.CreateStreamAsync(new TableProperties("test_table"), StreamAuth.OAuth("id", null!));
         });
     }
 
@@ -100,7 +100,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        using var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+        using var stream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         Assert.That(stream, Is.Not.Null);
     }
@@ -119,7 +119,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         var tableProps = CreateTableProperties();
         var options = CreateDefaultOptions();
 
-        await using var stream = await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options);
+        await using var stream = await sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         Assert.That(stream, Is.Not.Null);
     }
@@ -133,20 +133,22 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         [
             MockResponses.CreateStreamResponse("test_stream_json"),
             MockResponses.RecordAckResponse(0),
+            MockResponses.RecordAckResponse(1),
         ]);
 
         using var sdk = CreateDefaultSdk(fixture);
         var options = CreateDefaultOptions();
 
-        using var stream = sdk.CreateJsonStreamWithHeadersProvider(
+        using var stream = sdk.CreateJsonStream(
             TestTableName,
-            new TestHeadersProvider(),
+            StreamAuth.Headers(new TestHeadersProvider()),
             options);
 
-        var offset = stream.IngestRecord("{\"message\":\"json\"}");
-        stream.WaitForOffset(offset);
+        long offset = -1;
+        for (int i = 0; i < 2; i++) offset = stream.IngestRecord("{\"message\":\"json\"}");
+        stream.Flush();
 
-        Assert.That(offset, Is.EqualTo(0));
+        Assert.That(offset, Is.EqualTo(1));
     }
 
     [Test]
@@ -158,20 +160,22 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         [
             MockResponses.CreateStreamResponse("test_stream_json_async"),
             MockResponses.RecordAckResponse(0),
+            MockResponses.RecordAckResponse(1),
         ]);
 
         using var sdk = CreateDefaultSdk(fixture);
         var options = CreateDefaultOptions();
 
-        await using var stream = await sdk.CreateJsonStreamWithHeadersProviderAsync(
+        await using var stream = await sdk.CreateJsonStreamAsync(
             TestTableName,
-            new TestHeadersProvider(),
+            StreamAuth.Headers(new TestHeadersProvider()),
             options);
 
-        var offset = await stream.IngestRecordAsync("{\"message\":\"json\"}");
-        await stream.WaitForOffsetAsync(offset);
+        long offset = -1;
+        for (int i = 0; i < 2; i++) offset = await stream.IngestRecordAsync("{\"message\":\"json\"}");
+        await stream.FlushAsync();
 
-        Assert.That(offset, Is.EqualTo(0));
+        Assert.That(offset, Is.EqualTo(1));
     }
 
     [Test]
@@ -183,21 +187,23 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         [
             MockResponses.CreateStreamResponse("test_stream_proto"),
             MockResponses.RecordAckResponse(0),
+            MockResponses.RecordAckResponse(1),
         ]);
 
         using var sdk = CreateDefaultSdk(fixture);
         var options = CreateDefaultOptions();
 
-        using var stream = sdk.CreateProtoStreamWithHeadersProvider(
+        using var stream = sdk.CreateProtoStream(
             TestTableName,
             TestDescriptor.CreateTestDescriptorProto(),
-            new TestHeadersProvider(),
+            StreamAuth.Headers(new TestHeadersProvider()),
             options);
 
-        var offset = stream.IngestRecord("proto-payload"u8.ToArray());
-        stream.WaitForOffset(offset);
+        long offset = -1;
+        for (int i = 0; i < 2; i++) offset = stream.IngestRecord("proto-payload"u8.ToArray());
+        stream.Flush();
 
-        Assert.That(offset, Is.EqualTo(0));
+        Assert.That(offset, Is.EqualTo(1));
     }
 
     [Test]
@@ -209,21 +215,23 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
         [
             MockResponses.CreateStreamResponse("test_stream_proto_async"),
             MockResponses.RecordAckResponse(0),
+            MockResponses.RecordAckResponse(1),
         ]);
 
         using var sdk = CreateDefaultSdk(fixture);
         var options = CreateDefaultOptions();
 
-        await using var stream = await sdk.CreateProtoStreamWithHeadersProviderAsync(
+        await using var stream = await sdk.CreateProtoStreamAsync(
             TestTableName,
             TestDescriptor.CreateTestDescriptorProto(),
-            new TestHeadersProvider(),
+            StreamAuth.Headers(new TestHeadersProvider()),
             options);
 
-        var offset = await stream.IngestRecordAsync("proto-payload"u8.ToArray());
-        await stream.WaitForOffsetAsync(offset);
+        long offset = -1;
+        for (int i = 0; i < 2; i++) offset = await stream.IngestRecordAsync("proto-payload"u8.ToArray());
+        await stream.FlushAsync();
 
-        Assert.That(offset, Is.EqualTo(0));
+        Assert.That(offset, Is.EqualTo(1));
     }
 
     [Test]
@@ -237,7 +245,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         var ex = Assert.Throws<ArgumentException>(() =>
         {
-            sdk.CreateStreamWithHeadersProvider(tableProperties, new TestHeadersProvider(), options);
+            sdk.CreateStream(tableProperties, StreamAuth.Headers(new TestHeadersProvider()), options);
         });
 
         Assert.That(ex!.Message, Does.Contain("JSON streams cannot specify DescriptorProto"));
@@ -253,9 +261,9 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         var ex = Assert.Throws<ArgumentException>(() =>
         {
-            sdk.CreateStreamWithHeadersProvider(
+            sdk.CreateStream(
                 new TableProperties(TestTableName),
-                new TestHeadersProvider(),
+                StreamAuth.Headers(new TestHeadersProvider()),
                 options);
         });
 
@@ -284,7 +292,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         Assert.Throws<ZerobusException>(() =>
         {
-            sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+            sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         });
 
         await Task.Delay(100);
@@ -312,7 +320,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         Assert.ThrowsAsync<ZerobusException>(async () =>
         {
-            await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options);
+            await sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         });
     }
 
@@ -339,7 +347,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         Assert.Throws<ZerobusException>(() =>
         {
-            sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+            sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         });
     }
 
@@ -366,7 +374,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         Assert.ThrowsAsync<ZerobusException>(async () =>
         {
-            await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options);
+            await sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         });
     }
 
@@ -394,7 +402,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
             RecoveryRetries = 1,
         };
 
-        using var stream = sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+        using var stream = sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
 
         Assert.That(stream, Is.Not.Null);
     }
@@ -426,7 +434,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         Assert.Throws<ZerobusException>(() =>
         {
-            sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+            sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         });
     }
 
@@ -455,7 +463,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         var ex = Assert.Throws<ZerobusException>(() =>
         {
-            sdk.CreateStreamWithHeadersProvider(tableProps, new TestHeadersProvider(), options);
+            sdk.CreateStream(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         });
 
         Assert.That(ex, Is.Not.Null);
@@ -490,7 +498,7 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         var ex = Assert.ThrowsAsync<ZerobusException>(async () =>
         {
-            await sdk.CreateStreamWithHeadersProviderAsync(tableProps, new TestHeadersProvider(), options);
+            await sdk.CreateStreamAsync(tableProps, StreamAuth.Headers(new TestHeadersProvider()), options);
         });
 
         Assert.That(ex, Is.Not.Null);
@@ -515,9 +523,9 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
 
         var tableProps = CreateTableProperties();
 
-        using var stream = sdk.CreateStreamWithHeadersProvider(
+        using var stream = sdk.CreateStream(
             tableProps,
-            new TestHeadersProvider(),
+            StreamAuth.Headers(new TestHeadersProvider()),
             StreamConfigurationOptions.Default with { Recovery = false });
 
         Assert.That(stream, Is.Not.Null);
