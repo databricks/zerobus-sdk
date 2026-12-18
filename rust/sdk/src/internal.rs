@@ -61,8 +61,7 @@ pub async fn ingest_arrow_ipc_batch_slice(
     stream.ingest_ipc_batch_slice(bytes).await
 }
 
-/// Queues a batch already validated against the stream's schema; still checks
-/// admission and reserves capacity.
+/// Queues a schema-validated batch; still checks admission and reserves capacity.
 #[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]
 #[allow(clippy::result_large_err)]
