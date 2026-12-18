@@ -111,8 +111,10 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
                             "record_bytes must contain at least one record"));
                     }
 
-                    offset = await entry.Stream.IngestRecordsAsync(
-                        request.RecordBytes.Select(b => b.ToByteArray()).ToArray());
+                    offset = (await entry.Stream.IngestRecordsAsync(
+                        request.RecordBytes.Select(b => b.ToByteArray()).ToArray()))
+                        ?? throw new RpcException(new Status(StatusCode.Internal,
+                            "batch ingest returned no offset"));
                 }
                 else
                 {
@@ -122,7 +124,9 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
                             "record_json must contain at least one record"));
                     }
 
-                    offset = await entry.Stream.IngestRecordsAsync(request.RecordJson.ToArray());
+                    offset = (await entry.Stream.IngestRecordsAsync(request.RecordJson.ToArray()))
+                        ?? throw new RpcException(new Status(StatusCode.Internal,
+                            "batch ingest returned no offset"));
                 }
 
                 return new IngestRecordsResponse { Offset = offset };
