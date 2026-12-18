@@ -62,6 +62,10 @@
 
 ### Bug Fixes
 
+- `zerobus_stream_flush`, `zerobus_stream_wait_for_offset`,
+  `zerobus_arrow_stream_flush` and `zerobus_arrow_stream_wait_for_offset` no longer
+  return a retryable timeout error for an offset that the server acknowledged just
+  before the timeout, so a retry does not write the record twice.
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
   the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).

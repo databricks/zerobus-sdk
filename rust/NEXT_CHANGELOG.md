@@ -8,8 +8,10 @@
 
 ### Bug Fixes
 
-- Re-read the ACK watermark before `flush()` or `wait_for_offset()` return a
-  retryable timeout for an offset that the server has already acknowledged.
+- `flush()` and `wait_for_offset()` no longer return a retryable timeout error for an
+  offset that the server acknowledged just before the timeout, so a retry does not
+  write the record twice. Both re-read the ACK watermark before they report the
+  timeout.
 
 ### Documentation
 
