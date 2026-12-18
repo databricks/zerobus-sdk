@@ -40,3 +40,10 @@ pub fn arrow_stream_has_ingested_c_data(stream: &crate::ZerobusArrowStream) -> b
 pub async fn close_stream(stream: &crate::ZerobusStream) -> crate::ZerobusResult<()> {
     stream.close_shared().await
 }
+
+/// Closes an Arrow stream through a shared reference with the public close semantics.
+#[cfg(feature = "internal-arrow-c-data")]
+#[doc(hidden)]
+pub async fn close_arrow_stream(stream: &crate::ZerobusArrowStream) -> crate::ZerobusResult<()> {
+    stream.close_internal().await
+}
