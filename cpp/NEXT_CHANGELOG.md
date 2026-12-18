@@ -109,6 +109,11 @@
 
 ### Internal Changes
 
+- Tracks the FFI's growable `CStreamConfigurationOptions`: the SDK sets
+  `struct_size`, passes `max_inflight_requests` as `std::uint64_t`, reads the
+  defaults through the out-param `zerobus_get_default_config`, and expects
+  native ABI version 2. No API or behavior change.
+
 ### Breaking Changes
 
 - A custom `HeadersProvider` can now report a temporary failure. Throw

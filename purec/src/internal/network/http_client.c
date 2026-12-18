@@ -79,8 +79,7 @@ static bool is_token(const char *name)
         return false;
     }
     for (const char *c = name; *c; ++c) {
-        if (!(*c >= '0' && *c <= '9') && !(*c >= 'a' && *c <= 'z') &&
-            !(*c >= 'A' && *c <= 'Z') && !strchr("!#$%&'*+-.^_`|~", *c)) {
+        if (!zb_is_tchar((unsigned char)*c)) {
             return false;
         }
     }
