@@ -18,7 +18,8 @@ namespace Databricks.Zerobus;
 /// run; dispose the SDK after they return. An async create counts as returned when the
 /// method returns its task: a create still pending at disposal keeps the native SDK alive
 /// and completes as usual. A recreate waiting for its source stream to close is still
-/// running until its task completes. Streams created before disposal keep working after
+/// running until its task completes. Dispose and DisposeAsync wait synchronously for a
+/// recreate that has started native work. Streams created before disposal keep working after
 /// it. A new stream, or <see cref="RecreateStream(ZerobusStream)"/>, after disposal throws
 /// <see cref="ObjectDisposedException"/>.
 /// </para>
@@ -674,8 +675,8 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
 
         // Ownership transfer: the GCHandle to the bridge is handed to the FFI as
         // user_data. The FFI releases it via the free callback (NativeFree)
-        // exactly once — after any in-flight GetHeaders has returned — which
-        // closes the recovery-vs-teardown use-after-free. The stream therefore
+        // exactly once — after any in-flight GetHeaders or GetHeadersAsync call has
+        // returned — which closes the recovery-vs-teardown use-after-free. The stream therefore
         // owns nothing and never frees this handle itself.
         var handlePtr = HeadersProviderBridge.AllocHandle(bridge);
         var tableName = tableProperties.TableName;
@@ -1681,10 +1682,11 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Releases the SDK's native handle, the same as <see cref="Dispose()"/>. The SDK has no
-    /// graceful close, so this does not wait for work. Safe to call more than once.
+    /// Releases the SDK's native handle, the same as <see cref="Dispose()"/>. Both methods
+    /// wait synchronously for a recreate that has started native work to finish. Safe to call
+    /// more than once.
     /// </summary>
-    /// <returns>A completed <see cref="ValueTask"/>.</returns>
+    /// <returns>A completed <see cref="ValueTask"/> after disposal finishes.</returns>
     public ValueTask DisposeAsync()
     {
         Dispose();

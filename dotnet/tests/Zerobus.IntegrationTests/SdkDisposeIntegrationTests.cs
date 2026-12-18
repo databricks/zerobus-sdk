@@ -11,14 +11,59 @@ public class SdkDisposeIntegrationTests : IntegrationTestBase
     {
         await using var fixture = await MockServerFixture.StartAsync();
         var sdk = CreateDefaultSdk(fixture);
+        var properties = CreateTableProperties();
+        var descriptor = properties.DescriptorProto!;
+        var options = CreateDefaultOptions();
+        var provider = new TestHeadersProvider();
+        var oauth = StreamAuth.OAuth("client-id", "client-secret");
+        var headers = StreamAuth.Headers(provider);
+        const string tableName = TestTableName;
+        const string token = "test-token";
 
         await sdk.DisposeAsync();
 
-        var auth = StreamAuth.Headers(new TestHeadersProvider());
-        Assert.Throws<ObjectDisposedException>(() =>
-            sdk.CreateStream(CreateTableProperties(), auth, CreateDefaultOptions()));
-        Assert.Throws<ObjectDisposedException>(() =>
-            _ = sdk.CreateStreamAsync(CreateTableProperties(), auth, CreateDefaultOptions()));
+#pragma warning disable CS0618
+        Action[] createCalls =
+        [
+            () => sdk.CreateStream(properties, "client-id", "client-secret", options),
+            () => _ = sdk.CreateStreamAsync(properties, "client-id", "client-secret", options),
+            () => sdk.CreateJsonStream(tableName, "client-id", "client-secret", options),
+            () => _ = sdk.CreateJsonStreamAsync(tableName, "client-id", "client-secret", options),
+            () => sdk.CreateProtoStream(tableName, descriptor, "client-id", "client-secret", options),
+            () => _ = sdk.CreateProtoStreamAsync(tableName, descriptor, "client-id", "client-secret", options),
+            () => sdk.CreateStreamWithHeadersProvider(properties, provider, options),
+            () => _ = sdk.CreateStreamWithHeadersProviderAsync(properties, provider, options),
+            () => sdk.CreateJsonStreamWithHeadersProvider(tableName, provider, options),
+            () => _ = sdk.CreateJsonStreamWithHeadersProviderAsync(tableName, provider, options),
+            () => sdk.CreateProtoStreamWithHeadersProvider(tableName, descriptor, provider, options),
+            () => _ = sdk.CreateProtoStreamWithHeadersProviderAsync(tableName, descriptor, provider, options),
+        ];
+#pragma warning restore CS0618
+        createCalls =
+        [
+            .. createCalls,
+            () => sdk.CreateStream(properties, oauth, options),
+            () => _ = sdk.CreateStreamAsync(properties, oauth, options),
+            () => sdk.CreateJsonStream(tableName, oauth, options),
+            () => _ = sdk.CreateJsonStreamAsync(tableName, oauth, options),
+            () => sdk.CreateProtoStream(tableName, descriptor, oauth, options),
+            () => _ = sdk.CreateProtoStreamAsync(tableName, descriptor, oauth, options),
+            () => sdk.CreateStream(properties, headers, options),
+            () => _ = sdk.CreateStreamAsync(properties, headers, options),
+            () => sdk.CreateJsonStream(tableName, headers, options),
+            () => _ = sdk.CreateJsonStreamAsync(tableName, headers, options),
+            () => sdk.CreateProtoStream(tableName, descriptor, headers, options),
+            () => _ = sdk.CreateProtoStreamAsync(tableName, descriptor, headers, options),
+            () => sdk.CreateStreamWithPersonalAccessToken(properties, token, options),
+            () => _ = sdk.CreateStreamWithPersonalAccessTokenAsync(properties, token, options),
+            () => sdk.CreateJsonStreamWithPersonalAccessToken(tableName, token, options),
+            () => _ = sdk.CreateJsonStreamWithPersonalAccessTokenAsync(tableName, token, options),
+            () => sdk.CreateProtoStreamWithPersonalAccessToken(tableName, descriptor, token, options),
+            () => _ = sdk.CreateProtoStreamWithPersonalAccessTokenAsync(tableName, descriptor, token, options),
+        ];
+
+        foreach (var create in createCalls)
+            Assert.Throws<ObjectDisposedException>(() => create());
     }
 
     [Test]
@@ -32,8 +77,9 @@ public class SdkDisposeIntegrationTests : IntegrationTestBase
         Assert.That(async () => await sdk.DisposeAsync(), Throws.Nothing);
     }
 
-    [Test]
-    public async Task CreateAsyncPendingAtSdkDispose_CompletesAndIngests()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CreateAsyncPendingAtSdkDispose_CompletesAndIngests(bool asyncDispose)
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
@@ -45,7 +91,11 @@ public class SdkDisposeIntegrationTests : IntegrationTestBase
         var sdk = CreateDefaultSdk(fixture);
         var createTask = sdk.CreateStreamAsync(CreateTableProperties(), StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
         await WaitForActiveStreamsAsync(fixture.MockServer, 1, "the native create must reach the server");
-        sdk.Dispose();
+        if (asyncDispose)
+            await sdk.DisposeAsync();
+        else
+            sdk.Dispose();
+        Assert.That(createTask.IsCompleted, Is.False, "the delayed create must still be pending after disposal");
 
         using var stream = await createTask;
         _ = stream.IngestRecord("after-sdk-dispose"u8.ToArray());

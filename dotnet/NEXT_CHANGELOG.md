@@ -161,15 +161,17 @@
   stream waits 10–20 s, since its first reconnect also waits. To keep the total retry
   window close to the previous one, lower `RecoveryRetries`.
 - `ZerobusSdk` implements `IAsyncDisposable`. `DisposeAsync()` releases the native
-  handle the same way `Dispose()` does and returns a completed `ValueTask`. It is
-  safe to call more than once. After it, SDK calls throw `ObjectDisposedException`.
-  Use `await using` to dispose the SDK.
+  handle the same way `Dispose()` does and returns a completed `ValueTask`. Both
+  methods wait synchronously for a recreate that has started native work to finish.
+  They are safe to call more than once. After disposal, SDK calls throw
+  `ObjectDisposedException`. Use `await using` to dispose the SDK.
 - `IHeadersProvider` has a new `GetHeadersAsync(CancellationToken)` member with a
   default implementation that returns `GetHeaders()`, so existing providers work
-  unchanged. Implement it to await I/O when you fetch headers. The native callback is
-  synchronous, so the native thread waits for the returned value either way. Bound
-  your own wait, for example with a timeout. An exception from either method is
-  handled the same way.
+  unchanged. Implement it to await I/O when you fetch headers. The callback is
+  synchronous, so an SDK runtime thread waits for the returned value either way. The
+  SDK currently passes `CancellationToken.None`. Bound your own wait. A timeout is a
+  permanent failure unless you rethrow it as a retryable `ZerobusException`. An exception
+  from either method is handled the same way.
 
 ### Deprecations
 
@@ -370,3 +372,5 @@
 - Added `StreamConfigurationOptions.RecoveryTimeout`, `RecoveryBackoff`,
   `ServerLackOfAckTimeout`, `FlushTimeout` and `StreamPausedMaxWaitTime`
   (`TimeSpan?`). The `*Ms` properties stay as deprecated aliases.
+- `ZerobusSdk` now implements `IAsyncDisposable` and adds `DisposeAsync()`.
+  `IHeadersProvider` adds a default `GetHeadersAsync(CancellationToken)` member.

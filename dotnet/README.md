@@ -97,8 +97,9 @@ using var sdk = ZerobusSdk.CreateBuilder()
 Dispose the SDK when you are done with it. `await using` calls `DisposeAsync()`, which
 frees the same native handle as `Dispose()`. Do not dispose the SDK while other SDK calls
 are running. An async create counts as returned when the method returns its task: a create
-still pending at disposal completes as usual. Streams created before disposal keep working.
-A new stream, or `RecreateStream`, after disposal throws `ObjectDisposedException`.
+still pending at disposal completes as usual. Both methods wait synchronously for a recreate
+that has started native work to finish. Streams created before disposal keep working. A new
+stream, or `RecreateStream`, after disposal throws `ObjectDisposedException`.
 
 ```csharp
 await using var sdk = ZerobusSdk.CreateBuilder()
@@ -640,10 +641,11 @@ when unset and recovery is enabled); reconnect retries follow `Recovery` and
 (retryable), not `Invalid argument: Headers provider error: <msg>.`.
 
 To await I/O when you fetch headers, override `GetHeadersAsync`. The SDK calls it
-instead of `GetHeaders()`. The native thread waits for the result either way. The SDK
-does not pass a cancellation token from native code, so bound your own wait, for
-example with a timeout on the `HttpClient`. A provider that implements only
-`GetHeaders()` needs no change.
+instead of `GetHeaders()`. The SDK waits for the result and blocks an SDK runtime thread.
+It currently passes `CancellationToken.None`, so bound your own wait, for example with
+a timeout on the `HttpClient`.
+A timeout is a permanent failure unless you rethrow it as a retryable `ZerobusException`.
+A provider that implements only `GetHeaders()` needs no change.
 
 ```csharp
 public class AsyncHeadersProvider : IHeadersProvider
@@ -652,12 +654,22 @@ public class AsyncHeadersProvider : IHeadersProvider
 
     // Not called by the SDK when GetHeadersAsync is overridden.
     public IDictionary<string, string> GetHeaders() =>
-        throw new NotSupportedException("The SDK calls GetHeadersAsync.");
+        GetHeadersAsync().GetAwaiter().GetResult();
 
     public async ValueTask<IDictionary<string, string>> GetHeadersAsync(
         CancellationToken cancellationToken = default)
     {
-        var token = await _http.GetStringAsync("https://token.example.com/token", cancellationToken);
+        string token;
+        try
+        {
+            token = await _http.GetStringAsync("https://token.example.com/token", cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (TaskCanceledException ex) when (ex.InnerException is TimeoutException)
+        {
+            // HttpClient.Timeout elapsed; let the SDK retry.
+            throw new ZerobusException($"The token request timed out: {ex.Message}", isRetryable: true);
+        }
         return new Dictionary<string, string>
         {
             ["authorization"] = "Bearer " + token,
