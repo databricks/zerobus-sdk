@@ -10,6 +10,30 @@ namespace Databricks.Zerobus.IntegrationTests;
 public class StreamCreationIntegrationTests : IntegrationTestBase
 {
     [Test]
+    public async Task CreateStream_NullTableProperties_ThrowsArgumentNullException()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        using var sdk = CreateDefaultSdk(fixture);
+
+#pragma warning disable CS0618
+        var ex = Assert.Throws<ArgumentNullException>(() => sdk.CreateStream(null!, "id", "secret"));
+#pragma warning restore CS0618
+        Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
+    }
+
+    [Test]
+    public async Task CreateStreamAsync_NullTableProperties_ThrowsArgumentNullException()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        using var sdk = CreateDefaultSdk(fixture);
+
+#pragma warning disable CS0618
+        var ex = Assert.ThrowsAsync<ArgumentNullException>(async () => await sdk.CreateStreamAsync(null!, "id", "secret"));
+#pragma warning restore CS0618
+        Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
+    }
+
+    [Test]
     public async Task CreateStream_NullClientId_ThrowsArgumentNullException()
     {
         await using var fixture = await MockServerFixture.StartAsync();
@@ -100,6 +124,22 @@ public class StreamCreationIntegrationTests : IntegrationTestBase
             Assert.That(observedHeaders, Does.ContainKey("authorization").WithValue("Bearer callback_token"));
             Assert.That(observedHeaders, Does.ContainKey("x-test-callback-header").WithValue("headers-bridge-path"));
         });
+    }
+
+    [Test]
+    public async Task SuccessfulStreamCreation_AsyncApi()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("test_stream_async_success"),
+        ]);
+
+        using var sdk = CreateDefaultSdk(fixture);
+#pragma warning disable CS0618
+        await using var stream = await sdk.CreateStreamWithHeadersProviderAsync(CreateTableProperties(), new TestHeadersProvider(), CreateDefaultOptions());
+#pragma warning restore CS0618
+        Assert.That(stream, Is.Not.Null);
     }
 
     [TestCase("generic", false)]

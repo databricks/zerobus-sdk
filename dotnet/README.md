@@ -126,7 +126,7 @@ empty or whitespace-only `SdkIdentifier` keeps the default.
 
 #### `CreateJsonStream`
 
-Creates a JSON-only stream with OAuth 2.0 client credentials authentication.
+Creates a JSON-only stream that authenticates with a [`StreamAuth`](#streamauth).
 
 ```csharp
 using var stream = sdk.CreateJsonStream(
@@ -137,7 +137,7 @@ using var stream = sdk.CreateJsonStream(
 
 #### `CreateProtoStream`
 
-Creates a protobuf-only stream with OAuth 2.0 client credentials authentication.
+Creates a protobuf-only stream that authenticates with a [`StreamAuth`](#streamauth).
 
 ```csharp
 using var stream = sdk.CreateProtoStream(
@@ -149,7 +149,7 @@ using var stream = sdk.CreateProtoStream(
 
 #### `CreateStream`
 
-Creates the legacy untyped stream with OAuth 2.0 client credentials authentication.
+Creates the legacy untyped stream that authenticates with a [`StreamAuth`](#streamauth).
 Use this only when you intentionally need access to both JSON and protobuf overloads.
 The SDK now validates the `RecordType`/`DescriptorProto` combination before calling Rust.
 
@@ -166,13 +166,18 @@ using var stream = sdk.CreateStream(
 deprecated and will be removed in 1.0.0. Use `CreateJsonStream` or `CreateJsonStreamAsync`
 with `StreamAuth.Headers(provider)`.
 
-Replacement:
+Replacement, using the [custom headers provider](#iheadersprovider) and a collection of JSON `records`:
 
 ```csharp
 using var stream = sdk.CreateJsonStream(
     "catalog.schema.table",
-    StreamAuth.Headers(new MyHeadersProvider()),
+    StreamAuth.Headers(new CustomHeadersProvider()),
     options);  // optional
+foreach (var record in records)
+{
+    stream.IngestRecord(record);
+}
+stream.Flush();
 ```
 
 #### `CreateProtoStreamWithHeadersProvider`
@@ -181,14 +186,19 @@ using var stream = sdk.CreateJsonStream(
 deprecated and will be removed in 1.0.0. Use `CreateProtoStream` or `CreateProtoStreamAsync`
 with `StreamAuth.Headers(provider)`.
 
-Replacement:
+Replacement, using a collection of protobuf byte arrays as `records`:
 
 ```csharp
 using var stream = sdk.CreateProtoStream(
     "catalog.schema.table",
     descriptorProto,
-    StreamAuth.Headers(new MyHeadersProvider()),
+    StreamAuth.Headers(new CustomHeadersProvider()),
     options);  // optional
+foreach (var record in records)
+{
+    stream.IngestRecord(record);
+}
+stream.Flush();
 ```
 
 #### `CreateStreamWithHeadersProvider`
@@ -197,13 +207,18 @@ using var stream = sdk.CreateProtoStream(
 deprecated and will be removed in 1.0.0. Use `CreateStream` or `CreateStreamAsync`
 with `StreamAuth.Headers(provider)`.
 
-Replacement:
+Replacement, using a collection of JSON `records`:
 
 ```csharp
 using var stream = sdk.CreateStream(
     new TableProperties("catalog.schema.table"),
-    StreamAuth.Headers(new MyHeadersProvider()),
+    StreamAuth.Headers(new CustomHeadersProvider()),
     StreamConfigurationOptions.Default with { RecordType = RecordType.Json });
+foreach (var record in records)
+{
+    stream.IngestRecord(record);
+}
+stream.Flush();
 ```
 
 #### Personal access token (Private Preview)
@@ -555,9 +570,8 @@ var options = StreamConfigurationOptions.Default with
 | `StreamPausedMaxWaitTimeMs` | `null`    | Graceful close wait time     |
 
 Typed factories set `RecordType` automatically. You only need to set it manually when using
-the untyped `CreateStream`, `CreateStreamWithHeadersProvider`, or
-`CreateStreamWithPersonalAccessToken` APIs.
-
+the untyped `CreateStream` with `StreamAuth` or the
+`CreateStreamWithPersonalAccessToken` API.
 
 ### Error Handling
 
