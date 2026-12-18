@@ -265,15 +265,11 @@ mod token_minting_and_caching_tests {
     async fn dead_on_arrival_refresh_falls_back_to_cached() {
         setup_tracing();
         let (oauth, uc_url) = start_mock_oauth_server().await;
-        // Seed a still-valid token, then let it age into its refresh window; the
-        // refresh then returns a dead-on-arrival token (1s TTL, ~1.2s late), so the
-        // cache must fall back to the still-valid seed rather than install and serve
-        // the DOA token. The seed's 6s TTL (refresh window = min(300s, 3s) = 3s,
-        // entered after a 4s wait) leaves ~2s of life — enough to outlast the
-        // refresh's 1.2s delay and still be served as the fallback.
+        // Enter the refresh window with plenty of validity left for the seed.
+        // The delayed response must expire in transit even on a loaded runner.
         oauth
             .set_responses(vec![
-                MockTokenResponse::ok("token-1").with_expires_in(Some("6")),
+                MockTokenResponse::ok("token-1").with_expires_in(Some("120")),
                 MockTokenResponse::ok("token-2")
                     .with_expires_in(Some("1"))
                     .with_delay(Duration::from_millis(1200)),
@@ -282,7 +278,11 @@ mod token_minting_and_caching_tests {
         let provider = oauth_provider(uc_url);
 
         let first = bearer_token(&provider.get_headers().await.unwrap());
-        tokio::time::sleep(Duration::from_secs(4)).await;
+        // The refresh window is half the 120s lifetime. Advance only between
+        // requests so the real server delay still exercises the expiry path.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
         let second = bearer_token(&provider.get_headers().await.unwrap());
 
         assert_eq!(first, "token-1");

@@ -48,6 +48,13 @@ public class NativeInteropTests
     }
 
     [Test]
+    public void ConvertConfig_AvroRecordType_MapsToNativeAvroCode()
+    {
+        var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Avro };
+        Assert.That(NativeInterop.ConvertConfig(options).RecordType, Is.EqualTo(4));
+    }
+
+    [Test]
     public void ConvertConfig_NullStreamPausedWait_SetsFlagToFalse()
     {
         var options = StreamConfigurationOptions.Default;

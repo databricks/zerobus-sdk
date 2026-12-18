@@ -65,4 +65,31 @@ public class StreamAuthTests
                 IntPtr.Zero, "table", [], auth, ref options));
         return weak;
     }
+    [TestCase(false)]
+    [TestCase(true)]
+    public void FailedAvroNativeCreateReleasesProvider(bool asyncCreate)
+    {
+        var weak = FailAvroCreate(asyncCreate);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.That(weak.IsAlive, Is.False, "Avro create retained the provider after failure");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference FailAvroCreate(bool asyncCreate)
+    {
+        var provider = new Provider();
+        var weak = new WeakReference(provider);
+        var auth = StreamAuth.Headers(provider);
+        var options = NativeInterop.ConvertConfig(null);
+        if (asyncCreate)
+            Assert.Throws<ZerobusException>(() => NativeInterop.SdkCreateAvroStreamWithAuthAsync(
+                IntPtr.Zero, "table", "{}", auth, ref options).GetAwaiter().GetResult());
+        else
+            Assert.Throws<ZerobusException>(() => NativeInterop.SdkCreateAvroStreamWithAuth(
+                IntPtr.Zero, "table", "{}", auth, ref options));
+        return weak;
+    }
+
 }

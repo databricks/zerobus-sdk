@@ -17,3 +17,4 @@ include = ["CZerobusSdk", "CZerobusStream", "CResult", "CStreamConfigurationOpti
 [defines]
 "feature = pat-auth" = "ZEROBUS_PAT_AUTH"
 "feature = eos" = "ZEROBUS_EOS"
+"feature = avro" = "ZEROBUS_AVRO"

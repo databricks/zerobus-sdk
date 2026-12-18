@@ -329,6 +329,10 @@ public sealed class MockZerobusServer : Protos.Zerobus.ZerobusBase
         {
             recordCount = jsonBatch.Records.Count;
         }
+        else if (req.AvroBatch is { } avroBatch)
+        {
+            recordCount = avroBatch.Records.Count;
+        }
 
         // Update max offset.
         if (req.HasOffsetId)
