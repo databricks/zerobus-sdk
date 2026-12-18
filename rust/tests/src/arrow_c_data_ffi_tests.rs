@@ -1848,7 +1848,7 @@ mod ffi_async_tests {
     }
 
     #[tokio::test]
-    async fn ffi_recreate_rejects_c_data_source_before_open_check_or_scheduling(
+    async fn ffi_recreate_rejects_c_data_source_and_open_sync_source(
     ) -> Result<(), Box<dyn std::error::Error>> {
         const ERROR_MESSAGE: &str = "Cannot recreate an Arrow stream that imported C Data";
 
@@ -1878,15 +1878,15 @@ mod ffi_async_tests {
             );
             let sync_result = recreate_sync(sdk, stream).await;
             assert_eq!(
-                sync_result,
-                (
-                    0,
-                    false,
-                    false,
-                    ZEROBUS_ERROR_INVALID_ARGUMENT,
-                    Some(ERROR_MESSAGE.to_string())
-                )
+                (sync_result.0, sync_result.1, sync_result.2),
+                (0, false, false)
             );
+            if closed {
+                assert_eq!(sync_result.3, ZEROBUS_ERROR_INVALID_ARGUMENT);
+                assert_eq!(sync_result.4.as_deref(), Some(ERROR_MESSAGE));
+            } else {
+                assert_eq!(sync_result.3, ZEROBUS_ERROR_INVALID_STATE);
+            }
 
             let recorder = Recorder::new();
             let mut result = async_scheduling_result();

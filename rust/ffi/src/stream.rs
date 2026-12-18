@@ -9,7 +9,9 @@ use crate::common::*;
 use crate::federated::{
     federated_auth, CallbackIdpTokenSupplier, FederatedAuth, IdpTokenSupplierCallback,
 };
-use databricks_zerobus_ingest_sdk::internal::arrow_stream_has_ingested_c_data;
+use databricks_zerobus_ingest_sdk::internal::{
+    arrow_stream_has_ingested_c_data, recreate_arrow_stream_from_batches,
+};
 use databricks_zerobus_ingest_sdk::{
     EncodedRecord, HeadersProvider, StreamBuilder, ZerobusArrowStream, ZerobusError, ZerobusResult,
     ZerobusSdk, ZerobusStream,
@@ -2792,6 +2794,26 @@ pub(crate) fn spawn_arrow_create(
 
 const ARROW_RECREATE_C_DATA_ERROR: &str = "Cannot recreate an Arrow stream that imported C Data";
 
+async fn checked_arrow_recreate(
+    sdk: &ZerobusSdk,
+    stream: &ZerobusArrowStream,
+) -> Result<ZerobusArrowStream, CResult> {
+    // Check after the closed snapshot: C Data is marked before batch admission.
+    // Checking earlier could miss a batch admitted just before a failure closes
+    // the source, and replay foreign buffers without the matching free protocol.
+    let batches = stream.get_unacked_batches().await.map_err(CResult::error)?;
+    if arrow_stream_has_ingested_c_data(stream) {
+        return Err(CResult::message(
+            ARROW_RECREATE_C_DATA_ERROR,
+            false,
+            ZEROBUS_ERROR_INVALID_ARGUMENT,
+        ));
+    }
+    recreate_arrow_stream_from_batches(sdk, stream, batches)
+        .await
+        .map_err(CResult::error)
+}
+
 /// Recreates an Arrow stream and re-sends its unacknowledged batches.
 ///
 /// The source must be closed. An open source fails with non-retryable
@@ -2826,17 +2848,14 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
                 return ptr::null_mut();
             }
         };
-        if arrow_stream_has_ingested_c_data(stream) {
-            write_invalid_argument(result, ARROW_RECREATE_C_DATA_ERROR, false);
-            return ptr::null_mut();
-        }
-        match RUNTIME.block_on(sdk.recreate_arrow_stream(stream)) {
+        let outcome = RUNTIME.block_on(checked_arrow_recreate(&sdk, stream));
+        match outcome {
             Ok(stream) => {
                 write_success_result(result);
                 Arc::into_raw(Arc::new(stream)) as *mut CArrowStream
             }
             Err(err) => {
-                write_result(result, CResult::error(err));
+                write_result(result, err);
                 ptr::null_mut()
             }
         }
@@ -2847,11 +2866,12 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
 ///
 /// The source must be closed. An open source fails in the callback with
 /// non-retryable `ZEROBUS_ERROR_INVALID_STATE`. A source that imported C Data is
-/// rejected with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not race
-/// scheduling with source ingestion or free. After this call returns, the caller
-/// may free the source at any time, including in the callback; the pending
-/// recreate keeps its own reference. On success the caller owns the new stream
-/// and frees it with `zerobus_arrow_stream_free`.
+/// rejected with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not ingest
+/// into the source until the callback runs. Do not race scheduling with source
+/// free. After this call returns, the caller may free the source at any time,
+/// including in the callback; the pending recreate keeps its own reference. On
+/// success the caller owns the new stream and frees it with
+/// `zerobus_arrow_stream_free`.
 /// The new stream uses the source's table, options, and auth callback with its
 /// `user_data`; `free_user_data` runs after the last of these streams is freed.
 /// After success, recover from the new stream; recreating from the same source
@@ -2892,20 +2912,7 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
         let stream = unsafe { clone_arrow_stream_arc(stream) };
         write_success_result(result);
         spawn_arrow_create(
-            async move {
-                if arrow_stream_has_ingested_c_data(&stream) {
-                    return Err(CResult::message(
-                        ARROW_RECREATE_C_DATA_ERROR,
-                        false,
-                        ZEROBUS_ERROR_INVALID_ARGUMENT,
-                    ));
-                }
-                let new_stream = sdk
-                    .recreate_arrow_stream(&stream)
-                    .await
-                    .map_err(CResult::error)?;
-                Ok(Arc::new(new_stream))
-            },
+            async move { checked_arrow_recreate(&sdk, &stream).await.map(Arc::new) },
             callback,
             user_data,
         );
