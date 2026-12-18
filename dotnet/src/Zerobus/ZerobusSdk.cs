@@ -92,11 +92,12 @@ public sealed class ZerobusSdk : IDisposable
     /// for.
     /// </para>
     /// <para>
-    /// Categories: core SDK events log under <c>Databricks.Zerobus.Core</c>
-    /// (with the native module path as suffix, for example
-    /// <c>Databricks.Zerobus.Core.stream.grpc.connection</c>). Native FFI events
-    /// log under <c>Databricks.Zerobus.Native</c> the same way. Any other
-    /// native target logs under <c>Databricks.Zerobus.Native</c> exactly.
+    /// Categories: core SDK events log under <c>Databricks.Zerobus.Core</c>,
+    /// native FFI events under <c>Databricks.Zerobus.Native</c>. Each category
+    /// adds the native module path as a suffix. Any other native target logs
+    /// under <c>Databricks.Zerobus.Native</c> exactly. Only the two root
+    /// categories are stable. The suffixes follow internal native module paths
+    /// and can change in any release, so set filters on the root categories.
     /// </para>
     /// <para>
     /// Levels: native ERROR, WARN, INFO, DEBUG and TRACE map to
@@ -127,11 +128,13 @@ public sealed class ZerobusSdk : IDisposable
     /// Called from inside a logging provider callback.
     /// </exception>
     /// <exception cref="ZerobusException">
-    /// Non-retryable, and permanent for the process: the native set failed. One
-    /// cause is another Rust library in the process that already installed a
-    /// global tracing subscriber. Another cause is a native library on the
-    /// search path without the <c>zerobus_set_log_callback</c> export; the
-    /// message names the zerobus-ffi version needed.
+    /// Non-retryable: the loaded native library has another ABI version, or the
+    /// native set failed. Two causes are permanent for the process. One is
+    /// another Rust library in the process that already installed a global
+    /// tracing subscriber. The other is a native library on the search path
+    /// without the <c>zerobus_set_log_callback</c> export; the message names the
+    /// zerobus-ffi version needed. Other native set failures, for example a log
+    /// thread that could not start, can pass on a later call.
     /// </exception>
     public static void SetLoggerFactory(ILoggerFactory? loggerFactory) =>
         NativeLogBridge.SetLoggerFactory(loggerFactory);

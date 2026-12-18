@@ -733,13 +733,18 @@ Call it once at startup. The setting is process-wide; the last call wins.
 
 ### Categories and levels
 
-| Native target                                        | ILogger category                                   |
-| ---------------------------------------------------- | -------------------------------------------------- |
-| `databricks_zerobus_ingest_sdk`                      | `Databricks.Zerobus.Core`                          |
-| `databricks_zerobus_ingest_sdk::stream::grpc::close` | `Databricks.Zerobus.Core.stream.grpc.close`        |
-| `zerobus_ffi`                                        | `Databricks.Zerobus.Native`                        |
-| `zerobus_ffi::logging`                               | `Databricks.Zerobus.Native.logging`                |
-| any other target                                     | `Databricks.Zerobus.Native`                        |
+| Native target                               | ILogger category                         |
+| ------------------------------------------- | ---------------------------------------- |
+| `databricks_zerobus_ingest_sdk`             | `Databricks.Zerobus.Core`                |
+| `databricks_zerobus_ingest_sdk::<a>::<b>`   | `Databricks.Zerobus.Core.<a>.<b>`        |
+| `zerobus_ffi`                               | `Databricks.Zerobus.Native`              |
+| `zerobus_ffi::<a>::<b>`                     | `Databricks.Zerobus.Native.<a>.<b>`      |
+| any other target                            | `Databricks.Zerobus.Native`              |
+
+Only the two root categories (`Databricks.Zerobus.Core` and
+`Databricks.Zerobus.Native`) are stable. The suffixes follow internal native
+module paths and can change in any release, so set filters on the root
+categories.
 
 Native ERROR, WARN, INFO, DEBUG and TRACE map to `LogLevel` Error, Warning,
 Information, Debug and Trace.
@@ -775,10 +780,12 @@ Error. Two consequences:
   copy set a factory, also when another load context set one later.
 - Never call `SetLoggerFactory` from a logging provider. It throws
   `InvalidOperationException` there.
-- `SetLoggerFactory` throws a non-retryable `ZerobusException` when another Rust
-  library in the process already installed a global `tracing` subscriber, or
-  when the loaded native library is too old. A failed install is permanent for
-  the process.
+- `SetLoggerFactory` throws a non-retryable `ZerobusException` when the loaded
+  native library has another ABI version or the native set fails. Two causes
+  are permanent for the process: another Rust library in the process already
+  installed a global `tracing` subscriber, or the loaded native library is too
+  old to export `zerobus_set_log_callback`. Other native set failures, for
+  example a log thread that could not start, can pass on a later call.
 
 To stop routing, pass `null`:
 

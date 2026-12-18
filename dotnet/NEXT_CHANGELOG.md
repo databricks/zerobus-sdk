@@ -247,6 +247,10 @@
 - Added `StreamAuth.PersonalAccessToken(token)` (Private Preview),
   `StreamAuth.Federated(idpTokenSupplier)`, and
   `StreamAuth.Federated(idpTokenSupplier, clientId)`.
+- Added static `ZerobusSdk.SetLoggerFactory(ILoggerFactory? loggerFactory)`.
+  Tracks the new FFI function `zerobus_set_log_callback`, which needs
+  zerobus-ffi 2.0.0 or later. With an older native library it throws a
+  non-retryable `ZerobusException` that names that version.
 - Added static `ZerobusSdk.GetToken(string workspaceUrl, string tableName, string clientId, string clientSecret, string workspaceId)`
   and the `OAuthToken` class (`AccessToken`, `ExpiresAt`). Tracks the new FFI
   functions `zerobus_get_token` and `zerobus_free_token`.
