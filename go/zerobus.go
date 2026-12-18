@@ -200,9 +200,9 @@ func WithApplicationName(name string) SdkOption {
 // HeadersProvider is sent before the SDK value in the same header.
 //
 // NewZerobusSdkWithOptions returns a non-retryable construction error if the
-// id is longer than 128 bytes after trimming, holds a byte other than an ASCII letter, digit
-// or one of !#$%&'*+-.^_`|~/, contains a NUL byte, or is not valid UTF-8. It
-// also returns one if a producer id is set and the application name is not
+// trimmed id is longer than 128 bytes, holds a byte other than an ASCII letter,
+// digit or one of !#$%&'*+-.^_`|~/, contains a NUL byte, or is not valid UTF-8.
+// It also returns one if a producer id is set and the application name is not
 // ASCII. A user-agent from a headers provider must also be ASCII. The SDK
 // cannot check it, and the server drops a non-ASCII user-agent. If it holds a
 // producer/ token, the server uses that token, not the one set with
