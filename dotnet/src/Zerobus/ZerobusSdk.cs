@@ -1337,6 +1337,21 @@ public sealed class ZerobusSdk : IDisposable
                 "Proto streams require a non-empty DescriptorProto. Use TableProperties(tableName, descriptorProto) or CreateProtoStream(...).",
                 nameof(tableProperties));
         }
+
+        if (options is not null)
+        {
+            ValidateDuration(options.RecoveryTimeout, nameof(options.RecoveryTimeout));
+            ValidateDuration(options.RecoveryBackoff, nameof(options.RecoveryBackoff));
+            ValidateDuration(options.ServerLackOfAckTimeout, nameof(options.ServerLackOfAckTimeout));
+            ValidateDuration(options.FlushTimeout, nameof(options.FlushTimeout));
+            ValidateDuration(options.StreamPausedMaxWaitTime, nameof(options.StreamPausedMaxWaitTime));
+        }
+    }
+
+    private static void ValidateDuration(TimeSpan? value, string propertyName)
+    {
+        if (value < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException("options", $"{propertyName} must be non-negative.");
     }
 
     private void Free()

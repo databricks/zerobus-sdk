@@ -13,13 +13,13 @@ public class StreamConfigurationOptionsTests
 
         Assert.That(options.MaxInflightRequests, Is.EqualTo(1_000_000UL));
         Assert.That(options.Recovery, Is.True);
-        Assert.That(options.RecoveryTimeoutMs, Is.EqualTo(15_000UL));
-        Assert.That(options.RecoveryBackoffMs, Is.EqualTo(2_000UL));
+        Assert.That(options.RecoveryTimeout, Is.EqualTo(TimeSpan.FromMilliseconds(15_000)));
+        Assert.That(options.RecoveryBackoff, Is.EqualTo(TimeSpan.FromMilliseconds(2_000)));
         Assert.That(options.RecoveryRetries, Is.EqualTo(4U));
-        Assert.That(options.ServerLackOfAckTimeoutMs, Is.EqualTo(60_000UL));
-        Assert.That(options.FlushTimeoutMs, Is.EqualTo(300_000UL));
+        Assert.That(options.ServerLackOfAckTimeout, Is.EqualTo(TimeSpan.FromMilliseconds(60_000)));
+        Assert.That(options.FlushTimeout, Is.EqualTo(TimeSpan.FromMilliseconds(300_000)));
         Assert.That(options.RecordType, Is.EqualTo(RecordType.Proto));
-        Assert.That(options.StreamPausedMaxWaitTimeMs, Is.Null);
+        Assert.That(options.StreamPausedMaxWaitTime, Is.Null);
     }
 
     [Test]
@@ -36,7 +36,7 @@ public class StreamConfigurationOptionsTests
 
         // Other fields remain default.
         Assert.That(options.Recovery, Is.True);
-        Assert.That(options.RecoveryTimeoutMs, Is.EqualTo(15_000UL));
+        Assert.That(options.RecoveryTimeout, Is.EqualTo(TimeSpan.FromMilliseconds(15_000)));
     }
 
     [Test]
@@ -44,10 +44,10 @@ public class StreamConfigurationOptionsTests
     {
         var options = StreamConfigurationOptions.Default with
         {
-            StreamPausedMaxWaitTimeMs = 5_000,
+            StreamPausedMaxWaitTime = TimeSpan.FromMilliseconds(5_000),
         };
 
-        Assert.That(options.StreamPausedMaxWaitTimeMs, Is.EqualTo(5_000UL));
+        Assert.That(options.StreamPausedMaxWaitTime, Is.EqualTo(TimeSpan.FromMilliseconds(5_000)));
     }
 
     [Test]
@@ -55,11 +55,11 @@ public class StreamConfigurationOptionsTests
     {
         var options = StreamConfigurationOptions.Default with
         {
-            StreamPausedMaxWaitTimeMs = 0,
+            StreamPausedMaxWaitTime = TimeSpan.FromMilliseconds(0),
         };
 
-        Assert.That(options.StreamPausedMaxWaitTimeMs, Is.Not.Null);
-        Assert.That(options.StreamPausedMaxWaitTimeMs, Is.EqualTo(0UL));
+        Assert.That(options.StreamPausedMaxWaitTime, Is.Not.Null);
+        Assert.That(options.StreamPausedMaxWaitTime, Is.EqualTo(TimeSpan.FromMilliseconds(0)));
     }
 
     [Test]
@@ -68,19 +68,53 @@ public class StreamConfigurationOptionsTests
         var options = StreamConfigurationOptions.Default with
         {
             MaxInflightRequests = null,
-            RecoveryTimeoutMs = null,
-            RecoveryBackoffMs = null,
+            RecoveryTimeout = null,
+            RecoveryBackoff = null,
             RecoveryRetries = null,
-            ServerLackOfAckTimeoutMs = null,
-            FlushTimeoutMs = null,
+            ServerLackOfAckTimeout = null,
+            FlushTimeout = null,
         };
 
         Assert.That(options.MaxInflightRequests, Is.Null);
-        Assert.That(options.RecoveryTimeoutMs, Is.Null);
-        Assert.That(options.RecoveryBackoffMs, Is.Null);
+        Assert.That(options.RecoveryTimeout, Is.Null);
+        Assert.That(options.RecoveryBackoff, Is.Null);
         Assert.That(options.RecoveryRetries, Is.Null);
-        Assert.That(options.ServerLackOfAckTimeoutMs, Is.Null);
-        Assert.That(options.FlushTimeoutMs, Is.Null);
+        Assert.That(options.ServerLackOfAckTimeout, Is.Null);
+        Assert.That(options.FlushTimeout, Is.Null);
+    }
+
+    [TestCase(nameof(StreamConfigurationOptions.RecoveryTimeout), false)]
+    [TestCase(nameof(StreamConfigurationOptions.RecoveryTimeout), true)]
+    [TestCase(nameof(StreamConfigurationOptions.RecoveryBackoff), false)]
+    [TestCase(nameof(StreamConfigurationOptions.RecoveryBackoff), true)]
+    [TestCase(nameof(StreamConfigurationOptions.ServerLackOfAckTimeout), false)]
+    [TestCase(nameof(StreamConfigurationOptions.ServerLackOfAckTimeout), true)]
+    [TestCase(nameof(StreamConfigurationOptions.FlushTimeout), false)]
+    [TestCase(nameof(StreamConfigurationOptions.FlushTimeout), true)]
+    [TestCase(nameof(StreamConfigurationOptions.StreamPausedMaxWaitTime), false)]
+    [TestCase(nameof(StreamConfigurationOptions.StreamPausedMaxWaitTime), true)]
+    public void Create_NegativeDuration_ThrowsAtCall(string property, bool useAsync)
+    {
+        var negative = TimeSpan.FromTicks(-1);
+        var options = property switch
+        {
+            nameof(StreamConfigurationOptions.RecoveryTimeout) => StreamConfigurationOptions.Default with { RecoveryTimeout = negative },
+            nameof(StreamConfigurationOptions.RecoveryBackoff) => StreamConfigurationOptions.Default with { RecoveryBackoff = negative },
+            nameof(StreamConfigurationOptions.ServerLackOfAckTimeout) => StreamConfigurationOptions.Default with { ServerLackOfAckTimeout = negative },
+            nameof(StreamConfigurationOptions.FlushTimeout) => StreamConfigurationOptions.Default with { FlushTimeout = negative },
+            nameof(StreamConfigurationOptions.StreamPausedMaxWaitTime) => StreamConfigurationOptions.Default with { StreamPausedMaxWaitTime = negative },
+            _ => throw new InvalidOperationException(),
+        };
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var auth = StreamAuth.OAuth("id", "secret");
+
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(() =>
+        {
+            if (useAsync) _ = sdk.CreateJsonStreamAsync("table", auth, options);
+            else _ = sdk.CreateJsonStream("table", auth, options);
+        });
+        Assert.That(ex!.ParamName, Is.EqualTo("options"));
+        Assert.That(ex.Message, Is.EqualTo($"{property} must be non-negative. (Parameter 'options')"));
     }
 
     [Test]

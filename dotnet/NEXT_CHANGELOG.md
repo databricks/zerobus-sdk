@@ -4,6 +4,21 @@
 
 ### Breaking Changes
 
+- Stream duration options now use `TimeSpan?` and have new names. Replace a
+  millisecond value `x` as follows:
+
+  | Old property | New assignment |
+  | --- | --- |
+  | `RecoveryTimeoutMs` | `RecoveryTimeout = TimeSpan.FromMilliseconds(x)` |
+  | `RecoveryBackoffMs` | `RecoveryBackoff = TimeSpan.FromMilliseconds(x)` |
+  | `ServerLackOfAckTimeoutMs` | `ServerLackOfAckTimeout = TimeSpan.FromMilliseconds(x)` |
+  | `FlushTimeoutMs` | `FlushTimeout = TimeSpan.FromMilliseconds(x)` |
+  | `StreamPausedMaxWaitTimeMs` | `StreamPausedMaxWaitTime = TimeSpan.FromMilliseconds(x)` |
+
+  Keep `null` for the native default. Values are truncated to whole milliseconds;
+  a positive value below 1 ms becomes zero. Stream creation rejects negative
+  durations with `ArgumentOutOfRangeException`.
+
 - Batch ingest returns `long?` (or `Task<long?>`) and returns `null` for an
   empty batch. Migration: replace `== -1` and `< 0` checks with `is null`.
   Those checks still compile, but they are never true now. To pass the result
@@ -85,8 +100,8 @@
   `ArgumentException`.
 
 - Behavior change (no API change): stream creation and recovery retries now wait
-  `RecoveryBackoffMs` plus random jitter of up to the same amount, instead of a fixed
-  `RecoveryBackoffMs` interval. The wait is never shorter than `RecoveryBackoffMs`; with
+  `RecoveryBackoff` plus random jitter of up to the same amount, instead of a fixed
+  `RecoveryBackoff` interval. The wait is never shorter than `RecoveryBackoff`; with
   the default 2 s it is 2–4 s per retry. If the server rejects a stream with
   ResourceExhausted and sends a RetryInfo delay, the retry waits at least that delay,
   plus jitter. Recovery of a gRPC stream after a failure also waits once before its
