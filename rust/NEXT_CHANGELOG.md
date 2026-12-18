@@ -10,12 +10,12 @@
   the application or component that writes the data. The SDK sends it as a
   `producer/<id>` token in the `user-agent` header of every request, unary
   calls included, after the SDK prefix and before the application name. A
-  blank value means no producer id, and the last call wins. A value longer
-  than 128 bytes after trimming or with a character outside ASCII letters,
-  digits and ``!#$%&'*+-.^_`|~/`` is rejected by `build()` with
-  `ZerobusError::InvalidArgument`. If a headers provider also sends a
-  `producer/` token, the server uses the provider's token, because the provider
-  value comes first in the header
+  blank value means no producer id, and the last call wins. `build()` trims
+  the id, then fails with `ZerobusError::InvalidArgument` if it is longer than
+  128 bytes or holds a character outside ASCII letters, digits and
+  ``!#$%&'*+-.^_`|~/``. If a headers provider also sends a `producer/` token,
+  the server uses the provider's token, because the provider value comes first
+  in the header
   ([#1221](https://github.com/databricks/zerobus-sdk/issues/1221)). `build()`
   also fails if a producer id is set and the application name is not ASCII. A
   `user-agent` from a headers provider must also be ASCII. The SDK cannot check

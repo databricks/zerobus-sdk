@@ -295,7 +295,7 @@ impl ZerobusSdkBuilder {
     /// - The endpoint is not set
     /// - The workspace ID cannot be extracted from the endpoint
     /// - The `application_name` is not a valid `user-agent` header value
-    /// - The `producer_id` is longer than 128 bytes after trimming or holds a
+    /// - The `producer_id`, once trimmed, is longer than 128 bytes or holds a
     ///   character that is not allowed
     /// - A `producer_id` is set and the `application_name` or `sdk_identifier`
     ///   is not ASCII

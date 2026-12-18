@@ -24,8 +24,16 @@ import {
     RecordType,
     TableProperties,
     StreamConfigurationOptions,
+    UnaryClientOptions,
 } from '../index';
-import { OAuthToken, getToken, ZerobusSdk as WrappedZerobusSdk, ZerobusStream as WrappedZerobusStream } from '../wrapper';
+import {
+    OAuthToken,
+    getToken,
+    UnaryClient,
+    UnaryClientAuth,
+    ZerobusSdk as WrappedZerobusSdk,
+    ZerobusStream as WrappedZerobusStream,
+} from '../wrapper';
 import type { ZerobusSdkError } from '../wrapper';
 import { HeadersProvider } from '../src/headers_provider';
 import { loadDescriptorProto } from '../utils/descriptor.js';
@@ -260,7 +268,7 @@ describe('Descriptor utilities', () => {
         }
     });
 
-    it('should resolve the packed helper from CommonJS, ESM, and NodeNext', { timeout: 120_000 }, () => {
+    it('should resolve the packed helper from CommonJS, ESM, and NodeNext and type-check the unary API', { timeout: 120_000 }, () => {
         const packageRoot = path.resolve(__dirname, '..');
         const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'zerobus-package-test-'));
         const consumerRoot = path.join(temporaryRoot, 'consumer');
@@ -323,7 +331,44 @@ describe('Descriptor utilities', () => {
                 `import { loadDescriptorProto, type LoadDescriptorOptions } from '${packageSubpath}';\n` +
                     `const options: LoadDescriptorOptions = { descriptorPath: 'schema.pb', protoFileName: 'schema.proto', messageName: 'Record' };\n` +
                     `const encoded: string = loadDescriptorProto(options);\n` +
-                    `void encoded;\n`
+                    `void encoded;\n` +
+                    // Unary auth is a union: one variant compiles, none or two do not.
+                    `import type { UnaryClient, UnaryClientAuth } from '@databricks/zerobus-ingest-sdk';\n` +
+                    `const auths: UnaryClientAuth[] = [\n` +
+                    `    { oauth: { clientId: 'id', clientSecret: 'secret' } },\n` +
+                    `    { headersProvider: { getHeadersCallback: async () => [['authorization', 'Bearer t']] } },\n` +
+                    `    { personalAccessToken: 'token' },\n` +
+                    `];\n` +
+                    `// @ts-expect-error no variant\n` +
+                    `const noVariant: UnaryClientAuth = {};\n` +
+                    `// @ts-expect-error two variants\n` +
+                    `const twoVariants: UnaryClientAuth = { oauth: { clientId: 'id', clientSecret: 'secret' }, personalAccessToken: 'token' };\n` +
+                    // OAuth credentials are strings, not the native unknown.
+                    `// @ts-expect-error clientId is a string\n` +
+                    `const numericId: UnaryClientAuth = { oauth: { clientId: 42, clientSecret: 'secret' } };\n` +
+                    `// @ts-expect-error clientSecret is a string\n` +
+                    `const objectSecret: UnaryClientAuth = { oauth: { clientId: 'id', clientSecret: { value: 'secret' } } };\n` +
+                    `void auths; void noVariant; void twoVariants; void numericId; void objectSecret;\n` +
+                    // The createUnaryClient declaration takes the same union.
+                    `import { ZerobusSdk } from '@databricks/zerobus-ingest-sdk';\n` +
+                    `declare const sdk: ZerobusSdk;\n` +
+                    `const created: Promise<UnaryClient>[] = [\n` +
+                    `    sdk.createUnaryClient('c.s.t', { oauth: { clientId: 'id', clientSecret: 'secret' } }),\n` +
+                    `    sdk.createUnaryClient('c.s.t', { headersProvider: { getHeadersCallback: async () => [['authorization', 'Bearer t']] } }),\n` +
+                    `    sdk.createUnaryClient('c.s.t', { personalAccessToken: 'token' }, { recoveryRetries: 1 }),\n` +
+                    `];\n` +
+                    `// @ts-expect-error no variant\n` +
+                    `void sdk.createUnaryClient('c.s.t', {});\n` +
+                    `// @ts-expect-error two variants\n` +
+                    `void sdk.createUnaryClient('c.s.t', { oauth: { clientId: 'id', clientSecret: 'secret' }, personalAccessToken: 'token' });\n` +
+                    `void created;\n` +
+                    // Unary records are JSON: a string or an object, never a scalar.
+                    `declare const client: UnaryClient;\n` +
+                    `void client.ingestRecords([{ id: 1 }, '{"id":2}']);\n` +
+                    `// @ts-expect-error a number is not a JSON record\n` +
+                    `void client.ingestRecord(42);\n` +
+                    `// @ts-expect-error null is not a JSON record\n` +
+                    `void client.ingestRecords([null]);\n`
             );
             execFileSync(
                 process.execPath,
@@ -523,9 +568,10 @@ describe('Package entry (ESM interop)', () => {
             [
                 '--input-type=module',
                 '-e',
-                `import { ZerobusSdk, ZerobusStream, RecordType, getToken, buildVariantColumn } from ${JSON.stringify(entry)};
+                `import { ZerobusSdk, ZerobusStream, UnaryClient, RecordType, getToken, buildVariantColumn } from ${JSON.stringify(entry)};
                  if (typeof ZerobusSdk !== 'function') process.exit(1);
                  if (typeof ZerobusStream !== 'function') process.exit(1);
+                 if (typeof UnaryClient !== 'function') process.exit(1);
                  if (typeof getToken !== 'function') process.exit(1);
                  if (RecordType.Avro !== 2) process.exit(1);
                  if (typeof buildVariantColumn !== 'function') process.exit(1);`,
@@ -1518,4 +1564,651 @@ describe('Personal access token authentication (Private Preview)', () => {
             });
         });
     }
+});
+
+describe('Unary client', () => {
+    // Connections target a refused loopback port, so a call that gets past argument
+    // validation fails fast on the connection. The client is created without network
+    // I/O: the unary connection opens on the first ingest call. Every test goes
+    // through the public wrapper, which resolves headers callbacks and turns
+    // every failure into a rejection.
+    const REFUSED_ENDPOINT = 'http://127.0.0.1:1';
+    const TABLE = 'main.default.unary_unit_test';
+    const oauth: UnaryClientAuth = {
+        oauth: { clientId: 'unit-test-client-id', clientSecret: 'unit-test-client-secret' },
+    };
+    const validHeaders = (): Array<[string, string]> => [
+        ['authorization', 'Bearer unit-test-token'],
+        ['x-databricks-zerobus-table-name', TABLE],
+    ];
+    const newSdk = () => new WrappedZerobusSdk(REFUSED_ENDPOINT, REFUSED_ENDPOINT);
+
+    // A developer shell's HTTP_PROXY would otherwise send the OAuth token request to the proxy.
+    let previousNoProxy: string | undefined;
+    before(() => {
+        previousNoProxy = process.env.NO_PROXY;
+        process.env.NO_PROXY = '127.0.0.1,localhost';
+    });
+    after(() => {
+        if (previousNoProxy === undefined) {
+            delete process.env.NO_PROXY;
+        } else {
+            process.env.NO_PROXY = previousNoProxy;
+        }
+    });
+
+    async function rejectionOf(call: () => Promise<unknown>): Promise<ZerobusSdkError & { code?: string }> {
+        try {
+            await call();
+        } catch (err) {
+            assert.ok(err instanceof Error, 'expected an Error');
+            return err;
+        }
+        assert.fail('expected the call to reject');
+    }
+
+    describe('options validation', () => {
+        // napi's own integer conversions wrap silently (ToUint32), so the binding
+        // reads the numbers as f64 and range-checks them; the message names the option.
+        for (const [name, options, optionName] of [
+            ['a negative recoveryRetries (-1, napi would wrap to 4294967295)', { recoveryRetries: -1 }, 'recoveryRetries'],
+            ['a fractional recoveryRetries (1.9, napi would truncate to 1)', { recoveryRetries: 1.9 }, 'recoveryRetries'],
+            ['a recoveryRetries above u32 (4294967296)', { recoveryRetries: 4294967296 }, 'recoveryRetries'],
+            ['a negative recoveryBackoffMs', { recoveryBackoffMs: -1 }, 'recoveryBackoffMs'],
+            ['a fractional recoveryBackoffMs (0.5)', { recoveryBackoffMs: 0.5 }, 'recoveryBackoffMs'],
+            ['a recoveryBackoffMs past Number.MAX_SAFE_INTEGER', { recoveryBackoffMs: 9007199254740992 }, 'recoveryBackoffMs'],
+            ['a NaN serverLackOfAckTimeoutMs', { serverLackOfAckTimeoutMs: NaN }, 'serverLackOfAckTimeoutMs'],
+            ['an Infinity maxIngestPayloadBytes', { maxIngestPayloadBytes: Infinity }, 'maxIngestPayloadBytes'],
+        ] as const) {
+            it(`rejects ${name} without wrapping or truncating`, async () => {
+                const err = await rejectionOf(() =>
+                    newSdk().createUnaryClient(TABLE, oauth, options as UnaryClientOptions)
+                );
+                assert.match(
+                    err.message,
+                    new RegExp(`^${optionName} must be an integer between \\d+ and `)
+                );
+            });
+        }
+
+        // Boundary values of the checked ranges are accepted.
+        it('accepts boundary values without sending anything', async () => {
+            const client = await newSdk().createUnaryClient(TABLE, oauth, {
+                recovery: false,
+                recoveryRetries: 4294967295,
+                recoveryBackoffMs: 9007199254740991,
+                serverLackOfAckTimeoutMs: 1,
+                maxIngestPayloadBytes: 1,
+            });
+            assert.ok(client);
+        });
+
+        // A zero timeout would time out every attempt at once, and a zero payload
+        // limit would reject every batch, so both are rejected with the minimum named.
+        for (const [name, options] of [
+            ['a zero serverLackOfAckTimeoutMs', { serverLackOfAckTimeoutMs: 0 }],
+            ['a zero maxIngestPayloadBytes', { maxIngestPayloadBytes: 0 }],
+        ] as const) {
+            it(`rejects ${name}`, async () => {
+                const err = await rejectionOf(() =>
+                    newSdk().createUnaryClient(TABLE, oauth, options as UnaryClientOptions)
+                );
+                assert.match(err.message, / must be an integer between 1 and /);
+            });
+        }
+    });
+
+    describe('table and auth validation', () => {
+        it('rejects an empty table name', async () => {
+            const err = await rejectionOf(() => newSdk().createUnaryClient('', oauth, undefined));
+            assert.match(err.message, /^tableName must be a non-empty string$/);
+            // Raised before the core, so the core gives no verdict.
+            assert.strictEqual(err.isRetryable, undefined);
+        });
+
+        it('rejects an auth object with no variant', async () => {
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, {} as UnaryClientAuth, undefined)
+            );
+            assert.match(
+                err.message,
+                /^auth must set exactly one of oauth, headersProvider, or personalAccessToken$/
+            );
+        });
+
+        it('rejects an auth object with two variants', async () => {
+            let calls = 0;
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, {
+                    ...oauth,
+                    headersProvider: {
+                        getHeadersCallback: () => {
+                            calls += 1;
+                            return validHeaders();
+                        },
+                    },
+                } as unknown as UnaryClientAuth, undefined)
+            );
+            assert.match(
+                err.message,
+                /^auth must set exactly one of oauth, headersProvider, or personalAccessToken$/
+            );
+            // The wrapper resolves a headers callback only when it is the only variant.
+            assert.strictEqual(calls, 0);
+        });
+
+        // Auth built from config (`pat ?? null`) can hold a null sibling; the
+        // native layer would count a present null as set.
+        for (const [name, auth] of [
+            ['a null personalAccessToken next to oauth', { ...oauth, personalAccessToken: null }],
+            ['a null headersProvider next to oauth', { ...oauth, headersProvider: null }],
+        ] as const) {
+            it(`accepts ${name}`, async () => {
+                const client = await newSdk().createUnaryClient(
+                    TABLE, auth as unknown as UnaryClientAuth, undefined
+                );
+                assert.ok(client instanceof UnaryClient);
+            });
+        }
+
+        it('accepts a null oauth next to a headersProvider', async () => {
+            let calls = 0;
+            const client = await newSdk().createUnaryClient(TABLE, {
+                oauth: null,
+                headersProvider: {
+                    getHeadersCallback: () => {
+                        calls += 1;
+                        return validHeaders();
+                    },
+                },
+            } as unknown as UnaryClientAuth, undefined);
+            assert.ok(client instanceof UnaryClient);
+            assert.strictEqual(calls, 1);
+        });
+
+        it('rejects an empty oauth clientId', async () => {
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, { oauth: { clientId: '', clientSecret: 's' } }, undefined)
+            );
+            assert.match(err.message, /^auth\.oauth\.clientId must be a non-empty string$/);
+        });
+
+        it('rejects an empty oauth clientSecret', async () => {
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, { oauth: { clientId: 'id', clientSecret: '' } }, undefined)
+            );
+            assert.match(err.message, /^auth\.oauth\.clientSecret must be a non-empty string$/);
+        });
+
+        // napi's own string conversion echoes a non-string value in its error.
+        // The secret stays off the call line (see the token cases below).
+        const SECRET = 'SUPERSECRET';
+        for (const [field, credentials] of [
+            ['clientId', { clientId: { value: SECRET }, clientSecret: 's' }],
+            ['clientSecret', { clientId: 'id', clientSecret: { value: SECRET } }],
+        ] as const) {
+            it(`rejects a non-string oauth ${field} without echoing its value`, async () => {
+                const err = await rejectionOf(() =>
+                    newSdk().createUnaryClient(TABLE, { oauth: credentials } as unknown as UnaryClientAuth, undefined)
+                );
+                assert.strictEqual(err.message, `auth.oauth.${field} must be a non-empty string`);
+                assert.ok(!String(err.stack).includes(SECRET), 'error stack must not contain the value');
+            });
+        }
+
+        for (const [kind, token] of [
+            ['an empty', ''],
+            ['a space-only', ' '],
+            ['a tab, CR and LF', '\t\r\n'],
+        ] as const) {
+            it(`rejects ${kind} personal access token before connecting`, async () => {
+                const err = await rejectionOf(() =>
+                    newSdk().createUnaryClient(TABLE, { personalAccessToken: token }, undefined)
+                );
+                assert.match(err.message, /^auth\.personalAccessToken must be a non-empty string$/);
+            });
+        }
+
+        // Each entry pairs a non-string token with the text that must not leak into the error.
+        // The value stays off the call line: Node 16 puts the caller's source line at the top
+        // of a native error's stack, so a literal there would show up as source text.
+        const TOKEN = 'dapi-unit-test-token-0123456789';
+        for (const [kind, value, secret] of [
+            ['a number token', 987654321, '987654321'],
+            ['an object holding the token', { token: TOKEN }, TOKEN],
+        ] as const) {
+            it(`rejects ${kind} as a personal access token without echoing its value`, async () => {
+                const err = await rejectionOf(() =>
+                    newSdk().createUnaryClient(TABLE, { personalAccessToken: value as unknown as string }, undefined)
+                );
+                assert.strictEqual(err.code, 'StringExpected');
+                assert.match(err.message, /^auth\.personalAccessToken must be a non-empty string$/);
+                assert.ok(!err.message.includes(secret), 'error message must not contain the value');
+                assert.ok(!String(err.stack).includes(secret), 'error stack must not contain the value');
+            });
+        }
+
+        it('sends a non-empty personal access token without an OAuth token fetch', async () => {
+            // Creation sends nothing (the connection opens on the first call), and
+            // PAT mode never calls the workspace's OAuth token endpoint, so the
+            // first call fails on the gRPC connection itself.
+            const client = await newSdk().createUnaryClient(
+                TABLE,
+                { personalAccessToken: 'dapi-unit-test-token' },
+                { recovery: false }
+            );
+            const err = await rejectionOf(() => client.ingestRecords(['{"a":1}']));
+            assert.match(err.message, /InsertRecords failed/);
+            assert.doesNotMatch(err.message, /Token fetch failed/);
+        });
+
+        it('rejects headers without authorization', async () => {
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, {
+                    headersProvider: {
+                        getHeadersCallback: () => [['x-databricks-zerobus-table-name', TABLE]],
+                    },
+                }, undefined)
+            );
+            assert.match(err.message, /^Invalid headers: .*must include 'authorization' header/);
+        });
+
+        it('rejects a headers callback that throws, keeping the cause', async () => {
+            const thrown = new Error('no token');
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, {
+                    headersProvider: {
+                        getHeadersCallback: () => {
+                            throw thrown;
+                        },
+                    },
+                }, undefined)
+            );
+            assert.match(err.message, /^Headers callback failed: no token$/);
+            assert.strictEqual((err as Error & { cause?: unknown }).cause, thrown);
+            assert.strictEqual(err.isRetryable, undefined);
+        });
+
+        it('keeps the prefix and the cause for a thrown value String() cannot convert', async () => {
+            const thrown = Object.create(null);
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, {
+                    headersProvider: {
+                        getHeadersCallback: () => {
+                            throw thrown;
+                        },
+                    },
+                }, undefined)
+            );
+            assert.match(err.message, /^Headers callback failed: /);
+            assert.strictEqual((err as Error & { cause?: unknown }).cause, thrown);
+        });
+
+        it('rejects an async headers callback that rejects', async () => {
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, {
+                    headersProvider: { getHeadersCallback: async () => Promise.reject(new Error('no token')) },
+                }, undefined)
+            );
+            assert.match(err.message, /^Headers callback failed: no token$/);
+        });
+
+        // The native layer aborts the process on these, so the wrapper must reject first.
+        for (const [kind, callback] of [
+            ['a number', 5],
+            ['a string', 'x'],
+            ['an object', {}],
+        ] as const) {
+            it(`rejects a headers callback that is ${kind}`, async () => {
+                const err = await rejectionOf(() =>
+                    newSdk().createUnaryClient(TABLE, {
+                        headersProvider: { getHeadersCallback: callback as unknown as () => Array<[string, string]> },
+                    }, undefined)
+                );
+                assert.match(err.message, /^auth\.headersProvider\.getHeadersCallback must be a function$/);
+            });
+        }
+
+        // A class is a function, not an object; its static callback must still be resolved.
+        it('resolves a class provider with a static async headers callback', async () => {
+            let calls = 0;
+            class Provider {
+                static async getHeadersCallback(): Promise<Array<[string, string]>> {
+                    calls += 1;
+                    return validHeaders();
+                }
+            }
+            const client = await newSdk().createUnaryClient(TABLE, { headersProvider: Provider }, undefined);
+            assert.ok(client instanceof UnaryClient);
+            assert.strictEqual(calls, 1);
+        });
+
+        it('rejects a class provider without a static headers callback', async () => {
+            class Provider {}
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, { headersProvider: Provider } as unknown as UnaryClientAuth, undefined)
+            );
+            assert.strictEqual(err.message, 'auth.headersProvider.getHeadersCallback must be a function');
+        });
+
+        // A class as the auth object is a function too; without the guard, the
+        // native layer aborts the process on a throwing callback.
+        it('rejects a throwing headers callback on a class used as the auth object', async () => {
+            class Auth {
+                static headersProvider = {
+                    getHeadersCallback: (): Array<[string, string]> => {
+                        throw new Error('boom');
+                    },
+                };
+            }
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, Auth as unknown as UnaryClientAuth, undefined)
+            );
+            assert.match(err.message, /^Headers callback failed: boom$/);
+        });
+
+        // TS lets a variable with extra fields pass the auth union; an extra key
+        // must not skip the wrapper checks, or the native layer aborts the process.
+        it('rejects a non-function headers callback next to an extra auth property', async () => {
+            const auth = { headersProvider: { getHeadersCallback: 5 }, label: 'prod' };
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, auth as unknown as UnaryClientAuth, undefined)
+            );
+            assert.match(err.message, /^auth\.headersProvider\.getHeadersCallback must be a function$/);
+        });
+
+        it('rejects a throwing headers callback next to an extra auth property', async () => {
+            const auth = {
+                headersProvider: {
+                    getHeadersCallback: async (): Promise<Array<[string, string]>> => {
+                        throw new Error('no token');
+                    },
+                },
+                label: 'prod',
+            };
+            const err = await rejectionOf(() => newSdk().createUnaryClient(TABLE, auth, undefined));
+            assert.match(err.message, /^Headers callback failed: no token$/);
+        });
+
+        // The wrapper reads the variants by name, so auth built as a class or
+        // from a prototype keeps its variant; other getters are not read.
+        it('accepts oauth from a getter on a class instance', async () => {
+            let labelReads = 0;
+            class EnvAuth {
+                get oauth() {
+                    return oauth.oauth;
+                }
+                get label() {
+                    labelReads += 1;
+                    return 'prod';
+                }
+            }
+            const client = await newSdk().createUnaryClient(TABLE, new EnvAuth() as UnaryClientAuth, undefined);
+            assert.ok(client instanceof UnaryClient);
+            assert.strictEqual(labelReads, 0);
+        });
+
+        it('rejects an empty oauth clientId from a getter', async () => {
+            class EnvAuth {
+                get oauth() {
+                    return { clientId: '', clientSecret: 's' };
+                }
+            }
+            const err = await rejectionOf(() =>
+                newSdk().createUnaryClient(TABLE, new EnvAuth() as UnaryClientAuth, undefined)
+            );
+            assert.match(err.message, /^auth\.oauth\.clientId must be a non-empty string$/);
+        });
+
+        it('resolves a headersProvider inherited from a prototype', async () => {
+            let calls = 0;
+            const auth = Object.create({
+                headersProvider: {
+                    getHeadersCallback: () => {
+                        calls += 1;
+                        return validHeaders();
+                    },
+                },
+            });
+            const client = await newSdk().createUnaryClient(TABLE, auth as UnaryClientAuth, undefined);
+            assert.ok(client instanceof UnaryClient);
+            assert.strictEqual(calls, 1);
+        });
+
+        for (const [kind, result] of [
+            ['a non-array', { authorization: 'Bearer t' }],
+            ['a pair with a non-string name', [[42, 'Bearer t']]],
+            ['a pair with a non-string value', [['authorization', 42]]],
+            ['an entry that is not a pair', [['authorization', 'Bearer t', 'extra']]],
+            // every() skips holes, so only an index loop catches this one.
+            ['a sparse array', Object.assign(new Array(3), { 0: ['authorization', 'Bearer t'] })],
+        ] as const) {
+            it(`rejects a headers callback that returns ${kind}`, async () => {
+                const err = await rejectionOf(() =>
+                    newSdk().createUnaryClient(TABLE, {
+                        headersProvider: { getHeadersCallback: () => result as unknown as Array<[string, string]> },
+                    }, undefined)
+                );
+                assert.match(
+                    err.message,
+                    /^auth\.headersProvider\.getHeadersCallback must return an array of \[name, value\] string pairs$/
+                );
+            });
+        }
+
+        it('passes a copy of the validated headers to the native layer', async () => {
+            // A value that changes after its first read stands for a caller that
+            // changes its array after validation; a getter makes that deterministic.
+            // Without the copy, the native layer would read 42 and abort the process.
+            let reads = 0;
+            const authorization = ['authorization', ''];
+            Object.defineProperty(authorization, 1, {
+                get: () => (reads++ === 0 ? 'Bearer unit-test-token' : 42),
+            });
+            const client = await newSdk().createUnaryClient(TABLE, {
+                headersProvider: {
+                    getHeadersCallback: () =>
+                        [authorization, ['x-databricks-zerobus-table-name', TABLE]] as Array<[string, string]>,
+                },
+            }, { recovery: false });
+            assert.strictEqual(reads, 1);
+            const err = await rejectionOf(() => client.ingestRecords(['{"a":1}']));
+            // The call reached gRPC with the copied headers.
+            assert.match(err.message, /InsertRecords failed/);
+        });
+
+        it('uses the headers of an async callback for every call', async () => {
+            let calls = 0;
+            const client = await newSdk().createUnaryClient(TABLE, {
+                headersProvider: {
+                    getHeadersCallback: async () => {
+                        calls += 1;
+                        return validHeaders();
+                    },
+                },
+            }, { recovery: false });
+            assert.ok(client instanceof UnaryClient);
+            for (let i = 0; i < 2; i++) {
+                const err = await rejectionOf(() => client.ingestRecords(['{"a":1}']));
+                // No token fetch: the headers reached the gRPC call.
+                assert.match(err.message, /InsertRecords failed/);
+            }
+            assert.strictEqual(calls, 1);
+        });
+    });
+
+    describe('record conversion', () => {
+        let client: UnaryClient;
+        before(async () => {
+            client = await newSdk().createUnaryClient(TABLE, oauth, { recovery: false });
+        });
+
+        // A class whose constructor carries .encode(), the way the binding detects a
+        // protobuf message.
+        class FakeProtoMessage {
+            static encode(): { finish(): Buffer } {
+                return { finish: () => Buffer.from([0x08, 0x01]) };
+            }
+        }
+
+        for (const [method, call] of [
+            // A plain JavaScript caller can pass any value, so the casts skip the type.
+            ['ingestRecord', (record: unknown) => client.ingestRecord(record as object)],
+            ['ingestRecords', (record: unknown) => client.ingestRecords([record as object])],
+        ] as const) {
+            it(`${method} rejects a Buffer with a JSON-only message naming the method`, async () => {
+                const err = await rejectionOf(() => call(Buffer.from('{}')));
+                assert.match(err.message, new RegExp(`^${method} accepts only JSON records: a Buffer is not supported`));
+                assert.strictEqual(err.isRetryable, undefined);
+            });
+
+            it(`${method} rejects a protobuf message with a JSON-only message naming the method`, async () => {
+                const err = await rejectionOf(() => call(new FakeProtoMessage()));
+                assert.match(err.message, new RegExp(`^${method} accepts only JSON records: a protobuf message is not supported`));
+            });
+
+            it(`${method} rejects a non-JSON value`, async () => {
+                const err = await rejectionOf(() => call(42));
+                assert.match(err.message, new RegExp(`^${method} accepts only JSON records`));
+            });
+        }
+
+        for (const [method, call] of [
+            ['ingestRecord', () => client.ingestRecord(Buffer.from('{}'))],
+            ['ingestRecords', () => client.ingestRecords([Buffer.from('{}')])],
+        ] as const) {
+            it(`${method} returns a rejected Promise for a bad record instead of throwing`, async () => {
+                let pending: Promise<unknown> | undefined;
+                assert.doesNotThrow(() => {
+                    pending = call();
+                });
+                assert.ok(pending instanceof Promise);
+                await assert.rejects(pending, { message: new RegExp(`^${method} accepts only JSON records`) });
+            });
+        }
+
+        it('ingestRecords names the index of the rejected record', async () => {
+            const err = await rejectionOf(() => client.ingestRecords(['{"id":1}', Buffer.from('{}')]));
+            assert.match(err.message, /\(record 1\)$/);
+        });
+
+        it('ingestRecord sends a JSON string as-is to the server', async () => {
+            const err = await rejectionOf(() => client.ingestRecord('{"device":"sensor-1","temp":20}'));
+            // Past conversion and the core's JSON check, so this is the refused connection.
+            assert.doesNotMatch(err.message, /accepts only JSON records/);
+            assert.doesNotMatch(err.message, /not a single JSON object/);
+            assert.match(err.message, /Token fetch failed/);
+        });
+
+        it('ingestRecord accepts a plain object (JSON.stringify path)', async () => {
+            const err = await rejectionOf(() => client.ingestRecord({ device: 'sensor-1', temp: 20 }));
+            assert.doesNotMatch(err.message, /accepts only JSON records/);
+            assert.doesNotMatch(err.message, /not a single JSON object/);
+            assert.match(err.message, /Token fetch failed/);
+        });
+
+        it('ingestRecord accepts an object with a non-function constructor field', async () => {
+            // "constructor" is a plain data field here, not the protobuf marker.
+            const err = await rejectionOf(() => client.ingestRecord({ constructor: 'event', id: 1 }));
+            assert.doesNotMatch(err.message, /accepts only JSON records/);
+            assert.doesNotMatch(err.message, /type mismatch/);
+            assert.doesNotMatch(err.message, /not a single JSON object/);
+            assert.match(err.message, /Token fetch failed/);
+        });
+
+        it('ingestRecord accepts a null-prototype object', async () => {
+            const record: object = Object.assign(Object.create(null), { id: 1 });
+            const err = await rejectionOf(() => client.ingestRecord(record));
+            assert.doesNotMatch(err.message, /accepts only JSON records/);
+            assert.doesNotMatch(err.message, /type mismatch/);
+            assert.doesNotMatch(err.message, /not a single JSON object/);
+            assert.match(err.message, /Token fetch failed/);
+        });
+
+        it('ingestRecords names the method, the reason and the record for a stringify failure', async () => {
+            // JSON.stringify throws on BigInt; the JS exception must be taken
+            // and wrapped, not rethrown bare.
+            const err = await rejectionOf(() => client.ingestRecords([{}, { id: 1n }]));
+            assert.match(
+                err.message,
+                /^ingestRecords could not JSON.stringify the record: .*BigInt.*\(record 1\)$/
+            );
+        });
+
+        it('ingestRecord names the method for a circular object', async () => {
+            const record: Record<string, unknown> = { id: 1 };
+            record.self = record;
+            const err = await rejectionOf(() => client.ingestRecord(record));
+            assert.match(err.message, /^ingestRecord could not JSON.stringify the record: /);
+        });
+
+        it('ingestRecord rejects a toJSON that returns undefined with a non-empty message', async () => {
+            const err = await rejectionOf(() => client.ingestRecord({ toJSON: () => undefined }));
+            assert.match(err.message, /^ingestRecord accepts only JSON records: JSON.stringify returned undefined$/);
+        });
+
+        it('ingestRecord passes a string to the core JSON check', async () => {
+            const err = await rejectionOf(() => client.ingestRecord('[1]'));
+            assert.match(err.message, /record 0 is not a single JSON object/);
+        });
+
+        it('ingestRecords resolves an empty batch without sending anything', async () => {
+            const result = await client.ingestRecords([]);
+            assert.deepStrictEqual(result, {});
+        });
+    });
+
+    describe('ingest failures', () => {
+        it('rejects an over-limit batch before sending anything', async () => {
+            const client = await newSdk().createUnaryClient(TABLE, oauth, {
+                recovery: false,
+                maxIngestPayloadBytes: 10,
+            });
+            const err = await rejectionOf(() => client.ingestRecords(['{"a":1}', '{"a":2}']));
+            // The core checks the body size before any network I/O.
+            assert.match(err.message, /Ingest payload too large: \d+ bytes/);
+            assert.match(err.message, /after record 1 exceeds the configured limit of 10 bytes/);
+            assert.strictEqual(err.isRetryable, false);
+            assert.doesNotMatch(err.message, /ZBRETRYABLE/);
+        });
+
+        it('rejects on an unreachable server without retrying, as retryable', { timeout: 10_000 }, async () => {
+            // The headers provider skips the OAuth token endpoint, so the refusal
+            // hits the gRPC call itself. A retry would wait at least the 60 s
+            // backoff, past the test timeout.
+            const client = await newSdk().createUnaryClient(TABLE, {
+                headersProvider: { getHeadersCallback: validHeaders },
+            }, { recovery: false, recoveryBackoffMs: 60_000 });
+            for (const [prefix, call] of [
+                ['Failed to ingest records', () => client.ingestRecords(['{"a":1}'])],
+                ['Failed to ingest record', () => client.ingestRecord('{"a":1}')],
+            ] as const) {
+                const err = await rejectionOf(call);
+                assert.match(err.message, new RegExp(`^${prefix}: InsertRecords failed`));
+                // The core's gRPC code word for Unavailable; recovery: false, so one attempt.
+                assert.match(err.message, /code: 'The service is currently unavailable'/);
+                assert.match(err.message, /tcp connect error/);
+                assert.strictEqual(err.isRetryable, true);
+            }
+        });
+
+        it('rejects an invalid endpoint at create as not retryable', async () => {
+            // The SDK constructor accepts this endpoint; the core's build() rejects it.
+            const sdk = new WrappedZerobusSdk('http://bad host', REFUSED_ENDPOINT);
+            const err = await rejectionOf(() => sdk.createUnaryClient(TABLE, oauth));
+            assert.match(err.message, /^Failed to create unary client: The specified Zerobus endpoint is in invalid format/);
+            assert.strictEqual(err.isRetryable, false);
+        });
+
+        it('rejects after one attempt with recoveryRetries: 0', { timeout: 10_000 }, async () => {
+            // Recovery is on, so only the forwarded retry budget of 0 stops a
+            // retry; a lost setter would wait the 60 s backoff, past the test timeout.
+            const client = await newSdk().createUnaryClient(TABLE, {
+                headersProvider: { getHeadersCallback: validHeaders },
+            }, { recovery: true, recoveryRetries: 0, recoveryBackoffMs: 60_000 });
+            const err = await rejectionOf(() => client.ingestRecords(['{"a":1}']));
+            assert.match(err.message, /code: 'The service is currently unavailable'/);
+            assert.match(err.message, /tcp connect error/);
+        });
+    });
 });

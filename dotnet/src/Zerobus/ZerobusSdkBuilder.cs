@@ -153,7 +153,7 @@ public sealed class ZerobusSdkBuilder : IDisposable
     /// Consumes the builder — any further calls will throw <see cref="ObjectDisposedException"/>.
     /// </summary>
     /// <returns>A fully initialised <see cref="ZerobusSdk"/>.</returns>
-    /// <exception cref="ZerobusException">Thrown if the SDK cannot be initialised.</exception>
+    /// <exception cref="ZerobusException">Thrown if the SDK cannot be initialised or the native library ABI is incompatible.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the builder has already been consumed or disposed.</exception>
     public ZerobusSdk Build()
     {
