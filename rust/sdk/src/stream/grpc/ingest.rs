@@ -31,7 +31,12 @@ impl ZerobusStream {
     /// # Errors
     ///
     /// * `InvalidArgument` - If the record type doesn't match stream configuration
-    /// * `StreamClosedError` - If the stream has been closed
+    /// * `InvalidStateError` - If the caller started closing the stream
+    /// * The terminal error - If the stream failed independently of user close
+    ///
+    /// A recorded terminal error (such as `InvalidArgument`) describes the failed stream,
+    /// not this input. Don't discard the input on that basis; address the cause and
+    /// recreate the stream as appropriate.
     ///
     /// # Examples
     ///
@@ -39,13 +44,11 @@ impl ZerobusStream {
     /// # use databricks_zerobus_ingest_sdk::*;
     /// # use prost::Message;
     /// # async fn example(stream: ZerobusStream) -> Result<(), ZerobusError> {
-    /// # let my_record = vec![1, 2, 3]; // Example protobuf-encoded data
-    /// // Ingest and get offset immediately
-    /// let offset = stream.ingest_record_offset(my_record).await?;
-    ///
-    /// // Later, wait for acknowledgment
-    /// stream.wait_for_offset(offset).await?;
-    /// println!("Record at offset {} has been acknowledged", offset);
+    /// # let records = vec![vec![1, 2, 3], vec![4, 5, 6]];
+    /// for record in records {
+    ///     stream.ingest_record_offset(record).await?;
+    /// }
+    /// stream.flush().await?;
     /// # Ok(())
     /// # }
     /// ```
@@ -53,6 +56,7 @@ impl ZerobusStream {
         &self,
         payload: impl Into<PreparedInput>,
     ) -> ZerobusResult<OffsetId> {
+        self.check_open()?;
         let encoded_batch = self.prepare_record(payload)?;
         self.enqueue_prepared_batch(encoded_batch).await
     }
@@ -68,7 +72,9 @@ impl ZerobusStream {
     ///
     /// # Returns
     ///
-    /// `Some(offset_id)` for non-empty batches, or `None` if the batch is empty.
+    /// `Some(offset_id)` for non-empty batches, or `None` if the batch is empty —
+    /// but only while the stream is open. On a closed or failed stream the
+    /// closed-stream error takes precedence, so an empty batch returns an error.
     ///
     /// # Errors
     ///
@@ -77,7 +83,12 @@ impl ZerobusStream {
     ///   whole and queues no records. The message names the 0-based index of the
     ///   first record over the limit and the total size up to it; don't resend
     ///   only the records from that index on.
-    /// * `StreamClosedError` - If the stream has been closed
+    /// * `InvalidStateError` - If the caller started closing the stream
+    /// * The terminal error - If the stream failed independently of user close
+    ///
+    /// A recorded terminal error (such as `InvalidArgument`) describes the failed stream,
+    /// not this input. Don't discard the input on that basis; address the cause and
+    /// recreate the stream as appropriate.
     ///
     /// # Examples
     ///
@@ -85,14 +96,11 @@ impl ZerobusStream {
     /// # use databricks_zerobus_ingest_sdk::*;
     /// # use prost::Message;
     /// # async fn example(stream: ZerobusStream) -> Result<(), ZerobusError> {
-    /// let records = vec![vec![1, 2, 3], vec![4, 5, 6]]; // Example protobuf-encoded data
-    ///
-    /// // Ingest batch and get offset immediately
-    /// if let Some(offset) = stream.ingest_records_offset(records).await? {
-    ///     // Later, wait for batch acknowledgment
-    ///     stream.wait_for_offset(offset).await?;
-    ///     println!("Batch at offset {} has been acknowledged", offset);
+    /// # let batches = vec![vec![vec![1, 2, 3], vec![4, 5, 6]]];
+    /// for records in batches {
+    ///     stream.ingest_records_offset(records).await?;
     /// }
+    /// stream.flush().await?;
     /// # Ok(())
     /// # }
     /// ```
@@ -101,6 +109,7 @@ impl ZerobusStream {
         I: IntoIterator<Item = T>,
         T: Into<PreparedInput>,
     {
+        self.check_open()?;
         let encoded_batch = self.prepare_records(payload)?;
 
         if encoded_batch.is_empty() {
@@ -187,12 +196,20 @@ impl ZerobusStream {
     }
 
     #[allow(clippy::result_large_err)]
-    pub(crate) fn check_open(&self) -> ZerobusResult<()> {
-        if self.is_closed.load(Ordering::Relaxed) {
+    fn check_open(&self) -> ZerobusResult<()> {
+        if self.user_closed.load(Ordering::Acquire) {
+            return Err(ZerobusError::InvalidStateError("Stream is closed".into()));
+        }
+        if self.is_closed.load(Ordering::Acquire) {
             error!(table_name = %self.table_properties.table_name, "Stream closed");
-            return Err(ZerobusError::StreamClosedError(GrpcStatus::internal(
-                "Stream closed",
-            )));
+            return Err(self
+                .terminal_error
+                .get()
+                .cloned()
+                .map(Self::normalize_wait_error)
+                .unwrap_or_else(|| {
+                    ZerobusError::StreamClosedError(GrpcStatus::internal("Stream closed"))
+                }));
         }
         Ok(())
     }
@@ -301,15 +318,18 @@ impl ZerobusStream {
         let table_name = self.table_properties.table_name.as_str();
         let max_inflight_requests = self.options.max_inflight_requests;
         tokio::select! {
+            biased;
             reservation = self.landing_zone.reserve_capacity() => Ok(reservation),
+            _ = self.user_close_token.cancelled() => {
+                Err(ZerobusError::InvalidStateError("Stream is closed".into()))
+            }
             _ = self.terminal_token.cancelled() => {
                 let waited_ms = started_at.elapsed().as_millis();
                 let cause = self
-                    .server_error_rx
-                    .borrow()
-                    .as_ref()
+                    .terminal_error
+                    .get()
                     .map(ToString::to_string)
-                    .unwrap_or_else(|| "stream closed without a recorded server error".to_string());
+                    .unwrap_or_else(|| "stream closed without a recorded terminal error".to_string());
                 warn!(
                     table_name,
                     waited_ms,
@@ -317,11 +337,11 @@ impl ZerobusStream {
                     cause,
                     "Stream capacity wait cancelled by terminal shutdown"
                 );
-                Err(ZerobusError::StreamClosedError(GrpcStatus::internal(
-                    format!(
-                        "Stream for table {table_name} terminated after {waited_ms} ms while waiting for capacity (max_inflight_requests: {max_inflight_requests}; cause: {cause})"
-                    ),
-                )))
+                // A broken invariant must not panic inside an FFI/PyO3 ingest call;
+                // report closure instead.
+                Err(self.check_open().err().unwrap_or_else(|| {
+                    ZerobusError::StreamClosedError(GrpcStatus::internal("Stream closed"))
+                }))
             }
         }
     }

@@ -54,14 +54,14 @@ import (
 //   - options: Stream configuration options (nil for defaults)
 //
 // Returns an error if:
-//   - The token is empty, contains a NUL byte, or is not valid UTF-8 (non-retryable)
+//   - The token is empty or whitespace-only, contains a NUL byte, or is not
+//     valid UTF-8 (non-retryable)
 //   - The token contains a control character other than tab, such as CR or LF,
 //     or DEL: bytes that an HTTP header value cannot carry (non-retryable; the
 //     token is not sent)
 //   - Invalid table name format
 //   - The token is rejected, expired, or revoked (non-retryable). The SDK does
-//     not trim the token, so a whitespace-only token is sent to the server,
-//     which rejects it.
+//     not trim the token it sends.
 //   - Insufficient permissions
 //   - Network connectivity issues
 //

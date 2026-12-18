@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "databricks-zerobus-ingest-sdk"
-version = "3.3.0"
+version = "3.4.0"
 dependencies = [
  "apache-avro",
  "arrow-array",
@@ -554,6 +554,7 @@ dependencies = [
  "bytes",
  "futures",
  "http-body",
+ "httpdate",
  "hyper-http-proxy",
  "hyper-rustls",
  "hyper-util",

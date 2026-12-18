@@ -944,6 +944,68 @@ mod failure_tests {
     }
 
     #[tokio::test]
+    async fn test_retryable_terminal_cause_is_preserved_by_mux(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (mock_server, server_url) = start_mock_server().await?;
+        let gate = Arc::new(MockResponseGate::new());
+        mock_server
+            .inject_responses(
+                TABLE_FAIL,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "retryable-lane".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::GatedError {
+                        status: tonic::Status::unavailable("mux transport unavailable"),
+                        gate: Arc::clone(&gate),
+                        sent: Arc::new(tokio::sync::Notify::new()),
+                    },
+                ],
+            )
+            .await;
+        mock_server
+            .inject_responses(
+                TABLE_OK,
+                vec![MockResponse::CreateStream {
+                    stream_id: "healthy-lane".to_string(),
+                    delay_ms: 0,
+                }],
+            )
+            .await;
+        let sdk = create_test_sdk(&server_url).await?;
+        let failed = create_test_stream(&sdk, TABLE_FAIL, default_options()).await?;
+        let healthy = create_test_stream(&sdk, TABLE_OK, default_options()).await?;
+        let mut mux = MultiplexedStream::new(vec![failed, healthy]);
+        mux.ingest_record(b"queued".to_vec()).await?;
+        {
+            let flush = mux.flush();
+            tokio::pin!(flush);
+            assert!(matches!(poll!(&mut flush), Poll::Pending));
+            gate.release();
+            let error = tokio::time::timeout(Duration::from_secs(5), &mut flush)
+                .await?
+                .unwrap_err();
+            assert!(error.is_retryable());
+            assert!(matches!(error, ZerobusError::StreamClosedError(status)
+            if status.code() == GrpcCode::Unavailable && status.message() == "mux transport unavailable"));
+        }
+        let errors = [
+            mux.ingest_record(b"later".to_vec()).await.unwrap_err(),
+            mux.ingest_records(vec![b"later".to_vec()])
+                .await
+                .unwrap_err(),
+        ];
+        for error in errors {
+            assert!(error.is_retryable());
+            assert!(matches!(error, ZerobusError::StreamClosedError(status)
+                if status.code() == GrpcCode::Unavailable && status.message() == "mux transport unavailable"));
+        }
+        let _ = mux.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_flush_error_on_closed_substream_poisons_mux(
     ) -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
@@ -1253,6 +1315,19 @@ mod failure_tests {
             matches!(&close_error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::PermissionDenied),
             "Expected PermissionDenied to beat the healthy lane timeout, got {close_error:?}"
         );
+
+        for error in [
+            mux.ingest_record(b"after close".to_vec())
+                .await
+                .unwrap_err(),
+            mux.ingest_records(vec![b"after close".to_vec()])
+                .await
+                .unwrap_err(),
+            mux.ingest_records(Vec::<Vec<u8>>::new()).await.unwrap_err(),
+        ] {
+            assert!(!error.is_retryable());
+            assert!(matches!(error, ZerobusError::InvalidStateError(_)));
+        }
 
         let mut unacked: Vec<_> = mux
             .get_unacked_records()

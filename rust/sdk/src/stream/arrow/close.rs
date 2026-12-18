@@ -39,6 +39,7 @@ impl CloseState {
 #[derive(Clone)]
 pub(super) struct CloseCoordinator {
     state_tx: watch::Sender<CloseState>,
+    outcome_tx: watch::Sender<Option<ZerobusResult<()>>>,
     ack_state: Arc<StdMutex<CloseAckState>>,
 }
 
@@ -52,8 +53,10 @@ struct CloseAckState {
 impl CloseCoordinator {
     pub(super) fn new() -> Self {
         let (state_tx, _state_rx) = watch::channel(CloseState::Open);
+        let (outcome_tx, _) = watch::channel(None);
         Self {
             state_tx,
+            outcome_tx,
             ack_state: Arc::new(StdMutex::new(CloseAckState::default())),
         }
     }
@@ -64,6 +67,24 @@ impl CloseCoordinator {
 
     pub(super) fn subscribe(&self) -> watch::Receiver<CloseState> {
         self.state_tx.subscribe()
+    }
+
+    pub(super) fn subscribe_outcome(&self) -> watch::Receiver<Option<ZerobusResult<()>>> {
+        self.outcome_tx.subscribe()
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn publish_outcome(&self, mut outcome: ZerobusResult<()>) -> ZerobusResult<()> {
+        self.outcome_tx.send_if_modified(|stored| {
+            if let Some(existing) = stored {
+                outcome = existing.clone();
+                false
+            } else {
+                *stored = Some(outcome.clone());
+                true
+            }
+        });
+        outcome
     }
 
     pub(super) fn has_started(&self) -> bool {
@@ -204,6 +225,7 @@ impl CloseFinalizer {
             *self.batch_tx.lock().await = None;
         }
 
+        let outcome = self.close.publish_outcome(outcome);
         self.server_error_tx
             .send_replace(outcome.as_ref().err().cloned());
 
@@ -279,6 +301,26 @@ mod tests {
         close.publish(request(Some(9)));
 
         assert_eq!(close.request(), Some(first));
+    }
+
+    #[test]
+    fn first_terminal_outcome_is_sticky() {
+        let close = CloseCoordinator::new();
+        let mut rx = close.subscribe_outcome();
+        let first = close.publish_outcome(Err(ZerobusError::InvalidArgument("first".into())));
+        assert!(matches!(first, Err(ZerobusError::InvalidArgument(message)) if message == "first"));
+        assert!(rx.has_changed().unwrap());
+        assert!(
+            matches!(&*rx.borrow_and_update(), Some(Err(ZerobusError::InvalidArgument(message))) if message == "first")
+        );
+        let second = close.publish_outcome(Err(ZerobusError::InvalidStateError("second".into())));
+        assert!(
+            matches!(second, Err(ZerobusError::InvalidArgument(message)) if message == "first")
+        );
+        assert!(!rx.has_changed().unwrap());
+        assert!(
+            matches!(&*rx.borrow(), Some(Err(ZerobusError::InvalidArgument(message))) if message == "first")
+        );
     }
 
     #[test]

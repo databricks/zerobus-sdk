@@ -15,6 +15,7 @@ pub(super) struct MuxCore<S: MuxLane> {
     streams: Vec<S>,
     round_robin_counter: AtomicUsize,
     is_closed: AtomicBool,
+    user_closed: AtomicBool,
     closed_token: CancellationToken,
     failure: OnceLock<ZerobusError>,
     // Cache completed pre-close work so cancelled teardown can resume.
@@ -38,6 +39,7 @@ impl<S: MuxLane> MuxCore<S> {
             streams,
             round_robin_counter: AtomicUsize::new(0),
             is_closed: AtomicBool::new(false),
+            user_closed: AtomicBool::new(false),
             closed_token: CancellationToken::new(),
             failure: OnceLock::new(),
             close_flush_result: None,
@@ -46,6 +48,12 @@ impl<S: MuxLane> MuxCore<S> {
 
     #[allow(clippy::result_large_err)]
     pub(super) fn check_closed(&self) -> ZerobusResult<()> {
+        if self.user_closed.load(Ordering::Acquire) {
+            return Err(ZerobusError::InvalidStateError(format!(
+                "{} is closed",
+                S::STREAM_NAME
+            )));
+        }
         if let Some(error) = self.failure.get() {
             return Err(error.clone());
         }
@@ -131,6 +139,9 @@ impl<S: MuxLane> MuxCore<S> {
             result = tokio::time::timeout(CAPACITY_WAIT_TIMEOUT, wait_for_reservation) => result,
             _ = self.closed_token.cancelled() => {
                 let waited_ms = started_at.elapsed().as_millis();
+                if self.user_closed.load(Ordering::Acquire) {
+                    return Err(ZerobusError::InvalidStateError(format!("{} is closed", S::STREAM_NAME)));
+                }
                 if let Some(failure) = self.failure.get() {
                     return Err(failure.clone());
                 }
@@ -290,6 +301,7 @@ impl<S: MuxLane> MuxCore<S> {
     pub(super) async fn close(&mut self) -> ZerobusResult<()> {
         info!("Closing {}", S::STREAM_NAME);
 
+        self.user_closed.store(true, Ordering::Release);
         self.is_closed.store(true, Ordering::Relaxed);
         self.closed_token.cancel();
 

@@ -87,6 +87,21 @@ impl HeadersProvider for BinaryHeadersProvider {
     }
 }
 
+/// A headers provider with no `authorization` header, only a table-name header whose
+/// value differs from the builder's table, so the wire test can tell forwarding from
+/// replacement.
+pub struct TableNameOnlyHeadersProvider(pub &'static str);
+
+#[async_trait]
+impl HeadersProvider for TableNameOnlyHeadersProvider {
+    async fn get_headers(&self) -> ZerobusResult<HashMap<&'static str, String>> {
+        Ok(HashMap::from([(
+            "x-databricks-zerobus-table-name",
+            self.0.to_string(),
+        )]))
+    }
+}
+
 /// A headers provider that counts header fetches and `invalidate()` calls, for asserting
 /// credential re-mint behavior on auth failures.
 #[derive(Default)]

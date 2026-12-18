@@ -35,6 +35,8 @@ impl ZerobusStream {
     /// Supervisor shutdown waits up to one second, then at most 100 ms after abort.
     /// Callback draining uses `callback_max_wait_time_ms` (`None` waits indefinitely).
     /// These waits are separate from the flush timeout.
+    /// If cancelled during flush, the supervisor may remain active but ingests return
+    /// `InvalidStateError`; call `close()` again to finish teardown.
     ///
     /// On a standard stream, if records are still unacknowledged after the flush, the SDK
     /// also reads late acknowledgments from the server for up to 500 ms. This read removes
@@ -68,6 +70,8 @@ impl ZerobusStream {
     /// # }
     /// ```
     pub async fn close(&mut self) -> ZerobusResult<()> {
+        self.user_closed.store(true, Ordering::Release);
+        self.user_close_token.cancel();
         if self.is_closed.load(Ordering::Relaxed) {
             // An earlier close() already shut the supervisor down: report nothing again.
             if self.supervisor_shutdown_result.is_some() {
@@ -88,7 +92,7 @@ impl ZerobusStream {
             error!("Stream ID is None during closing");
         }
         let flush_result = self.flush().await;
-        self.is_closed.store(true, Ordering::Relaxed);
+        self.is_closed.store(true, Ordering::Release);
         self.terminal_token.cancel();
         let _ = self.shutdown_supervisor().await;
         self.shutdown_callbacks().await;
@@ -223,15 +227,230 @@ mod tests {
             _logical_last_received_offset_id_rx: ack_rx,
             failed_records: Arc::new(RwLock::new(Vec::new())),
             is_closed: Arc::new(AtomicBool::new(false)),
+            user_closed: AtomicBool::new(false),
+            user_close_token: CancellationToken::new(),
             sync_mutex: Arc::new(Mutex::new(())),
             terminal_token: CancellationToken::new(),
             server_error_rx: error_rx,
+            terminal_error: Arc::new(std::sync::OnceLock::new()),
             cancellation_token: CancellationToken::new(),
             callback_handler_task: callback,
             callback_cancellation_token: CancellationToken::new(),
             dynamic_message_descriptor: None,
         };
         (stream, error_tx)
+    }
+
+    #[tokio::test]
+    async fn ingest_after_user_close_is_not_retryable() {
+        let (mut stream, _) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        stream.close().await.unwrap();
+
+        let single = stream
+            .ingest_record_offset(b"record".to_vec())
+            .await
+            .unwrap_err();
+        let batch = stream
+            .ingest_records_offset(vec![b"record".to_vec()])
+            .await
+            .unwrap_err();
+        let empty = stream
+            .ingest_records_offset(Vec::<Vec<u8>>::new())
+            .await
+            .unwrap_err();
+        for error in [single, batch, empty] {
+            assert!(
+                matches!(&error, ZerobusError::InvalidStateError(message) if message == "Stream is closed")
+            );
+            assert!(!error.is_retryable());
+        }
+    }
+
+    #[tokio::test]
+    async fn ingest_after_close_cancelled_during_flush_is_not_retryable() {
+        let (mut stream, _) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        // Leave a free capacity slot. With `biased` reserve_capacity, a free slot
+        // admits a late ingest, so if the user_closed-before-flush ordering
+        // regressed, the ingest below would succeed and unwrap_err() would fail,
+        // catching the regression. A full zone would instead reject the late
+        // ingest on capacity regardless, hiding it.
+        stream.landing_zone = Arc::new(LandingZone::new(2));
+        stream
+            .ingest_record_offset(b"first".to_vec())
+            .await
+            .unwrap();
+
+        // close() stores user_closed before flushing; cancel inside the 1 s
+        // flush, before is_closed is set.
+        let closed = tokio::time::timeout(Duration::from_millis(100), stream.close()).await;
+        assert!(
+            closed.is_err(),
+            "close must still be flushing when cancelled"
+        );
+        assert!(!stream.is_closed());
+
+        let error = stream
+            .ingest_record_offset(b"record".to_vec())
+            .await
+            .unwrap_err();
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(&error, ZerobusError::InvalidStateError(message) if message == "Stream is closed")
+        );
+    }
+
+    #[tokio::test]
+    async fn ingest_after_terminal_failure_preserves_status() {
+        for (status, retryable) in [
+            (GrpcStatus::unavailable("connection lost"), true),
+            (GrpcStatus::permission_denied("access denied"), false),
+        ] {
+            let (mut stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+            let expected_code = status.code();
+            let expected_message = status.message().to_string();
+            stream
+                .terminal_error
+                .set(ZerobusError::StreamClosedError(status.clone()))
+                .unwrap();
+            stream.is_closed.store(true, Ordering::Release);
+            error_tx
+                .send(Some(ZerobusError::StreamClosedError(status)))
+                .unwrap();
+            stream.terminal_token.cancel();
+            let single = stream
+                .ingest_record_offset(b"record".to_vec())
+                .await
+                .unwrap_err();
+            let batch = stream
+                .ingest_records_offset(vec![b"record".to_vec()])
+                .await
+                .unwrap_err();
+            error_tx
+                .send(Some(ZerobusError::StreamClosedError(GrpcStatus::internal(
+                    "late update",
+                ))))
+                .unwrap();
+            let after_update = stream
+                .ingest_record_offset(b"record".to_vec())
+                .await
+                .unwrap_err();
+            for error in [single, batch, after_update] {
+                assert_eq!(error.is_retryable(), retryable);
+                assert!(
+                    matches!(error, ZerobusError::StreamClosedError(status) if status.code() == expected_code && status.message() == expected_message)
+                );
+            }
+            stream.close().await.unwrap();
+            let error = stream
+                .ingest_record_offset(b"record".to_vec())
+                .await
+                .unwrap_err();
+            assert!(!error.is_retryable());
+            assert!(
+                matches!(error, ZerobusError::InvalidStateError(message) if message == "Stream is closed")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ingest_without_terminal_cause_stays_retryable() {
+        let (stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        error_tx.send(Some(connection_lost())).unwrap();
+        stream.is_closed.store(true, Ordering::Release);
+        stream.terminal_token.cancel();
+        let error = stream
+            .ingest_record_offset(b"record".to_vec())
+            .await
+            .unwrap_err();
+        assert!(error.is_retryable());
+        assert!(
+            matches!(error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::Internal && status.message() == "Stream closed")
+        );
+    }
+
+    #[tokio::test]
+    async fn mux_clean_shutdown_does_not_promote_transient_error() {
+        use crate::multiplexed_stream::lane::MuxLane;
+
+        let (mut stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        error_tx.send(Some(connection_lost())).unwrap();
+        stream.signal_shutdown();
+        assert!(stream.terminal_cause().await.is_none());
+        assert!(stream.close_after_flush().await.is_none());
+        let error = stream
+            .ingest_record_offset(b"record".to_vec())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ZerobusError::StreamClosedError(status) if status.code() == GrpcCode::Internal && status.message() == "Stream closed")
+        );
+    }
+
+    #[tokio::test]
+    async fn capacity_wait_preserves_terminal_cause() {
+        let (stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        stream
+            .ingest_record_offset(b"first".to_vec())
+            .await
+            .unwrap();
+        let ingest = stream.ingest_record_offset(b"blocked".to_vec());
+        tokio::pin!(ingest);
+        assert!(futures::poll!(&mut ingest).is_pending());
+        let error = ZerobusError::StreamClosedError(GrpcStatus::permission_denied("denied"));
+        stream.terminal_error.set(error.clone()).unwrap();
+        stream.is_closed.store(true, Ordering::Release);
+        error_tx.send(Some(error)).unwrap();
+        stream.terminal_token.cancel();
+        let error = ingest.await.unwrap_err();
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(error, ZerobusError::StreamClosedError(status) if status.message() == "denied")
+        );
+    }
+
+    #[tokio::test]
+    async fn capacity_wait_stops_when_user_close_starts() {
+        let (stream, _) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        stream
+            .ingest_record_offset(b"first".to_vec())
+            .await
+            .unwrap();
+        let ingest = stream.ingest_record_offset(b"blocked".to_vec());
+        tokio::pin!(ingest);
+        assert!(futures::poll!(&mut ingest).is_pending());
+        stream.user_closed.store(true, Ordering::Release);
+        stream.user_close_token.cancel();
+        let error = ingest.await.unwrap_err();
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(error, ZerobusError::InvalidStateError(message) if message == "Stream is closed")
+        );
+    }
+
+    #[tokio::test]
+    async fn enqueue_observes_terminal_cause_before_token_cancellation() {
+        let (stream, _) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        let reservation = stream.reserve_capacity().await.unwrap();
+        stream
+            .terminal_error
+            .set(ZerobusError::StreamClosedError(
+                GrpcStatus::permission_denied("denied"),
+            ))
+            .unwrap();
+        stream.is_closed.store(true, Ordering::Release);
+        assert!(!stream.terminal_token.is_cancelled());
+        let batch = crate::EncodedBatch::Proto(vec![b"record".to_vec()].into());
+        let error = tokio::time::timeout(
+            Duration::from_secs(1),
+            stream.enqueue_reserved_admitted(batch, reservation, || Ok(())),
+        )
+        .await
+        .expect("enqueue must not wait for terminal cancellation")
+        .unwrap_err();
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(error, ZerobusError::StreamClosedError(status) if status.message() == "denied")
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -288,12 +507,14 @@ mod tests {
         let cancelled = stream.cancellation_token.clone();
         let terminal = stream.terminal_token.clone();
         let closed = Arc::clone(&stream.is_closed);
+        let terminal_error = Arc::clone(&stream.terminal_error);
         // Publish the terminal failure during close, after its all-acked flush.
         stream.supervisor_task = tokio::spawn(async move {
             cancelled.cancelled().await;
             let error =
                 ZerobusError::StreamClosedError(GrpcStatus::permission_denied("terminal close"));
-            closed.store(true, Ordering::Relaxed);
+            terminal_error.set(error.clone()).unwrap();
+            closed.store(true, Ordering::Release);
             error_tx.send(Some(error.clone())).unwrap();
             terminal.cancel();
             Err(error)
@@ -322,8 +543,10 @@ mod tests {
         stream: &ZerobusStream,
         error_tx: &watch::Sender<Option<ZerobusError>>,
     ) {
-        stream.is_closed.store(true, Ordering::Relaxed);
-        error_tx.send(Some(connection_lost())).unwrap();
+        let error = connection_lost();
+        stream.terminal_error.set(error.clone()).unwrap();
+        stream.is_closed.store(true, Ordering::Release);
+        error_tx.send(Some(error)).unwrap();
         stream.terminal_token.cancel();
     }
 
@@ -370,8 +593,9 @@ mod tests {
             .await
             .unwrap();
         let terminal = stream.terminal_token.clone();
-        // fail_stream sets the closed flag before it publishes its error.
-        stream.is_closed.store(true, Ordering::Relaxed);
+        // fail_stream publishes the terminal cause before the flag and watch update.
+        stream.terminal_error.set(connection_lost()).unwrap();
+        stream.is_closed.store(true, Ordering::Release);
         let close = stream.close();
         tokio::pin!(close);
         assert!(tokio::time::timeout(Duration::from_millis(20), &mut close)
@@ -404,6 +628,84 @@ mod tests {
         for _ in 0..2 {
             stream.close().await.unwrap();
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn published_error_waits_for_the_failure_to_publish_its_error() {
+        let (stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        // An open stream has no published cause (returns without awaiting the token).
+        assert!(stream.published_error().await.is_none());
+
+        // fail_stream sets is_closed before it publishes the error and cancels the token, so
+        // published_error() must wait for the token rather than read a stale/None value early.
+        stream.is_closed.store(true, Ordering::Relaxed);
+        let published = stream.published_error();
+        tokio::pin!(published);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut published)
+                .await
+                .is_err()
+        );
+
+        error_tx
+            .send(Some(ZerobusError::InvalidArgument("bad record".into())))
+            .unwrap();
+        stream.terminal_token.cancel();
+
+        let cause = published
+            .await
+            .expect("the terminal cause once the token is cancelled");
+        assert!(matches!(&cause, ZerobusError::InvalidArgument(msg) if msg == "bad record"));
+        assert!(!cause.is_retryable());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn flush_waits_for_the_failure_to_publish_its_error() {
+        let (stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        stream
+            .ingest_record_offset(b"unacked".to_vec())
+            .await
+            .unwrap();
+        // fail_stream sets the closed flag before it publishes its error.
+        stream.is_closed.store(true, Ordering::Relaxed);
+        let flush = stream.flush();
+        tokio::pin!(flush);
+        assert!(tokio::time::timeout(Duration::from_millis(20), &mut flush)
+            .await
+            .is_err());
+        error_tx
+            .send(Some(ZerobusError::InvalidArgument("bad record".into())))
+            .unwrap();
+        stream.terminal_token.cancel();
+        assert!(matches!(flush.await, Err(ZerobusError::InvalidArgument(_))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn flush_returns_the_terminal_cause_not_a_stale_recovery_error() {
+        let (stream, error_tx) = test_stream(tokio::spawn(async { Ok(()) }), None);
+        stream
+            .ingest_record_offset(b"unacked".to_vec())
+            .await
+            .unwrap();
+        // A transient error from a recovery attempt is still in the watch when the stream
+        // then fails terminally. flush() must wait for and return the terminal cause, not the
+        // stale retryable one it would read without the wait.
+        error_tx
+            .send(Some(ZerobusError::StreamClosedError(
+                GrpcStatus::unavailable("recovering"),
+            )))
+            .unwrap();
+        stream.is_closed.store(true, Ordering::Relaxed);
+        let flush = stream.flush();
+        tokio::pin!(flush);
+        assert!(tokio::time::timeout(Duration::from_millis(20), &mut flush)
+            .await
+            .is_err());
+        error_tx
+            .send(Some(ZerobusError::InvalidArgument("bad record".into())))
+            .unwrap();
+        stream.terminal_token.cancel();
+        assert!(matches!(flush.await, Err(ZerobusError::InvalidArgument(_))));
     }
 
     #[tokio::test(start_paused = true)]

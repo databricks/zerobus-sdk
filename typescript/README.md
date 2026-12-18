@@ -11,6 +11,8 @@ The Databricks Zerobus Ingest SDK for TypeScript provides a high-performance cli
   - [Choose Your Serialization Format](#choose-your-serialization-format)
   - [Option 1: Using JSON (Quick Start)](#option-1-using-json-quick-start)
   - [Option 2: Using Protocol Buffers (Default, Recommended)](#option-2-using-protocol-buffers-default-recommended)
+  - [Option 3: Using Avro (Beta)](#option-3-using-avro-beta)
+  - [Option 4: Using Arrow Flight](#option-4-using-arrow-flight)
 - [Usage Examples](#usage-examples)
 - [Authentication](#authentication)
 - [Configuration](#configuration)
@@ -31,8 +33,9 @@ The Databricks Zerobus Ingest SDK for TypeScript provides a high-performance cli
 - **Multiple serialization formats**: Support for JSON, Protocol Buffers, Avro *(Beta)*, and Arrow Flight ingestion with ZSTD compression by default (LZ4 or none optional)
 - **Type widening**: Accept high-level types (plain objects, protobuf messages) or low-level types (strings, buffers) - automatically handles serialization
 - **Batch ingestion**: Ingest multiple records with a single acknowledgment for higher throughput
+- **Unary ingestion**: For sparse traffic, send a JSON batch in one request with `createUnaryClient()`, without opening a stream. See [Unary Ingestion](#unary-ingestion)
 - **OAuth 2.0 authentication**: Secure authentication with client credentials
-- **Personal access token authentication** *(Private Preview)*: Authenticate with a Databricks personal access token via `createStreamWithPersonalAccessToken()`; requires server-side enablement and is not available for Arrow Flight streams yet. See [Personal access token](#personal-access-token-private-preview)
+- **Personal access token authentication** *(Private Preview)*: Authenticate with a Databricks personal access token via `createStreamWithPersonalAccessToken()` or `createUnaryClient()` with `auth.personalAccessToken` (see [UnaryClientAuth](#unaryclientauth)); requires server-side enablement and is not available for Arrow Flight streams yet. See [Personal access token](#personal-access-token-private-preview)
 - **TypeScript support**: Full type definitions for excellent IDE support
 - **Cross-platform**: Supports Linux, macOS, and Windows
 
@@ -45,7 +48,7 @@ The Databricks Zerobus Ingest SDK for TypeScript provides a high-performance cli
 
 ### Source Build Requirements
 
-- **Rust toolchain**: 1.70 or higher - [Install Rust](https://rustup.rs/)
+- **Rust toolchain**: 1.70 or higher (1.88 or higher for the Avro and VARIANT features) - [Install Rust](https://rustup.rs/)
 - **Cargo**: Included with Rust
 - Platform C/C++ build tools
 
@@ -526,6 +529,83 @@ a `number` selects `int` and a `BigInt` selects `long`; a same-type union such a
 `["float","double"]` takes the wrapped form `{ double: 1.5 }`. See the
 [Avro examples](examples/avro/README.md) for the full set of conventions.
 
+### Option 4: Using Arrow Flight
+
+`createArrowStream` accepts a table name and exactly one of these schema inputs:
+
+- `schemaFields`: an array of fields using `ArrowDataType` values for scalar types.
+  An unknown `dataType` is rejected.
+- `arrowSchema`: an `apache-arrow` `Schema`, including nested types. Install the optional
+  peer with `npm install apache-arrow` to use this input.
+- `schemaIpc`: a `Buffer` containing a schema-only Arrow IPC stream. No Arrow peer
+  is needed to pass already-serialized IPC bytes.
+
+For TypeScript annotations, use `ArrowTableProperties` with `schemaFields`, or
+`ArrowSchemaTableProperties` with exactly one of `arrowSchema` and `schemaIpc`.
+
+Use the same schema to construct every batch, and pass its IPC stream bytes to
+`ingestBatch`. The SDK requires the batch and stream schemas to be equal, including
+names, nullability, and metadata. The wrapper does not change the schema. See the
+[runnable nested example](examples/arrow/nested.ts) for struct, list, and map batches.
+
+The [type mappings](../README.md#type-mappings) table lists the canonical Arrow type for
+each Delta type. For compatibility with the target table:
+
+- Field order and nullability must match at every level. Apache Arrow JS `Field`
+  defaults to non-nullable, so pass `true` explicitly where the table is nullable.
+- A missing nullable top-level column is filled with nulls; missing nested fields are
+  rejected. Each list's child field must be named `item`.
+- Maps must have `keysSorted: false` and a non-nullable entries struct with a
+  non-nullable key and the table's value nullability. Map entry and key/value field
+  names can differ from the `entries`, `keys` and `values` names in that table.
+- The server also accepts `Utf8` for `LargeUtf8` and `Binary` for `LargeBinary` fields,
+  including VARIANT children, and converts them. Extra field
+  metadata is rejected except `ARROW:extension:name` and `ARROW:extension:metadata`,
+  such as the `arrow.parquet.variant` extension marker.
+
+A Delta `VARIANT` has the Arrow shape `Struct<metadata: Binary, value: Binary>` in that
+order, with non-nullable children. The enclosing field can be nullable when the table
+allows it. `buildVariantColumn` encodes an array of JSON texts into that column in one
+native call, and `variantStructType` returns the exact `Struct` type for the schema field:
+
+```typescript
+import * as arrow from 'apache-arrow';
+import { buildVariantColumn, variantStructType } from '@databricks/zerobus-ingest-sdk';
+
+const device = arrow.vectorFromArray(['s1', 's2', 's3'], new arrow.Utf8());
+const schema = new arrow.Schema([
+  new arrow.Field('device', new arrow.Utf8(), true),
+  // Cast to your apache-arrow types; the SDK's declarations cannot name them for you.
+  new arrow.Field('event', variantStructType(arrow) as unknown as arrow.Struct, true),
+]);
+
+// Pass your apache-arrow module so the column combines with your own makeData/RecordBatch.
+const event = buildVariantColumn(['{"order":{"id":42,"total":4.5}}', null, 'null'], arrow);
+const data = arrow.makeData({
+  type: new arrow.Struct(schema.fields),
+  length: 3,
+  children: [device.data[0], event.data[0] as unknown as arrow.Data],
+});
+```
+
+Each entry is JSON text (as produced by `JSON.stringify`) or null/undefined for a SQL
+NULL; a variant null is the JSON text `null` (the JS string `'null'`). Invalid JSON throws an error naming the
+row index. Numbers follow parquet-variant: integers take the narrowest of i8/i16/i32/i64
+that fits, any fraction or exponent becomes a double — never a decimal, unlike Databricks
+SQL `parse_json` — integers outside the signed 64-bit range become doubles, and duplicate
+JSON object keys are last-wins.
+
+The call runs synchronously on the JS thread: roughly 2.4 µs per row for small objects
+and 49 µs per row for 2.5 KB objects. Both helpers require your apache-arrow module as
+`arrowModule`: the column must come from the same module copy as the `makeData` and
+`RecordBatch` it goes into. A column from a different copy (an ESM import is separate from
+a CommonJS `require`) produces a malformed batch IPC, which the server reports as arrow-rs
+"refers to node not found in schema".
+
+These helpers are built with the `variant` Cargo feature. Published binaries and
+`npm run build:all` include it; enable it in a source build with `npm run build:variant`.
+See the [variant example](examples/arrow/variant.ts).
+
 ## Usage Examples
 
 The source repository contains complete, runnable examples in `examples/`.
@@ -547,6 +627,7 @@ export ZEROBUS_TABLE_NAME="main.default.air_quality"
 # Run JSON examples
 npm run example:json:single
 npm run example:json:batch
+npm run example:json:unary
 
 # Personal access token example (Private Preview); reads DATABRICKS_TOKEN instead of the client ID and secret
 export DATABRICKS_TOKEN="your-personal-access-token"
@@ -619,6 +700,52 @@ if (offsetId !== null) {
 **Examples:**
 See `examples/json/batch.ts` and `examples/proto/batch.ts` for batch ingestion examples.
 
+### Unary Ingestion
+
+For sparse traffic, use a unary client to send each batch in one request and resolve
+once the batch is durable, without opening a stream. Use a stream for continuous or
+high-volume ingestion: a unary call waits for the server, so a loop of unary calls sends
+one batch per round trip. Don't send one record per call when you have more; collect the
+records you have and send them in one `ingestRecords()` call.
+
+```typescript
+import { UnaryClientAuth } from '@databricks/zerobus-ingest-sdk';
+
+const auth: UnaryClientAuth = {
+  oauth: { clientId, clientSecret }
+};
+// Create the client once per table and reuse it. Nothing is sent until the
+// first call; there is no flush() and no close().
+const client = await sdk.createUnaryClient(tableName, auth);
+
+// One call for the whole batch; it resolves once all records are durable.
+await client.ingestRecords([
+  { device_name: 'sensor-001', temp: 22, humidity: 65 },
+  { device_name: 'sensor-002', temp: 23, humidity: 67 }
+]);
+```
+
+**Semantics:**
+- One request per batch; it resolves when the batch is durable
+- All-or-nothing: one invalid record rejects the whole batch
+- An empty batch resolves at once without sending anything
+- Each record must be one JSON object: a plain object (auto-stringified) or a JSON object
+  string; an array or a scalar such as `'42'` rejects the batch, and Buffers and protobuf
+  messages are rejected
+- Every failure is a rejection, a bad record included; the methods never throw at the
+  call site
+- With retries on (the default), a retried batch can be written more than once if an
+  earlier attempt reached the server (at-least-once); set `recovery: false` to never
+  write a batch twice
+- All unary clients of one SDK share one connection, which opens on the first call. It
+  is separate from streams; `connectionPerStream` does not change it
+- No offsets and no client-side buffering; each call is independent
+- With the default options, one call can take up to about 316 s before it rejects: 5
+  attempts of up to 60 s each, plus 4 waits of up to 4 s each. A server retry hint makes
+  the waits longer. Set an outer timeout above that, or lower the options
+
+See `examples/json/unary.ts` for a complete example.
+
 ## Authentication
 
 By default, the SDK uses OAuth 2.0 Client Credentials for authentication:
@@ -647,7 +774,7 @@ The SDK automatically fetches access tokens and includes these headers:
 > enablement and the `pat-auth` Cargo feature. Published npm binaries and
 > `npm run build:all` include it. A source build can enable it with
 > `npm run build -- --features pat-auth`; the default `npm run build` leaves it off
-> and the method reports that the feature is required.
+> and both PAT entry points report that the feature is required.
 
 Use `createStreamWithPersonalAccessToken()` to authenticate with a Databricks personal
 access token (PAT). Create the PAT with the `zerobus` API scope in the workspace that the
@@ -679,6 +806,10 @@ not trim the token. The token stays in the native layer, never passing through a
 JavaScript callback, and the SDK leaves it out of its error messages.
 
 See [`examples/json/pat.ts`](examples/json/pat.ts) for a complete example.
+
+A unary client takes a PAT too: pass `{ personalAccessToken }` as the `auth` of
+`createUnaryClient()`. An empty or whitespace-only token is rejected at create. See
+[UnaryClientAuth](#unaryclientauth).
 
 #### Rotating a personal access token
 
@@ -781,6 +912,18 @@ See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/ma
 | `serverLackOfAckTimeoutMs` | 60,000 | Server acknowledgment timeout (ms) |
 | `streamPausedMaxWaitTimeMs` | undefined | Max wait time during graceful stream close (ms) |
 
+### Unary Client Options
+
+Options for a client created with [`createUnaryClient()`](#zerobussdk):
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `recovery` | true | Retry a failed call automatically; with retries off, a batch is never written twice |
+| `recoveryRetries` | 4 | Maximum number of retries per call (integer, 0–4,294,967,295) |
+| `recoveryBackoffMs` | 2,000 | Base backoff between retries (ms; integer ≥ 0); each wait is between the floor and 2x the floor (random jitter); the floor is the larger of this value and the server's hint; a server `RetryInfo` delay after a `ResourceExhausted` rejection is not capped, and only a token endpoint's `Retry-After` after a 408 or 429 is capped at 60 s |
+| `serverLackOfAckTimeoutMs` | 60,000 | Timeout for each attempt, from getting the headers until the server confirms the batch (ms; integer ≥ 1) |
+| `maxIngestPayloadBytes` | 10,420,224 | Maximum request body size per call in bytes (integer ≥ 1); covers the whole JSON array; a larger batch fails before anything is sent; the server accepts at most 10 MiB per request, so a higher value does not allow larger batches |
+
 ### Example Configuration
 
 ```typescript
@@ -849,7 +992,7 @@ const descriptorBase64 = loadDescriptorProto({
 
 The SDK includes automatic recovery for transient failures (enabled by default with `recovery: true`). `getUnackedBatches()` and `recreateStream()` succeed only after a terminal native-stream failure, which already closes the stream. An enqueue failure leaves the wrapper active, so those calls reject; rethrow the original error. Do not call `stream.close()` before `recreateStream()`, because close releases the native handle.
 
-Thrown errors now carry retryability. A rejected SDK call is a `ZerobusSdkError` (an `Error` with an optional `isRetryable`): `true` for a transient failure, `false` for a terminal one (an authentication or invalid-argument error), and `undefined` for an error the binding raises before the call reaches the core (an argument or payload-shape check). Read it to decide whether recovery is worthwhile: `recreateStream()` can help a transient failure, but a terminal one (`isRetryable: false`) needs a fix, not a retry. A stream that has failed keeps reporting `isRetryable: true` on later ingests, so recover it with `recreateStream()` rather than retrying the same call on that stream.
+Thrown errors now carry retryability. A rejected SDK call is a `ZerobusSdkError` (an `Error` with an optional `isRetryable`): `true` for a transient failure, `false` for a terminal one (an authentication or invalid-argument error), and `undefined` for an error the binding raises before the call reaches the core (an argument or payload-shape check). Read it to decide whether recovery is worthwhile: `recreateStream()` can help a transient failure, but a terminal one (`isRetryable: false`) needs a fix, not a retry. A stream that has failed rejects later ingests with that failure's own `isRetryable`, so don't repeat the call on it: recover a transient failure with `recreateStream()`, and fix the cause of a terminal one (`isRetryable: false`) first.
 
 ```typescript
 let replacement;
@@ -884,12 +1027,17 @@ try {
 }
 ```
 
+For a complete, unit-tested recover-and-replay helper that reads `isRetryable`, recovers a
+failed stream on a fresh one, and re-sends the records the loop never reached, see
+[`examples/json/recovery.ts`](examples/json/recovery.ts).
+
 **Best Practices:**
 - **Rely on automatic recovery** (default): The SDK will automatically retry transient failures
 - **Use `recreateStream()` for permanent failures**: Automatically recovers all unacknowledged batches
   - In PAT mode, an authentication failure is not recoverable with `recreateStream()`; see [Rotating a personal access token](#rotating-a-personal-access-token)
 - **Use `getUnackedRecords()` for inspection only**: Primarily for debugging or understanding failed records
 - Always close streams in a `finally` block to ensure proper cleanup
+- **Unary clients**: a failed call rejects with a `ZerobusSdkError`, with `isRetryable` as described above. With `recovery` on, a retryable failure has already been retried by then. A later retry of a batch that failed after it was sent (`isRetryable: true`, for example a timeout) can write it twice; a terminal failure (`isRetryable: false`) needs a fix, not a retry
 
 ## API Reference
 
@@ -1001,6 +1149,38 @@ try {
 
 **Note:** This method preserves batch structure and re-ingests batches atomically. For
 debugging, inspect `getUnackedBatches()` after a terminal failure and before closing the wrapper.
+
+---
+
+```typescript
+async createUnaryClient(
+    tableName: string,
+    auth: UnaryClientAuth,
+    options?: UnaryClientOptions
+): Promise<UnaryClient>
+```
+
+Creates a client that ingests JSON records into one table with one unary request per
+batch, without opening a stream. Use it for sparse traffic, such as a few batches per
+minute; use `createStream()` for continuous ingestion. Each call resolves once the
+server confirms the batch is durable. See [Unary Ingestion](#unary-ingestion).
+
+**Parameters:**
+- `tableName` (string) - Full table name in Unity Catalog (e.g., `"catalog.schema.table"`)
+- `auth` (UnaryClientAuth) - Authentication; set exactly one of `oauth`, `headersProvider`,
+  or `personalAccessToken`. See [UnaryClientAuth](#unaryclientauth).
+- `options` (UnaryClientOptions, optional) - Retries, timeouts, and the payload limit; see
+  [Unary Client Options](#unary-client-options)
+
+**Returns:** Promise resolving to a `UnaryClient` ready for ingestion. The connection opens
+on the first call, so creating the client sends nothing; wrong credentials reject the first
+call.
+
+**Rejects at once** for an empty table name, an auth object that does not set exactly one
+variant, an empty `clientId`, `clientSecret` or token, an option out of range (the
+message names the option), or a headers callback that throws or does not return
+`[name, value]` string pairs that include `authorization` and
+`x-databricks-zerobus-table-name`.
 
 ---
 
@@ -1192,6 +1372,114 @@ try {
   // unackedBatches[1] contains records from batch2 (if not acked)
 
   console.log(`Batches available for recovery: ${unackedBatches.length}`);
+}
+```
+
+---
+
+### UnaryClient
+
+A client that ingests JSON records into one table without opening a stream. Create it
+with [`createUnaryClient()`](#zerobussdk). It is safe to share; concurrent calls run in
+parallel. There are no offsets, no `flush()`, and no `close()`. Every failure is a
+rejection, a bad record included; the methods never throw at the call site.
+
+**Methods:**
+
+```typescript
+async ingestRecords(records: Array<string | object>): Promise<UnaryIngestResult>
+```
+
+Sends all records in one request and resolves once the server confirms they are durable.
+All-or-nothing: one invalid record rejects the whole batch. An empty batch resolves at
+once without sending anything. Each record must be one JSON object: a plain object
+(auto-stringified) or a JSON object string; an array or a scalar such as `'42'` rejects the
+batch, and Buffers and protobuf messages are rejected.
+
+A rejection for a bad record or a batch over the payload limit comes before anything is
+sent, so nothing was written. For a bad record, the message names its 0-based index. For a
+batch over `maxIngestPayloadBytes`, the message names the 0-based index where the running
+size of the whole request went over the limit, and the size up to it: split the batch and
+resend all of it, not only the records from that index on. After the request was sent (for
+example a timeout or an unavailable server), it is unknown whether the batch was written.
+
+---
+
+```typescript
+async ingestRecord(record: string | object): Promise<UnaryIngestResult>
+```
+
+Sends one record, the same as `ingestRecords()` with one record. Prefer `ingestRecords()`;
+use this only for very sparse single records.
+
+---
+
+### UnaryIngestResult
+
+The result of a successful unary ingest call. It has no fields today: the server returns
+no data. Fields may be added later.
+
+### UnaryClientOptions
+
+Configuration options for a unary client. Unset fields keep the defaults listed in
+[Unary Client Options](#unary-client-options).
+
+**Interface:**
+
+```typescript
+interface UnaryClientOptions {
+    recovery?: boolean;                 // Default: true
+    recoveryRetries?: number;           // Default: 4; integer, 0 to 4,294,967,295
+    recoveryBackoffMs?: number;         // Default: 2,000; integer >= 0
+    serverLackOfAckTimeoutMs?: number;  // Default: 60,000; integer >= 1
+    maxIngestPayloadBytes?: number;     // Default: 10,420,224; integer >= 1
+}
+```
+
+### UnaryClientAuth
+
+Authentication of a unary client: set exactly one variant. The type is a union, so the
+compiler rejects an object with no variant or with two.
+
+**Type:**
+
+```typescript
+type UnaryClientAuth =
+    | { oauth: OAuthCredentials; headersProvider?: never; personalAccessToken?: never }
+    | { headersProvider: UnaryHeadersProvider; oauth?: never; personalAccessToken?: never }
+    // Private Preview; needs the pat-auth feature
+    | { personalAccessToken: string; oauth?: never; headersProvider?: never };
+
+interface UnaryHeadersProvider {
+    getHeadersCallback: () => Array<[string, string]> | Promise<Array<[string, string]>>;
+}
+```
+
+The `headersProvider` callback may be async. It runs once when the client is created, and
+its headers are then used for every call. They must include `authorization` (for example
+`Bearer <token>`) and `x-databricks-zerobus-table-name` (the same full table name as
+`tableName`), with lowercase names: `Authorization` is rejected at create. They are never
+refreshed: once a token from the callback expires, every call fails, and you must create a
+new client. Prefer `oauth`, which refreshes its token.
+
+The personal access token variant (Private Preview) has the same prerequisites as
+[PAT streams](#personal-access-token-private-preview): server-side enablement, the
+`zerobus` API scope, and the `pat-auth` Cargo feature. Published npm binaries and
+`npm run build:all` include the feature; for a source build, use
+`npm run build -- --features pat-auth`. An empty or whitespace-only token is rejected at
+create, and the SDK does not trim the token. The token is never refreshed. Once it expires
+or is revoked, every call fails; create a new client with the new token.
+
+### OAuthCredentials
+
+OAuth 2.0 client credentials of a Databricks service principal.
+
+**Interface:**
+
+```typescript
+interface OAuthCredentials {
+    clientId: string;      // Must not be empty
+    clientSecret: string;  // Must not be empty
 }
 ```
 
