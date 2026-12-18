@@ -54,6 +54,10 @@ pub struct StreamConfigurationOptions {
     /// acknowledgments free up space.
     ///
     /// Default: 1,000,000
+    ///
+    /// Maximum: 10,000,000. A larger value fails with a non-retryable
+    /// [`ZerobusError::InvalidArgument`](crate::ZerobusError::InvalidArgument)
+    /// when the stream is built.
     pub max_inflight_requests: usize,
 
     /// Whether to enable automatic stream recovery on failure.

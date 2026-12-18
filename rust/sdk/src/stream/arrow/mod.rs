@@ -37,6 +37,7 @@ use crate::headers_provider::HeadersProvider;
 use crate::offset_generator::{OffsetId, OffsetIdGenerator};
 use crate::proxy::ConnectorFactory;
 use crate::stats::StatsExporter;
+use crate::stream_options::defaults;
 use crate::tls_config::TlsConfig;
 use crate::ZerobusResult;
 
@@ -297,6 +298,15 @@ impl ZerobusArrowStream {
             return Err(ZerobusError::InvalidArgument(
                 "max_inflight_batches must be greater than 0".to_string(),
             ));
+        }
+        // A huge bound panics the bounded channel and the semaphore, which
+        // reject a capacity above `Semaphore::MAX_PERMITS`.
+        if options.max_inflight_batches > defaults::MAX_INFLIGHT_BATCHES_LIMIT {
+            return Err(ZerobusError::InvalidArgument(format!(
+                "max_inflight_batches {} exceeds the maximum {}",
+                options.max_inflight_batches,
+                defaults::MAX_INFLIGHT_BATCHES_LIMIT
+            )));
         }
 
         let validation_started_at = Instant::now();

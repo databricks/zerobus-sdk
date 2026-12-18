@@ -394,6 +394,11 @@ impl<'a> StreamBuilder<'a> {
     /// For a multiplexed stream, this is a mux-wide budget. Each sub-stream
     /// receives `n / stream_count` capacity; any remainder is unused. The
     /// budget must be at least the number of sub-streams.
+    ///
+    /// The maximum is 10,000,000. A larger value fails with a non-retryable
+    /// error when the stream is built; the landing zone preallocates 32 bytes
+    /// per slot, so a huge value would try to allocate memory the process does
+    /// not have.
     pub fn max_inflight_requests(mut self, n: usize) -> Self {
         self.settings.max_inflight_requests = n;
         self
@@ -465,6 +470,9 @@ impl<'a> StreamBuilder<'a> {
     /// Set the maximum number of in-flight Arrow batches (Arrow streams only).
     /// For a mux, each lane receives `n / stream_count` slots; any remainder is
     /// unused. The budget must be at least the lane count.
+    ///
+    /// The maximum is 1,000,000,000. A larger value fails with a non-retryable
+    /// error when the stream is built.
     #[cfg(feature = "arrow-flight")]
     pub fn max_inflight_batches(mut self, n: usize) -> Self {
         self.settings.max_inflight_batches = n;
@@ -725,12 +733,22 @@ impl<'a> StreamBuilder<'a> {
             ));
         }
 
-        // Arrow-only: a zero bound deadlocks ingest / panics the channel. Not in the
-        // shared validate() since it's irrelevant to JSON/proto build().
+        // Arrow-only: a zero bound deadlocks ingest / panics the channel, and a
+        // huge bound panics it too. Not in the shared validate() since both are
+        // irrelevant to JSON/proto build().
         if self.settings.max_inflight_batches == 0 {
             return Err(ZerobusError::InvalidArgument(
                 "max_inflight_batches must be greater than 0".into(),
             ));
+        }
+        if self.settings.max_inflight_batches
+            > crate::stream_options::defaults::MAX_INFLIGHT_BATCHES_LIMIT
+        {
+            return Err(ZerobusError::InvalidArgument(format!(
+                "max_inflight_batches {} exceeds the maximum {}",
+                self.settings.max_inflight_batches,
+                crate::stream_options::defaults::MAX_INFLIGHT_BATCHES_LIMIT
+            )));
         }
 
         Ok(schema)
