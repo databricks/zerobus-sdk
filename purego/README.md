@@ -83,14 +83,13 @@ sdk, err := zerobus.New(serverEndpoint, workspaceURL,
     zerobus.WithApplicationName("my-app/1.0"))
 ```
 
-The SDK sends it in the gRPC user-agent header, right after the SDK prefix.
-The SDK's part of the value is
-`zerobus-sdk-go-purego/<version> producer/orders-writer my-app/1.0`; grpc-go
-adds its own token after it. The id is
-trimmed; a blank id means no producer id, and the last `WithProducerID` wins.
-An id longer than 128 bytes after trimming, or with a byte other than an ASCII letter, digit
-or one of ``!#$%&'*+-.^_`|~/``, makes `New` return a non-retryable error. A
-`user-agent` value returned by a `HeadersProvider` is not sent.
+The SDK sends it in the gRPC user-agent header, right after the SDK prefix. The
+SDK's part of the value is `zerobus-sdk-go-purego/<version>
+producer/orders-writer my-app/1.0`; grpc-go adds its own token after it. The id
+is trimmed; a blank id means no producer id, and the last `WithProducerID` wins.
+A trimmed id longer than 128 bytes, or with a byte other than an ASCII letter,
+digit or one of ``!#$%&'*+-.^_`|~/``, makes `New` return a non-retryable error.
+A `user-agent` value returned by a `HeadersProvider` is not sent.
 
 ## Authentication
 
