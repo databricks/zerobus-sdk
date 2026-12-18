@@ -1369,10 +1369,13 @@ bool zerobus_stream_ingest_json_records_async(struct CZerobusStream *stream,
  * Ingest a protobuf record without waiting for the record to be queued (fire-and-forget).
  *
  * Spawns a background task to queue the record and returns immediately.
- * The result only reflects argument validation errors; ingestion errors are silently ignored.
+ * The result only reflects argument validation errors; ingestion errors, including
+ * records dropped because close has started, are silently ignored.
  *
  * # Safety
- * The stream must remain valid until all background tasks spawned by this function complete.
+ * The stream pointer must be valid for the duration of this call. The background
+ * task keeps its own stream reference, so the caller may free the handle after
+ * this function returns.
  */
 void zerobus_stream_ingest_proto_record_nowait(struct CZerobusStream *stream,
                                                const uint8_t *data,
@@ -1383,10 +1386,13 @@ void zerobus_stream_ingest_proto_record_nowait(struct CZerobusStream *stream,
  * Ingest a JSON record without waiting for the record to be queued (fire-and-forget).
  *
  * Spawns a background task to queue the record and returns immediately.
- * The result only reflects argument validation errors; ingestion errors are silently ignored.
+ * The result only reflects argument validation errors; ingestion errors, including
+ * records dropped because close has started, are silently ignored.
  *
  * # Safety
- * The stream must remain valid until all background tasks spawned by this function complete.
+ * The stream pointer must be valid for the duration of this call. The background
+ * task keeps its own stream reference, so the caller may free the handle after
+ * this function returns.
  */
 void zerobus_stream_ingest_json_record_nowait(struct CZerobusStream *stream,
                                               const char *json_data,
@@ -1399,7 +1405,9 @@ void zerobus_stream_ingest_json_record_nowait(struct CZerobusStream *stream,
  * memory is safe to release immediately after this function returns.
  *
  * # Safety
- * The stream must remain valid until all background tasks spawned by this function complete.
+ * The stream pointer must be valid for the duration of this call. The background
+ * task keeps its own stream reference, so the caller may free the handle after
+ * this function returns.
  */
 void zerobus_stream_ingest_proto_records_nowait(struct CZerobusStream *stream,
                                                 const uint8_t *const *records,
@@ -1414,7 +1422,9 @@ void zerobus_stream_ingest_proto_records_nowait(struct CZerobusStream *stream,
  * memory is safe to release immediately after this function returns.
  *
  * # Safety
- * The stream must remain valid until all background tasks spawned by this function complete.
+ * The stream pointer must be valid for the duration of this call. The background
+ * task keeps its own stream reference, so the caller may free the handle after
+ * this function returns.
  */
 void zerobus_stream_ingest_json_records_nowait(struct CZerobusStream *stream,
                                                const char *const *json_records,

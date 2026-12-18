@@ -1765,10 +1765,13 @@ pub(crate) unsafe fn clone_stream_arc(stream: *mut CZerobusStream) -> Arc<Zerobu
 /// Ingest a protobuf record without waiting for the record to be queued (fire-and-forget).
 ///
 /// Spawns a background task to queue the record and returns immediately.
-/// The result only reflects argument validation errors; ingestion errors are silently ignored.
+/// The result only reflects argument validation errors; ingestion errors, including
+/// records dropped because close has started, are silently ignored.
 ///
 /// # Safety
-/// The stream must remain valid until all background tasks spawned by this function complete.
+/// The stream pointer must be valid for the duration of this call. The background
+/// task keeps its own stream reference, so the caller may free the handle after
+/// this function returns.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_ingest_proto_record_nowait(
     stream: *mut CZerobusStream,
@@ -1808,10 +1811,13 @@ pub extern "C" fn zerobus_stream_ingest_proto_record_nowait(
 /// Ingest a JSON record without waiting for the record to be queued (fire-and-forget).
 ///
 /// Spawns a background task to queue the record and returns immediately.
-/// The result only reflects argument validation errors; ingestion errors are silently ignored.
+/// The result only reflects argument validation errors; ingestion errors, including
+/// records dropped because close has started, are silently ignored.
 ///
 /// # Safety
-/// The stream must remain valid until all background tasks spawned by this function complete.
+/// The stream pointer must be valid for the duration of this call. The background
+/// task keeps its own stream reference, so the caller may free the handle after
+/// this function returns.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_ingest_json_record_nowait(
     stream: *mut CZerobusStream,
@@ -1849,7 +1855,9 @@ pub extern "C" fn zerobus_stream_ingest_json_record_nowait(
 /// memory is safe to release immediately after this function returns.
 ///
 /// # Safety
-/// The stream must remain valid until all background tasks spawned by this function complete.
+/// The stream pointer must be valid for the duration of this call. The background
+/// task keeps its own stream reference, so the caller may free the handle after
+/// this function returns.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_ingest_proto_records_nowait(
     stream: *mut CZerobusStream,
@@ -1907,7 +1915,9 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_nowait(
 /// memory is safe to release immediately after this function returns.
 ///
 /// # Safety
-/// The stream must remain valid until all background tasks spawned by this function complete.
+/// The stream pointer must be valid for the duration of this call. The background
+/// task keeps its own stream reference, so the caller may free the handle after
+/// this function returns.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_ingest_json_records_nowait(
     stream: *mut CZerobusStream,
