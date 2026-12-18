@@ -22,6 +22,10 @@ public sealed class JsonZerobusStream : TypedZerobusStream
         return InnerStream.IngestRecordAsync(payload);
     }
 
+    /// <summary>Cancel before dispatch. Once scheduled, the operation runs to completion.</summary>
+    public Task<long> IngestRecordAsync(string payload, CancellationToken cancellationToken) =>
+        InnerStream.IngestRecordAsync(payload, cancellationToken);
+
     /// <inheritdoc cref="ZerobusStream.IngestRecords(string[])"/>
     public long IngestRecords(string[] records)
     {
@@ -33,6 +37,10 @@ public sealed class JsonZerobusStream : TypedZerobusStream
     {
         return InnerStream.IngestRecordsAsync(records);
     }
+
+    /// <summary>Cancel before dispatch. Once scheduled, the operation runs to completion.</summary>
+    public Task<long> IngestRecordsAsync(string[] records, CancellationToken cancellationToken) =>
+        InnerStream.IngestRecordsAsync(records, cancellationToken);
 
     /// <summary>
     /// Retrieves all records that have not yet been acknowledged by the server.
@@ -64,9 +72,12 @@ public sealed class JsonZerobusStream : TypedZerobusStream
     /// </returns>
     /// <exception cref="ZerobusException">Thrown if retrieval fails.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
-    public async Task<string[]> GetUnackedRecordsAsync()
+    public Task<string[]> GetUnackedRecordsAsync() => GetUnackedRecordsAsync(CancellationToken.None);
+
+    /// <summary>Cancels the managed wait for the unacknowledged records.</summary>
+    public async Task<string[]> GetUnackedRecordsAsync(CancellationToken cancellationToken)
     {
-        var records = await InnerStream.GetUnackedRecordsAsync();
+        var records = await InnerStream.GetUnackedRecordsAsync(cancellationToken).ConfigureAwait(false);
         return Array.ConvertAll(records, memory => System.Text.Encoding.UTF8.GetString(memory.Span));
     }
 }

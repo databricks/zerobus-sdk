@@ -154,12 +154,12 @@ public class StreamAuthIntegrationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task ObsoleteAsyncWrappersPreserveValidationTiming()
+    public async Task ObsoleteAsyncWrappersReturnFaultedTasks()
     {
         await using var fixture = await MockServerFixture.StartAsync();
         using var sdk = CreateDefaultSdk(fixture);
 #pragma warning disable CS0618
-        Assert.Throws<ArgumentNullException>(() => sdk.CreateStreamAsync(null!, "id", "secret"));
+        Assert.ThrowsAsync<ArgumentNullException>(async () => await sdk.CreateStreamAsync(null!, "id", "secret"));
         var oauth = sdk.CreateJsonStreamAsync(TestTableName, null!, "secret");
         var headers = sdk.CreateJsonStreamWithHeadersProviderAsync(TestTableName, null!);
 #pragma warning restore CS0618

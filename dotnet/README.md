@@ -42,6 +42,9 @@ for (int id = 1; id <= 100; id++)
 stream.Flush();
 ```
 
+An empty batch throws `ArgumentException`. Skip it before calling `IngestRecords`
+or `IngestRecordsAsync` when a producer can return an empty array.
+
 ### Acknowledgments and throughput
 
 Ingestion is asynchronous. `IngestRecord()` and `IngestRecords()` return as soon as the
@@ -51,6 +54,14 @@ run, or periodically for a long-running stream. Each ingest also returns an offs
 `WaitForOffset(offset)` waits for that offset and every earlier one to be acknowledged.
 Use it for targeted waits, but avoid waiting after every record: doing so limits throughput
 to one record per round-trip.
+
+### Errors and durations
+
+Use `ZerobusException.ErrorCode` to distinguish error categories, `GrpcCode` for
+the optional numeric gRPC status, and `IsRetryable` to decide whether a retry
+can succeed. Handle unknown categories without parsing messages. Settings such
+as `FlushTimeout` now accept `TimeSpan?`. Specify non-negative whole milliseconds
+or pass `null` for the native default.
 
 ### Ack callback (Beta)
 
@@ -148,8 +159,21 @@ server-side enablement and a token with the `zerobus` scope (Private Preview).
 Arrow Flight does not support personal access tokens.
 
 The separate credential and `WithHeadersProvider` overloads are deprecated and
-will be removed in 1.0.0. Use the corresponding method with a `StreamAuth` value.
+will be removed in 2.0.0. Use the corresponding method with a `StreamAuth` value.
 Each create method also has an `Async` variant.
+
+### Cancellation and ownership
+
+Use the typed `StreamAuth` factories and pass `cancellationToken` to asynchronous
+methods. Creates, ingests, recreation and close check cancellation before they
+start. Once submitted, these operations return their actual result so the
+caller knows which records were queued and who owns each stream. Canceling a
+flush, offset wait, or diagnostic read stops the managed wait. The native work
+continues. A canceled wait does not imply that records need to be resent.
+
+Await each async call to observe errors, including validation failures. Use
+`await using` to dispose streams and the SDK. SDK disposal waits for active
+creates and leaves existing streams usable.
 
 ## Arrow Flight ingestion
 
@@ -306,7 +330,7 @@ using var stream = sdk.CreateJsonStream(
 
 #### `CreateProtoStream`
 
-Creates a protobuf-only stream with the selected authentication.
+Creates a protobuf-only stream with a `byte[]` or `ReadOnlyMemory<byte>` descriptor.
 
 ```csharp
 using var stream = sdk.CreateProtoStream(
@@ -319,7 +343,7 @@ using var stream = sdk.CreateProtoStream(
 #### `CreateStream`
 
 Creates the untyped stream with the selected authentication.
-Use this only when you intentionally need access to both JSON and protobuf overloads.
+Deprecated in 1.0. Prefer the type-safe factories for new code.
 The SDK now validates the `RecordType`/`DescriptorProto` combination before calling Rust.
 
 ```csharp
@@ -333,7 +357,7 @@ using var stream = sdk.CreateStream(
 
 > **Private Preview.** PAT authentication for Zerobus requires server-side enablement.
 
-The `*WithPersonalAccessToken` factories authenticate with a Databricks personal access
+Pass `StreamAuth.PersonalAccessToken(token)` to authenticate with a Databricks personal access
 token (PAT). Create the PAT with the `zerobus` API scope in the workspace that the Zerobus
 endpoint belongs to. The SDK sends it as a bearer token when it creates or recovers a
 stream. It does not exchange or refresh the token. Once the token expires or is revoked,
@@ -351,7 +375,7 @@ using var sdk = ZerobusSdk.CreateBuilder()
     .Endpoint(serverEndpoint)
     .Build();
 
-using var stream = sdk.CreateJsonStreamWithPersonalAccessToken("catalog.schema.table", token);
+using var stream = sdk.CreateJsonStream("catalog.schema.table", StreamAuth.PersonalAccessToken(token));
 
 for (int id = 1; id <= 100; id++)
 {
@@ -362,34 +386,8 @@ stream.Flush();
 
 Each factory also has an `Async` variant.
 
-#### `CreateJsonStreamWithPersonalAccessToken`
-
-Creates a JSON-only stream with personal access token authentication (Private Preview),
-as shown in the example above.
-
-#### `CreateProtoStreamWithPersonalAccessToken`
-
-Creates a protobuf-only stream with personal access token authentication (Private Preview).
-
-```csharp
-using var stream = sdk.CreateProtoStreamWithPersonalAccessToken(
-    "catalog.schema.table",
-    descriptorProto,
-    token,
-    options);  // optional
-```
-
-#### `CreateStreamWithPersonalAccessToken`
-
-Creates the untyped stream with personal access token authentication (Private Preview).
-
-```csharp
-var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
-using var stream = sdk.CreateStreamWithPersonalAccessToken(
-    new TableProperties("catalog.schema.table"),
-    token,
-    options);  // the default RecordType is Proto, which needs a descriptor
-```
+The separate `*WithPersonalAccessToken` factories are deprecated and will be
+removed in 2.0.0. Pass a `StreamAuth` to the corresponding typed factory.
 
 #### Replaying records after the token is rotated
 
@@ -400,7 +398,7 @@ and `tableName` and `options` are the values used to create it.
 
 ```csharp
 string[] pending = failed.GetUnackedRecords();
-using var next = sdk.CreateJsonStreamWithPersonalAccessToken(tableName, newToken, options);
+using var next = sdk.CreateJsonStream(tableName, StreamAuth.PersonalAccessToken(newToken), options);
 foreach (var record in pending)
 {
     next.IngestRecord(record);
@@ -420,7 +418,7 @@ also needs the descriptor:
 
 ```csharp
 ReadOnlyMemory<byte>[] pending = failed.GetUnackedRecords();
-using var next = sdk.CreateProtoStreamWithPersonalAccessToken(tableName, descriptorProto, newToken, options);
+using var next = sdk.CreateProtoStream(tableName, descriptorProto, StreamAuth.PersonalAccessToken(newToken), options);
 foreach (var record in pending)
 {
     next.IngestRecord(record.Span);
@@ -516,7 +514,7 @@ stream.Flush();
 
 ### `ZerobusStream`
 
-The untyped stream remains available for advanced callers. Thread-safe.
+Deprecated in 1.0. Migrate to `JsonZerobusStream` or `ProtoZerobusStream` before 2.0.
 
 #### `IngestRecord`
 
@@ -692,15 +690,15 @@ var options = StreamConfigurationOptions.Default with
 
 | Property                    | Default   | Description                  |
 | --------------------------- | --------- | ---------------------------- |
-| `MaxInflightRequests`       | 1,000,000 | Backpressure control         |
+| `MaxInflightRequests`       | 1,000,000 | Pending requests, from 1 to 2,147,483,647 |
 | `Recovery`                  | `true`    | Auto-recovery on failures    |
-| `RecoveryTimeoutMs`         | 15,000    | Timeout per recovery attempt |
-| `RecoveryBackoffMs`         | 2,000     | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
+| `RecoveryTimeout`         | 15 s    | Timeout per recovery attempt |
+| `RecoveryBackoff`         | 2 s     | Base delay between retry attempts, plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
 | `RecoveryRetries`           | 4         | Max recovery attempts        |
-| `ServerLackOfAckTimeoutMs`  | 60,000    | Server ack timeout           |
-| `FlushTimeoutMs`            | 300,000   | Flush timeout (5 min)        |
+| `ServerLackOfAckTimeout`  | 60 s    | Server ack timeout           |
+| `FlushTimeout`            | 5 min   | Flush timeout (5 min)        |
 | `RecordType`                | `Proto`   | Proto / Json / Avro / Unspecified |
-| `StreamPausedMaxWaitTimeMs` | `null`    | Graceful close wait time     |
+| `StreamPausedMaxWaitTime` | `null`    | Graceful close wait time     |
 | `AckCallback`               | `null`    | Ack/error callback (Beta); see [Ack callback](#ack-callback-beta) |
 | `CallbackMaxWaitTime`       | `null`    | Close wait for pending callbacks (`null` = 5,000 ms, `Timeout.InfiniteTimeSpan` = no limit) (Beta) |
 

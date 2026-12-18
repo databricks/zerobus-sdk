@@ -29,6 +29,7 @@ namespace Databricks.Zerobus;
 /// without blocking the calling thread, enabling <c>await using</c> for streams.
 /// </para>
 /// </remarks>
+[Obsolete("Use JsonZerobusStream or ProtoZerobusStream. The untyped stream will be removed in 2.0.0.", DiagnosticId = "ZB0001")]
 public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
 {
     private IntPtr _ptr;
@@ -104,8 +105,12 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
     }
 
     /// <inheritdoc cref="IngestRecord(string)"/>
-    public async Task<long> IngestRecordAsync(string payload)
+    public Task<long> IngestRecordAsync(string payload) => IngestRecordAsync(payload, CancellationToken.None);
+
+    /// <summary>Queues the record or batch unless cancellation is requested before dispatch.</summary>
+    public async Task<long> IngestRecordAsync(string payload, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(payload);
         using var operation = BeginOperation(ingest: true);
         return await NativeInterop.StreamIngestJsonRecordAsync(operation.Pointer, payload).ConfigureAwait(false);
@@ -120,8 +125,12 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
     }
 
     /// <inheritdoc cref="IngestRecord(byte[])"/>
-    public async Task<long> IngestRecordAsync(byte[] payload)
+    public Task<long> IngestRecordAsync(byte[] payload) => IngestRecordAsync(payload, CancellationToken.None);
+
+    /// <summary>Queues the record or batch unless cancellation is requested before dispatch.</summary>
+    public async Task<long> IngestRecordAsync(byte[] payload, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(payload);
         using var operation = BeginOperation(ingest: true);
         return await NativeInterop.StreamIngestProtoRecordAsync(operation.Pointer, payload).ConfigureAwait(false);
@@ -144,7 +153,8 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
     /// this API in hot paths to amortize the per-call interop overhead.
     /// </remarks>
     /// <param name="records">The JSON record strings to ingest.</param>
-    /// <returns>The offset representing the entire batch, or -1 if the batch is empty.</returns>
+    /// <returns>The offset representing the entire batch.</returns>
+    /// <exception cref="ArgumentException">The batch is empty or contains a null record.</exception>
     /// <exception cref="ZerobusException">Thrown if ingestion fails.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
     /// <example>
@@ -166,8 +176,12 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
     }
 
     /// <inheritdoc cref="IngestRecords(string[])"/>
-    public async Task<long> IngestRecordsAsync(string[] records)
+    public Task<long> IngestRecordsAsync(string[] records) => IngestRecordsAsync(records, CancellationToken.None);
+
+    /// <summary>Queues the record or batch unless cancellation is requested before dispatch.</summary>
+    public async Task<long> IngestRecordsAsync(string[] records, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(records);
         using var operation = BeginOperation(ingest: true);
         return await NativeInterop.StreamIngestJsonRecordsAsync(operation.Pointer, records).ConfigureAwait(false);
@@ -181,7 +195,8 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
     /// byte arrays. Prefer this API in hot paths to amortize the per-call interop overhead.
     /// </remarks>
     /// <param name="records">The protobuf record byte spans to ingest.</param>
-    /// <returns>The offset representing the entire batch, or -1 if the batch is empty.</returns>
+    /// <returns>The offset representing the entire batch.</returns>
+    /// <exception cref="ArgumentException">The batch is empty or contains a null record.</exception>
     /// <exception cref="ZerobusException">Thrown if ingestion fails.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
     public long IngestRecords(byte[][] records)
@@ -192,8 +207,12 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
     }
 
     /// <inheritdoc cref="IngestRecords(byte[][])"/>
-    public async Task<long> IngestRecordsAsync(byte[][] records)
+    public Task<long> IngestRecordsAsync(byte[][] records) => IngestRecordsAsync(records, CancellationToken.None);
+
+    /// <summary>Queues the record or batch unless cancellation is requested before dispatch.</summary>
+    public async Task<long> IngestRecordsAsync(byte[][] records, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(records);
         using var operation = BeginOperation(ingest: true);
         return await NativeInterop.StreamIngestProtoRecordsAsync(operation.Pointer, records).ConfigureAwait(false);
@@ -212,8 +231,9 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
     }
 
     /// <inheritdoc cref="IngestRecord(byte[])"/>
-    internal async Task<long> IngestAvroRecordAsync(byte[] payload)
+    internal async Task<long> IngestAvroRecordAsync(byte[] payload, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(payload);
         using var operation = BeginOperation(ingest: true);
         return await NativeInterop.StreamIngestAvroRecordAsync(operation.Pointer, payload).ConfigureAwait(false);
@@ -235,8 +255,9 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
     }
 
     /// <inheritdoc cref="IngestRecords(byte[][])"/>
-    internal async Task<long> IngestAvroRecordsAsync(byte[][] records)
+    internal async Task<long> IngestAvroRecordsAsync(byte[][] records, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(records);
         using var operation = BeginOperation(ingest: true);
         return await NativeInterop.StreamIngestAvroRecordsAsync(operation.Pointer, records).ConfigureAwait(false);
@@ -272,6 +293,12 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
         await NativeInterop.StreamWaitForOffsetAsync(operation.Pointer, offset).ConfigureAwait(false);
     }
 
+    /// <summary>Cancels the managed wait. Work already submitted to the native stream continues.</summary>
+    public Task WaitForOffsetAsync(long offset, CancellationToken cancellationToken) =>
+        cancellationToken.IsCancellationRequested
+            ? Task.FromCanceled(cancellationToken)
+            : WaitForOffsetAsync(offset).WaitAsync(cancellationToken);
+
     /// <summary>
     /// Waits for all records queued before the call to be acknowledged.
     /// </summary>
@@ -303,6 +330,12 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
         using var operation = BeginOperation();
         await NativeInterop.StreamFlushAsync(operation.Pointer).ConfigureAwait(false);
     }
+
+    /// <summary>Cancels the managed wait. Work already submitted to the native stream continues.</summary>
+    public Task FlushAsync(CancellationToken cancellationToken) =>
+        cancellationToken.IsCancellationRequested
+            ? Task.FromCanceled(cancellationToken)
+            : FlushAsync().WaitAsync(cancellationToken);
 
     // ── Unacknowledged records ───────────────────────────────────────────
 
@@ -354,6 +387,12 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
         return await NativeInterop.StreamGetUnackedRecordsAsync(operation.Pointer).ConfigureAwait(false);
     }
 
+    /// <summary>Cancels the managed wait. Work already submitted to the native stream continues.</summary>
+    public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync(CancellationToken cancellationToken) =>
+        cancellationToken.IsCancellationRequested
+            ? Task.FromCanceled<ReadOnlyMemory<byte>[]>(cancellationToken)
+            : GetUnackedRecordsAsync().WaitAsync(cancellationToken);
+
     // ── Close / Dispose ──────────────────────────────────────────────────
 
     /// <summary>
@@ -373,6 +412,10 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
 
     /// <inheritdoc cref="Close"/>
     public Task CloseAsync() => CloseCoreAsync(asynchronous: true);
+
+    /// <summary>Checks for cancellation before initiating close. Once started, close runs to completion.</summary>
+    public Task CloseAsync(CancellationToken cancellationToken) =>
+        cancellationToken.IsCancellationRequested ? Task.FromCanceled(cancellationToken) : CloseAsync();
 
     private async Task CloseCoreAsync(bool asynchronous, bool disposing = false)
     {
@@ -424,7 +467,7 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Asynchronously drains pending work, logs close failures and releases the native stream.
-    /// Call <see cref="CloseAsync"/> first to handle a failure or recover unacknowledged records.
+    /// Call <see cref="CloseAsync()"/> first to handle a failure or recover unacknowledged records.
     /// </summary>
     public ValueTask DisposeAsync() => DisposeCoreAsync(asynchronous: true);
 
@@ -502,9 +545,9 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
         }
     }
 
-    internal async Task<ZerobusStream> RecreateAsync(Func<IntPtr, Task<IntPtr>> create)
+    internal async Task<ZerobusStream> RecreateAsync(Func<IntPtr, Task<IntPtr>> create, CancellationToken cancellationToken = default)
     {
-        await _recreateGate.WaitAsync().ConfigureAwait(false);
+        await _recreateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             IntPtr replacement;
@@ -557,7 +600,7 @@ public sealed partial class ZerobusStream : IDisposable, IAsyncDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed != 0 || _ptr == IntPtr.Zero, this);
             if (_close is not null && (ingest || !_close.Task.IsCompleted))
-                throw new ZerobusException("The stream is closing or closed.", isRetryable: false);
+                throw new ZerobusException("The stream is closing or closed.", false, ZerobusErrorCode.InvalidState);
             _inflight++;
             return new Operation(this, _ptr);
         }

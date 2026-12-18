@@ -17,11 +17,22 @@ public sealed class ZerobusException : Exception
     /// <param name="message">The error message from the native layer.</param>
     /// <param name="isRetryable">Whether this error is transient and may succeed on retry.</param>
     public ZerobusException(string message, bool isRetryable)
+        : this(message, isRetryable, ZerobusErrorCode.Unknown) { }
+
+    internal ZerobusException(string message, bool isRetryable, ZerobusErrorCode code, int? grpcCode = null)
         : base(FormatMessage(message, isRetryable))
     {
+        ErrorCode = Enum.IsDefined(code) ? code : ZerobusErrorCode.Unknown;
+        GrpcCode = grpcCode >= 0 ? grpcCode : null;
         IsRetryable = isRetryable;
         RawMessage = message;
     }
+
+    /// <summary>Machine-readable category. New error categories may be added.</summary>
+    public ZerobusErrorCode ErrorCode { get; }
+
+    /// <summary>Numeric gRPC status code when the underlying error carries a status.</summary>
+    public int? GrpcCode { get; }
 
     /// <summary>
     /// Whether this error is transient and the operation may succeed if retried.

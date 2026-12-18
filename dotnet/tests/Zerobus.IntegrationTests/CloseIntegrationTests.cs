@@ -54,12 +54,14 @@ public class CloseIntegrationTests : IntegrationTestBase
         fixture.MockServer.InjectResponses(TestTableName,
         [
             MockResponses.CreateStreamResponse("failed-close"),
-            MockResponses.ErrorResponse(StatusCode.InvalidArgument, "record rejected"),
+            MockResponses.ErrorResponse(StatusCode.Unavailable, "record rejected"),
         ]);
         using var sdk = CreateDefaultSdk(fixture);
         using var stream = sdk.CreateJsonStream(TestTableName, StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
         stream.IngestRecords(["{}", "{}"]);
-        Assert.ThrowsAsync<ZerobusException>(async () => await stream.FlushAsync());
+        var flush = Assert.ThrowsAsync<ZerobusException>(async () => await stream.FlushAsync());
+        Assert.That(flush!.ErrorCode, Is.EqualTo(ZerobusErrorCode.StreamClosed));
+        Assert.That(flush.GrpcCode, Is.EqualTo((int)StatusCode.Unavailable));
         if (explicitClose)
         {
             if (asynchronous)
@@ -86,6 +88,9 @@ public class CloseIntegrationTests : IntegrationTestBase
         ]);
         using var sdk = CreateDefaultSdk(fixture);
         using var stream = sdk.CreateStream(CreateTableProperties(), StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
+        var empty = Assert.Throws<ArgumentException>(() => stream.IngestRecords(Array.Empty<string>()));
+        Assert.That(empty!.Message, Does.StartWith("A batch must contain at least one record."));
+        Assert.ThrowsAsync<ArgumentException>(async () => await stream.IngestRecordsAsync(Array.Empty<byte[]>()));
         byte[][] proto = [[1], null!];
         string[] json = ["{}", null!];
         Assert.Throws<ArgumentException>(() => stream.IngestRecords(proto));

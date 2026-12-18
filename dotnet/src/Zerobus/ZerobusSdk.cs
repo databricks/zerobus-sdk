@@ -33,12 +33,13 @@ namespace Databricks.Zerobus;
 /// stream.Flush();
 /// </code>
 /// </example>
-public sealed partial class ZerobusSdk : IDisposable
+public sealed partial class ZerobusSdk : IDisposable, IAsyncDisposable
 {
     private IntPtr _ptr;
     private int _disposed;
     private readonly object _lifetimeLock = new();
     private int _activeCreates;
+    private TaskCompletionSource? _createsDrained;
 
     /// <summary>
     /// Internal constructor used by <see cref="ZerobusSdkBuilder.Build"/>.
@@ -135,12 +136,15 @@ public sealed partial class ZerobusSdk : IDisposable
     /// <exception cref="ArgumentException">The record type and descriptor conflict.</exception>
     /// <exception cref="ObjectDisposedException">The SDK has been disposed.</exception>
     /// <exception cref="ZerobusException">The stream could not be created.</exception>
-    public Task<ZerobusStream> CreateStreamAsync(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options = null)
+    /// <param name="cancellationToken">Checked before dispatch. A scheduled create runs to completion.</param>
+    public async Task<ZerobusStream> CreateStreamAsync(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options = null,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableProperties);
         ArgumentNullException.ThrowIfNull(auth);
-        return CreateStreamCoreAsync(tableProperties, auth, options);
+        return await CreateStreamCoreAsync(tableProperties, auth, options).ConfigureAwait(false);
     }
 
     private async Task<ZerobusStream> CreateStreamCoreAsync(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options)
@@ -190,8 +194,11 @@ public sealed partial class ZerobusSdk : IDisposable
     /// <exception cref="ArgumentNullException">A required argument is null.</exception>
     /// <exception cref="ObjectDisposedException">The SDK has been disposed.</exception>
     /// <exception cref="ZerobusException">The stream could not be created.</exception>
-    public async Task<JsonZerobusStream> CreateJsonStreamAsync(string tableName, StreamAuth auth, StreamConfigurationOptions? options = null)
+    /// <param name="cancellationToken">Checked before dispatch. A scheduled create runs to completion.</param>
+    public async Task<JsonZerobusStream> CreateJsonStreamAsync(string tableName, StreamAuth auth, StreamConfigurationOptions? options = null,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(tableName);
         return new(await CreateStreamAsync(new TableProperties(tableName), auth, NormalizeStreamOptions(options, RecordType.Json)).ConfigureAwait(false));
     }
@@ -223,11 +230,36 @@ public sealed partial class ZerobusSdk : IDisposable
     /// <exception cref="ArgumentException">The descriptor is empty.</exception>
     /// <exception cref="ObjectDisposedException">The SDK has been disposed.</exception>
     /// <exception cref="ZerobusException">The stream could not be created.</exception>
-    public async Task<ProtoZerobusStream> CreateProtoStreamAsync(string tableName, byte[] descriptorProto, StreamAuth auth, StreamConfigurationOptions? options = null)
+    /// <param name="cancellationToken">Checked before dispatch. A scheduled create runs to completion.</param>
+    public async Task<ProtoZerobusStream> CreateProtoStreamAsync(string tableName, byte[] descriptorProto, StreamAuth auth, StreamConfigurationOptions? options = null,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(tableName);
         ArgumentNullException.ThrowIfNull(descriptorProto);
         return new(await CreateStreamAsync(new TableProperties(tableName, descriptorProto), auth, NormalizeStreamOptions(options, RecordType.Proto)).ConfigureAwait(false));
+    }
+
+    /// <summary>Creates a protobuf stream from a read-only descriptor.</summary>
+    public ProtoZerobusStream CreateProtoStream(string tableName, ReadOnlyMemory<byte> descriptorProto,
+        StreamAuth auth, StreamConfigurationOptions? options = null) =>
+        CreateProtoStream(tableName, DescriptorBytes(descriptorProto), auth, options);
+
+    /// <summary>Creates a protobuf stream from a read-only descriptor unless canceled before dispatch.</summary>
+    public async Task<ProtoZerobusStream> CreateProtoStreamAsync(string tableName, ReadOnlyMemory<byte> descriptorProto,
+        StreamAuth auth, StreamConfigurationOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return await CreateProtoStreamAsync(tableName, DescriptorBytes(descriptorProto), auth, options, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static byte[] DescriptorBytes(ReadOnlyMemory<byte> descriptor)
+    {
+        if (System.Runtime.InteropServices.MemoryMarshal.TryGetArray(descriptor, out var bytes)
+            && bytes.Array is not null && bytes.Count == bytes.Array.Length)
+            return bytes.Array;
+        return descriptor.ToArray();
     }
 
     /// <summary>Creates an Avro stream with the given authentication (Beta).</summary>
@@ -282,13 +314,16 @@ public sealed partial class ZerobusSdk : IDisposable
     /// <exception cref="ArgumentException">The schema is blank or a descriptor is set.</exception>
     /// <exception cref="ZerobusException">The schema is malformed or stream creation fails.</exception>
     /// <exception cref="ObjectDisposedException">The SDK has been disposed.</exception>
-    public Task<AvroZerobusStream> CreateAvroStreamAsync(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options = null)
+    /// <param name="cancellationToken">Checked before dispatch. A scheduled create runs to completion.</param>
+    public async Task<AvroZerobusStream> CreateAvroStreamAsync(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options = null,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(tableProperties);
         ArgumentNullException.ThrowIfNull(auth);
         ArgumentNullException.ThrowIfNull(tableProperties.TableName);
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-        return CreateAvroStreamCoreAsync(tableProperties, auth, options);
+        return await CreateAvroStreamCoreAsync(tableProperties, auth, options).ConfigureAwait(false);
     }
 
     private async Task<AvroZerobusStream> CreateAvroStreamCoreAsync(TableProperties tableProperties, StreamAuth auth, StreamConfigurationOptions? options)
@@ -317,7 +352,7 @@ public sealed partial class ZerobusSdk : IDisposable
     }
 
     /// <summary>Use <see cref="CreateStream(TableProperties, StreamAuth, StreamConfigurationOptions?)"/> instead.</summary>
-    [Obsolete("Use CreateStream with StreamAuth.OAuth instead; this overload will be removed in 1.0.0.")]
+    [Obsolete("Use CreateStream with StreamAuth.OAuth instead; this overload will be removed in 2.0.0.")]
     public ZerobusStream CreateStream(TableProperties tableProperties, string clientId, string clientSecret, StreamConfigurationOptions? options = null)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
@@ -328,7 +363,7 @@ public sealed partial class ZerobusSdk : IDisposable
     }
 
     /// <summary>Use <see cref="CreateStream(TableProperties, StreamAuth, StreamConfigurationOptions?)"/> instead.</summary>
-    [Obsolete("Use CreateStream with StreamAuth.Headers instead; this method will be removed in 1.0.0.")]
+    [Obsolete("Use CreateStream with StreamAuth.Headers instead; this method will be removed in 2.0.0.")]
     public ZerobusStream CreateStreamWithHeadersProvider(TableProperties tableProperties, IHeadersProvider headersProvider, StreamConfigurationOptions? options = null)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
@@ -337,29 +372,29 @@ public sealed partial class ZerobusSdk : IDisposable
         return CreateStream(tableProperties, StreamAuth.Headers(headersProvider), options);
     }
 
-    /// <summary>Use <see cref="CreateStreamAsync(TableProperties, StreamAuth, StreamConfigurationOptions?)"/> instead.</summary>
-    [Obsolete("Use CreateStreamAsync with StreamAuth.OAuth instead; this overload will be removed in 1.0.0.")]
-    public Task<ZerobusStream> CreateStreamAsync(TableProperties tableProperties, string clientId, string clientSecret, StreamConfigurationOptions? options = null)
+    /// <summary>Use <see cref="CreateStreamAsync(TableProperties, StreamAuth, StreamConfigurationOptions?, CancellationToken)"/> instead.</summary>
+    [Obsolete("Use CreateStreamAsync with StreamAuth.OAuth instead; this overload will be removed in 2.0.0.")]
+    public async Task<ZerobusStream> CreateStreamAsync(TableProperties tableProperties, string clientId, string clientSecret, StreamConfigurationOptions? options = null)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableProperties);
         ArgumentNullException.ThrowIfNull(clientId);
         ArgumentNullException.ThrowIfNull(clientSecret);
-        return CreateStreamAsync(tableProperties, StreamAuth.LegacyOAuth(clientId, clientSecret), options);
+        return await CreateStreamAsync(tableProperties, StreamAuth.LegacyOAuth(clientId, clientSecret), options).ConfigureAwait(false);
     }
 
-    /// <summary>Use <see cref="CreateStreamAsync(TableProperties, StreamAuth, StreamConfigurationOptions?)"/> instead.</summary>
-    [Obsolete("Use CreateStreamAsync with StreamAuth.Headers instead; this method will be removed in 1.0.0.")]
-    public Task<ZerobusStream> CreateStreamWithHeadersProviderAsync(TableProperties tableProperties, IHeadersProvider headersProvider, StreamConfigurationOptions? options = null)
+    /// <summary>Use <see cref="CreateStreamAsync(TableProperties, StreamAuth, StreamConfigurationOptions?, CancellationToken)"/> instead.</summary>
+    [Obsolete("Use CreateStreamAsync with StreamAuth.Headers instead; this method will be removed in 2.0.0.")]
+    public async Task<ZerobusStream> CreateStreamWithHeadersProviderAsync(TableProperties tableProperties, IHeadersProvider headersProvider, StreamConfigurationOptions? options = null)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(tableProperties);
         ArgumentNullException.ThrowIfNull(headersProvider);
-        return CreateStreamAsync(tableProperties, StreamAuth.Headers(headersProvider), options);
+        return await CreateStreamAsync(tableProperties, StreamAuth.Headers(headersProvider), options).ConfigureAwait(false);
     }
 
     /// <summary>Use <see cref="CreateJsonStream(string, StreamAuth, StreamConfigurationOptions?)"/> instead.</summary>
-    [Obsolete("Use CreateJsonStream with StreamAuth.OAuth instead; this overload will be removed in 1.0.0.")]
+    [Obsolete("Use CreateJsonStream with StreamAuth.OAuth instead; this overload will be removed in 2.0.0.")]
     public JsonZerobusStream CreateJsonStream(string tableName, string clientId, string clientSecret, StreamConfigurationOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(tableName);
@@ -369,7 +404,7 @@ public sealed partial class ZerobusSdk : IDisposable
     }
 
     /// <summary>Use <see cref="CreateJsonStream(string, StreamAuth, StreamConfigurationOptions?)"/> instead.</summary>
-    [Obsolete("Use CreateJsonStream with StreamAuth.Headers instead; this method will be removed in 1.0.0.")]
+    [Obsolete("Use CreateJsonStream with StreamAuth.Headers instead; this method will be removed in 2.0.0.")]
     public JsonZerobusStream CreateJsonStreamWithHeadersProvider(string tableName, IHeadersProvider headersProvider, StreamConfigurationOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(tableName);
@@ -377,8 +412,8 @@ public sealed partial class ZerobusSdk : IDisposable
         return CreateJsonStream(tableName, StreamAuth.Headers(headersProvider), options);
     }
 
-    /// <summary>Use <see cref="CreateJsonStreamAsync(string, StreamAuth, StreamConfigurationOptions?)"/> instead.</summary>
-    [Obsolete("Use CreateJsonStreamAsync with StreamAuth.OAuth instead; this overload will be removed in 1.0.0.")]
+    /// <summary>Use <see cref="CreateJsonStreamAsync(string, StreamAuth, StreamConfigurationOptions?, CancellationToken)"/> instead.</summary>
+    [Obsolete("Use CreateJsonStreamAsync with StreamAuth.OAuth instead; this overload will be removed in 2.0.0.")]
     public async Task<JsonZerobusStream> CreateJsonStreamAsync(string tableName, string clientId, string clientSecret, StreamConfigurationOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(tableName);
@@ -387,8 +422,8 @@ public sealed partial class ZerobusSdk : IDisposable
         return await CreateJsonStreamAsync(tableName, StreamAuth.LegacyOAuth(clientId, clientSecret), options).ConfigureAwait(false);
     }
 
-    /// <summary>Use <see cref="CreateJsonStreamAsync(string, StreamAuth, StreamConfigurationOptions?)"/> instead.</summary>
-    [Obsolete("Use CreateJsonStreamAsync with StreamAuth.Headers instead; this method will be removed in 1.0.0.")]
+    /// <summary>Use <see cref="CreateJsonStreamAsync(string, StreamAuth, StreamConfigurationOptions?, CancellationToken)"/> instead.</summary>
+    [Obsolete("Use CreateJsonStreamAsync with StreamAuth.Headers instead; this method will be removed in 2.0.0.")]
     public async Task<JsonZerobusStream> CreateJsonStreamWithHeadersProviderAsync(string tableName, IHeadersProvider headersProvider, StreamConfigurationOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(tableName);
@@ -397,7 +432,7 @@ public sealed partial class ZerobusSdk : IDisposable
     }
 
     /// <summary>Use <see cref="CreateProtoStream(string, byte[], StreamAuth, StreamConfigurationOptions?)"/> instead.</summary>
-    [Obsolete("Use CreateProtoStream with StreamAuth.OAuth instead; this overload will be removed in 1.0.0.")]
+    [Obsolete("Use CreateProtoStream with StreamAuth.OAuth instead; this overload will be removed in 2.0.0.")]
     public ProtoZerobusStream CreateProtoStream(string tableName, byte[] descriptorProto, string clientId, string clientSecret, StreamConfigurationOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(tableName);
@@ -408,7 +443,7 @@ public sealed partial class ZerobusSdk : IDisposable
     }
 
     /// <summary>Use <see cref="CreateProtoStream(string, byte[], StreamAuth, StreamConfigurationOptions?)"/> instead.</summary>
-    [Obsolete("Use CreateProtoStream with StreamAuth.Headers instead; this method will be removed in 1.0.0.")]
+    [Obsolete("Use CreateProtoStream with StreamAuth.Headers instead; this method will be removed in 2.0.0.")]
     public ProtoZerobusStream CreateProtoStreamWithHeadersProvider(string tableName, byte[] descriptorProto, IHeadersProvider headersProvider, StreamConfigurationOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(tableName);
@@ -417,8 +452,8 @@ public sealed partial class ZerobusSdk : IDisposable
         return CreateProtoStream(tableName, descriptorProto, StreamAuth.Headers(headersProvider), options);
     }
 
-    /// <summary>Use <see cref="CreateProtoStreamAsync(string, byte[], StreamAuth, StreamConfigurationOptions?)"/> instead.</summary>
-    [Obsolete("Use CreateProtoStreamAsync with StreamAuth.OAuth instead; this overload will be removed in 1.0.0.")]
+    /// <summary>Use <see cref="CreateProtoStreamAsync(string, byte[], StreamAuth, StreamConfigurationOptions?, CancellationToken)"/> instead.</summary>
+    [Obsolete("Use CreateProtoStreamAsync with StreamAuth.OAuth instead; this overload will be removed in 2.0.0.")]
     public async Task<ProtoZerobusStream> CreateProtoStreamAsync(string tableName, byte[] descriptorProto, string clientId, string clientSecret, StreamConfigurationOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(tableName);
@@ -428,8 +463,8 @@ public sealed partial class ZerobusSdk : IDisposable
         return await CreateProtoStreamAsync(tableName, descriptorProto, StreamAuth.LegacyOAuth(clientId, clientSecret), options).ConfigureAwait(false);
     }
 
-    /// <summary>Use <see cref="CreateProtoStreamAsync(string, byte[], StreamAuth, StreamConfigurationOptions?)"/> instead.</summary>
-    [Obsolete("Use CreateProtoStreamAsync with StreamAuth.Headers instead; this method will be removed in 1.0.0.")]
+    /// <summary>Use <see cref="CreateProtoStreamAsync(string, byte[], StreamAuth, StreamConfigurationOptions?, CancellationToken)"/> instead.</summary>
+    [Obsolete("Use CreateProtoStreamAsync with StreamAuth.Headers instead; this method will be removed in 2.0.0.")]
     public async Task<ProtoZerobusStream> CreateProtoStreamWithHeadersProviderAsync(string tableName, byte[] descriptorProto, IHeadersProvider headersProvider, StreamConfigurationOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(tableName);
@@ -483,6 +518,7 @@ public sealed partial class ZerobusSdk : IDisposable
     ///     options);
     /// </code>
     /// </example>
+    [Obsolete("Use CreateStream with StreamAuth.PersonalAccessToken. This method will be removed in 2.0.0.", DiagnosticId = "ZB0003")]
     public ZerobusStream CreateStreamWithPersonalAccessToken(
         TableProperties tableProperties,
         string token,
@@ -519,7 +555,8 @@ public sealed partial class ZerobusSdk : IDisposable
     /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
-    public Task<ZerobusStream> CreateStreamWithPersonalAccessTokenAsync(
+    [Obsolete("Use CreateStreamAsync with StreamAuth.PersonalAccessToken. This method will be removed in 2.0.0.", DiagnosticId = "ZB0003")]
+    public async Task<ZerobusStream> CreateStreamWithPersonalAccessTokenAsync(
         TableProperties tableProperties,
         string token,
         StreamConfigurationOptions? options = null)
@@ -528,7 +565,7 @@ public sealed partial class ZerobusSdk : IDisposable
         ArgumentNullException.ThrowIfNull(tableProperties);
         ArgumentNullException.ThrowIfNull(token);
 
-        return CreateStreamWithPersonalAccessTokenCoreAsync(tableProperties, token, options);
+        return await CreateStreamWithPersonalAccessTokenCoreAsync(tableProperties, token, options).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -556,6 +593,7 @@ public sealed partial class ZerobusSdk : IDisposable
     ///     token);
     /// </code>
     /// </example>
+    [Obsolete("Use CreateJsonStream with StreamAuth.PersonalAccessToken. This method will be removed in 2.0.0.", DiagnosticId = "ZB0003")]
     public JsonZerobusStream CreateJsonStreamWithPersonalAccessToken(
         string tableName,
         string token,
@@ -589,6 +627,7 @@ public sealed partial class ZerobusSdk : IDisposable
     /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    [Obsolete("Use CreateJsonStreamAsync with StreamAuth.PersonalAccessToken. This method will be removed in 2.0.0.", DiagnosticId = "ZB0003")]
     public async Task<JsonZerobusStream> CreateJsonStreamWithPersonalAccessTokenAsync(
         string tableName,
         string token,
@@ -638,6 +677,7 @@ public sealed partial class ZerobusSdk : IDisposable
     ///     token);
     /// </code>
     /// </example>
+    [Obsolete("Use CreateProtoStream with StreamAuth.PersonalAccessToken. This method will be removed in 2.0.0.", DiagnosticId = "ZB0003")]
     public ProtoZerobusStream CreateProtoStreamWithPersonalAccessToken(
         string tableName,
         byte[] descriptorProto,
@@ -678,6 +718,7 @@ public sealed partial class ZerobusSdk : IDisposable
     /// Thrown if the stream cannot be created (empty or rejected token, invalid table, network issues, etc.).
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown if the SDK has been disposed.</exception>
+    [Obsolete("Use CreateProtoStreamAsync with StreamAuth.PersonalAccessToken. This method will be removed in 2.0.0.", DiagnosticId = "ZB0003")]
     public async Task<ProtoZerobusStream> CreateProtoStreamWithPersonalAccessTokenAsync(
         string tableName,
         byte[] descriptorProto,
@@ -749,16 +790,20 @@ public sealed partial class ZerobusSdk : IDisposable
     /// <summary>
     /// Recreates a stream asynchronously from an existing stream.
     /// </summary>
-    public async Task<ZerobusStream> RecreateStreamAsync(
-        ZerobusStream stream)
+    public Task<ZerobusStream> RecreateStreamAsync(ZerobusStream stream) =>
+        RecreateStreamAsync(stream, CancellationToken.None);
+
+    /// <summary>Cancels before the native replay begins. Once started, replay runs to completion.</summary>
+    public async Task<ZerobusStream> RecreateStreamAsync(ZerobusStream stream, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(stream);
 
         var sdkPtr = AcquireCreate();
         try
         {
-            return await stream.RecreateAsync(streamPtr => NativeInterop.SdkRecreateStreamAsync(sdkPtr, streamPtr))
+            return await stream.RecreateAsync(streamPtr => NativeInterop.SdkRecreateStreamAsync(sdkPtr, streamPtr), cancellationToken)
                 .ConfigureAwait(false);
         }
         finally
@@ -781,13 +826,17 @@ public sealed partial class ZerobusSdk : IDisposable
     /// <summary>
     /// Recreates a JSON-only stream asynchronously after the original stream has failed or closed.
     /// </summary>
-    public async Task<JsonZerobusStream> RecreateStreamAsync(
-        JsonZerobusStream stream)
+    public Task<JsonZerobusStream> RecreateStreamAsync(JsonZerobusStream stream) =>
+        RecreateStreamAsync(stream, CancellationToken.None);
+
+    /// <summary>Cancels before the native replay begins. Once started, replay runs to completion.</summary>
+    public async Task<JsonZerobusStream> RecreateStreamAsync(JsonZerobusStream stream, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(stream);
 
-        var recreated = await RecreateStreamAsync(stream.InnerStream).ConfigureAwait(false);
+        var recreated = await RecreateStreamAsync(stream.InnerStream, cancellationToken).ConfigureAwait(false);
         return new JsonZerobusStream(recreated);
     }
 
@@ -805,12 +854,17 @@ public sealed partial class ZerobusSdk : IDisposable
     /// <summary>
     /// Recreates a protobuf-only stream asynchronously after the original stream has failed or closed.
     /// </summary>
-    public async Task<ProtoZerobusStream> RecreateStreamAsync(ProtoZerobusStream stream)
+    public Task<ProtoZerobusStream> RecreateStreamAsync(ProtoZerobusStream stream) =>
+        RecreateStreamAsync(stream, CancellationToken.None);
+
+    /// <summary>Cancels before the native replay begins. Once started, replay runs to completion.</summary>
+    public async Task<ProtoZerobusStream> RecreateStreamAsync(ProtoZerobusStream stream, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(stream);
 
-        var recreated = await RecreateStreamAsync(stream.InnerStream).ConfigureAwait(false);
+        var recreated = await RecreateStreamAsync(stream.InnerStream, cancellationToken).ConfigureAwait(false);
         return new ProtoZerobusStream(recreated);
     }
 
@@ -844,12 +898,17 @@ public sealed partial class ZerobusSdk : IDisposable
     /// closed (Beta). The Avro writer schema is carried over from the original stream.
     /// </summary>
     /// <inheritdoc cref="RecreateStream(AvroZerobusStream)" path="/remarks"/>
-    public async Task<AvroZerobusStream> RecreateStreamAsync(AvroZerobusStream stream)
+    public Task<AvroZerobusStream> RecreateStreamAsync(AvroZerobusStream stream) =>
+        RecreateStreamAsync(stream, CancellationToken.None);
+
+    /// <summary>Cancels before the native replay begins. Once started, replay runs to completion.</summary>
+    public async Task<AvroZerobusStream> RecreateStreamAsync(AvroZerobusStream stream, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(stream);
 
-        var recreated = await RecreateStreamAsync(stream.InnerStream).ConfigureAwait(false);
+        var recreated = await RecreateStreamAsync(stream.InnerStream, cancellationToken).ConfigureAwait(false);
         return new AvroZerobusStream(recreated);
     }
 
@@ -953,6 +1012,7 @@ public sealed partial class ZerobusSdk : IDisposable
         if (ptr != IntPtr.Zero)
         {
             NativeMethods.SdkFree(ptr);
+            _createsDrained?.TrySetResult();
         }
     }
 
@@ -966,6 +1026,19 @@ public sealed partial class ZerobusSdk : IDisposable
             if (_activeCreates == 0) Free();
         }
         GC.SuppressFinalize(this);
+    }
+
+    /// <summary>Stops new stream creation and waits for pending creates to release the SDK.</summary>
+    /// <remarks>Streams created by this SDK have independent lifetimes and must be disposed separately.</remarks>
+    public ValueTask DisposeAsync()
+    {
+        Dispose();
+        lock (_lifetimeLock)
+        {
+            if (_activeCreates == 0) return ValueTask.CompletedTask;
+            _createsDrained ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return new ValueTask(_createsDrained.Task);
+        }
     }
 
     /// <summary>Safety-net release of native memory for leaked instances.</summary>

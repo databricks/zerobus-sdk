@@ -8,6 +8,37 @@ namespace Databricks.Zerobus.Tests;
 [TestFixture]
 public class NativeInteropTests
 {
+    [TestCase(0UL)]
+    [TestCase(ulong.MaxValue)]
+    public void ConvertConfig_RejectsInvalidInflightLimit(ulong limit)
+    {
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            NativeInterop.ConvertConfig(new StreamConfigurationOptions { MaxInflightRequests = limit }));
+        Assert.That(error!.ParamName, Is.EqualTo("MaxInflightRequests"));
+    }
+
+    [Test]
+    public void DurationPropertiesShareOneValueWithLegacySettings()
+    {
+        var options = StreamConfigurationOptions.Default with
+        {
+            RecoveryTimeout = TimeSpan.FromSeconds(12),
+            RecoveryBackoff = TimeSpan.Zero,
+            ServerLackOfAckTimeout = TimeSpan.FromMinutes(2),
+            FlushTimeout = TimeSpan.FromMinutes(1),
+            StreamPausedMaxWaitTime = TimeSpan.FromMilliseconds(300),
+        };
+        var native = NativeInterop.ConvertConfig(options);
+        Assert.That(native.RecoveryTimeoutMs, Is.EqualTo(12000));
+        Assert.That(native.RecoveryBackoffMs, Is.Zero);
+        Assert.That(native.ServerLackOfAckTimeoutMs, Is.EqualTo(120000));
+        Assert.That(native.FlushTimeoutMs, Is.EqualTo(60000));
+        Assert.That(native.StreamPausedMaxWaitTimeMs, Is.EqualTo(300));
+        Assert.That((options with { RecoveryTimeoutMs = 500 }).RecoveryTimeout, Is.EqualTo(TimeSpan.FromMilliseconds(500)));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            NativeInterop.ConvertConfig(options with { FlushTimeout = TimeSpan.FromTicks(1) }));
+    }
+
     [Test]
     public void ConvertConfig_CustomOptions_AppliesValues()
     {
@@ -69,7 +100,7 @@ public class NativeInteropTests
     {
         var options = StreamConfigurationOptions.Default with
         {
-            MaxInflightRequests = 0,
+            MaxInflightRequests = 1,
             RecoveryTimeoutMs = 0,
             RecoveryBackoffMs = 0,
             RecoveryRetries = 0,
@@ -79,7 +110,7 @@ public class NativeInteropTests
 
         var native = NativeInterop.ConvertConfig(options);
 
-        Assert.That(native.MaxInflightRequests, Is.EqualTo(0UL));
+        Assert.That(native.MaxInflightRequests, Is.EqualTo(1UL));
         Assert.That(native.RecoveryTimeoutMs, Is.EqualTo(0UL));
         Assert.That(native.RecoveryBackoffMs, Is.EqualTo(0UL));
         Assert.That(native.RecoveryRetries, Is.EqualTo(0U));

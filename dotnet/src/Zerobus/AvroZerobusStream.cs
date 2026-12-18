@@ -43,8 +43,12 @@ public sealed class AvroZerobusStream : TypedZerobusStream
     /// <inheritdoc cref="IngestRecord(byte[])"/>
     public Task<long> IngestRecordAsync(byte[] payload)
     {
-        return InnerStream.IngestAvroRecordAsync(payload);
+        return InnerStream.IngestAvroRecordAsync(payload, CancellationToken.None);
     }
+
+    /// <summary>Cancel before dispatch. Once scheduled, the operation runs to completion.</summary>
+    public Task<long> IngestRecordAsync(byte[] payload, CancellationToken cancellationToken) =>
+        InnerStream.IngestAvroRecordAsync(payload, cancellationToken);
 
     /// <inheritdoc cref="IngestRecord(byte[])"/>
     public long IngestRecord(ReadOnlySpan<byte> payload)
@@ -60,8 +64,8 @@ public sealed class AvroZerobusStream : TypedZerobusStream
     /// Prefer this API in hot paths to amortize the per-call interop overhead.
     /// </remarks>
     /// <param name="records">The Avro binary datums to ingest.</param>
-    /// <returns>The offset representing the entire batch, or -1 if the batch is empty.</returns>
-    /// <exception cref="ArgumentException">A datum is null.</exception>
+    /// <returns>The offset representing the entire batch.</returns>
+    /// <exception cref="ArgumentException">The batch is empty or a datum is null.</exception>
     /// <exception cref="ZerobusException">Thrown if ingestion fails.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
     public long IngestRecords(byte[][] records)
@@ -72,8 +76,12 @@ public sealed class AvroZerobusStream : TypedZerobusStream
     /// <inheritdoc cref="IngestRecords(byte[][])"/>
     public Task<long> IngestRecordsAsync(byte[][] records)
     {
-        return InnerStream.IngestAvroRecordsAsync(records);
+        return InnerStream.IngestAvroRecordsAsync(records, CancellationToken.None);
     }
+
+    /// <summary>Cancel before dispatch. Once scheduled, the operation runs to completion.</summary>
+    public Task<long> IngestRecordsAsync(byte[][] records, CancellationToken cancellationToken) =>
+        InnerStream.IngestAvroRecordsAsync(records, cancellationToken);
 
     /// <summary>
     /// Retrieves all records that have not yet been acknowledged by the server (Beta).
@@ -97,4 +105,8 @@ public sealed class AvroZerobusStream : TypedZerobusStream
     {
         return InnerStream.GetUnackedRecordsAsync();
     }
+
+    /// <summary>Cancel the managed wait. The native operation continues.</summary>
+    public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync(CancellationToken cancellationToken) =>
+        InnerStream.GetUnackedRecordsAsync(cancellationToken);
 }

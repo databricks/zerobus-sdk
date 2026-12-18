@@ -4,6 +4,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- The SDK and compatibility tests still reference deprecated APIs. -->
+    <NoWarn Condition="'$(MSBuildProjectName)' == 'Zerobus' Or '$(MSBuildProjectName)' == 'Zerobus.Tests' Or '$(MSBuildProjectName)' == 'Zerobus.IntegrationTests'">$(NoWarn);ZB0001;ZB0002;ZB0003</NoWarn>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>
   </PropertyGroup>
