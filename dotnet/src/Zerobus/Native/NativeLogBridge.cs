@@ -59,8 +59,8 @@ internal static unsafe class NativeLogBridge
     private static bool s_inCallback;
 
     /// <summary>
-    /// One immutable registration: the factory and a per-category logger cache.
-    /// A new registration on every set clears the cache.
+    /// One immutable registration: the factory and a logger cache keyed by
+    /// native target. A new registration on every set clears the cache.
     /// </summary>
     private sealed class Registration
     {
@@ -288,9 +288,11 @@ internal static unsafe class NativeLogBridge
         var target = record->Target == IntPtr.Zero
             ? string.Empty
             : Marshal.PtrToStringUTF8(record->Target) ?? string.Empty;
+        // Keyed by the native target, so the category string is built only on
+        // a cache miss, not per record.
         var logger = registration.Loggers.GetOrAdd(
-            MapTargetToCategory(target),
-            static (category, factory) => factory.CreateLogger(category),
+            target,
+            static (nativeTarget, factory) => factory.CreateLogger(MapTargetToCategory(nativeTarget)),
             registration.Factory);
 
         // Per-category gate; skip the message copy for a filtered category.

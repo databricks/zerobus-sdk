@@ -98,6 +98,20 @@ public class NativeLogBridgeTests
         Assert.That(factory.OriginalFormats, Has.All.EqualTo("{Message}"));
     });
 
+    [Test]
+    public void Callback_CreatesLoggerOncePerTarget() => WithCleanup(() =>
+    {
+        var factory = new StubLoggerFactory((category, _) => category != Core + ".cached");
+        ZerobusSdk.SetLoggerFactory(factory);
+        Invoke(CLogLevel.Info, "cached", "dropped");
+        Invoke(CLogLevel.Info, "cached", "dropped");
+        Invoke(CLogLevel.Info, "cached2", "first");
+        Invoke(CLogLevel.Info, "cached2", "second");
+        Assert.That(factory.Created[Core + ".cached"], Is.EqualTo(1));
+        Assert.That(factory.Created[Core + ".cached2"], Is.EqualTo(1));
+        Assert.That(factory.Entries.Count(e => e.Category == Core + ".cached2"), Is.EqualTo(2));
+    });
+
     [TestCase("CreateLogger")]
     [TestCase("IsEnabled")]
     [TestCase("Log")]
