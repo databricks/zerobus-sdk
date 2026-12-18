@@ -108,7 +108,8 @@ or stream, or a scheduling panic, returns false without a callback; an invalid r
 size is not written. The IPC form also returns false for null, empty or malformed IPC,
 a schema mismatch, or an empty batch. The C Data form returns false for invalid C Data;
 its schema mismatch and empty batch arrive in the callback, like later ingest errors.
-IPC is decoded, and C Data is imported, before return; the decoded batch owns its buffers, so the caller's IPC bytes can be released once the call returns. Calls run concurrently,
+IPC is decoded, and C Data is imported, before return, so the caller can then release the
+IPC bytes. Calls run concurrently,
 so offsets can follow a different order than the calls. A callback offset means the batch
 is queued, not durable. Callbacks run on SDK runtime threads; hand blocking FFI work, such
 as flush, close or wait, to another thread. Arrow free is permitted from a completion

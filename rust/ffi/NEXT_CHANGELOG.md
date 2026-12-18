@@ -180,9 +180,8 @@
 
 ### Internal Changes
 
-- Blocking and async Arrow IPC ingest decode straight from the caller's bytes
-  instead of copying the whole batch first, and the async form validates the
-  decoded batch once. `zerobus.h` doc text changes only; no ABI change.
+- Arrow IPC ingest (blocking and async) decodes from the caller's bytes with no
+  full-batch copy; async validates once. `zerobus.h` doc text only; no ABI change.
 
 - `zerobus_stream_get_unacked_records` and its async variant now report an error
   through `CResult` for a record type the C API cannot represent, since the Rust
