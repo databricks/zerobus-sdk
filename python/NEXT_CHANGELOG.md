@@ -91,6 +91,11 @@
   not add `x-databricks-zerobus-table-name`, so a custom provider includes it when
   the endpoint needs it; Arrow Flight streams set that header themselves and
   ignore the provider's value.
+- The persistent stream examples (`sync_example_persistent.py`,
+  `async_example_persistent.py`) and the README's persistent stream snippet sent every
+  record again after `resume()`, so each resume wrote the committed records a second time.
+  They now start at `resume_watermark + 1`. The examples also save the `stream_id` to a file
+  before they ingest any record, and resume from that file on the next run.
 
 ### Internal Changes
 

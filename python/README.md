@@ -503,9 +503,13 @@ if saved_id:
     print(stream.resume_watermark)  # offset the server had committed, or None if none
 else:
     stream = builder.build()
+    # Save the stream_id before you ingest any record. Without it, you can't resume the stream.
     print(f"Save this stream_id to resume later: {stream.stream_id}")
 
-for record in records:
+# Each call uses one offset, so records[i] has offset i. Skip the records the server committed:
+# sending one of them again writes it as a new row.
+start = 0 if stream.resume_watermark is None else stream.resume_watermark + 1
+for record in records[start:]:
     stream.ingest_record_offset(record)
 stream.flush()
 stream.close()  # ends this connection only; the stream stays available to resume
