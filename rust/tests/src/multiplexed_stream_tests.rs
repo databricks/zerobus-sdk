@@ -214,6 +214,44 @@ mod construction_tests {
         Ok(())
     }
 
+    /// The per-lane landing-zone bound is checked against the divided budget:
+    /// a mux-wide `max_inflight_requests` whose per-lane value exceeds the
+    /// maximum fails the build before any connection, like an ordinary stream.
+    #[tokio::test]
+    async fn build_rejects_per_lane_max_inflight_requests_above_limit(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let limit =
+            databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
+        let (_, server_url) = start_mock_server().await?;
+        let sdk = create_test_sdk(&server_url).await?;
+
+        // One lane: the whole budget lands on it and exceeds the maximum.
+        let error = match sdk
+            .stream_builder()
+            .table("limit.schema.table")
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .json()
+            .max_inflight_requests(limit + 1)
+            .multiplexed(1)
+            .build()
+            .await
+        {
+            Ok(_) => panic!("a per-lane value above the maximum must be rejected"),
+            Err(error) => error,
+        };
+        assert!(!error.is_retryable(), "{error:?}");
+        assert!(
+            matches!(&error, ZerobusError::InvalidArgument(message)
+            if message == &format!(
+                "max_inflight_requests {} exceeds the maximum {limit}",
+                limit + 1
+            )),
+            "{error:?}"
+        );
+
+        Ok(())
+    }
+
     #[test]
     #[should_panic(expected = "MultiplexedStream requires at least one sub-stream")]
     fn test_empty_streams_panics() {

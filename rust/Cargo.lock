@@ -4359,6 +4359,7 @@ dependencies = [
  "bytes",
  "cbindgen",
  "databricks-zerobus-ingest-sdk",
+ "futures",
  "libc",
  "once_cell",
  "prost",
