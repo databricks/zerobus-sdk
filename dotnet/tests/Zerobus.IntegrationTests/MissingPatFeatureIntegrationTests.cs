@@ -32,8 +32,9 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
         }
     }
 
-    [Test]
-    public async Task OAuthStream_WorksWithoutPatSymbols()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task OAuthStream_WorksWithoutPatSymbols(bool useDeprecatedCreate)
     {
         await using var tokenEndpoint = await TokenEndpointFixture.StartAsync(
             200,
@@ -50,7 +51,11 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
             .UnityCatalogUrl(tokenEndpoint.WorkspaceUrl)
             .DisableTls()
             .Build();
-        using var stream = sdk.CreateJsonStream(TestTableName, StreamAuth.OAuth("id", "secret"), CreateDefaultOptions());
+#pragma warning disable CS0618
+        using var stream = useDeprecatedCreate
+            ? sdk.CreateJsonStream(TestTableName, "id", "secret", CreateDefaultOptions())
+            : sdk.CreateJsonStream(TestTableName, StreamAuth.OAuth("id", "secret"), CreateDefaultOptions());
+#pragma warning restore CS0618
         stream.IngestRecord("{\"message\":\"oauth\"}");
         stream.Flush();
 
