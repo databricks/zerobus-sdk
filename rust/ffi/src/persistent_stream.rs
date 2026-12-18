@@ -510,7 +510,9 @@ pub extern "C" fn zerobus_persistent_stream_ingest_json_record(
 }
 
 /// Ingest a batch of protobuf records. The core assigns one offset to the whole
-/// batch. Returns that offset, -2 for an empty batch, or -1 on error.
+/// batch. Returns that offset, -2 for an empty batch, or -1 on error. Each record
+/// pointer must be non-NULL when its length is non-zero. A NULL pointer is valid
+/// for a zero-length record.
 #[no_mangle]
 pub extern "C" fn zerobus_persistent_stream_ingest_proto_records(
     stream: *mut CZerobusPersistentStream,
@@ -541,15 +543,19 @@ pub extern "C" fn zerobus_persistent_stream_ingest_proto_records(
             }
         };
 
-        let payloads: Vec<EncodedRecord> = unsafe {
-            let records_slice = std::slice::from_raw_parts(records, num_records);
-            let lens_slice = std::slice::from_raw_parts(record_lens, num_records);
-            records_slice
-                .iter()
-                .zip(lens_slice.iter())
-                .map(|(ptr, len)| EncodedRecord::Proto(record_bytes(*ptr, *len).to_vec()))
-                .collect()
+        let records = match unsafe { record_batch_bytes(records, record_lens, num_records) } {
+            Ok(records) => records,
+            Err(index) => {
+                write_error_code(
+                    result,
+                    &format!("Null record pointer at index {index}"),
+                    false,
+                    ZEROBUS_ERROR_INVALID_POINTER,
+                );
+                return -1;
+            }
         };
+        let payloads = records.into_iter().map(EncodedRecord::Proto).collect();
         ingest_batch(stream_ref, payloads, result)
     })
 }

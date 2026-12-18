@@ -378,6 +378,70 @@ mod stream_initialization_and_basic_lifecycle_tests {
         Ok(())
     }
 
+    fn create_ffi_proto_stream(
+        server_url: &str,
+        result: &mut zerobus_ffi::CResult,
+    ) -> Result<
+        (
+            *mut zerobus_ffi::CZerobusSdk,
+            *mut zerobus_ffi::CZerobusStream,
+        ),
+        String,
+    > {
+        use prost::Message;
+        use zerobus_ffi::{zerobus_sdk_create_stream_with_headers_provider, zerobus_sdk_free};
+
+        let sdk = build_ffi_sdk(server_url, result)?;
+        let table = std::ffi::CString::new(TABLE_NAME).unwrap();
+        let descriptor = create_test_descriptor_proto()
+            .expect("test descriptor should exist")
+            .encode_to_vec();
+        let mut options = crate::utils::ffi_default_config();
+        options.record_type = 1; // Protobuf
+        options.recovery = false;
+        let stream = zerobus_sdk_create_stream_with_headers_provider(
+            sdk,
+            table.as_ptr(),
+            descriptor.as_ptr(),
+            descriptor.len(),
+            ffi_empty_headers,
+            std::ptr::null_mut(),
+            None,
+            &options,
+            result,
+        );
+        if stream.is_null() {
+            let error = take_ffi_result_error(result);
+            zerobus_sdk_free(sdk);
+            return Err(format!("create: {error:?}"));
+        }
+        Ok((sdk, stream))
+    }
+
+    fn assert_ffi_null_proto_record_error(result: &mut zerobus_ffi::CResult) {
+        assert!(!result.success);
+        assert!(!result.is_retryable);
+        assert_eq!(
+            result.error_code,
+            zerobus_ffi::ZEROBUS_ERROR_INVALID_POINTER
+        );
+        assert_eq!(
+            take_ffi_result_error(result).as_deref(),
+            Some("Null record pointer at index 1")
+        );
+    }
+
+    static PROTO_BATCH_CALLBACK_CALLS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+
+    extern "C" fn count_proto_batch_callback(
+        _offset: i64,
+        _result: *const zerobus_ffi::CResult,
+        _user_data: *mut std::ffi::c_void,
+    ) {
+        PROTO_BATCH_CALLBACK_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
     extern "C" fn ffi_empty_headers(
         _user_data: *mut std::ffi::c_void,
         out: *mut zerobus_ffi::CHeaders,
@@ -977,6 +1041,245 @@ mod stream_initialization_and_basic_lifecycle_tests {
         .await??;
 
         assert_eq!(mock_server.get_create_requests().await.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_ffi_proto_batch_rejects_null_nonempty_record(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ptr;
+        use zerobus_ffi::{
+            zerobus_sdk_free, zerobus_stream_close, zerobus_stream_flush, zerobus_stream_free,
+            zerobus_stream_ingest_proto_record, zerobus_stream_ingest_proto_records, CResult,
+        };
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_proto_null_batch".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
+                success: false,
+                error_message: ptr::null_mut(),
+                is_retryable: false,
+            };
+            let (sdk, stream) = create_ffi_proto_stream(&server_url, &mut result)?;
+            let valid = [0x08u8, 0x01];
+            let records = [valid.as_ptr(), ptr::null()];
+            let lens = [valid.len(), 5];
+
+            let offset = zerobus_stream_ingest_proto_records(
+                stream,
+                records.as_ptr(),
+                lens.as_ptr(),
+                records.len(),
+                &mut result,
+            );
+            assert_eq!(offset, -1);
+            assert_ffi_null_proto_record_error(&mut result);
+
+            // The rejected batch queued nothing, so the valid record gets offset zero.
+            assert_eq!(
+                zerobus_stream_ingest_proto_record(
+                    stream,
+                    valid.as_ptr(),
+                    valid.len(),
+                    &mut result
+                ),
+                0
+            );
+            if !zerobus_stream_flush(stream, &mut result) {
+                return Err(format!("flush: {:?}", take_ffi_result_error(&mut result)));
+            }
+            if !zerobus_stream_close(stream, &mut result) {
+                return Err(format!("close: {:?}", take_ffi_result_error(&mut result)));
+            }
+            zerobus_stream_free(stream);
+            zerobus_sdk_free(sdk);
+            Ok(())
+        })
+        .await??;
+
+        assert_eq!(mock_server.get_write_count().await, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_ffi_proto_batch_async_rejects_null_nonempty_record(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ptr;
+        use zerobus_ffi::{
+            zerobus_sdk_free, zerobus_stream_close, zerobus_stream_flush, zerobus_stream_free,
+            zerobus_stream_ingest_proto_record, zerobus_stream_ingest_proto_records_async, CResult,
+        };
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_proto_null_async".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
+                success: false,
+                error_message: ptr::null_mut(),
+                is_retryable: false,
+            };
+            let (sdk, stream) = create_ffi_proto_stream(&server_url, &mut result)?;
+            let valid = [0x08u8, 0x01];
+            let records = [valid.as_ptr(), ptr::null()];
+            let lens = [valid.len(), 5];
+            PROTO_BATCH_CALLBACK_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+
+            let scheduled = zerobus_stream_ingest_proto_records_async(
+                stream,
+                records.as_ptr(),
+                lens.as_ptr(),
+                records.len(),
+                count_proto_batch_callback,
+                ptr::null_mut(),
+                &mut result,
+            );
+            assert!(!scheduled);
+            assert_ffi_null_proto_record_error(&mut result);
+            assert_eq!(
+                PROTO_BATCH_CALLBACK_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "a rejected batch must not invoke its callback"
+            );
+
+            assert_eq!(
+                zerobus_stream_ingest_proto_record(
+                    stream,
+                    valid.as_ptr(),
+                    valid.len(),
+                    &mut result
+                ),
+                0
+            );
+            if !zerobus_stream_flush(stream, &mut result) {
+                return Err(format!("flush: {:?}", take_ffi_result_error(&mut result)));
+            }
+            if !zerobus_stream_close(stream, &mut result) {
+                return Err(format!("close: {:?}", take_ffi_result_error(&mut result)));
+            }
+            assert_eq!(
+                PROTO_BATCH_CALLBACK_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "a rejected batch must not invoke its callback"
+            );
+            zerobus_stream_free(stream);
+            zerobus_sdk_free(sdk);
+            Ok(())
+        })
+        .await??;
+
+        assert_eq!(mock_server.get_write_count().await, 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_ffi_proto_batch_nowait_rejects_null_nonempty_record(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::ptr;
+        use zerobus_ffi::{
+            zerobus_sdk_free, zerobus_stream_close, zerobus_stream_flush, zerobus_stream_free,
+            zerobus_stream_ingest_proto_record, zerobus_stream_ingest_proto_records_nowait,
+            CResult,
+        };
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_ffi_proto_null_nowait".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::RecordAck {
+                        ack_up_to_offset: 0,
+                        delay_ms: 0,
+                    },
+                ],
+            )
+            .await;
+
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let mut result = CResult {
+                struct_size: std::mem::size_of::<CResult>(),
+                error_code: 0,
+                grpc_code: -1,
+                success: false,
+                error_message: ptr::null_mut(),
+                is_retryable: false,
+            };
+            let (sdk, stream) = create_ffi_proto_stream(&server_url, &mut result)?;
+            let valid = [0x08u8, 0x01];
+            let records = [valid.as_ptr(), ptr::null()];
+            let lens = [valid.len(), 5];
+
+            zerobus_stream_ingest_proto_records_nowait(
+                stream,
+                records.as_ptr(),
+                lens.as_ptr(),
+                records.len(),
+                &mut result,
+            );
+            assert_ffi_null_proto_record_error(&mut result);
+
+            assert_eq!(
+                zerobus_stream_ingest_proto_record(
+                    stream,
+                    valid.as_ptr(),
+                    valid.len(),
+                    &mut result
+                ),
+                0
+            );
+            if !zerobus_stream_flush(stream, &mut result) {
+                return Err(format!("flush: {:?}", take_ffi_result_error(&mut result)));
+            }
+            if !zerobus_stream_close(stream, &mut result) {
+                return Err(format!("close: {:?}", take_ffi_result_error(&mut result)));
+            }
+            zerobus_stream_free(stream);
+            zerobus_sdk_free(sdk);
+            Ok(())
+        })
+        .await??;
+
+        assert_eq!(mock_server.get_write_count().await, 1);
         Ok(())
     }
 

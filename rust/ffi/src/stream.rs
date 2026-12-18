@@ -1417,10 +1417,12 @@ pub extern "C" fn zerobus_stream_ingest_json_record_async(
     })
 }
 
-/// Ingest a batch of protobuf records
+/// Ingest a batch of protobuf records.
 /// Returns the logical offset of the batch submission, or -1 on error.
 /// The core assigns one offset to the entire batch, not one per record.
-/// Returns -2 if batch is empty
+/// Returns -2 if batch is empty.
+/// Each record pointer must be non-NULL when its length is non-zero. A NULL
+/// pointer is valid for a zero-length record.
 ///
 /// Once this call has taken its stream reference, `zerobus_stream_free` drops
 /// only the caller's reference and this call finishes normally. The caller must
@@ -1455,16 +1457,18 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
         }
         let stream_arc = unsafe { clone_stream_arc(stream) };
 
-        // Convert array of C pointers to Vec<Vec<u8>>
-        let records_vec: Vec<Vec<u8>> = unsafe {
-            let records_slice = std::slice::from_raw_parts(records, num_records);
-            let lens_slice = std::slice::from_raw_parts(record_lens, num_records);
-
-            records_slice
-                .iter()
-                .zip(lens_slice.iter())
-                .map(|(ptr, len)| record_bytes(*ptr, *len).to_vec())
-                .collect()
+        // Convert the entire batch before queueing any records.
+        let records_vec = match unsafe { record_batch_bytes(records, record_lens, num_records) } {
+            Ok(records) => records,
+            Err(index) => {
+                write_error_code(
+                    result,
+                    &format!("Null record pointer at index {index}"),
+                    false,
+                    ZEROBUS_ERROR_INVALID_POINTER,
+                );
+                return -1;
+            }
         };
 
         // Queue the records and get the offset
@@ -1492,7 +1496,8 @@ pub extern "C" fn zerobus_stream_ingest_proto_records(
 }
 
 /// Ingest a batch of protobuf records on a background task and report the batch
-/// submission offset via callback.
+/// submission offset via callback. Each record pointer must be non-NULL when its
+/// length is non-zero. A NULL pointer is valid for a zero-length record.
 #[no_mangle]
 pub extern "C" fn zerobus_stream_ingest_proto_records_async(
     stream: *mut CZerobusStream,
@@ -1533,14 +1538,18 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_async(
             return false;
         }
 
-        let records_vec: Vec<Vec<u8>> = unsafe {
-            let records_slice = std::slice::from_raw_parts(records, num_records);
-            let lens_slice = std::slice::from_raw_parts(record_lens, num_records);
-            records_slice
-                .iter()
-                .zip(lens_slice.iter())
-                .map(|(ptr, len)| record_bytes(*ptr, *len).to_vec())
-                .collect()
+        // Convert the entire batch before scheduling any records.
+        let records_vec = match unsafe { record_batch_bytes(records, record_lens, num_records) } {
+            Ok(records) => records,
+            Err(index) => {
+                write_error_code(
+                    result,
+                    &format!("Null record pointer at index {index}"),
+                    false,
+                    ZEROBUS_ERROR_INVALID_POINTER,
+                );
+                return false;
+            }
         };
 
         let stream_arc = unsafe { clone_stream_arc(stream) };
@@ -1844,7 +1853,9 @@ pub extern "C" fn zerobus_stream_ingest_json_record_nowait(
 /// Ingest a batch of protobuf records without waiting (fire-and-forget).
 ///
 /// Copies all record data before spawning the background task, so the caller's
-/// memory is safe to release immediately after this function returns.
+/// memory is safe to release immediately after this function returns. Each record
+/// pointer must be non-NULL when its length is non-zero. A NULL pointer is valid
+/// for a zero-length record.
 ///
 /// # Safety
 /// The stream must remain valid until all background tasks spawned by this function complete.
@@ -1877,14 +1888,18 @@ pub extern "C" fn zerobus_stream_ingest_proto_records_nowait(
             return;
         }
 
-        let records_vec: Vec<Vec<u8>> = unsafe {
-            let records_slice = std::slice::from_raw_parts(records, num_records);
-            let lens_slice = std::slice::from_raw_parts(record_lens, num_records);
-            records_slice
-                .iter()
-                .zip(lens_slice.iter())
-                .map(|(ptr, len)| record_bytes(*ptr, *len).to_vec())
-                .collect()
+        // Convert the entire batch before scheduling any records.
+        let records_vec = match unsafe { record_batch_bytes(records, record_lens, num_records) } {
+            Ok(records) => records,
+            Err(index) => {
+                write_error_code(
+                    result,
+                    &format!("Null record pointer at index {index}"),
+                    false,
+                    ZEROBUS_ERROR_INVALID_POINTER,
+                );
+                return;
+            }
         };
 
         let stream_arc = unsafe { clone_stream_arc(stream) };

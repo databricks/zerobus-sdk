@@ -5419,12 +5419,14 @@ fn test_proto_schema_encode_missing_required_field_deeply_nested_errors() {
 }
 
 #[test]
-fn record_bytes_accepts_a_null_pointer_for_an_empty_record() {
+fn record_bytes_accepts_null_only_for_an_empty_record() {
     let empty = unsafe { crate::common::record_bytes(std::ptr::null(), 0) };
-    assert!(empty.is_empty());
+    assert_eq!(empty, Ok(&[][..]));
     let data = [1u8, 2, 3];
     let bytes = unsafe { crate::common::record_bytes(data.as_ptr(), data.len()) };
-    assert_eq!(bytes, &data);
+    assert_eq!(bytes, Ok(&data[..]));
+    let invalid = unsafe { crate::common::record_bytes(std::ptr::null(), 1) };
+    assert_eq!(invalid, Err(()));
 }
 
 // ========================================================================
