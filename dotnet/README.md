@@ -309,6 +309,11 @@ is a no-op.
 Static. Mints a table-scoped OAuth token and its expiry. See
 [OAuth tokens for other clients](#oauth-tokens-for-other-clients).
 
+#### `SetLoggerFactory`
+
+Static. Routes the Rust core logs to your `Microsoft.Extensions.Logging`
+pipeline. Process-wide. See [Logging](#logging).
+
 ### `JsonZerobusStream` and `ProtoZerobusStream`
 
 Typed stream wrappers expose only the matching ingest overloads while preserving the
@@ -534,6 +539,89 @@ catch (ZerobusException ex)
 }
 ```
 
+## Logging
+
+The Rust core logs through the native `log`/`tracing` stack. By default it writes
+to stderr, filtered by the `RUST_LOG` environment variable. To route those events
+into your own `Microsoft.Extensions.Logging` pipeline, call
+`ZerobusSdk.SetLoggerFactory`. The SDK brings only
+Microsoft.Extensions.Logging.Abstractions. This example also needs the
+Microsoft.Extensions.Logging and Microsoft.Extensions.Logging.Console packages:
+
+```csharp
+using Microsoft.Extensions.Logging;
+
+var factory = LoggerFactory.Create(b => b
+    .AddConsole()
+    .AddFilter("Databricks.Zerobus", LogLevel.Information));
+
+ZerobusSdk.SetLoggerFactory(factory);
+```
+
+Call it once at startup. The setting is process-wide; the last call wins.
+
+### Categories and levels
+
+| Native target                               | ILogger category                         |
+| ------------------------------------------- | ---------------------------------------- |
+| `databricks_zerobus_ingest_sdk`             | `Databricks.Zerobus.Core`                |
+| `databricks_zerobus_ingest_sdk::<a>::<b>`   | `Databricks.Zerobus.Core.<a>.<b>`        |
+| `zerobus_ffi`                               | `Databricks.Zerobus.Native`              |
+| `zerobus_ffi::<a>::<b>`                     | `Databricks.Zerobus.Native.<a>.<b>`      |
+| any other target                            | `Databricks.Zerobus.Native`              |
+
+Only the two root categories (`Databricks.Zerobus.Core` and
+`Databricks.Zerobus.Native`) are stable. The suffixes follow internal native
+module paths and can change in any release, so set filters on the root
+categories.
+
+Native ERROR, WARN, INFO, DEBUG and TRACE map to `LogLevel` Error, Warning,
+Information, Debug and Trace.
+
+The native minimum level is probed once, at set time, on the two root categories
+(`Databricks.Zerobus.Core` and `Databricks.Zerobus.Native`); the most verbose
+enabled level wins. If no level is enabled, the callback still registers at
+Error. Two consequences:
+
+- Call `ZerobusSdk.SetLoggerFactory` again after a logging configuration change.
+- A child category that is more verbose than its root has no effect until the
+  root is raised too.
+
+### Rules
+
+- Log calls come from one native thread (`zerobus-ffi-log`) through a bounded
+  queue (4096). SDK IO threads never block on logging.
+- A slow provider fills the queue. Events then drop, with one warning at most
+  once per second. The warning arrives only when Warning is enabled on
+  `Databricks.Zerobus.Native`.
+- Records are text only. The message holds the event fields as `key=value`.
+  There are no scopes and no structured state.
+- When `SetLoggerFactory` returns, the old factory gets no more calls; you may
+  then dispose it.
+- Call `SetLoggerFactory(null)` before you dispose the factory that is set.
+- The call waits for a running log call. Do not call it while you hold a lock
+  that your provider takes, or from a thread that your provider waits for.
+- After an unset, queued records are dropped. Spans made while a factory was
+  set print their later events without span context.
+- One `AssemblyLoadContext` per process owns the callback. If two load
+  contexts each load this SDK, the last call in either one wins. When a
+  collectible load context unloads, the SDK in it unsets the callback if that
+  copy set a factory, also when another load context set one later.
+- Never call `SetLoggerFactory` from a logging provider. It throws
+  `InvalidOperationException` there.
+- `SetLoggerFactory` throws a non-retryable `ZerobusException` when the loaded
+  native library has another ABI version or the native set fails. Two causes
+  are permanent for the process: another Rust library in the process already
+  installed a global `tracing` subscriber, or the loaded native library is too
+  old to export `zerobus_set_log_callback`. Other native set failures, for
+  example a log thread that could not start, can pass on a later call.
+
+To stop routing, pass `null`:
+
+```csharp
+ZerobusSdk.SetLoggerFactory(null);
+```
+
 ## OAuth tokens for other clients
 
 `ZerobusSdk.GetToken` mints the same table-scoped OAuth token the SDK uses for its
@@ -691,7 +779,8 @@ dotnet/
 │       └── Native/                            # P/Invoke layer (internal)
 │           ├── NativeBindings.cs              # Raw DllImport declarations
 │           ├── NativeInterop.cs               # Safe wrappers + marshalling
-│           └── HeadersProviderBridge.cs       # Managed→native callback bridge
+│           ├── HeadersProviderBridge.cs       # Managed→native callback bridge
+│           └── NativeLogBridge.cs             # Native logs → ILoggerFactory
 ├── tests/
 │   ├── Zerobus.Tests/                         # Unit tests (NUnit)
 │   └── Zerobus.IntegrationTests/              # Integration tests (NUnit + gRPC mock)

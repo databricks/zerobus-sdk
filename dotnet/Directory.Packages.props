@@ -8,6 +8,7 @@
 
     <ItemGroup>
         <!-- SDK Libraries -->
+        <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
         <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="10.0.111" />
 
         <!-- Testing -->

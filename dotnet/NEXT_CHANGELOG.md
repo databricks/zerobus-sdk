@@ -4,11 +4,20 @@
 
 ### New Features and Improvements
 
-- `ZerobusSdkBuilder.Build` and `ZerobusSdk.GetToken` check the native library's
-  ABI version before other native calls. An incompatible library causes a
+- `ZerobusSdkBuilder.Build`, `ZerobusSdk.GetToken` and
+  `ZerobusSdk.SetLoggerFactory` check the native library's ABI version before
+  other native calls. An incompatible library causes a
   non-retryable `ZerobusException` naming the expected and actual version, or
   explaining that the library has no ABI version. Failed checks are retried on
   later calls.
+- Added `ZerobusSdk.SetLoggerFactory(ILoggerFactory?)` to route the Rust core
+  logs into your `Microsoft.Extensions.Logging` pipeline. The factory is
+  process-wide; pass `null` to go back to stderr and `RUST_LOG`. This adds a
+  dependency on Microsoft.Extensions.Logging.Abstractions 10.x. Apps on older
+  versions of these packages move up to 10.x:
+  Microsoft.Extensions.Logging.Abstractions,
+  Microsoft.Extensions.DependencyInjection.Abstractions and, on .NET 8,
+  System.Diagnostics.DiagnosticSource.
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
@@ -144,6 +153,10 @@
 
 ### API Changes
 
+- Added static `ZerobusSdk.SetLoggerFactory(ILoggerFactory? loggerFactory)`.
+  Tracks the new FFI function `zerobus_set_log_callback`, which needs
+  zerobus-ffi 2.0.0 or later. With an older native library it throws a
+  non-retryable `ZerobusException` that names that version.
 - Added static `ZerobusSdk.GetToken(string workspaceUrl, string tableName, string clientId, string clientSecret, string workspaceId)`
   and the `OAuthToken` class (`AccessToken`, `ExpiresAt`). Tracks the new FFI
   functions `zerobus_get_token` and `zerobus_free_token`.
