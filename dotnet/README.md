@@ -1,6 +1,6 @@
 # Databricks.Zerobus.Ingest.Sdk — .NET SDK
 
-High-performance .NET SDK for streaming data ingestion into Databricks Delta tables using the Zerobus service. Built on the same Rust core as the Go SDK, exposed via P/Invoke (C FFI bindings).
+High-performance .NET SDK for streaming data ingestion into Databricks Delta tables using the Zerobus service. Built on a native core, exposed via P/Invoke (C FFI bindings).
 
 ## Requirements
 
@@ -43,6 +43,10 @@ stream.Flush();
 ```
 
 ### Acknowledgments and throughput
+
+Async methods throw argument errors and `ObjectDisposedException` at the call, before
+returning a task. Operational `ZerobusException` errors are reported by the returned task
+(or value task for `DisposeAsync`).
 
 Ingestion is asynchronous. `IngestRecord()` and `IngestRecords()` return as soon as the
 record or batch is queued; the SDK sends it and tracks its acknowledgment in the background.

@@ -8,6 +8,12 @@
   empty batch. Compare the result to `null` instead of `-1`; check for a value
   before passing an offset to `WaitForOffset`.
 
+- Async methods now throw argument and disposed-state errors at the call.
+  Move argument and state error handlers around the method call, including typed
+  async creates and recreates. `ZerobusException` is reported through the returned
+  task, including failures that were previously thrown at the call. Await the task
+  inside the error handler for operational failures.
+
 ### New Features and Improvements
 
 - `ZerobusSdkBuilder.Build` and `ZerobusSdk.GetToken` check the native library's
@@ -167,7 +173,7 @@
   throwing `ZerobusException("empty data")`
   ([#1382](https://github.com/databricks/zerobus-sdk/issues/1382)). An
   all-default protobuf message encodes to zero bytes, so an empty record is
-  valid; Go, C++ and the .NET batch ingest already accept it. Migration: code
+  valid. Migration: code
   that relied on the single-record ingest rejecting an empty payload must
   validate it itself.
 
@@ -199,7 +205,7 @@
 - The gRPC native mirror sets `StructSize`, passes `MaxInflightRequests` as
   `ulong`, and reads defaults through the out-param
   `zerobus_get_default_config`.
-- Made the .NET release workflow build-only, consistent with the other SDKs. It now packs the NuGet package and uploads it as an artifact; publishing and the GitHub Release happen downstream.
+- Made the .NET release workflow build-only. It now packs the NuGet package and uploads it as an artifact; publishing and the GitHub Release happen downstream.
 - Pin the full NuGet restore graph with `packages.lock.json` and fail CI restore when the lock files are stale (`RestoreLockedMode`).
 - The bundled native libraries are built with the FFI's `pat-auth` feature, which exports the personal access token entry points.
 - `build_native.sh` runs cargo on every build, so the `--force` flag is now a no-op. It is still accepted so existing scripts keep working.

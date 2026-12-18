@@ -17,6 +17,9 @@ public sealed class ProtoZerobusStream : TypedZerobusStream
     }
 
     /// <inheritdoc cref="ZerobusStream.IngestRecordAsync(byte[])"/>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     public Task<long> IngestRecordAsync(byte[] payload)
     {
         return InnerStream.IngestRecordAsync(payload);
@@ -35,6 +38,9 @@ public sealed class ProtoZerobusStream : TypedZerobusStream
     }
 
     /// <inheritdoc cref="ZerobusStream.IngestRecordsAsync(byte[][])"/>
+    /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
+    /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     public Task<long?> IngestRecordsAsync(byte[][] records)
     {
         return InnerStream.IngestRecordsAsync(records);
@@ -67,8 +73,8 @@ public sealed class ProtoZerobusStream : TypedZerobusStream
     /// <returns>
     /// A task that resolves to an array of raw protobuf record payloads as <see cref="ReadOnlyMemory{T}"/> of <see cref="byte"/>.
     /// </returns>
-    /// <exception cref="ZerobusException">Thrown if retrieval fails.</exception>
-    /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
+    /// <exception cref="ZerobusException">Thrown if retrieval fails. The returned task reports this error.</exception>
+    /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed. Thrown at the call.</exception>
     public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync()
     {
         return InnerStream.GetUnackedRecordsAsync();

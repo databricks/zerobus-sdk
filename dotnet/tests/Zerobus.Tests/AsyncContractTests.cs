@@ -1,0 +1,150 @@
+using NUnit.Framework;
+
+namespace Databricks.Zerobus.Tests;
+
+[TestFixture]
+public class AsyncContractTests
+{
+    private sealed class Provider : IHeadersProvider
+    {
+        public IDictionary<string, string> GetHeaders() => new Dictionary<string, string>();
+    }
+
+    [TestCase("auth", "untyped")]
+    [TestCase("auth", "json")]
+    [TestCase("auth", "proto")]
+    [TestCase("oauth", "untyped")]
+    [TestCase("oauth", "json")]
+    [TestCase("oauth", "proto")]
+    [TestCase("headers", "untyped")]
+    [TestCase("headers", "json")]
+    [TestCase("headers", "proto")]
+    [TestCase("pat", "untyped")]
+    [TestCase("pat", "json")]
+    [TestCase("pat", "proto")]
+    public void CreateAsync_NullTable_ThrowsAtCall(string kind, string format)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var auth = StreamAuth.OAuth("id", "secret");
+        var provider = new Provider();
+#pragma warning disable CS0618
+        Task Call() => (kind, format) switch
+        {
+            ("auth", "untyped") => sdk.CreateStreamAsync(null!, auth),
+            ("auth", "json") => sdk.CreateJsonStreamAsync(null!, auth),
+            ("auth", "proto") => sdk.CreateProtoStreamAsync(null!, [1], auth),
+            ("oauth", "untyped") => sdk.CreateStreamAsync(null!, "id", "secret"),
+            ("oauth", "json") => sdk.CreateJsonStreamAsync(null!, "id", "secret"),
+            ("oauth", "proto") => sdk.CreateProtoStreamAsync(null!, [1], "id", "secret"),
+            ("headers", "untyped") => sdk.CreateStreamWithHeadersProviderAsync(null!, provider),
+            ("headers", "json") => sdk.CreateJsonStreamWithHeadersProviderAsync(null!, provider),
+            ("headers", "proto") => sdk.CreateProtoStreamWithHeadersProviderAsync(null!, [1], provider),
+            ("pat", "untyped") => sdk.CreateStreamWithPersonalAccessTokenAsync(null!, "token"),
+            ("pat", "json") => sdk.CreateJsonStreamWithPersonalAccessTokenAsync(null!, "token"),
+            ("pat", "proto") => sdk.CreateProtoStreamWithPersonalAccessTokenAsync(null!, [1], "token"),
+            _ => throw new InvalidOperationException(),
+        };
+#pragma warning restore CS0618
+        var parameter = format == "untyped" ? "tableProperties" : "tableName";
+        var ex = Assert.Throws<ArgumentNullException>(() => _ = Call());
+        Assert.That(ex!.Message, Is.EqualTo($"Value cannot be null. (Parameter '{parameter}')"));
+    }
+
+    [TestCase("auth")]
+    [TestCase("oauth")]
+    [TestCase("headers")]
+    [TestCase("pat")]
+    public void CreateProtoAsync_EmptyDescriptor_ThrowsAtCall(string kind)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var auth = StreamAuth.OAuth("id", "secret");
+#pragma warning disable CS0618
+        Task Call() => kind switch
+        {
+            "auth" => sdk.CreateProtoStreamAsync("table", [], auth),
+            "oauth" => sdk.CreateProtoStreamAsync("table", [], "id", "secret"),
+            "headers" => sdk.CreateProtoStreamWithHeadersProviderAsync("table", [], new Provider()),
+            "pat" => sdk.CreateProtoStreamWithPersonalAccessTokenAsync("table", [], "token"),
+            _ => throw new InvalidOperationException(),
+        };
+#pragma warning restore CS0618
+        var ex = Assert.Throws<ArgumentException>(() => _ = Call());
+        Assert.That(ex!.Message, Is.EqualTo("DescriptorProto must be null for JSON streams or a non-empty serialized DescriptorProto for protobuf streams. (Parameter 'tableProperties')"));
+    }
+
+    [Test]
+    public void CreateAsync_NativeSchedulingFailure_ReturnsFaultedTask()
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var task = sdk.CreateJsonStreamAsync("table", StreamAuth.OAuth("id", "secret"));
+        var ex = Assert.ThrowsAsync<ZerobusException>(async () => await task);
+        Assert.That(ex!.RawMessage, Is.EqualTo("SDK pointer is null"));
+        Assert.That(ex.IsRetryable, Is.False);
+    }
+
+    [TestCase("untyped")]
+    [TestCase("json")]
+    [TestCase("proto")]
+    public void RecreateAsync_NullStream_ThrowsAtCall(string format)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        Task Call() => format switch
+        {
+            "untyped" => sdk.RecreateStreamAsync((ZerobusStream)null!),
+            "json" => sdk.RecreateStreamAsync((JsonZerobusStream)null!),
+            "proto" => sdk.RecreateStreamAsync((ProtoZerobusStream)null!),
+            _ => throw new InvalidOperationException(),
+        };
+        var ex = Assert.Throws<ArgumentNullException>(() => _ = Call());
+        Assert.That(ex!.Message, Is.EqualTo("Value cannot be null. (Parameter 'stream')"));
+    }
+
+    [TestCase("untyped")]
+    [TestCase("json")]
+    [TestCase("proto")]
+    public void RecreateAsync_DisposedStream_ThrowsAtCall(string format)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var stream = new ZerobusStream(IntPtr.Zero);
+        stream.Dispose();
+        Task Call() => format switch
+        {
+            "untyped" => sdk.RecreateStreamAsync(stream),
+            "json" => sdk.RecreateStreamAsync(new JsonZerobusStream(stream)),
+            "proto" => sdk.RecreateStreamAsync(new ProtoZerobusStream(stream)),
+            _ => throw new InvalidOperationException(),
+        };
+        Assert.Throws<ObjectDisposedException>(() => _ = Call());
+    }
+
+    [Test]
+    public void StreamAsync_NullInputs_ThrowAtCall()
+    {
+        using var stream = new ZerobusStream(IntPtr.Zero);
+        var ex = Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordAsync((string)null!));
+        Assert.That(ex!.Message, Is.EqualTo("Value cannot be null. (Parameter 'payload')"));
+        Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordAsync((byte[])null!));
+        Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordsAsync((string[])null!));
+        Assert.Throws<ArgumentNullException>(() => _ = stream.IngestRecordsAsync((byte[][])null!));
+    }
+    [Test]
+    public void AsyncStreamOperations_Disposed_ThrowAtCall()
+    {
+        var stream = new ZerobusStream(IntPtr.Zero);
+        var json = new JsonZerobusStream(stream);
+        var proto = new ProtoZerobusStream(stream);
+        stream.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.IngestRecordAsync("{}"));
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.IngestRecordAsync(Array.Empty<byte>()));
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.IngestRecordsAsync(Array.Empty<string>()));
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.IngestRecordsAsync(Array.Empty<byte[]>()));
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.WaitForOffsetAsync(0));
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.FlushAsync());
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.CloseAsync());
+        Assert.Throws<ObjectDisposedException>(() => _ = stream.GetUnackedRecordsAsync());
+        Assert.Throws<ObjectDisposedException>(() => _ = json.GetUnackedRecordsAsync());
+        Assert.Throws<ObjectDisposedException>(() => _ = proto.GetUnackedRecordsAsync());
+    }
+
+}
