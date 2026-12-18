@@ -58,7 +58,8 @@ typedef void (*AckOnErrorCallback)(int64_t offset_id, const char *error_message,
 
 // Define stream configuration options
 typedef struct CStreamConfigurationOptions {
-    uintptr_t max_inflight_requests;
+    uintptr_t struct_size;
+    uint64_t max_inflight_requests;
     bool recovery;
     uint64_t recovery_timeout_ms;
     uint64_t recovery_backoff_ms;
@@ -172,7 +173,7 @@ extern void zerobus_free_record_array(CRecordArray array);
 extern bool zerobus_stream_flush(CZerobusStream* stream, CResult* result);
 extern bool zerobus_stream_close(CZerobusStream* stream, CResult* result);
 extern void zerobus_free_error_message(char* error_message);
-extern CStreamConfigurationOptions zerobus_get_default_config();
+extern bool zerobus_get_default_config(CStreamConfigurationOptions* out);
 
 extern char* zerobus_alloc_cstring(const uint8_t* data, uintptr_t len);
 extern CHeader* zerobus_alloc_header_array(uintptr_t count);
@@ -334,6 +335,19 @@ extern bool zerobus_proto_schema_encode_json(const CZerobusProtoSchema* schema,
 extern void zerobus_free_proto_bytes(uint8_t* data, uintptr_t len);
 extern void zerobus_proto_schema_free(CZerobusProtoSchema* schema);
 
+// Version and ABI queries. The struct kind values must match the
+// ZEROBUS_STRUCT_* defines in zerobus.h.
+extern uint32_t zerobus_ffi_abi_version(void);
+extern uintptr_t zerobus_ffi_struct_size(int32_t kind);
+
+#define ZEROBUS_STRUCT_RESULT 1
+#define ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS 2
+#define ZEROBUS_STRUCT_RECORD 3
+#define ZEROBUS_STRUCT_RECORD_ARRAY 4
+#define ZEROBUS_STRUCT_HEADER 5
+#define ZEROBUS_STRUCT_HEADERS 6
+#define ZEROBUS_STRUCT_IDP_TOKEN 10
+
 */
 import "C"
 import (
@@ -341,12 +355,68 @@ import (
 	"runtime"
 	"runtime/cgo"
 	"strings"
+	"sync"
 	"unsafe"
 )
 
 // cResult lets a cgo file whose preamble does not declare CResult (pat.go)
 // hold one and pass it to the FFI as an opaque pointer.
 type cResult = C.CResult
+
+// expectedFfiAbiVersion is the ABI version this SDK is built against; it must
+// match the ZEROBUS_FFI_ABI_VERSION define in zerobus.h.
+const expectedFfiAbiVersion = uint32(2)
+
+var (
+	ffiAbiCheckOnce sync.Once
+	ffiAbiCheckErr  error
+)
+
+// checkFfiAbi verifies the linked native library's ABI version once per
+// process. The library is statically linked, so a mismatch means a stale
+// libzerobus_ffi.a.
+func checkFfiAbi() error {
+	ffiAbiCheckOnce.Do(func() {
+		ffiAbiCheckErr = checkFfiAbiVersion(uint32(C.zerobus_ffi_abi_version()))
+	})
+	return ffiAbiCheckErr
+}
+
+// checkFfiAbiVersion returns a non-retryable error naming both versions when
+// actual differs from the ABI version this SDK was built against.
+func checkFfiAbiVersion(actual uint32) error {
+	if actual == expectedFfiAbiVersion {
+		return nil
+	}
+	return &ZerobusError{
+		Message: fmt.Sprintf(
+			"incompatible native library: expected ABI version %d, found %d; rebuild or update libzerobus_ffi to match this SDK",
+			expectedFfiAbiVersion, actual),
+		IsRetryable: false,
+	}
+}
+
+// ffiStructSize returns the size in bytes the native library reports for the
+// public struct selected by a ZEROBUS_STRUCT_* kind, or 0 for an unknown kind.
+func ffiStructSize(kind int32) uintptr {
+	return uintptr(C.zerobus_ffi_struct_size(C.int32_t(kind)))
+}
+
+// ffiMirrorStructSizes returns the compile-time sizes of the C structs this
+// package mirrors in ffi.go's cgo preamble, keyed by their ZEROBUS_STRUCT_*
+// kind. The mirror-size test compares them with what the native library
+// reports, so a preamble drift fails instead of corrupting the native call.
+func ffiMirrorStructSizes() map[int32]uintptr {
+	return map[int32]uintptr{
+		int32(C.ZEROBUS_STRUCT_RESULT):                       uintptr(C.sizeof_CResult),
+		int32(C.ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS): uintptr(C.sizeof_CStreamConfigurationOptions),
+		int32(C.ZEROBUS_STRUCT_RECORD):                       uintptr(C.sizeof_CRecord),
+		int32(C.ZEROBUS_STRUCT_RECORD_ARRAY):                 uintptr(C.sizeof_CRecordArray),
+		int32(C.ZEROBUS_STRUCT_HEADER):                       uintptr(C.sizeof_CHeader),
+		int32(C.ZEROBUS_STRUCT_HEADERS):                      uintptr(C.sizeof_CHeaders),
+		int32(C.ZEROBUS_STRUCT_IDP_TOKEN):                    uintptr(C.sizeof_CIdpToken),
+	}
+}
 
 // ffiResult converts a C.CResult to a Go error
 func ffiResult(cres C.CResult) error {
@@ -372,7 +442,12 @@ func ffiResult(cres C.CResult) error {
 // Applies defaults for any zero-valued fields
 func convertConfigToC(opts *StreamConfigurationOptions) C.CStreamConfigurationOptions {
 	if opts == nil {
-		return C.zerobus_get_default_config()
+		c := C.CStreamConfigurationOptions{struct_size: C.sizeof_CStreamConfigurationOptions}
+		// Cannot fail: struct_size is this mirror's size, which the ABI check and
+		// the mirror-size test pin to the library's. A failure leaves record_type
+		// 0, which stream creation rejects.
+		C.zerobus_get_default_config(&c)
+		return c
 	}
 
 	// Start with defaults and override with provided values
@@ -433,7 +508,8 @@ func convertConfigToC(opts *StreamConfigurationOptions) C.CStreamConfigurationOp
 	}
 
 	return C.CStreamConfigurationOptions{
-		max_inflight_requests:              C.size_t(maxInflight),
+		struct_size:                        C.sizeof_CStreamConfigurationOptions,
+		max_inflight_requests:              C.uint64_t(maxInflight),
 		recovery:                           C.bool(recovery),
 		recovery_timeout_ms:                C.uint64_t(recoveryTimeout),
 		recovery_backoff_ms:                C.uint64_t(recoveryBackoff),
@@ -466,6 +542,9 @@ func setBuilderString(
 
 // sdkNew creates a new SDK instance via the C SDK builder.
 func sdkNew(zerobusEndpoint, unityCatalogURL string, opts sdkOptions) (unsafe.Pointer, error) {
+	if err := checkFfiAbi(); err != nil {
+		return nil, err
+	}
 	builder := C.zerobus_sdk_builder_new()
 	if builder == nil {
 		return nil, &ZerobusError{
@@ -1545,6 +1624,10 @@ func persistentFree(streamPtr unsafe.Pointer) {
 // protoSchemaFromUCJSON builds a native protobuf schema from Unity Catalog
 // table metadata JSON. Free the handle with protoSchemaFree.
 func protoSchemaFromUCJSON(ucTableJSON string) (unsafe.Pointer, error) {
+	// May be the program's first FFI call, before any SDK is created.
+	if err := checkFfiAbi(); err != nil {
+		return nil, err
+	}
 	cJSON, err := cStringNoNUL(ucTableJSON, "Unity Catalog table JSON")
 	if err != nil {
 		return nil, err

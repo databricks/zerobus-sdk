@@ -19,6 +19,83 @@ namespace zerobus {
 #endif  // __cplusplus
 
 /**
+ * `record_type` value for compiled protobuf records.
+ */
+#define ZEROBUS_RECORD_TYPE_PROTO 1
+
+/**
+ * `record_type` value for JSON records.
+ */
+#define ZEROBUS_RECORD_TYPE_JSON 2
+
+/**
+ * ABI version of the C API. Bumped only on a breaking change to a struct
+ * layout or a function signature; additive changes keep the value.
+ */
+#define ZEROBUS_FFI_ABI_VERSION 2
+
+/**
+ * Feature bit for the personal access token entry points (the `pat-auth`
+ * feature).
+ */
+#define ZEROBUS_FEATURE_PAT_AUTH (1 << 0)
+
+/**
+ * Feature bit for the persistent stream entry points (the `eos` feature).
+ */
+#define ZEROBUS_FEATURE_EOS (1 << 1)
+
+/**
+ * `CResult`.
+ */
+#define ZEROBUS_STRUCT_RESULT 1
+
+/**
+ * `CStreamConfigurationOptions`.
+ */
+#define ZEROBUS_STRUCT_STREAM_CONFIGURATION_OPTIONS 2
+
+/**
+ * `CRecord`.
+ */
+#define ZEROBUS_STRUCT_RECORD 3
+
+/**
+ * `CRecordArray`.
+ */
+#define ZEROBUS_STRUCT_RECORD_ARRAY 4
+
+/**
+ * `CHeader`.
+ */
+#define ZEROBUS_STRUCT_HEADER 5
+
+/**
+ * `CHeaders`.
+ */
+#define ZEROBUS_STRUCT_HEADERS 6
+
+/**
+ * `CArrowStreamConfigurationOptions`.
+ */
+#define ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS 7
+
+/**
+ * `CArrowBatchArray`.
+ */
+#define ZEROBUS_STRUCT_ARROW_BATCH_ARRAY 8
+
+/**
+ * `CZerobusToken`.
+ */
+#define ZEROBUS_STRUCT_TOKEN 9
+
+/**
+ * `CIdpToken`.
+ */
+#define ZEROBUS_STRUCT_IDP_TOKEN 10
+
+/**
  * A single header key-value pair for C FFI.
  *
  * `key` and `value` must come from `zerobus_alloc_cstring`. The SDK frees them.
@@ -188,14 +265,30 @@ typedef struct CZerobusStream {
   uint8_t _private[0];
 } CZerobusStream;
 
+/**
+ * Stream configuration options.
+ *
+ * Zero-initialize the struct (`= {0}`), set `struct_size` to
+ * `sizeof(CStreamConfigurationOptions)`, then call `zerobus_get_default_config`
+ * before changing fields. New fields are only appended. A library reads the
+ * first `struct_size` bytes. A `struct_size` smaller than the end of
+ * `ack_user_data` (128 bytes on 64-bit targets), above 4096 bytes, or a larger
+ * struct with non-zero bytes this library does not know, makes stream
+ * creation fail with a non-retryable error. Every `bool` field must hold 0
+ * or 1.
+ */
 typedef struct CStreamConfigurationOptions {
-  uintptr_t max_inflight_requests;
+  uintptr_t struct_size;
+  uint64_t max_inflight_requests;
   bool recovery;
   uint64_t recovery_timeout_ms;
   uint64_t recovery_backoff_ms;
   uint32_t recovery_retries;
   uint64_t server_lack_of_ack_timeout_ms;
   uint64_t flush_timeout_ms;
+  /**
+   * One of the `ZEROBUS_RECORD_TYPE_*` values. Other values are rejected.
+   */
   int32_t record_type;
   uint64_t stream_paused_max_wait_time_ms;
   bool has_stream_paused_max_wait_time_ms;
@@ -262,6 +355,8 @@ typedef void (*BoolAsyncCallback)(bool value, const struct CResult *result, void
 
 /**
  * Represents a single record (either Proto or JSON)
+ *
+ * Its layout is fixed forever; a new field means a new struct and new functions.
  */
 typedef struct CRecord {
   bool is_json;
@@ -270,7 +365,9 @@ typedef struct CRecord {
 } CRecord;
 
 /**
- * Represents an array of records
+ * Represents an array of records.
+ *
+ * Its layout is fixed forever; a new field means a new struct and new functions.
  */
 typedef struct CRecordArray {
   struct CRecord *records;
@@ -1173,9 +1270,17 @@ bool zerobus_stream_is_closed(struct CZerobusStream *stream);
 void zerobus_free_error_message(char *message);
 
 /**
- * Get default stream configuration options
+ * Fills `out` with the default stream configuration options.
+ *
+ * Zero-initialize the struct (`= {0}`) and set `out->struct_size =
+ * sizeof(CStreamConfigurationOptions)` first. `out` must point to at least
+ * `out->struct_size` writable bytes. Writes only those bytes, zeroes any part
+ * this library does not know, and leaves `struct_size` as set. Returns false
+ * and writes nothing when `out` is NULL or `struct_size` is smaller than the
+ * end of `ack_user_data` (128 bytes on 64-bit targets) or above 4096 bytes.
+ * Safe to call from any thread.
  */
-struct CStreamConfigurationOptions zerobus_get_default_config(void);
+bool zerobus_get_default_config(struct CStreamConfigurationOptions *out);
 
 /**
  * Build a protobuf schema from Unity Catalog table metadata JSON.
@@ -1424,6 +1529,36 @@ bool zerobus_persistent_stream_resume_watermark(struct CZerobusPersistentStream 
  */
 void zerobus_persistent_stream_free(struct CZerobusPersistentStream *stream);
 #endif
+
+/**
+ * Returns the library version as a static NUL-terminated string. The caller
+ * must not free it. Safe to call from any thread, before any other call.
+ */
+const char *zerobus_ffi_version(void);
+
+/**
+ * Returns the ABI version of the library. Callers compare it with the
+ * `ZEROBUS_FFI_ABI_VERSION` they were built against. A different value means
+ * the library does not match this header; do not call other functions. Safe
+ * to call from any thread, before any other call.
+ */
+uint32_t zerobus_ffi_abi_version(void);
+
+/**
+ * Returns the feature bits of the features compiled into the library, from
+ * the `ZEROBUS_FEATURE_*` values. Bits for features not compiled in are
+ * clear. Unknown bits are reserved; callers must ignore them. Safe to call
+ * from any thread, before any other call.
+ */
+uint64_t zerobus_ffi_features(void);
+
+/**
+ * Returns the size in bytes of the public struct selected by `kind`, one of
+ * the `ZEROBUS_STRUCT_*` values (one per public struct a caller can mirror by
+ * value), or 0 for an unknown kind. Safe to call from any thread, before any
+ * other call.
+ */
+uintptr_t zerobus_ffi_struct_size(int32_t kind);
 
 #ifdef __cplusplus
 }  // extern "C"

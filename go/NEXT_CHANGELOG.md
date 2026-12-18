@@ -17,6 +17,10 @@
   the archives bundled with this release include it, and in a source checkout
   `go generate` rebuilds archives that lack it. See `examples/json/pat/`
   (`go run -tags zerobus_pat .`).
+- Creating an SDK or calling `NewProtoSchemaFromUCJSON` now checks the native
+  library's ABI version once per process and fails with an error naming the
+  expected and the actual version when the linked `libzerobus_ffi` is
+  incompatible.
 
 ### Deprecations
 
@@ -53,6 +57,10 @@
   alongside the federated symbols. Go CI builds, vets, and tests the SDK with and
   without the tag.
 - Blocking native stream calls now hold their own reference to the FFI stream handle ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
+- Tracks the FFI's growable `CStreamConfigurationOptions`: the cgo mirror sets
+  `struct_size`, passes `max_inflight_requests` as `uint64_t`, reads the
+  defaults through the out-param `zerobus_get_default_config`, and expects
+  native ABI version 2. No API or behavior change.
 
 ### API Changes
 

@@ -32,6 +32,8 @@ struct ProtoBytesGuard {
 // Build the schema handle from Unity Catalog table metadata JSON. A null handle
 // signals failure; throw the FFI's error if it set one, else a generic message.
 ProtoSchema ProtoSchema::from_uc_json(const std::string& uc_table_json) {
+  // May be the program's first FFI call, before any SdkBuilder.
+  detail::ensure_ffi_abi();
   detail::ResultGuard guard;
   CZerobusProtoSchema* handle = zerobus_proto_schema_from_uc_json(
       detail::checked_c_str(uc_table_json, "UC table JSON"), guard.ptr());

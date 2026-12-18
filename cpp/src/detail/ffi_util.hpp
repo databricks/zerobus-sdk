@@ -4,6 +4,7 @@
 // The cbindgen-generated C header. It declares everything inside
 // `namespace zerobus { extern "C" { ... } }`, so the C symbols are referenced
 // from this SDK's `zerobus` namespace unqualified.
+#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -24,6 +25,35 @@ inline const char* checked_c_str(const std::string& s, const char* what) {
                            false);
   }
   return s.c_str();
+}
+
+// The wrapper and header must be updated together on ABI breaks.
+constexpr std::uint32_t kExpectedFfiAbiVersion = 2;
+static_assert(kExpectedFfiAbiVersion == ZEROBUS_FFI_ABI_VERSION,
+              "C++ wrapper and FFI header ABI versions differ");
+
+/// Throws a non-retryable `ZerobusException` naming both versions when
+/// `actual` (the linked library's `zerobus_ffi_abi_version()`) differs from the
+/// pinned version this SDK was built against.
+inline void check_ffi_abi_version(std::uint32_t actual) {
+  if (actual != kExpectedFfiAbiVersion) {
+    throw ZerobusException(
+        "incompatible native library: expected ABI version " +
+            std::to_string(kExpectedFfiAbiVersion) + ", found " +
+            std::to_string(actual) +
+            "; use the libzerobus_ffi that matches this SDK version",
+        false);
+  }
+}
+
+/// Runs the ABI check before the first FFI call of each public entry point
+/// that can be called without an `Sdk` (`SdkBuilder()`, `get_token`,
+/// `ProtoSchema::from_uc_json`). The library is queried once per process;
+/// every call compares again, so a mismatch throws on each entry, not only
+/// the first.
+inline void ensure_ffi_abi() {
+  static const std::uint32_t actual = zerobus_ffi_abi_version();
+  check_ffi_abi_version(actual);
 }
 
 /// Owns a `CResult` for the duration of one FFI call and converts failure into

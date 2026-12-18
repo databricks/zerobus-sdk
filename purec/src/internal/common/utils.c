@@ -109,6 +109,13 @@ bool zb_is_header_value(zerobus_string_view_t view)
     return true;
 }
 
+bool zb_is_tchar(unsigned char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+           (c >= 'A' && c <= 'Z') ||
+           (c != '\0' && strchr("!#$%&'*+-.^_`|~", c));
+}
+
 /* ---- parsing ----------------------------------------------------------- */
 
 bool zb_parse_u64(const uint8_t *value, size_t len, uint64_t *out)

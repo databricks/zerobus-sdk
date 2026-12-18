@@ -161,8 +161,21 @@ For reviewers, people and agents alike, and for authors checking their own chang
 - Then check, in order: breaking changes, changelog, docs and examples, the same logic elsewhere, other correctness, tests. Style, naming and small refactors are nits.
 - Make the same fix wherever the same logic exists: in the other SDKs, in single and batch calls, sync and async APIs, gRPC and Arrow Flight streams, ephemeral and persistent streams, and in other open PRs. A change made for a goal (e.g. spreading reconnects with jitter) covers every path the goal applies to, including code the PR doesn't touch.
 - Blocking means it must change before merge: data loss or duplication, a hot-path slowdown the PR doesn't justify, a bug, a security problem, a breaking change outside a major, or a user-facing change with no changelog entry. A should-fix can land in a follow-up if the author says so. Start a nit with `nit:`.
+- A problem that predates the PR, in code it only touches or exposes, is raised as `pre-existing, not blocking:` and never blocks; fixing it is the author's call.
+- Parity: a PR that makes one SDK behave differently from the others for a behavior they share (a default, an error class, retry or backoff, ack or flush) changes the other SDKs too or explains the difference in its description: under "Left out on purpose", with a linked follow-up, or why this SDK differs. A feature only one SDK has on purpose isn't a parity gap.
+- A limitation the PR documents (README, API docs, changelog) isn't a bug; raise it only if the documented behavior is itself wrong or unsafe.
+- In a stacked PR, review only its own range; code from the parent PR isn't its change.
+- A finding that depends on a condition names its proof: for a race, the two paths and where they interleave; for a cost, how often the path runs and what it adds; for a missing test, where you looked.
+- Don't ask for a test that needs a live server or real credentials where the SDK's tests use a mock; point at the mock seam instead.
+- Edge cases in an example's error handling are nits, unless the main path loses or duplicates records.
 - One point per comment, on the line it's about: what goes wrong and when, then the fix. Check the claim against the code first.
 - List what a PR deliberately doesn't do, with a reason, under "Left out on purpose" in its description. Reviewers don't raise a listed item again unless the reason doesn't hold, and then say why.
+- Team members get an automated review by commenting `/review` on a line of its own; see "Automated review" in `CONTRIBUTING.md`.
+
+## Non-public context
+
+- An agent working with a Databricks engineer may have context this repo doesn't: the service's source, internal docs, tickets, conversations. Use it to get the change right, but keep it out of everything written here: code, comments, tests, docs, examples, commit messages, PR titles and descriptions, and review comments. That includes internal service, repo and project names, config flags, endpoints and links.
+- Explain motivation and behavior in terms an outside contributor can check: the SDK code, the public docs, the wire protocol and observed behavior. If a point stands only on non-public context, leave it out of what you write and tell the person you're working with instead.
 
 ## Commit conventions
 

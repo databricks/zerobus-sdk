@@ -66,7 +66,8 @@ internal struct CZerobusStream
 [StructLayout(LayoutKind.Sequential)]
 internal struct CStreamConfigurationOptions
 {
-    public nuint MaxInflightRequests;
+    public nuint StructSize;
+    public ulong MaxInflightRequests;
 
     [MarshalAs(UnmanagedType.U1)]
     public bool Recovery;
@@ -173,13 +174,101 @@ internal delegate void BoolAsyncCallback([MarshalAs(UnmanagedType.U1)] bool valu
 internal delegate void RecordArrayAsyncCallback(CRecordArray records, IntPtr result, IntPtr userData);
 
 /// <summary>
+/// Struct kinds accepted by zerobus_ffi_struct_size, for the structs this SDK
+/// mirrors. The values must match the ZEROBUS_STRUCT_* defines in zerobus.h.
+/// </summary>
+internal static class FfiStructKind
+{
+    internal const int Result = 1;
+    internal const int StreamConfigurationOptions = 2;
+    internal const int Record = 3;
+    internal const int RecordArray = 4;
+    internal const int Header = 5;
+    internal const int Headers = 6;
+    internal const int Token = 9;
+}
+
+/// <summary>
+/// Checks the loaded library once after a successful ABI query. Failed checks
+/// are retried on the next call, including concurrent calls.
+/// </summary>
+internal sealed class FfiAbiGuard
+{
+    private readonly Func<uint> _queryVersion;
+    private readonly object _sync = new();
+    private volatile bool _checked;
+
+    internal FfiAbiGuard(Func<uint> queryVersion) => _queryVersion = queryVersion;
+
+    internal void Ensure()
+    {
+        if (_checked)
+            return;
+
+        lock (_sync)
+        {
+            if (_checked)
+                return;
+
+            uint actual;
+            try
+            {
+                actual = _queryVersion();
+            }
+            catch (EntryPointNotFoundException)
+            {
+                // Libraries released before the ABI query have no such export.
+                throw new ZerobusException(
+                    $"The loaded zerobus_ffi native library is incompatible: expected ABI version {NativeMethods.ExpectedFfiAbiVersion}, found a library without an ABI version (older than this SDK). Install the native library that matches this SDK version.",
+                    isRetryable: false);
+            }
+
+            NativeMethods.CheckAbiVersion(actual);
+            _checked = true;
+        }
+    }
+}
+
+/// <summary>
 /// P/Invoke declarations for the zerobus_ffi native library.
 /// </summary>
 internal static partial class NativeMethods
 {
     private const string LibName = "zerobus_ffi";
 
-    static NativeMethods() => NativeLibrary.SetDllImportResolver(typeof(NativeMethods).Assembly, ResolveLibrary);
+    /// <summary>
+    /// ABI version this SDK is built against. Must match the
+    /// ZEROBUS_FFI_ABI_VERSION define in zerobus.h.
+    /// </summary>
+    internal const uint ExpectedFfiAbiVersion = 2;
+
+    private static readonly FfiAbiGuard AbiGuard = new(FfiAbiVersion);
+
+    static NativeMethods()
+    {
+        NativeLibrary.SetDllImportResolver(typeof(NativeMethods).Assembly, ResolveLibrary);
+    }
+
+    /// <summary>
+    /// Rejects an incompatible native library before calling another FFI entry
+    /// point. Only a successful check is cached.
+    /// </summary>
+    internal static void EnsureFfiAbi() => AbiGuard.Ensure();
+
+    /// <summary>
+    /// Throws a non-retryable <see cref="ZerobusException"/> naming both
+    /// versions when <paramref name="actual"/> differs from
+    /// <see cref="ExpectedFfiAbiVersion"/>.
+    /// </summary>
+    internal static void CheckAbiVersion(uint actual)
+    {
+        if (actual != ExpectedFfiAbiVersion)
+        {
+            throw new ZerobusException(
+                $"The loaded zerobus_ffi native library is incompatible: expected ABI version {ExpectedFfiAbiVersion}, found {actual}. Install the native library that matches this SDK version.",
+                isRetryable: false);
+        }
+    }
 
     private static IntPtr ResolveLibrary(
         string libraryName,
@@ -472,7 +561,8 @@ internal static partial class NativeMethods
     // --- Configuration ---
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_get_default_config")]
-    public static extern CStreamConfigurationOptions GetDefaultConfig();
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool GetDefaultConfig(ref CStreamConfigurationOptions options);
 
     // --- SDK builder ---
 
@@ -528,4 +618,12 @@ internal static partial class NativeMethods
 
     [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_free_token")]
     public static extern void FreeToken(ref CZerobusToken token);
+
+    // --- Library version and ABI ---
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_ffi_abi_version")]
+    internal static extern uint FfiAbiVersion();
+
+    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_ffi_struct_size")]
+    internal static extern nuint FfiStructSize(int kind);
 }

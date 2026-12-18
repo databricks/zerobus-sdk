@@ -37,6 +37,20 @@ pub(super) struct StreamInitInfo {
     pub(super) last_committed_offset: Option<OffsetId>,
 }
 
+/// Test-only. A test arms this to pause a code path at a chosen point: the paused
+/// task notifies `reached`, then waits for `proceed`. Used to pin orderings, such as
+/// `fail_stream` between storing `is_closed` and publishing the watch error, or
+/// `apply_ack` between publishing the watermark and releasing `oneshot_map`.
+#[cfg(feature = "test-hooks")]
+pub(crate) struct PauseBarrier {
+    pub(crate) reached: Arc<tokio::sync::Notify>,
+    pub(crate) proceed: Arc<tokio::sync::Notify>,
+}
+
+/// Arms a [`PauseBarrier`]. `None` is a no-op.
+#[cfg(feature = "test-hooks")]
+pub(crate) type PauseGate = Arc<tokio::sync::Mutex<Option<PauseBarrier>>>;
+
 impl ZerobusStream {
     /// Supervisor task is responsible for managing the stream lifecycle.
     /// It handles stream creation, recovery, and error handling.
@@ -245,6 +259,8 @@ impl ZerobusStream {
                             failed_records.clone(),
                             &e,
                             &callback_tx,
+                            #[cfg(feature = "test-hooks")]
+                            None,
                         )
                         .await;
                     }
@@ -423,6 +439,8 @@ impl ZerobusStream {
                         failed_records.clone(),
                         &error,
                         &callback_tx,
+                        #[cfg(feature = "test-hooks")]
+                        None,
                     )
                     .await;
                     // A mid-stream auth rejection means the cached token is no
@@ -488,6 +506,17 @@ impl ZerobusStream {
         );
     }
 
+    /// Sets the cause before the closed flag. `check_open` reads only the cause once
+    /// it sees `is_closed`, so the cause must come first.
+    fn publish_terminal_cause(
+        terminal_error: &OnceLock<ZerobusError>,
+        is_closed: &AtomicBool,
+        error: &ZerobusError,
+    ) {
+        let _ = terminal_error.set(error.clone());
+        is_closed.store(true, Ordering::Release);
+    }
+
     /// Atomically stops new ingests before draining every request admitted before failure.
     ///
     /// Every enqueue path re-checks `is_closed` while holding `sync_mutex`.
@@ -495,7 +524,7 @@ impl ZerobusStream {
     /// enqueue either finishes before `is_closed` is set and is included in the
     /// subsequent drain, or observes the closed state and returns an error.
     #[allow(clippy::too_many_arguments)]
-    async fn fail_stream(
+    pub(super) async fn fail_stream(
         sync_mutex: &tokio::sync::Mutex<()>,
         is_closed: &AtomicBool,
         terminal_token: &CancellationToken,
@@ -506,6 +535,7 @@ impl ZerobusStream {
         failed_records: Arc<RwLock<Vec<EncodedBatch>>>,
         error: &ZerobusError,
         callback_tx: &Option<tokio::sync::mpsc::UnboundedSender<CallbackMessage>>,
+        #[cfg(feature = "test-hooks")] fail_publish_barrier: Option<&PauseGate>,
     ) {
         // Acquire every async lock before publishing the terminal state. This
         // prevents `get_unacked_batches` from observing `is_closed` and
@@ -516,8 +546,20 @@ impl ZerobusStream {
         let mut failed = failed_records.write().await;
         let mut map = oneshot_map.lock().await;
 
-        let _ = terminal_error.set(error.clone());
-        is_closed.store(true, Ordering::Release);
+        Self::publish_terminal_cause(terminal_error, is_closed, error);
+        // Only an armed gate (a test) pauses here; the supervisor passes `None`,
+        // so production adds no await.
+        #[cfg(feature = "test-hooks")]
+        {
+            let barrier = match fail_publish_barrier {
+                Some(gate) => gate.lock().await.take(),
+                None => None,
+            };
+            if let Some(barrier) = barrier {
+                barrier.reached.notify_one();
+                barrier.proceed.notified().await;
+            }
+        }
         let _ = server_error_tx.send(Some(error.clone()));
         terminal_token.cancel();
         Self::drain_pending_records(landing_zone, &mut map, &mut failed, error, callback_tx);
@@ -610,6 +652,8 @@ mod tests {
             Arc::clone(&failed_records),
             &error,
             &callback_tx,
+            #[cfg(feature = "test-hooks")]
+            None,
         ));
         let waker = Waker::from(Arc::new(NoopWake));
         let mut context = Context::from_waker(&waker);
@@ -665,6 +709,8 @@ mod tests {
             Arc::clone(&failed_records),
             &error,
             &callback_tx,
+            #[cfg(feature = "test-hooks")]
+            None,
         ));
         let waker = Waker::from(Arc::new(NoopWake));
         let mut context = Context::from_waker(&waker);
