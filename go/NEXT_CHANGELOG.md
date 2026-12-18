@@ -21,6 +21,14 @@
   library's ABI version once per process and fails with an error naming the
   expected and the actual version when the linked `libzerobus_ffi` is
   incompatible.
+- Added `WithProducerID`, which sets a producer id: the name of the application or component that
+  writes the data. The SDK sends it as a `producer/<id>` token in the user-agent header, after the
+  SDK prefix and before the application name. `NewZerobusSdkWithOptions` trims the id, then
+  returns a non-retryable error if it is longer than 128 bytes or holds a byte outside ASCII
+  letters, digits and ``!#$%&'*+-.^_`|~/``. It also returns one if a producer id is set and the
+  application name is not ASCII. A `user-agent` from a headers provider must be ASCII: the SDK
+  does not check it, and the server drops a non-ASCII `user-agent`. A blank id means no
+  producer id, and the last `WithProducerID` wins.
 
 ### Deprecations
 
@@ -68,3 +76,4 @@
 
 - Added `ZerobusSdk.CreateStreamWithPersonalAccessToken` (Private Preview; compiled
   only with the `zerobus_pat` build tag).
+- Added `WithProducerID`.
