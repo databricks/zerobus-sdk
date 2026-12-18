@@ -102,7 +102,7 @@ pub(crate) enum StreamCreateAuth {
 
 // This owner is created immediately after the sized read, before `ffi_guard`
 // checks the result buffer. Providers take the free hook when constructed.
-pub(crate) struct StreamAuthOwner(pub(crate) CStreamAuth);
+pub(crate) struct StreamAuthOwner(CStreamAuth);
 
 fn free_stream_auth_user_data(free: HeadersProviderFreeCallback, user_data: *mut std::ffi::c_void) {
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| free(user_data))).is_err() {
@@ -145,7 +145,7 @@ impl StreamAuthOwner {
         }
     }
 
-    pub(crate) unsafe fn prepare_auth(&mut self) -> Result<StreamCreateAuth, CResult> {
+    unsafe fn prepare_auth(&mut self) -> Result<StreamCreateAuth, CResult> {
         let invalid = |msg: &str| CResult::error(ZerobusError::InvalidArgument(msg.to_string()));
         let null = |msg: &str| CResult::message(msg, false, ZEROBUS_ERROR_INVALID_POINTER);
         let string = |ptr: *const c_char, null_message: &str| {
