@@ -176,7 +176,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Creates a JSON-only stream with OAuth 2.0 client credentials authentication.
-    /// This factory sets <see cref="StreamConfigurationOptions.RecordType"/> to
+    /// This factory sets the record type to
     /// <see cref="RecordType.Json"/> automatically and returns a stream wrapper that
     /// exposes JSON ingest overloads only.
     /// </summary>
@@ -252,7 +252,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Creates a protobuf-only stream with OAuth 2.0 client credentials authentication.
-    /// This factory sets <see cref="StreamConfigurationOptions.RecordType"/> to
+    /// This factory sets the record type to
     /// <see cref="RecordType.Proto"/> automatically and returns a stream wrapper that
     /// exposes protobuf ingest overloads only.
     /// </summary>
@@ -844,7 +844,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Creates a JSON-only stream authenticated with a Databricks personal access token (PAT).
-    /// This factory sets <see cref="StreamConfigurationOptions.RecordType"/> to
+    /// This factory sets the record type to
     /// <see cref="RecordType.Json"/> automatically and returns a stream wrapper that
     /// exposes JSON ingest overloads only.
     /// </summary>
@@ -944,7 +944,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Creates a protobuf-only stream authenticated with a Databricks personal access token (PAT).
-    /// This factory sets <see cref="StreamConfigurationOptions.RecordType"/> to
+    /// This factory sets the record type to
     /// <see cref="RecordType.Proto"/> automatically and returns a stream wrapper that
     /// exposes protobuf ingest overloads only.
     /// </summary>
@@ -1199,7 +1199,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Creates a JSON-only stream that authenticates with <paramref name="auth"/>.
-    /// This factory sets <see cref="StreamConfigurationOptions.RecordType"/> to
+    /// This factory sets the record type to
     /// <see cref="RecordType.Json"/> automatically.
     /// </summary>
     /// <param name="tableProperties">The target table. JSON streams reject a descriptor.</param>
@@ -1238,7 +1238,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <summary>
     /// Asynchronously creates a JSON-only stream that authenticates with
     /// <paramref name="auth"/>. This factory sets
-    /// <see cref="StreamConfigurationOptions.RecordType"/> to
+    /// the record type to
     /// <see cref="RecordType.Json"/> automatically.
     /// </summary>
     /// <param name="tableProperties">The target table. JSON streams reject a descriptor.</param>
@@ -1287,7 +1287,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Creates a protobuf-only stream that authenticates with <paramref name="auth"/>.
-    /// This factory sets <see cref="StreamConfigurationOptions.RecordType"/> to
+    /// This factory sets the record type to
     /// <see cref="RecordType.Proto"/> automatically.
     /// </summary>
     /// <param name="tableProperties">The target table and its non-empty descriptor.</param>
@@ -1326,7 +1326,7 @@ public sealed class ZerobusSdk : IDisposable, IAsyncDisposable
     /// <summary>
     /// Asynchronously creates a protobuf-only stream that authenticates with
     /// <paramref name="auth"/>. This factory sets
-    /// <see cref="StreamConfigurationOptions.RecordType"/> to
+    /// the record type to
     /// <see cref="RecordType.Proto"/> automatically.
     /// </summary>
     /// <param name="tableProperties">The target table and its non-empty descriptor.</param>
