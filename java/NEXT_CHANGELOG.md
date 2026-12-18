@@ -15,6 +15,9 @@
 
 ### Bug Fixes
 
+- With an updated JNI library, `flush()` and `waitForOffset()` no longer throw a
+  retryable timeout error for an offset that the server acknowledged just before the
+  timeout, so a retry does not write the record twice.
 - With an updated JNI library, a `TlsOptions.Builder.domainName` value that passes the Java
   builder's checks but is not a DNS name or an IP address now fails stream creation with a
   `NonRetriableException` that names the value. It previously gave a retryable TLS or channel

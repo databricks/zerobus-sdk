@@ -3962,6 +3962,70 @@ mod standard_operation_and_state_management_tests {
     }
 
     #[tokio::test]
+    async fn test_flush_timeout_ack_race_returns_success() -> Result<(), Box<dyn std::error::Error>>
+    {
+        setup_tracing();
+
+        let (mock_server, server_url) = start_mock_server().await?;
+        let ack_gate = Arc::new(grpc::MockResponseGate::new());
+        mock_server
+            .inject_responses(
+                TABLE_NAME,
+                vec![
+                    MockResponse::CreateStream {
+                        stream_id: "test_stream_timeout_ack_race".to_string(),
+                        delay_ms: 0,
+                    },
+                    MockResponse::GatedRecordAck {
+                        ack_up_to_offset: 0,
+                        gate: Arc::clone(&ack_gate),
+                    },
+                ],
+            )
+            .await;
+
+        let sdk = ZerobusSdk::builder()
+            .endpoint(server_url)
+            .unity_catalog_url("https://mock-uc.com")
+            .tls_config(Arc::new(NoTlsConfig))
+            .build()?;
+        let mut stream = sdk
+            .stream_builder()
+            .table(TABLE_NAME)
+            .headers_provider(Arc::new(TestHeadersProvider::default()))
+            .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+            .recovery(false)
+            .flush_timeout_ms(100)
+            .build()
+            .await?;
+        let offset = stream
+            .ingest_record_offset(b"timeout-boundary".to_vec())
+            .await?;
+        let (timeout_reached, timeout_proceed) = stream.arm_wait_timeout_barrier().await;
+
+        tokio::time::pause();
+        let mut flush = Box::pin(stream.flush());
+        assert!(
+            futures::poll!(flush.as_mut()).is_pending(),
+            "flush must wait while the mock holds the ACK"
+        );
+        tokio::time::advance(std::time::Duration::from_millis(100)).await;
+        tokio::select! {
+            result = &mut flush => panic!("flush returned before its timeout barrier: {result:?}"),
+            _ = timeout_reached.notified() => {}
+        }
+
+        ack_gate.release();
+        run_with_paused_time_watchdog(stream.wait_for_offset(offset)).await?;
+        timeout_proceed.notify_one();
+        run_with_paused_time_watchdog(flush).await?;
+
+        tokio::time::resume();
+        stream.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_empty_flush() -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
         info!("Starting test_empty_flush");

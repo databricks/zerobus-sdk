@@ -51,6 +51,19 @@ mod types;
 use transport::GrpcConnectionMode;
 use types::{IngestRequest, OneshotMap, RecordLandingZone};
 
+#[cfg(feature = "test-hooks")]
+#[derive(Clone)]
+struct TestBarrier {
+    reached: Arc<tokio::sync::Notify>,
+    proceed: Arc<tokio::sync::Notify>,
+}
+
+#[cfg(feature = "test-hooks")]
+#[derive(Default)]
+struct TestHooks {
+    wait_timeout: tokio::sync::Mutex<Option<TestBarrier>>,
+}
+
 #[cfg(feature = "testing")]
 pub use callback_handler::CallbackHandlerHarness;
 
@@ -157,6 +170,8 @@ pub struct ZerobusStream {
     /// Resolved message descriptor for building dynamic-proto records, supplied by
     /// the builder. `None` for JSON and compiled-proto streams.
     dynamic_message_descriptor: Option<MessageDescriptor>,
+    #[cfg(feature = "test-hooks")]
+    test_hooks: Arc<TestHooks>,
 }
 
 /// Owns tasks spawned while a stream is opening. If the constructor future is
@@ -381,6 +396,8 @@ impl ZerobusStream {
             callback_handler_task,
             callback_cancellation_token,
             dynamic_message_descriptor,
+            #[cfg(feature = "test-hooks")]
+            test_hooks: Arc::new(TestHooks::default()),
         };
 
         Ok(stream)

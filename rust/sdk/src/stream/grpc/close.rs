@@ -237,6 +237,8 @@ mod tests {
             callback_handler_task: callback,
             callback_cancellation_token: CancellationToken::new(),
             dynamic_message_descriptor: None,
+            #[cfg(feature = "test-hooks")]
+            test_hooks: Arc::new(super::super::TestHooks::default()),
         };
         (stream, error_tx)
     }

@@ -96,6 +96,9 @@
 
 ### Bug Fixes
 
+- `flush()` and `waitForOffset()` no longer reject with a retryable timeout error for
+  an offset that the server acknowledged just before the timeout, so a retry does not
+  write the record twice.
 - Behavior change (no API change): `flush()` and `waitForOffset()` on a failing stream now
   reject with the stream's real error instead of a generic retryable "Stream closed" error, so
   a terminal cause has `isRetryable: false`.
