@@ -4,8 +4,8 @@ using NUnit.Framework;
 namespace Databricks.Zerobus.IntegrationTests;
 
 /// <summary>
-/// Cancellation semantics: a token cancels the wait only; the native operation
-/// continues. Canceling an ingest wait does not un-queue the record.
+/// Cancellation stops the wait for scheduled operations except recreate, which
+/// returns its result. Canceling an ingest wait does not un-queue the record.
 /// </summary>
 [TestFixture]
 [Parallelizable(ParallelScope.Children)]
@@ -231,13 +231,14 @@ public class CancellationTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task RecreateAsync_CancelWhileServerDelays_DeliveredStreamIsDisposed()
+    public async Task RecreateAsync_CancelAfterScheduling_ReturnsUsableStream()
     {
         await using var fixture = await MockServerFixture.StartAsync();
         fixture.MockServer.InjectResponses(TestTableName,
         [
             MockResponses.CreateStreamResponse("recreate_source"),
             MockResponses.CreateStreamResponse("cancelled_recreate", delayMs: 2000),
+            MockResponses.RecordAckResponse(0),
         ]);
         using var sdk = CreateDefaultSdk(fixture);
         await using var source = await sdk.CreateStreamAsync(
@@ -251,13 +252,42 @@ public class CancellationTests : IntegrationTestBase
         await WaitForActiveStreamsAsync(fixture.MockServer, 1, "the native recreate must reach the server");
         cts.Cancel();
 
-        Assert.CatchAsync<OperationCanceledException>(async () => await recreateTask);
-
-        // The native recreate keeps running and delivers a stream after the mock
-        // delay. The wrapper must dispose it, which closes its gRPC call here.
-        await WaitForActiveStreamsAsync(fixture.MockServer, 0,
-            "the stream delivered to the canceled recreate must be disposed");
+        await using var replacement = await recreateTask.WaitAsync(TimeSpan.FromSeconds(10));
+        await replacement.IngestRecordAsync("record"u8.ToArray());
+        await replacement.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));
         Assert.DoesNotThrowAsync(async () => await source.DisposeAsync());
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Recreate_WaitingForClose_CanceledOrSdkDisposedBeforeScheduling(bool disposeSdk)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("waiting_source"),
+            MockResponses.RecordAckResponse(0, delayMs: 2000),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var source = await sdk.CreateStreamAsync(
+            CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        await source.IngestRecordAsync("record"u8.ToArray());
+        var close = source.CloseAsync();
+        Assert.That(close.IsCompleted, Is.False, "the close must still be pending");
+        using var cts = new CancellationTokenSource();
+        var recreate = sdk.RecreateStreamAsync(source, cts.Token);
+        Assert.That(recreate.IsCompleted, Is.False, "recreate must wait for close");
+
+        if (disposeSdk) sdk.Dispose();
+        else cts.Cancel();
+        await close.WaitAsync(TimeSpan.FromSeconds(10));
+        if (disposeSdk)
+            Assert.ThrowsAsync<ObjectDisposedException>(async () => await recreate.WaitAsync(TimeSpan.FromSeconds(10)));
+        else
+            Assert.CatchAsync<OperationCanceledException>(async () => await recreate.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));
+        await WaitForActiveStreamsAsync(fixture.MockServer, 0, "no replacement must be created");
     }
 
     [Test]
@@ -278,6 +308,53 @@ public class CancellationTests : IntegrationTestBase
         await source.DisposeAsync();
         Assert.ThrowsAsync<ObjectDisposedException>(async () => await recreate.WaitAsync(TimeSpan.FromSeconds(10)));
         await WaitForActiveStreamsAsync(fixture.MockServer, 0, "replacement must be disposed after failed handoff");
+    }
+
+    [Test]
+    public async Task SyncClose_LaterCallsWaitForClose()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("sync_close"),
+            MockResponses.RecordAckResponse(0, delayMs: 2000),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var stream = await sdk.CreateStreamAsync(
+            CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        await stream.IngestRecordAsync("record"u8.ToArray());
+        var close = Task.Run(stream.Close);
+        await Task.Delay(300);
+        Assert.That(close.IsCompleted, Is.False, "sync close must be pending");
+        var join = stream.CloseAsync();
+        var ingest = stream.IngestRecordAsync("after-close"u8.ToArray());
+        Assert.That(join.IsCompleted, Is.False, "async close must join the sync close");
+        Assert.That(ingest.IsCompleted, Is.False, "ingest must wait for the sync close");
+        await close.WaitAsync(TimeSpan.FromSeconds(10));
+        await join.WaitAsync(TimeSpan.FromSeconds(10));
+        try { await ingest.WaitAsync(TimeSpan.FromSeconds(10)); }
+        catch (ZerobusException) { /* A closed stream rejects ingestion. */ }
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));
+    }
+
+    [Test]
+    public async Task SyncClose_FailureIsReportedAgain()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("sync_close_failure"),
+            MockResponses.RecordAckResponse(0, delayMs: 3000),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var options = CreateDefaultOptions() with { FlushTimeout = TimeSpan.FromMilliseconds(500) };
+        await using var stream = await sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), options);
+        await stream.IngestRecordAsync("record"u8.ToArray());
+        var first = Assert.Throws<ZerobusException>(() => stream.Close());
+        var second = Assert.Throws<ZerobusException>(() => stream.Close());
+        var third = Assert.ThrowsAsync<ZerobusException>(async () => await stream.CloseAsync());
+        Assert.That(second!.Message, Is.EqualTo(first!.Message));
+        Assert.That(third!.Message, Is.EqualTo(first.Message));
     }
 
     [Test]

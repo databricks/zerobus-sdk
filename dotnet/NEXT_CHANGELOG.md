@@ -40,6 +40,10 @@
   conversions may not. Migration: recompile callers and use a lambda such as
   `() => stream.FlushAsync()` for method-group conversions.
 
+- A later `Close` or `CloseAsync` now reports the first close's failure. Other
+  stream calls wait for a pending close. Migration: handle the failure on each
+  close call, and allow time for a pending close before using the stream.
+
 ### New Features and Improvements
 
 - Every async method except `DisposeAsync` now takes an optional trailing
@@ -48,13 +52,13 @@
   stream types `IngestRecordAsync`, `IngestRecordsAsync`,
   `WaitForOffsetAsync`, `FlushAsync`, `CloseAsync` and
   `GetUnackedRecordsAsync`. An already-canceled token starts no native work.
-  Otherwise cancellation stops the wait only. A canceled ingest may still become
-  durable; do not retry it or it may be written twice. A create or recreate canceled
-  after scheduling disposes any stream delivered later. The caller must dispose the
-  source of a canceled recreate. If it was scheduled, do not re-send its
-  unacknowledged records by any path. Disposal waits for canceled native operations and reports a close failure
-  if all close waits were canceled. Passing no token adds no extra task or
-  registration. See the README "Cancellation" section.
+  Except for recreate, cancellation after scheduling stops the wait only. A
+  canceled ingest may still become durable; do not retry it or it may be written
+  twice. A create canceled after scheduling disposes any stream delivered later.
+  Recreate honors cancellation only before native scheduling; after that it
+  returns a stream or an exception. Disposal waits for canceled native operations
+  and reports a close failure if all close waits were canceled. Passing no token
+  adds no extra task or registration. See the README "Cancellation" section.
 - `ZerobusException` now exposes `ErrorCode` and `GrpcCode` for the error
   kind and gRPC status. Unknown native error codes map to `Unknown`. `GrpcCode`
   is -1 when the error has no gRPC status. New error codes may be added in any
