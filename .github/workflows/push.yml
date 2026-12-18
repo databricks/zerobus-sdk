@@ -2,7 +2,8 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, synchronize]
+    # A draft runs no CI jobs (see `changes`). Marking it ready for review runs them all.
+    types: [opened, synchronize, ready_for_review]
   merge_group:
     types: [checks_requested]
 
@@ -14,6 +15,8 @@ jobs:
     needs: [changes, rust, java, typescript, python, go, purego, purec, cpp, dotnet, orchestrator]
     if: always()
     steps:
+      - if: github.event_name == 'pull_request' && github.event.pull_request.draft
+        run: echo "Draft pull request, so the CI jobs were skipped. Mark it ready for review to run them."
       - run: |
           for result in \
             "${{ needs.rust.result }}" \
@@ -33,6 +36,8 @@ jobs:
           done
 
   changes:
+    # Every CI job needs this one, so skipping it on a draft skips them all.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest
