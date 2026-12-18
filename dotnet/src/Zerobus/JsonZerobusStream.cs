@@ -21,8 +21,8 @@ public sealed class JsonZerobusStream : TypedZerobusStream
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
-    /// The wait was canceled; the native operation continues. The record is not removed
-    /// from the queue and may still become durable.
+    /// An already-canceled token starts no native work. Otherwise, cancellation stops
+    /// the wait only; the record may still become durable.
     /// </exception>
     public Task<long> IngestRecordAsync(string payload, CancellationToken cancellationToken = default)
     {
@@ -40,8 +40,8 @@ public sealed class JsonZerobusStream : TypedZerobusStream
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
-    /// The wait was canceled; the native operation continues. The records are not removed
-    /// from the queue and may still become durable.
+    /// An already-canceled token starts no native work. Otherwise, cancellation stops
+    /// the wait only; the records may still become durable.
     /// </exception>
     public Task<long?> IngestRecordsAsync(string[] records, CancellationToken cancellationToken = default)
     {
@@ -82,12 +82,7 @@ public sealed class JsonZerobusStream : TypedZerobusStream
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task<string[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default)
     {
-        // The inner call validates state before the cancellation check; keeping
-        // its canceled status here needs an explicit FromCanceled of this type.
-        var inner = InnerStream.GetUnackedRecordsAsync(cancellationToken);
-        if (inner.IsCanceled)
-            return Task.FromCanceled<string[]>(cancellationToken);
-        return DecodeRecordsAsync(inner);
+        return DecodeRecordsAsync(InnerStream.GetUnackedRecordsAsync(cancellationToken));
     }
 
     private static async Task<string[]> DecodeRecordsAsync(Task<ReadOnlyMemory<byte>[]> task)
