@@ -151,6 +151,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -170,6 +171,30 @@ type ZerobusStream struct {
 	// closeMu serializes Close, so a second Close waits for the first one to
 	// finish draining callbacks and removing ackKey.
 	closeMu sync.Mutex
+	// closed is set by Close before its FFI drain, so a call that starts
+	// during the drain (for example, from an AckCallback) fails fast.
+	closed atomic.Bool
+	// mu guards the native pointer's lifetime. Each method holds the read side
+	// across its FFI call (see enter). Close takes the write side only before
+	// streamFree, so it never waits on the callback drain while holding it.
+	mu sync.RWMutex
+}
+
+// enter takes the read side of st.mu and returns the native pointer. ok is
+// false once Close has started; then the caller must not use the pointer and
+// must not call leave. Otherwise the caller must call leave (defer it).
+func (st *ZerobusStream) enter() (ptr unsafe.Pointer, ok bool) {
+	st.mu.RLock()
+	if st.closed.Load() {
+		st.mu.RUnlock()
+		return nil, false
+	}
+	return st.ptr, true
+}
+
+// leave releases the read side taken by enter.
+func (st *ZerobusStream) leave() {
+	st.mu.RUnlock()
 }
 
 type sdkOptions struct {
@@ -596,25 +621,27 @@ func (s *ZerobusSdk) CreateStreamWithFederatedToken(
 //	// Preferred: Use IngestRecordOffset instead
 //	offset, err := stream.IngestRecordOffset(`{"field": "value1"}`)
 func (st *ZerobusStream) IngestRecord(payload interface{}) (*RecordAck, error) {
-	if st.ptr == nil {
+	ptr, ok := st.enter()
+	if !ok {
 		return nil, &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
 	}
+	defer st.leave()
 
 	var offset int64
 	var err error
 
 	switch v := payload.(type) {
 	case []byte:
-		offset, err = streamIngestProtoRecord(st.ptr, v)
+		offset, err = streamIngestProtoRecord(ptr, v)
 	case string:
-		offset, err = streamIngestJSONRecord(st.ptr, v)
+		offset, err = streamIngestJSONRecord(ptr, v)
 	default:
 		return nil, &ZerobusError{
 			Message:     "Invalid payload type: must be []byte or string",
 			IsRetryable: false,
 		}
 	}
-	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	// The FFI borrows ptr for the whole call; keep the finalizer from closing the stream.
 	runtime.KeepAlive(st)
 
 	if err != nil {
@@ -661,25 +688,27 @@ func (st *ZerobusStream) IngestRecord(payload interface{}) (*RecordAck, error) {
 //	    log.Fatal(err)
 //	}
 func (st *ZerobusStream) IngestRecordOffset(payload interface{}) (int64, error) {
-	if st.ptr == nil {
+	ptr, ok := st.enter()
+	if !ok {
 		return -1, &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
 	}
+	defer st.leave()
 
 	var offset int64
 	var err error
 
 	switch v := payload.(type) {
 	case []byte:
-		offset, err = streamIngestProtoRecord(st.ptr, v)
+		offset, err = streamIngestProtoRecord(ptr, v)
 	case string:
-		offset, err = streamIngestJSONRecord(st.ptr, v)
+		offset, err = streamIngestJSONRecord(ptr, v)
 	default:
 		return -1, &ZerobusError{
 			Message:     "Invalid payload type: must be []byte or string",
 			IsRetryable: false,
 		}
 	}
-	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	// The FFI borrows ptr for the whole call; keep the finalizer from closing the stream.
 	runtime.KeepAlive(st)
 
 	if err != nil {
@@ -711,23 +740,25 @@ func (st *ZerobusStream) IngestRecordOffset(payload interface{}) (int64, error) 
 //	    log.Fatal(err)
 //	}
 func (st *ZerobusStream) IngestRecordNowait(payload interface{}) error {
-	if st.ptr == nil {
+	ptr, ok := st.enter()
+	if !ok {
 		return &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
 	}
+	defer st.leave()
 
 	var err error
 	switch v := payload.(type) {
 	case []byte:
-		err = streamIngestProtoRecordNowait(st.ptr, v)
+		err = streamIngestProtoRecordNowait(ptr, v)
 	case string:
-		err = streamIngestJSONRecordNowait(st.ptr, v)
+		err = streamIngestJSONRecordNowait(ptr, v)
 	default:
 		return &ZerobusError{
 			Message:     "Invalid payload type: must be []byte or string",
 			IsRetryable: false,
 		}
 	}
-	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	// The FFI borrows ptr for the whole call; keep the finalizer from closing the stream.
 	runtime.KeepAlive(st)
 	return err
 }
@@ -757,9 +788,11 @@ func (st *ZerobusStream) IngestRecordNowait(payload interface{}) error {
 //	    log.Fatal(err)
 //	}
 func (st *ZerobusStream) IngestRecordsNowait(records []interface{}) error {
-	if st.ptr == nil {
+	ptr, ok := st.enter()
+	if !ok {
 		return &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
 	}
+	defer st.leave()
 	if len(records) == 0 {
 		return nil
 	}
@@ -774,8 +807,8 @@ func (st *ZerobusStream) IngestRecordsNowait(records []interface{}) error {
 			}
 			byteRecords[i] = b
 		}
-		err := streamIngestProtoRecordsNowait(st.ptr, byteRecords)
-		// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+		err := streamIngestProtoRecordsNowait(ptr, byteRecords)
+		// The FFI borrows ptr for the whole call; keep the finalizer from closing the stream.
 		runtime.KeepAlive(st)
 		return err
 	case string:
@@ -787,8 +820,8 @@ func (st *ZerobusStream) IngestRecordsNowait(records []interface{}) error {
 			}
 			stringRecords[i] = s
 		}
-		err := streamIngestJSONRecordsNowait(st.ptr, stringRecords)
-		// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+		err := streamIngestJSONRecordsNowait(ptr, stringRecords)
+		// The FFI borrows ptr for the whole call; keep the finalizer from closing the stream.
 		runtime.KeepAlive(st)
 		return err
 	default:
@@ -838,9 +871,11 @@ func (st *ZerobusStream) IngestRecordsNowait(records []interface{}) error {
 //	}
 //	log.Printf("Batch ingested with offset: %d", batchOffset)
 func (st *ZerobusStream) IngestRecordsOffset(records []interface{}) (int64, error) {
-	if st.ptr == nil {
+	ptr, ok := st.enter()
+	if !ok {
 		return -1, &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
 	}
+	defer st.leave()
 
 	if len(records) == 0 {
 		return -1, nil
@@ -861,8 +896,8 @@ func (st *ZerobusStream) IngestRecordsOffset(records []interface{}) (int64, erro
 			}
 			byteRecords[i] = b
 		}
-		offset, err := streamIngestProtoRecords(st.ptr, byteRecords)
-		// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+		offset, err := streamIngestProtoRecords(ptr, byteRecords)
+		// The FFI borrows ptr for the whole call; keep the finalizer from closing the stream.
 		runtime.KeepAlive(st)
 		return offset, err
 
@@ -879,8 +914,8 @@ func (st *ZerobusStream) IngestRecordsOffset(records []interface{}) (int64, erro
 			}
 			stringRecords[i] = s
 		}
-		offset, err := streamIngestJSONRecords(st.ptr, stringRecords)
-		// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+		offset, err := streamIngestJSONRecords(ptr, stringRecords)
+		// The FFI borrows ptr for the whole call; keep the finalizer from closing the stream.
 		runtime.KeepAlive(st)
 		return offset, err
 
@@ -916,12 +951,14 @@ func (st *ZerobusStream) IngestRecordsOffset(records []interface{}) (int64, erro
 //	    log.Printf("Record at offset %d failed: %v", last, err)
 //	}
 func (st *ZerobusStream) WaitForOffset(offset int64) error {
-	if st.ptr == nil {
+	ptr, ok := st.enter()
+	if !ok {
 		return &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
 	}
+	defer st.leave()
 
-	err := streamWaitForOffset(st.ptr, offset)
-	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	err := streamWaitForOffset(ptr, offset)
+	// The FFI borrows ptr for the whole call; keep the finalizer from closing the stream.
 	runtime.KeepAlive(st)
 	return err
 }
@@ -954,12 +991,14 @@ func (st *ZerobusStream) WaitForOffset(offset int64) error {
 //	}
 //	_ = stream.Close()
 func (st *ZerobusStream) GetUnackedRecords() ([]interface{}, error) {
-	if st.ptr == nil {
+	ptr, ok := st.enter()
+	if !ok {
 		return nil, &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
 	}
+	defer st.leave()
 
-	records, err := streamGetUnackedRecords(st.ptr)
-	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	records, err := streamGetUnackedRecords(ptr)
+	// The FFI borrows ptr for the whole call; keep the finalizer from closing the stream.
 	runtime.KeepAlive(st)
 	return records, err
 }
@@ -987,12 +1026,14 @@ func (st *ZerobusStream) GetUnackedRecords() ([]interface{}, error) {
 //	    log.Printf("Flush failed: %v", err)
 //	}
 func (st *ZerobusStream) Flush() error {
-	if st.ptr == nil {
+	ptr, ok := st.enter()
+	if !ok {
 		return &ZerobusError{Message: "Stream has been closed", IsRetryable: false}
 	}
+	defer st.leave()
 
-	err := streamFlush(st.ptr)
-	// The FFI borrows st.ptr for the whole call; keep the finalizer from closing the stream.
+	err := streamFlush(ptr)
+	// The FFI borrows ptr for the whole call; keep the finalizer from closing the stream.
 	runtime.KeepAlive(st)
 	return err
 }
@@ -1010,6 +1051,9 @@ func (st *ZerobusStream) Flush() error {
 // callback that refers to its stream keeps the stream from being collected,
 // and a finalizer-run Close would hold Go's finalizer goroutine during the
 // wait. A concurrent second Close waits for the first and returns nil.
+// Close frees the native stream only after the calls already running on it
+// return. Calls that start after Close, including an AckCallback's Nowait
+// calls, return a non-retryable "Stream has been closed" error.
 //
 // Returns an error if:
 //   - Flush fails
@@ -1025,17 +1069,26 @@ func (st *ZerobusStream) Flush() error {
 func (st *ZerobusStream) Close() error {
 	st.closeMu.Lock()
 	defer st.closeMu.Unlock()
-	if st.ptr == nil {
+	if st.closed.Load() {
 		return nil // Already closed
 	}
 
-	// Always free resources, even if close fails
-	// The FFI layer now properly cleans up pending acks and aborts background tasks
+	// Mark closed before the FFI drain. Calls that start from now on fail,
+	// including an AckCallback's Nowait call during the drain.
+	st.closed.Store(true)
 	ptr := st.ptr
-	st.ptr = nil // Mark as closed immediately to prevent double-close
 
+	// The FFI close flushes and waits for callbacks without holding st.mu, so
+	// a callback's Nowait call can take the read side and see closed. The
+	// write lock then waits for the calls still in progress, so no native call
+	// is in flight when streamFree runs.
 	err := streamClose(ptr)
-	streamFree(ptr) // Always free to prevent resource leaks
+	st.mu.Lock()
+	st.ptr = nil
+	// Always free, even if close fails; the FFI cleans up pending acks and
+	// aborts background tasks.
+	streamFree(ptr)
+	st.mu.Unlock()
 	// Close waited for pending AckCallback calls (up to CallbackMaxWaitTimeMs)
 	// and free dropped the rest; any call still arriving now misses the lookup.
 	ackCallbacks.remove(st.ackKey)
