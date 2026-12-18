@@ -657,27 +657,43 @@ the untyped `CreateStream` with `StreamAuth` or the
 
 ### Error Handling
 
-Errors throw `ZerobusException` with an `IsRetryable` property:
+Operational errors throw `ZerobusException`. Use `IsRetryable` to check whether
+an error may succeed on retry, and `ErrorCode` to identify its kind. Always include
+a default switch arm: new error codes may be added in any release.
 
 ```csharp
 try
 {
-    long offset = stream.IngestRecord(data);
-}
-catch (ZerobusException ex) when (ex.IsRetryable)
-{
-    // Transient error. The SDK recovers while Recovery is enabled and has
-    // retries left; once they run out (or Recovery is off), every ingest
-    // returns the same cause. Call sdk.RecreateStream(stream), which re-queues
-    // the unacknowledged records, and retry this record on the new stream.
-    Console.WriteLine($"Retryable error: {ex.RawMessage}");
+    foreach (var data in records)
+    {
+        stream.IngestRecord(data);
+    }
+    stream.Flush();
 }
 catch (ZerobusException ex)
 {
-    // Fatal error — manual intervention needed.
-    Console.WriteLine($"Fatal error: {ex.RawMessage}");
+    var kind = ex.ErrorCode switch
+    {
+        ZerobusErrorCode.StreamClosed => "Stream closed",
+        ZerobusErrorCode.InvalidArgument => "Invalid argument",
+        _ => "Other or unknown error",
+    };
+    Console.WriteLine($"{kind}: {ex.RawMessage} (retryable: {ex.IsRetryable})");
 }
 ```
+
+With recovery enabled, the SDK retries transient errors while retries remain.
+After retries are exhausted, or when recovery is disabled, a failed stream
+continues to return its cause. When `IsRetryable` is `true` and recovery cannot
+continue, call `sdk.RecreateStream(stream)` to re-queue unacknowledged records
+before continuing. A non-retryable error needs a fix to the input or the
+configuration first.
+
+`GrpcCode` is the gRPC status code (0–16), set only for `CreateStream` and
+`StreamClosed` errors; it is -1 otherwise. `InvalidArgument` also reports a
+native library that does not match this SDK. Exceptions created by application
+code with the public constructor have `ErrorCode = Unknown` and `GrpcCode = -1`.
+SDK errors without native detail also use `Unknown` and `-1`.
 
 Async methods throw argument errors and `ObjectDisposedException` at the call, before
 returning a task. If the source stream is disposed while a recreate runs, the task reports

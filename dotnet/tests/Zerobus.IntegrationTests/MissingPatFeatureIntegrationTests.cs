@@ -80,6 +80,8 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
         foreach (var error in new[] { untyped, json, proto })
         {
             Assert.That(error!.IsRetryable, Is.False);
+            Assert.That(error.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+            Assert.That(error.GrpcCode, Is.EqualTo(-1));
             Assert.That(error.RawMessage, Is.EqualTo(MissingFeatureMessage));
         }
     }
@@ -96,6 +98,8 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
             ? Assert.ThrowsAsync<ZerobusException>(async () => await sdk.CreateStreamAsync(CreateTableProperties(), auth, options))
             : Assert.Throws<ZerobusException>(() => sdk.CreateStream(CreateTableProperties(), auth, options));
         Assert.That(error!.IsRetryable, Is.False);
+        Assert.That(error.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+        Assert.That(error.GrpcCode, Is.EqualTo(-1));
         Assert.That(error.RawMessage, Is.EqualTo(MissingAuthFeatureMessage));
     }
 
@@ -123,6 +127,8 @@ public class MissingPatFeatureIntegrationTests : IntegrationTestBase
         foreach (var error in new[] { untyped, json, proto })
         {
             Assert.That(error!.IsRetryable, Is.False);
+            Assert.That(error.ErrorCode, Is.EqualTo(ZerobusErrorCode.InvalidArgument));
+            Assert.That(error.GrpcCode, Is.EqualTo(-1));
             Assert.That(error.RawMessage, Is.EqualTo(MissingFeatureMessage));
         }
     }
