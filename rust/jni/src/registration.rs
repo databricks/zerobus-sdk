@@ -26,9 +26,10 @@ type AbiStaticLong3StringsBool = for<'local> extern "system" fn(
     JString<'local>,
     jboolean,
 ) -> jlong;
-type AbiStaticLong3StringsBoolObject = for<'local> extern "system" fn(
+type AbiStaticLong4StringsBoolObject = for<'local> extern "system" fn(
     JNIEnv<'local>,
     JClass<'local>,
+    JString<'local>,
     JString<'local>,
     JString<'local>,
     JString<'local>,
@@ -255,7 +256,7 @@ fn native_registrations() -> Vec<NativeRegistration> {
         static_method!("NativeLoader", "nativeAbiVersion", "()I", crate::Java_com_databricks_zerobus_NativeLoader_nativeAbiVersion, AbiStaticInt),
         static_method!("ZerobusSdk", "nativeCreate", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)J", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreate, AbiStaticLong3Strings),
         static_method!("ZerobusSdk", "nativeCreateWithConnectionPerStream", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)J", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateWithConnectionPerStream, AbiStaticLong3StringsBool),
-        static_method!("ZerobusSdk", "nativeCreateWithOptions", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZL$SDK_PACKAGE$/TlsOptions;)J", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateWithOptions, AbiStaticLong3StringsBoolObject),
+        static_method!("ZerobusSdk", "nativeCreateWithOptions", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZL$SDK_PACKAGE$/TlsOptions;)J", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateWithOptions, AbiStaticLong4StringsBoolObject),
         static_method!("ZerobusSdk", "nativeCreateNoTls", "(Ljava/lang/String;)J", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeCreateNoTls, AbiStaticLongString),
         static_method!("ZerobusSdk", "nativeDestroy", "(J)V", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeDestroy, AbiStaticVoidLong),
         static_method!("ZerobusSdk", "nativeGetToken", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[J)Ljava/lang/String;", crate::Java_com_databricks_zerobus_ZerobusSdk_nativeGetToken, AbiStaticToken),

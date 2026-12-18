@@ -44,7 +44,7 @@ public final class NativeLoader {
   private static final String NATIVE_RESOURCE_PATH = "/native";
 
   // Bumped with the Rust NATIVE_ABI_VERSION whenever the JNI registration contract changes.
-  static final int EXPECTED_NATIVE_ABI = 7;
+  static final int EXPECTED_NATIVE_ABI = 8;
 
   private static volatile boolean loaded = false;
   private static volatile Throwable loadError = null;

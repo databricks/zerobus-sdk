@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 /// Native ABI version; bump in lockstep with Java's `NativeLoader.EXPECTED_NATIVE_ABI` whenever
 /// native signatures or registration behavior changes, so a stale library is rejected at load.
-const NATIVE_ABI_VERSION: jint = 7;
+const NATIVE_ABI_VERSION: jint = 8;
 
 /// # JNI Signature
 /// ```java
@@ -210,6 +210,7 @@ fn create_sdk<'local>(
     server_endpoint: JString<'local>,
     unity_catalog_endpoint: JString<'local>,
     application_name: JString<'local>,
+    producer_id: JString<'local>,
     connection_per_stream: bool,
     tls: Option<TlsSettings>,
 ) -> jlong {
@@ -242,6 +243,21 @@ fn create_sdk<'local>(
         }
     };
 
+    let producer_id: Option<String> = if producer_id.is_null() {
+        None
+    } else {
+        match env.get_string(&producer_id) {
+            Ok(s) => Some(s.into()),
+            // A Java exception is already pending; JNI calls are not allowed
+            // until it is cleared, so leave it for the caller.
+            Err(jni::errors::Error::JavaException) => return 0,
+            Err(e) => {
+                throw_non_retriable_exception(env, &format!("Invalid producer id: {}", e));
+                return 0;
+            }
+        }
+    };
+
     // Create the SDK
     let sdk_identifier = format!("zerobus-sdk-java/{}", env!("CARGO_PKG_VERSION"));
     let builder = ZerobusSdk::builder()
@@ -251,6 +267,10 @@ fn create_sdk<'local>(
         .connection_per_stream(connection_per_stream);
     let builder = match application_name {
         Some(name) => builder.application_name(name),
+        None => builder,
+    };
+    let builder = match producer_id {
+        Some(id) => builder.producer_id(id),
         None => builder,
     };
     let builder = match tls {
@@ -302,6 +322,7 @@ fn native_create<'local>(
         server_endpoint,
         unity_catalog_endpoint,
         application_name,
+        JString::default(),
         true,
         None,
     )
@@ -348,6 +369,7 @@ fn native_create_with_connection_per_stream<'local>(
         server_endpoint,
         unity_catalog_endpoint,
         application_name,
+        JString::default(),
         connection_per_stream != JNI_FALSE,
         None,
     )
@@ -357,7 +379,7 @@ fn native_create_with_connection_per_stream<'local>(
 ///
 /// # JNI Signature
 /// ```java
-/// private static native long nativeCreateWithOptions(String serverEndpoint, String unityCatalogEndpoint, String applicationName, boolean connectionPerStream, TlsOptions tlsOptions);
+/// private static native long nativeCreateWithOptions(String serverEndpoint, String unityCatalogEndpoint, String applicationName, String producerId, boolean connectionPerStream, TlsOptions tlsOptions);
 /// ```
 pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateWithOptions<'local>(
     env: JNIEnv<'local>,
@@ -365,6 +387,7 @@ pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateWithOp
     server_endpoint: JString<'local>,
     unity_catalog_endpoint: JString<'local>,
     application_name: JString<'local>,
+    producer_id: JString<'local>,
     connection_per_stream: jboolean,
     tls_options: JObject<'local>,
 ) -> jlong {
@@ -375,18 +398,22 @@ pub extern "system" fn Java_com_databricks_zerobus_ZerobusSdk_nativeCreateWithOp
             server_endpoint,
             unity_catalog_endpoint,
             application_name,
+            producer_id,
             connection_per_stream,
             tls_options,
         )
     })
 }
 
+// Takes the same arguments as the `nativeCreateWithOptions` JNI signature.
+#[allow(clippy::too_many_arguments)]
 fn native_create_with_options<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     server_endpoint: JString<'local>,
     unity_catalog_endpoint: JString<'local>,
     application_name: JString<'local>,
+    producer_id: JString<'local>,
     connection_per_stream: jboolean,
     tls_options: JObject<'local>,
 ) -> jlong {
@@ -409,6 +436,7 @@ fn native_create_with_options<'local>(
         server_endpoint,
         unity_catalog_endpoint,
         application_name,
+        producer_id,
         connection_per_stream != JNI_FALSE,
         tls,
     )
