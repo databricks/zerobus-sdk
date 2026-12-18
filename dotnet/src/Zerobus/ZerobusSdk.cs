@@ -1396,13 +1396,15 @@ public sealed class ZerobusSdk : IDisposable
     internal static void ValidateMaxInflightRequests(ulong? value, int pointerSize)
     {
         if (pointerSize == 4 && value > uint.MaxValue)
-            throw new ArgumentOutOfRangeException("options", "MaxInflightRequests must not exceed 4294967295 on a 32-bit process.");
+            throw new ArgumentOutOfRangeException(
+                "options", value, "MaxInflightRequests must not exceed 4294967295 on a 32-bit process.");
     }
 
     private static void ValidateDuration(TimeSpan? value, string propertyName)
     {
         if (value < TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException("options", $"{propertyName} must be non-negative.");
+            throw new ArgumentOutOfRangeException(
+                "options", value, $"{propertyName} must be non-negative.");
     }
 
     private void Free()

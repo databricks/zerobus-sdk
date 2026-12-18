@@ -98,10 +98,10 @@ public sealed record StreamConfigurationOptions
     public static StreamConfigurationOptions Default => new()
     {
         MaxInflightRequests = 1_000_000,
-        RecoveryTimeout = TimeSpan.FromMilliseconds(15_000),
-        RecoveryBackoff = TimeSpan.FromMilliseconds(2_000),
+        RecoveryTimeout = TimeSpan.FromSeconds(15),
+        RecoveryBackoff = TimeSpan.FromSeconds(2),
         RecoveryRetries = 4,
-        ServerLackOfAckTimeout = TimeSpan.FromMilliseconds(60_000),
-        FlushTimeout = TimeSpan.FromMilliseconds(300_000),
+        ServerLackOfAckTimeout = TimeSpan.FromSeconds(60),
+        FlushTimeout = TimeSpan.FromMinutes(5),
     };
 }

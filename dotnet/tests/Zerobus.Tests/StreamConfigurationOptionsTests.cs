@@ -114,7 +114,9 @@ public class StreamConfigurationOptionsTests
             else _ = sdk.CreateJsonStream("table", auth, options);
         });
         Assert.That(ex!.ParamName, Is.EqualTo("options"));
-        Assert.That(ex.Message, Is.EqualTo($"{property} must be non-negative. (Parameter 'options')"));
+        Assert.That(ex.ActualValue, Is.EqualTo(negative));
+        Assert.That(ex.Message, Is.EqualTo(
+            $"{property} must be non-negative. (Parameter 'options'){Environment.NewLine}Actual value was {negative}."));
     }
 
     [TestCase(null, 4)]
@@ -133,7 +135,9 @@ public class StreamConfigurationOptionsTests
     {
         var ex = Assert.Throws<ArgumentOutOfRangeException>(() => ZerobusSdk.ValidateMaxInflightRequests(value, 4));
         Assert.That(ex!.ParamName, Is.EqualTo("options"));
-        Assert.That(ex.Message, Is.EqualTo("MaxInflightRequests must not exceed 4294967295 on a 32-bit process. (Parameter 'options')"));
+        Assert.That(ex.ActualValue, Is.EqualTo(value));
+        Assert.That(ex.Message, Is.EqualTo(
+            $"MaxInflightRequests must not exceed 4294967295 on a 32-bit process. (Parameter 'options'){Environment.NewLine}Actual value was {value}."));
     }
 
     [Test]
