@@ -1330,7 +1330,7 @@ mod ffi_async_tests {
     use zerobus_ffi::{
         zerobus_arrow_stream_free, zerobus_arrow_stream_ingest_batch_async,
         zerobus_arrow_stream_ingest_c_data_async, zerobus_sdk_free, CArrowStream, CResult,
-        ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_NONE, ZEROBUS_ERROR_STREAM_CLOSED,
+        ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_STATE, ZEROBUS_ERROR_NONE,
     };
 
     use super::ffi_c_data_lifetime_tests::{
@@ -1855,7 +1855,7 @@ mod ffi_async_tests {
         // returns once every release has run; the callbacks may still follow.
         first.assert_releases(1, 1);
         second.assert_releases(1, 1);
-        expect_offset_err(&mut second_ingest.receiver, ZEROBUS_ERROR_STREAM_CLOSED).await;
+        expect_offset_err(&mut second_ingest.receiver, ZEROBUS_ERROR_INVALID_STATE).await;
         assert_eq!(second_ingest.calls.load(Ordering::SeqCst), 1);
 
         free_sdk(sdk).await;
