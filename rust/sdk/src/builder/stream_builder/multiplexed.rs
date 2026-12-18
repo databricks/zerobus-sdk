@@ -139,16 +139,6 @@ impl<'a> MultiplexedStreamBuilder<'a> {
             return Ok(());
         }
 
-        if self.inner.settings.max_inflight_requests
-            > crate::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT
-        {
-            return Err(ZerobusError::InvalidArgument(format!(
-                "max_inflight_requests {} exceeds the maximum {}",
-                self.inner.settings.max_inflight_requests,
-                crate::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT
-            )));
-        }
-
         if self.max_inflight_requests_per_stream().is_none() {
             return Err(ZerobusError::InvalidArgument(format!(
                 "max_inflight_requests ({}) must be at least stream_count ({}) for multiplexed streams",

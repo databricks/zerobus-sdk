@@ -3,6 +3,9 @@
 //! This module provides common configuration constants shared between JSON/protobuf
 //! and Arrow Flight streams.
 
+use crate::errors::ZerobusError;
+use crate::ZerobusResult;
+
 /// Default values for stream configuration options.
 /// These are shared between JSON/protobuf and Arrow Flight streams.
 pub mod defaults {
@@ -30,11 +33,51 @@ pub mod defaults {
     /// 64-bit targets, whose `new()` and `VecDeque::with_capacity` panic beyond
     /// it; the landing zone preallocates 32 bytes per slot, so the maximum
     /// bounds that allocation at 320 MiB.
-    pub const MAX_INFLIGHT_REQUESTS_LIMIT: usize = 10_000_000;
+    pub(crate) const MAX_INFLIGHT_REQUESTS_LIMIT: usize = 10_000_000;
     /// Maximum accepted `max_inflight_batches`. Well above the default
     /// (1,000) and far below the `tokio::sync::Semaphore` permit limit on
     /// 64-bit targets (on 32-bit targets `Semaphore::MAX_PERMITS` is
     /// 536,870,911); a bounded channel and a semaphore only count this many
     /// permits, so they allocate nothing up front.
-    pub const MAX_INFLIGHT_BATCHES_LIMIT: usize = 1_000_000_000;
+    pub(crate) const MAX_INFLIGHT_BATCHES_LIMIT: usize = 1_000_000_000;
+}
+
+/// Rejects a `max_inflight_requests` above the core maximum, on every path
+/// that builds a landing zone (builder, multiplexed lanes, persistent
+/// streams, recreate) and in the native options readers.
+///
+/// Takes a `u64` so a native binding can check its value before narrowing it
+/// to `usize`: the maximum is below `u32::MAX`, so a value at or below it
+/// always casts.
+pub(crate) fn check_max_inflight_requests(value: u64) -> ZerobusResult<()> {
+    let limit = defaults::MAX_INFLIGHT_REQUESTS_LIMIT as u64;
+    if value > limit {
+        return Err(ZerobusError::InvalidArgument(format!(
+            "max_inflight_requests {value} exceeds the maximum {limit}"
+        )));
+    }
+    Ok(())
+}
+
+/// Rejects a `max_inflight_batches` above the core maximum, on every path that
+/// builds the bounded channel or the semaphore and in the native options
+/// readers.
+///
+/// The effective maximum is the documented cap bounded by the semaphore's
+/// permit limit, which is lower on 32-bit targets (`Semaphore::MAX_PERMITS`
+/// is 536,870,911 there): a value above it panics the semaphore. Takes a
+/// `u64` so a native binding can check its value before narrowing it to
+/// `usize`; the effective maximum is below `u32::MAX`, so a value at or below
+/// it always casts.
+pub(crate) fn check_max_inflight_batches(value: u64) -> ZerobusResult<()> {
+    let limit = usize::min(
+        defaults::MAX_INFLIGHT_BATCHES_LIMIT,
+        tokio::sync::Semaphore::MAX_PERMITS,
+    ) as u64;
+    if value > limit {
+        return Err(ZerobusError::InvalidArgument(format!(
+            "max_inflight_batches {value} exceeds the maximum {limit}"
+        )));
+    }
+    Ok(())
 }

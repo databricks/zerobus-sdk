@@ -37,7 +37,6 @@ use crate::headers_provider::HeadersProvider;
 use crate::offset_generator::{OffsetId, OffsetIdGenerator};
 use crate::proxy::ConnectorFactory;
 use crate::stats::StatsExporter;
-use crate::stream_options::defaults;
 use crate::tls_config::TlsConfig;
 use crate::ZerobusResult;
 
@@ -300,15 +299,9 @@ impl ZerobusArrowStream {
             ));
         }
         // A huge bound panics the bounded channel and the semaphore, which
-        // reject a capacity above `Semaphore::MAX_PERMITS` (far above this
-        // limit on 64-bit targets; 536,870,911 on 32-bit targets).
-        if options.max_inflight_batches > defaults::MAX_INFLIGHT_BATCHES_LIMIT {
-            return Err(ZerobusError::InvalidArgument(format!(
-                "max_inflight_batches {} exceeds the maximum {}",
-                options.max_inflight_batches,
-                defaults::MAX_INFLIGHT_BATCHES_LIMIT
-            )));
-        }
+        // reject a capacity above `Semaphore::MAX_PERMITS`. The check caps the
+        // maximum at it, which matters on 32-bit targets (536,870,911 there).
+        crate::stream_options::check_max_inflight_batches(options.max_inflight_batches as u64)?;
 
         let validation_started_at = Instant::now();
         configured_deadline(

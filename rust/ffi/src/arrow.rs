@@ -223,22 +223,12 @@ impl CArrowStreamConfigurationOptions {
     /// core maximum: a huge value panics the bounded channel and the
     /// semaphore (far below `Semaphore::MAX_PERMITS` on 64-bit targets).
     pub(crate) fn max_inflight_batches_usize(&self) -> ZerobusResult<usize> {
-        let limit =
-            databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_BATCHES_LIMIT
-                as u64;
-        if self.max_inflight_batches > limit {
-            return Err(ZerobusError::InvalidArgument(format!(
-                "max_inflight_batches {} exceeds the maximum {limit}",
-                self.max_inflight_batches
-            )));
-        }
-        usize::try_from(self.max_inflight_batches).map_err(|_| {
-            ZerobusError::InvalidArgument(format!(
-                "max_inflight_batches {} exceeds the maximum {}",
-                self.max_inflight_batches,
-                usize::MAX
-            ))
-        })
+        databricks_zerobus_ingest_sdk::internal::check_max_inflight_batches(
+            self.max_inflight_batches,
+        )?;
+        // The core maximum is below `u32::MAX`, so a value that passed the
+        // check always fits `usize`.
+        Ok(self.max_inflight_batches as usize)
     }
 }
 

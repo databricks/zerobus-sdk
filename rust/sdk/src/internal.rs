@@ -83,3 +83,19 @@ pub async fn enqueue_validated_arrow_batch(
 ) -> crate::ZerobusResult<crate::OffsetId> {
     stream.enqueue_validated_batch(batch).await
 }
+
+/// Checks `max_inflight_requests` against the core maximum, for native
+/// bindings' options readers. A value above the maximum fails with a
+/// non-retryable `ZerobusError::InvalidArgument`.
+#[doc(hidden)]
+pub fn check_max_inflight_requests(value: u64) -> Result<(), crate::ZerobusError> {
+    crate::stream_options::check_max_inflight_requests(value)
+}
+
+/// Checks `max_inflight_batches` against the core maximum, for native
+/// bindings' options readers. A value above the maximum fails with a
+/// non-retryable `ZerobusError::InvalidArgument`.
+#[doc(hidden)]
+pub fn check_max_inflight_batches(value: u64) -> Result<(), crate::ZerobusError> {
+    crate::stream_options::check_max_inflight_batches(value)
+}

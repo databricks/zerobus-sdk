@@ -221,8 +221,8 @@ mod construction_tests {
     #[tokio::test]
     async fn build_rejects_mux_wide_max_inflight_requests_above_limit(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let limit =
-            databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
+        // Mirrors the core cap (`stream_options::MAX_INFLIGHT_REQUESTS_LIMIT`).
+        let limit: usize = 10_000_000;
         let (mock_server, server_url) = start_mock_server().await?;
         let sdk = create_test_sdk(&server_url).await?;
 

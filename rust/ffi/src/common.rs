@@ -493,22 +493,12 @@ impl CStreamConfigurationOptions {
     /// core maximum: the landing zone preallocates 32 bytes per slot, and a
     /// huge value panics `VecDeque::with_capacity` or `Semaphore::new`.
     pub(crate) fn max_inflight_requests_usize(&self) -> ZerobusResult<usize> {
-        let limit =
-            databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT
-                as u64;
-        if self.max_inflight_requests > limit {
-            return Err(ZerobusError::InvalidArgument(format!(
-                "max_inflight_requests {} exceeds the maximum {limit}",
-                self.max_inflight_requests
-            )));
-        }
-        usize::try_from(self.max_inflight_requests).map_err(|_| {
-            ZerobusError::InvalidArgument(format!(
-                "max_inflight_requests {} exceeds the maximum {}",
-                self.max_inflight_requests,
-                usize::MAX
-            ))
-        })
+        databricks_zerobus_ingest_sdk::internal::check_max_inflight_requests(
+            self.max_inflight_requests,
+        )?;
+        // The core maximum is below `u32::MAX`, so a value that passed the
+        // check always fits `usize`.
+        Ok(self.max_inflight_requests as usize)
     }
 
     /// Returns `max_ingest_payload_bytes` as the core's `usize` when set, or
