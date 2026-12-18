@@ -186,6 +186,8 @@ public class StreamAuthOwnershipTests
             Assert.Multiple(() =>
             {
                 Assert.That(ex!.IsRetryable, Is.False);
+                Assert.That(ex.RawMessage, Is.EqualTo(
+                    $"The loaded zerobus_ffi native library is incompatible: expected CStreamAuth size {Marshal.SizeOf<CStreamAuth>()}, found {Marshal.SizeOf<CStreamAuth>() + 8}. Install the native library that matches this SDK version."));
                 Assert.That(reachedNativeCall, Is.False);
                 Assert.That(provider.CallCount, Is.Zero);
                 Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
@@ -199,5 +201,125 @@ public class StreamAuthOwnershipTests
             NativeInterop.BeforeStreamAuthCreateCallForTest = null;
         }
     }
+    [TestCase("table", false, "tableProperties")]
+    [TestCase("table", true, "tableProperties")]
+    [TestCase("jsonName", false, "tableName")]
+    [TestCase("jsonName", true, "tableName")]
+    [TestCase("protoName", false, "tableName")]
+    [TestCase("protoName", true, "tableName")]
+    [TestCase("protoNull", false, "descriptorProto")]
+    [TestCase("protoNull", true, "descriptorProto")]
+    [TestCase("protoEmpty", false, "tableProperties")]
+    [TestCase("protoEmpty", true, "tableProperties")]
+    [TestCase("empty", false, "tableProperties")]
+    [TestCase("empty", true, "tableProperties")]
+    [TestCase("missing", false, "tableProperties")]
+    [TestCase("missing", true, "tableProperties")]
+    [TestCase("jsonDescriptor", false, "tableProperties")]
+    [TestCase("jsonDescriptor", true, "tableProperties")]
+    public void CreateStream_InvalidArguments_StopBeforeNative(string scenario, bool useAsync, string parameter)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var provider = new CountingProvider();
+        var auth = StreamAuth.Headers(provider);
+        var reachedNativeCall = false;
+        try
+        {
+            NativeInterop.BeforeStreamAuthCreateCallForTest = () => reachedNativeCall = true;
+            var errorType = scenario is "table" or "jsonName" or "protoName" or "protoNull"
+                ? typeof(ArgumentNullException) : typeof(ArgumentException);
+            var ex = (ArgumentException)Assert.ThrowsAsync(errorType, async () =>
+                await InvokeInvalid(sdk, auth, scenario, useAsync))!;
+            Assert.That(ex!.ParamName, Is.EqualTo(parameter));
+            var message = scenario switch
+            {
+                "protoEmpty" or "empty" => "DescriptorProto must be null for JSON streams or a non-empty serialized DescriptorProto for protobuf streams.",
+                "missing" => "Proto streams require a non-empty DescriptorProto. Use TableProperties(tableName, descriptorProto) or CreateProtoStream(...).",
+                "jsonDescriptor" => "JSON streams cannot specify DescriptorProto. Use TableProperties(tableName) or CreateJsonStream(...).",
+                _ => null,
+            };
+            if (message is not null) Assert.That(ex.Message, Does.StartWith(message));
+            Assert.Multiple(() =>
+            {
+                Assert.That(reachedNativeCall, Is.False);
+                Assert.That(provider.CallCount, Is.Zero);
+                Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
+                Assert.That(NativeInterop.LiveStreamAuthCompletionHandles, Is.Zero);
+            });
+        }
+        finally
+        {
+            NativeInterop.BeforeStreamAuthCreateCallForTest = null;
+        }
+    }
+
+    private static async Task InvokeInvalid(ZerobusSdk sdk, StreamAuth auth, string scenario, bool useAsync)
+    {
+        var jsonOptions = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
+        if (scenario == "jsonName")
+        {
+            using var stream = useAsync ? await sdk.CreateJsonStreamAsync(null!, auth) : sdk.CreateJsonStream(null!, auth);
+        }
+        else if (scenario is "protoName" or "protoNull" or "protoEmpty")
+        {
+            var name = scenario == "protoName" ? null! : "table";
+            byte[] descriptor = scenario == "protoNull" ? null! : scenario == "protoEmpty" ? [] : [1];
+            using var stream = useAsync
+                ? await sdk.CreateProtoStreamAsync(name, descriptor, auth)
+                : sdk.CreateProtoStream(name, descriptor, auth);
+        }
+        else
+        {
+            TableProperties table = scenario switch
+            {
+                "table" => null!,
+                "empty" => new TableProperties("table", []),
+                "jsonDescriptor" => new TableProperties("table", [1]),
+                _ => new TableProperties("table"),
+            };
+            var options = scenario == "jsonDescriptor" ? jsonOptions : null;
+            using var stream = useAsync
+                ? await sdk.CreateStreamAsync(table, auth, options)
+                : sdk.CreateStream(table, auth, options);
+        }
+    }
+
+    [TestCase(false, false)]
+    [TestCase(false, true)]
+    [TestCase(true, false)]
+    [TestCase(true, true)]
+    public void CreateStream_BindingFailureAfterEntry_FreesHandles(bool missingLibrary, bool useAsync)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var provider = new CountingProvider();
+        try
+        {
+            NativeInterop.AfterStreamAuthCreateEntryForTest = () =>
+            {
+                Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.EqualTo(1));
+                if (useAsync) Assert.That(NativeInterop.LiveStreamAuthCompletionHandles, Is.EqualTo(1));
+                throw missingLibrary ? new DllNotFoundException("binding seam") : new EntryPointNotFoundException("binding seam");
+            };
+            var auth = StreamAuth.Headers(provider);
+            var table = new TableProperties("table", [1]);
+            var expected = missingLibrary ? typeof(DllNotFoundException) : typeof(EntryPointNotFoundException);
+            if (useAsync)
+                Assert.ThrowsAsync(expected, async () => await sdk.CreateStreamAsync(table, auth));
+            else
+                Assert.Throws(expected, () => sdk.CreateStream(table, auth));
+            Assert.Multiple(() =>
+            {
+                Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
+                Assert.That(HeadersProviderBridge.UnmatchedFrees, Is.Zero);
+                Assert.That(NativeInterop.LiveStreamAuthCompletionHandles, Is.Zero);
+                Assert.That(provider.CallCount, Is.Zero);
+            });
+        }
+        finally
+        {
+            NativeInterop.AfterStreamAuthCreateEntryForTest = null;
+        }
+    }
+
 }
 #endif
