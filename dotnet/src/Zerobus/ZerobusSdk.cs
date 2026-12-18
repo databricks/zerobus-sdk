@@ -130,7 +130,7 @@ public sealed class ZerobusSdk : IDisposable
     /// </summary>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateStreamAsync(TableProperties, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
     [Obsolete("Use CreateStreamAsync(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
@@ -188,7 +188,7 @@ public sealed class ZerobusSdk : IDisposable
     /// </summary>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateJsonStreamAsync(string, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     [Obsolete("Use CreateJsonStreamAsync(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public Task<JsonZerobusStream> CreateJsonStreamAsync(
@@ -252,7 +252,7 @@ public sealed class ZerobusSdk : IDisposable
     /// </summary>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateProtoStreamAsync(string, byte[], StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.OAuth"/>.</remarks>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
     [Obsolete("Use CreateProtoStreamAsync(..., StreamAuth.OAuth(clientId, clientSecret)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
@@ -367,7 +367,7 @@ public sealed class ZerobusSdk : IDisposable
     /// </summary>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateStreamAsync(TableProperties, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
     [Obsolete("Use CreateStreamAsync(..., StreamAuth.Headers(provider)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
@@ -416,7 +416,7 @@ public sealed class ZerobusSdk : IDisposable
     /// </summary>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateJsonStreamAsync(string, StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     [Obsolete("Use CreateJsonStreamAsync(..., StreamAuth.Headers(provider)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
     public Task<JsonZerobusStream> CreateJsonStreamWithHeadersProviderAsync(
@@ -470,7 +470,7 @@ public sealed class ZerobusSdk : IDisposable
     /// </summary>
     /// <remarks>Deprecated; removed in 2.0.0. Use <see cref="CreateProtoStreamAsync(string, byte[], StreamAuth, StreamConfigurationOptions)"/> with <see cref="StreamAuth.Headers"/>.</remarks>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="ArgumentException">The table properties or descriptor are invalid; thrown at the call.</exception>
     [Obsolete("Use CreateProtoStreamAsync(..., StreamAuth.Headers(provider)). This method will be removed in 2.0.0.", DiagnosticId = "ZEROBUS0001")]
@@ -1207,7 +1207,7 @@ public sealed class ZerobusSdk : IDisposable
     /// Recreates a JSON or Protocol Buffer stream asynchronously from an existing stream.
     /// </summary>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. If the source stream is disposed while the recreate runs, the task reports ObjectDisposedException.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     public Task<ZerobusStream> RecreateStreamAsync(ZerobusStream stream)
     {
@@ -1240,7 +1240,7 @@ public sealed class ZerobusSdk : IDisposable
     /// Recreates a JSON-only stream asynchronously after the original stream has failed or closed.
     /// </summary>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. If the source stream is disposed while the recreate runs, the task reports ObjectDisposedException.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     public Task<JsonZerobusStream> RecreateStreamAsync(
         JsonZerobusStream stream)
@@ -1265,7 +1265,7 @@ public sealed class ZerobusSdk : IDisposable
     /// Recreates a protobuf-only stream asynchronously after the original stream has failed or closed.
     /// </summary>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
-    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call.</exception>
+    /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. If the source stream is disposed while the recreate runs, the task reports ObjectDisposedException.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     public Task<ProtoZerobusStream> RecreateStreamAsync(ProtoZerobusStream stream)
     {

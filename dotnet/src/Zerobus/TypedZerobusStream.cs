@@ -26,7 +26,7 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
         _innerStream.WaitForOffset(offset);
     }
 
-    /// <inheritdoc cref="ZerobusStream.WaitForOffsetAsync"/>
+    /// <inheritdoc cref="ZerobusStream.WaitForOffsetAsync" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     public Task WaitForOffsetAsync(long offset)
@@ -40,7 +40,7 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
         _innerStream.Flush();
     }
 
-    /// <inheritdoc cref="ZerobusStream.FlushAsync"/>
+    /// <inheritdoc cref="ZerobusStream.FlushAsync" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     public Task FlushAsync()
@@ -54,7 +54,7 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
         _innerStream.Close();
     }
 
-    /// <inheritdoc cref="ZerobusStream.CloseAsync"/>
+    /// <inheritdoc cref="ZerobusStream.CloseAsync" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     public Task CloseAsync()

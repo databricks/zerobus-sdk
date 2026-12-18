@@ -16,7 +16,7 @@ public sealed class ProtoZerobusStream : TypedZerobusStream
         return InnerStream.IngestRecord(payload);
     }
 
-    /// <inheritdoc cref="ZerobusStream.IngestRecordAsync(byte[])"/>
+    /// <inheritdoc cref="ZerobusStream.IngestRecordAsync(byte[])" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
@@ -37,7 +37,7 @@ public sealed class ProtoZerobusStream : TypedZerobusStream
         return InnerStream.IngestRecords(records);
     }
 
-    /// <inheritdoc cref="ZerobusStream.IngestRecordsAsync(byte[][])"/>
+    /// <inheritdoc cref="ZerobusStream.IngestRecordsAsync(byte[][])" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>

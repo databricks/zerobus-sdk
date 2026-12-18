@@ -700,8 +700,9 @@ catch (ZerobusException ex)
 ```
 
 Async methods throw argument errors and `ObjectDisposedException` at the call, before
-returning a task. Operational `ZerobusException` errors are reported by the returned task
-(or value task for `DisposeAsync`).
+returning a task. If the source stream is disposed while a recreate runs, the task reports
+`ObjectDisposedException`. Operational `ZerobusException` errors are reported by the returned
+task (or value task for `DisposeAsync`).
 
 ## OAuth tokens for other clients
 

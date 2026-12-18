@@ -94,7 +94,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(ptr => NativeInterop.StreamIngestJsonRecord(ptr, payload));
     }
 
-    /// <inheritdoc cref="IngestRecord(string)"/>
+    /// <inheritdoc cref="IngestRecord(string)" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
@@ -111,7 +111,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(ptr => NativeInterop.StreamIngestProtoRecord(ptr, payload));
     }
 
-    /// <inheritdoc cref="IngestRecord(byte[])"/>
+    /// <inheritdoc cref="IngestRecord(byte[])" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
@@ -158,7 +158,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(ptr => NativeInterop.StreamIngestJsonRecords(ptr, records));
     }
 
-    /// <inheritdoc cref="IngestRecords(string[])"/>
+    /// <inheritdoc cref="IngestRecords(string[])" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
@@ -185,7 +185,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(ptr => NativeInterop.StreamIngestProtoRecords(ptr, records));
     }
 
-    /// <inheritdoc cref="IngestRecords(byte[][])"/>
+    /// <inheritdoc cref="IngestRecords(byte[][])" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
@@ -217,7 +217,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         WithReadLock(ptr => NativeInterop.StreamWaitForOffset(ptr, offset));
     }
 
-    /// <inheritdoc cref="WaitForOffset(long)"/>
+    /// <inheritdoc cref="WaitForOffset(long)" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     public Task WaitForOffsetAsync(long offset)
@@ -249,7 +249,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         WithReadLock(NativeInterop.StreamFlush);
     }
 
-    /// <inheritdoc cref="Flush"/>
+    /// <inheritdoc cref="Flush" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     public Task FlushAsync()
@@ -299,7 +299,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return WithReadLock(NativeInterop.StreamGetUnackedRecords);
     }
 
-    /// <inheritdoc cref="GetUnackedRecords"/>
+    /// <inheritdoc cref="GetUnackedRecords" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync()
@@ -331,7 +331,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         NativeInterop.StreamClose(ptr);
     }
 
-    /// <inheritdoc cref="Close"/>
+    /// <inheritdoc cref="Close" path="/*[not(self::exception)]"/>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
     public Task CloseAsync()
