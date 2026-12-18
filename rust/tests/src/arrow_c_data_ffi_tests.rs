@@ -1701,12 +1701,18 @@ mod ffi_async_tests {
             "free must wait for the gated array release"
         );
         body_gate.release();
-        drop(gate_tx);
         tokio::time::timeout(Duration::from_secs(5), shutdown_reached.notified())
             .await
             .expect("shutdown must reach its completion barrier");
         assert!(free_done.try_recv().is_err());
         shutdown_gate.release();
+        // Keep the release gate closed past the shutdown barrier: while the gated
+        // release blocks the pending ingest task, that task still holds its stream
+        // Arc clone, so free must keep waiting for a sole stream reference.
+        tokio::time::timeout(Duration::from_millis(100), free_done.recv())
+            .await
+            .expect_err("free must not complete while a pending ingest holds the stream");
+        drop(gate_tx);
         wait_free(
             &mut free_done,
             Duration::from_secs(20),
