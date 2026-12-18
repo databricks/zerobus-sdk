@@ -66,6 +66,33 @@ public class StreamAuthIntegrationTests : IntegrationTestBase
 
     [TestCase(false)]
     [TestCase(true)]
+    public async Task CreateProtoStream_JsonOptions_UsesProtoWithoutChangingOptions(bool useAsync)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("proto_override"),
+            MockResponses.RecordAckResponse(0),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var options = CreateDefaultOptions() with { RecordType = RecordType.Json };
+        var auth = StreamAuth.Headers(new CountingHeadersProvider(new Dictionary<string, string>()));
+        using var stream = useAsync
+            ? await sdk.CreateProtoStreamAsync(TestTableName, TestDescriptor.CreateTestDescriptorProto(), auth, options)
+            : sdk.CreateProtoStream(TestTableName, TestDescriptor.CreateTestDescriptorProto(), auth, options);
+        foreach (var record in new[] { "payload"u8.ToArray() })
+            stream.IngestRecord(record);
+        stream.Flush();
+        Assert.Multiple(() =>
+        {
+            Assert.That(options.RecordType, Is.EqualTo(RecordType.Json));
+            Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1));
+            Assert.That(fixture.MockServer.GetMaxOffsetSent(), Is.EqualTo(0));
+        });
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
     public async Task CreateStream_OAuth_SendsMintedToken(bool useAsync)
     {
         await using var endpoint = await TokenEndpointFixture.StartAsync(
@@ -200,22 +227,34 @@ public class StreamAuthOwnershipIntegrationTests : IntegrationTestBase
         Assert.Multiple(() =>
         {
             Assert.That(ex!.IsRetryable, Is.False);
+            Assert.That(ex.RawMessage, Is.EqualTo(useAsync
+                ? "failed to decode Protobuf message: invalid varint"
+                : "Invalid argument: failed to decode Protobuf message: invalid varint."));
             Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
             Assert.That(HeadersProviderBridge.UnmatchedFrees, Is.Zero);
             Assert.That(NativeInterop.LiveStreamAuthCompletionHandles, Is.Zero);
         });
     }
 
-    [Test]
-    public async Task CreateStreamAsync_ServerError_FreesHandles()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CreateStream_ServerError_FreesHandles(bool useAsync)
     {
         await using var fixture = await MockServerFixture.StartAsync();
-        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.ErrorResponse(StatusCode.InvalidArgument, "invalid")]);
+        fixture.MockServer.InjectResponses(TestTableName, [MockResponses.ErrorResponse(StatusCode.InvalidArgument, "unique-auth-create-rejection")]);
         using var sdk = CreateDefaultSdk(fixture);
         var provider = new CountingHeadersProvider(new Dictionary<string, string>());
-        var task = sdk.CreateStreamAsync(CreateTableProperties(), StreamAuth.Headers(provider), CreateDefaultOptions());
-        var ex = Assert.ThrowsAsync<ZerobusException>(async () => await task.WaitAsync(TimeSpan.FromSeconds(5)));
+        var auth = StreamAuth.Headers(provider);
+        ZerobusException? ex;
+        if (useAsync)
+        {
+            var task = sdk.CreateStreamAsync(CreateTableProperties(), auth, CreateDefaultOptions());
+            ex = Assert.ThrowsAsync<ZerobusException>(async () => await task.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        else
+            ex = Assert.Throws<ZerobusException>(() => sdk.CreateStream(CreateTableProperties(), auth, CreateDefaultOptions()));
         Assert.That(ex!.IsRetryable, Is.False);
+        Assert.That(ex.RawMessage, Does.Contain("unique-auth-create-rejection"));
         Assert.That(() => HeadersProviderBridge.LiveHandleCount(provider), Is.EqualTo(0).After(5000, 10));
         Assert.That(HeadersProviderBridge.UnmatchedFrees, Is.Zero);
         Assert.That(() => NativeInterop.LiveStreamAuthCompletionHandles, Is.EqualTo(0).After(5000, 10));
