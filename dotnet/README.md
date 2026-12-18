@@ -769,6 +769,10 @@ Error. Two consequences:
   that your provider takes, or from a thread that your provider waits for.
 - After an unset, queued records are dropped. Spans made while a factory was
   set print their later events without span context.
+- One `AssemblyLoadContext` per process owns the callback. If two load
+  contexts each load this SDK, the last call in either one wins. When a
+  collectible load context unloads, the SDK in it unsets the callback if that
+  copy set a factory, also when another load context set one later.
 - Never call `SetLoggerFactory` from a logging provider. It throws
   `InvalidOperationException` there.
 - `SetLoggerFactory` throws a non-retryable `ZerobusException` when another Rust

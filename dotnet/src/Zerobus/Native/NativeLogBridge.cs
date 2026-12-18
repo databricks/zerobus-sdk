@@ -333,6 +333,8 @@ internal static unsafe class NativeLogBridge
     /// On a collectible AssemblyLoadContext unload, unregister the callback so
     /// the native side never calls freed code. Registered once. The default
     /// context is not collectible, so an app keeps its factory until exit.
+    /// The native callback is one per process, so one load context per process
+    /// owns it; see <see cref="UnsetOnUnload"/>.
     /// </summary>
     private static void EnsureUnloadHandler()
     {
@@ -347,20 +349,31 @@ internal static unsafe class NativeLogBridge
             var context = AssemblyLoadContext.GetLoadContext(typeof(NativeLogBridge).Assembly);
             if (context is { IsCollectible: true })
             {
-                context.Unloading += _ =>
-                {
-                    try
-                    {
-                        SetLoggerFactory(null);
-                    }
-                    catch
-                    {
-                        // An unload must not throw; stderr output stays as it is.
-                    }
-                };
+                context.Unloading += _ => UnsetOnUnload();
             }
 
             s_unloadHandlerRegistered = true;
+        }
+    }
+
+    /// <summary>
+    /// The unload handler. Unsets the native callback only when this copy of
+    /// the SDK has a registration. A copy that never set a factory, or last
+    /// set <c>null</c>, leaves the native callback alone, so it does not clear
+    /// a callback that another load context set. Never throws.
+    /// </summary>
+    internal static void UnsetOnUnload()
+    {
+        if (Volatile.Read(ref s_registration) is null)
+            return;
+
+        try
+        {
+            SetLoggerFactory(null);
+        }
+        catch
+        {
+            // An unload must not throw; stderr output stays as it is.
         }
     }
 }

@@ -262,6 +262,32 @@ public class NativeLogBridgeTests
         Assert.That(first.Entries, Does.Contain((Core + ".abi", LogLevel.Information, "message")));
     });
 
+    [Test]
+    public void Unload_UnsetsOnlyWhenThisCopyHasARegistration() => WithCleanup(() =>
+    {
+        var calls = new List<IntPtr>();
+        NativeLogBridge.NativeSetHook = (callback, _) => { calls.Add(callback); return new CResult { Success = true }; };
+        ZerobusSdk.SetLoggerFactory(null);
+        calls.Clear();
+        NativeLogBridge.UnsetOnUnload();
+        Assert.That(calls, Is.Empty);
+        ZerobusSdk.SetLoggerFactory(new StubLoggerFactory());
+        calls.Clear();
+        NativeLogBridge.UnsetOnUnload();
+        Assert.That(calls, Is.EqualTo(new[] { IntPtr.Zero }));
+        NativeLogBridge.UnsetOnUnload();
+        Assert.That(calls, Has.Count.EqualTo(1));
+    });
+
+    [Test]
+    public void Unload_SwallowsFailedUnset() => WithCleanup(() =>
+    {
+        NativeLogBridge.NativeSetHook = (_, _) => new CResult { Success = true };
+        ZerobusSdk.SetLoggerFactory(new StubLoggerFactory());
+        NativeLogBridge.NativeSetHook = (_, _) => throw new InvalidOperationException();
+        Assert.DoesNotThrow(NativeLogBridge.UnsetOnUnload);
+    });
+
     [TestCase(true)]
     [TestCase(false)]
     public void ThrowingNativeSet_ThrowsAndKeepsOldFactory(bool missingExport) => WithCleanup(() =>

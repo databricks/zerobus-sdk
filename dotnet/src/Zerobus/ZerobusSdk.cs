@@ -80,6 +80,13 @@ public sealed class ZerobusSdk : IDisposable
     /// print their later events without span context.
     /// </para>
     /// <para>
+    /// One <see cref="System.Runtime.Loader.AssemblyLoadContext"/> per process
+    /// owns the callback. If two load contexts each load this SDK, the last
+    /// call in either one wins. When a collectible load context unloads, the
+    /// SDK in it unsets the callback if that copy set a factory, also when
+    /// another load context set one later.
+    /// </para>
+    /// <para>
     /// The call waits for a running log call. Do not call it while you hold a
     /// lock that your provider takes, or from a thread that your provider waits
     /// for.
