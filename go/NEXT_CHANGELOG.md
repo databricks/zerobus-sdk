@@ -61,6 +61,10 @@
 - `RecordAck.Await` now holds its stream rather than the stream's native pointer.
   The stream stays alive while an ack is pending, and `Await` after `Close` returns
   a closed-stream error instead of using the freed stream.
+- `ZerobusStream.Close` now waits for calls already running on the stream before
+  it frees it. Calls that start during or after `Close`, including an
+  `AckCallback`'s Nowait calls, return a non-retryable closed-stream error instead
+  of using the freed stream.
 - A custom `HeadersProvider`'s header names, values and error messages are now
   allocated by the FFI library, which frees them. They were allocated with
   `C.CString`, and on Windows the two can use different heaps. A header name or

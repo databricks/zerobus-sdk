@@ -1102,7 +1102,7 @@ The test suite includes:
 9. **Use Protocol Buffers for Production** - More efficient than JSON for high-volume scenarios
 10. **Secure Credentials** - Never hardcode secrets; use environment variables or secret managers
 11. **Test Recovery** - Simulate failures to verify your error handling logic
-12. **Concurrent ingestion** - One stream can be used from multiple goroutines for ingest. Wait for those workers to finish before `Close()`, `Flush()`, or recreating the stream; concurrent Close/ingest can race native-handle destruction. Create separate streams when you want independent tables, credentials, or failure isolation.
+12. **Concurrent ingestion** - One stream can be used from multiple goroutines for ingest. Wait for those workers to finish before `Close()`, `Flush()`, or recreating the stream: records ingested during `Close()` can fail. `ZerobusStream.Close()` waits for calls already running on the stream, and later calls return a "Stream has been closed" error. On a `ZerobusArrowStream`, concurrent Close/ingest can race native-handle destruction. Create separate streams when you want independent tables, credentials, or failure isolation.
 
 ## Migration Guide
 
