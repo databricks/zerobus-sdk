@@ -1512,10 +1512,11 @@ bool zerobus_stream_close(struct CZerobusStream *stream, struct CResult *result)
  *
  * Has the same overlap and ingest rules as `zerobus_stream_close`, including
  * the `*_nowait` rule: a nowait ingest not yet admitted when close starts is
- * dropped with no error. Returning true means the task owns a stream reference: the handle may then be freed
- * before the callback runs. The callback still runs once on a runtime thread;
- * keep `user_data` valid until it returns. Returning false means no task was
- * started and no callback runs. Do not race free with the start of this call.
+ * dropped with no error. Returning true means the task owns a stream
+ * reference: the handle may then be freed before the callback runs. The
+ * callback still runs once on a runtime thread; keep `user_data` valid until
+ * it returns. Returning false means no task was started and no callback runs.
+ * Do not race free with the start of this call.
  */
 bool zerobus_stream_close_async(struct CZerobusStream *stream,
                                 BoolAsyncCallback callback,
