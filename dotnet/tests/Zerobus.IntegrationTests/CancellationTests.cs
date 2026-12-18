@@ -1,0 +1,187 @@
+using NUnit.Framework;
+
+namespace Databricks.Zerobus.IntegrationTests;
+
+/// <summary>
+/// Cancellation semantics: a token cancels the wait only; the native operation
+/// continues. Canceling an ingest wait does not un-queue the record.
+/// </summary>
+[TestFixture]
+[Parallelizable(ParallelScope.Children)]
+public class CancellationTests : IntegrationTestBase
+{
+    private static StreamAuth HeadersAuth() => StreamAuth.Headers(new TestHeadersProvider());
+
+    private static async Task WaitForActiveStreamsAsync(
+        MockZerobusServer server,
+        int expected,
+        string becauseMessage)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (server.GetActiveEphemeralStreamCount() == expected)
+                return;
+            await Task.Delay(50);
+        }
+
+        Assert.That(server.GetActiveEphemeralStreamCount(), Is.EqualTo(expected), becauseMessage);
+    }
+
+    [Test]
+    public async Task CreateAsync_PreCanceledToken_CancelsWithoutReachingServer()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("never_created"),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        var task = sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions(), cts.Token);
+
+        Assert.That(task.IsCanceled, Is.True);
+        Assert.CatchAsync<OperationCanceledException>(async () => await task);
+        Assert.That(fixture.MockServer.GetLastRequestHeaders(TestTableName), Is.Empty,
+            "a pre-canceled token must not start the native create");
+    }
+
+    [Test]
+    public async Task CreateAsync_CancelWhileServerDelays_DeliveredStreamIsDisposed()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("cancelled_midflight", delayMs: 2000),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        using var cts = new CancellationTokenSource();
+
+        var createTask = sdk.CreateStreamAsync(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions(), cts.Token);
+        cts.Cancel();
+
+        Assert.CatchAsync<OperationCanceledException>(async () => await createTask);
+
+        // The native create keeps running and delivers a stream after the mock
+        // delay. The wrapper must dispose it, which closes its gRPC call here.
+        await WaitForActiveStreamsAsync(fixture.MockServer, 0,
+            "the stream delivered to the canceled create must be disposed");
+    }
+
+    [Test]
+    public async Task IngestAsync_PreCanceledToken_CancelsWithoutWriting()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("cancelled_ingest"),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var stream = await sdk.CreateStreamAsync(
+            CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        var task = stream.IngestRecordAsync("proto-payload"u8.ToArray(), cts.Token);
+
+        Assert.That(task.IsCanceled, Is.True);
+        Assert.CatchAsync<OperationCanceledException>(async () => await task);
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.Zero,
+            "a pre-canceled token must not queue the record");
+    }
+
+    [Test]
+    public async Task JsonIngestAsync_PreCanceledToken_CancelsWithoutWriting()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("cancelled_json_ingest"),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var stream = await sdk.CreateJsonStreamAsync(TestTableName, HeadersAuth(), CreateDefaultOptions());
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        var task = stream.IngestRecordAsync("{\"id\": 1}", cts.Token);
+
+        Assert.That(task.IsCanceled, Is.True);
+        Assert.CatchAsync<OperationCanceledException>(async () => await task);
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.Zero);
+    }
+
+    [Test]
+    public async Task WaitForOffsetAsync_CancelWhileAckDelayed_WaiterStopsRecordStillDurable()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("cancelled_wait"),
+            MockResponses.RecordAckResponse(0, delayMs: 1000),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var stream = await sdk.CreateStreamAsync(
+            CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        var offset = await stream.IngestRecordAsync("proto-payload"u8.ToArray());
+        using var cts = new CancellationTokenSource();
+
+        var waitTask = stream.WaitForOffsetAsync(offset, cts.Token);
+        cts.Cancel();
+
+        // The wait stops; the ack still arrives after the mock delay, so the
+        // record becomes durable: a later wait completes without a duplicate.
+        Assert.CatchAsync<OperationCanceledException>(async () => await waitTask);
+        stream.WaitForOffset(offset);
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));
+    }
+
+    [Test]
+    public async Task FlushAsync_CancelWhileAckDelayed_WaiterStopsNativeFlushContinues()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("cancelled_flush"),
+            MockResponses.RecordAckResponse(0, delayMs: 1000),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var stream = await sdk.CreateStreamAsync(
+            CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        await stream.IngestRecordAsync("proto-payload"u8.ToArray());
+        using var cts = new CancellationTokenSource();
+
+        var flushTask = stream.FlushAsync(cts.Token);
+        cts.Cancel();
+
+        // The flush wait stops; the native flush continues and the record is
+        // acknowledged, so a later flush completes.
+        Assert.CatchAsync<OperationCanceledException>(async () => await flushTask);
+        stream.Flush();
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));
+    }
+
+    [Test]
+    public async Task IngestAndFlush_DefaultToken_BehavesAsBefore()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("default_token"),
+            MockResponses.RecordAckResponse(0),
+            MockResponses.RecordAckResponse(1),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var stream = await sdk.CreateStreamAsync(
+            CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+
+        var first = await stream.IngestRecordAsync("one"u8.ToArray(), CancellationToken.None);
+        var second = await stream.IngestRecordAsync("two"u8.ToArray(), CancellationToken.None);
+        await stream.FlushAsync(CancellationToken.None);
+
+        Assert.That(first, Is.EqualTo(0));
+        Assert.That(second, Is.EqualTo(1));
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(2UL));
+    }
+}
