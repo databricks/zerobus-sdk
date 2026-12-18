@@ -23,13 +23,13 @@ public sealed class JsonZerobusStream : TypedZerobusStream
     }
 
     /// <inheritdoc cref="ZerobusStream.IngestRecords(string[])"/>
-    public long IngestRecords(string[] records)
+    public long? IngestRecords(string[] records)
     {
         return InnerStream.IngestRecords(records);
     }
 
     /// <inheritdoc cref="ZerobusStream.IngestRecordsAsync(string[])"/>
-    public Task<long> IngestRecordsAsync(string[] records)
+    public Task<long?> IngestRecordsAsync(string[] records)
     {
         return InnerStream.IngestRecordsAsync(records);
     }

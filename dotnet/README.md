@@ -510,7 +510,8 @@ protoStream.Flush();
 #### `IngestRecords`
 
 Ingests multiple records as one batch and returns its assigned offset. The batch succeeds
-or fails as a unit. Prefer this API in hot paths to amortize the per-call P/Invoke overhead.
+or fails as a unit. An empty batch returns `null` instead of an offset. Prefer this API
+in hot paths to amortize the per-call P/Invoke overhead.
 
 ```csharp
 string[] records = [

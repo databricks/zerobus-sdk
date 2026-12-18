@@ -2,6 +2,12 @@
 
 ## Release v0.2.0
 
+### Breaking Changes
+
+- Batch ingest returns `long?` (or `Task<long?>`) and returns `null` for an
+  empty batch. Compare the result to `null` instead of `-1`; check for a value
+  before passing an offset to `WaitForOffset`.
+
 ### New Features and Improvements
 
 - `ZerobusSdkBuilder.Build` and `ZerobusSdk.GetToken` check the native library's
@@ -108,7 +114,7 @@
   terminal error now throws that error's real cause with the correct `IsRetryable`, the
   same `ZerobusException` `Flush()` and `WaitForOffset()` throw, instead of a synthetic
   retryable "Stream is closed" error. After `Dispose()`, ingest still throws
-  `ObjectDisposedException`. Empty batches still return -1.
+  `ObjectDisposedException`. Empty batches return `null`.
   Migration: ingest on a failed stream can now throw a non-retryable cause such as
   `PermissionDenied`; stop retrying it and recreate the stream instead.
 - Treat OAuth token endpoint HTTP 408 and 429 as retryable. Stream creation and

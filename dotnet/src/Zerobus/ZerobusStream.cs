@@ -132,7 +132,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// this API in hot paths to amortize the per-call interop overhead.
     /// </remarks>
     /// <param name="records">The JSON record strings to ingest.</param>
-    /// <returns>The offset representing the entire batch, or -1 if the batch is empty.</returns>
+    /// <returns>The offset representing the entire batch, or null if the batch is empty.</returns>
     /// <exception cref="ZerobusException">Thrown if ingestion fails.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
     /// <example>
@@ -146,14 +146,14 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// stream.Flush();
     /// </code>
     /// </example>
-    public long IngestRecords(string[] records)
+    public long? IngestRecords(string[] records)
     {
         ArgumentNullException.ThrowIfNull(records);
         return WithReadLock(ptr => NativeInterop.StreamIngestJsonRecords(ptr, records));
     }
 
     /// <inheritdoc cref="IngestRecords(string[])"/>
-    public Task<long> IngestRecordsAsync(string[] records)
+    public Task<long?> IngestRecordsAsync(string[] records)
     {
         ArgumentNullException.ThrowIfNull(records);
         return WithReadLockAsync(ptr => NativeInterop.StreamIngestJsonRecordsAsync(ptr, records));
@@ -167,17 +167,17 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     /// byte arrays. Prefer this API in hot paths to amortize the per-call interop overhead.
     /// </remarks>
     /// <param name="records">The protobuf record byte spans to ingest.</param>
-    /// <returns>The offset representing the entire batch, or -1 if the batch is empty.</returns>
+    /// <returns>The offset representing the entire batch, or null if the batch is empty.</returns>
     /// <exception cref="ZerobusException">Thrown if ingestion fails.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed.</exception>
-    public long IngestRecords(byte[][] records)
+    public long? IngestRecords(byte[][] records)
     {
         ArgumentNullException.ThrowIfNull(records);
         return WithReadLock(ptr => NativeInterop.StreamIngestProtoRecords(ptr, records));
     }
 
     /// <inheritdoc cref="IngestRecords(byte[][])"/>
-    public Task<long> IngestRecordsAsync(byte[][] records)
+    public Task<long?> IngestRecordsAsync(byte[][] records)
     {
         ArgumentNullException.ThrowIfNull(records);
         return WithReadLockAsync(ptr => NativeInterop.StreamIngestProtoRecordsAsync(ptr, records));
