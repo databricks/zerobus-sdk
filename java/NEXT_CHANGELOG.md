@@ -15,6 +15,11 @@
 
 ### Bug Fixes
 
+- `StreamBuilder.maxInflightRecords` and
+  `ArrowStreamBuilder.maxInflightBatches` now reject a value above the native
+  maximum (10,000,000 records, 1,000,000,000 batches) with an
+  `IllegalArgumentException` naming the field, instead of failing later at
+  stream creation with a native error the setter never names.
 - With an updated JNI library, a `TlsOptions.Builder.domainName` value that passes the Java
   builder's checks but is not a DNS name or an IP address now fails stream creation with a
   `NonRetriableException` that names the value. It previously gave a retryable TLS or channel
