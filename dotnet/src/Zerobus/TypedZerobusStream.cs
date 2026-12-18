@@ -65,13 +65,13 @@ public abstract class TypedZerobusStream : IDisposable, IAsyncDisposable
         return _innerStream.CloseAsync(cancellationToken);
     }
 
-    /// <inheritdoc />
+    /// <inheritdoc cref="ZerobusStream.Dispose()" />
     public void Dispose()
     {
         _innerStream.Dispose();
     }
 
-    /// <inheritdoc />
+    /// <inheritdoc cref="ZerobusStream.DisposeAsync()" />
     /// <exception cref="ZerobusException">The returned value task reports a close failure.</exception>
     public ValueTask DisposeAsync()
     {

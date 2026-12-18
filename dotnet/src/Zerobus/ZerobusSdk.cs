@@ -410,13 +410,19 @@ public sealed class ZerobusSdk : IDisposable
     /// disposes it — the native create keeps running and its delivery cannot leak or
     /// race with a caller that also holds it.
     /// </summary>
-    private static async Task<IntPtr> AwaitStreamCreationAsync(
+    private static Task<IntPtr> AwaitStreamCreationAsync(
         Task<IntPtr> createTask,
         CancellationToken cancellationToken)
     {
-        if (!cancellationToken.CanBeCanceled)
-            return await createTask.ConfigureAwait(false);
+        return cancellationToken.CanBeCanceled
+            ? AwaitCancellableStreamCreationAsync(createTask, cancellationToken)
+            : createTask;
+    }
 
+    private static async Task<IntPtr> AwaitCancellableStreamCreationAsync(
+        Task<IntPtr> createTask,
+        CancellationToken cancellationToken)
+    {
         try
         {
             return await createTask.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -428,6 +434,8 @@ public sealed class ZerobusSdk : IDisposable
                 {
                     if (t.IsCompletedSuccessfully)
                         _ = DisposeAbandonedStreamAsync(t.Result);
+                    else if (t.IsFaulted)
+                        _ = t.Exception;
                 },
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
@@ -1454,9 +1462,14 @@ public sealed class ZerobusSdk : IDisposable
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(stream);
 
-        var ptr = NativeInterop.SdkRecreateStream(_ptr, stream.NativePointer);
+        var ptr = stream.WithNativeOperation(source => NativeInterop.SdkRecreateStream(_ptr, source));
         GC.KeepAlive(this);
-        return stream.Recreate(ptr);
+        try { return stream.Recreate(ptr); }
+        catch
+        {
+            DisposeAbandonedStreamAsync(ptr).GetAwaiter().GetResult();
+            throw;
+        }
     }
 
     /// <summary>
@@ -1468,29 +1481,34 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. If the source stream is disposed while the recreate runs, the task reports ObjectDisposedException.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
-    /// The wait was canceled; the native operation continues, and a stream it delivers is disposed.
-    /// The native recreate may still write the source stream's unacked records, so recreating
-    /// the same source stream again may write them twice.
+    /// An already-canceled token starts no native work, so retrying is safe. If the wait
+    /// is canceled after scheduling, native work continues and a replacement is disposed
+    /// when delivered. The source remains undisposed; dispose it. Do not re-send its
+    /// unacked records by any path, because the native recreate may still write them.
     /// </exception>
     public Task<ZerobusStream> RecreateStreamAsync(ZerobusStream stream, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
         ArgumentNullException.ThrowIfNull(stream);
-        var streamPtr = stream.NativePointer;
+        stream.ValidateNotDisposed();
         if (cancellationToken.IsCancellationRequested)
             return Task.FromCanceled<ZerobusStream>(cancellationToken);
-        return RecreateStreamCoreAsync(stream, streamPtr, cancellationToken);
+        return RecreateStreamCoreAsync(stream, cancellationToken);
     }
 
     private async Task<ZerobusStream> RecreateStreamCoreAsync(
         ZerobusStream stream,
-        IntPtr streamPtr,
         CancellationToken cancellationToken)
     {
-        var createTask = NativeInterop.SdkRecreateStreamAsync(_ptr, streamPtr);
+        var createTask = stream.WithNativeOperationAsync(source => NativeInterop.SdkRecreateStreamAsync(_ptr, source));
         GC.KeepAlive(this);
         var ptr = await AwaitStreamCreationAsync(createTask, cancellationToken).ConfigureAwait(false);
-        return stream.Recreate(ptr);
+        try { return stream.Recreate(ptr); }
+        catch
+        {
+            await DisposeAbandonedStreamAsync(ptr).ConfigureAwait(false);
+            throw;
+        }
     }
 
     /// <summary>
@@ -1513,9 +1531,10 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. If the source stream is disposed while the recreate runs, the task reports ObjectDisposedException.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
-    /// The wait was canceled; the native operation continues, and a stream it delivers is disposed.
-    /// The native recreate may still write the source stream's unacked records, so recreating
-    /// the same source stream again may write them twice.
+    /// An already-canceled token starts no native work, so retrying is safe. If the wait
+    /// is canceled after scheduling, native work continues and a replacement is disposed
+    /// when delivered. The source remains undisposed; dispose it. Do not re-send its
+    /// unacked records by any path, because the native recreate may still write them.
     /// </exception>
     public Task<JsonZerobusStream> RecreateStreamAsync(
         JsonZerobusStream stream,
@@ -1525,8 +1544,6 @@ public sealed class ZerobusSdk : IDisposable
         ArgumentNullException.ThrowIfNull(stream);
         // The inner call validates the stream's state before the cancellation check.
         var innerTask = RecreateStreamAsync(stream.InnerStream, cancellationToken);
-        if (innerTask.IsCanceled)
-            return Task.FromCanceled<JsonZerobusStream>(cancellationToken);
         return WrapJsonStreamAsync(innerTask);
     }
 
@@ -1550,9 +1567,10 @@ public sealed class ZerobusSdk : IDisposable
     /// <exception cref="ObjectDisposedException">The SDK or stream is disposed; thrown at the call. If the source stream is disposed while the recreate runs, the task reports ObjectDisposedException.</exception>
     /// <exception cref="ArgumentNullException">A required argument is null; thrown at the call.</exception>
     /// <exception cref="OperationCanceledException">
-    /// The wait was canceled; the native operation continues, and a stream it delivers is disposed.
-    /// The native recreate may still write the source stream's unacked records, so recreating
-    /// the same source stream again may write them twice.
+    /// An already-canceled token starts no native work, so retrying is safe. If the wait
+    /// is canceled after scheduling, native work continues and a replacement is disposed
+    /// when delivered. The source remains undisposed; dispose it. Do not re-send its
+    /// unacked records by any path, because the native recreate may still write them.
     /// </exception>
     public Task<ProtoZerobusStream> RecreateStreamAsync(ProtoZerobusStream stream, CancellationToken cancellationToken = default)
     {
@@ -1560,8 +1578,6 @@ public sealed class ZerobusSdk : IDisposable
         ArgumentNullException.ThrowIfNull(stream);
         // The inner call validates the stream's state before the cancellation check.
         var innerTask = RecreateStreamAsync(stream.InnerStream, cancellationToken);
-        if (innerTask.IsCanceled)
-            return Task.FromCanceled<ProtoZerobusStream>(cancellationToken);
         return WrapProtoStreamAsync(innerTask);
     }
 

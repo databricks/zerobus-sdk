@@ -428,9 +428,11 @@ Find the endpoint and workspace URL formats in the
 Recreates a stream for recovery after the original stream has failed or closed.
 
 Important: `RecreateStream(stream)` transfers ownership from `stream` to the returned
-stream. The input `stream` is disposed during recreation and must not be used afterward.
-A later `Dispose()` on the original wrapper (for example at the end of a `using` scope)
-is a no-op.
+stream. On successful recreation, the input `stream` is disposed and must not be used
+again. A later `Dispose()` on that wrapper is a no-op. If an async recreate wait is
+canceled after scheduling, the caller still owns the source and must dispose it.
+Do not re-send its unacknowledged records by any path; native recreate may still
+write them. An already-canceled token starts no recreate, so it is safe to retry.
 
 #### `GetToken`
 
@@ -750,25 +752,35 @@ task (or value task for `DisposeAsync`).
 
 ### Cancellation
 
-Every async method except `DisposeAsync` takes an optional `CancellationToken`. A
-canceled token cancels the wait only; the native operation continues to completion.
-Canceling an ingest wait does not remove the record from the queue — it may still
-become durable, so do not retry a canceled ingest or you may write the record twice.
-The same applies to `WaitForOffsetAsync`, `FlushAsync`, and `CloseAsync`: the native
-operation continues, and a later wait or flush can confirm it.
+Every async method except `DisposeAsync` takes an optional `CancellationToken`.
+An already-canceled token starts no native work, so it is safe to retry. After an
+operation is scheduled, cancellation stops the wait only. The native operation
+continues. A canceled ingest may still become durable. Do not retry it, or you may
+write the record twice. An ingest blocked by the inflight limit may not yet be
+queued, so a concurrent flush may not include it. A later wait or flush can confirm
+a canceled wait or flush.
+After a canceled close, use another `CloseAsync` to join it, or use `Dispose`.
+A later close reports the same failure if close fails.
 
 ```csharp
+foreach (var record in records)
+    await stream.IngestRecordAsync(record);
 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-await stream.FlushAsync(cts.Token);  // Throws OperationCanceledException after 30 s.
+await stream.FlushAsync(cts.Token); // Cancels the wait if flush takes over 30 seconds.
 ```
 
-A create (`CreateStreamAsync`, `CreateJsonStreamAsync`, `CreateProtoStreamAsync`,
-and their variants) or `RecreateStreamAsync` whose wait is canceled disposes the
-stream the native side later delivers, so no native stream leaks. A canceled
-recreate may still write the source stream's unacked records: the native recreate
-sends them on the new stream, and disposing that stream flushes them. Do not
-recreate the same source stream again, or you may write those records twice.
-Passing no token (or `CancellationToken.None`) adds no per-call overhead.
+`Dispose` and `DisposeAsync` wait for canceled native operations before freeing the
+stream. A canceled flush can still take up to `FlushTimeout`, and disposal closes
+with another flush. Together these can take about twice `FlushTimeout` (five minutes
+by default), plus close overhead. `DisposeAsync` waits without blocking the caller
+thread on those operations. If every wait for a close was canceled and that close
+fails, disposal frees the stream and then reports the failure.
+
+A create or recreate canceled after scheduling disposes any stream delivered later.
+A canceled recreate leaves the source undisposed; the caller must dispose it. After
+scheduling, do not re-send its unacknowledged records by any path: native recreate
+may still write them.
+Passing no token (or `CancellationToken.None`) adds no extra task or registration.
 
 ## Logging
 

@@ -39,8 +39,9 @@
   Migration: catch `ArgumentNullException` for null protobuf records.
 
 - The async methods now declare the `CancellationToken` parameter in their
-  signature. Source-compatible: calls that compile today keep compiling. Not
-  binary-compatible: recompile callers against this version.
+  signature. Direct calls that compile today keep compiling, but method-group
+  conversions may not. Migration: recompile callers and use a lambda such as
+  `() => stream.FlushAsync()` for method-group conversions.
 
 ### New Features and Improvements
 
@@ -49,15 +50,14 @@
   the deprecated factories) and `RecreateStreamAsync` overloads, and on both
   stream types `IngestRecordAsync`, `IngestRecordsAsync`,
   `WaitForOffsetAsync`, `FlushAsync`, `CloseAsync` and
-  `GetUnackedRecordsAsync`. A canceled token cancels the wait only; the native
-  operation continues. Canceling an ingest wait does not remove the record
-  from the queue — it may still become durable, so do not retry a canceled
-  ingest or you may write the record twice. A create or recreate whose wait is
-  canceled disposes the stream the native side later delivers, so no native
-  stream leaks. A canceled recreate may still write the source stream's
-  unacked records, so do not recreate the same source stream again or you may
-  write them twice. Passing no token adds no per-call overhead. See the README
-  "Cancellation" section.
+  `GetUnackedRecordsAsync`. An already-canceled token starts no native work.
+  Otherwise cancellation stops the wait only. A canceled ingest may still become
+  durable; do not retry it or it may be written twice. A create or recreate canceled
+  after scheduling disposes any stream delivered later. The caller must dispose the
+  source of a canceled recreate. If it was scheduled, do not re-send its
+  unacknowledged records by any path. Disposal waits for canceled native operations and reports a close failure
+  if all close waits were canceled. Passing no token adds no extra task or
+  registration. See the README "Cancellation" section.
 - `ZerobusException` now exposes `ErrorCode` and `GrpcCode` for the error
   kind and gRPC status. Unknown native error codes map to `Unknown`. `GrpcCode`
   is `null` when the error has no gRPC status. New error codes may be added in any
