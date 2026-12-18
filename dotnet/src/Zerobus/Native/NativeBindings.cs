@@ -223,6 +223,8 @@ internal static class FfiStructKind
     internal const int RecordArray = 4;
     internal const int Header = 5;
     internal const int Headers = 6;
+    internal const int ArrowStreamConfigurationOptions = 7;
+    internal const int ArrowBatchArray = 8;
     internal const int Token = 9;
     internal const int IdpToken = 10;
     internal const int StreamAuth = 11;

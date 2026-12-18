@@ -33,7 +33,7 @@ namespace Databricks.Zerobus;
 /// stream.Flush();
 /// </code>
 /// </example>
-public sealed class ZerobusSdk : IDisposable
+public sealed partial class ZerobusSdk : IDisposable
 {
     private IntPtr _ptr;
     private int _disposed;
