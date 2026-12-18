@@ -1,6 +1,6 @@
 //! Stream creation and record ingestion FFI surface.
 
-use crate::arrow::{clone_arrow_stream_arc, validate_arrow_stream_ptr, CArrowStream};
+use crate::arrow::{clone_arrow_stream_arc, spawn_arrow, validate_arrow_stream_ptr, CArrowStream};
 use crate::common::*;
 use crate::federated::{
     federated_auth, CallbackIdpTokenSupplier, FederatedAuth, IdpTokenSupplierCallback,
@@ -12,13 +12,11 @@ use databricks_zerobus_ingest_sdk::{
     EncodedRecord, HeadersProvider, StreamBuilder, ZerobusArrowStream, ZerobusError, ZerobusResult,
     ZerobusSdk, ZerobusStream,
 };
-use futures::FutureExt;
 use prost::Message;
 use std::ffi::CString;
 use std::future::Future;
 use std::mem::ManuallyDrop;
 use std::os::raw::{c_char, c_void};
-use std::panic::AssertUnwindSafe;
 use std::ptr;
 use std::sync::Arc;
 
@@ -2370,32 +2368,31 @@ pub extern "C" fn zerobus_get_default_config(out: *mut CStreamConfigurationOptio
 pub type CreateArrowStreamAsyncCallback =
     extern "C" fn(stream: *mut CArrowStream, result: *const CResult, user_data: *mut c_void);
 
-// The completed future, with the recreate source clone in it, is dropped before
-// the callback, so a callback may free the source stream.
+// spawn_arrow drops the completed future before invoking the callback, so the
+// callback may free the recreate source.
 pub(crate) fn spawn_arrow_create(
-    future: impl Future<Output = Result<Arc<ZerobusArrowStream>, CResult>> + Send + 'static,
+    future: impl Future<Output = ZerobusResult<Arc<ZerobusArrowStream>>> + Send + 'static,
     callback: CreateArrowStreamAsyncCallback,
     user_data: *mut c_void,
 ) {
-    let user_data = SendPtr::new(user_data);
-    RUNTIME.spawn(async move {
-        let (stream, result) = match AssertUnwindSafe(future).catch_unwind().await {
-            Ok(Ok(stream)) => (
-                Arc::into_raw(stream) as *mut CArrowStream,
-                CResult::success(),
-            ),
-            Ok(Err(error)) => (ptr::null_mut(), error),
-            Err(payload) => {
-                let message = panic_message(payload.as_ref());
-                tracing::error!(panic = %message, "Arrow async creation panicked");
-                (
-                    ptr::null_mut(),
-                    CResult::message(&message, false, ZEROBUS_ERROR_PANIC),
-                )
-            }
-        };
-        invoke_create_stream_async_callback(callback, stream, result, user_data.get());
-    });
+    fn invoke(
+        callback: CreateArrowStreamAsyncCallback,
+        stream: Option<Arc<ZerobusArrowStream>>,
+        result: CResult,
+        user_data: *mut c_void,
+    ) {
+        let stream = stream.map_or(ptr::null_mut(), |stream| {
+            Arc::into_raw(stream) as *mut CArrowStream
+        });
+        invoke_create_stream_async_callback(callback, stream, result, user_data);
+    }
+    spawn_arrow(
+        async move { future.await.map(Some) },
+        callback,
+        user_data,
+        None,
+        invoke,
+    );
 }
 
 const ARROW_RECREATE_C_DATA_ERROR: &str = "Cannot recreate an Arrow stream that imported C Data";
@@ -2403,21 +2400,17 @@ const ARROW_RECREATE_C_DATA_ERROR: &str = "Cannot recreate an Arrow stream that 
 async fn checked_arrow_recreate(
     sdk: &ZerobusSdk,
     stream: &ZerobusArrowStream,
-) -> Result<ZerobusArrowStream, CResult> {
+) -> ZerobusResult<ZerobusArrowStream> {
     // Check after the closed snapshot: C Data is marked before batch admission.
     // Checking earlier could miss a batch admitted just before a failure closes
     // the source, and replay foreign buffers without the matching free protocol.
-    let batches = stream.get_unacked_batches().await.map_err(CResult::error)?;
+    let batches = stream.get_unacked_batches().await?;
     if arrow_stream_has_ingested_c_data(stream) {
-        return Err(CResult::message(
-            ARROW_RECREATE_C_DATA_ERROR,
-            false,
-            ZEROBUS_ERROR_INVALID_ARGUMENT,
+        return Err(ZerobusError::InvalidArgument(
+            ARROW_RECREATE_C_DATA_ERROR.to_string(),
         ));
     }
-    recreate_arrow_stream_from_batches(sdk, stream, batches)
-        .await
-        .map_err(CResult::error)
+    recreate_arrow_stream_from_batches(sdk, stream, batches).await
 }
 
 /// Recreates an Arrow stream and re-sends its unacknowledged batches.
@@ -2461,7 +2454,7 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream(
                 Arc::into_raw(Arc::new(stream)) as *mut CArrowStream
             }
             Err(err) => {
-                write_result(result, err);
+                write_result(result, CResult::error(err));
                 ptr::null_mut()
             }
         }
@@ -2512,7 +2505,12 @@ pub extern "C" fn zerobus_sdk_recreate_arrow_stream_async(
             }
         };
         if arrow_stream_has_ingested_c_data(stream_ref) {
-            write_invalid_argument(result, ARROW_RECREATE_C_DATA_ERROR, false);
+            write_result(
+                result,
+                CResult::error(ZerobusError::InvalidArgument(
+                    ARROW_RECREATE_C_DATA_ERROR.to_string(),
+                )),
+            );
             return false;
         }
         let stream = unsafe { clone_arrow_stream_arc(stream) };

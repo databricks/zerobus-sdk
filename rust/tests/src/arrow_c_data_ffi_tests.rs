@@ -1719,7 +1719,8 @@ mod ffi_async_tests {
     #[tokio::test]
     async fn ffi_recreate_rejects_c_data_source_and_open_sync_source(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        const ERROR_MESSAGE: &str = "Cannot recreate an Arrow stream that imported C Data";
+        const ERROR_MESSAGE: &str =
+            "Invalid argument: Cannot recreate an Arrow stream that imported C Data.";
 
         let (server, url) = start_mock_flight_server().await?;
         let schema = create_test_arrow_schema();

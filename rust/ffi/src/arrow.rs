@@ -1188,7 +1188,7 @@ pub extern "C" fn zerobus_arrow_get_default_config(
 }
 
 // A completed future is dropped before the callback, so a callback may free its stream.
-fn spawn_arrow<T: Send + 'static, C: Send + 'static>(
+pub(crate) fn spawn_arrow<T: Send + 'static, C: Send + 'static>(
     future: impl Future<Output = ZerobusResult<T>> + Send + 'static,
     callback: C,
     user_data: *mut c_void,
