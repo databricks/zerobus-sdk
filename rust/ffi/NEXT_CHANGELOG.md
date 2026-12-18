@@ -39,8 +39,8 @@
 - Added external-IdP token federation, for example with Microsoft Entra ID.
   `zerobus_sdk_create_stream_with_federated_token` and
   `zerobus_sdk_create_arrow_stream_with_federated_token` take an
-  `IdpTokenSupplierCallback` that returns the current IdP token (or an error and
-  whether it is retryable) as a `CIdpToken`, with both strings allocated by
+  `IdpTokenSupplierCallback` that fills a `CIdpToken` with the current IdP token
+  (or an error and whether it is retryable), with both strings allocated by
   `zerobus_alloc_cstring`. The SDK exchanges the token for a
   Zerobus-scoped Databricks token (RFC 8693), caches it, and refreshes it before
   it expires. A null `client_id` selects account-level federation; a non-null
@@ -49,6 +49,11 @@
   logical identity; workload identity federation caches by `client_id`. Ownership of
   `user_data` and `free_user_data` follows the headers-provider entry points
   ([#1069](https://github.com/databricks/zerobus-sdk/issues/1069)).
+  The callback fills an SDK-owned, zeroed `CIdpToken` whose `struct_size` is the
+  buffer size: write only fields covered by it and set `struct_size` to the size
+  written, at most the supplied size. The minimum is the end of `is_retryable`,
+  which must be 0 or 1; a non-zero `reserved0` byte within the returned size
+  also fails the call.
 - Added persistent (Eos) streams in development: `zerobus_sdk_create_persistent_stream`
   and `zerobus_sdk_create_persistent_stream_with_headers_provider` open a stream. A
   non-NULL `resume_stream_id` resumes the stream with that ID. The `zerobus_persistent_stream_*`
@@ -133,8 +138,8 @@
 
 ### Documentation
 
-- Documented that the SDK frees the `CHeaders` a headers provider callback
-  returns, and which allocation helpers its array and strings must come from.
+- Documented that the SDK frees the contents a headers provider callback puts
+  in `CHeaders`, and which allocation helpers its array and strings must use.
 
 ### Internal Changes
 
@@ -162,14 +167,22 @@
   ([#1290](https://github.com/databricks/zerobus-sdk/issues/1290)).
 - A headers provider callback result with `count` above 0 and a null `headers`
   array, or with a null key or value, now fails with `InvalidArgument` instead
-  of being accepted. Migration: a raw C callback must return an array from
-  `zerobus_alloc_header_array` with every key and value set, or return a
-  `count` of 0.
+  of being accepted. Migration: a raw C callback must store an array from
+  `zerobus_alloc_header_array` with every key and value set in `out`, or set
+  `count` to 0.
 
 ### Breaking Changes
 
+- `CHeaders` now starts with `struct_size`; the headers callback writes to an
+  output pointer, and `zerobus_free_headers` takes a pointer. Migration: write
+  only fields covered by the supplied size, set `struct_size` to the size
+  written, and pass the struct address to `zerobus_free_headers`; expect ABI 5.
+  On a `CHeaders` you build yourself (for example `CHeaders tmp = {0}`), set
+  `struct_size = sizeof(CHeaders)` before `zerobus_free_headers`; with
+  `struct_size` 0 it frees nothing. `CHeader` keeps its layout.
+
 - `CResult` now starts with `struct_size`. Migration: zero-initialize each
-  result and set `struct_size = sizeof(CResult)` before each call; expect ABI 4.
+  result and set `struct_size = sizeof(CResult)` before each call; expect ABI 5.
   A size below the end of `grpc_code` or above 4096 bytes fails without
   writing. The old `CResult r = {0};` now fails every call with no message;
   use `CResult r = { .struct_size = sizeof(CResult) };`. Mirrors must append
@@ -215,7 +228,7 @@
   `zerobus_arrow_get_default_config(&options)`; declare
   `max_inflight_batches` as `uint64_t`; replace the `-1` sentinel with the
   presence flag and value, in that order in mirrored structs; use one of the
-  `ZEROBUS_ARROW_COMPRESSION_*` constants; expect ABI version 4.
+  `ZEROBUS_ARROW_COMPRESSION_*` constants; expect ABI version 5.
 
 ### Deprecations
 
@@ -236,8 +249,7 @@
 - Added the opaque `CZerobusPersistentStream` type and the persistent stream functions
   listed above, behind the new off-by-default `eos` feature. `zerobus.h` declares them
   under `#if defined(ZEROBUS_EOS)`, and no existing declaration changes.
-- Added `zerobus_alloc_retryable_error_message`. The `zerobus.h` change is
-  additive; `CHeaders` keeps its layout.
+- Added `zerobus_alloc_retryable_error_message` to mark temporary errors.
 - Added version and layout queries: `zerobus_ffi_version` returns the library
   version as a static string; `zerobus_ffi_abi_version` returns the ABI version
   (`ZEROBUS_FFI_ABI_VERSION`, starting at 1, bumped only on a breaking struct

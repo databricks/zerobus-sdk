@@ -3,7 +3,7 @@ use crate::arrow::{
     ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
 };
 use crate::common::{
-    default_stream_configuration_options, read_stream_configuration_options,
+    default_stream_configuration_options, read_stream_configuration_options, CHEADERS_MIN_SIZE,
     STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
 };
 use crate::{
@@ -11,8 +11,8 @@ use crate::{
     validate_stream_ptr, write_invalid_argument, write_success_result, zerobus_alloc_cstring,
     zerobus_alloc_retryable_error_message, zerobus_arrow_get_default_config,
     zerobus_ffi_abi_version, zerobus_ffi_features, zerobus_ffi_struct_size, zerobus_ffi_version,
-    zerobus_free_error_message, zerobus_free_record_array, zerobus_get_default_config,
-    zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
+    zerobus_free_error_message, zerobus_free_headers, zerobus_free_record_array,
+    zerobus_get_default_config, zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
     zerobus_sdk_builder_connection_per_stream, zerobus_sdk_builder_disable_tls,
     zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free, zerobus_sdk_builder_new,
     zerobus_sdk_builder_sdk_identifier, zerobus_sdk_builder_unity_catalog_url,
@@ -1068,11 +1068,14 @@ fn test_sdk_arc_survives_handle_free() {
 // the SDK it cloned and call back exactly once.
 #[test]
 fn test_async_creates_call_back_after_sdk_free() {
-    extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            *out = CHeaders {
+                struct_size: std::mem::size_of::<CHeaders>(),
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: ptr::null_mut(),
+            };
         }
     }
 
@@ -1316,11 +1319,17 @@ fn test_create_arrow_stream_failure_preserves_typed_error() {
 
 #[test]
 fn test_arrow_create_empty_schema_is_non_retryable() {
-    extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
     let (sdk, result) = build_via_c_builder("http://127.0.0.1:1", "http://127.0.0.1:1", None, None);
@@ -1427,11 +1436,17 @@ fn test_create_stream_async_reports_completion_error_via_callback() {
 
 #[test]
 fn test_create_stream_with_headers_provider_async_reports_completion_error_via_callback() {
-    extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn headers_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
 
@@ -1957,11 +1972,17 @@ fn test_async_overloads_fail_fast_on_invalid_input() {
     ) {
     }
 
-    extern "C" fn headers_cb(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn headers_cb(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
 
@@ -2353,11 +2374,17 @@ fn test_zerobus_free_error_message_valid() {
 
 #[test]
 fn test_callback_headers_provider_sequential() {
-    extern "C" fn test_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn test_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
 
@@ -2374,7 +2401,7 @@ fn test_callback_headers_provider_sequential() {
 
 #[test]
 fn test_callback_headers_provider_returns_headers() {
-    extern "C" fn test_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
+    extern "C" fn test_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
         // Allocate with the FFI helpers, so zerobus_free_headers frees them
         // with the matching allocator.
         let key = b"Authorization";
@@ -2387,10 +2414,16 @@ fn test_callback_headers_provider_returns_headers() {
             };
         }
 
-        CHeaders {
-            headers,
-            count: 1,
-            error_message: ptr::null_mut(),
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers,
+                    count: 1,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
 
@@ -2412,16 +2445,22 @@ fn test_headers_provider_concurrent_callback_returns_thread_safety_error() {
         release: AtomicBool,
     }
 
-    extern "C" fn blocking_callback(user_data: *mut std::ffi::c_void) -> CHeaders {
+    extern "C" fn blocking_callback(user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
         let input = unsafe { &*(user_data as *const BlockingInput) };
         input.entered.store(true, AtomicOrdering::SeqCst);
         while !input.release.load(AtomicOrdering::SeqCst) {
             std::thread::yield_now();
         }
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
 
@@ -2486,11 +2525,17 @@ fn test_headers_provider_free_user_data_called_on_drop() {
     static FREE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static FREE_SENTINEL: u8 = 0;
 
-    extern "C" fn callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
     extern "C" fn free_user_data(user_data: *mut std::ffi::c_void) {
@@ -2536,15 +2581,21 @@ fn test_headers_provider_free_deferred_until_in_flight_callback_returns() {
 
     // Blocks in-flight until the main thread releases it, mirroring a slow
     // get_headers on a worker thread during recovery.
-    extern "C" fn blocking_callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
+    extern "C" fn blocking_callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
         ENTERED.store(true, AtomicOrdering::SeqCst);
         while !RELEASE.load(AtomicOrdering::SeqCst) {
             std::thread::yield_now();
         }
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
     extern "C" fn free_user_data(user_data: *mut std::ffi::c_void) {
@@ -2592,11 +2643,17 @@ fn test_headers_provider_free_deferred_until_in_flight_callback_returns() {
 // A null free_user_data opts out of ownership: Drop must not call anything.
 #[test]
 fn test_headers_provider_no_free_callback_is_noop_on_drop() {
-    extern "C" fn callback(_user_data: *mut std::ffi::c_void) -> CHeaders {
-        CHeaders {
-            headers: ptr::null_mut(),
-            count: 0,
-            error_message: ptr::null_mut(),
+    extern "C" fn callback(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers: ptr::null_mut(),
+                    count: 0,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
     // No free callback: dropping must be a no-op (and must not deref user_data).
@@ -2615,7 +2672,7 @@ struct HeadersErrorCallbackInput {
     returned_non_null: AtomicBool,
 }
 
-extern "C" fn headers_error_callback(user_data: *mut std::ffi::c_void) -> CHeaders {
+extern "C" fn headers_error_callback(user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
     let input = unsafe { &*(user_data as *const HeadersErrorCallbackInput) };
     let error_message = if input.retryable {
         zerobus_alloc_retryable_error_message(input.data, input.len)
@@ -2625,10 +2682,16 @@ extern "C" fn headers_error_callback(user_data: *mut std::ffi::c_void) -> CHeade
     input
         .returned_non_null
         .store(!error_message.is_null(), AtomicOrdering::SeqCst);
-    CHeaders {
-        headers: ptr::null_mut(),
-        count: 0,
-        error_message,
+    unsafe {
+        std::ptr::write(
+            out,
+            CHeaders {
+                struct_size: std::mem::size_of::<CHeaders>(),
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message,
+            },
+        )
     }
 }
 
@@ -2708,14 +2771,20 @@ fn test_headers_provider_error_classification() {
 
 #[test]
 fn test_headers_provider_malformed_headers_are_rejected() {
-    extern "C" fn malformed(user_data: *mut std::ffi::c_void) -> CHeaders {
+    extern "C" fn malformed(user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
         // The case index selects the malformed shape, in the order of cases below.
         let case = unsafe { *(user_data as *const usize) };
         if case == 0 {
-            return CHeaders {
-                headers: ptr::null_mut(),
-                count: 2,
-                error_message: ptr::null_mut(),
+            return unsafe {
+                std::ptr::write(
+                    out,
+                    CHeaders {
+                        struct_size: std::mem::size_of::<CHeaders>(),
+                        headers: ptr::null_mut(),
+                        count: 2,
+                        error_message: ptr::null_mut(),
+                    },
+                )
             };
         }
         if case == 1 {
@@ -2731,10 +2800,16 @@ fn test_headers_provider_malformed_headers_are_rejected() {
                     value: zerobus_alloc_cstring(b"value".as_ptr(), 5),
                 };
             }
-            return CHeaders {
-                headers,
-                count: 2,
-                error_message: ptr::null_mut(),
+            return unsafe {
+                std::ptr::write(
+                    out,
+                    CHeaders {
+                        struct_size: std::mem::size_of::<CHeaders>(),
+                        headers,
+                        count: 2,
+                        error_message: ptr::null_mut(),
+                    },
+                )
             };
         }
         let headers = crate::zerobus_alloc_header_array(1);
@@ -2744,10 +2819,16 @@ fn test_headers_provider_malformed_headers_are_rejected() {
                 value: ptr::null_mut(),
             };
         }
-        CHeaders {
-            headers,
-            count: 1,
-            error_message: ptr::null_mut(),
+        unsafe {
+            std::ptr::write(
+                out,
+                CHeaders {
+                    struct_size: std::mem::size_of::<CHeaders>(),
+                    headers,
+                    count: 1,
+                    error_message: ptr::null_mut(),
+                },
+            )
         }
     }
     let cases = [
@@ -2781,6 +2862,300 @@ fn test_headers_provider_malformed_headers_are_rejected() {
                 assert_eq!(message, expected, "wrong message for {problem}")
             }
             other => panic!("expected InvalidArgument for {problem}, got {other:?}"),
+        }
+    }
+}
+
+// The callback reports the size in `*user_data` as `struct_size`, with one
+// valid header.
+extern "C" fn headers_with_reported_size(user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+    let size = unsafe { *(user_data as *const usize) };
+    let headers = crate::zerobus_alloc_header_array(1);
+    unsafe {
+        *headers = CHeader {
+            key: zerobus_alloc_cstring(b"key".as_ptr(), 3),
+            value: zerobus_alloc_cstring(b"value".as_ptr(), 5),
+        };
+        std::ptr::write(
+            out,
+            CHeaders {
+                struct_size: size,
+                headers,
+                count: 1,
+                error_message: ptr::null_mut(),
+            },
+        )
+    }
+}
+
+#[test]
+fn test_headers_provider_invalid_struct_size_is_rejected() {
+    let sizes = [
+        0,
+        CHEADERS_MIN_SIZE - 1,
+        std::mem::size_of::<CHeaders>() + 1,
+        usize::MAX,
+    ];
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for size in sizes {
+        let provider = CallbackHeadersProvider::new(
+            headers_with_reported_size,
+            (&size as *const usize).cast_mut().cast(),
+            None,
+        );
+        let error = runtime
+            .block_on(provider.get_headers())
+            .expect_err(&format!("struct_size {size} must be rejected"));
+        assert!(
+            !error.is_retryable(),
+            "struct_size {size} must be permanent"
+        );
+        assert!(
+            matches!(error, ZerobusError::InvalidArgument(_)),
+            "wrong error variant for struct_size {size}: {error:?}"
+        );
+    }
+}
+
+// The callback leaves `struct_size` as the SDK set it and writes only the
+// fields. A `-bin` value is base64 text and must pass through as given.
+#[test]
+fn test_headers_provider_unchanged_struct_size_reads_all_fields() {
+    extern "C" fn fields_only(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+        let headers = crate::zerobus_alloc_header_array(2);
+        unsafe {
+            *headers = CHeader {
+                key: zerobus_alloc_cstring(b"authorization".as_ptr(), 13),
+                value: zerobus_alloc_cstring(b"Bearer token".as_ptr(), 12),
+            };
+            *headers.add(1) = CHeader {
+                key: zerobus_alloc_cstring(b"x-trace-bin".as_ptr(), 11),
+                value: zerobus_alloc_cstring(b"AAEC/w==".as_ptr(), 8),
+            };
+            (*out).headers = headers;
+            (*out).count = 2;
+        }
+    }
+    let provider = CallbackHeadersProvider::new(fields_only, ptr::null_mut(), None);
+    let headers = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(provider.get_headers())
+        .expect("a callback that keeps struct_size must be accepted");
+    assert_eq!(headers.len(), 2);
+    assert_eq!(headers["authorization"], "Bearer token");
+    assert_eq!(headers["x-trace-bin"], "AAEC/w==");
+}
+
+#[test]
+fn test_idp_token_callback_struct_size_contract() {
+    use crate::federated::{CallbackIdpTokenSupplier, CIDP_TOKEN_MIN_SIZE};
+    use std::ffi::c_void;
+
+    struct CallbackState {
+        size: usize,
+        initial_size: usize,
+        fields_zeroed: bool,
+    }
+    extern "C" fn with_size(user_data: *mut c_void, out: *mut CIdpToken) {
+        let state = unsafe { &mut *user_data.cast::<CallbackState>() };
+        let size = state.size;
+        unsafe {
+            state.initial_size = (*out).struct_size;
+            let header = std::mem::size_of::<usize>();
+            if (header..=std::mem::size_of::<CIdpToken>()).contains(&state.initial_size) {
+                let bytes = std::slice::from_raw_parts(
+                    out.cast::<u8>().add(header),
+                    state.initial_size - header,
+                );
+                state.fields_zeroed = bytes.iter().all(|byte| *byte == 0);
+            }
+            if size
+                >= std::mem::offset_of!(CIdpToken, token)
+                    + std::mem::size_of::<*mut std::ffi::c_char>()
+            {
+                (*out).token = zerobus_alloc_cstring(b"token".as_ptr(), 5);
+            }
+            (*out).struct_size = size;
+        }
+    }
+    let full = std::mem::size_of::<CIdpToken>();
+    for size in [
+        0,
+        CIDP_TOKEN_MIN_SIZE - 1,
+        full + 1,
+        4096,
+        4097,
+        usize::MAX,
+        CIDP_TOKEN_MIN_SIZE,
+        full,
+    ] {
+        let mut state = CallbackState {
+            size,
+            initial_size: 0,
+            fields_zeroed: false,
+        };
+        let owner = CallbackIdpTokenSupplier::new(with_size, (&raw mut state).cast(), None);
+        let result = owner.get_token();
+        assert_eq!(state.initial_size, full);
+        assert!(state.fields_zeroed);
+        if (CIDP_TOKEN_MIN_SIZE..=full).contains(&size) {
+            assert_eq!(result.unwrap(), "token");
+        } else {
+            let error = result.unwrap_err();
+            assert!(!error.is_retryable());
+            assert!(error.to_string().contains(&format!(
+                "CIdpToken.struct_size is {size}; expected {CIDP_TOKEN_MIN_SIZE}..={full}"
+            )));
+        }
+    }
+}
+
+#[test]
+fn test_idp_token_invalid_size_ignores_uncovered_pointers() {
+    use crate::federated::CallbackIdpTokenSupplier;
+    use std::ffi::c_void;
+
+    extern "C" fn uncovered(user_data: *mut c_void, out: *mut CIdpToken) {
+        let size = unsafe { *(user_data as *const usize) };
+        unsafe {
+            if size
+                < std::mem::offset_of!(CIdpToken, token)
+                    + std::mem::size_of::<*mut std::ffi::c_char>()
+            {
+                (*out).token = 8usize as *mut std::ffi::c_char;
+            } else {
+                (*out).error_message = 8usize as *mut std::ffi::c_char;
+            }
+            (*out).struct_size = size;
+        }
+    }
+    for size in [
+        std::mem::offset_of!(CIdpToken, token) + std::mem::size_of::<*mut std::ffi::c_char>() - 1,
+        std::mem::offset_of!(CIdpToken, error_message)
+            + std::mem::size_of::<*mut std::ffi::c_char>()
+            - 1,
+    ] {
+        let owner = CallbackIdpTokenSupplier::new(
+            uncovered,
+            (&size as *const usize).cast_mut().cast(),
+            None,
+        );
+        let error = owner.get_token().unwrap_err();
+        assert!(!error.is_retryable());
+    }
+}
+
+#[test]
+fn test_idp_token_callback_unchanged_size_and_invalid_bool() {
+    use crate::federated::CallbackIdpTokenSupplier;
+    use std::ffi::c_void;
+
+    extern "C" fn token(_: *mut c_void, out: *mut CIdpToken) {
+        unsafe { (*out).token = zerobus_alloc_cstring(b"token".as_ptr(), 5) };
+    }
+    let owner = CallbackIdpTokenSupplier::new(token, ptr::null_mut(), None);
+    assert_eq!(owner.get_token().unwrap(), "token");
+
+    extern "C" fn invalid_bool(_: *mut c_void, out: *mut CIdpToken) {
+        unsafe {
+            (*out).error_message = zerobus_alloc_cstring(b"error".as_ptr(), 5);
+            out.cast::<u8>()
+                .add(std::mem::offset_of!(CIdpToken, is_retryable))
+                .write(2);
+        }
+    }
+    let owner = CallbackIdpTokenSupplier::new(invalid_bool, ptr::null_mut(), None);
+    let error = owner.get_token().unwrap_err();
+    assert!(!error.is_retryable());
+    assert!(error
+        .to_string()
+        .contains("CIdpToken.is_retryable is 2; expected 0 or 1"));
+}
+
+#[test]
+fn test_idp_token_callback_rejects_nonzero_reserved0_it_covers() {
+    use crate::federated::{CallbackIdpTokenSupplier, CIDP_TOKEN_MIN_SIZE};
+    use std::ffi::c_void;
+
+    // Sets a token and a non-zero last reserved byte; `user_data` holds the
+    // struct_size to return.
+    extern "C" fn dirty_reserved(user_data: *mut c_void, out: *mut CIdpToken) {
+        unsafe {
+            (*out).token = zerobus_alloc_cstring(b"token".as_ptr(), 5);
+            (*out).reserved0[6] = 1;
+            (*out).struct_size = user_data as usize;
+        }
+    }
+    let full = std::mem::size_of::<CIdpToken>();
+    let owner = CallbackIdpTokenSupplier::new(dirty_reserved, full as *mut c_void, None);
+    let error = owner.get_token().unwrap_err();
+    assert!(!error.is_retryable());
+    assert!(error
+        .to_string()
+        .contains("CIdpToken.reserved0 is not zero; leave it 0"));
+
+    // A returned size that ends before the dirty byte does not cover it.
+    let owner = CallbackIdpTokenSupplier::new(dirty_reserved, (full - 1) as *mut c_void, None);
+    assert_eq!(owner.get_token().unwrap(), "token");
+    let owner =
+        CallbackIdpTokenSupplier::new(dirty_reserved, CIDP_TOKEN_MIN_SIZE as *mut c_void, None);
+    assert_eq!(owner.get_token().unwrap(), "token");
+}
+
+// ========================================================================
+// zerobus_free_headers tests
+// ========================================================================
+
+// Dangling but non-null: freeing or reading it would crash the test run.
+const UNTOUCHED_PTR: usize = 0x8;
+
+#[test]
+fn test_free_headers_null_is_noop() {
+    zerobus_free_headers(ptr::null_mut());
+}
+
+// Only a leak checker sees a missing free; a wrong free crashes here.
+#[test]
+fn test_free_headers_accepts_covered_and_oversize_struct_size() {
+    for struct_size in [std::mem::size_of::<CHeaders>(), usize::MAX] {
+        let headers = crate::zerobus_alloc_header_array(1);
+        unsafe {
+            *headers = CHeader {
+                key: zerobus_alloc_cstring(b"key".as_ptr(), 3),
+                value: zerobus_alloc_cstring(b"value".as_ptr(), 5),
+            };
+        }
+        let mut c_headers = CHeaders {
+            struct_size,
+            headers,
+            count: 1,
+            error_message: zerobus_alloc_cstring(b"boom".as_ptr(), 4),
+        };
+        zerobus_free_headers(&mut c_headers);
+    }
+}
+
+#[test]
+fn test_free_headers_does_not_touch_fields_past_struct_size() {
+    let headers_offset = std::mem::offset_of!(CHeaders, headers);
+    let count_offset = std::mem::offset_of!(CHeaders, count);
+    // (struct_size, frees the array) for sizes that cover less than the whole struct.
+    for (struct_size, frees_array) in [(0, false), (headers_offset, false), (count_offset, true)] {
+        // A zeroed element, so a read of the uncovered `count` would loop out of bounds.
+        let array = crate::zerobus_alloc_header_array(1);
+        let mut c_headers = CHeaders {
+            struct_size,
+            headers: if frees_array {
+                array
+            } else {
+                UNTOUCHED_PTR as *mut CHeader
+            },
+            count: usize::MAX / std::mem::size_of::<CHeader>(),
+            error_message: UNTOUCHED_PTR as *mut std::ffi::c_char,
+        };
+        zerobus_free_headers(&mut c_headers);
+        if !frees_array {
+            unsafe { libc::free(array.cast()) };
         }
     }
 }
@@ -3275,11 +3650,17 @@ fn json_config_with_ack_callback() -> crate::CStreamConfigurationOptions {
 }
 
 // Headers callback for the with-headers-provider path; never invoked (create fails first).
-extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void) -> CHeaders {
-    CHeaders {
-        headers: ptr::null_mut(),
-        count: 0,
-        error_message: ptr::null_mut(),
+extern "C" fn empty_headers(_user_data: *mut std::ffi::c_void, out: *mut CHeaders) {
+    unsafe {
+        std::ptr::write(
+            out,
+            CHeaders {
+                struct_size: std::mem::size_of::<CHeaders>(),
+                headers: ptr::null_mut(),
+                count: 0,
+                error_message: ptr::null_mut(),
+            },
+        )
     }
 }
 
@@ -4657,8 +5038,8 @@ fn ffi_version_matches_the_package_version_and_is_nul_terminated() {
 }
 
 #[test]
-fn ffi_abi_version_is_four() {
-    assert_eq!(zerobus_ffi_abi_version(), 4);
+fn ffi_abi_version_is_five() {
+    assert_eq!(zerobus_ffi_abi_version(), 5);
     assert_eq!(zerobus_ffi_abi_version(), ZEROBUS_FFI_ABI_VERSION);
 }
 
@@ -4911,7 +5292,7 @@ fn bad_result_size_still_releases_callback_user_data() {
     extern "C" fn free(_: *mut c_void) {
         FREED.fetch_add(1, Ordering::SeqCst);
     }
-    extern "C" fn no_token(_: *mut c_void) -> crate::CIdpToken {
+    extern "C" fn no_token(_: *mut c_void, _: *mut crate::CIdpToken) {
         unreachable!()
     }
     extern "C" fn no_stream(_: *mut crate::CZerobusStream, _: *const CResult, _: *mut c_void) {}

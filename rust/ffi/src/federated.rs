@@ -9,8 +9,10 @@ use databricks_zerobus_ingest_sdk::{
     IdpTokenCallback, IdpTokenSupplier, ZerobusError, ZerobusResult,
 };
 use std::ffi::{c_void, CStr, CString};
+use std::mem::{offset_of, size_of, MaybeUninit};
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ptr;
 use std::sync::Arc;
 
 use crate::common::c_str_to_string;
@@ -23,26 +25,46 @@ use crate::common::c_str_to_string;
 /// and frees them with its own allocator, and on Windows the caller's heap and
 /// this library's can differ. If both are set, the error wins and both are
 /// freed.
+///
+/// The SDK zeroes the buffer and sets `struct_size` to its capacity. Write only
+/// complete fields covered by it. Set `struct_size` to the size written, at
+/// most the supplied size; leaving it unchanged means the full buffer was
+/// written. The minimum is the end of `is_retryable`. Invalid sizes fail
+/// permanently; cleanup uses only complete fields covered by the returned size,
+/// capped at the supplied buffer size.
 #[repr(C)]
 pub struct CIdpToken {
+    pub struct_size: usize,
     /// The current external IdP token, or null on failure.
     pub token: *mut c_char,
     /// A description of the failure, or null on success.
     pub error_message: *mut c_char,
     /// Whether the failure is transient. A retryable failure is retried like a
     /// failed OAuth token request; a non-retryable one stops stream recovery.
-    /// Ignored on success.
+    /// Ignored on success, but must still be 0 or 1: any other byte fails the
+    /// call.
     pub is_retryable: bool,
+    /// Must be 0 where the returned size covers it: any other byte fails the
+    /// call. Ends the struct at its last field, with no tail padding.
+    pub reserved0: [u8; 7],
 }
 
+/// Smallest accepted size: the end of `is_retryable`. Never changes.
+pub(crate) const CIDP_TOKEN_MIN_SIZE: usize =
+    offset_of!(CIdpToken, is_retryable) + size_of::<bool>();
+
+// The struct ends at its last field, with no tail padding.
+const _: () = assert!(size_of::<CIdpToken>() == offset_of!(CIdpToken, reserved0) + 7);
+
 /// Function pointer type for the IdP token callback.
+/// Fill the SDK-owned `out` buffer using the `CIdpToken` size contract.
 ///
 /// Called only when the SDK must mint or refresh the exchanged Databricks token
 /// (a cache miss or a proactive refresh), never per request. It runs on an
 /// internal blocking thread, may run concurrently for streams on different
 /// tables, and may perform a network call, so it must be thread-safe. It must
 /// not unwind across the FFI boundary.
-pub type IdpTokenSupplierCallback = extern "C" fn(user_data: *mut c_void) -> CIdpToken;
+pub type IdpTokenSupplierCallback = extern "C" fn(user_data: *mut c_void, out: *mut CIdpToken);
 
 /// Owns a C IdP token callback and its `user_data`.
 ///
@@ -78,13 +100,60 @@ impl CallbackIdpTokenSupplier {
     /// Calls the C callback on the current thread and takes ownership of the
     /// strings it returns.
     pub(crate) fn get_token(&self) -> ZerobusResult<String> {
-        let raw = (self.callback)(self.user_data);
-        // Take both strings first so that each is freed exactly once on every path.
-        let token = unsafe { take_c_string(raw.token) };
-        let error_message = unsafe { take_c_string(raw.error_message) };
+        let buffer_size = size_of::<CIdpToken>();
+        let mut raw = MaybeUninit::<CIdpToken>::uninit();
+        let out = raw.as_mut_ptr();
+        // Zero the whole buffer in place, so fields the callback does not write
+        // read as 0. Keep it untyped and read fields through raw pointers: the
+        // callback may leave is_retryable outside 0 or 1, which is not a valid
+        // Rust bool.
+        unsafe {
+            ptr::write_bytes(out.cast::<u8>(), 0, size_of::<CIdpToken>());
+            ptr::addr_of_mut!((*out).struct_size).write(buffer_size);
+        }
+        (self.callback)(self.user_data, out);
 
+        // Bound cleanup by the supplied buffer and by complete reported fields.
+        // Never read an oversized result beyond the buffer given to the callback.
+        let returned_size = unsafe { ptr::read(ptr::addr_of!((*out).struct_size)) };
+        let covered = returned_size.min(buffer_size);
+        let token = if covered >= offset_of!(CIdpToken, token) + size_of::<*mut c_char>() {
+            unsafe { take_c_string(ptr::read(ptr::addr_of!((*out).token))) }
+        } else {
+            None
+        };
+        let error_message =
+            if covered >= offset_of!(CIdpToken, error_message) + size_of::<*mut c_char>() {
+                unsafe { take_c_string(ptr::read(ptr::addr_of!((*out).error_message))) }
+            } else {
+                None
+            };
+        if !(CIDP_TOKEN_MIN_SIZE..=buffer_size).contains(&returned_size) {
+            return Err(supplier_invalid_argument(format!(
+                "CIdpToken.struct_size is {returned_size}; expected {CIDP_TOKEN_MIN_SIZE}..={buffer_size}"
+            )));
+        }
+        // Read the bool as a byte first: a C caller can supply a non-boolean byte.
+        let retryable =
+            unsafe { ptr::read(out.cast::<u8>().add(offset_of!(CIdpToken, is_retryable))) };
+        if retryable > 1 {
+            return Err(supplier_invalid_argument(format!(
+                "CIdpToken.is_retryable is {retryable}; expected 0 or 1"
+            )));
+        }
+        // returned_size is at most buffer_size here.
+        let reserved = unsafe {
+            std::slice::from_raw_parts(out.cast::<u8>(), returned_size)
+                .get(offset_of!(CIdpToken, reserved0)..)
+                .unwrap_or(&[])
+        };
+        if reserved.iter().any(|b| *b != 0) {
+            return Err(supplier_invalid_argument(
+                "CIdpToken.reserved0 is not zero; leave it 0",
+            ));
+        }
         if let Some(message) = error_message {
-            return Err(if raw.is_retryable {
+            return Err(if retryable != 0 {
                 supplier_retryable_error(message)
             } else {
                 supplier_invalid_argument(message)
@@ -262,7 +331,7 @@ mod tests {
         CString::new(value).unwrap().into_raw()
     }
 
-    extern "C" fn scripted(user_data: *mut c_void) -> CIdpToken {
+    extern "C" fn scripted(user_data: *mut c_void, out: *mut CIdpToken) {
         let state = unsafe { &*(user_data as *const State) };
         state.calls.fetch_add(1, Ordering::SeqCst);
         let reply = state.replies.lock().unwrap().pop_front();
@@ -274,10 +343,10 @@ mod tests {
             Some(Reply::Both) => (c_string("tok"), c_string("both set"), true),
             Some(Reply::Neither) | None => (ptr::null_mut(), ptr::null_mut(), false),
         };
-        CIdpToken {
-            token,
-            error_message,
-            is_retryable,
+        unsafe {
+            (*out).token = token;
+            (*out).error_message = error_message;
+            (*out).is_retryable = is_retryable;
         }
     }
 
