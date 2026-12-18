@@ -1245,9 +1245,6 @@ mod ffi_async_tests {
     /// The `grpc_code` value of the standard `InvalidArgument` status.
     const GRPC_CODE_INVALID_ARGUMENT: i32 = 3;
 
-    /// The `grpc_code` of the core's closed-stream error (`INTERNAL`).
-    const GRPC_CODE_INTERNAL: i32 = 13;
-
     /// An unwritten scheduling `CResult`: a scheduling success must flip
     /// `success` to true, so a prefilled success could hide a missing write.
     fn async_scheduling_result() -> CResult {
@@ -1706,15 +1703,11 @@ mod ffi_async_tests {
         assert_callback_count(&second.calls, 1, "second close").await;
 
         // Scheduling succeeds even on a closed stream; the task reports the
-        // failure with the core's INTERNAL gRPC status.
+        // use after close as a non-retryable INVALID_STATE without a gRPC status.
         let mut ingest = schedule_ingest_ipc_recorded(stream, &ipc);
-        let outcome = expect_offset_err(&mut ingest.receiver, ZEROBUS_ERROR_STREAM_CLOSED).await;
-        assert_eq!(
-            outcome.grpc_code, GRPC_CODE_INTERNAL,
-            "the core's closed-stream error carries gRPC INTERNAL"
-        );
-        // Current core behavior for a closed stream; a core fix would make it non-retryable.
-        assert!(outcome.is_retryable);
+        let outcome = expect_offset_err(&mut ingest.receiver, ZEROBUS_ERROR_INVALID_STATE).await;
+        assert_eq!(outcome.grpc_code, -1);
+        assert!(!outcome.is_retryable);
         assert_callback_count(&ingest.calls, 1, "ingest").await;
 
         free_ffi_handles(sdk, stream).await;
