@@ -33,6 +33,27 @@ public class SdkDisposeIntegrationTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task CreateAsyncPendingAtSdkDispose_CompletesAndIngests()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("test_stream_pending_at_dispose", delayMs: 1000),
+            MockResponses.RecordAckResponse(0),
+        ]);
+
+        var sdk = CreateDefaultSdk(fixture);
+        var createTask = sdk.CreateStreamAsync(CreateTableProperties(), StreamAuth.Headers(new TestHeadersProvider()), CreateDefaultOptions());
+        await WaitForActiveStreamsAsync(fixture.MockServer, 1, "the native create must reach the server");
+        sdk.Dispose();
+
+        using var stream = await createTask;
+        _ = stream.IngestRecord("after-sdk-dispose"u8.ToArray());
+        stream.Flush();
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));
+    }
+
+    [Test]
     public async Task StreamCreatedBeforeSdkDispose_KeepsIngesting()
     {
         await using var fixture = await MockServerFixture.StartAsync();
