@@ -17,12 +17,12 @@
   when it is absent, allowing classes and native resources to live in separate JARs. See the README's
   Shading section.
 - Added `ZerobusSdkBuilder.producerId(String)`, which sets a producer id: the
-  name of the application or component that writes the data. The SDK sends it
-  as a `producer/<id>` token in the `user-agent` header, after the SDK prefix
-  and before the application name. `null` or a blank value means no producer
-  id, and the last call wins. `build()` trims the id, then throws
-  `NonRetriableException` if it is longer than 128 bytes or holds a byte
-  outside ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. `build()` also throws it if a
+  name of the application or component that writes the data. The SDK sends it as
+  a `producer/<id>` token in the `user-agent` header, after the SDK prefix and
+  before the application name. `null` or a blank value means no producer id, and
+  the last call wins. `build()` trims the id, then throws
+  `NonRetriableException` if it is longer than 128 bytes or holds a byte outside
+  ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. `build()` also throws it if a
   producer id is set and the application name is not ASCII. A `user-agent` from
   a headers provider must also be ASCII. The SDK cannot check it, and the server
   drops a non-ASCII `user-agent`. The default `user-agent` is unchanged.
