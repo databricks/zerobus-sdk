@@ -4,6 +4,7 @@
 //! contract and may change without deprecation.
 
 /// Arrow C Data conversion used by Zerobus native bindings.
+#[cfg(feature = "internal-arrow-c-data")]
 #[doc(hidden)]
 pub mod arrow_c_data {
     pub use crate::stream::arrow_c_data::{
@@ -30,4 +31,10 @@ pub fn mark_arrow_stream_c_data_ingested(stream: &crate::ZerobusArrowStream) {
 #[doc(hidden)]
 pub fn arrow_stream_has_ingested_c_data(stream: &crate::ZerobusArrowStream) -> bool {
     stream.has_ingested_c_data()
+}
+
+/// Closes a gRPC stream through a shared reference with the public close semantics.
+#[doc(hidden)]
+pub async fn close_stream(stream: &crate::ZerobusStream) -> crate::ZerobusResult<()> {
+    stream.close_shared().await
 }
