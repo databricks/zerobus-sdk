@@ -750,12 +750,12 @@ task (or value task for `DisposeAsync`).
 
 ### Cancellation
 
-Every async method takes an optional `CancellationToken`. A canceled token cancels
-the wait only; the native operation continues to completion. Canceling an ingest
-wait does not remove the record from the queue — it may still become durable, so
-do not retry a canceled ingest or you may write the record twice. The same applies
-to `WaitForOffsetAsync`, `FlushAsync`, and `CloseAsync`: the native operation
-continues, and a later wait or flush can confirm it.
+Every async method except `DisposeAsync` takes an optional `CancellationToken`. A
+canceled token cancels the wait only; the native operation continues to completion.
+Canceling an ingest wait does not remove the record from the queue — it may still
+become durable, so do not retry a canceled ingest or you may write the record twice.
+The same applies to `WaitForOffsetAsync`, `FlushAsync`, and `CloseAsync`: the native
+operation continues, and a later wait or flush can confirm it.
 
 ```csharp
 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -764,8 +764,10 @@ await stream.FlushAsync(cts.Token);  // Throws OperationCanceledException after 
 
 A create (`CreateStreamAsync`, `CreateJsonStreamAsync`, `CreateProtoStreamAsync`,
 and their variants) or `RecreateStreamAsync` whose wait is canceled disposes the
-stream the native side later delivers, so no native stream leaks. If a recreate
-wait is canceled, the source stream is left unchanged and can be recreated again.
+stream the native side later delivers, so no native stream leaks. A canceled
+recreate may still write the source stream's unacked records: the native recreate
+sends them on the new stream, and disposing that stream flushes them. Do not
+recreate the same source stream again, or you may write those records twice.
 Passing no token (or `CancellationToken.None`) adds no per-call overhead.
 
 ## Logging

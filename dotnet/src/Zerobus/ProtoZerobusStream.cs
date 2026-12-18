@@ -81,9 +81,9 @@ public sealed class ProtoZerobusStream : TypedZerobusStream
     /// <returns>
     /// A task that resolves to an array of raw protobuf record payloads as <see cref="ReadOnlyMemory{T}"/> of <see cref="byte"/>.
     /// </returns>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">Thrown if retrieval fails. The returned task reports this error.</exception>
     /// <exception cref="ObjectDisposedException">Thrown if the stream has been disposed. Thrown at the call.</exception>
-    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default)
     {

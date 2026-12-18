@@ -308,9 +308,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     }
 
     /// <inheritdoc cref="Flush" path="/*[not(self::exception)]"/>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
-    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task FlushAsync(CancellationToken cancellationToken = default)
     {
@@ -365,9 +365,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     }
 
     /// <inheritdoc cref="GetUnackedRecords" path="/*[not(self::exception)]"/>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
-    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task<ReadOnlyMemory<byte>[]> GetUnackedRecordsAsync(CancellationToken cancellationToken = default)
     {
@@ -404,9 +404,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     }
 
     /// <inheritdoc cref="Close" path="/*[not(self::exception)]"/>
+    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="ZerobusException">The returned task reports an operation failure.</exception>
     /// <exception cref="ObjectDisposedException">The stream is disposed; thrown at the call.</exception>
-    /// <param name="cancellationToken">A token that cancels the wait only; the native operation continues.</param>
     /// <exception cref="OperationCanceledException">The wait was canceled; the native operation continues.</exception>
     public Task CloseAsync(CancellationToken cancellationToken = default)
     {
