@@ -70,12 +70,14 @@
 
 ### Bug Fixes
 
-- `zerobus_sdk_create_stream_async`, `zerobus_sdk_create_stream_with_pat_async`,
-  `zerobus_sdk_create_stream_with_headers_provider_async`, and
-  `zerobus_sdk_recreate_stream_async` now catch a panic in their background task
-  and report it once as a non-retryable `ZEROBUS_ERROR_PANIC` failure, so the
-  completion callback always runs exactly once instead of leaving the caller
-  waiting forever.
+- The async entry points whose completion callback must run exactly once — the
+  stream-create entry points (OAuth, personal access token, headers provider,
+  federated auth), recreate, ingest (single record and batch, protobuf and
+  JSON), `wait_for_offset_async`, `flush_async`, `get_unacked_records_async`,
+  and `close_async` — now catch a panic in their background task and report it
+  once as a non-retryable `ZEROBUS_ERROR_PANIC` failure, so the completion
+  callback always runs exactly once instead of leaving the caller waiting
+  forever.
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
   the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
