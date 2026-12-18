@@ -401,7 +401,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
     public void Close()
     {
         ThrowIfDisposed();
-        StartClose(CancellationToken.None).GetAwaiter().GetResult();
+        StartClose(CancellationToken.None, synchronous: true).GetAwaiter().GetResult();
     }
 
     /// <inheritdoc cref="Close" path="/*[not(self::exception)]"/>
@@ -417,7 +417,7 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
         return StartClose(cancellationToken);
     }
 
-    private Task StartClose(CancellationToken cancellationToken)
+    private Task StartClose(CancellationToken cancellationToken, bool synchronous = false)
     {
         TaskCompletionSource? completion = null;
         IntPtr ptr = IntPtr.Zero;
@@ -434,14 +434,46 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
                 pending = completion.Task;
                 Volatile.Write(ref _pendingClose, pending);
             }
-            wait = ObserveCloseAsync(pending, cancellationToken);
-            (_closeWaits ??= []).Add(wait);
+            if (synchronous && completion is not null)
+            {
+                wait = pending;
+            }
+            else
+            {
+                wait = ObserveCloseAsync(pending, cancellationToken);
+                (_closeWaits ??= []).Add(wait);
+            }
         }
         finally { _lifetimeLock.ExitWriteLock(); }
 
         if (completion is not null)
-            _ = RunCloseAsync(ptr, completion);
+        {
+            if (synchronous) RunClose(ptr, completion);
+            else _ = RunCloseAsync(ptr, completion);
+        }
         return wait;
+    }
+
+    private void RunClose(IntPtr ptr, TaskCompletionSource completion)
+    {
+        try
+        {
+            _asyncOperationsDrained.Wait();
+            BeginAsyncOperation();
+            try
+            {
+                if (!NativeMethods.StreamIsClosed(ptr))
+                    NativeInterop.StreamClose(ptr);
+            }
+            finally { EndAsyncOperation(); }
+            Volatile.Write(ref _closeObserved, 1);
+            completion.TrySetResult();
+        }
+        catch (Exception ex)
+        {
+            Volatile.Write(ref _closeObserved, 1);
+            completion.TrySetException(ex);
+        }
     }
 
     private async Task RunCloseAsync(IntPtr ptr, TaskCompletionSource completion)
@@ -474,8 +506,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
 
     /// <summary>Waits for native operations, closes the stream, and frees its resources.</summary>
     /// <remarks>After a canceled flush, disposal can wait about twice FlushTimeout
-    /// (five minutes by default), because close flushes again. If every close wait
-    /// was canceled, disposal reports a close failure after freeing the stream.</remarks>
+    /// (about ten minutes with the default timeout), because close flushes again.
+    /// If every close wait was canceled, disposal reports a close failure after
+    /// freeing the stream.</remarks>
     public void Dispose()
     {
         Dispose(true);
@@ -484,9 +517,9 @@ public sealed class ZerobusStream : IDisposable, IAsyncDisposable
 
     /// <summary>Waits for native operations, closes the stream, and frees its resources.</summary>
     /// <remarks>Waits asynchronously for canceled async native operations. After a canceled
-    /// flush, disposal can wait about twice FlushTimeout (five minutes by default), because
-    /// close flushes again. If every close wait was canceled, disposal reports a close failure
-    /// after freeing the stream.</remarks>
+    /// flush, disposal can wait about twice FlushTimeout (about ten minutes with the default),
+    /// because close flushes again. If every close wait was canceled, disposal reports a close
+    /// failure after freeing the stream.</remarks>
     /// <exception cref="ZerobusException">The returned value task reports a close failure.</exception>
     public async ValueTask DisposeAsync()
     {
