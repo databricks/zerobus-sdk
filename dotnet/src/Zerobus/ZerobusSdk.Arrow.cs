@@ -60,7 +60,8 @@ public sealed partial class ZerobusSdk
     /// <summary>Recreates a closed or failed Arrow stream, replaying its unacknowledged batches.</summary>
     /// <param name="stream">The closed source stream.</param>
     /// <returns>The replacement stream; dispose both streams when finished.</returns>
-    /// <remarks>Unacknowledged buffers are shared between streams. Foreign C Data owners shared by
+    /// <remarks>Recreation leaves the source intact. Recreate each failed source once to avoid
+    /// replaying the same batches twice. Unacknowledged buffers are shared. Foreign C Data owners shared by
     /// them are released when the last sharing stream is disposed.</remarks>
     /// <exception cref="ArgumentNullException">The source is null.</exception>
     /// <exception cref="ObjectDisposedException">The SDK or source has been disposed.</exception>
@@ -88,7 +89,8 @@ public sealed partial class ZerobusSdk
     /// <param name="stream">The closed source stream.</param>
     /// <param name="cancellationToken">Cancels the request before submission.</param>
     /// <returns>The replacement stream; dispose both streams when finished.</returns>
-    /// <remarks>Unacknowledged buffers are shared between streams. Foreign C Data owners shared by
+    /// <remarks>Recreation leaves the source intact. Recreate each failed source once to avoid
+    /// replaying the same batches twice. Unacknowledged buffers are shared. Foreign C Data owners shared by
     /// them are released when the last sharing stream is disposed.</remarks>
     /// <exception cref="ArgumentNullException">The source is null.</exception>
     /// <exception cref="ObjectDisposedException">The SDK or source has been disposed.</exception>
