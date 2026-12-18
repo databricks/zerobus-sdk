@@ -1655,11 +1655,11 @@ mod ffi_builder_token_cache_tests {
     use std::ptr;
     use tokio::runtime::Runtime;
     use zerobus_ffi::{
-        zerobus_get_default_config, zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls,
-        zerobus_sdk_builder_endpoint, zerobus_sdk_builder_new,
-        zerobus_sdk_builder_token_cache_enabled, zerobus_sdk_builder_token_refresh_buffer_ms,
-        zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_stream, zerobus_sdk_free,
-        zerobus_stream_close, zerobus_stream_free, CResult,
+        zerobus_sdk_builder_build, zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint,
+        zerobus_sdk_builder_new, zerobus_sdk_builder_token_cache_enabled,
+        zerobus_sdk_builder_token_refresh_buffer_ms, zerobus_sdk_builder_unity_catalog_url,
+        zerobus_sdk_create_stream, zerobus_sdk_free, zerobus_stream_close, zerobus_stream_free,
+        CResult,
     };
     use zerobus_test_support::grpc::MockZerobusServer;
 
@@ -1736,7 +1736,7 @@ mod ffi_builder_token_cache_tests {
             let table = CString::new(TABLE_NAME).unwrap();
             let client_id = CString::new(CLIENT_ID).unwrap();
             let client_secret = CString::new(CLIENT_SECRET).unwrap();
-            let mut options = zerobus_get_default_config();
+            let mut options = crate::utils::ffi_default_config();
             options.record_type = 2; // JSON
             options.recovery = false;
             let stream = zerobus_sdk_create_stream(
