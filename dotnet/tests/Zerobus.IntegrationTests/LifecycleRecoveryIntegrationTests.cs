@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // Exercise legacy untyped stream APIs.
 using System.Collections.Concurrent;
 using Grpc.Core;
 using NUnit.Framework;
@@ -549,16 +550,17 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         using var sdk = CreateDefaultSdk(fixture);
         var options = CreateDefaultOptions();
 
-        var stream = sdk.CreateJsonStream(
-            TestTableName,
+        var stream = sdk.CreateJsonStream(new TableProperties(TestTableName),
             StreamAuth.Headers(new TestHeadersProvider()),
             options);
         stream.Close();
 
         using var recreatedStream = sdk.RecreateStream(stream);
 
-        var offsetId = recreatedStream.IngestRecord("{\"message\":\"recreated\"}");
-        recreatedStream.WaitForOffset(offsetId);
+        long offsetId = -1;
+        foreach (var record in new[] { "{\"message\":\"recreated\"}" })
+            offsetId = recreatedStream.IngestRecord(record);
+        recreatedStream.Flush();
 
         Assert.That(offsetId, Is.EqualTo(0));
     }
@@ -578,16 +580,17 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         using var sdk = CreateDefaultSdk(fixture);
         var options = CreateDefaultOptions();
 
-        var stream = await sdk.CreateJsonStreamAsync(
-            TestTableName,
+        var stream = await sdk.CreateJsonStreamAsync(new TableProperties(TestTableName),
             StreamAuth.Headers(new TestHeadersProvider()),
             options);
         await stream.CloseAsync();
 
         await using var recreatedStream = await sdk.RecreateStreamAsync(stream);
 
-        var offsetId = await recreatedStream.IngestRecordAsync("{\"message\":\"recreated\"}");
-        await recreatedStream.WaitForOffsetAsync(offsetId);
+        long offsetId = -1;
+        foreach (var record in new[] { "{\"message\":\"recreated\"}" })
+            offsetId = await recreatedStream.IngestRecordAsync(record);
+        await recreatedStream.FlushAsync();
 
         Assert.That(offsetId, Is.EqualTo(0));
     }
@@ -724,3 +727,5 @@ public class LifecycleRecoveryIntegrationTests : IntegrationTestBase
         Assert.That(ex.Message, Does.Contain("active stream"));
     }
 }
+
+#pragma warning restore CS0618

@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // Exercise legacy untyped stream APIs.
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.IntegrationTests;
@@ -123,3 +124,5 @@ internal sealed class ThrowingAsyncHeadersProvider(string message) : IHeadersPro
     public ValueTask<IDictionary<string, string>> GetHeadersAsync(CancellationToken cancellationToken = default) =>
         ValueTask.FromException<IDictionary<string, string>>(new InvalidOperationException(message));
 }
+
+#pragma warning restore CS0618

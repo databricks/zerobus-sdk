@@ -1,3 +1,5 @@
+#pragma warning disable CS0618 // Exercise legacy untyped stream APIs.
+using System.Buffers;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Databricks.Zerobus.Native;
@@ -121,7 +123,7 @@ public class StreamAuthTests
                 var cancellation = suffix == "Async" ? [typeof(CancellationToken)] : Array.Empty<Type>();
                 var oauthParameters = firstParameters.Concat([typeof(string), typeof(string), typeof(StreamConfigurationOptions)]).Concat(cancellation).ToArray();
                 var headersParameters = firstParameters.Concat([typeof(IHeadersProvider), typeof(StreamConfigurationOptions)]).Concat(cancellation).ToArray();
-                var authParameters = firstParameters.Concat([typeof(StreamAuth), typeof(StreamConfigurationOptions)]).Concat(cancellation).ToArray();
+                var authParameters = new[] { typeof(TableProperties) }.Concat([typeof(StreamAuth), typeof(StreamConfigurationOptions)]).Concat(cancellation).ToArray();
                 var oauth = typeof(ZerobusSdk).GetMethod(replacementName, oauthParameters);
                 var headers = typeof(ZerobusSdk).GetMethod(prefix + "WithHeadersProvider" + suffix, headersParameters);
                 var auth = typeof(ZerobusSdk).GetMethod(replacementName, authParameters);
@@ -139,13 +141,54 @@ public class StreamAuthTests
                     Assert.That(attribute.Message, Does.Contain("2.0.0"));
                     obsoleteMethods.Add(method);
                 }
-                Assert.That(auth!.GetCustomAttribute<ObsoleteAttribute>(), Is.Null);
+                Assert.That(auth!.GetCustomAttribute<ObsoleteAttribute>() is not null, Is.EqualTo(prefix == "CreateStream"));
             }
         }
         var actual = typeof(ZerobusSdk).GetMethods(BindingFlags.Public | BindingFlags.Instance)
             .Where(method => method.GetCustomAttribute<ObsoleteAttribute>() != null).ToArray();
-        Assert.That(actual, Has.Length.EqualTo(12));
-        Assert.That(actual, Is.EquivalentTo(obsoleteMethods));
+        Assert.That(actual, Has.Length.EqualTo(18));
+        Assert.That(actual, Is.SupersetOf(obsoleteMethods));
+        Assert.That(typeof(ZerobusStream).GetCustomAttribute<ObsoleteAttribute>()!.Message, Does.Contain("2.0.0"));
+        foreach (var name in new[] { "CreateStream", "CreateStreamAsync", "CreateStreamWithPersonalAccessToken", "CreateStreamWithPersonalAccessTokenAsync", "RecreateStream", "RecreateStreamAsync" })
+        {
+            var methods = actual.Where(m => m.Name == name && (m.ReturnType == typeof(ZerobusStream) || m.ReturnType == typeof(Task<ZerobusStream>)));
+            Assert.That(methods.Any(m => m.GetCustomAttribute<ObsoleteAttribute>()!.Message!.Contains("2.0.0")), Is.True, name);
+        }
+        foreach (var prefix in new[] { "CreateJsonStream", "CreateProtoStream", "CreateJsonStreamWithPersonalAccessToken", "CreateProtoStreamWithPersonalAccessToken" })
+            foreach (var suffix in new[] { "", "Async" })
+            {
+                var methods = typeof(ZerobusSdk).GetMethods().Where(m => m.Name == prefix + suffix && m.GetCustomAttribute<ObsoleteAttribute>() is null).ToArray();
+                Assert.That(methods, Has.Length.EqualTo(1));
+                Assert.That(methods[0].GetParameters()[0].ParameterType, Is.EqualTo(typeof(TableProperties)));
+            }
+    }
+
+    [TestCase(false, false, false)]
+    [TestCase(false, false, true)]
+    [TestCase(false, true, false)]
+    [TestCase(false, true, true)]
+    [TestCase(true, false, false)]
+    [TestCase(true, false, true)]
+    [TestCase(true, true, false)]
+    [TestCase(true, true, true)]
+    public void TypedCreate_RejectsDescriptorMismatchAtCall(bool pat, bool json, bool asyncCall)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var table = json ? new TableProperties("table", new byte[] { 1 }) : new TableProperties("table");
+        var auth = StreamAuth.OAuth("id", "secret");
+        var ex = Assert.Throws<ArgumentException>(() =>
+        {
+            if (pat && json && asyncCall) _ = sdk.CreateJsonStreamWithPersonalAccessTokenAsync(table, "token");
+            else if (pat && json) _ = sdk.CreateJsonStreamWithPersonalAccessToken(table, "token");
+            else if (pat && asyncCall) _ = sdk.CreateProtoStreamWithPersonalAccessTokenAsync(table, "token");
+            else if (pat) _ = sdk.CreateProtoStreamWithPersonalAccessToken(table, "token");
+            else if (json && asyncCall) _ = sdk.CreateJsonStreamAsync(table, auth);
+            else if (json) _ = sdk.CreateJsonStream(table, auth);
+            else if (asyncCall) _ = sdk.CreateProtoStreamAsync(table, auth);
+            else _ = sdk.CreateProtoStream(table, auth);
+        });
+        Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
+        Assert.That(ex.Message, Does.StartWith(json ? "JSON streams cannot specify DescriptorProto." : "Proto streams require a non-empty DescriptorProto."));
     }
 
     [TestCase("generic", false, "auth")]
@@ -154,9 +197,8 @@ public class StreamAuthTests
     [TestCase("proto", false, "auth")]
     [TestCase("generic", false, "tableProperties")]
     [TestCase("generic", true, "tableProperties")]
-    [TestCase("json", false, "tableName")]
-    [TestCase("proto", false, "tableName")]
-    [TestCase("proto", false, "descriptorProto")]
+    [TestCase("json", false, "tableProperties")]
+    [TestCase("proto", false, "tableProperties")]
     public void CreateStream_NullArgument_ThrowsSynchronously(string format, bool useAsync, string parameter)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
@@ -167,9 +209,8 @@ public class StreamAuthTests
 
     [TestCase("json", "auth")]
     [TestCase("proto", "auth")]
-    [TestCase("json", "tableName")]
-    [TestCase("proto", "tableName")]
-    [TestCase("proto", "descriptorProto")]
+    [TestCase("json", "tableProperties")]
+    [TestCase("proto", "tableProperties")]
     public void CreateStreamAsync_NullArgument_ThrowsAtCall(string format, string parameter)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
@@ -201,25 +242,25 @@ public class StreamAuthTests
     private static void InvokeSync(ZerobusSdk sdk, string format, bool useAsync, StreamAuth auth, string? nullParameter = null)
     {
         var tableProperties = nullParameter == "tableProperties" ? null! : new TableProperties("table");
-        var tableName = nullParameter == "tableName" ? null! : "table";
+        var tableName = nullParameter == "tableProperties" ? null! : "table";
         byte[] descriptor = nullParameter == "descriptorProto" ? null! : [1];
         switch (format)
         {
             case "generic" when useAsync: _ = sdk.CreateStreamAsync(tableProperties, auth); break;
             case "generic": sdk.CreateStream(tableProperties, auth); break;
-            case "json": sdk.CreateJsonStream(tableName, auth); break;
-            case "proto": sdk.CreateProtoStream(tableName, descriptor, auth); break;
+            case "json": sdk.CreateJsonStream(new TableProperties(tableName), auth); break;
+            case "proto": sdk.CreateProtoStream(new TableProperties(tableName, descriptor), auth); break;
         }
     }
 
     private static Task InvokeAsync(ZerobusSdk sdk, string format, StreamAuth auth, string? nullParameter = null)
     {
-        var tableName = nullParameter == "tableName" ? null! : "table";
+        var tableName = nullParameter == "tableProperties" ? null! : "table";
         byte[] descriptor = nullParameter == "descriptorProto" ? null! : [1];
         return format switch
         {
-            "json" => sdk.CreateJsonStreamAsync(tableName, auth),
-            "proto" => sdk.CreateProtoStreamAsync(tableName, descriptor, auth),
+            "json" => sdk.CreateJsonStreamAsync(new TableProperties(tableName), auth),
+            "proto" => sdk.CreateProtoStreamAsync(new TableProperties(tableName, descriptor), auth),
             _ => throw new ArgumentOutOfRangeException(nameof(format)),
         };
     }
@@ -239,6 +280,37 @@ public class StreamAuthOwnershipTests
             CallCount++;
             return new Dictionary<string, string>();
         }
+    }
+
+    private sealed class InvalidatableMemory : MemoryManager<byte>
+    {
+        private readonly byte[] _bytes = [1];
+        public bool Invalid { get; set; }
+        public override Span<byte> GetSpan() => Invalid ? throw new InvalidOperationException("Memory unavailable") : _bytes;
+        public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+        public override void Unpin() { }
+        protected override void Dispose(bool disposing) { }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void LegacyHeadersCreate_InvalidDescriptorMemory_DoesNotLeakHandle(bool useAsync)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var provider = new CountingProvider();
+        var memory = new InvalidatableMemory();
+        var table = new TableProperties("table", memory.Memory);
+        memory.Invalid = true;
+        if (useAsync)
+        {
+            var task = sdk.CreateStreamWithHeadersProviderAsync(table, provider);
+            Assert.ThrowsAsync<InvalidOperationException>(async () => await task);
+        }
+        else
+        {
+            Assert.Throws<InvalidOperationException>(() => sdk.CreateStreamWithHeadersProvider(table, provider));
+        }
+        Assert.That(HeadersProviderBridge.LiveHandleCount(provider), Is.Zero);
     }
 
     [TestCase(false)]
@@ -373,8 +445,8 @@ public class StreamAuthOwnershipTests
                 Task task = format switch
                 {
                     "generic" => sdk.CreateStreamAsync(table, auth),
-                    "json" => sdk.CreateJsonStreamAsync("table", auth),
-                    _ => sdk.CreateProtoStreamAsync("table", descriptor, auth),
+                    "json" => sdk.CreateJsonStreamAsync(new TableProperties("table"), auth),
+                    _ => sdk.CreateProtoStreamAsync(new TableProperties("table", descriptor), auth),
                 };
                 ex = Assert.ThrowsAsync<ZerobusException>(async () => await task);
             }
@@ -385,8 +457,8 @@ public class StreamAuthOwnershipTests
                     switch (format)
                     {
                         case "generic": sdk.CreateStream(table, auth); break;
-                        case "json": sdk.CreateJsonStream("table", auth); break;
-                        default: sdk.CreateProtoStream("table", descriptor, auth); break;
+                        case "json": sdk.CreateJsonStream(new TableProperties("table"), auth); break;
+                        default: sdk.CreateProtoStream(new TableProperties("table", descriptor), auth); break;
                     }
                 });
             }
@@ -414,7 +486,7 @@ public class StreamAuthOwnershipTests
             NativeInterop.FfiFeaturesOverrideForTest = features;
             NativeInterop.BeforeStreamAuthCreateCallForTest = () => throw new InvalidOperationException("reached native call");
             var auth = kind == "pat" ? StreamAuth.PersonalAccessToken("dapi-secret") : StreamAuth.Federated(() => "jwt");
-            var ex = Assert.Throws<InvalidOperationException>(() => sdk.CreateStream(new TableProperties("table", [1]), auth));
+            var ex = Assert.Throws<InvalidOperationException>(() => sdk.CreateStream(new TableProperties("table", new byte[] { 1 }), auth));
             Assert.That(ex!.Message, Is.EqualTo("reached native call"));
         }
         finally
@@ -439,7 +511,7 @@ public class StreamAuthOwnershipTests
                 throw new InvalidOperationException("seam");
             };
             var auth = StreamAuth.Federated(supplier);
-            var table = new TableProperties("table", [1]);
+            var table = new TableProperties("table", new byte[] { 1 });
             if (useAsync)
             {
                 var task = sdk.CreateStreamAsync(table, auth);
@@ -514,7 +586,7 @@ public class StreamAuthOwnershipTests
             NativeInterop.BeforeStreamAuthCreateCallForTest = () => reachedNativeCall = true;
             NativeInterop.StreamAuthSizeOverrideForTest = nativeSize;
             var auth = StreamAuth.Headers(provider);
-            var table = new TableProperties("table", [1]);
+            var table = new TableProperties("table", new byte[] { 1 });
             ZerobusException? ex;
             if (useAsync)
             {
@@ -538,12 +610,12 @@ public class StreamAuthOwnershipTests
     [TestCase("genericName", true, "tableProperties")]
     [TestCase("table", false, "tableProperties")]
     [TestCase("table", true, "tableProperties")]
-    [TestCase("jsonName", false, "tableName")]
-    [TestCase("jsonName", true, "tableName")]
-    [TestCase("protoName", false, "tableName")]
-    [TestCase("protoName", true, "tableName")]
-    [TestCase("protoNull", false, "descriptorProto")]
-    [TestCase("protoNull", true, "descriptorProto")]
+    [TestCase("jsonName", false, "tableProperties")]
+    [TestCase("jsonName", true, "tableProperties")]
+    [TestCase("protoName", false, "tableProperties")]
+    [TestCase("protoName", true, "tableProperties")]
+    [TestCase("protoNull", false, "tableProperties")]
+    [TestCase("protoNull", true, "tableProperties")]
     [TestCase("protoEmpty", false, "tableProperties")]
     [TestCase("protoEmpty", true, "tableProperties")]
     [TestCase("empty", false, "tableProperties")]
@@ -561,7 +633,7 @@ public class StreamAuthOwnershipTests
         try
         {
             NativeInterop.BeforeStreamAuthCreateCallForTest = () => reachedNativeCall = true;
-            var errorType = scenario is "genericName" or "table" or "jsonName" or "protoName" or "protoNull"
+            var errorType = scenario is "genericName" or "table" or "jsonName" or "protoName"
                 ? typeof(ArgumentNullException) : typeof(ArgumentException);
             var ex = (ArgumentException)Assert.Throws(errorType, () =>
                 InvokeInvalid(sdk, auth, scenario, useAsync))!;
@@ -600,17 +672,17 @@ public class StreamAuthOwnershipTests
         {
             var name = scenario == "protoName" ? null! : "table";
             byte[] descriptor = scenario == "protoNull" ? null! : scenario == "protoEmpty" ? [] : [1];
-            if (useAsync) _ = sdk.CreateProtoStreamAsync(name, descriptor, auth);
-            else sdk.CreateProtoStream(name, descriptor, auth);
+            if (useAsync) _ = sdk.CreateProtoStreamAsync(new TableProperties(name, descriptor), auth);
+            else sdk.CreateProtoStream(new TableProperties(name, descriptor), auth);
         }
         else
         {
             TableProperties table = scenario switch
             {
-                "genericName" => new TableProperties(null!, [1]),
+                "genericName" => new TableProperties(null!, new byte[] { 1 }),
                 "table" => null!,
-                "empty" => new TableProperties("table", []),
-                "jsonDescriptor" => new TableProperties("table", [1]),
+                "empty" => new TableProperties("table", new byte[] { }),
+                "jsonDescriptor" => new TableProperties("table", new byte[] { 1 }),
                 _ => new TableProperties("table"),
             };
             var options = scenario == "jsonDescriptor" ? jsonOptions : null;
@@ -636,7 +708,7 @@ public class StreamAuthOwnershipTests
                 throw missingLibrary ? new DllNotFoundException("binding seam") : new EntryPointNotFoundException("binding seam");
             };
             var auth = StreamAuth.Headers(provider);
-            var table = new TableProperties("table", [1]);
+            var table = new TableProperties("table", new byte[] { 1 });
             var expected = missingLibrary ? typeof(DllNotFoundException) : typeof(EntryPointNotFoundException);
             if (useAsync)
                 Assert.ThrowsAsync(expected, async () => await sdk.CreateStreamAsync(table, auth));
@@ -658,3 +730,5 @@ public class StreamAuthOwnershipTests
 
 }
 #endif
+
+#pragma warning restore CS0618

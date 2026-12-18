@@ -8,8 +8,10 @@ namespace Databricks.Zerobus;
 /// </param>
 /// <param name="DescriptorProto">
 /// Protocol buffer descriptor (required for <see cref="RecordType.Proto"/> streams, null for JSON).
-/// This should be a serialized <c>DescriptorProto</c>.
+/// This should be a non-empty serialized <c>DescriptorProto</c> for protobuf streams.
+/// JSON streams reject a descriptor. The caller must not change the memory during stream creation.
+/// A null <c>byte[]</c> converts to empty memory, not a null descriptor; pass null explicitly.
 /// </param>
 public sealed record TableProperties(
     string TableName,
-    byte[]? DescriptorProto = null);
+    ReadOnlyMemory<byte>? DescriptorProto = null);

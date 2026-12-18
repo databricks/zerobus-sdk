@@ -400,7 +400,7 @@ internal static class NativeInterop
     public static unsafe Task<IntPtr> SdkCreateStreamWithHeadersProviderAsync(
         IntPtr sdkPtr,
         string tableName,
-        byte[] descriptorProto,
+        ReadOnlySpan<byte> descriptorProto,
         HeadersProviderCallback headersCallback,
         IntPtr userData,
         HeadersProviderFreeCallback? freeUserData,

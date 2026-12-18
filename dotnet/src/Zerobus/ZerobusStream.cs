@@ -30,6 +30,7 @@ namespace Databricks.Zerobus;
 /// and performs a graceful close, enabling <c>await using</c> for streams.
 /// </para>
 /// </remarks>
+[Obsolete("Use JsonZerobusStream or ProtoZerobusStream. This type will be removed in 2.0.0.")]
 public sealed class ZerobusStream : IDisposable, IAsyncDisposable
 {
     private IntPtr _ptr;

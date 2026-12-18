@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // Exercise legacy untyped stream APIs.
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.Tests;
@@ -27,12 +28,11 @@ public class AsyncContractTests
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         var auth = StreamAuth.OAuth("id", "secret");
         var provider = new Provider();
-#pragma warning disable ZEROBUS0001
         Task Call() => (kind, format) switch
         {
             ("auth", "untyped") => sdk.CreateStreamAsync(null!, auth),
             ("auth", "json") => sdk.CreateJsonStreamAsync(null!, auth),
-            ("auth", "proto") => sdk.CreateProtoStreamAsync(null!, [1], auth),
+            ("auth", "proto") => sdk.CreateProtoStreamAsync(null!, auth),
             ("oauth", "untyped") => sdk.CreateStreamAsync(null!, "id", "secret"),
             ("oauth", "json") => sdk.CreateJsonStreamAsync(null!, "id", "secret"),
             ("oauth", "proto") => sdk.CreateProtoStreamAsync(null!, [1], "id", "secret"),
@@ -41,11 +41,10 @@ public class AsyncContractTests
             ("headers", "proto") => sdk.CreateProtoStreamWithHeadersProviderAsync(null!, [1], provider),
             ("pat", "untyped") => sdk.CreateStreamWithPersonalAccessTokenAsync(null!, "token"),
             ("pat", "json") => sdk.CreateJsonStreamWithPersonalAccessTokenAsync(null!, "token"),
-            ("pat", "proto") => sdk.CreateProtoStreamWithPersonalAccessTokenAsync(null!, [1], "token"),
+            ("pat", "proto") => sdk.CreateProtoStreamWithPersonalAccessTokenAsync(null!, "token"),
             _ => throw new InvalidOperationException(),
         };
-#pragma warning restore ZEROBUS0001
-        var parameter = format == "untyped" ? "tableProperties" : "tableName";
+        var parameter = format == "untyped" || kind is "auth" or "pat" ? "tableProperties" : "tableName";
         var ex = Assert.Throws<ArgumentNullException>(() => _ = Call());
         Assert.That(ex!.Message, Is.EqualTo($"Value cannot be null. (Parameter '{parameter}')"));
     }
@@ -56,9 +55,8 @@ public class AsyncContractTests
     public void CreateAsync_UntypedLegacyJsonWithDescriptor_ThrowsAtCall(string kind)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
-        var tableProperties = new TableProperties("table", [1]);
+        var tableProperties = new TableProperties("table", new byte[] { 1 });
         var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
-#pragma warning disable ZEROBUS0001
         Task Call() => kind switch
         {
             "oauth" => sdk.CreateStreamAsync(tableProperties, "id", "secret", options),
@@ -66,7 +64,6 @@ public class AsyncContractTests
             "pat" => sdk.CreateStreamWithPersonalAccessTokenAsync(tableProperties, "token", options),
             _ => throw new InvalidOperationException(),
         };
-#pragma warning restore ZEROBUS0001
 
         var ex = Assert.Throws<ArgumentException>(() => _ = Call());
         Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
@@ -80,16 +77,14 @@ public class AsyncContractTests
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
         var auth = StreamAuth.OAuth("id", "secret");
-#pragma warning disable ZEROBUS0001
         Task Call() => kind switch
         {
-            "auth" => sdk.CreateProtoStreamAsync("table", [], auth),
+            "auth" => sdk.CreateProtoStreamAsync(new TableProperties("table", new byte[] { }), auth),
             "oauth" => sdk.CreateProtoStreamAsync("table", [], "id", "secret"),
             "headers" => sdk.CreateProtoStreamWithHeadersProviderAsync("table", [], new Provider()),
-            "pat" => sdk.CreateProtoStreamWithPersonalAccessTokenAsync("table", [], "token"),
+            "pat" => sdk.CreateProtoStreamWithPersonalAccessTokenAsync(new TableProperties("table", new byte[] { }), "token"),
             _ => throw new InvalidOperationException(),
         };
-#pragma warning restore ZEROBUS0001
         var ex = Assert.Throws<ArgumentException>(() => _ = Call());
         Assert.That(ex!.Message, Is.EqualTo("DescriptorProto must be null for JSON streams or a non-empty serialized DescriptorProto for protobuf streams. (Parameter 'tableProperties')"));
     }
@@ -109,15 +104,14 @@ public class AsyncContractTests
             RecoveryTimeout = TimeSpan.FromTicks(-1),
         };
         var table = new TableProperties("table");
-#pragma warning disable ZEROBUS0001
         object Call() => (kind, format, useAsync) switch
         {
             ("auth", "untyped", false) => sdk.CreateStream(table, auth, options),
             ("auth", "untyped", true) => sdk.CreateStreamAsync(table, auth, options),
-            ("auth", "json", false) => sdk.CreateJsonStream("table", auth, options),
-            ("auth", "json", true) => sdk.CreateJsonStreamAsync("table", auth, options),
-            ("auth", "proto", false) => sdk.CreateProtoStream("table", [1], auth, options),
-            ("auth", "proto", true) => sdk.CreateProtoStreamAsync("table", [1], auth, options),
+            ("auth", "json", false) => sdk.CreateJsonStream(new TableProperties("table"), auth, options),
+            ("auth", "json", true) => sdk.CreateJsonStreamAsync(new TableProperties("table"), auth, options),
+            ("auth", "proto", false) => sdk.CreateProtoStream(new TableProperties("table", new byte[] { 1 }), auth, options),
+            ("auth", "proto", true) => sdk.CreateProtoStreamAsync(new TableProperties("table", new byte[] { 1 }), auth, options),
             ("oauth", "untyped", false) => sdk.CreateStream(table, "id", "secret", options),
             ("oauth", "untyped", true) => sdk.CreateStreamAsync(table, "id", "secret", options),
             ("oauth", "json", false) => sdk.CreateJsonStream("table", "id", "secret", options),
@@ -132,13 +126,12 @@ public class AsyncContractTests
             ("headers", "proto", true) => sdk.CreateProtoStreamWithHeadersProviderAsync("table", [1], provider, options),
             ("pat", "untyped", false) => sdk.CreateStreamWithPersonalAccessToken(table, "token", options),
             ("pat", "untyped", true) => sdk.CreateStreamWithPersonalAccessTokenAsync(table, "token", options),
-            ("pat", "json", false) => sdk.CreateJsonStreamWithPersonalAccessToken("table", "token", options),
-            ("pat", "json", true) => sdk.CreateJsonStreamWithPersonalAccessTokenAsync("table", "token", options),
-            ("pat", "proto", false) => sdk.CreateProtoStreamWithPersonalAccessToken("table", [1], "token", options),
-            ("pat", "proto", true) => sdk.CreateProtoStreamWithPersonalAccessTokenAsync("table", [1], "token", options),
+            ("pat", "json", false) => sdk.CreateJsonStreamWithPersonalAccessToken(new TableProperties("table"), "token", options),
+            ("pat", "json", true) => sdk.CreateJsonStreamWithPersonalAccessTokenAsync(new TableProperties("table"), "token", options),
+            ("pat", "proto", false) => sdk.CreateProtoStreamWithPersonalAccessToken(new TableProperties("table", new byte[] { 1 }), "token", options),
+            ("pat", "proto", true) => sdk.CreateProtoStreamWithPersonalAccessTokenAsync(new TableProperties("table", new byte[] { 1 }), "token", options),
             _ => throw new InvalidOperationException(),
         };
-#pragma warning restore ZEROBUS0001
         var ex = Assert.Throws<ArgumentOutOfRangeException>(() => _ = Call());
         Assert.That(ex!.Message, Is.EqualTo(
             $"RecoveryTimeout must be non-negative. (Parameter 'options'){Environment.NewLine}Actual value was {TimeSpan.FromTicks(-1)}."));
@@ -148,7 +141,7 @@ public class AsyncContractTests
     public void CreateAsync_NativeSchedulingFailure_ReturnsFaultedTask()
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
-        var task = sdk.CreateJsonStreamAsync("table", StreamAuth.OAuth("id", "secret"));
+        var task = sdk.CreateJsonStreamAsync(new TableProperties("table"), StreamAuth.OAuth("id", "secret"));
         var ex = Assert.ThrowsAsync<ZerobusException>(async () => await task);
         Assert.That(ex!.RawMessage, Is.EqualTo("SDK pointer is null"));
         Assert.That(ex.IsRetryable, Is.False);
@@ -297,12 +290,11 @@ public class AsyncContractTests
         var provider = new Provider();
         using var cts = new CancellationTokenSource();
         cts.Cancel();
-#pragma warning disable ZEROBUS0001
         Task Call() => (kind, format) switch
         {
             ("auth", "untyped") => sdk.CreateStreamAsync(null!, auth, null, cts.Token),
             ("auth", "json") => sdk.CreateJsonStreamAsync(null!, auth, null, cts.Token),
-            ("auth", "proto") => sdk.CreateProtoStreamAsync(null!, [1], auth, null, cts.Token),
+            ("auth", "proto") => sdk.CreateProtoStreamAsync(null!, auth, null, cts.Token),
             ("oauth", "untyped") => sdk.CreateStreamAsync(null!, "id", "secret", null, cts.Token),
             ("oauth", "json") => sdk.CreateJsonStreamAsync(null!, "id", "secret", null, cts.Token),
             ("oauth", "proto") => sdk.CreateProtoStreamAsync(null!, [1], "id", "secret", null, cts.Token),
@@ -311,11 +303,10 @@ public class AsyncContractTests
             ("headers", "proto") => sdk.CreateProtoStreamWithHeadersProviderAsync(null!, [1], provider, null, cts.Token),
             ("pat", "untyped") => sdk.CreateStreamWithPersonalAccessTokenAsync(null!, "token", null, cts.Token),
             ("pat", "json") => sdk.CreateJsonStreamWithPersonalAccessTokenAsync(null!, "token", null, cts.Token),
-            ("pat", "proto") => sdk.CreateProtoStreamWithPersonalAccessTokenAsync(null!, [1], "token", null, cts.Token),
+            ("pat", "proto") => sdk.CreateProtoStreamWithPersonalAccessTokenAsync(null!, "token", null, cts.Token),
             _ => throw new InvalidOperationException(),
         };
-#pragma warning restore ZEROBUS0001
-        var parameter = format == "untyped" ? "tableProperties" : "tableName";
+        var parameter = format == "untyped" || kind is "auth" or "pat" ? "tableProperties" : "tableName";
         var ex = Assert.Throws<ArgumentNullException>(() => _ = Call());
         Assert.That(ex!.Message, Is.EqualTo($"Value cannot be null. (Parameter '{parameter}')"));
     }
@@ -327,11 +318,10 @@ public class AsyncContractTests
     public void CreateAsync_PreCanceledToken_ValidatesThenCancelsWithoutNativeWork(string kind)
     {
         using var sdk = new ZerobusSdk(IntPtr.Zero);
-        var tableProperties = new TableProperties("table", [1]);
+        var tableProperties = new TableProperties("table", new byte[] { 1 });
         var jsonOptions = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
         using var cts = new CancellationTokenSource();
         cts.Cancel();
-#pragma warning disable ZEROBUS0001
         Task Call(StreamConfigurationOptions? options) => kind switch
         {
             "auth" => sdk.CreateStreamAsync(tableProperties, StreamAuth.OAuth("id", "secret"), options, cts.Token),
@@ -340,7 +330,6 @@ public class AsyncContractTests
             "pat" => sdk.CreateStreamWithPersonalAccessTokenAsync(tableProperties, "token", options, cts.Token),
             _ => throw new InvalidOperationException(),
         };
-#pragma warning restore ZEROBUS0001
         var ex = Assert.Throws<ArgumentException>(() => _ = Call(jsonOptions));
         Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
         Assert.That(Call(null).IsCanceled, Is.True);
@@ -455,3 +444,5 @@ public class AsyncContractTests
     }
 
 }
+
+#pragma warning restore CS0618

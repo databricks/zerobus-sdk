@@ -4,6 +4,15 @@
 
 ### Breaking Changes
 
+- `TableProperties.DescriptorProto` is now `ReadOnlyMemory<byte>?`, not `byte[]?`.
+  Migration: a `byte[]` converts when passed to the constructor. Code that reads
+  an array must use `DescriptorProto.Value.ToArray()` or use `.Value.Span` without
+  a copy. Give collection expressions an explicit array type, for example
+  `new byte[] { 1, 2 }`. A null `byte[]?` converts to empty memory, not null.
+  For an optional array, use
+  `descriptor == null ? null : new ReadOnlyMemory<byte>(descriptor)`. Empty
+  memory is rejected during stream creation.
+
 - On a 32-bit process, stream creation rejects `MaxInflightRequests` above
   4,294,967,295. Before, stream creation failed with a non-retryable
   `ZerobusException`; now `ArgumentOutOfRangeException` is thrown at the call.
@@ -94,9 +103,11 @@
   `StreamAuth.Headers(provider)`. A value is immutable and reusable, and its
   `ToString()` hides the client secret.
 - Added `ZerobusSdk.CreateStream`, `CreateJsonStream` and `CreateProtoStream`
-  overloads, and their `Async` versions, that take a `StreamAuth`. A call that
-  passes `null` for both the client ID and the secret now selects the
-  `StreamAuth` overload, so its `ArgumentNullException` names `auth`.
+  overloads, and their `Async` versions, that take `TableProperties` and a
+  `StreamAuth`. JSON rejects a descriptor; protobuf requires a non-empty
+  descriptor. A `CreateStream` call that passes `null` for both the client ID
+  and the secret now selects the `StreamAuth` overload, so its
+  `ArgumentNullException` names `auth`.
 - Added `StreamAuth.PersonalAccessToken(token)` (Private Preview) for
   personal access token authentication. The NuGet native library is built with
   the `pat-auth` feature.
@@ -129,7 +140,8 @@
 - Added personal access token (PAT) authentication (Private Preview). PAT
   authentication for Zerobus requires server-side enablement. Pass a Databricks
   PAT created with the `zerobus` API scope to the new `*WithPersonalAccessToken`
-  stream factories. The token is sent as a bearer token and cannot be refreshed,
+  stream factories, passing `TableProperties` for the target table and descriptor.
+  The token is sent as a bearer token and cannot be refreshed,
   so an expired or revoked token fails stream creation or recovery with a non-retryable
   `ZerobusException`. Uses the FFI's new `zerobus_sdk_create_stream_with_pat` and
   `zerobus_sdk_create_stream_with_pat_async` entry points. See the new
@@ -197,21 +209,30 @@
   `ulong.MaxValue` for no timeout, use `TimeSpan.MaxValue`, because
   `TimeSpan.FromMilliseconds` throws `OverflowException` for it.
 
+- `ZerobusStream`, the untyped `CreateStream` and PAT create functions, and the
+  untyped `RecreateStream` overloads, including async variants, are deprecated.
+  Use `JsonZerobusStream` or `ProtoZerobusStream`, the matching typed create,
+  and the typed recreate overload. They will be removed in 2.0.0.
+
 - Deprecated the OAuth client-credentials and `WithHeadersProvider` create
   functions and their async versions. Use the `StreamAuth` creates instead; the
   old functions will be removed in 2.0.0. The `[Obsolete]` attribute raises compiler
   warning ZEROBUS0001. Builds that treat warnings as errors must migrate or suppress the
   warning for these calls.
-  Migration: Keep the same stream type and options. For OAuth, keep the create
-  call and replace `clientId, clientSecret` with `StreamAuth.OAuth(clientId, clientSecret)`.
-  For headers, use the matching create without `WithHeadersProvider` and replace
-  `provider` with `StreamAuth.Headers(provider)`. Keep the `Async` suffix for async
+  Migration: Keep the same record format and options. For OAuth, use the typed
+  JSON or protobuf create and replace
+  `clientId, clientSecret` with `StreamAuth.OAuth(clientId, clientSecret)`. Pass
+  `new TableProperties(tableName)` for JSON or
+  `new TableProperties(tableName, descriptorProto)` for protobuf.
+  For headers, use the typed JSON or protobuf create without `WithHeadersProvider`.
+  Pass `TableProperties` in the same way and replace `provider` with
+  `StreamAuth.Headers(provider)`. Keep the `Async` suffix for async
   calls. For example, with an existing `sdk`, `options`, credentials, and collection
   of JSON `records`:
 
   ```csharp
   using var stream = sdk.CreateJsonStream(
-      "catalog.schema.table", StreamAuth.OAuth(clientId, clientSecret), options);
+      new TableProperties("catalog.schema.table"), StreamAuth.OAuth(clientId, clientSecret), options);
   foreach (var record in records)
   {
       stream.IngestRecord(record);
@@ -350,7 +371,8 @@
   `ZerobusException.GrpcCode` (`int?`).
 - Added `StreamAuth`, with `OAuth(clientId, clientSecret)` and
   `Headers(provider)`, and the `ZerobusSdk.CreateStream`, `CreateJsonStream`,
-  and `CreateProtoStream` overloads and their `Async` versions that take it.
+  and `CreateProtoStream` overloads and their `Async` versions that take it. Typed
+  creates take `TableProperties`, including the descriptor for protobuf.
 - Added `StreamAuth.PersonalAccessToken(token)` (Private Preview),
   `StreamAuth.Federated(idpTokenSupplier)`, and
   `StreamAuth.Federated(idpTokenSupplier, clientId)`.
