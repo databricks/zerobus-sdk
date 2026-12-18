@@ -224,6 +224,18 @@ const UNRETRIABLE_STATUS_CODES: &[GrpcCode] = &[
 ];
 
 impl ZerobusError {
+    /// Returns the gRPC status that this error keeps, or `None`. A `None` does
+    /// not prove the error was local: some variants, such as `InvalidArgument`
+    /// and `InvalidSchema`, are built from a status and keep no copy of it.
+    pub fn grpc_status(&self) -> Option<&GrpcStatus> {
+        match self {
+            ZerobusError::CreateStreamError(status)
+            | ZerobusError::StreamClosedError(status)
+            | ZerobusError::UnaryIngestError(status) => Some(status),
+            _ => None,
+        }
+    }
+
     /// The delay the server asked for before a retry: the `RetryInfo` of a
     /// `ResourceExhausted` status, or the `Retry-After` header of a token
     /// endpoint 408/429 response (see
