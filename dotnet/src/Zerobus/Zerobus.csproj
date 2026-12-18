@@ -16,6 +16,9 @@
     <RepositoryType>git</RepositoryType>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- LibraryImport passes the C-compatible mirrors directly, including one-byte bool fields. -->
+    <DisableRuntimeMarshalling>true</DisableRuntimeMarshalling>
+    <IsAotCompatible>true</IsAotCompatible>
     <PackageReadmeFile>README.md</PackageReadmeFile>
 
     <!-- Set to true to skip the automatic Rust build (e.g. in CI when libs are pre-built) -->
@@ -40,6 +43,12 @@
   </ItemGroup>
   
   <ItemGroup>
+    <!-- IsAotCompatible adds implicit analyzer dependencies. Keep their versions
+         stable for locked restores across .NET SDK patch releases. -->
+    <KnownILLinkPack Update="Microsoft.NET.ILLink.Tasks">
+      <ILLinkPackVersion Condition="'%(TargetFramework)' == 'net8.0'">8.0.34</ILLinkPackVersion>
+      <ILLinkPackVersion Condition="'%(TargetFramework)' == 'net10.0'">10.0.16</ILLinkPackVersion>
+    </KnownILLinkPack>
     <PackageReference Include="Apache.Arrow" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="All" />

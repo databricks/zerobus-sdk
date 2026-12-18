@@ -2,6 +2,7 @@
 // This is the .NET equivalent of ffi.go in the Go SDK.
 
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Databricks.Zerobus.Native;
@@ -354,59 +355,68 @@ internal static partial class NativeMethods
 
     // --- SDK lifecycle ---
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_free")]
-    public static extern void SdkFree(IntPtr sdk);
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_free")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void SdkFree(IntPtr sdk);
 
     // --- Stream creation ---
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream_with_auth")]
-    public static extern unsafe IntPtr SdkCreateStreamWithAuth(
-        IntPtr sdk, [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_create_stream_with_auth", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial IntPtr SdkCreateStreamWithAuth(
+        IntPtr sdk, string tableName,
         byte* descriptorProtoBytes, nuint descriptorProtoLen, ref CStreamAuth auth,
         ref CStreamConfigurationOptions options, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_stream_with_auth_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_create_stream_with_auth_async", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern unsafe bool SdkCreateStreamWithAuthAsync(
-        IntPtr sdk, [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
+    public static unsafe partial bool SdkCreateStreamWithAuthAsync(
+        IntPtr sdk, string tableName,
         byte* descriptorProtoBytes, nuint descriptorProtoLen, ref CStreamAuth auth,
         ref CStreamConfigurationOptions options, CreateStreamAsyncCallback callback,
         IntPtr callbackUserData, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_stream")]
-    public static extern IntPtr SdkRecreateStream(
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_recreate_stream")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr SdkRecreateStream(
         IntPtr sdk,
         IntPtr stream,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_stream_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_recreate_stream_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern bool SdkRecreateStreamAsync(
+    public static partial bool SdkRecreateStreamAsync(
         IntPtr sdk,
         IntPtr stream,
         CreateStreamAsyncCallback callback,
         IntPtr userData,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_is_closed")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_is_closed")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern bool StreamIsClosed(IntPtr stream);
+    public static partial bool StreamIsClosed(IntPtr stream);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_free")]
-    public static extern void StreamFree(IntPtr stream);
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_free")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void StreamFree(IntPtr stream);
 
     // --- Record ingestion ---
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_ingest_proto_record")]
-    public static extern unsafe long StreamIngestProtoRecord(
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_ingest_proto_record")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial long StreamIngestProtoRecord(
         IntPtr stream,
         byte* data,
         nuint dataLen,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_ingest_proto_record_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_ingest_proto_record_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern unsafe bool StreamIngestProtoRecordAsync(
+    public static unsafe partial bool StreamIngestProtoRecordAsync(
         IntPtr stream,
         byte* data,
         nuint dataLen,
@@ -414,32 +424,36 @@ internal static partial class NativeMethods
         IntPtr userData,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_ingest_json_record")]
-    public static extern long StreamIngestJsonRecord(
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_ingest_json_record", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial long StreamIngestJsonRecord(
         IntPtr stream,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string jsonData,
+        string jsonData,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_ingest_json_record_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_ingest_json_record_async", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern bool StreamIngestJsonRecordAsync(
+    public static partial bool StreamIngestJsonRecordAsync(
         IntPtr stream,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string jsonData,
+        string jsonData,
         OffsetAsyncCallback callback,
         IntPtr userData,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_ingest_proto_records")]
-    public static extern unsafe long StreamIngestProtoRecords(
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_ingest_proto_records")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial long StreamIngestProtoRecords(
         IntPtr stream,
         byte** records,
         nuint* recordLens,
         nuint numRecords,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_ingest_proto_records_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_ingest_proto_records_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern unsafe bool StreamIngestProtoRecordsAsync(
+    public static unsafe partial bool StreamIngestProtoRecordsAsync(
         IntPtr stream,
         byte** records,
         nuint* recordLens,
@@ -448,16 +462,18 @@ internal static partial class NativeMethods
         IntPtr userData,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_ingest_json_records")]
-    public static extern unsafe long StreamIngestJsonRecords(
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_ingest_json_records")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial long StreamIngestJsonRecords(
         IntPtr stream,
         byte** jsonRecords,
         nuint numRecords,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_ingest_json_records_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_ingest_json_records_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern unsafe bool StreamIngestJsonRecordsAsync(
+    public static unsafe partial bool StreamIngestJsonRecordsAsync(
         IntPtr stream,
         byte** jsonRecords,
         nuint numRecords,
@@ -467,37 +483,41 @@ internal static partial class NativeMethods
 
     // --- Avro record format (Beta); exported only by an FFI built with the `avro` feature ---
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_avro_stream_with_auth")]
-    public static extern IntPtr SdkCreateAvroStreamWithAuth(
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_create_avro_stream_with_auth", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr SdkCreateAvroStreamWithAuth(
         IntPtr sdk,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string avroSchemaJson,
+        string tableName,
+        string avroSchemaJson,
         ref CStreamAuth auth,
         ref CStreamConfigurationOptions options,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_avro_stream_with_auth_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_create_avro_stream_with_auth_async", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern bool SdkCreateAvroStreamWithAuthAsync(
+    public static partial bool SdkCreateAvroStreamWithAuthAsync(
         IntPtr sdk,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string avroSchemaJson,
+        string tableName,
+        string avroSchemaJson,
         ref CStreamAuth auth,
         ref CStreamConfigurationOptions options,
         CreateStreamAsyncCallback callback,
         IntPtr userData,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_ingest_avro_record")]
-    public static extern unsafe long StreamIngestAvroRecord(
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_ingest_avro_record")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial long StreamIngestAvroRecord(
         IntPtr stream,
         byte* data,
         nuint dataLen,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_ingest_avro_record_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_ingest_avro_record_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern unsafe bool StreamIngestAvroRecordAsync(
+    public static unsafe partial bool StreamIngestAvroRecordAsync(
         IntPtr stream,
         byte* data,
         nuint dataLen,
@@ -505,17 +525,19 @@ internal static partial class NativeMethods
         IntPtr userData,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_ingest_avro_records")]
-    public static extern unsafe long StreamIngestAvroRecords(
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_ingest_avro_records")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial long StreamIngestAvroRecords(
         IntPtr stream,
         byte** records,
         nuint* recordLens,
         nuint numRecords,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_ingest_avro_records_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_ingest_avro_records_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern unsafe bool StreamIngestAvroRecordsAsync(
+    public static unsafe partial bool StreamIngestAvroRecordsAsync(
         IntPtr stream,
         byte** records,
         nuint* recordLens,
@@ -526,57 +548,66 @@ internal static partial class NativeMethods
 
     // --- Acknowledgment / flush ---
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_wait_for_offset")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_wait_for_offset")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern bool StreamWaitForOffset(
+    public static partial bool StreamWaitForOffset(
         IntPtr stream,
         long offset,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_wait_for_offset_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_wait_for_offset_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern bool StreamWaitForOffsetAsync(
+    public static partial bool StreamWaitForOffsetAsync(
         IntPtr stream,
         long offset,
         BoolAsyncCallback callback,
         IntPtr userData,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_flush")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_flush")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern bool StreamFlush(IntPtr stream, ref CResult result);
+    public static partial bool StreamFlush(IntPtr stream, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_flush_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_flush_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern bool StreamFlushAsync(
+    public static partial bool StreamFlushAsync(
         IntPtr stream,
         BoolAsyncCallback callback,
         IntPtr userData,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_get_unacked_records")]
-    public static extern CRecordArray StreamGetUnackedRecords(IntPtr stream, ref CResult result);
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_get_unacked_records")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial CRecordArray StreamGetUnackedRecords(IntPtr stream, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_get_unacked_records_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_get_unacked_records_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern bool StreamGetUnackedRecordsAsync(
+    public static partial bool StreamGetUnackedRecordsAsync(
         IntPtr stream,
         RecordArrayAsyncCallback callback,
         IntPtr userData,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_free_record_array")]
-    public static extern void FreeRecordArray(CRecordArray array);
+    [LibraryImport(LibName, EntryPoint = "zerobus_free_record_array")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void FreeRecordArray(CRecordArray array);
 
     // --- Stream close ---
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_close")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_close")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern bool StreamClose(IntPtr stream, ref CResult result);
+    public static partial bool StreamClose(IntPtr stream, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_stream_close_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_stream_close_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern bool StreamCloseAsync(
+    public static partial bool StreamCloseAsync(
         IntPtr stream,
         BoolAsyncCallback callback,
         IntPtr userData,
@@ -584,99 +615,118 @@ internal static partial class NativeMethods
 
     // --- Memory management ---
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_free_error_message")]
-    public static extern void FreeErrorMessage(IntPtr message);
+    [LibraryImport(LibName, EntryPoint = "zerobus_free_error_message")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void FreeErrorMessage(IntPtr message);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_alloc_header_array")]
-    public static extern IntPtr AllocHeaderArray(nuint count);
+    [LibraryImport(LibName, EntryPoint = "zerobus_alloc_header_array")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr AllocHeaderArray(nuint count);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_alloc_cstring")]
-    public static extern unsafe IntPtr AllocCString(byte* data, nuint len);
+    [LibraryImport(LibName, EntryPoint = "zerobus_alloc_cstring")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial IntPtr AllocCString(byte* data, nuint len);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_alloc_retryable_error_message")]
-    public static extern unsafe IntPtr AllocRetryableErrorMessage(byte* data, nuint len);
+    [LibraryImport(LibName, EntryPoint = "zerobus_alloc_retryable_error_message")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static unsafe partial IntPtr AllocRetryableErrorMessage(byte* data, nuint len);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_free_headers")]
-    public static extern void FreeHeaders(ref CHeaders headers);
+    [LibraryImport(LibName, EntryPoint = "zerobus_free_headers")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void FreeHeaders(ref CHeaders headers);
 
     // --- Configuration ---
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_get_default_config")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_get_default_config")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern bool GetDefaultConfig(ref CStreamConfigurationOptions options);
+    public static partial bool GetDefaultConfig(ref CStreamConfigurationOptions options);
 
     // --- SDK builder ---
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_new")]
-    public static extern IntPtr SdkBuilderNew();
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_builder_new")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr SdkBuilderNew();
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_endpoint")]
-    public static extern void SdkBuilderEndpoint(
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_builder_endpoint", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void SdkBuilderEndpoint(
         IntPtr builder,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string value);
+        string value);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_unity_catalog_url")]
-    public static extern void SdkBuilderUnityCatalogUrl(
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_builder_unity_catalog_url", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void SdkBuilderUnityCatalogUrl(
         IntPtr builder,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string value);
+        string value);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_sdk_identifier")]
-    public static extern void SdkBuilderSdkIdentifier(
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_builder_sdk_identifier", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void SdkBuilderSdkIdentifier(
         IntPtr builder,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string value);
+        string value);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_application_name")]
-    public static extern void SdkBuilderApplicationName(
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_builder_application_name", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void SdkBuilderApplicationName(
         IntPtr builder,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string value);
+        string value);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_connection_per_stream")]
-    public static extern void SdkBuilderConnectionPerStream(
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_builder_connection_per_stream")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void SdkBuilderConnectionPerStream(
         IntPtr builder,
         [MarshalAs(UnmanagedType.I1)] bool enabled);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_disable_tls")]
-    public static extern void SdkBuilderDisableTls(IntPtr builder);
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_builder_disable_tls")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void SdkBuilderDisableTls(IntPtr builder);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_build")]
-    public static extern IntPtr SdkBuilderBuild(IntPtr builder, ref CResult result);
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_builder_build")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial IntPtr SdkBuilderBuild(IntPtr builder, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_builder_free")]
-    public static extern void SdkBuilderFree(IntPtr builder);
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_builder_free")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void SdkBuilderFree(IntPtr builder);
 
     [LibraryImport(LibName, EntryPoint = "zerobus_sdk_builder_token_cache_enabled")]
-    [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void SdkBuilderTokenCacheEnabled(IntPtr builder, [MarshalAs(UnmanagedType.U1)] bool enabled);
 
     [LibraryImport(LibName, EntryPoint = "zerobus_sdk_builder_token_refresh_buffer_ms")]
-    [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void SdkBuilderTokenRefreshBufferMs(IntPtr builder, ulong bufferMs);
 
     // --- OAuth token ---
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_get_token")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_get_token", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    public static extern bool GetToken(
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string workspaceUrl,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string clientId,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string clientSecret,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string workspaceId,
+    public static partial bool GetToken(
+        string workspaceUrl,
+        string tableName,
+        string clientId,
+        string clientSecret,
+        string workspaceId,
         ref CZerobusToken token,
         ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_free_token")]
-    public static extern void FreeToken(ref CZerobusToken token);
+    [LibraryImport(LibName, EntryPoint = "zerobus_free_token")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void FreeToken(ref CZerobusToken token);
 
     // --- Library version and ABI ---
 
     [LibraryImport(LibName, EntryPoint = "zerobus_ffi_features")]
-    [UnmanagedCallConv(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial ulong FfiFeatures();
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_ffi_abi_version")]
-    internal static extern uint FfiAbiVersion();
+    [LibraryImport(LibName, EntryPoint = "zerobus_ffi_abi_version")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial uint FfiAbiVersion();
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_ffi_struct_size")]
-    internal static extern nuint FfiStructSize(int kind);
+    [LibraryImport(LibName, EntryPoint = "zerobus_ffi_struct_size")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial nuint FfiStructSize(int kind);
 }

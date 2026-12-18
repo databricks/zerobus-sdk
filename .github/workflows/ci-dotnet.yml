@@ -93,6 +93,10 @@ jobs:
           dotnet pack src/Zerobus/Zerobus.csproj -c Release -o ./packages -p:SkipNativeBuild=true
           bash scripts/test-package.sh
 
+      - name: Publish and run a trimmed Native AOT package consumer
+        if: matrix.os == 'linux-ubuntu-latest'
+        run: bash scripts/test-package.sh --aot
+
       - name: Verify compatibility with the default FFI build
         if: matrix.os == 'linux-ubuntu-latest'
         env:

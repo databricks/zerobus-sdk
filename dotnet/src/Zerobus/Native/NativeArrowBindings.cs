@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Databricks.Zerobus.Native;
@@ -38,89 +39,109 @@ internal delegate void ArrowBatchArrayAsyncCallback(CArrowBatchArray batches, In
 
 internal static partial class NativeMethods
 {
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_arrow_stream_with_auth")]
-    internal static extern unsafe IntPtr SdkCreateArrowStreamWithAuth(IntPtr sdk,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName, byte* schema, nuint schemaLen,
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_create_arrow_stream_with_auth", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static unsafe partial IntPtr SdkCreateArrowStreamWithAuth(IntPtr sdk,
+        string tableName, byte* schema, nuint schemaLen,
         ref CStreamAuth auth, ref CArrowStreamConfigurationOptions options, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_create_arrow_stream_with_auth_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_create_arrow_stream_with_auth_async", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    internal static extern unsafe bool SdkCreateArrowStreamWithAuthAsync(IntPtr sdk,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string tableName, byte* schema, nuint schemaLen,
+    internal static unsafe partial bool SdkCreateArrowStreamWithAuthAsync(IntPtr sdk,
+        string tableName, byte* schema, nuint schemaLen,
         ref CStreamAuth auth, ref CArrowStreamConfigurationOptions options,
         CreateArrowStreamAsyncCallback callback, IntPtr userData, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_arrow_stream")]
-    internal static extern IntPtr SdkRecreateArrowStream(IntPtr sdk, IntPtr stream, ref CResult result);
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_recreate_arrow_stream")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial IntPtr SdkRecreateArrowStream(IntPtr sdk, IntPtr stream, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_sdk_recreate_arrow_stream_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_sdk_recreate_arrow_stream_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    internal static extern bool SdkRecreateArrowStreamAsync(IntPtr sdk, IntPtr stream,
+    internal static partial bool SdkRecreateArrowStreamAsync(IntPtr sdk, IntPtr stream,
         CreateArrowStreamAsyncCallback callback, IntPtr userData, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_free")]
-    internal static extern void ArrowStreamFree(IntPtr stream);
+    [LibraryImport(LibName, EntryPoint = "zerobus_arrow_stream_free")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void ArrowStreamFree(IntPtr stream);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_ingest_batch")]
-    internal static extern unsafe long ArrowStreamIngestBatch(IntPtr stream, byte* bytes, nuint len, ref CResult result);
+    [LibraryImport(LibName, EntryPoint = "zerobus_arrow_stream_ingest_batch")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static unsafe partial long ArrowStreamIngestBatch(IntPtr stream, byte* bytes, nuint len, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_ingest_batch_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_arrow_stream_ingest_batch_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    internal static extern unsafe bool ArrowStreamIngestBatchAsync(IntPtr stream, byte* bytes, nuint len,
+    internal static unsafe partial bool ArrowStreamIngestBatchAsync(IntPtr stream, byte* bytes, nuint len,
         OffsetAsyncCallback callback, IntPtr userData, ref CResult result);
 
     // The FFI consumes the ArrowArray and ArrowSchema contents, not their struct allocations.
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_ingest_c_data")]
-    internal static extern long ArrowStreamIngestCData(IntPtr stream, IntPtr array, IntPtr schema, ref CResult result);
+    [LibraryImport(LibName, EntryPoint = "zerobus_arrow_stream_ingest_c_data")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial long ArrowStreamIngestCData(IntPtr stream, IntPtr array, IntPtr schema, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_ingest_c_data_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_arrow_stream_ingest_c_data_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    internal static extern bool ArrowStreamIngestCDataAsync(IntPtr stream, IntPtr array, IntPtr schema,
+    internal static partial bool ArrowStreamIngestCDataAsync(IntPtr stream, IntPtr array, IntPtr schema,
         OffsetAsyncCallback callback, IntPtr userData, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_wait_for_offset")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_arrow_stream_wait_for_offset")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    internal static extern bool ArrowStreamWaitForOffset(IntPtr stream, long offset, ref CResult result);
+    internal static partial bool ArrowStreamWaitForOffset(IntPtr stream, long offset, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_wait_for_offset_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_arrow_stream_wait_for_offset_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    internal static extern bool ArrowStreamWaitForOffsetAsync(IntPtr stream, long offset,
+    internal static partial bool ArrowStreamWaitForOffsetAsync(IntPtr stream, long offset,
         BoolAsyncCallback callback, IntPtr userData, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_flush")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_arrow_stream_flush")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    internal static extern bool ArrowStreamFlush(IntPtr stream, ref CResult result);
+    internal static partial bool ArrowStreamFlush(IntPtr stream, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_flush_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_arrow_stream_flush_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    internal static extern bool ArrowStreamFlushAsync(IntPtr stream,
+    internal static partial bool ArrowStreamFlushAsync(IntPtr stream,
         BoolAsyncCallback callback, IntPtr userData, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_close")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_arrow_stream_close")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    internal static extern bool ArrowStreamClose(IntPtr stream, ref CResult result);
+    internal static partial bool ArrowStreamClose(IntPtr stream, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_close_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_arrow_stream_close_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    internal static extern bool ArrowStreamCloseAsync(IntPtr stream,
+    internal static partial bool ArrowStreamCloseAsync(IntPtr stream,
         BoolAsyncCallback callback, IntPtr userData, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_get_unacked_batches")]
-    internal static extern CArrowBatchArray ArrowStreamGetUnackedBatches(IntPtr stream, ref CResult result);
+    [LibraryImport(LibName, EntryPoint = "zerobus_arrow_stream_get_unacked_batches")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial CArrowBatchArray ArrowStreamGetUnackedBatches(IntPtr stream, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_get_unacked_batches_async")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_arrow_stream_get_unacked_batches_async")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    internal static extern bool ArrowStreamGetUnackedBatchesAsync(IntPtr stream,
+    internal static partial bool ArrowStreamGetUnackedBatchesAsync(IntPtr stream,
         ArrowBatchArrayAsyncCallback callback, IntPtr userData, ref CResult result);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_free_batch_array")]
-    internal static extern void ArrowFreeBatchArray(CArrowBatchArray batches);
+    [LibraryImport(LibName, EntryPoint = "zerobus_arrow_free_batch_array")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void ArrowFreeBatchArray(CArrowBatchArray batches);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_stream_is_closed")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_arrow_stream_is_closed")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    internal static extern bool ArrowStreamIsClosed(IntPtr stream);
+    internal static partial bool ArrowStreamIsClosed(IntPtr stream);
 
-    [DllImport(LibName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "zerobus_arrow_get_default_config")]
+    [LibraryImport(LibName, EntryPoint = "zerobus_arrow_get_default_config")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     [return: MarshalAs(UnmanagedType.U1)]
-    internal static extern bool ArrowGetDefaultConfig(ref CArrowStreamConfigurationOptions options);
+    internal static partial bool ArrowGetDefaultConfig(ref CArrowStreamConfigurationOptions options);
 }

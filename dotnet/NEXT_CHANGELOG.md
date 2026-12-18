@@ -247,6 +247,10 @@
 
 ### Internal Changes
 
+- Migrated native bindings to source-generated `LibraryImport` with UTF-8
+  strings and enabled trim and Native AOT analysis. CI publishes and runs a
+  .NET 10 Native AOT consumer on Linux x64.
+
 - The examples and package smoke test target .NET 10. The package still includes
   a .NET 8 build for compatibility. CI runs tests on both target frameworks.
 - Windows source builds and tests now use the same MSVC target as the NuGet
