@@ -21,7 +21,7 @@ def github(endpoint, *, pages=False, payload=None):
     if payload is not None:
         cmd.extend(["--method", "POST", "--input", "-"])
     result = subprocess.run(cmd, input=json.dumps(payload) if payload is not None else None,
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, timeout=120)
     if result.returncode:
         raise RuntimeError(f"GitHub request to {endpoint.split('?')[0]} failed")
     data = json.loads(result.stdout)
@@ -74,6 +74,8 @@ def review_request(event, payload, actor, triggering_actor):
 
 def start(number, action, payload):
     """Serialize pause/resume with the review job. Only a fresh explicit request resumes."""
+    if os.environ.get("DRY_RUN") == "true":
+        return True
     if action == "stop" and os.environ["GITHUB_RUN_ATTEMPT"] != "1":
         return False
     comments = github(f"issues/{number}/comments?per_page=100", pages=True)
@@ -98,6 +100,8 @@ if __name__ == "__main__":
     number, action = request
     with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
         if "--start" in sys.argv:
+            if str(number) != os.environ["PR_NUMBER"] or action != os.environ["REVIEW_ACTION"]:
+                sys.exit("Review request changed after authorization.")
             if start(number, action, payload):
                 print("run=true", file=outputs)
         else:

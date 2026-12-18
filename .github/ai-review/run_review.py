@@ -9,8 +9,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from functools import partial
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 HERE = Path(__file__).resolve().parent
 TRUST = """Review using only the evidence in the request. You have no tools or filesystem
@@ -37,12 +39,52 @@ def no_tools(event):
     return {"result": "ALLOW"}
 
 
-def providers(base_url, claude_model, codex_model):
+def gateway_url(base_url):
     url = urlsplit(base_url.rstrip("/"))
     if (url.scheme != "https" or not url.hostname or url.username or url.password
             or url.query or url.fragment or url.path != "/ai-gateway"):
         raise ValueError("GATEWAY_BASE_URL must be an HTTPS workspace URL ending in /ai-gateway")
-    gateway = url.geturl()
+    return url
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        # Never forward an authorization header or token exchange to another endpoint.
+        return None
+
+
+def gateway_token():
+    """Exchange the job's OIDC identity for a short-lived workspace OAuth token."""
+    url = gateway_url(os.environ["GATEWAY_BASE_URL"])
+    account = os.environ["DATABRICKS_ACCOUNT_ID"]
+    client = os.environ["DATABRICKS_CLIENT_ID"]
+    if not account or not client:
+        raise ValueError("Set the Databricks account and service principal application IDs")
+
+    opener = build_opener(NoRedirect)
+    audience = urlencode({"audience": account})
+    identity = Request(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&" + audience,
+                       headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+    with opener.open(identity, timeout=30) as response:
+        jwt = json.load(response)["value"]
+    form = urlencode({
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        "subject_token": jwt,
+        "client_id": client,
+        "scope": "all-apis",
+    })
+    exchange = Request(f"https://{url.netloc}/oidc/v1/token", data=form.encode(),
+                       headers={"Content-Type": "application/x-www-form-urlencoded"})
+    with opener.open(exchange, timeout=30) as response:
+        token = json.load(response)["access_token"]
+    if not isinstance(token, str) or not token:
+        raise ValueError("Databricks returned no access token")
+    return token
+
+
+def providers(base_url, claude_model, codex_model):
+    gateway = gateway_url(base_url).geturl()
     return {
         "kind": "gateway", "default": ["anthropic", "openai"],
         "anthropic": {"base_url": gateway + "/anthropic", "api_key_ref": "env:LLM_API_KEY",
@@ -52,7 +94,7 @@ def providers(base_url, claude_model, codex_model):
     }
 
 
-def run_agent(role, task):
+def run_agent(role, task, *, key):
     if role not in ("claude", "codex") or len(task) > 500_000:
         raise ValueError("Unsupported review session or input size")
     gateway = providers(os.environ["GATEWAY_BASE_URL"], os.environ["AI_REVIEW_CLAUDE_MODEL"],
@@ -87,7 +129,6 @@ def run_agent(role, task):
                   f"BEGIN_{marker} and END_{marker}.\n\n" + task)
 
         # No GitHub, JFrog or runner OIDC credentials are inherited by the agents.
-        key = os.environ["LLM_API_KEY"]
         env = {
             "HOME": path, "PATH": os.environ["PATH"], "PYTHONPATH": str(HERE),
             "OMNIGENT_CONFIG_HOME": str(work / ".omnigent"), "CODEX_HOME": str(work / ".codex"),
@@ -133,10 +174,22 @@ def main(stage, directory):
             with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
                 print("review=true", file=outputs)
     elif stage == "review":
-        if engine.review(directory, run_agent):
+        # Keep the workspace token in this process and its isolated model clients.
+        # It never goes through GITHUB_ENV, workflow outputs or the publishing step.
+        try:
+            key = gateway_token()
+        except (KeyError, ValueError, OSError):
+            # Report the failing stage without exposing a response body or workspace URL.
+            with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+                print("federation_failed=true", file=outputs)
+            raise
+        model = partial(run_agent, key=key)
+        if engine.review(directory, model):
             with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
                 print("publish=true", file=outputs)
     elif stage == "publish":
+        if os.environ.get("DRY_RUN") == "true":
+            raise RuntimeError("Cannot publish a dry run")
         engine.publish(directory)
     else:
         raise ValueError("Unknown review stage")

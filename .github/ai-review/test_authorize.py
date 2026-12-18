@@ -78,7 +78,6 @@ class AuthorizationTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.request("issue_comment")
 
-
     def test_multiple_commands_are_ambiguous(self):
         with patch.object(authorize, "github") as api:
             self.comment("member", "/review\n/review stop")
@@ -103,7 +102,6 @@ class AuthorizationTests(unittest.TestCase):
             self.assertTrue(authorize.start(42, "full", {}))
             self.assertTrue(authorize.start(42, "auto", {}))
 
-
     @patch.dict(os.environ, GITHUB_RUN_ATTEMPT="1")
     def test_acknowledge_the_requested_comment(self):
         with patch.object(authorize, "github", return_value=[]) as api:
@@ -119,3 +117,9 @@ class AuthorizationTests(unittest.TestCase):
             self.payload["sender"]["type"] = "Bot"
             self.assertIsNone(self.request("pull_request_target"))
             api.assert_not_called()
+
+    @patch.dict(os.environ, DRY_RUN="true")
+    def test_dry_run_leaves_the_pr_and_pause_state_untouched(self):
+        with patch.object(authorize, "github") as github:
+            self.assertTrue(authorize.start(42, "full", {}))
+            github.assert_not_called()

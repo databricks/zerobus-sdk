@@ -16,6 +16,10 @@ on:
         description: Review all files again
         type: boolean
         default: false
+      dry_run:
+        description: Run the reviewer without reacting, resuming or posting to the PR
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -24,12 +28,13 @@ jobs:
     if: >-
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       (github.event_name == 'workflow_dispatch' ||
-       (vars.AI_REVIEW_ENABLED == 'true' &&
+       (vars.AI_REVIEW_ENABLED == 'true' && github.event.sender.type == 'User' &&
         ((github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
          (github.event.issue.pull_request && contains(github.event.comment.body, '/review')))))
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
@@ -64,13 +69,14 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-      id-token: write # JFrog dependency installation
+      id-token: write # Separate OIDC audiences for the registry and AI Gateway
     env:
       AI_REVIEW_CLAUDE_MODEL: ${{ vars.AI_REVIEW_CLAUDE_MODEL }}
       AI_REVIEW_CODEX_MODEL: ${{ vars.AI_REVIEW_CODEX_MODEL }}
       PR_NUMBER: ${{ needs.authorize.outputs.pr }}
       REVIEW_ACTION: ${{ needs.authorize.outputs.action }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -88,34 +94,35 @@ jobs:
 
       - name: Check configuration
         if: steps.request.outputs.run == 'true'
-        id: config
         env:
-          ENGINE_PATH: ${{ secrets.AI_REVIEW_BUNDLE_PATH }}
-          ENGINE_SHA256: ${{ secrets.AI_REVIEW_BUNDLE_SHA256 }}
+          AI_REVIEW_BUNDLE_PATH: ${{ secrets.AI_REVIEW_BUNDLE_PATH }}
+          AI_REVIEW_BUNDLE_SHA256: ${{ secrets.AI_REVIEW_BUNDLE_SHA256 }}
           GATEWAY_BASE_URL: ${{ secrets.GATEWAY_BASE_URL }}
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          DATABRICKS_ACCOUNT_ID: ${{ vars.DATABRICKS_ACCOUNT_ID }}
+          DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
         run: |
-          if [[ -z "$ENGINE_PATH" || -z "$ENGINE_SHA256" ||
-                -z "$GATEWAY_BASE_URL" || -z "$LLM_API_KEY" ||
-                -z "$AI_REVIEW_CLAUDE_MODEL" || -z "$AI_REVIEW_CODEX_MODEL" ]]; then
-            echo "::notice::AI review is inactive because its configuration is incomplete."
-          else
-            echo "REVIEW_DIR=$(mktemp -d "$RUNNER_TEMP/zerobus-review.XXXXXXXX")" >> "$GITHUB_ENV"
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          fi
+          for name in AI_REVIEW_BUNDLE_PATH AI_REVIEW_BUNDLE_SHA256 GATEWAY_BASE_URL \
+                      DATABRICKS_ACCOUNT_ID DATABRICKS_CLIENT_ID AI_REVIEW_CLAUDE_MODEL AI_REVIEW_CODEX_MODEL; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing $name. Check the ai-review environment settings."
+              exit 1
+            fi
+          done
+          directory=$(mktemp -d "$RUNNER_TEMP/zerobus-review.XXXXXXXX")
+          echo "REVIEW_DIR=$directory" >> "$GITHUB_ENV"
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        if: steps.config.outputs.configured == 'true'
+        if: steps.request.outputs.run == 'true'
         with:
           python-version: '3.12'
 
       - name: Authenticate to the package registry
-        if: steps.config.outputs.configured == 'true'
+        if: steps.request.outputs.run == 'true'
         run: bash .github/scripts/jfrog-oidc-token.sh
 
       # Keep private engine diagnostics, PR data and model output out of the workflow log.
       - name: Install pinned review engine
-        if: steps.config.outputs.configured == 'true'
+        if: steps.request.outputs.run == 'true'
         env:
           ENGINE_PATH: ${{ secrets.AI_REVIEW_BUNDLE_PATH }}
           ENGINE_SHA256: ${{ secrets.AI_REVIEW_BUNDLE_SHA256 }}
@@ -128,7 +135,7 @@ jobs:
           python .github/ai-review/run_review.py install 2>"$REVIEW_DIR/install.log"
 
       - name: Collect PR and review history
-        if: steps.config.outputs.configured == 'true'
+        if: steps.request.outputs.run == 'true'
         id: scope
         env:
           GH_TOKEN: ${{ github.token }}
@@ -146,6 +153,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
           python -m venv "$REVIEW_DIR/venv"
           export PIP_INDEX_URL="https://gha-service-account:${JFROG_ACCESS_TOKEN}@databricks.jfrog.io/artifactory/api/pypi/db-pypi/simple"
           "$REVIEW_DIR/venv/bin/pip" install --require-hashes -r requirements-build.txt
@@ -164,13 +172,29 @@ jobs:
         if: steps.scope.outputs.review == 'true'
         env:
           GATEWAY_BASE_URL: ${{ secrets.GATEWAY_BASE_URL }}
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          DATABRICKS_ACCOUNT_ID: ${{ vars.DATABRICKS_ACCOUNT_ID }}
+          DATABRICKS_CLIENT_ID: ${{ vars.DATABRICKS_CLIENT_ID }}
           JFROG_ACCESS_TOKEN: ''
         run: |
           "$REVIEW_DIR/venv/bin/python" .github/ai-review/run_review.py review >"$REVIEW_DIR/review.log" 2>&1
 
+      - name: Explain a failed token exchange
+        if: failure() && steps.result.outputs.federation_failed == 'true'
+        run: echo "::error::Check the service principal's workspace assignment, OIDC policy and AI Gateway URL."
+
+      - name: Report dry run
+        if: steps.request.outputs.run == 'true' && env.DRY_RUN == 'true'
+        env:
+          READY: ${{ steps.result.outputs.publish }}
+        run: |
+          if [[ "$READY" != true ]]; then
+            echo "::error::No review was produced. Use an open, non-draft PR targeting the default branch."
+            exit 1
+          fi
+          echo "::notice::Dry run completed. The reviewer produced a result without posting to GitHub."
+
       - name: Publish review on the reviewed commit
-        if: steps.result.outputs.publish == 'true'
+        if: steps.result.outputs.publish == 'true' && env.DRY_RUN == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
           JFROG_ACCESS_TOKEN: ''
