@@ -50,6 +50,28 @@ public class AsyncContractTests
         Assert.That(ex!.Message, Is.EqualTo($"Value cannot be null. (Parameter '{parameter}')"));
     }
 
+    [TestCase("oauth")]
+    [TestCase("headers")]
+    [TestCase("pat")]
+    public void CreateAsync_UntypedLegacyJsonWithDescriptor_ThrowsAtCall(string kind)
+    {
+        using var sdk = new ZerobusSdk(IntPtr.Zero);
+        var tableProperties = new TableProperties("table", [1]);
+        var options = StreamConfigurationOptions.Default with { RecordType = RecordType.Json };
+#pragma warning disable CS0618
+        Task Call() => kind switch
+        {
+            "oauth" => sdk.CreateStreamAsync(tableProperties, "id", "secret", options),
+            "headers" => sdk.CreateStreamWithHeadersProviderAsync(tableProperties, new Provider(), options),
+            "pat" => sdk.CreateStreamWithPersonalAccessTokenAsync(tableProperties, "token", options),
+            _ => throw new InvalidOperationException(),
+        };
+#pragma warning restore CS0618
+
+        var ex = Assert.Throws<ArgumentException>(() => _ = Call());
+        Assert.That(ex!.ParamName, Is.EqualTo("tableProperties"));
+    }
+
     [TestCase("auth")]
     [TestCase("oauth")]
     [TestCase("headers")]
