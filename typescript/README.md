@@ -903,7 +903,7 @@ See the [connection URL table](https://github.com/databricks/zerobus-sdk/blob/ma
 | Option | Default | Description |
 |--------|---------|-------------|
 | `recordType` | `RecordType.Proto` | Optional serialization format (`Json` / `Proto` / `Avro`); the schema on `TableProperties` selects it |
-| `maxInflightRequests` | 1,000,000 | Maximum number of unacknowledged requests |
+| `maxInflightRequests` | 1,000,000 | Maximum number of unacknowledged requests. Maximum 10,000,000: a larger value fails stream creation with a non-retryable error |
 | `recovery` | true | Enable automatic stream recovery |
 | `recoveryTimeoutMs` | 15,000 | Timeout for recovery operations (ms) |
 | `recoveryBackoffMs` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
@@ -1522,7 +1522,7 @@ Configuration options for stream behavior.
 ```typescript
 interface StreamConfigurationOptions {
     recordType?: RecordType;              // Optional; the schema on TableProperties selects the format. Default: RecordType.Proto
-    maxInflightRequests?: number;         // Default: 1,000,000
+    maxInflightRequests?: number;         // Default: 1,000,000; maximum 10,000,000
     recovery?: boolean;                   // Default: true
     recoveryTimeoutMs?: number;           // Default: 15,000
     recoveryBackoffMs?: number;           // Default: 2,000
