@@ -27,7 +27,8 @@
   2^62; `build()` with another value and `resume()` with any value fail with
   `ZerobusError::InvalidArgument` before connecting. A stream created with a
   seed above 0 reports `seed - 1` as its `resume_watermark()`. A server without
-  seed support ignores the seed, and the stream then fails on its first record.
+  seed support ignores a seed above 0, and the stream then fails on its first
+  record.
 
 ### Bug Fixes
 

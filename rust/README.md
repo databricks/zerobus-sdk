@@ -1074,7 +1074,7 @@ How offsets and resume work:
 - Each `ingest_record_offset()` call uses one offset. Each `ingest_records_offset()` call also uses one offset for the whole batch.
 - `resume_watermark()` returns the offset the server had committed when the stream opened. It returns `None` for a new stream, or `seed - 1` for one created with `offset_id_seed(seed)` above 0. The value is a snapshot. It does not change as acknowledgments arrive.
 - A resumed stream numbers new records from `resume_watermark() + 1`.
-- A new stream numbers records from 0. To start at another offset, call `offset_id_seed(n)` before `build()`, so the offsets can match a numbering your source already has without gaps. `n` must be from 0 to 2^62, and `resume()` rejects it. A server without seed support ignores the seed, and the stream then fails on its first record.
+- A new stream numbers records from 0. To start at another offset, call `offset_id_seed(n)` before `build()`, so the offsets can match a numbering your source already has without gaps. `n` must be from 0 to 2^62, and `resume()` rejects it. A server without seed support ignores a seed above 0, and the stream then fails on its first record. See [`examples/json/persistent.rs`](examples/json/persistent.rs) (`ZEROBUS_OFFSET_ID_SEED`).
 - The stream does not keep records across a restart. After a restart, replay records from your own source, starting above the watermark. If you ingest a record that the server already committed, the server writes it as a new row.
 - Inside one process, the SDK recovers from transient failures on its own. It reconnects with the same `stream_id` and resends only the records that the server has not committed.
 - `close()` flushes pending records and ends the connection. The stream stays available, and you can resume it later. If the stream already failed while records were unacknowledged, `close()` returns that failure, so you know to resume and replay.
@@ -1850,6 +1850,11 @@ Configure ordinary gRPC streams with `ack_callback`; configure gRPC mux streams 
 Returned by `ZerobusSdk::persistent_stream_builder()`. It has the same setters as `StreamBuilder` for the table, authentication (`personal_access_token` also needs the `pat-auth` feature; `federated_auth` is not available here), `json()` and `compiled_proto()`, recovery and timeouts, backpressure limits, and acknowledgment callbacks. Two methods open a stream:
 
 ```rust
+pub fn offset_id_seed(self, seed: OffsetId) -> Self
+```
+Sets the offset of the first record of a new stream; without it, `build()` starts at 0. `seed` must be from 0 to 2^62. Only `build()` uses it: `build()` and `validate()` fail with `ZerobusError::InvalidArgument` for a seed outside that range, and `resume()` for any seed. The last call wins.
+
+```rust
 pub async fn build(self) -> ZerobusResult<PersistentStream>
 ```
 Opens a new persistent stream. The server assigns its `stream_id`.
@@ -1874,7 +1879,7 @@ The durable stream ID. Save it to resume the stream later.
 ```rust
 pub fn resume_watermark(&self) -> Option<OffsetId>
 ```
-The offset the server had committed when the stream opened, or `None` for a new stream. A snapshot that does not advance as acknowledgments arrive. New records get offsets from `resume_watermark() + 1`.
+The offset before the first record this stream numbers, captured when it opened: the committed offset on a resume, `seed - 1` on a create with `offset_id_seed(seed)` above 0, and `None` otherwise. A snapshot that does not advance as acknowledgments arrive. New records get offsets from `resume_watermark() + 1`.
 
 ```rust
 pub async fn ingest_record_offset(&self, payload: impl Into<EncodedRecord>) -> ZerobusResult<OffsetId>

@@ -446,7 +446,9 @@ struct  _Databricks__Zerobus__ResumeIngestStreamResponse
   ProtobufCMessage base;
   /*
    * Resume watermark: resume sending from last_committed_offset + 1.
-   * Absent means nothing has been committed yet (resume from 0).
+   * Absent means nothing has been committed yet (resume from 0). A stream
+   * created with offset_id_seed above 0 reports offset_id_seed - 1 until its
+   * first commit.
    */
   protobuf_c_boolean has_last_committed_offset;
   int64_t last_committed_offset;

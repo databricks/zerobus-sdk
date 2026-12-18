@@ -231,8 +231,8 @@ impl<'a> PersistentStreamBuilder<'a> {
     /// `seed` must be from 0 to 2^62. Before connecting, `build()` and
     /// [`validate`](Self::validate) fail with [`ZerobusError::InvalidArgument`]
     /// for another value, and `resume()` for any value. The last call wins. A
-    /// server without seed support ignores the seed, and the stream then fails on
-    /// its first record.
+    /// server without seed support ignores a seed above 0, and the stream then
+    /// fails on its first record.
     pub fn offset_id_seed(mut self, seed: OffsetId) -> Self {
         self.offset_id_seed = Some(seed);
         self
@@ -264,7 +264,8 @@ impl<'a> PersistentStreamBuilder<'a> {
     /// [`PersistentStream::stream_id`]; persist it to reconnect later with
     /// [`resume`](Self::resume) and continue without rewriting committed records.
     ///
-    /// Returns an error if table name, authentication, or format has not been set.
+    /// Returns an error if table name, authentication, or format has not been set,
+    /// or if an [`offset_id_seed`](Self::offset_id_seed) is outside 0 to 2^62.
     pub async fn build(self) -> ZerobusResult<PersistentStream> {
         self.validate_offset_id_seed()?;
         self.open(None).await
@@ -276,7 +277,8 @@ impl<'a> PersistentStreamBuilder<'a> {
     /// continuing offset generation past the server's committed offset. The
     /// table and record format must match those the stream was created with.
     ///
-    /// Returns an error if table name, authentication, or format has not been set.
+    /// Returns an error if table name, authentication, or format has not been set,
+    /// or if an [`offset_id_seed`](Self::offset_id_seed) is set.
     pub async fn resume(self, stream_id: impl Into<String>) -> ZerobusResult<PersistentStream> {
         if self.offset_id_seed.is_some() {
             return Err(ZerobusError::InvalidArgument(

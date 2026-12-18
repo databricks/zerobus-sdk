@@ -1081,7 +1081,9 @@ func (*ResumeIngestStreamRequest_StreamId) isResumeIngestStreamRequest_Identifie
 type ResumeIngestStreamResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Resume watermark: resume sending from last_committed_offset + 1.
-	// Absent means nothing has been committed yet (resume from 0).
+	// Absent means nothing has been committed yet (resume from 0). A stream
+	// created with offset_id_seed above 0 reports offset_id_seed - 1 until its
+	// first commit.
 	LastCommittedOffset *int64 `protobuf:"varint,1,opt,name=last_committed_offset,json=lastCommittedOffset" json:"last_committed_offset,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
