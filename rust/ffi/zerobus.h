@@ -752,6 +752,15 @@ typedef struct CZerobusProtoSchema {
 } CZerobusProtoSchema;
 
 /**
+ * Receives ownership of a fetched schema, or NULL on error. Free a non-null
+ * schema with `zerobus_proto_schema_free`. The result and its error message
+ * are borrowed for the callback only. Do not unwind or block the runtime thread.
+ */
+typedef void (*FetchProtoSchemaCallback)(struct CZerobusProtoSchema *schema,
+                                         const struct CResult *result,
+                                         void *user_data);
+
+/**
  * Filled by `zerobus_get_token`; release it with `zerobus_free_token`.
  */
 typedef struct CZerobusToken {
@@ -1873,12 +1882,31 @@ bool zerobus_proto_schema_encode_json(const struct CZerobusProtoSchema *schema,
 void zerobus_free_proto_bytes(uint8_t *data, uintptr_t len);
 
 /**
- * Free a handle from `zerobus_proto_schema_from_uc_json`. Call exactly once,
+ * Free a handle built from JSON or returned by a fetch callback. Call exactly once,
  * after every other call using this handle has returned. The handle may be
  * shared by concurrent readers (`descriptor_bytes`, `encode_json`), but `free`
  * must not race any of them.
  */
 void zerobus_proto_schema_free(struct CZerobusProtoSchema *schema);
+
+/**
+ * Fetches a descriptor and encoder from Unity Catalog using OAuth client
+ * credentials. The service principal needs USE CATALOG, USE SCHEMA and SELECT.
+ * The workspace URL must use HTTPS (HTTP is allowed for loopback IPs in tests).
+ * Each of the two HTTP requests has a 30-second timeout and makes one attempt.
+ *
+ * All input strings must be valid NUL-terminated UTF-8 and are copied before
+ * return. A true result schedules exactly one callback, possibly before this
+ * function returns. Keep user_data valid until the callback returns. A false
+ * result reports an immediate error in result and no callback will run.
+ */
+bool zerobus_proto_schema_fetch_async(const char *workspace_url,
+                                      const char *table_name,
+                                      const char *client_id,
+                                      const char *client_secret,
+                                      FetchProtoSchemaCallback callback,
+                                      void *user_data,
+                                      struct CResult *result);
 
 /**
  * Fetch the table-scoped OAuth token the SDK uses for its streams, e.g. for a
