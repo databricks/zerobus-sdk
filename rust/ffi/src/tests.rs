@@ -533,6 +533,120 @@ fn test_create_stream_options_struct_size_zero_rejected() {
     zerobus_sdk_free(sdk);
 }
 
+// A `max_inflight_requests` above the core maximum must fail both create
+// entry points with a non-retryable INVALID_ARGUMENT before any connection:
+// the landing zone preallocates 32 bytes per slot, and a huge value panics
+// the core (`VecDeque::with_capacity` / `Semaphore::new`). The async entry
+// point reports the same error through its callback.
+#[test]
+fn test_create_stream_rejects_max_inflight_requests_above_limit() {
+    let limit =
+        databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("main.default.events").unwrap();
+    let id = CString::new("client-id").unwrap();
+    let mut options = json_stream_config();
+    options.max_inflight_requests = (limit + 1) as u64;
+    let expected = format!(
+        "Invalid argument: max_inflight_requests {} exceeds the maximum {limit}.",
+        limit + 1
+    );
+
+    let mut sync_result = presumed_success_result();
+    let stream = zerobus_sdk_create_stream(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        id.as_ptr(),
+        id.as_ptr(),
+        &options,
+        &mut sync_result,
+    );
+    assert!(stream.is_null());
+    assert_eq!(
+        sync_result.error_code,
+        crate::ZEROBUS_ERROR_INVALID_ARGUMENT
+    );
+    assert_eq!(sync_result.grpc_code, -1);
+    let (success, retryable, message) = drain_result(&mut sync_result);
+    assert!(!success);
+    assert!(!retryable, "{message}");
+    assert_eq!(message, expected, "{message}");
+
+    let mut async_result = unwritten_result();
+    let (user_data, receiver) = create_stream_outcome_channel();
+    let started = zerobus_sdk_create_stream_async(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        id.as_ptr(),
+        id.as_ptr(),
+        &options,
+        send_create_stream_outcome,
+        user_data,
+        &mut async_result as *mut CResult,
+    );
+    assert_create_stream_scheduled(started, user_data, &async_result, "create_stream_async");
+    let (stream_is_null, success, retryable, message, (_, error_code, grpc_code)) = receiver
+        .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+        .expect("callback should be invoked");
+    assert!(stream_is_null);
+    assert!(!success);
+    assert!(!retryable, "{message}");
+    assert_eq!(error_code, crate::ZEROBUS_ERROR_INVALID_ARGUMENT);
+    assert_eq!(grpc_code, -1);
+    assert_eq!(message, expected, "{message}");
+
+    zerobus_sdk_free(sdk);
+}
+
+// A panic inside the async create task must not leave the completion callback
+// unsignaled: the panic guard catches it and reports a non-retryable
+// ZEROBUS_ERROR_PANIC error result, so the callback runs exactly once. The
+// create for the hook's table name panics inside the guarded future
+// (`build_stream_from_parts`); no other test uses that name, so concurrent
+// creates cannot trigger the hook.
+#[test]
+fn test_create_stream_async_calls_back_on_task_panic() {
+    let sdk = build_unreachable_sdk();
+    let table = CString::new("panic.test.create").unwrap();
+    let id = CString::new("client-id").unwrap();
+    let options = json_stream_config();
+    let mut create_result = unwritten_result();
+    let (user_data, receiver) = create_stream_outcome_channel();
+
+    let started = zerobus_sdk_create_stream_async(
+        sdk,
+        table.as_ptr(),
+        ptr::null(),
+        0,
+        id.as_ptr(),
+        id.as_ptr(),
+        &options,
+        send_create_stream_outcome,
+        user_data,
+        &mut create_result as *mut CResult,
+    );
+    assert_create_stream_scheduled(started, user_data, &create_result, "create_stream_async");
+
+    let (stream_is_null, success, retryable, message, (_, error_code, grpc_code)) = receiver
+        .recv_timeout(CREATE_CALLBACK_RECV_TIMEOUT)
+        .expect("callback must run despite the create task panicking");
+    assert!(stream_is_null);
+    assert!(!success);
+    assert!(!retryable);
+    assert_eq!(error_code, crate::ZEROBUS_ERROR_PANIC);
+    assert_eq!(grpc_code, -1);
+    assert!(
+        message.contains("test-injected async create panic"),
+        "{message}"
+    );
+
+    zerobus_sdk_free(sdk);
+}
+
 #[test]
 fn test_create_stream_classifies_the_failed_input() {
     extern "C" fn never_called(
@@ -1122,9 +1236,21 @@ fn test_arrow_pause_wait_presence_uses_default_or_value() {
 
 #[test]
 fn test_arrow_max_inflight_batches_conversion_is_checked() {
+    // The reader accepts the documented maximum and rejects anything above it:
+    // a huge bound panics the bounded channel and the semaphore in the core.
+    let limit = databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_BATCHES_LIMIT;
     let mut options = default_arrow_config();
-    options.max_inflight_batches = usize::MAX as u64;
-    assert_eq!(options.max_inflight_batches_usize().unwrap(), usize::MAX);
+    options.max_inflight_batches = limit as u64;
+    assert_eq!(options.max_inflight_batches_usize().unwrap(), limit);
+    options.max_inflight_batches = limit as u64 + 1;
+    assert!(matches!(
+        options.max_inflight_batches_usize(),
+        Err(ZerobusError::InvalidArgument(message))
+            if message == format!(
+                "max_inflight_batches {} exceeds the maximum {limit}",
+                limit + 1
+            )
+    ));
     #[cfg(target_pointer_width = "32")]
     {
         options.max_inflight_batches = u64::MAX;

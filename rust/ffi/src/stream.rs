@@ -15,6 +15,8 @@ use std::os::raw::c_char;
 use std::ptr;
 use std::sync::Arc;
 
+use futures::FutureExt;
+
 // Builder option application helpers
 
 fn apply_c_stream_options<'a>(
@@ -103,6 +105,14 @@ async fn build_stream_from_parts(
     auth: StreamCreateAuth,
     options: Option<CStreamConfigurationOptions>,
 ) -> Result<*mut CZerobusStream, ZerobusError> {
+    // Test-only hook: a create for this table name panics inside the guarded
+    // future, so a test can prove the completion callback still runs. Keyed to
+    // the table name so concurrent tests' creates cannot trigger it.
+    #[cfg(test)]
+    if table_name == "panic.test.create" {
+        panic!("test-injected async create panic");
+    }
+
     let record_type = match options.as_ref() {
         Some(c) => c_record_type(c.record_type)?,
         None => CRecordType::Proto,
@@ -152,6 +162,31 @@ async fn build_stream_from_parts(
 
     let stream = builder.build().await?;
     Ok(Arc::into_raw(Arc::new(stream)) as *mut CZerobusStream)
+}
+
+/// Runs an async create to completion, catching a panic inside it.
+///
+/// A panicked task would otherwise die silently and never invoke the caller's
+/// completion callback. A caught panic surfaces as a non-retryable
+/// `ZEROBUS_ERROR_PANIC` error result.
+///
+/// `AssertUnwindSafe` is sound here: on a caught panic the create is abandoned
+/// and only the error result is used.
+async fn catch_create_panic<T>(
+    create: impl std::future::Future<Output = ZerobusResult<T>>,
+) -> Result<T, CResult> {
+    std::panic::AssertUnwindSafe(create)
+        .catch_unwind()
+        .await
+        .map_err(|payload| {
+            tracing::error!("async create task panicked; contained at FFI boundary");
+            CResult::message(
+                &crate::common::panic_message(payload.as_ref()),
+                false,
+                ZEROBUS_ERROR_PANIC,
+            )
+        })?
+        .map_err(CResult::error)
 }
 
 fn invoke_create_stream_async_callback(
@@ -374,7 +409,9 @@ pub extern "C" fn zerobus_sdk_create_stream(
 ///
 /// Returns `true` once the request has been validated and scheduled. The
 /// callback is invoked exactly once with either a non-null stream pointer and a
-/// success result, or a null stream pointer and a failure result. The SDK
+/// success result, or a null stream pointer and a failure result — including
+/// when the create task panics, which surfaces as a non-retryable
+/// `ZEROBUS_ERROR_PANIC` failure. The SDK
 /// handle must be valid during this call; free must not race its start. Free
 /// does not cancel pending creates, which may still return a stream. The caller
 /// must keep callback `user_data` valid until the callback runs.
@@ -449,7 +486,7 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
         // before this function returns, and the caller may release `result` in it.
         write_success_result(result);
         RUNTIME.spawn(async move {
-            let callback_result = match build_stream_from_parts(
+            let callback_result = match catch_create_panic(build_stream_from_parts(
                 &sdk_ref,
                 table_name_str,
                 descriptor_proto,
@@ -458,7 +495,7 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
                     client_secret: client_secret_str,
                 },
                 c_opts,
-            )
+            ))
             .await
             {
                 Ok(stream_ptr) => {
@@ -470,7 +507,7 @@ pub extern "C" fn zerobus_sdk_create_stream_async(
                     );
                     return;
                 }
-                Err(err) => CResult::error(err),
+                Err(callback_result) => callback_result,
             };
 
             invoke_create_stream_async_callback(
@@ -581,7 +618,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat(
 ///
 /// Returns `true` once the request has been validated and scheduled. The
 /// callback is invoked exactly once with either a non-null stream pointer and a
-/// success result, or a null stream pointer and a failure result. The SDK
+/// success result, or a null stream pointer and a failure result — including
+/// when the create task panics, which surfaces as a non-retryable
+/// `ZEROBUS_ERROR_PANIC` failure. The SDK
 /// handle must be valid during this call; free must not race its start. Free
 /// does not cancel pending creates, which may still return a stream. The caller
 /// must keep callback `user_data` valid until the callback runs.
@@ -678,13 +717,13 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
         // Before the spawn; see `zerobus_sdk_create_stream_async`.
         write_success_result(result);
         RUNTIME.spawn(async move {
-            let callback_result = match build_stream_from_parts(
+            let callback_result = match catch_create_panic(build_stream_from_parts(
                 &sdk_ref,
                 table_name_str,
                 descriptor_proto,
                 StreamCreateAuth::PersonalAccessToken { token: token_str },
                 c_opts,
-            )
+            ))
             .await
             {
                 Ok(stream_ptr) => {
@@ -696,7 +735,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_pat_async(
                     );
                     return;
                 }
-                Err(err) => CResult::error(err),
+                Err(callback_result) => callback_result,
             };
 
             invoke_create_stream_async_callback(
@@ -819,7 +858,9 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider(
 ///
 /// Returns `true` once the request has been validated and scheduled. The
 /// callback is invoked exactly once with either a non-null stream pointer and a
-/// success result, or a null stream pointer and a failure result. The SDK
+/// success result, or a null stream pointer and a failure result — including
+/// when the create task panics, which surfaces as a non-retryable
+/// `ZEROBUS_ERROR_PANIC` failure. The SDK
 /// handle must be valid during this call; free must not race its start. Free
 /// does not cancel pending creates, which may still return a stream. The caller
 /// must keep `callback_user_data` valid until the callback runs.
@@ -918,13 +959,13 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
         // Before the spawn; see `zerobus_sdk_create_stream_async`.
         write_success_result(result);
         RUNTIME.spawn(async move {
-            let callback_result = match build_stream_from_parts(
+            let callback_result = match catch_create_panic(build_stream_from_parts(
                 &sdk_ref,
                 table_name_str,
                 descriptor_proto,
                 StreamCreateAuth::HeadersProvider { headers_provider },
                 c_opts,
-            )
+            ))
             .await
             {
                 Ok(stream_ptr) => {
@@ -936,7 +977,7 @@ pub extern "C" fn zerobus_sdk_create_stream_with_headers_provider_async(
                     );
                     return;
                 }
-                Err(err) => CResult::error(err),
+                Err(callback_result) => callback_result,
             };
 
             invoke_create_stream_async_callback(
@@ -1115,6 +1156,8 @@ pub extern "C" fn zerobus_sdk_recreate_stream(
 }
 
 /// Recreate a stream from an existing stream on a background task.
+/// The callback is invoked exactly once — including when the recreate task
+/// panics, which surfaces as a non-retryable `ZEROBUS_ERROR_PANIC` failure.
 /// The SDK handle must be valid during this call; free must not race its start.
 /// Free does not cancel pending creates, which may still return a stream. The
 /// caller must keep callback `user_data` valid until the callback runs.
@@ -1152,20 +1195,21 @@ pub extern "C" fn zerobus_sdk_recreate_stream_async(
         // Before the spawn; see `zerobus_sdk_create_stream_async`.
         write_success_result(result);
         RUNTIME.spawn(async move {
-            let callback_result = match sdk_ref.recreate_stream(stream_arc.as_ref()).await {
-                Ok(new_stream) => {
-                    gate_handle.keep();
-                    let stream_ptr = Arc::into_raw(Arc::new(new_stream)) as *mut CZerobusStream;
-                    invoke_create_stream_async_callback(
-                        callback,
-                        stream_ptr,
-                        CResult::success(),
-                        callback_user_data.get(),
-                    );
-                    return;
-                }
-                Err(err) => CResult::error(err),
-            };
+            let callback_result =
+                match catch_create_panic(sdk_ref.recreate_stream(stream_arc.as_ref())).await {
+                    Ok(new_stream) => {
+                        gate_handle.keep();
+                        let stream_ptr = Arc::into_raw(Arc::new(new_stream)) as *mut CZerobusStream;
+                        invoke_create_stream_async_callback(
+                            callback,
+                            stream_ptr,
+                            CResult::success(),
+                            callback_user_data.get(),
+                        );
+                        return;
+                    }
+                    Err(callback_result) => callback_result,
+                };
 
             // The recreate failed, so give back the handle taken for the new
             // stream before the completion callback. If the old stream was

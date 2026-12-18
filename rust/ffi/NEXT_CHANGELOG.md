@@ -70,6 +70,15 @@
 
 ### Bug Fixes
 
+- A `max_inflight_requests` above 10,000,000 now fails stream creation with a
+  non-retryable error before any connection, and `max_inflight_batches` above
+  1,000,000,000 fails Arrow stream creation the same way. A huge value used to
+  panic the core when it preallocated the landing zone, and in the async
+  creates (`zerobus_sdk_create_stream_async` and the other gRPC `*_async`
+  creates) that panic killed the background task silently, so the completion
+  callback never ran and the caller waited forever. The async creates now also
+  catch a panic in their task and report it once as a non-retryable
+  `ZEROBUS_ERROR_PANIC` failure, so the callback always runs exactly once.
 - Blocking gRPC stream operations keep the stream alive after taking their
   reference, even if `zerobus_stream_free` releases the caller's handle during
   the call ([#1322](https://github.com/databricks/zerobus-sdk/issues/1322)).
