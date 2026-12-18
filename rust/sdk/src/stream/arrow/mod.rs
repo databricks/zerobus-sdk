@@ -737,12 +737,12 @@ impl ZerobusArrowStream {
     /// `InvalidStateError`. A recorded terminal error (such as `InvalidSchema`)
     /// describes the failed stream, not these bytes. Don't discard them on that
     /// basis; address the cause and recreate the stream as appropriate.
-    #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     pub async fn ingest_ipc_batch(&self, ipc_bytes: Bytes) -> ZerobusResult<OffsetId> {
         self.ingest_ipc_batch_slice(&ipc_bytes).await
     }
 
     /// Slice ingest for the native bindings; skips the full-batch copy.
+    #[instrument(level = "debug", skip_all, fields(table_name = %self.table_properties.table_name))]
     #[allow(clippy::result_large_err)]
     pub(crate) async fn ingest_ipc_batch_slice(&self, ipc_bytes: &[u8]) -> ZerobusResult<OffsetId> {
         if self.is_ingest_admission_closed() {
@@ -755,8 +755,8 @@ impl ZerobusArrowStream {
             .await
     }
 
-    /// Queues a batch already validated against this stream's schema; still
-    /// checks admission and reserves capacity, but skips re-validation.
+    /// Queues a schema-validated batch; still checks admission and reserves capacity.
+    #[cfg(feature = "internal-arrow-c-data")]
     #[allow(clippy::result_large_err)]
     pub(crate) async fn enqueue_validated_batch(
         &self,
