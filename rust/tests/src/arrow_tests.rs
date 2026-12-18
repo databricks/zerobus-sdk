@@ -3592,7 +3592,7 @@ mod arrow_flight_tests {
                 .tls_config(Arc::new(NoTlsConfig))
                 .build()?;
             // Mirrors the core cap (`stream_options::MAX_INFLIGHT_BATCHES_LIMIT`).
-            let limit: usize = 1_000_000_000;
+            let limit = 1_000_000_000_usize.min(tokio::sync::Semaphore::MAX_PERMITS);
 
             for value in [limit + 1, usize::MAX] {
                 // Rejected before any connection attempt.
@@ -3640,7 +3640,7 @@ mod arrow_flight_tests {
                 .tls_config(Arc::new(NoTlsConfig))
                 .build()?;
             // Mirrors the core cap (`stream_options::MAX_INFLIGHT_BATCHES_LIMIT`).
-            let limit: usize = 1_000_000_000;
+            let limit = 1_000_000_000_usize.min(tokio::sync::Semaphore::MAX_PERMITS);
 
             let result = sdk
                 .stream_builder()
