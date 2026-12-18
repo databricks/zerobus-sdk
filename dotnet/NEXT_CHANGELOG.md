@@ -9,12 +9,12 @@
   non-retryable `ZerobusException` naming the expected and actual version, or
   explaining that the library has no ABI version. Failed checks are retried on
   later calls.
-- Added `StreamAuth` (Beta), the authentication value for the stream create
+- Added `StreamAuth`, the authentication value for the stream create
   functions that take one: `StreamAuth.OAuth(clientId, clientSecret)` or
   `StreamAuth.Headers(provider)`. A value is immutable and reusable, and its
   `ToString()` hides the client secret.
 - Added `ZerobusSdk.CreateStream`, `CreateJsonStream` and `CreateProtoStream`
-  overloads, and their `Async` versions, that take a `StreamAuth` (Beta).
+  overloads, and their `Async` versions, that take a `StreamAuth`.
 - JSON and protobuf streams now use a dedicated gRPC connection by default.
   Call `ZerobusSdk.CreateBuilder().ConnectionPerStream(false)` to share one
   HTTP/2 connection across streams.
@@ -46,6 +46,28 @@
   window close to the previous one, lower `RecoveryRetries`.
 
 ### Deprecations
+
+- Deprecated the OAuth client-credentials and `WithHeadersProvider` create
+  functions and their async versions. Use the `StreamAuth` creates instead; the
+  old functions will be removed in 2.0.0. The `[Obsolete]` attribute raises compiler
+  warning CS0618. Builds that treat warnings as errors must migrate or suppress the
+  warning for these calls.
+  Migration: Keep the same stream type and options. For OAuth, keep the create
+  call and replace `clientId, clientSecret` with `StreamAuth.OAuth(clientId, clientSecret)`.
+  For headers, use the matching create without `WithHeadersProvider` and replace
+  `provider` with `StreamAuth.Headers(provider)`. Keep the `Async` suffix for async
+  calls. For example, with an existing `sdk`, `options`, credentials, and collection
+  of JSON `records`:
+
+  ```csharp
+  using var stream = sdk.CreateJsonStream(
+      "catalog.schema.table", StreamAuth.OAuth(clientId, clientSecret), options);
+  foreach (var record in records)
+  {
+      stream.IngestRecord(record);
+  }
+  stream.Flush();
+  ```
 
 ### Bug Fixes
 
@@ -150,7 +172,7 @@
 
 ### API Changes
 
-- Added `StreamAuth` (Beta), with `OAuth(clientId, clientSecret)` and
+- Added `StreamAuth`, with `OAuth(clientId, clientSecret)` and
   `Headers(provider)`, and the `ZerobusSdk.CreateStream`, `CreateJsonStream`,
   and `CreateProtoStream` overloads and their `Async` versions that take it.
 - Added static `ZerobusSdk.GetToken(string workspaceUrl, string tableName, string clientId, string clientSecret, string workspaceId)`

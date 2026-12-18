@@ -64,8 +64,8 @@ public sealed class HarnessService(ILogger<HarnessService> logger, IHostApplicat
             var options = StreamConfigurationOptions.Default with { RecordType = recordType };
             var tableProperties = new TableProperties(request.TablePath, descriptor);
 
-            var stream = await sdk.CreateStreamWithHeadersProviderAsync(
-                tableProperties, NoAuthHeadersProvider.Instance, options);
+            var stream = await sdk.CreateStreamAsync(
+                tableProperties, StreamAuth.Headers(NoAuthHeadersProvider.Instance), options);
 
             var streamId = $"stream-{Interlocked.Increment(ref _nextStreamId) - 1}";
             _streams[streamId] = new StreamEntry(sdk, stream, request.Format);

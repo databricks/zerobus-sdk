@@ -69,8 +69,8 @@ public sealed record StreamConfigurationOptions
 
     /// <summary>
     /// Type of record to ingest (Proto, Json, or Unspecified).
-    /// Typed factories such as <see cref="ZerobusSdk.CreateJsonStream(string, string, string, StreamConfigurationOptions?)"/>
-    /// and <see cref="ZerobusSdk.CreateProtoStream(string, byte[], string, string, StreamConfigurationOptions?)"/>
+    /// Typed factories such as <see cref="ZerobusSdk.CreateJsonStream(string, StreamAuth, StreamConfigurationOptions?)"/>
+    /// and <see cref="ZerobusSdk.CreateProtoStream(string, byte[], StreamAuth, StreamConfigurationOptions?)"/>
     /// set this automatically.
     /// Default: <see cref="Zerobus.RecordType.Proto"/>.
     /// </summary>
