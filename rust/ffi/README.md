@@ -102,10 +102,12 @@ options uses the defaults. `CRecord`, `CRecordArray`, and `CArrowBatchArray`
 have fixed layouts and no `struct_size`.
 
 `zerobus_sdk_recreate_arrow_stream` and `zerobus_sdk_recreate_arrow_stream_async`
-re-send the unacknowledged batches of a closed Arrow stream. An open source fails
-with a non-retryable `ZEROBUS_ERROR_INVALID_STATE`. They reject a source
-that imported C Data with a non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`. Do not
-race a synchronous call with source ingestion or free. For an async call, do not ingest
+re-send the unacknowledged batches of a closed Arrow stream. The synchronous call
+rejects an open source with non-retryable `ZEROBUS_ERROR_INVALID_STATE`, then rejects
+a source that imported C Data with non-retryable `ZEROBUS_ERROR_INVALID_ARGUMENT`.
+The async call rejects C Data already imported at scheduling first, without a callback;
+otherwise an open source fails in the callback. Do not race a synchronous call with
+source ingestion or free. For an async call, do not ingest
 into the source until the callback runs, and do not race scheduling with free. After the
 async call returns, the caller may free the source at any time, including in the callback;
 the pending recreate keeps its own reference. The caller must still free the source.
