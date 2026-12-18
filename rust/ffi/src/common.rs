@@ -1313,19 +1313,44 @@ pub(crate) fn validate_sdk_ptr(sdk: *mut CZerobusSdk) -> Result<(), &'static str
 
 /// Borrows the bytes of one record in a batch.
 ///
-/// A caller can pass a NULL pointer for an empty record (Go does this for an
-/// empty `[]byte`). `slice::from_raw_parts` needs a non-null pointer even for
-/// length 0, so an empty record returns an empty slice without reading `ptr`.
+/// A caller can pass a NULL pointer for an empty record. `slice::from_raw_parts`
+/// needs a non-null pointer even for length 0, so an empty record returns an
+/// empty slice without reading `ptr`.
 ///
 /// # Safety
 ///
 /// If `len > 0`, `ptr` must point to `len` readable bytes that stay valid for `'a`.
-pub(crate) unsafe fn record_bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+pub(crate) unsafe fn record_bytes<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], ()> {
     if len == 0 {
-        &[]
+        Ok(&[])
+    } else if ptr.is_null() {
+        Err(())
     } else {
-        std::slice::from_raw_parts(ptr, len)
+        Ok(std::slice::from_raw_parts(ptr, len))
     }
+}
+
+/// Copies and wraps each record, or returns the index of a NULL non-empty record.
+///
+/// # Safety
+///
+/// For a non-empty batch, `records` and `record_lens` must point to arrays of
+/// `num_records` elements. Each non-empty record pointer must point to readable
+/// bytes for its declared length.
+pub(crate) unsafe fn record_batch_bytes<T>(
+    records: *const *const u8,
+    record_lens: *const usize,
+    num_records: usize,
+    wrap: impl Fn(Vec<u8>) -> T,
+) -> Result<Vec<T>, usize> {
+    let records_slice = std::slice::from_raw_parts(records, num_records);
+    let lens_slice = std::slice::from_raw_parts(record_lens, num_records);
+    let mut batch = Vec::with_capacity(num_records);
+    for (index, (ptr, len)) in records_slice.iter().zip(lens_slice.iter()).enumerate() {
+        let bytes = record_bytes(*ptr, *len).map_err(|()| index)?;
+        batch.push(wrap(bytes.to_vec()));
+    }
+    Ok(batch)
 }
 
 /// Safe wrapper to validate stream pointer

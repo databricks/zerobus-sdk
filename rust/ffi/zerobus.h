@@ -1310,10 +1310,12 @@ bool zerobus_stream_ingest_json_record_async(struct CZerobusStream *stream,
                                              struct CResult *result);
 
 /**
- * Ingest a batch of protobuf records
+ * Ingest a batch of protobuf records.
  * Returns the logical offset of the batch submission, or -1 on error.
  * The core assigns one offset to the entire batch, not one per record.
- * Returns -2 if batch is empty
+ * Returns -2 if batch is empty.
+ * Each record pointer must be non-NULL when its length is non-zero. A NULL
+ * pointer is valid for a zero-length record.
  *
  * Once this call has taken its stream reference, `zerobus_stream_free` drops
  * only the caller's reference and this call finishes normally. The caller must
@@ -1327,7 +1329,8 @@ int64_t zerobus_stream_ingest_proto_records(struct CZerobusStream *stream,
 
 /**
  * Ingest a batch of protobuf records on a background task and report the batch
- * submission offset via callback.
+ * submission offset via callback. Each record pointer must be non-NULL when its
+ * length is non-zero. A NULL pointer is valid for a zero-length record.
  */
 bool zerobus_stream_ingest_proto_records_async(struct CZerobusStream *stream,
                                                const uint8_t *const *records,
@@ -1394,7 +1397,9 @@ void zerobus_stream_ingest_json_record_nowait(struct CZerobusStream *stream,
  * Ingest a batch of protobuf records without waiting (fire-and-forget).
  *
  * Copies all record data before spawning the background task, so the caller's
- * memory is safe to release immediately after this function returns.
+ * memory is safe to release immediately after this function returns. Each record
+ * pointer must be non-NULL when its length is non-zero. A NULL pointer is valid
+ * for a zero-length record.
  *
  * # Safety
  * The stream must remain valid until all background tasks spawned by this function complete.
@@ -1684,7 +1689,9 @@ int64_t zerobus_persistent_stream_ingest_json_record(struct CZerobusPersistentSt
 #if defined(ZEROBUS_EOS)
 /**
  * Ingest a batch of protobuf records. The core assigns one offset to the whole
- * batch. Returns that offset, -2 for an empty batch, or -1 on error.
+ * batch. Returns that offset, -2 for an empty batch, or -1 on error. Each record
+ * pointer must be non-NULL when its length is non-zero. A NULL pointer is valid
+ * for a zero-length record.
  */
 int64_t zerobus_persistent_stream_ingest_proto_records(struct CZerobusPersistentStream *stream,
                                                        const uint8_t *const *records,

@@ -21,7 +21,7 @@ use zerobus_ffi::{
     zerobus_sdk_create_persistent_stream,
     zerobus_sdk_create_persistent_stream_with_headers_provider, zerobus_sdk_free, CHeaders,
     CResult, CStreamConfigurationOptions, CZerobusPersistentStream, CZerobusSdk,
-    ZEROBUS_ERROR_INVALID_ARGUMENT,
+    ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_POINTER,
 };
 use zerobus_test_support::grpc::{start_mock_server, MockZerobusServer};
 
@@ -145,6 +145,10 @@ impl Env {
     fn committed_offset(&self, stream_id: &str) -> Option<i64> {
         self.rt
             .block_on(self.server.persistent_committed_offset(stream_id))
+    }
+
+    fn write_count(&self) -> u64 {
+        self.rt.block_on(self.server.get_write_count())
     }
 }
 
@@ -641,6 +645,70 @@ fn proto_batch_accepts_a_null_pointer_for_an_empty_record() {
     );
     assert_eq!(offset, 0, "ingest: {:?}", take_error(&mut result));
     flush(stream);
+    close_and_free(stream);
+}
+
+#[test]
+fn proto_batch_rejects_null_nonempty_record_before_queueing() {
+    use prost::Message;
+
+    let env = Env::new();
+    let descriptor = prost_types::DescriptorProto {
+        name: Some("Msg".to_string()),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let opts = options(RECORD_TYPE_PROTO);
+    let mut result = new_result();
+    let stream = env.create(&opts, Some(&descriptor), ptr::null(), &mut result);
+    assert!(!stream.is_null(), "open: {:?}", take_error(&mut result));
+
+    let valid = [0x08u8, 0x01];
+    let records = [valid.as_ptr(), ptr::null()];
+    let lens = [valid.len(), 5];
+    let mut result = new_result();
+    assert_eq!(
+        zerobus_persistent_stream_ingest_proto_records(
+            stream,
+            records.as_ptr(),
+            lens.as_ptr(),
+            records.len(),
+            &mut result,
+        ),
+        -1
+    );
+    assert_eq!(
+        (
+            result.success,
+            result.is_retryable,
+            result.error_code,
+            take_error(&mut result).as_deref(),
+        ),
+        (
+            false,
+            false,
+            ZEROBUS_ERROR_INVALID_POINTER,
+            Some("Null record pointer at index 1"),
+        )
+    );
+    assert_eq!(env.write_count(), 0, "the invalid batch queued no records");
+
+    // The rejected batch queued nothing, so the valid record gets offset zero.
+    let mut result = new_result();
+    assert_eq!(
+        zerobus_persistent_stream_ingest_proto_record(
+            stream,
+            valid.as_ptr(),
+            valid.len(),
+            &mut result,
+        ),
+        0
+    );
+    assert!(take_error(&mut result).is_none());
+    let stream_id = env.stream_id(stream);
+    flush(stream);
+    assert_eq!(env.committed_offset(&stream_id), Some(0));
+    assert_eq!(env.write_count(), 1);
     close_and_free(stream);
 }
 
