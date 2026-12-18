@@ -627,20 +627,29 @@ var options = StreamConfigurationOptions.Default with
 {
     MaxInflightRequests = 50_000,
     RecoveryRetries = 10,
+    RecoveryTimeout = TimeSpan.FromSeconds(15),
 };
 ```
 
-| Property                    | Default   | Description                  |
-| --------------------------- | --------- | ---------------------------- |
-| `MaxInflightRequests`       | 1,000,000 | Backpressure control         |
-| `Recovery`                  | `true`    | Auto-recovery on failures    |
-| `RecoveryTimeoutMs`         | 15,000    | Timeout per recovery attempt |
-| `RecoveryBackoffMs`         | 2,000     | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
-| `RecoveryRetries`           | 4         | Max recovery attempts        |
-| `ServerLackOfAckTimeoutMs`  | 60,000    | Server ack timeout           |
-| `FlushTimeoutMs`            | 300,000   | Flush timeout (5 min)        |
-| `RecordType`                | `Proto`   | Proto / Json / Unspecified   |
-| `StreamPausedMaxWaitTimeMs` | `null`    | Graceful close wait time     |
+| Property | Default | Description |
+| --- | --- | --- |
+| `MaxInflightRequests` | 1,000,000 | Backpressure control; at most 4,294,967,295 on a 32-bit process |
+| `Recovery` | `true` | Auto-recovery on failures |
+| `RecoveryTimeout` | 15 seconds | Timeout per creation or recovery attempt |
+| `RecoveryBackoff` | 2 seconds | Base retry delay plus jitter up to the same amount. A longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s). A token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s. Zero retries immediately unless such a delay applies. |
+| `RecoveryRetries` | 4 | Max recovery attempts |
+| `ServerLackOfAckTimeout` | 60 seconds | Server ack timeout |
+| `FlushTimeout` | 5 minutes | Flush timeout |
+| `RecordType` | `Proto` | Proto / Json / Unspecified |
+| `StreamPausedMaxWaitTime` | `null` | Graceful close wait time; null uses the full server duration, zero skips the wait |
+
+Duration options use `TimeSpan?`. Null uses the native default. Values must be
+non-negative and are truncated to whole milliseconds. A positive value below
+one millisecond becomes zero. Zero gives creation, recovery, ack, or flush no
+time to wait. An operation that completes without waiting can still succeed.
+
+Stream creation throws `ArgumentOutOfRangeException` at the call for a negative
+value, and on a 32-bit process for `MaxInflightRequests` above 4,294,967,295.
 
 Typed factories set `RecordType` automatically. You only need to set it manually when using
 the untyped `CreateStream` with `StreamAuth` or the

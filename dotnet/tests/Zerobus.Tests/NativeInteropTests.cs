@@ -15,13 +15,13 @@ public class NativeInteropTests
         {
             MaxInflightRequests = 42,
             Recovery = false,
-            RecoveryTimeoutMs = 100,
-            RecoveryBackoffMs = 200,
+            RecoveryTimeout = TimeSpan.FromMilliseconds(100),
+            RecoveryBackoff = TimeSpan.FromMilliseconds(200),
             RecoveryRetries = 3,
-            ServerLackOfAckTimeoutMs = 1000,
-            FlushTimeoutMs = 2000,
+            ServerLackOfAckTimeout = TimeSpan.FromMilliseconds(1000),
+            FlushTimeout = TimeSpan.FromMilliseconds(2000),
             RecordType = RecordType.Json,
-            StreamPausedMaxWaitTimeMs = 500,
+            StreamPausedMaxWaitTime = TimeSpan.FromMilliseconds(500),
         };
 
         var native = NativeInterop.ConvertConfig(options);
@@ -63,11 +63,11 @@ public class NativeInteropTests
         var options = StreamConfigurationOptions.Default with
         {
             MaxInflightRequests = 0,
-            RecoveryTimeoutMs = 0,
-            RecoveryBackoffMs = 0,
+            RecoveryTimeout = TimeSpan.FromMilliseconds(0),
+            RecoveryBackoff = TimeSpan.FromMilliseconds(0),
             RecoveryRetries = 0,
-            ServerLackOfAckTimeoutMs = 0,
-            FlushTimeoutMs = 0,
+            ServerLackOfAckTimeout = TimeSpan.FromMilliseconds(0),
+            FlushTimeout = TimeSpan.FromMilliseconds(0),
         };
 
         var native = NativeInterop.ConvertConfig(options);
@@ -80,17 +80,45 @@ public class NativeInteropTests
         Assert.That(native.FlushTimeoutMs, Is.EqualTo(0UL));
     }
 
+    [TestCase(0L, 0UL)]
+    [TestCase(1L, 0UL)]
+    [TestCase(9999L, 0UL)]
+    [TestCase(10000L, 1UL)]
+    [TestCase(19999L, 1UL)]
+    [TestCase(long.MaxValue, 922337203685477UL)]
+    public void ConvertConfig_Durations_TruncateToWholeMilliseconds(long ticks, ulong milliseconds)
+    {
+        var duration = TimeSpan.FromTicks(ticks);
+        var options = StreamConfigurationOptions.Default with
+        {
+            RecoveryTimeout = duration,
+            RecoveryBackoff = duration,
+            ServerLackOfAckTimeout = duration,
+            FlushTimeout = duration,
+            StreamPausedMaxWaitTime = duration,
+        };
+
+        var native = NativeInterop.ConvertConfig(options);
+
+        Assert.That(native.RecoveryTimeoutMs, Is.EqualTo(milliseconds));
+        Assert.That(native.RecoveryBackoffMs, Is.EqualTo(milliseconds));
+        Assert.That(native.ServerLackOfAckTimeoutMs, Is.EqualTo(milliseconds));
+        Assert.That(native.FlushTimeoutMs, Is.EqualTo(milliseconds));
+        Assert.That(native.StreamPausedMaxWaitTimeMs, Is.EqualTo(milliseconds));
+        Assert.That(native.HasStreamPausedMaxWaitTimeMs, Is.True);
+    }
+
     [Test]
     public void ConvertConfig_NullNumericValues_FallBackToDefaults()
     {
         var options = StreamConfigurationOptions.Default with
         {
             MaxInflightRequests = null,
-            RecoveryTimeoutMs = null,
-            RecoveryBackoffMs = null,
+            RecoveryTimeout = null,
+            RecoveryBackoff = null,
             RecoveryRetries = null,
-            ServerLackOfAckTimeoutMs = null,
-            FlushTimeoutMs = null,
+            ServerLackOfAckTimeout = null,
+            FlushTimeout = null,
         };
 
         var nativeDefaults = NativeInterop.DefaultConfig();
@@ -120,6 +148,23 @@ public class NativeInteropTests
         Assert.That(converted.RecordType, Is.EqualTo(nativeDefaults.RecordType));
         Assert.That(converted.HasStreamPausedMaxWaitTimeMs, Is.EqualTo(nativeDefaults.HasStreamPausedMaxWaitTimeMs));
         Assert.That(converted.StreamPausedMaxWaitTimeMs, Is.EqualTo(nativeDefaults.StreamPausedMaxWaitTimeMs));
+        Assert.That(converted.StructSize, Is.EqualTo(nativeDefaults.StructSize));
+        Assert.That(converted.CallbackMaxWaitTimeMs, Is.EqualTo(nativeDefaults.CallbackMaxWaitTimeMs));
+        Assert.That(converted.HasCallbackMaxWaitTimeMs, Is.EqualTo(nativeDefaults.HasCallbackMaxWaitTimeMs));
+        Assert.That(converted.AckOnAck, Is.EqualTo(nativeDefaults.AckOnAck));
+        Assert.That(converted.AckOnError, Is.EqualTo(nativeDefaults.AckOnError));
+        Assert.That(converted.AckUserData, Is.EqualTo(nativeDefaults.AckUserData));
+        Assert.That(converted.HasMaxIngestPayloadBytes, Is.EqualTo(nativeDefaults.HasMaxIngestPayloadBytes));
+        Assert.That(converted.MaxIngestPayloadBytes, Is.EqualTo(nativeDefaults.MaxIngestPayloadBytes));
+        // These were the managed default values before the TimeSpan migration.
+        Assert.That(converted.MaxInflightRequests, Is.EqualTo(1_000_000UL));
+        Assert.That(converted.RecoveryTimeoutMs, Is.EqualTo(15_000UL));
+        Assert.That(converted.RecoveryBackoffMs, Is.EqualTo(2_000UL));
+        Assert.That(converted.RecoveryRetries, Is.EqualTo(4U));
+        Assert.That(converted.ServerLackOfAckTimeoutMs, Is.EqualTo(60_000UL));
+        Assert.That(converted.FlushTimeoutMs, Is.EqualTo(300_000UL));
+        Assert.That(converted.HasStreamPausedMaxWaitTimeMs, Is.False);
+        Assert.That(converted.StreamPausedMaxWaitTimeMs, Is.Zero);
     }
 
     [Test]
