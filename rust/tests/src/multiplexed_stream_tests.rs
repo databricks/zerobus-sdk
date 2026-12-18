@@ -214,41 +214,51 @@ mod construction_tests {
         Ok(())
     }
 
-    /// The per-lane landing-zone bound is checked against the divided budget:
-    /// a mux-wide `max_inflight_requests` whose per-lane value exceeds the
-    /// maximum fails the build before any connection, like an ordinary stream.
+    /// The mux-wide `max_inflight_requests` budget is bounded by the documented
+    /// maximum, even when dividing across lanes would keep each lane below it.
+    /// Both `validate()` and `build()` reject values above the maximum before
+    /// any connection is opened.
     #[tokio::test]
-    async fn build_rejects_per_lane_max_inflight_requests_above_limit(
+    async fn build_rejects_mux_wide_max_inflight_requests_above_limit(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let limit =
             databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_REQUESTS_LIMIT;
-        let (_, server_url) = start_mock_server().await?;
+        let (mock_server, server_url) = start_mock_server().await?;
         let sdk = create_test_sdk(&server_url).await?;
 
-        // One lane: the whole budget lands on it and exceeds the maximum.
-        let error = match sdk
-            .stream_builder()
-            .table("limit.schema.table")
-            .headers_provider(Arc::new(TestHeadersProvider::default()))
-            .json()
-            .max_inflight_requests(limit + 1)
-            .multiplexed(1)
-            .build()
-            .await
-        {
-            Ok(_) => panic!("a per-lane value above the maximum must be rejected"),
-            Err(error) => error,
-        };
-        assert!(!error.is_retryable(), "{error:?}");
-        assert!(
-            matches!(&error, ZerobusError::InvalidArgument(message)
-            if message == &format!(
-                "max_inflight_requests {} exceeds the maximum {limit}",
-                limit + 1
-            )),
-            "{error:?}"
-        );
+        // 1 lane at limit + 1, and 4 lanes at 20,000,000 (5,000,000 per lane,
+        // below the per-lane maximum, so only the mux-wide guard catches it).
+        for (lanes, budget) in [(1, limit + 1), (4, limit * 2)] {
+            let expected = format!("max_inflight_requests {budget} exceeds the maximum {limit}");
+            let builder = sdk
+                .stream_builder()
+                .table("limit.schema.table")
+                .headers_provider(Arc::new(TestHeadersProvider::default()))
+                .json()
+                .max_inflight_requests(budget)
+                .multiplexed(lanes);
 
+            let validate_error = builder
+                .validate()
+                .expect_err("a mux-wide value above the maximum must fail validate()");
+            assert!(!validate_error.is_retryable(), "{validate_error:?}");
+            assert!(
+                matches!(&validate_error, ZerobusError::InvalidArgument(message) if message == &expected),
+                "{validate_error:?}"
+            );
+
+            let build_error = match builder.build().await {
+                Ok(_) => panic!("a mux-wide value above the maximum must fail build()"),
+                Err(error) => error,
+            };
+            assert!(!build_error.is_retryable(), "{build_error:?}");
+            assert!(
+                matches!(&build_error, ZerobusError::InvalidArgument(message) if message == &expected),
+                "{build_error:?}"
+            );
+        }
+
+        assert_eq!(mock_server.get_connection_count().await, 0);
         Ok(())
     }
 
