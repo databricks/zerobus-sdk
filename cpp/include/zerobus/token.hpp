@@ -19,8 +19,9 @@ struct OAuthToken {
 /// Kafka client's SASL/OAUTHBEARER. Every call mints a new token. Blocks for at
 /// most 30 seconds.
 ///
-/// Throws `ZerobusException`, non-retryable for invalid input or a rejected
-/// request.
+/// Throws `ZerobusException`, non-retryable for invalid input, a rejected
+/// request, or a linked libzerobus_ffi with a different ABI version than this
+/// SDK was built against.
 OAuthToken get_token(const std::string& workspace_url,
                      const std::string& table_name,
                      const std::string& client_id,
