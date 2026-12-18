@@ -121,10 +121,12 @@
   system allocator, which frees the whole block and ignores the size on every
   supported platform. The fix makes the code meet Rust's allocation contract,
   so it stays correct if a size-aware allocator is ever used.
-- `zerobus_stream_ingest_proto_records` and its `_async` and `_nowait` variants,
-  and `zerobus_persistent_stream_ingest_proto_records`, now reject a NULL record
-  pointer with a non-zero length before queueing any record in the batch. A NULL
-  pointer remains valid for a zero-length record.
+- `zerobus_stream_ingest_proto_records` and its `_async` and `_nowait` variants
+  now accept a NULL pointer for a zero-length record. Before, this was undefined
+  behavior and a debug build aborted.
+- These three functions and `zerobus_persistent_stream_ingest_proto_records` now
+  reject a NULL record pointer with a non-zero length with
+  `ZEROBUS_ERROR_INVALID_POINTER` before queueing any record in the batch.
 - `zerobus_stream_free` now waits for a running ack callback to return, and no
   ack callback runs after free returns. Before, a running callback could keep
   using `ack_user_data` after free returned, so a caller that released it then
