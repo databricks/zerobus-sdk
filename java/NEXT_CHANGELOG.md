@@ -24,7 +24,7 @@
   `NonRetriableException` if it is longer than 128 bytes or holds a byte outside
   ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. `build()` also throws it if a
   producer id is set and the application name is not ASCII. A `user-agent` from
-  a headers provider must also be ASCII. The SDK cannot check it, and the server
+  a headers provider must be ASCII: the SDK does not check it, and the server
   drops a non-ASCII `user-agent`. The default `user-agent` is unchanged.
 
 ### Bug Fixes
