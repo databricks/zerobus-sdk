@@ -297,7 +297,8 @@ impl ZerobusArrowStream {
             ));
         }
         // A huge bound panics the bounded channel and the semaphore, which
-        // reject a capacity above `Semaphore::MAX_PERMITS`.
+        // reject a capacity above `Semaphore::MAX_PERMITS` (far above this
+        // limit on 64-bit targets; 536,870,911 on 32-bit targets).
         if options.max_inflight_batches > defaults::MAX_INFLIGHT_BATCHES_LIMIT {
             return Err(ZerobusError::InvalidArgument(format!(
                 "max_inflight_batches {} exceeds the maximum {}",

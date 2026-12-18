@@ -192,7 +192,7 @@ pub(crate) fn default_arrow_stream_configuration_options() -> CArrowStreamConfig
 impl CArrowStreamConfigurationOptions {
     /// Returns `max_inflight_batches` as the core's `usize`, bounded by the
     /// core maximum: a huge value panics the bounded channel and the
-    /// semaphore.
+    /// semaphore (far below `Semaphore::MAX_PERMITS` on 64-bit targets).
     pub(crate) fn max_inflight_batches_usize(&self) -> ZerobusResult<usize> {
         let limit =
             databricks_zerobus_ingest_sdk::stream_options::defaults::MAX_INFLIGHT_BATCHES_LIMIT

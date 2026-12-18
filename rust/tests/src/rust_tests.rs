@@ -8359,11 +8359,10 @@ mod stream_builder_tests {
         Ok(())
     }
 
-    /// The maximum itself is accepted by the guard. The stream then fails to
-    /// reach the unreachable endpoint; the failure must not be the limit's
-    /// InvalidArgument. The guard's boundary is exercised here rather than with
-    /// a live stream because accepting the maximum eagerly allocates
-    /// 320 MiB of landing-zone slots.
+    /// The maximum itself is accepted by the guard. The stream allocates the
+    /// 320 MiB landing zone once and then fails to reach the unreachable
+    /// endpoint without opening a live stream; the failure must not be the
+    /// limit's InvalidArgument.
     #[tokio::test]
     async fn test_max_inflight_requests_limit_accepted() -> Result<(), Box<dyn std::error::Error>> {
         setup_tracing();
