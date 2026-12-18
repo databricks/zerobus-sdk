@@ -231,6 +231,39 @@ public class CancellationTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task SyncRecreate_TwoStreamsOfOneSdk_RunConcurrently()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("recreate_source_1"),
+            MockResponses.CreateStreamResponse("recreate_source_2"),
+            MockResponses.CreateStreamResponse("recreated_1", delayMs: 5000),
+            MockResponses.CreateStreamResponse("recreated_2", delayMs: 5000),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        using var first = sdk.CreateStream(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        using var second = sdk.CreateStream(CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        first.Close();
+        second.Close();
+        await WaitForActiveStreamsAsync(fixture.MockServer, 0, "the closed source streams must end");
+
+        var recreates = new[] { first, second }
+            .Select(source => Task.Run(() => sdk.RecreateStream(source)))
+            .ToArray();
+        // Each server response waits 5 s, so a recreate that waited for the other
+        // would reach the server only after that delay.
+        var watch = Stopwatch.StartNew();
+        while (fixture.MockServer.GetActiveEphemeralStreamCount() < 2 && watch.Elapsed < TimeSpan.FromSeconds(4))
+            await Task.Delay(50);
+        Assert.That(fixture.MockServer.GetActiveEphemeralStreamCount(), Is.EqualTo(2),
+            "a recreate must not wait for another recreate of the same SDK");
+
+        foreach (var replacement in await Task.WhenAll(recreates).WaitAsync(TimeSpan.FromSeconds(15)))
+            replacement.Dispose();
+    }
+
+    [Test]
     public async Task RecreateAsync_CancelAfterScheduling_ReturnsUsableStream()
     {
         await using var fixture = await MockServerFixture.StartAsync();

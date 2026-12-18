@@ -38,6 +38,7 @@ public sealed class ZerobusSdk : IDisposable
     private IntPtr _ptr;
     private int _disposed;
     private readonly object _recreateLock = new();
+    private int _activeRecreates;
 
     /// <summary>
     /// Internal constructor used by <see cref="ZerobusSdkBuilder.Build"/>.
@@ -1431,11 +1432,9 @@ public sealed class ZerobusSdk : IDisposable
 
         var ptr = stream.WithNativeOperation(source =>
         {
-            lock (_recreateLock)
-            {
-                ObjectDisposedException.ThrowIf(_disposed != 0, this);
-                return NativeInterop.SdkRecreateStream(_ptr, source);
-            }
+            var sdk = EnterRecreate();
+            try { return NativeInterop.SdkRecreateStream(sdk, source); }
+            finally { ExitRecreate(); }
         });
         GC.KeepAlive(this);
         try { return stream.Recreate(ptr); }
@@ -1476,12 +1475,13 @@ public sealed class ZerobusSdk : IDisposable
     {
         var createTask = stream.WithNativeOperationAsync(source =>
         {
-            lock (_recreateLock)
+            var sdk = EnterRecreate();
+            try
             {
-                ObjectDisposedException.ThrowIf(_disposed != 0, this);
                 cancellationToken.ThrowIfCancellationRequested();
-                return NativeInterop.SdkRecreateStreamAsync(_ptr, source);
+                return NativeInterop.SdkRecreateStreamAsync(sdk, source);
             }
+            finally { ExitRecreate(); }
         });
         GC.KeepAlive(this);
         var ptr = await createTask.ConfigureAwait(false);
@@ -1641,12 +1641,34 @@ public sealed class ZerobusSdk : IDisposable
                 "options", value, $"{propertyName} must be non-negative.");
     }
 
-    private void Free()
+    // A recreate may wait for its source close before it starts native work, so it
+    // checks for disposal only then. Recreates run concurrently; Free waits for the
+    // running ones and no new one starts after Dispose.
+    private IntPtr EnterRecreate()
     {
-        // Recreate may be waiting for a source close before it starts native work.
-        // Protect both the disposed check and native scheduling against this free.
         lock (_recreateLock)
         {
+            ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            _activeRecreates++;
+            return _ptr;
+        }
+    }
+
+    private void ExitRecreate()
+    {
+        lock (_recreateLock)
+        {
+            if (--_activeRecreates == 0)
+                Monitor.PulseAll(_recreateLock);
+        }
+    }
+
+    private void Free()
+    {
+        lock (_recreateLock)
+        {
+            while (_activeRecreates > 0)
+                Monitor.Wait(_recreateLock);
             var ptr = Interlocked.Exchange(ref _ptr, IntPtr.Zero);
             if (ptr != IntPtr.Zero)
                 NativeMethods.SdkFree(ptr);
