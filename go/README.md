@@ -1090,7 +1090,7 @@ if err := stream.Close(); err != nil {
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `MaxInflightRequests` | `uint64` | 1,000,000 | Maximum number of in-flight requests |
+| `MaxInflightRequests` | `uint64` | 1,000,000 | Maximum number of in-flight requests. Maximum 10,000,000 (a larger value fails stream creation with a non-retryable error) |
 | `Recovery` | `bool` | true | Enable reconnects; when `CreateRetries` is nil, disabling recovery also disables retries on the first open. Explicit `CreateRetries` still applies when disabled. To disable, start from `DefaultStreamConfigurationOptions()` and set `Recovery` to false |
 | `RecoveryTimeoutMs` | `uint64` | 15,000 | Timeout for recovery operations (ms) |
 | `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
@@ -1273,7 +1273,7 @@ if err := stream.Flush(); err != nil {
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `MaxInflightBatches` | `uint64` | 1,000 | Maximum in-flight batches |
+| `MaxInflightBatches` | `uint64` | 1,000 | Maximum in-flight batches. Maximum 1,000,000,000 on 64-bit targets (a larger value fails stream creation with a non-retryable error) |
 | `Recovery` | `RecoverySetting` | RecoveryEnabled | Enable reconnects; when `CreateRetries` is nil, `RecoveryDisabled` also disables retries on the first open. Explicit `CreateRetries` still applies when disabled |
 | `RecoveryTimeoutMs` | `uint64` | 15,000 | Timeout per recovery attempt (ms) |
 | `RecoveryBackoffMs` | `uint64` | 2,000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; a server-initiated rotation waits 0.5 to 1.5 times this value |

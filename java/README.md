@@ -1343,7 +1343,7 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `maxInflightRecords` | 1000000 | Maximum number of unacknowledged records |
+| `maxInflightRecords` | 1000000 | Maximum number of unacknowledged records. Maximum 10,000,000: a larger value makes stream creation fail with a non-retryable exception |
 | `recovery` | true | Enable automatic stream recovery. With `false`, a lost stream is not reconnected and `recoveryRetries` is ignored, so the first open is not retried either unless `createRetries` is set |
 | `recoveryTimeoutMs` | 15000 | Timeout for recovery operations (ms) |
 | `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s |
@@ -1359,7 +1359,7 @@ Used with `ZerobusArrowStream`. Build via `ArrowStreamConfigurationOptions.build
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `maxInflightBatches` | 1000 | Maximum number of unacknowledged Arrow batches |
+| `maxInflightBatches` | 1000 | Maximum number of unacknowledged Arrow batches. Maximum 1,000,000,000 on 64-bit targets: a larger value makes stream creation fail with a non-retryable exception |
 | `recovery` | true | Enable automatic stream recovery. With `false`, a lost stream is not reconnected and `recoveryRetries` is ignored, so the first open is not retried either unless `createRetries` is set |
 | `recoveryTimeoutMs` | 15000 | Timeout for recovery operations (ms) |
 | `recoveryBackoffMs` | 2000 | Base delay between retry attempts (ms); plus jitter of up to the same amount; a longer server RetryInfo delay takes its place (a 60 s delay waits 60 to 120 s); a token endpoint's `Retry-After` after a 408 or 429 applies the same way, honored up to 60 s; a server-initiated rotation waits 0.5 to 1.5 times this value |
