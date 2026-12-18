@@ -68,6 +68,9 @@ public class ArrowStreamConfigurationOptions {
    * <p>This controls how many batches the SDK can accept and send to the server before waiting for
    * acknowledgments. Higher values improve throughput but use more memory.
    *
+   * <p>Maximum 1,000,000,000. A larger value makes stream creation fail with a non-retryable
+   * exception.
+   *
    * @return the maximum number of in-flight batches
    */
   public int maxInflightBatches() {
@@ -259,6 +262,9 @@ public class ArrowStreamConfigurationOptions {
 
     /**
      * Sets the maximum number of batches that can be in flight.
+     *
+     * <p>Maximum 1,000,000,000. A larger value makes stream creation fail with a non-retryable
+     * exception.
      *
      * @param maxInflightBatches the maximum number of in-flight batches
      * @return this builder for method chaining

@@ -326,6 +326,8 @@ impl RustAckCallback for AckCallbackWrapper {
 /// Configuration options for the stream
 #[pyclass(from_py_object)]
 pub struct StreamConfigurationOptions {
+    /// Maximum number of records in flight before waiting for acknowledgment.
+    /// Default: 1,000,000. Maximum 10,000,000 (a larger value makes stream creation raise a non-retryable error).
     #[pyo3(get, set)]
     pub max_inflight_records: i32,
 
