@@ -8,6 +8,9 @@
 
 ### Bug Fixes
 
+- `ParseError::UnknownTypeName` now omits the schema type name from its
+  `Display` message.
+
 ### Documentation
 
 ### Internal Changes
