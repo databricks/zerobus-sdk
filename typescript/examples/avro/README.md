@@ -66,10 +66,13 @@ await stream.flush();                                                // wait onc
 
 Notes:
 
-- **`long` precision:** a `BigInt` preserves the full 64-bit range; a plain `number` silently
-  loses precision past 2^53.
+- **`long` precision:** a `BigInt` preserves the full 64-bit range; a plain `number` is accepted
+  only within the safe-integer range, and a value past 2^53 is rejected with an error (not
+  silently truncated) — use a `BigInt`.
 - **`timestamp-micros`:** pass a `Date` or a `BigInt` to reach the full range (e.g. year 9999);
-  a plain `number` is exact only to about year 2255 (the 2^53 µs limit).
+  a plain `number` is exact only to about year 2255 (the 2^53 µs limit). A `Date` carries only
+  millisecond resolution, so pass a `BigInt` of microseconds when you need sub-millisecond
+  precision.
 - **`local-timestamp`:** a `Date` is read by its UTC value, not a local wall-clock.
 - **Numeric unions:** a `long` beside another numeric branch (`["int","long"]`,
   `["long","double"]`) takes a `BigInt`, so a `number` is unambiguously the other branch. A

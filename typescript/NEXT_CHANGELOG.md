@@ -152,6 +152,10 @@
   cloud-specific URLs.
 - The examples exit with an error naming the missing environment variable instead of
   falling back to placeholder connection values.
+- Corrected the Avro value conventions in the README and `examples/avro/README.md`: an unsafe
+  `long` (a plain `number` past 2^53) is rejected with an error, not silently truncated — use a
+  `BigInt`. Also noted that a `Date` on a `timestamp-micros` field carries only millisecond
+  resolution; pass a `BigInt` of microseconds for sub-millisecond precision.
 
 ### Internal Changes
 
