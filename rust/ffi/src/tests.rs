@@ -1,35 +1,36 @@
 use crate::arrow::{
     default_arrow_stream_configuration_options, read_arrow_stream_configuration_options,
-    ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
+    spawn_arrow_bool, spawn_arrow_offset, ARROW_STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
 };
 use crate::common::{
     default_stream_configuration_options, read_stream_configuration_options, CHEADERS_MIN_SIZE,
     STREAM_CONFIGURATION_OPTIONS_FIELDS_END, STREAM_CONFIGURATION_OPTIONS_MIN_SIZE,
 };
 use crate::{
-    c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key, validate_sdk_ptr,
-    validate_stream_ptr, write_invalid_argument, write_success_result, zerobus_alloc_cstring,
-    zerobus_alloc_retryable_error_message, zerobus_arrow_get_default_config,
-    zerobus_arrow_stream_close_async, zerobus_arrow_stream_flush_async,
-    zerobus_arrow_stream_ingest_batch_async, zerobus_arrow_stream_wait_for_offset_async,
-    zerobus_ffi_abi_version, zerobus_ffi_features, zerobus_ffi_struct_size, zerobus_ffi_version,
-    zerobus_free_error_message, zerobus_free_headers, zerobus_free_record_array,
-    zerobus_get_default_config, zerobus_sdk_builder_application_name, zerobus_sdk_builder_build,
-    zerobus_sdk_builder_connection_per_stream, zerobus_sdk_builder_disable_tls,
-    zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free, zerobus_sdk_builder_new,
-    zerobus_sdk_builder_sdk_identifier, zerobus_sdk_builder_unity_catalog_url,
-    zerobus_sdk_create_arrow_stream, zerobus_sdk_create_arrow_stream_with_headers_provider,
-    zerobus_sdk_create_stream, zerobus_sdk_create_stream_async,
-    zerobus_sdk_create_stream_with_headers_provider_async, zerobus_sdk_free,
+    c_record_type, encoded_records_to_c_array, ffi_guard, intern_header_key,
+    stream::spawn_arrow_create, validate_sdk_ptr, validate_stream_ptr, write_invalid_argument,
+    write_success_result, zerobus_alloc_cstring, zerobus_alloc_retryable_error_message,
+    zerobus_arrow_get_default_config, zerobus_arrow_stream_close_async,
+    zerobus_arrow_stream_flush_async, zerobus_arrow_stream_ingest_batch_async,
+    zerobus_arrow_stream_wait_for_offset_async, zerobus_ffi_abi_version, zerobus_ffi_features,
+    zerobus_ffi_struct_size, zerobus_ffi_version, zerobus_free_error_message, zerobus_free_headers,
+    zerobus_free_record_array, zerobus_get_default_config, zerobus_sdk_builder_application_name,
+    zerobus_sdk_builder_build, zerobus_sdk_builder_connection_per_stream,
+    zerobus_sdk_builder_disable_tls, zerobus_sdk_builder_endpoint, zerobus_sdk_builder_free,
+    zerobus_sdk_builder_new, zerobus_sdk_builder_sdk_identifier,
+    zerobus_sdk_builder_unity_catalog_url, zerobus_sdk_create_arrow_stream,
+    zerobus_sdk_create_arrow_stream_with_headers_provider, zerobus_sdk_create_stream,
+    zerobus_sdk_create_stream_async, zerobus_sdk_create_stream_with_headers_provider_async,
+    zerobus_sdk_free, zerobus_sdk_recreate_arrow_stream, zerobus_sdk_recreate_arrow_stream_async,
     zerobus_sdk_recreate_stream, zerobus_sdk_recreate_stream_async, zerobus_stream_close_async,
     zerobus_stream_flush_async, zerobus_stream_free, zerobus_stream_get_unacked_records_async,
     zerobus_stream_ingest_json_record_async, zerobus_stream_ingest_json_records_async,
     zerobus_stream_ingest_proto_record_async, zerobus_stream_ingest_proto_records_async,
-    zerobus_stream_wait_for_offset_async, CArrowBatchArray, CArrowStreamConfigurationOptions,
-    CHeader, CHeaders, CIdpToken, CRecord, CRecordArray, CRecordType, CResult,
-    CStreamConfigurationOptions, CZerobusToken, CallbackHeadersProvider, ZerobusError,
-    ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_POINTER, ZEROBUS_ERROR_PANIC,
-    ZEROBUS_FEATURE_EOS, ZEROBUS_FEATURE_PAT_AUTH, ZEROBUS_FFI_ABI_VERSION,
+    zerobus_stream_wait_for_offset_async, CArrowBatchArray, CArrowStream,
+    CArrowStreamConfigurationOptions, CHeader, CHeaders, CIdpToken, CRecord, CRecordArray,
+    CRecordType, CResult, CStreamConfigurationOptions, CZerobusToken, CallbackHeadersProvider,
+    ZerobusError, ZEROBUS_ERROR_INVALID_ARGUMENT, ZEROBUS_ERROR_INVALID_POINTER,
+    ZEROBUS_ERROR_PANIC, ZEROBUS_FEATURE_EOS, ZEROBUS_FEATURE_PAT_AUTH, ZEROBUS_FFI_ABI_VERSION,
     ZEROBUS_STRUCT_ARROW_BATCH_ARRAY, ZEROBUS_STRUCT_ARROW_STREAM_CONFIGURATION_OPTIONS,
     ZEROBUS_STRUCT_HEADER, ZEROBUS_STRUCT_HEADERS, ZEROBUS_STRUCT_IDP_TOKEN, ZEROBUS_STRUCT_RECORD,
     ZEROBUS_STRUCT_RECORD_ARRAY, ZEROBUS_STRUCT_RESULT,
@@ -41,7 +42,9 @@ use crate::{
     ZEROBUS_ARROW_DICTIONARY_HYDRATE, ZEROBUS_ARROW_DICTIONARY_RESEND, ZEROBUS_RECORD_TYPE_JSON,
     ZEROBUS_RECORD_TYPE_PROTO,
 };
-use databricks_zerobus_ingest_sdk::{EncodedRecord, HeadersProvider, ZerobusResult};
+use databricks_zerobus_ingest_sdk::{
+    EncodedRecord, HeadersProvider, ZerobusArrowStream, ZerobusResult,
+};
 use std::ffi::{CStr, CString};
 use std::ptr;
 use std::sync::mpsc;
@@ -1828,6 +1831,55 @@ fn build_unreachable_sdk() -> *mut crate::CZerobusSdk {
     sdk
 }
 
+pub(crate) type ArrowCreateOutcome = (bool, bool, bool, i32, i32);
+
+pub(crate) struct ArrowCreateCompletions {
+    calls: AtomicUsize,
+    sender: mpsc::Sender<ArrowCreateOutcome>,
+}
+
+impl ArrowCreateCompletions {
+    pub(crate) fn new() -> (&'static Self, mpsc::Receiver<ArrowCreateOutcome>) {
+        let (sender, receiver) = mpsc::channel();
+        // A late callback after a failed assert must not touch freed memory.
+        let completions = Box::leak(Box::new(Self {
+            calls: AtomicUsize::new(0),
+            sender,
+        }));
+        (completions, receiver)
+    }
+
+    pub(crate) fn user_data(&self) -> *mut std::ffi::c_void {
+        (self as *const Self).cast_mut().cast()
+    }
+
+    pub(crate) fn assert_no_more(
+        &self,
+        receiver: &mpsc::Receiver<ArrowCreateOutcome>,
+        expected: usize,
+    ) {
+        assert!(receiver.recv_timeout(Duration::from_millis(100)).is_err());
+        assert_eq!(self.calls.load(Ordering::SeqCst), expected);
+    }
+}
+
+pub(crate) extern "C" fn record_arrow_create(
+    stream: *mut CArrowStream,
+    result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    let completions = unsafe { &*(user_data as *const ArrowCreateCompletions) };
+    let result = unsafe { &*result };
+    completions.calls.fetch_add(1, Ordering::SeqCst);
+    let _ = completions.sender.send((
+        stream.is_null(),
+        result.success,
+        result.is_retryable,
+        result.error_code,
+        result.grpc_code,
+    ));
+}
+
 // (stream_is_null, success, is_retryable, error_message, (struct_size, error_code, grpc_code))
 // as the create callback saw them.
 type CreateStreamOutcome = (bool, bool, bool, String, (usize, i32, i32));
@@ -2620,6 +2672,10 @@ async fn panicking_bool_future() -> ZerobusResult<()> {
     panic!("arrow async bool task boom");
 }
 
+async fn panicking_create_future() -> ZerobusResult<Arc<ZerobusArrowStream>> {
+    panic!("arrow async create task boom");
+}
+
 // One-shot outcome for an async task panic.
 #[derive(Debug)]
 struct PanicOutcome {
@@ -2687,6 +2743,20 @@ extern "C" fn record_bool_panic(
     record_panic_outcome(user_data, -1, value, result);
 }
 
+// Records a null stream as -1, so `assert_panic_outcome` checks it.
+extern "C" fn record_create_panic(
+    stream: *mut CArrowStream,
+    result: *const CResult,
+    user_data: *mut std::ffi::c_void,
+) {
+    record_panic_outcome(
+        user_data,
+        if stream.is_null() { -1 } else { 0 },
+        false,
+        result,
+    );
+}
+
 fn assert_panic_outcome(outcome: &PanicOutcome, payload: &str) {
     assert_eq!(outcome.int_value, -1);
     assert!(!outcome.bool_value);
@@ -2704,7 +2774,7 @@ fn assert_panic_outcome(outcome: &PanicOutcome, payload: &str) {
 #[test]
 fn test_arrow_async_spawn_wrappers_report_panic_in_callback() {
     let (user_data, receiver) = panic_recorder();
-    crate::arrow::spawn_arrow_offset(panicking_offset_future(), record_offset_panic, user_data);
+    spawn_arrow_offset(panicking_offset_future(), record_offset_panic, user_data);
     let outcome = receiver
         .recv_timeout(Duration::from_secs(10))
         .expect("a panicking task must still invoke the offset callback");
@@ -2714,11 +2784,21 @@ fn test_arrow_async_spawn_wrappers_report_panic_in_callback() {
     drop(unsafe { Box::from_raw(user_data as *mut PanicRecorder) });
 
     let (user_data, receiver) = panic_recorder();
-    crate::arrow::spawn_arrow_bool(panicking_bool_future(), record_bool_panic, user_data);
+    spawn_arrow_bool(panicking_bool_future(), record_bool_panic, user_data);
     let outcome = receiver
         .recv_timeout(Duration::from_secs(10))
         .expect("a panicking task must still invoke the bool callback");
     assert_panic_outcome(&outcome, "arrow async bool task boom");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(receiver.try_recv().is_err(), "callback must run only once");
+    drop(unsafe { Box::from_raw(user_data as *mut PanicRecorder) });
+
+    let (user_data, receiver) = panic_recorder();
+    spawn_arrow_create(panicking_create_future(), record_create_panic, user_data);
+    let outcome = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a panicking task must still invoke the create callback");
+    assert_panic_outcome(&outcome, "arrow async create task boom");
     std::thread::sleep(Duration::from_millis(100));
     assert!(receiver.try_recv().is_err(), "callback must run only once");
     drop(unsafe { Box::from_raw(user_data as *mut PanicRecorder) });
@@ -5925,4 +6005,49 @@ fn bad_result_size_still_releases_callback_user_data() {
         assert_eq!(FREED.swap(0, Ordering::SeqCst), 1, "entry {entry}");
         assert_eq!(result.struct_size, 0, "entry {entry}");
     }
+}
+
+#[test]
+fn arrow_recreate_rejects_null_pointers_before_scheduling() {
+    let sdk = build_unreachable_sdk();
+    let (completions, receiver) = ArrowCreateCompletions::new();
+    // Each row pins its own message. The null-SDK row also passes a null stream,
+    // so a missing SDK check would surface as the stream message instead.
+    for (sdk, expected) in [
+        (ptr::null_mut(), "SDK pointer is null"),
+        (sdk, "Arrow stream pointer is null"),
+    ] {
+        let mut result = unwritten_result();
+        assert!(zerobus_sdk_recreate_arrow_stream(sdk, ptr::null_mut(), &mut result).is_null());
+        assert_eq!(
+            (result.success, result.is_retryable, result.error_code),
+            (false, false, crate::ZEROBUS_ERROR_INVALID_POINTER)
+        );
+        assert!(!result.error_message.is_null());
+        let message = unsafe { CStr::from_ptr(result.error_message) }
+            .to_str()
+            .unwrap();
+        assert_eq!(message, expected, "sync recreate message");
+        zerobus_free_error_message(result.error_message);
+        let mut result = unwritten_result();
+        assert!(!zerobus_sdk_recreate_arrow_stream_async(
+            sdk,
+            ptr::null_mut(),
+            record_arrow_create,
+            completions.user_data(),
+            &mut result,
+        ));
+        assert_eq!(
+            (result.success, result.is_retryable, result.error_code),
+            (false, false, crate::ZEROBUS_ERROR_INVALID_POINTER)
+        );
+        assert!(!result.error_message.is_null());
+        let message = unsafe { CStr::from_ptr(result.error_message) }
+            .to_str()
+            .unwrap();
+        assert_eq!(message, expected, "async recreate message");
+        zerobus_free_error_message(result.error_message);
+    }
+    completions.assert_no_more(&receiver, 0);
+    zerobus_sdk_free(sdk);
 }
