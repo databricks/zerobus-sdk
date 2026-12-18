@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using NUnit.Framework;
 
 namespace Databricks.Zerobus.IntegrationTests;
@@ -160,6 +161,71 @@ public class CancellationTests : IntegrationTestBase
         Assert.CatchAsync<OperationCanceledException>(async () => await flushTask);
         stream.Flush();
         Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));
+    }
+
+    [Test]
+    public async Task CloseAsync_CancelWhileAckDelayed_DisposeWaitsForNativeClose(
+        [Values] bool disposeAsync)
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("cancelled_close"),
+            MockResponses.RecordAckResponse(0, delayMs: 1000),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        var stream = await sdk.CreateStreamAsync(
+            CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        var sinceIngest = Stopwatch.StartNew();
+        await stream.IngestRecordAsync("proto-payload"u8.ToArray());
+        using var cts = new CancellationTokenSource();
+
+        var closeTask = stream.CloseAsync(cts.Token);
+        cts.Cancel();
+        Assert.CatchAsync<OperationCanceledException>(async () => await closeTask);
+
+        // The native close continues. Dispose must wait for it before it frees
+        // the stream, so it cannot return before the delayed ack arrives, and
+        // then the server has seen the record and the stream end. The bound
+        // turns a regression into a failure, not a hang.
+        var dispose = disposeAsync
+            ? stream.DisposeAsync().AsTask()
+            : Task.Run(stream.Dispose);
+        Assert.DoesNotThrowAsync(async () => await dispose.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.That(sinceIngest.Elapsed, Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(900)),
+            "Dispose returned before the delayed ack");
+        Assert.That(fixture.MockServer.GetActiveEphemeralStreamCount(), Is.Zero);
+        Assert.That(fixture.MockServer.GetWriteCount(), Is.EqualTo(1UL));
+    }
+
+    [Test]
+    public async Task RecreateAsync_CancelWhileServerDelays_DeliveredStreamIsDisposed()
+    {
+        await using var fixture = await MockServerFixture.StartAsync();
+        fixture.MockServer.InjectResponses(TestTableName,
+        [
+            MockResponses.CreateStreamResponse("recreate_source"),
+            MockResponses.CreateStreamResponse("cancelled_recreate", delayMs: 2000),
+        ]);
+        using var sdk = CreateDefaultSdk(fixture);
+        await using var source = await sdk.CreateStreamAsync(
+            CreateTableProperties(), HeadersAuth(), CreateDefaultOptions());
+        await source.CloseAsync();
+        await WaitForActiveStreamsAsync(fixture.MockServer, 0, "the closed source stream must end");
+        using var cts = new CancellationTokenSource();
+
+        var recreateTask = sdk.RecreateStreamAsync(source, cts.Token);
+        // Cancel only once the native recreate has reached the server.
+        await WaitForActiveStreamsAsync(fixture.MockServer, 1, "the native recreate must reach the server");
+        cts.Cancel();
+
+        Assert.CatchAsync<OperationCanceledException>(async () => await recreateTask);
+
+        // The native recreate keeps running and delivers a stream after the mock
+        // delay. The wrapper must dispose it, which closes its gRPC call here.
+        await WaitForActiveStreamsAsync(fixture.MockServer, 0,
+            "the stream delivered to the canceled recreate must be disposed");
+        Assert.DoesNotThrowAsync(async () => await source.DisposeAsync());
     }
 
     [Test]
