@@ -7619,11 +7619,6 @@ mod arrow_flight_tests {
 
         const DEFAULT_RECOVERY_BACKOFF_MS: u64 = 2_000;
 
-        // A skipped backoff lands far below this; a real one lands at or above the full backoff.
-        fn immediate_reconnect_bound(backoff_ms: u64) -> Duration {
-            Duration::from_millis(backoff_ms / 2)
-        }
-
         async fn build_stream_with_backoff(
             server_url: String,
             schema: Arc<ArrowSchema>,
@@ -7658,55 +7653,69 @@ mod arrow_flight_tests {
             }
         }
 
-        #[tokio::test]
+        #[tokio::test(start_paused = true)]
         async fn test_rotation_reconnects_without_backoff() -> Result<(), Box<dyn std::error::Error>>
         {
-            setup_tracing();
             let (mock_server, server_url) = start_mock_flight_server().await?;
             let schema = create_test_arrow_schema();
-            // The rotation leaves batch 0 unacknowledged, so recovery must replay it.
             mock_server
                 .inject_responses(TABLE_NAME, vec![unacked_rotation()])
                 .await;
 
-            let mut stream = build_stream_with_backoff(
-                server_url,
-                schema.clone(),
-                Some(0),
-                DEFAULT_RECOVERY_BACKOFF_MS,
+            run_with_paused_time_watchdog_timeout(
+                async {
+                    let mut stream = build_stream_with_backoff(
+                        server_url,
+                        schema.clone(),
+                        Some(0),
+                        DEFAULT_RECOVERY_BACKOFF_MS,
+                    )
+                    .await?;
+                    let (rotation_started, rotation_elapsed) =
+                        stream.arm_recovery_backoff_notifications().await;
+                    let (reconnect_ready, replay_allowed) =
+                        stream.arm_reconnect_rebuild_barrier().await;
+                    let ack_applied = stream.arm_ack_applied_notify().await;
+                    let offset = stream.ingest_batch(one_batch(schema.clone())).await?;
+                    rotation_started.notified().await;
+                    // Clean rotations have at most 250 ms of jitter, not the configured failure backoff.
+                    tokio::time::advance(Duration::from_millis(251)).await;
+                    tokio::task::yield_now().await;
+                    let elapsed = rotation_elapsed.notified();
+                    tokio::pin!(elapsed);
+                    assert!(
+                        futures::poll!(&mut elapsed).is_ready(),
+                        "rotation waited for the failure backoff"
+                    );
+                    reconnect_ready.notified().await;
+                    assert_eq!(mock_server.connection_count(), 2);
+                    {
+                        let wait = stream.wait_for_offset(offset);
+                        tokio::pin!(wait);
+                        assert!(
+                            futures::poll!(&mut wait).is_pending(),
+                            "readiness is not a replay ACK"
+                        );
+                        replay_allowed.notify_one();
+                        ack_applied.notified().await;
+                        wait.await?;
+                    }
+                    assert_eq!(mock_server.get_total_records_received().await, 6);
+                    for _ in 0..2 {
+                        stream.ingest_batch(one_batch(schema.clone())).await?;
+                    }
+                    stream.flush().await?;
+                    assert_eq!(mock_server.get_total_records_received().await, 12);
+                    assert_eq!(mock_server.get_auto_ack_records().await, vec![3, 6, 9]);
+                    assert_eq!(mock_server.get_request_half_close_count(), 1);
+                    assert_eq!(mock_server.get_request_reset_count(), 0);
+                    stream.close().await?;
+                    assert!(stream.get_unacked_batches().await?.is_empty());
+                    Ok(())
+                },
+                Duration::from_secs(60),
             )
-            .await?;
-            let started = Instant::now();
-            let offset = stream.ingest_batch(one_batch(schema.clone())).await?;
-            stream.wait_for_offset(offset).await?;
-            let recovered_after = started.elapsed();
-
-            let rotations = mock_server.get_graceful_close_times().await;
-            let opens = mock_server.get_do_put_times().await;
-            assert_eq!(rotations.len(), 1);
-            assert_eq!(opens.len(), 2, "one reconnect after the rotation");
-            let reconnect_gap = opens[1].duration_since(rotations[0]);
-            assert!(
-                reconnect_gap < immediate_reconnect_bound(DEFAULT_RECOVERY_BACKOFF_MS),
-                "reconnect started {reconnect_gap:?} after the rotation signal"
-            );
-            assert!(
-                recovered_after < Duration::from_millis(DEFAULT_RECOVERY_BACKOFF_MS),
-                "batch acknowledged {recovered_after:?} after ingest"
-            );
-
-            // The replay is the only resend; later batches are each sent once.
-            for _ in 0..2 {
-                stream.ingest_batch(one_batch(schema.clone())).await?;
-            }
-            stream.flush().await?;
-            assert_eq!(mock_server.get_total_records_received().await, 3 * 4);
-            assert_eq!(mock_server.get_auto_ack_records().await, vec![3, 6, 9]);
-            assert_eq!(mock_server.get_request_half_close_count(), 1);
-            assert_eq!(mock_server.get_request_reset_count(), 0);
-            stream.close().await?;
-            assert!(stream.get_unacked_batches().await?.is_empty());
-            Ok(())
+            .await
         }
 
         #[tokio::test(start_paused = true)]
@@ -7790,10 +7799,9 @@ mod arrow_flight_tests {
             .await
         }
 
-        #[tokio::test]
+        #[tokio::test(start_paused = true)]
         async fn test_failed_reconnect_after_rotation_backs_off(
         ) -> Result<(), Box<dyn std::error::Error>> {
-            setup_tracing();
             const BACKOFF_MS: u64 = 1_000;
             let (mock_server, server_url) = start_mock_flight_server().await?;
             let schema = create_test_arrow_schema();
@@ -7802,35 +7810,82 @@ mod arrow_flight_tests {
                     TABLE_NAME,
                     vec![
                         unacked_rotation(),
-                        MockFlightResponse::FailSetup {
+                        MockFlightResponse::FailSetupAfter {
                             status: tonic::Status::unavailable("replacement not ready"),
+                            delay_ms: 1,
                         },
                     ],
                 )
                 .await;
 
-            let mut stream =
-                build_stream_with_backoff(server_url, schema.clone(), Some(0), BACKOFF_MS).await?;
-            let offset = stream.ingest_batch(one_batch(schema)).await?;
-            stream.wait_for_offset(offset).await?;
-
-            let rotations = mock_server.get_graceful_close_times().await;
-            let opens = mock_server.get_do_put_times().await;
-            assert_eq!(opens.len(), 3, "rotation reconnect, rejected; then a retry");
-            let first_gap = opens[1].duration_since(rotations[0]);
-            assert!(
-                first_gap < immediate_reconnect_bound(BACKOFF_MS),
-                "rotation reconnect started after {first_gap:?}"
-            );
-            let retry_gap = opens[2].duration_since(opens[1]);
-            assert!(
-                retry_gap >= Duration::from_millis(BACKOFF_MS),
-                "retry after a failed rotation reconnect started after only {retry_gap:?}"
-            );
-            assert_eq!(mock_server.get_total_records_received().await, 6);
-            stream.close().await?;
-            assert!(stream.get_unacked_batches().await?.is_empty());
-            Ok(())
+            run_with_paused_time_watchdog_timeout(
+                async {
+                    let mut stream =
+                        build_stream_with_backoff(server_url, schema.clone(), Some(0), BACKOFF_MS)
+                            .await?;
+                    let (rotation_started, rotation_elapsed) =
+                        stream.arm_recovery_backoff_notifications().await;
+                    let (reconnect_ready, replay_allowed) =
+                        stream.arm_reconnect_rebuild_barrier().await;
+                    let ack_applied = stream.arm_ack_applied_notify().await;
+                    let rejected_open = mock_server.delayed_setup_armed();
+                    let offset = stream.ingest_batch(one_batch(schema)).await?;
+                    rotation_started.notified().await;
+                    tokio::time::advance(Duration::from_millis(251)).await;
+                    tokio::task::yield_now().await;
+                    let elapsed = rotation_elapsed.notified();
+                    tokio::pin!(elapsed);
+                    assert!(
+                        futures::poll!(&mut elapsed).is_ready(),
+                        "rotation waited for the failure backoff"
+                    );
+                    rejected_open.notified().await;
+                    assert_eq!(mock_server.connection_count(), 2);
+                    // Hold the rejection until the retry observers have been rearmed.
+                    let (retry_started, retry_elapsed) =
+                        stream.arm_recovery_backoff_notifications().await;
+                    tokio::time::advance(Duration::from_millis(2)).await;
+                    retry_started.notified().await;
+                    let elapsed = retry_elapsed.notified();
+                    tokio::pin!(elapsed);
+                    tokio::time::advance(Duration::from_millis(BACKOFF_MS - 1)).await;
+                    tokio::task::yield_now().await;
+                    assert!(
+                        futures::poll!(&mut elapsed).is_pending(),
+                        "failed reconnect skipped its backoff"
+                    );
+                    assert_eq!(
+                        mock_server.connection_count(),
+                        2,
+                        "retry opened before its backoff"
+                    );
+                    tokio::time::advance(Duration::from_millis(BACKOFF_MS + 2)).await;
+                    tokio::task::yield_now().await;
+                    assert!(
+                        futures::poll!(&mut elapsed).is_ready(),
+                        "retry outlived the configured backoff and jitter"
+                    );
+                    reconnect_ready.notified().await;
+                    assert_eq!(mock_server.connection_count(), 3);
+                    {
+                        let wait = stream.wait_for_offset(offset);
+                        tokio::pin!(wait);
+                        assert!(
+                            futures::poll!(&mut wait).is_pending(),
+                            "readiness is not a replay ACK"
+                        );
+                        replay_allowed.notify_one();
+                        ack_applied.notified().await;
+                        wait.await?;
+                    }
+                    assert_eq!(mock_server.get_total_records_received().await, 6);
+                    stream.close().await?;
+                    assert!(stream.get_unacked_batches().await?.is_empty());
+                    Ok(())
+                },
+                Duration::from_secs(60),
+            )
+            .await
         }
     }
 

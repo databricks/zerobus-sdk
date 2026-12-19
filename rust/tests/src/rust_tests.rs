@@ -5795,16 +5795,17 @@ mod failure_scenarios_tests {
             Ok(())
         }
 
-        #[tokio::test]
+        #[tokio::test(start_paused = true)]
         async fn test_recovery_after_server_unresponsiveness(
         ) -> Result<(), Box<dyn std::error::Error>> {
-            setup_tracing();
-            info!("Starting test_recovery_after_server_unresponsiveness");
+            use zerobus_test_support::databricks::zerobus::{
+                ingest_record_request::Record, IngestRecordRequest,
+            };
 
             const ACK_TIMEOUT_MS: u64 = 100;
-
             let (mock_server, server_url) = start_mock_server().await?;
-
+            let stalled_ack = Arc::new(grpc::MockResponseGate::new());
+            let replay_ack = Arc::new(grpc::MockResponseGate::new());
             mock_server
                 .inject_responses(
                     TABLE_NAME,
@@ -5813,54 +5814,99 @@ mod failure_scenarios_tests {
                             stream_id: "test_stream_unresponsive".to_string(),
                             delay_ms: 0,
                         },
+                        MockResponse::GatedRecordAck {
+                            ack_up_to_offset: 4,
+                            gate: Arc::clone(&stalled_ack),
+                        },
                         MockResponse::CreateStream {
                             stream_id: "test_stream_recovered".to_string(),
                             delay_ms: 0,
                         },
-                        MockResponse::RecordAck {
+                        MockResponse::GatedRecordAck {
                             ack_up_to_offset: 4,
-                            delay_ms: 0,
+                            gate: Arc::clone(&replay_ack),
                         },
                     ],
                 )
                 .await;
 
-            let sdk = ZerobusSdk::builder()
-                .endpoint(server_url.clone())
-                .unity_catalog_url("https://mock-uc.com")
-                .tls_config(Arc::new(NoTlsConfig))
-                .build()?;
-
-            let stream = sdk
-                .stream_builder()
-                .table(TABLE_NAME)
-                .headers_provider(Arc::new(TestHeadersProvider::default()))
-                .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
-                .max_inflight_requests(100)
-                .recovery(true)
-                .server_lack_of_ack_timeout_ms(ACK_TIMEOUT_MS)
-                .recovery_timeout_ms(5000)
-                .recovery_backoff_ms(100)
-                .build()
-                .await?;
-            assert_eq!(stream.stream_type, StreamType::Ephemeral);
-
-            for i in 0..5 {
-                let payload = format!("test-record-{}", i).into_bytes();
-                let _ack_future = stream.ingest_record_offset(payload).await?;
-            }
-            stream.flush().await?;
-            let write_count = mock_server.get_write_count().await;
-            let max_offset = mock_server.get_max_offset_sent().await;
-            assert_eq!(write_count, 5, "Expected 5 writes, got {}", write_count);
-
-            assert_eq!(
-                max_offset, 4,
-                "Expected max offset of 4 (records 0-4), got {}",
-                max_offset
-            );
-
-            Ok(())
+            run_with_paused_time_watchdog_timeout(
+                async {
+                    let sdk = ZerobusSdk::builder()
+                        .endpoint(server_url)
+                        .unity_catalog_url("https://mock-uc.com")
+                        .tls_config(Arc::new(NoTlsConfig))
+                        .build()?;
+                    let provider = Arc::new(CountingHeadersProvider::default());
+                    let stream = sdk
+                        .stream_builder()
+                        .table(TABLE_NAME)
+                        .headers_provider(provider.clone())
+                        .compiled_proto(create_test_descriptor_proto().unwrap_or_default())
+                        .recovery(true)
+                        .server_lack_of_ack_timeout_ms(ACK_TIMEOUT_MS)
+                        .recovery_backoff_ms(0)
+                        .build()
+                        .await?;
+                    assert_eq!(stream.stream_type, StreamType::Ephemeral);
+                    for i in 0..5 {
+                        stream
+                            .ingest_record_offset(format!("test-record-{i}").into_bytes())
+                            .await?;
+                    }
+                    stalled_ack.wait_until_entered().await;
+                    let flush = stream.flush();
+                    tokio::pin!(flush);
+                    tokio::time::advance(std::time::Duration::from_millis(ACK_TIMEOUT_MS - 1))
+                        .await;
+                    tokio::task::yield_now().await;
+                    assert!(futures::poll!(&mut flush).is_pending());
+                    assert_eq!(
+                        provider
+                            .get_headers_calls
+                            .load(std::sync::atomic::Ordering::SeqCst),
+                        1
+                    );
+                    tokio::time::advance(std::time::Duration::from_millis(2)).await;
+                    tokio::task::yield_now().await;
+                    tokio::select! {
+                        result = &mut flush => {
+                            panic!("ACK timeout must recover, got {result:?}");
+                        }
+                        _ = replay_ack.wait_until_entered() => {}
+                    }
+                    assert_eq!(mock_server.get_create_requests().await.len(), 2);
+                    assert_eq!(
+                        provider
+                            .get_headers_calls
+                            .load(std::sync::atomic::Ordering::SeqCst),
+                        2
+                    );
+                    let records: Vec<_> = (0..5)
+                        .map(|i| IngestRecordRequest {
+                            offset_id: Some(i),
+                            record: Some(Record::ProtoEncodedRecord(
+                                format!("test-record-{i}").into_bytes(),
+                            )),
+                        })
+                        .collect();
+                    assert_eq!(
+                        mock_server.get_ingest_record_requests_by_stream().await,
+                        vec![records.clone(), records]
+                    );
+                    assert_eq!(mock_server.get_write_count().await, 10);
+                    assert_eq!(mock_server.get_max_offset_sent().await, 4);
+                    assert!(
+                        futures::poll!(&mut flush).is_pending(),
+                        "reconnect alone is not durable"
+                    );
+                    replay_ack.release();
+                    flush.await?;
+                    Ok(())
+                },
+                std::time::Duration::from_secs(60),
+            )
+            .await
         }
 
         #[tokio::test]
