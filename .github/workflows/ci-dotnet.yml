@@ -77,7 +77,7 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/scripts/configure-cargo.sh"
 
       - name: Build Rust FFI
-        run: make build-rust
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-lnk1105.sh" make build-rust
 
       - name: Build .NET SDK
         run: make build-dotnet
@@ -86,6 +86,9 @@ jobs:
       - name: Build conformance harness
         if: matrix.os == 'linux-ubuntu-latest'
         run: dotnet build ../conformance/harness/dotnet/zerobus-testing-harness-dotnet.csproj
+
+      - name: Build Rust FFI tests
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-lnk1105.sh" make test-rust TEST_ARGS=--no-run
 
       - name: Run tests
         run: make test

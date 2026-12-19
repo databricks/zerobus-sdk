@@ -611,6 +611,67 @@ fn native_test_federated_provider_supplier_error<'local>(
     test_result(&mut env, result)
 }
 
+/// Moves a cached account-level token into its proactive-refresh window.
+/// Returns `"OK"` only if the token remains valid and is due for refresh.
+pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestAgeFederatedToken<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    sdk: JObject<'local>,
+    cache_identity: JString<'local>,
+    table_name: JString<'local>,
+) -> JObject<'local> {
+    guard(env, |env| {
+        native_test_age_federated_token(env, sdk, cache_identity, table_name)
+    })
+}
+
+/// Returns an error description unless the shortened token remains valid and refresh-due.
+fn native_test_age_federated_token<'local>(
+    mut env: JNIEnv<'local>,
+    sdk: JObject<'local>,
+    cache_identity: JString<'local>,
+    table_name: JString<'local>,
+) -> JObject<'local> {
+    let inputs = (|| -> jni::errors::Result<_> {
+        let handle = env.get_field(&sdk, "nativeHandle", "J")?.j()?;
+        let cache_identity: String = env.get_string(&cache_identity)?.into();
+        let table_name: String = env.get_string(&table_name)?.into();
+        Ok((handle, cache_identity, table_name))
+    })();
+    let (handle, cache_identity, table_name) = match inputs {
+        Ok(inputs) => inputs,
+        Err(error) => {
+            if matches!(error, jni::errors::Error::JavaException) {
+                crate::errors::take_java_exception(&mut env);
+            }
+            return test_result(
+                &mut env,
+                format!("could not read cache-aging inputs: {error}"),
+            );
+        }
+    };
+    if handle == 0 {
+        return test_result(&mut env, "SDK must be open".to_string());
+    }
+    // SAFETY: the test keeps the open Java SDK alive for this synchronous call.
+    let sdk = unsafe { crate::sdk::NativeSdkHandle::borrow_from_raw(handle) };
+    let result = get_runtime().block_on(sdk.sdk.test_shorten_federated_token_lifetime(
+        &cache_identity,
+        &table_name,
+        Duration::from_secs(120),
+    ));
+    test_result(
+        &mut env,
+        match result {
+            Ok(()) => "OK",
+            Err(error) => error,
+        }
+        .to_string(),
+    )
+}
+
 /// Return the method names and descriptors registered by this library instance.
 pub extern "system" fn Java_com_databricks_zerobus_NativeTestHelper_nativeTestRegisteredMethods<
     'local,
