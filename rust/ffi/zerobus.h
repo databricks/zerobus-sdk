@@ -159,6 +159,26 @@ namespace zerobus {
 #define ZEROBUS_ARROW_COMPRESSION_ZSTD 1
 
 /**
+ * Zstandard compression of each whole gRPC request message.
+ */
+#define ZEROBUS_ARROW_COMPRESSION_GRPC_ZSTD 2
+
+/**
+ * Decode dictionary-encoded columns to plain values before sending.
+ */
+#define ZEROBUS_ARROW_DICTIONARY_HYDRATE 0
+
+/**
+ * Resend dictionaries when their values change.
+ */
+#define ZEROBUS_ARROW_DICTIONARY_RESEND 1
+
+/**
+ * Send dictionary deltas when possible.
+ */
+#define ZEROBUS_ARROW_DICTIONARY_DELTA 2
+
+/**
  * ABI version of the C API. Bumped only on a breaking change to a struct
  * layout or a function signature; additive changes keep the value.
  */
@@ -287,10 +307,12 @@ typedef struct CZerobusSdk {
  * Zero-initialize the struct (`= {0}`), set `struct_size` to
  * `sizeof(CArrowStreamConfigurationOptions)`, then call
  * `zerobus_arrow_get_default_config` before changing fields. New fields are
- * only appended. A `struct_size` smaller than the end of
+ * only appended. An appended field must start at or after the previous
+ * `sizeof`. A `struct_size` smaller than the end of
  * `stream_paused_max_wait_time_ms` (88 bytes on 64-bit targets), above 4096
  * bytes, or a larger struct with non-zero unknown bytes, fails stream creation
- * with a non-retryable error. Every `bool` field must hold 0 or 1.
+ * with a non-retryable error. Older sizes get defaults for fields they do not
+ * cover. Every `bool` field must hold 0 or 1.
  */
 typedef struct CArrowStreamConfigurationOptions {
   uintptr_t struct_size;
@@ -303,7 +325,8 @@ typedef struct CArrowStreamConfigurationOptions {
   uint64_t flush_timeout_ms;
   uint64_t connection_timeout_ms;
   /**
-   * One of the `ZEROBUS_ARROW_COMPRESSION_*` values. Other values are rejected.
+   * One of the `ZEROBUS_ARROW_COMPRESSION_*` values: IPC LZ4 or zstd, gRPC zstd,
+   * or none. Other values are rejected.
    */
   int32_t ipc_compression;
   /**
@@ -316,6 +339,18 @@ typedef struct CArrowStreamConfigurationOptions {
    * Bounded transport cleanup still runs when the value is 0.
    */
   uint64_t stream_paused_max_wait_time_ms;
+  /**
+   * One of the `ZEROBUS_ARROW_DICTIONARY_*` values; defaults to Hydrate.
+   * Zerobus does not support Arrow dictionaries yet; Resend or Delta with
+   * dictionary-encoded columns fails stream creation with
+   * `ZEROBUS_ERROR_INVALID_SCHEMA`.
+   */
+  int32_t dictionary_handling;
+  /**
+   * Must be 0; another value fails stream creation with a non-retryable
+   * error. Ends the struct at its last field, with no tail padding.
+   */
+  uint32_t reserved0;
 } CArrowStreamConfigurationOptions;
 
 /**
@@ -458,12 +493,14 @@ typedef struct CZerobusStream {
  *
  * Zero-initialize the struct (`= {0}`), set `struct_size` to
  * `sizeof(CStreamConfigurationOptions)`, then call `zerobus_get_default_config`
- * before changing fields. New fields are only appended. A library reads the
- * first `struct_size` bytes. A `struct_size` smaller than the end of
+ * before changing fields. New fields are only appended. An appended field
+ * must start at or after the previous `sizeof`. A library reads the first
+ * `struct_size` bytes. A `struct_size` smaller than the end of
  * `ack_user_data` (128 bytes on 64-bit targets), above 4096 bytes, or a larger
  * struct with non-zero bytes this library does not know, makes stream
- * creation fail with a non-retryable error. Every `bool` field must hold 0
- * or 1.
+ * creation fail with a non-retryable error. A struct from an older header (at
+ * least the minimum) gets defaults for the fields it does not cover. Every
+ * `bool` field must hold 0 or 1.
  */
 typedef struct CStreamConfigurationOptions {
   uintptr_t struct_size;
@@ -509,6 +546,19 @@ typedef struct CStreamConfigurationOptions {
   void (*ack_on_ack)(int64_t offset_id, void *user_data);
   void (*ack_on_error)(int64_t offset_id, const char *error_message, void *user_data);
   void *ack_user_data;
+  /**
+   * When false, the core default `max_ingest_payload_bytes` applies (10,420,224 bytes).
+   */
+  bool has_max_ingest_payload_bytes;
+  /**
+   * Maximum total encoded record bytes per ingest call, for JSON and proto
+   * records. Must be at least 1 when `has_max_ingest_payload_bytes` is true.
+   * A larger ingest call fails with a non-retryable error before any send;
+   * the `_nowait` calls drop such a record without reporting it. A value
+   * above the default passes this check, but the server rejects a request
+   * above 10 MiB.
+   */
+  uint64_t max_ingest_payload_bytes;
 } CStreamConfigurationOptions;
 
 /**
