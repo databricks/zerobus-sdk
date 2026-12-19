@@ -102,10 +102,15 @@ jobs:
           df -h / "$GITHUB_WORKSPACE"
           nproc
           free -h
+      # Something outside the job can hold a just-linked binary mapped; retry only builds.
+      - name: Build tests
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-lnk1105.sh" make test TEST_ARGS=--no-run
       - name: Run tests
         run: make test
       # Standalone crate outside the workspace; make test does not reach it. This catches a
       # rust/sdk change (renamed method, avro/arrow bump) that would break the harness.
+      - name: Build harness tests
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-lnk1105.sh" cargo test --no-run --manifest-path ../conformance/harness/rust/Cargo.toml
       - name: Test harness
         run: cargo test --manifest-path ../conformance/harness/rust/Cargo.toml
       - name: Show disk use after tests

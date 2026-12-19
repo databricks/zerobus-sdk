@@ -46,6 +46,7 @@ impl ZerobusStream {
         half_close_token: CancellationToken,
         callback_tx: Option<tokio::sync::mpsc::UnboundedSender<CallbackMessage>>,
         initial_last_acked_offset: OffsetId,
+        #[cfg(feature = "test-hooks")] receiver_teardown: Arc<tokio::sync::Notify>,
     ) -> tokio::task::JoinHandle<ZerobusResult<()>> {
         tokio::spawn(async move {
             let span = span!(Level::DEBUG, "inbound_stream_processor");
@@ -208,6 +209,9 @@ impl ZerobusStream {
                     }
                 }
             }
+
+            #[cfg(feature = "test-hooks")]
+            receiver_teardown.notify_one();
 
             let drain_window = Duration::from_millis(STREAM_TEARDOWN_DRAIN_TIMEOUT_MS);
             if inbound.reads_late_acks() && !landing_zone.is_observed_empty() {

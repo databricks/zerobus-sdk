@@ -141,7 +141,7 @@ jobs:
       - name: Build JNI native library
         working-directory: rust
         shell: bash
-        run: cargo build --release -p zerobus-jni --features test-helpers,avro
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-lnk1105.sh" cargo build --release -p zerobus-jni --features test-helpers,avro
       - name: Stage native library for tests
         shell: bash
         run: |

@@ -289,22 +289,26 @@ class FederatedExchangeTest {
 
   @Test
   void refreshReinvokesTheSupplier() throws Exception {
-    // A short-lived token is refreshed once less than min(300 s, TTL / 2) remains: after 1 s here.
-    startMocks(MockTokenServer.Reply.ok(2));
+    startMocks(MockTokenServer.Reply.ok(3600));
     String jwt1 = fakeJwt("first");
     String jwt2 = fakeJwt("second");
     CountingSupplier supplier = new CountingSupplier(jwt1, jwt2);
     FederatedToken token = FederatedToken.accountLevel(supplier);
 
     failToConnect(token, TABLE);
-    Thread.sleep(1500);
     failToConnect(token, TABLE);
-    waitFor(() -> tokens.count() >= 2);
+    assertEquals(1, supplier.calls.get(), "a fresh token must be cached");
+    assertEquals(1, tokens.count());
+    // Keep two minutes of validity and the original TTL so this is refresh, not a cold miss.
+    assertEquals(
+        "OK", NativeTestHelper.nativeTestAgeFederatedToken(sdk, token.getCacheIdentity(), TABLE));
+    failToConnect(token, TABLE);
 
     List<MockTokenServer.Request> reqs = tokens.requests();
+    assertEquals(2, supplier.calls.get(), "proactive refresh must invoke the supplier again");
+    assertEquals(2, reqs.size(), "proactive refresh must exchange the new subject token");
     assertSameToken(jwt1, reqs.get(0).formValue("subject_token"), "first exchange");
     assertSameToken(jwt2, reqs.get(1).formValue("subject_token"), "refresh must use the new token");
-    assertTrue(supplier.calls.get() >= 2);
   }
 
   @Test
