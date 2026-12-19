@@ -4,7 +4,22 @@
 
 ### Major Changes
 
+- This version requires a `libzerobus_jni` built from the same release. If you
+  load the library from `java.library.path`, rebuild it before you upgrade. The
+  SDK rejects an older library when it loads.
+
 ### New Features and Improvements
+
+- Added `ZerobusSdkBuilder.producerId(String)`, which sets a producer id: the
+  name of the application or component that writes the data. The SDK sends it as
+  a `producer/<id>` token in the `user-agent` header, after the SDK prefix and
+  before the application name. `null` or a blank value means no producer id, and
+  the last call wins. `build()` trims the id, then throws
+  `NonRetriableException` if it is longer than 128 bytes or holds a byte outside
+  ASCII letters, digits and ``!#$%&'*+-.^_`|~/``. `build()` also throws it if a
+  producer id is set and the application name is not ASCII. A `user-agent` from
+  a headers provider must be ASCII: the SDK does not check it, and the server
+  drops a non-ASCII `user-agent`. The default `user-agent` is unchanged.
 
 ### Bug Fixes
 
@@ -29,12 +44,16 @@
 
 ### Internal Changes
 
+- Bumped the native JNI ABI version to 8 for the producer id option. Release a
+  `jni/v*` build from this source before the Java release, and rebuild any
+  local macOS dylibs used by the release build.
 - Added the `nativeThrowTerminalCause` JNI export, which reads a failed stream's real cause so
-  `ensureOpen()` can surface it. The native ABI version is now 7; release a matching `jni/v*`
-  build from this source before the next Java release.
+  `ensureOpen()` can surface it.
 
 ### Breaking Changes
 
 ### Deprecations
 
 ### API Changes
+
+- New public API: `ZerobusSdkBuilder.producerId(String)`.

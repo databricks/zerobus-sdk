@@ -172,8 +172,8 @@ Classloader fallback follows the classloader's normal resource ordering. Make su
 SDK's native resource rather than an incompatible parent copy; separate classloaders do not change
 parent-first resource ordering.
 
-Java SDK 1.12.0 requires JNI ABI 7 exactly. If you supply a native library through
-`java.library.path`, replace it with a matching ABI 7 build before upgrading, or remove it from the
+Java SDK 1.12.0 requires JNI ABI 8 exactly. If you supply a native library through
+`java.library.path`, replace it with a matching ABI 8 build before upgrading, or remove it from the
 path so the JAR's bundled library is used.
 
 ## Quick Start User Guide
@@ -919,6 +919,11 @@ try (ZerobusJsonStream stream = sdk.streamBuilder()
 }
 ```
 
+A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same
+header. A `user-agent` from a headers provider must be ASCII: the SDK does not check it, and
+the server drops a non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that
+token, not the one set with `producerId(...)`.
+
 The same provider works with the builder's `compiledProto()`, `avro()`, and `arrow()` format
 selectors.
 Providers may override `invalidate()` to clear cached credentials after an authentication
@@ -1495,7 +1500,7 @@ recommended there to reduce connection overhead.
 ZerobusSdkBuilder builder()
 ```
 Returns a [`ZerobusSdkBuilder`](#zerobussdkbuilder) for setting the endpoints, the application name,
-the connection mode, and [TLS options](#tls-configuration). The constructors above remain available
+the producer id, the connection mode, and [TLS options](#tls-configuration). The constructors above remain available
 and create an SDK with the same defaults.
 
 **Methods:**
@@ -1605,10 +1610,11 @@ Fluent builder for `ZerobusSdk`, returned by [`ZerobusSdk.builder()`](#zerobussd
 - `serverEndpoint(String)` - The Zerobus gRPC endpoint. Required.
 - `unityCatalogEndpoint(String)` - The Databricks workspace URL, used for Unity Catalog and OAuth.
   Streams that use a `HeadersProvider` can omit it.
-- `applicationName(String)` - Application identifier for the `user-agent` header. Pass `null` to omit.
+- `applicationName(String)` - Application identifier for the `user-agent` header. Pass `null` to omit. The SDK value in the header becomes `zerobus-sdk-java/<version>[ producer/<id>][ <applicationName>]`.
+- `producerId(String)` - Producer id: the name of the application or component that writes the data. Unlike `applicationName`, which names the client software and its version (for example `my-app/1.0`), the producer id is a stable name for the writer, with no version. The SDK sends it as a `producer/<id>` token in the `user-agent` header, after the SDK prefix and before the application name: `zerobus-sdk-java/<version>[ producer/<id>][ <applicationName>]`. Pass `null` or a blank value to omit; the last call wins. After trimming, it must be at most 128 bytes of ASCII letters, digits and ``!#$%&'*+-.^_`|~/``; otherwise `build()` throws `NonRetriableException`. `build()` also throws it if a producer id is set and the application name is not ASCII. A `user-agent` from a headers provider must be ASCII: the SDK does not check it, and the server drops a non-ASCII `user-agent`. If it holds a `producer/` token, the server uses that token, not the one set with `producerId(String)`. A `user-agent` value returned by a `HeadersProvider` is sent before the SDK value in the same header.
 - `connectionPerStream(boolean)` - Dedicated connection per JSON/protobuf stream. Defaults to `true`.
 - `tlsOptions(TlsOptions)` - TLS settings. Defaults to the operating system's CA certificates.
-- `build()` - Creates the SDK. Throws `IllegalStateException` if the server endpoint is not set.
+- `build()` - Creates the SDK. Throws `IllegalStateException` if the server endpoint is not set, or `NonRetriableException` if a setting is invalid. `NonRetriableException` is not declared; use `catch (Exception e)` and check `e instanceof NonRetriableException`.
 
 ---
 

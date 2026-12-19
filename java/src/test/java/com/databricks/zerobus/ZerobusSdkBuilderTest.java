@@ -109,6 +109,56 @@ class ZerobusSdkBuilderTest {
   }
 
   @Test
+  void producerIdAndApplicationNameUseSeparateNativeSlots() {
+    assumeNativeLibrary();
+    // "my app" is a valid application name but an invalid producer id, so a slot swap fails.
+    try (ZerobusSdk withBoth =
+            ZerobusSdk.builder()
+                .serverEndpoint(SERVER_ENDPOINT)
+                .applicationName("my app")
+                .producerId("team/app-1")
+                .build();
+        ZerobusSdk nullClearsEarlierId =
+            ZerobusSdk.builder()
+                .serverEndpoint(SERVER_ENDPOINT)
+                .producerId("team a")
+                .producerId(null)
+                .build();
+        ZerobusSdk fromConstructor =
+            new ZerobusSdk(SERVER_ENDPOINT, UNITY_CATALOG_ENDPOINT, "my app", false)) {
+      assertNotNull(withBoth);
+      assertNotNull(nullClearsEarlierId);
+      assertNotNull(fromConstructor);
+    }
+  }
+
+  @Test
+  void invalidProducerIdFailsBuildWithNonRetriableException() {
+    assumeNativeLibrary();
+    ZerobusSdkBuilder builder =
+        ZerobusSdk.builder().serverEndpoint(SERVER_ENDPOINT).producerId("team a");
+
+    NonRetriableException error = assertThrows(NonRetriableException.class, builder::build);
+    assertTrue(error.getMessage().contains("producer_id"), error.getMessage());
+  }
+
+  @Test
+  void producerIdWithNonAsciiApplicationNameFailsBuildWithNonRetriableException() {
+    assumeNativeLibrary();
+    ZerobusSdkBuilder builder =
+        ZerobusSdk.builder()
+            .serverEndpoint(SERVER_ENDPOINT)
+            .applicationName("caf\u00e9/1.0")
+            .producerId("orders");
+
+    NonRetriableException error = assertThrows(NonRetriableException.class, builder::build);
+    assertEquals(
+        "Invalid argument: application_name contains the non-ASCII byte 0xc3; it must be ASCII"
+            + " when producer_id is set, because the server drops a non-ASCII user-agent.",
+        error.getMessage());
+  }
+
+  @Test
   void rejectsNullTlsOptions() {
     ZerobusSdkBuilder builder = new ZerobusSdkBuilder();
 
