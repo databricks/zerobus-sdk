@@ -145,10 +145,55 @@ synchronous and an asynchronous entry point:
 | Custom headers provider callback | `zerobus_sdk_create_stream_with_headers_provider`, `zerobus_sdk_create_stream_with_headers_provider_async` |
 | Personal access token (Private Preview, `pat-auth` feature) | `zerobus_sdk_create_stream_with_pat`, `zerobus_sdk_create_stream_with_pat_async` |
 
+A headers provider callback receives a pointer to a zeroed `CHeaders` whose
+`struct_size` is the available buffer size. Write only complete fields within
+that size. Set `struct_size` to the size written, at most the supplied size;
+leaving it unchanged means the full buffer was written. The minimum is the end
+of `error_message`; an invalid returned size fails the call with a non-retryable
+error. The SDK frees what the callback stores in `out`; use
+`zerobus_free_headers(&headers)` only for a struct the callback builds and
+discards itself, and set its `struct_size = sizeof(CHeaders)` first: with
+`struct_size` 0, `zerobus_free_headers` frees nothing. `CHeader` has a frozen
+layout: a new field requires a new struct and new functions. Values of keys
+ending in `-bin` must be standard base64 text, padded or unpadded; the SDK
+decodes it. Raw binary is not supported.
+
+This callback returns an empty header set. A real provider can allocate an array
+and its strings with `zerobus_alloc_header_array` and `zerobus_alloc_cstring`.
+
+```c
+#include <stddef.h>
+#include "zerobus.h"
+
+static void empty_headers(void *user_data, CHeaders *out) {
+    (void)user_data;
+    if (out == NULL) return;
+    uintptr_t capacity = out->struct_size;
+    uintptr_t written = offsetof(CHeaders, error_message) + sizeof(out->error_message);
+    if (capacity < written) return;
+    out->headers = NULL;
+    out->count = 0;
+    out->error_message = NULL;
+    out->struct_size = written;
+}
+```
+
 A headers provider callback reports a temporary failure when it stores the
 message from `zerobus_alloc_retryable_error_message` in `CHeaders.error_message`;
 the SDK retries it when recovery is enabled. A message from
 `zerobus_alloc_cstring` still reports a permanent, non-retryable error.
+
+External IdP federation uses `zerobus_sdk_create_stream_with_federated_token`
+(or the Arrow equivalent). Its token callback fills a zeroed `CIdpToken` output
+buffer. The SDK sets `struct_size` to the buffer size. Write only complete
+fields that fit, and set `struct_size` to the size written, at most the supplied
+size; leaving it unchanged means the full buffer was written. The minimum is the
+end of `is_retryable`, which must be 0 or 1. Leave `reserved0` zero: a non-zero
+byte within the returned size fails the call. An invalid returned size fails
+with a non-retryable error; cleanup uses only complete fields covered by the
+returned size, capped at the supplied size.
+Allocate `token` and `error_message` with `zerobus_alloc_cstring`; the SDK
+takes ownership and frees them.
 
 **Private Preview:** PAT authentication for Zerobus requires server-side
 enablement and is opt-in at build time. The two entry points are exported only

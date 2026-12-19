@@ -378,11 +378,17 @@ mod stream_initialization_and_basic_lifecycle_tests {
         Ok(())
     }
 
-    extern "C" fn ffi_empty_headers(_user_data: *mut std::ffi::c_void) -> zerobus_ffi::CHeaders {
-        zerobus_ffi::CHeaders {
-            headers: std::ptr::null_mut(),
-            count: 0,
-            error_message: std::ptr::null_mut(),
+    extern "C" fn ffi_empty_headers(
+        _user_data: *mut std::ffi::c_void,
+        out: *mut zerobus_ffi::CHeaders,
+    ) {
+        unsafe {
+            *out = zerobus_ffi::CHeaders {
+                struct_size: std::mem::size_of::<zerobus_ffi::CHeaders>(),
+                headers: std::ptr::null_mut(),
+                count: 0,
+                error_message: std::ptr::null_mut(),
+            };
         }
     }
 
@@ -1101,11 +1107,14 @@ mod stream_initialization_and_basic_lifecycle_tests {
         ));
     }
 
-    extern "C" fn no_headers(_user_data: *mut std::ffi::c_void) -> zerobus_ffi::CHeaders {
-        zerobus_ffi::CHeaders {
-            headers: std::ptr::null_mut(),
-            count: 0,
-            error_message: std::ptr::null_mut(),
+    extern "C" fn no_headers(_user_data: *mut std::ffi::c_void, out: *mut zerobus_ffi::CHeaders) {
+        unsafe {
+            *out = zerobus_ffi::CHeaders {
+                struct_size: std::mem::size_of::<zerobus_ffi::CHeaders>(),
+                headers: std::ptr::null_mut(),
+                count: 0,
+                error_message: std::ptr::null_mut(),
+            };
         }
     }
 
@@ -5029,7 +5038,7 @@ mod failure_scenarios_tests {
                 calls: AtomicUsize,
             }
 
-            extern "C" fn scripted_headers(user_data: *mut c_void) -> CHeaders {
+            extern "C" fn scripted_headers(user_data: *mut c_void, out: *mut CHeaders) {
                 let script = unsafe { &*(user_data as *const CallbackScript) };
                 let step = script
                     .steps
@@ -5038,14 +5047,22 @@ mod failure_scenarios_tests {
                     // A call past the script fails permanently, so the call-count
                     // assert catches an extra callback.
                     .unwrap_or(Step::Plain);
-                CHeaders {
-                    headers: ptr::null_mut(),
-                    count: 0,
-                    error_message: match step {
-                        Step::Ok => ptr::null_mut(),
-                        Step::Marked => zerobus_alloc_retryable_error_message(b"boom".as_ptr(), 4),
-                        Step::Plain => zerobus_alloc_cstring(b"boom".as_ptr(), 4),
-                    },
+                unsafe {
+                    std::ptr::write(
+                        out,
+                        CHeaders {
+                            struct_size: std::mem::size_of::<CHeaders>(),
+                            headers: ptr::null_mut(),
+                            count: 0,
+                            error_message: match step {
+                                Step::Ok => ptr::null_mut(),
+                                Step::Marked => {
+                                    zerobus_alloc_retryable_error_message(b"boom".as_ptr(), 4)
+                                }
+                                Step::Plain => zerobus_alloc_cstring(b"boom".as_ptr(), 4),
+                            },
+                        },
+                    )
                 }
             }
 
