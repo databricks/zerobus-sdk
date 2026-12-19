@@ -860,6 +860,25 @@ void zerobus_sdk_builder_application_name(struct CZerobusSdkBuilder *builder, co
 void zerobus_sdk_builder_connection_per_stream(struct CZerobusSdkBuilder *builder, bool enabled);
 
 /**
+ * Enables or disables caching of tokens minted by the built-in OAuth and
+ * federated authentication paths. Enabled by default. Has no effect on
+ * personal access token authentication, which sends a fixed token. No-op on
+ * null.
+ */
+void zerobus_sdk_builder_token_cache_enabled(struct CZerobusSdkBuilder *builder, bool enabled);
+
+/**
+ * Sets the refresh buffer, in milliseconds: a cached token is re-minted on
+ * the next stream creation once it is within this buffer of its expiry.
+ * Default 300000 (5 minutes). The actual lead time is capped at half the
+ * cached token's lifetime. Applies to the built-in OAuth and
+ * federated authentication paths; has no effect on personal access token
+ * authentication, or when token caching is disabled. No-op on null.
+ */
+void zerobus_sdk_builder_token_refresh_buffer_ms(struct CZerobusSdkBuilder *builder,
+                                                 uint64_t buffer_ms);
+
+/**
  * Selects a no-TLS gRPC channel. TLS is on by default.
  */
 void zerobus_sdk_builder_disable_tls(struct CZerobusSdkBuilder *builder);
