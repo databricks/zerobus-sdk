@@ -1871,9 +1871,8 @@ struct CArrowStream *zerobus_sdk_create_arrow_stream_with_auth(struct CZerobusSd
  * source ingestion or free. The source stays valid and the caller must free it.
  * On success, the re-sent batches are queued, not necessarily durable. The
  * caller owns the new stream and frees it with `zerobus_arrow_stream_free`.
- * The new stream uses the source's table, options,
- * and auth callback with its `user_data`; `free_user_data` runs after the last
- * of these streams is freed.
+ * The new stream uses the source's table, options, and auth callback with its
+ * `user_data`; `free_user_data` runs after the last of these streams is freed.
  * After success, recover from the new stream; recreating from the same source
  * again re-sends its batches. A failed recreate may already have re-sent batches;
  * retrying can send them twice.
