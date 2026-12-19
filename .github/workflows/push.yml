@@ -12,7 +12,7 @@ jobs:
     runs-on:
       group: databricks-protected-runner-group
       labels: linux-ubuntu-latest
-    needs: [changes, rust, java, typescript, python, go, purego, purec, cpp, dotnet, orchestrator]
+    needs: [changes, rust, java, typescript, python, go, purego, purec, cpp, dotnet, orchestrator, review-tests]
     if: always()
     steps:
       - if: needs.changes.result == 'skipped'
@@ -29,7 +29,8 @@ jobs:
             "${{ needs.purec.result }}" \
             "${{ needs.cpp.result }}" \
             "${{ needs.dotnet.result }}" \
-            "${{ needs.orchestrator.result }}"; do
+            "${{ needs.orchestrator.result }}" \
+            "${{ needs.review-tests.result }}"; do
             if [[ "$result" != "success" && "$result" != "skipped" ]]; then
               echo "Job failed or was cancelled: $result"
               exit 1
@@ -57,6 +58,7 @@ jobs:
       cpp: ${{ steps.filter.outputs.cpp }}
       dotnet: ${{ steps.filter.outputs.dotnet }}
       orchestrator: ${{ steps.filter.outputs.orchestrator }}
+      review: ${{ steps.filter.outputs.review }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36 # v3
@@ -116,6 +118,28 @@ jobs:
               - 'conformance/schemas/**'
               - 'conformance/harness/proto/**'
               - 'conformance/mock_server/proto/**'
+            review:
+              - '.github/ai-review/**'
+              - '.github/workflows/ai-review.yml'
+
+  review-tests:
+    needs: changes
+    if: needs.changes.outputs.review == 'true'
+    runs-on:
+      group: databricks-protected-runner-group
+      labels: linux-ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s .github/ai-review -v
+      - name: Check access to collaborator metadata
+        if: github.event.repository.owner.type == 'Organization'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --silent "repos/$GITHUB_REPOSITORY/collaborators?affiliation=outside&per_page=1"
 
   # Blocking jobs — required for merge
   rust:
